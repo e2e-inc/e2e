@@ -1,7 +1,7 @@
 import { redactToolResult } from './redaction.ts';
 import type { StepResult, Tool, ToolSet } from 'ai';
 import { z } from 'zod';
-import { MAX_VERIFY_CHECKS, REPLAY_PREDICATES, readChecks } from '../cache/checks.ts';
+import { MAX_VERIFY_CHECKS, REPLAY_PREDICATES, readChecks, type ReplayCheck } from '../cache/checks.ts';
 import { fillWithKeyboardRecovery } from './fill.ts';
 import { isTapActionName, type NodeActionName, type PointActionName } from '../cache/trace.ts';
 import { KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
@@ -141,12 +141,25 @@ function verifySchema() {
     .describe(`With status passed only. ${CHECKS_RULE}`);
 }
 
+function locatorChecks(proposal: unknown): readonly ReplayCheck[] | string {
+  const byNode = Array.isArray(proposal) ? proposal.findIndex((check) => isPlainObject(check) && 'node' in check) : -1;
+  if (byNode !== -1) {
+    return `verify[${String(byNode)}] names a node id, which this step cannot resolve. Give each check a locator instead: its testId, its role and name, or its text`;
+  }
+  let problem = '';
+  const checks = readChecks(proposal, { invalid: (found) => { problem = found; } });
+  return checks ?? `verify${problem}`;
+}
+
 /** What `createVerdictTool` builds beyond the step's kind. */
 export interface VerdictToolOptions {
   /**
    * Offers `verify` beside the verdict, for a step whose actions are recorded
-   * for replay (`StepExecutorContext.recordChecks`). The verdict carries the
-   * checks only when they are valid and the step passed.
+   * for replay. Pass `StepExecutorContext.recordChecks` so a check can name a
+   * node id from the screen; `true` takes locator checks only. The verdict
+   * carries the checks only when they are valid and the step passed. A
+   * `verify` that is not valid is rejected back to the model, and the verdict
+   * stays open.
    */
   readonly checks?: boolean | NonNullable<StepExecutorContext['recordChecks']>;
 }
@@ -200,9 +213,8 @@ export function createVerdictTool(kind?: 'act' | 'assert', options: VerdictToolO
       }
       const ignored = input.status === 'passed' || (kind === 'act' && input.errorCode === 'ASSERTION_INCONCLUSIVE');
       const proposal = withChecks && input.status === 'passed' ? input.verify : undefined;
-      const verify = proposal !== undefined && typeof options.checks === 'function'
-        ? options.checks(proposal)
-        : readChecks(proposal);
+      const resolve = typeof options.checks === 'function' ? options.checks : locatorChecks;
+      const verify = proposal === undefined ? undefined : resolve(proposal);
       if (typeof verify === 'string') {
         return `Rejected: ${verify}. Do not repeat the action. Observe again, correct verify, or fail the step if the outcome is wrong. If successful but unverifiable, omit verify to finish uncached.`;
       }

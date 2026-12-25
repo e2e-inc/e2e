@@ -343,6 +343,46 @@ it('does not save a partial trace when the engine lost the first tap acknowledge
   }
 }, 60_000);
 
+it('lets an executor propose checks before it acts, and refuses its actions only after a proposal rejected later', async () => {
+  const project = createProject({ 'tests/act.e2e.ts': SUITE });
+  let dispatched = 0;
+  const target = counterTarget('counter', { perform: () => { dispatched += 1; } });
+  let seen: Record<string, unknown> = {};
+  const executor: StepExecutor = {
+    name: 'propose-early',
+    async runStep(context) {
+      const screen = async () => (await context.observe()).text;
+      const tap = async () => context.actions.tap({ id: nodeIdFor(await screen(), /button "Increment"/u) });
+      const propose = async (expected: string) => context.recordChecks!([{ node: nodeIdFor(await screen(), /status/u), check: 'exact', expected }]);
+      const early = typeof (await propose('2'));
+      const afterEarly = context.verifyOnly;
+      await tap();
+      await tap();
+      const accepted = await propose('2');
+      const afterAccepted = context.verifyOnly;
+      const wrong = typeof (await propose('3'));
+      const afterWrong = context.verifyOnly;
+      const refused = await tap().then(() => 'tapped', (error: { code?: string }) => error.code);
+      seen = { early, afterEarly, afterAccepted, wrong, afterWrong, refused, aborted: context.signal.aborted };
+      if (typeof accepted === 'string') return { status: 'failed', summary: accepted };
+      return { status: 'passed', summary: 'Counter reached two', verify: accepted };
+    },
+  };
+  try {
+    const result = await runExisting(project, {
+      config: { targets: [target], agents: { default: { executor } }, cache: 'read-write' },
+    });
+    expect(actStep(result).error?.message ?? '').toBe('');
+    expect(seen).toEqual({ early: 'string', afterEarly: false, afterAccepted: false, wrong: 'string', afterWrong: true, refused: 'POLICY_DENIED', aborted: false });
+    expect(dispatched).toBe(2);
+    const [recording] = await readEntries(project);
+    expect(recording?.entry.payload.actions).toHaveLength(2);
+    expect(recording?.entry.payload.verify).toMatchObject([{ check: 'exact', expected: '2' }]);
+  } finally {
+    project.cleanup();
+  }
+}, 60_000);
+
 describe('trace cache: edited checks guard the original actions', () => {
   aroundAll(withAcceleratedClock);
 

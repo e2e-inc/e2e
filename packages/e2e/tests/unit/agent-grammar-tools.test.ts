@@ -181,6 +181,18 @@ describe('the grammar tools have closed schemas', () => {
     expect(schemaOf({ complete_step: createVerdictTool('act').tool }, 'complete_step').safeParse({ status: 'passed', summary: 'done', verify }).success).toBe(false);
   });
 
+  it('sends a verify it cannot use back to the model when no screen resolves node ids, and takes the corrected locator', async () => {
+    const conclusion = createVerdictTool('act', { checks: true });
+    const options = { toolCallId: 'verdict', messages: [], context: undefined };
+    const passed = { status: 'passed', summary: 'saved' };
+    expect(await conclusion.tool.execute!({ ...passed, verify: [{ node: 'n42', check: 'exact', expected: 'Saved' }] }, options)).toMatch(/^Rejected: verify\[0\] names a node id/);
+    expect(await conclusion.tool.execute!({ ...passed, verify: [{ role: 'status', check: 'exact' }] }, options)).toMatch(/^Rejected: verify\[0\]\.expected/);
+    expect(conclusion.concluded()).toBe(false);
+    const verify = [{ role: 'status', check: 'exact', expected: 'Saved' }];
+    expect(await conclusion.tool.execute!({ ...passed, verify }, options)).toBe('Step concluded.');
+    expect(conclusion.verdict()).toEqual({ ...passed, verify });
+  });
+
   it('keeps the first verdict: a later complete_step in the same turn cannot turn a failure into a pass', async () => {
     const conclusion = createVerdictTool();
     const options = { toolCallId: 'verdict', messages: [], context: undefined };

@@ -136,6 +136,7 @@ export class StepTraceSession {
   private navigated = false;
   private edited = false;
   private locked = false;
+  private acted = false;
 
   private correctingVerdict = false;
 
@@ -188,9 +189,11 @@ export class StepTraceSession {
   beforeDispatch(): void {
     this.seenInAction = [];
     const screen = this.latestScreen();
-    if (!screen || screen.nodes === this.beforeAction?.nodes) return;
-    this.guardReplay?.(screen);
-    this.beforeAction = screen;
+    if (screen && screen.nodes !== this.beforeAction?.nodes) {
+      this.guardReplay?.(screen);
+      this.beforeAction = screen;
+    }
+    this.acted = true;
   }
 
   observedInAction(): void {
@@ -245,6 +248,7 @@ export class StepTraceSession {
 
   recordGap(toolName: string): void {
     if (toolName === this.toolStop?.tool) this.calledStopTool = true;
+    this.acted = true;
     this.recorder?.recordGap(toolName);
   }
 
@@ -262,7 +266,12 @@ export class StepTraceSession {
   }
 
   recordChecks(proposal: unknown): readonly ReplayCheck[] | string {
-    this.correctingVerdict = true;
+    const checks = this.proposedChecks(proposal);
+    if (typeof checks === 'string' && this.acted) this.correctingVerdict = true;
+    return checks;
+  }
+
+  private proposedChecks(proposal: unknown): readonly ReplayCheck[] | string {
     const screen = this.host.latest?.();
     if (screen?.kind !== 'semantic' || !this.startNodes || !this.host.traceEligible) return 'No complete screen is available';
     if (!Array.isArray(proposal)) return 'Invalid verify list';
