@@ -86,6 +86,8 @@ export interface MobileContextMembers {
    * simulator a provider leases, or one driven by a remote daemon selected by
    * `AGENT_DEVICE_DAEMON_BASE_URL`, it revokes the location permission of the
    * app the session last opened instead, where that device supports the setting.
+   * A simulator on this Mac does the same when agent-device can't list its
+   * sessions.
    */
   clearLocation(): Promise<void>;
   /** Sets the system appearance. */
