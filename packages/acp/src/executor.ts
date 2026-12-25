@@ -6,7 +6,7 @@ import { claudeCodeLaunch, codexLaunch, registerSavedCodexLogin } from './preset
 import { antigravityLaunch, devinLaunch } from './native-presets.ts';
 import { holdSession, type HeldSession } from './held.ts';
 import { agentEnvironment, registerAgentProviderKeys, type AcpSession, type AgentLaunch, type TurnReport } from './session.ts';
-import { activeStep, openingScreen, recordsChecks, stepTools, toolsNote, unlistable, verdictOf, type ActiveStep, type ExtraTools, type StepSlot } from './tools.ts';
+import { activeStep, note, openingScreen, recordsChecks, stepTools, toolsNote, unlistable, verdictOf, type ActiveStep, type ExtraTools, type StepSlot } from './tools.ts';
 import type { ServedTool } from './mcp.ts';
 import type { AcpAgentOptions, AcpOptions, NativeAcpOptions } from './types.ts';
 import { createAnswer } from './judgment.ts';
@@ -128,6 +128,7 @@ function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExe
       const { held, session, active, text } = await opened(ctx);
       held.agent.introduced = true;
       held.slot.active = active;
+      note(active, `> ${text}`);
       const cancel = () => session.cancel();
       ctx.signal.addEventListener('abort', cancel, { once: true });
       let report: TurnReport;
@@ -145,7 +146,7 @@ function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExe
         if (active.denied !== undefined) held.agent.close();
         registerLogin();
       }
-      ctx.attachTranscript(transcript(text, active, report));
+      note(active, turnEnd(report));
       if (!ctx.signal.aborted) ctx.budgets.recordModelCall(turnUsage(session, report));
       if (active.halted !== undefined) throw active.halted;
       ctx.signal.throwIfAborted();
@@ -307,10 +308,8 @@ function noConclusion(report: TurnReport): StepVerdict {
   };
 }
 
-function transcript(prompt: string, active: ActiveStep, report: TurnReport): string {
+function turnEnd(report: TurnReport): string {
   return [
-    `> ${prompt}`,
-    `tools: ${active.calls.join(', ') || 'none'}`,
     ...(report.rejected.length === 0 ? [] : [`rejected tools of the agent's own: ${report.rejected.join(', ')}`]),
     ...(report.ran.length === 0 ? [] : [`tools of the agent's own that ran without asking: ${report.ran.join(', ')}`]),
     `stop: ${report.stopReason}`,

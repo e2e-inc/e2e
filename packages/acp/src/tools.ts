@@ -22,7 +22,7 @@ export interface ActiveStep {
   readonly conclusion: VerdictTool;
   halted: AgentError | undefined;
   denied: string | undefined;
-  readonly calls: string[];
+  readonly transcript: string[];
   readonly tools: SdkTools;
 }
 
@@ -32,7 +32,7 @@ export function activeStep(ctx: StepExecutorContext, extra: ExtraTools): ActiveS
     conclusion: createVerdictTool(ctx.step.kind, { checks: ctx.recordChecks ?? false }),
     halted: undefined,
     denied: undefined,
-    calls: [],
+    transcript: [],
     tools: {
       ...(createProjectTools(ctx, guardedExtra(extra, guard)) as SdkTools),
       ...(createGrammarTools(ctx, { guard }) as SdkTools),
@@ -102,18 +102,17 @@ export function toolsNote(active: ActiveStep, listed: readonly ServedTool[]): st
 }
 
 export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: ExtraTools): ServedTool[] {
-  const current = (name: string): ActiveStep => {
+  const current = (): ActiveStep => {
     const active = slot.active;
     if (active === undefined || stopped(active)) {
       throw new Error('No step is active. Wait for the next instruction.');
     }
-    active.calls.push(name);
     return active;
   };
   const guarded = async (name: string, body: (active: ActiveStep) => Promise<ToolResult>): Promise<ToolResult> => {
     let active: ActiveStep | undefined;
     try {
-      active = current(name);
+      active = current();
       return await body(active);
     } catch (error) {
       if (active !== undefined && isRuntimeHardStop(error)) {
@@ -182,7 +181,43 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
         return { text: active.conclusion.concluded() ? `${text} Wait for the next instruction.` : text };
       }),
   });
-  return tools;
+  return tools.map((tool) => transcribed(slot, tool));
+}
+
+const MAX_CALL_CHARS = 400;
+const MAX_REPLY_CHARS = 600;
+const MAX_TRANSCRIPT_CHARS = 262_144;
+const MAX_NOTE_CHARS = MAX_TRANSCRIPT_CHARS / 2;
+
+export function note(active: ActiveStep, line: string): void {
+  active.transcript.push(clip(line, MAX_NOTE_CHARS));
+  active.ctx.attachTranscript(clip(active.transcript.join('\n'), MAX_TRANSCRIPT_CHARS));
+}
+
+function clip(text: string, max: number): string {
+  const safe = redactSecrets(text);
+  return safe.length <= max ? safe : `${safe.slice(0, max)}…[truncated]`;
+}
+
+function transcribed(slot: StepSlot, tool: ServedTool): ServedTool {
+  return {
+    name: tool.name,
+    get description() {
+      return tool.description;
+    },
+    inputSchema: tool.inputSchema,
+    readOnly: tool.readOnly,
+    openWorld: tool.openWorld,
+    run: async (args) => {
+      const active = slot.active;
+      if (active === undefined) return tool.run(args);
+      note(active, `tool call: ${tool.name}(${clip(redactStepText(active.ctx, JSON.stringify(args)), MAX_CALL_CHARS)})`);
+      const result = await tool.run(args);
+      const shown = result.image === undefined ? result.text : `${result.text}\n[screenshot, ${String(Buffer.byteLength(result.image.data, 'base64'))} bytes]`;
+      note(active, `[${tool.name}] ${result.isError === true ? 'error: ' : ''}${clip(redactStepText(active.ctx, shown), MAX_REPLY_CHARS)}`);
+      return result;
+    },
+  };
 }
 
 const TYPE_SECRET =

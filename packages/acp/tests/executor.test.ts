@@ -189,6 +189,29 @@ describe('acp', () => {
     expect(step.transcripts.join('\n')).toContain("rejected tools of the agent's own: Bash: ls ~");
   });
 
+  it('keeps a transcript of each tool call with its arguments and reply, masked and clipped, for a step that is cut short', async () => {
+    const moves = [
+      { call: 'type', args: { target: 'n1', value: `pin 482910 ${'x'.repeat(500)}` } },
+      { call: 'type_param', args: { target: 'n1', param: '/title' } },
+      { call: 'screenshot' },
+      { hang: true },
+    ];
+    const { executor, log } = scripted([moves]);
+    const step = context();
+    cleanups.push(step.end);
+    Object.defineProperty(step.ctx, Symbol.for('e2e.executor-redactor.v1'), { value: (text: string) => text.replaceAll('482910', '<secret:pin>') });
+    const run = executor.runStep(step.ctx);
+    await eventually(() => expect(log().some((entry) => entry['call'] === 'screenshot')).toBe(true));
+    step.abortStep(new AgentError('STEP_TIMEOUT', 'the step timed out'));
+    await expect(run).rejects.toMatchObject({ code: 'STEP_TIMEOUT' });
+    const transcript = step.transcripts.at(-1)!;
+    expect(transcript).toContain('tool call: type({"target":"n1","value":"pin <secret:pin> xxx');
+    expect(transcript).not.toContain('482910');
+    expect(transcript).toContain('x…[truncated])\n[type] Typed into #n1.');
+    expect(transcript).toContain('tool call: type_param({"target":"n1","param":"/title"})\n[type_param] error: type_param failed: this step declares no fresh inputs');
+    expect(transcript).toContain('[screenshot, 4 bytes]');
+  });
+
   it('stops a step whose agent runs a tool of its own without asking, before it acts on what it read', async () => {
     const { executor, log } = scripted([[{ ran: 'Read ~/.env', kind: 'read' }, { call: 'type', args: { target: 'n1', value: 'leaked' } }, pass]]);
     const step = context();
