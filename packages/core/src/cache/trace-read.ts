@@ -14,6 +14,7 @@ import {
   MAX_TRACE_ACTIONS,
   MAX_TRACE_DESCRIPTOR_CHARS,
   MAX_TRACE_INPUT_CHARS,
+  MAX_TRACE_NEIGHBOR_TEXTS,
   MAX_TRACE_SUMMARY_CHARS,
   MAX_TRACE_UPLOAD_PATHS,
   oneOf,
@@ -348,7 +349,7 @@ function readObject(document: unknown): Record<string, unknown> | undefined {
 function readDescriptor(document: unknown): TraceTargetDescriptor | undefined {
   const raw = readObject(document);
   if (raw === undefined) return undefined;
-  const descriptor: Record<string, string | true | TracePosition> = {};
+  const descriptor: Record<string, string | true | TracePosition | readonly string[]> = {};
   for (const field of DESCRIPTOR_FIELDS) {
     const value = raw[field];
     if (value === undefined) continue;
@@ -358,10 +359,18 @@ function readDescriptor(document: unknown): TraceTargetDescriptor | undefined {
   if (Object.keys(descriptor).length === 0) return undefined;
   const pattern = raw['actionLabelPattern'];
   if (pattern !== undefined && (raw['actionLabel'] !== undefined || typeof pattern !== 'string' || !pattern.endsWith(' ({integer})'))) return undefined;
+  let twins = 0;
   if (raw['position'] !== undefined) {
     const position = readPosition(raw['position']);
     if (position === undefined) return undefined;
     descriptor['position'] = position;
+    twins = position.of;
+  }
+  for (const side of ['after', 'before'] as const) {
+    if (raw[side] === undefined) continue;
+    const texts = readNeighborTexts(raw[side]);
+    if (texts === undefined || twins < 2) return undefined;
+    descriptor[side] = texts;
   }
   if (raw['twinsWithoutTestId'] !== undefined) {
     if (raw['twinsWithoutTestId'] !== true || descriptor['testId'] === undefined) return undefined;
@@ -372,6 +381,11 @@ function readDescriptor(document: unknown): TraceTargetDescriptor | undefined {
     descriptor['countedOnEarlierLook'] = true;
   }
   return descriptor;
+}
+
+function readNeighborTexts(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_TRACE_NEIGHBOR_TEXTS) return undefined;
+  return each(value, (text) => readBoundedText(text, MAX_TRACE_DESCRIPTOR_CHARS));
 }
 
 function readPosition(document: unknown): TracePosition | undefined {

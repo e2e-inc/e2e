@@ -2,7 +2,7 @@ import { enclosingRow, ownLabel, resultScopeLabel, sectionHeading } from '../age
 import type { RedactedNode } from '../agent/observation.ts';
 import { containerKey, describeTarget, parentsOf, type Placement } from '../agent/actions.ts';
 import { collapseText } from '../internal/text.ts';
-import { MAX_TRACE_DESCRIPTOR_CHARS, type TracePosition, type TraceTargetDescriptor } from './trace.ts';
+import { MAX_TRACE_DESCRIPTOR_CHARS, MAX_TRACE_NEIGHBOR_TEXTS, type TracePosition, type TraceTargetDescriptor } from './trace.ts';
 
 export const REPLAY_POLICY_VERSION = 'conservative/6';
 
@@ -254,10 +254,7 @@ export function relocateDescriptor(
   const alone = matchesByPlace(tier) ? position?.of === 1 : !twinned;
   const positioned = position !== undefined && position.of === matches.length ? matches[position.index] : undefined;
   const id = matches.length === 1 && alone ? matches[0] : positioned;
-  if (id !== undefined && !staysBeside(id, descriptor, matches, nodes)) {
-    return { kind: 'failed', failure: 'target-ambiguous', candidates: matches, twinLeft: true };
-  }
-  if (id !== undefined) {
+  if (id !== undefined && (matches.length === 1 || staysBeside(id, descriptor, matches, nodes))) {
     if (descriptor.alertText !== undefined && !enclosingAlert(id, nodes, descriptor.alertText)) {
       return { kind: 'failed', failure: 'target-not-found' };
     }
@@ -271,7 +268,8 @@ export function relocateDescriptor(
     }
     return { kind: 'found', id };
   }
-  return { kind: 'failed', failure: 'target-ambiguous', candidates: matches, ...(matches.length === 1 && twinned ? { twinLeft: true } : {}) };
+  const guarded = descriptor.after !== undefined || descriptor.before !== undefined;
+  return { kind: 'failed', failure: 'target-ambiguous', candidates: matches, ...(guarded || (matches.length === 1 && twinned) ? { twinLeft: true } : {}) };
 }
 
 function matchingIds(
@@ -392,17 +390,22 @@ function textsBetween(ids: readonly string[], nodes: ReadonlyMap<string, Redacte
   return { order, gaps: [first.slice(Math.max(0, first.length - reach)), ...between, last.slice(0, reach)] };
 }
 
+function tellsApart(gaps: readonly (readonly string[])[], side: number, texts: readonly string[]): boolean {
+  const holds = (gap: readonly string[] | undefined) => gap !== undefined && texts.every((text) => gap.includes(text));
+  return holds(gaps[side]) && gaps.filter(holds).length === 1;
+}
+
 function staysBeside(
   id: string,
   descriptor: TraceTargetDescriptor,
   matches: readonly string[],
   nodes: ReadonlyMap<string, RedactedNode>,
 ): boolean {
-  if (descriptor.after === undefined && descriptor.before === undefined) return true;
+  const { after, before } = descriptor;
+  if (after === undefined && before === undefined) return true;
   const { order, gaps } = textsBetween(matches, nodes);
   const at = order.indexOf(id);
-  const shows = (gap: number, text: string | undefined) => text === undefined || gaps[gap]?.includes(text) === true;
-  return at !== -1 && shows(at, descriptor.after) && shows(at + 1, descriptor.before);
+  return at !== -1 && (after === undefined || tellsApart(gaps, at, after)) && (before === undefined || tellsApart(gaps, at + 1, before));
 }
 
 export function describeNeighbors(
@@ -415,8 +418,11 @@ export function describeNeighbors(
   const at = order.indexOf(node.ref.id);
   if (at === -1 || order.length < 2) return {};
   const label = collapseText(ownLabel(node) ?? '');
-  const tells = (text: string) => text !== label && named(text) && gaps.filter((gap) => gap.includes(text)).length === 1;
-  const after = gaps[at]?.findLast(tells);
-  const before = gaps[at + 1]?.find(tells);
+  const told = (side: number, nearest: (texts: readonly string[]) => readonly string[]) => {
+    const texts = nearest([...new Set(gaps[side]?.filter((text) => text !== label && named(text)))]);
+    return texts.length > 0 && tellsApart(gaps, side, texts) ? texts : undefined;
+  };
+  const after = told(at, (texts) => texts.slice(-MAX_TRACE_NEIGHBOR_TEXTS));
+  const before = told(at + 1, (texts) => texts.slice(0, MAX_TRACE_NEIGHBOR_TEXTS));
   return { ...(after === undefined ? {} : { after }), ...(before === undefined ? {} : { before }) };
 }

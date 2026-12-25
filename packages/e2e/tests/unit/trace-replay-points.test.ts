@@ -201,6 +201,22 @@ describe('replayTrace: bare-point taps and hovers', () => {
     expect(points).toEqual([{ x: 300, y: 100 }, { x: 300, y: 60 }]);
   });
 
+  it('never picks by the recorded point among look-alikes recorded with the text the step named beside one', async () => {
+    const cards = (...titles: string[]): SemanticNode[] => titles.flatMap((title, row): SemanticNode[] => [
+      { ref: { id: `t-${title}`, revision: 'r1' }, text: title },
+      { ref: { id: title, revision: 'r1' }, role: 'button', name: 'Delete', rect: { x: 200, y: row * 40, width: 200, height: 40 } },
+    ]);
+    const within = { target: { role: 'button', name: 'Delete', position: { index: 1, of: 2 }, after: ['Two'] }, fx: 0.5, fy: 0.5 };
+    const points: unknown[] = [];
+    const same = makeHost({ nodes: cards('One', 'Two'), onAction: (name, detail) => { if (name === 'tapAt') points.push(detail); } });
+    expect(await replayTrace(same, trace([{ ...pin, within }]))).toMatchObject({ completed: true, executed: 1 });
+    expect(points).toEqual([{ x: 300, y: 60 }]);
+
+    const grown = makeHost({ nodes: cards('Zero', 'One', 'Two') });
+    expect(await replayTrace(grown, trace([{ ...pin, within }]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(grown.calls).toEqual([]);
+  });
+
   it('hands off immediately when look-alikes overlap, the placed pixel hits a sibling, the box is too narrow, the point misses, or viewport changed', async () => {
     const within = { target: { role: 'img', name: 'Map' }, fx: 0.5, fy: 0.5 };
     const map = (id: string, x: number, y: number, width: number, height: number): SemanticNode => ({ ref: { id, revision: 'r1' }, role: 'img', name: 'Map', rect: { x, y, width, height } });

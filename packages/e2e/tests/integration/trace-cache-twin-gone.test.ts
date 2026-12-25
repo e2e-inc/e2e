@@ -450,7 +450,7 @@ test(${JSON.stringify(title)}, async ({ app, agent, screen }) => {
     const { project, pressed, act, targets } = deletes('deletes card Two', 'delete card Two', () => titles, ['Two']);
     try {
       expect((await act(false)).status).toBe('passed');
-      expect(await targets()).toMatchObject([{ position: { index: 1, of: 2 }, after: 'Two' }]);
+      expect(await targets()).toMatchObject([{ position: { index: 1, of: 2 }, after: ['Two'] }]);
       expect((await act(true)).cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1 });
       expect(pressed.splice(0)).toEqual(['Two', 'Two']);
 
@@ -462,7 +462,7 @@ test(${JSON.stringify(title)}, async ({ app, agent, screen }) => {
 
       expect((await act(false)).cache).toMatchObject({ mode: 'missed', reason: 'target-ambiguous', replayedActions: 0 });
       expect(pressed).toEqual(['Two']);
-      expect(await targets()).toMatchObject([{ position: { index: 0, of: 2 }, after: 'Two' }]);
+      expect(await targets()).toMatchObject([{ position: { index: 0, of: 2 }, after: ['Two'] }]);
     } finally {
       project.cleanup();
     }
@@ -473,7 +473,7 @@ test(${JSON.stringify(title)}, async ({ app, agent, screen }) => {
     try {
       expect((await act(false)).status).toBe('passed');
       expect(await targets()).toEqual([
-        { role: 'button', name: 'Delete', within: 'Cards', position: { index: 0, of: 2 }, after: 'One', before: 'Two' },
+        { role: 'button', name: 'Delete', within: 'Cards', position: { index: 0, of: 2 }, after: ['One'], before: ['Two'] },
         { role: 'button', name: 'Delete', within: 'Cards', position: { index: 1, of: 2 }, countedOnEarlierLook: true },
       ]);
       expect((await act(true)).cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2 });

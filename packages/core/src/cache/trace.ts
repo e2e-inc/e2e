@@ -13,6 +13,7 @@ export const MAX_TRACE_ACTIONS = 50;
 
 export const MAX_TRACE_SUMMARY_CHARS = 300;
 export const MAX_TRACE_DESCRIPTOR_CHARS = 300;
+export const MAX_TRACE_NEIGHBOR_TEXTS = 4;
 
 export const MAX_TRACE_INPUT_CHARS = 4_096;
 
@@ -103,15 +104,15 @@ export interface TraceTargetDescriptor {
    */
   readonly position?: TracePosition;
   /**
-   * Set with `position` when the step names a text (the "Two" in "delete
-   * card Two") shown between the twin before this one and this one, and
-   * beside no other twin. Replay takes the control at the recorded place
-   * only while that text is still there, so twins that changed places
-   * diverge instead of acting on the other one.
+   * Set with `position` when the step names texts (the "Two" in "delete
+   * card Two") shown between the twin before this one and this one. Replay
+   * takes the control at the recorded place only while all of them are
+   * still there and no other twin shows them all, so twins that changed
+   * places diverge instead of acting on the other one.
    */
-  readonly after?: string;
-  /** The same for a text shown between this twin and the next one, such as a title that follows its play button. */
-  readonly before?: string;
+  readonly after?: readonly string[];
+  /** The same for texts shown between this twin and the next one, such as a title that follows its play button. */
+  readonly before?: readonly string[];
   /**
    * Set only on a target recorded by its test id when its other fields
    * matched other controls too (one "Set up" per integration, each with its
@@ -478,8 +479,6 @@ export const DESCRIPTOR_FIELDS = [
   'inputPurpose',
   'within',
   'withinTestId',
-  'after',
-  'before',
   'actionLabel',
   'actionLabelPattern',
   'alertText',

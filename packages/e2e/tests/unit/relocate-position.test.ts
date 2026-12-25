@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { describeAction } from '@e2e-dev/core/lib/agent/actions';
 import { describeNeighbors, describePosition, relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
-import { buildTraceEntry, MAX_TRACE_DESCRIPTOR_CHARS, type ActionTrace } from '@e2e-dev/core/lib/cache/trace';
+import { buildTraceEntry, MAX_TRACE_DESCRIPTOR_CHARS, MAX_TRACE_NEIGHBOR_TEXTS, type ActionTrace } from '@e2e-dev/core/lib/cache/trace';
 import { readTraceEntry } from '@e2e-dev/core/lib/cache/trace-read';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
@@ -39,51 +39,75 @@ describe('describePosition', () => {
   });
 });
 
-describe('a text the step names beside a twin', () => {
+describe('texts the step names beside a twin', () => {
   const shown = (id: string, text: string): SemanticNode => ({ ref: { id, revision: 'r' }, text });
   const titled = (...titles: string[]) => titles.flatMap((title) => [shown(`t-${title}`, title), button(title, 'Delete')]);
   const captioned = (...titles: string[]) => titles.flatMap((title) => [button(title, 'Delete'), shown(`t-${title}`, title)]);
+  const filed = (...files: (readonly [team: string, title: string])[]) =>
+    files.flatMap(([team, title]) => [shown(`m-${team}`, team), shown(`f-${team}`, title), button(team, 'Delete')]);
 
-  it('is recorded on the side it is shown, when it sits as close as one twin is to the next and beside no other twin', () => {
+  it('are recorded on the side they are shown, when they sit as close as one twin is to the next and no other twin shows them all', () => {
     const cards = screen(shown('h', 'Cards'), ...titled('One', 'Two'), { ...shown('m', 'Two'), states: { hidden: true } });
-    expect(describeNeighbors(cards.get('Two')!, undefined, cards, (text) => text === 'Two')).toEqual({ after: 'Two' });
+    expect(describeNeighbors(cards.get('Two')!, undefined, cards, (text) => text === 'Two')).toEqual({ after: ['Two'] });
     expect(describeNeighbors(cards.get('One')!, undefined, cards, (text) => text === 'Cards')).toEqual({});
-    const badged = screen(...titled('One'), shown('n', 'New'), ...titled('Two'));
-    expect(describeNeighbors(badged.get('Two')!, undefined, badged, () => true)).toEqual({ after: 'Two' });
-    const tracks = screen(...captioned('One', 'Two'));
-    expect(describeNeighbors(tracks.get('Two')!, undefined, tracks, (text) => text === 'Two')).toEqual({ before: 'Two' });
-    const sampled = screen(...captioned('One'), shown('n', 'New'), ...captioned('Two'));
-    expect(describeNeighbors(sampled.get('One')!, undefined, sampled, () => true)).toEqual({ before: 'One' });
+    const badged = screen(...titled('One'), shown('n', 'New'), shown('again', 'New'), ...titled('Two'));
+    expect(describeNeighbors(badged.get('Two')!, undefined, badged, () => true)).toEqual({ after: ['New', 'Two'] });
+    const tracks = screen(...captioned('One', 'Two'), shown('f', 'Footer'));
+    expect(describeNeighbors(tracks.get('Two')!, undefined, tracks, (text) => text === 'Two')).toEqual({ before: ['Two'] });
+    expect(describeNeighbors(tracks.get('Two')!, undefined, tracks, (text) => text === 'Footer')).toEqual({});
+    const files = screen(...filed(['Engineering', 'Roadmap'], ['Sales', 'Roadmap']));
+    expect(describeNeighbors(files.get('Engineering')!, undefined, files, (text) => text !== 'Sales')).toEqual({ after: ['Engineering', 'Roadmap'] });
+    expect(describeNeighbors(files.get('Engineering')!, undefined, files, (text) => text === 'Roadmap')).toEqual({});
     const rows = screen(shown('s1', 'Unpaid'), button('p1', 'Pay'), shown('c1', 'Pay'), shown('s2', 'Unpaid'), button('p2', 'Pay'));
     expect(describeNeighbors(rows.get('p1')!, undefined, rows, () => true)).toEqual({});
     const long = 'x'.repeat(MAX_TRACE_DESCRIPTOR_CHARS + 1);
     const wordy = screen(...titled('One', long));
     expect(describeNeighbors(wordy.get(long)!, undefined, wordy, () => true)).toEqual({});
+    const letters = (text: string) => [...text].map((letter) => shown(letter, letter));
+    const crowded = screen(...letters('abcde'), button('first', 'Delete'), ...letters('fghij'), button('second', 'Delete'));
+    expect(describeNeighbors(crowded.get('first')!, undefined, crowded, () => true)).toEqual({ after: ['b', 'c', 'd', 'e'], before: ['f', 'g', 'h', 'i'] });
   });
 
-  it('keeps the twin at the recorded place only while the text is still that close on that side of it', () => {
-    const after = { role: 'button', name: 'Delete', position: { index: 1, of: 2 }, after: 'Two' };
+  it('keep the twin at the recorded place only while they are all still that close on that side of it, and of no other twin', () => {
+    const after = { role: 'button', name: 'Delete', position: { index: 1, of: 2 }, after: ['Two'] };
     expect(relocateDescriptor(after, screen(...titled('One', 'Two')))).toEqual({ kind: 'found', id: 'Two' });
-    expect(relocateDescriptor(after, screen(...titled('Two', 'One')))).toEqual({
-      kind: 'failed',
-      failure: 'target-ambiguous',
-      candidates: ['Two', 'One'],
-      twinLeft: true,
-    });
-    const first = { role: 'button', name: 'Delete', position: { index: 0, of: 2 }, after: 'One' };
+    const refused = (candidates: string[]) => ({ kind: 'failed', failure: 'target-ambiguous', candidates, twinLeft: true });
+    expect(relocateDescriptor(after, screen(...titled('Two', 'One')))).toEqual(refused(['Two', 'One']));
+    expect(relocateDescriptor(after, screen(...titled('Zero', 'One', 'Two')))).toEqual(refused(['Zero', 'One', 'Two']));
+    const first = { role: 'button', name: 'Delete', position: { index: 0, of: 2 }, after: ['One'] };
     expect(relocateDescriptor(first, screen(shown('h', 'One'), ...titled('Two', 'One')))).toMatchObject({ failure: 'target-ambiguous', twinLeft: true });
-    const before = { role: 'button', name: 'Delete', position: { index: 1, of: 3 }, before: 'Two' };
+    const before = { role: 'button', name: 'Delete', position: { index: 1, of: 3 }, before: ['Two'] };
     expect(relocateDescriptor(before, screen(...captioned('One', 'Two', 'Three')))).toEqual({ kind: 'found', id: 'Two' });
     expect(relocateDescriptor(before, screen(...captioned('Two', 'Three', 'One')))).toMatchObject({ failure: 'target-ambiguous', twinLeft: true });
+
+    const file = { role: 'button', name: 'Delete', position: { index: 1, of: 2 }, after: ['Engineering', 'Roadmap'] };
+    expect(relocateDescriptor(file, screen(...filed(['Sales', 'Plan'], ['Engineering', 'Roadmap'])))).toEqual({ kind: 'found', id: 'Engineering' });
+    expect(relocateDescriptor(file, screen(...filed(['Marketing', 'Plan'], ['Sales', 'Roadmap'])))).toEqual(refused(['Marketing', 'Sales']));
+    const roadmap = { ...file, after: ['Roadmap'] };
+    expect(relocateDescriptor(roadmap, screen(...filed(['Engineering', 'Roadmap'], ['Sales', 'Roadmap'])))).toEqual(refused(['Engineering', 'Sales']));
   });
 
-  it('is left out of the recording when redaction would change it', () => {
+  it('do not stand in the way of a control its own test ID still finds alone', () => {
+    const icon = (id: string, minted: string): SemanticNode => ({ ref: { id, revision: 'r' }, role: 'button', testId: `delete-${minted}` });
+    const second = icon('b2', '7c9e6679-7425-40de-944b-e07fc1f90ae7');
+    const icons = screen(shown('t1', 'One'), icon('b1', '3f2504e0-4f89-41d3-9a0c-0305e82c3301'), shown('t2', 'Two'), second);
+    const recorded = {
+      role: 'button',
+      testId: second.testId!,
+      position: describePosition(icons.get('b2')!, undefined, icons)!,
+      ...describeNeighbors(icons.get('b2')!, undefined, icons, (text) => text === 'Two'),
+    };
+    expect(recorded).toMatchObject({ position: { index: 1, of: 2 }, after: ['Two'] });
+    expect(relocateDescriptor(recorded, icons)).toEqual({ kind: 'found', id: 'b2' });
+  });
+
+  it('are left out of the recording when redaction would change any of them', () => {
     const cards = screen(button('a'), button('b'));
     const described = describeAction(
-      { name: 'tap', node: cards.get('b')!, position: { index: 1, of: 2 }, after: 'Team hunter2', before: 'Billing' },
+      { name: 'tap', node: cards.get('b')!, position: { index: 1, of: 2 }, after: ['Acme', 'Team hunter2'], before: ['Billing'] },
       { redact: (text) => text.replaceAll('hunter2', '[secret]'), redactCut: (text) => text },
     );
-    expect(described.target).toEqual({ role: 'button', name: 'Set up', position: { index: 1, of: 2 }, before: 'Billing' });
+    expect(described.target).toEqual({ role: 'button', name: 'Set up', position: { index: 1, of: 2 }, before: ['Billing'] });
   });
 });
 
@@ -151,13 +175,13 @@ describe('relocation with a recorded position', () => {
     expect(described.target?.position).toEqual({ index: 1, of: 2 });
   });
 
-  it('survives the store and rejects a malformed position', () => {
+  it('survives the store and rejects a malformed position or a malformed list of texts beside it', () => {
     const payload: ActionTrace = {
       actions: [
         {
           name: 'tap',
           summary: 'tap button "Set up" (2 of 3)',
-          target: { role: 'button', name: 'Set up', position: { index: 1, of: 3 }, after: 'Billing', before: 'Usage' },
+          target: { role: 'button', name: 'Set up', position: { index: 1, of: 3 }, after: ['Billing'], before: ['Usage'] },
         },
       ],
       verify: [{ text: 'Saved', check: 'visible' }],
@@ -167,11 +191,16 @@ describe('relocation with a recorded position', () => {
     };
     const stored = JSON.parse(JSON.stringify(buildTraceEntry(payload)));
     expect(readTraceEntry(stored)?.payload.actions[0]).toMatchObject({
-      target: { position: { index: 1, of: 3 }, after: 'Billing', before: 'Usage' },
+      target: { position: { index: 1, of: 3 }, after: ['Billing'], before: ['Usage'] },
     });
-    for (const position of [{ index: 3, of: 3 }, { index: -1, of: 3 }, { index: 0, of: 0 }, { index: '1', of: 3 }, 'second']) {
+    for (const position of [{ index: 3, of: 3 }, { index: -1, of: 3 }, { index: 0, of: 0 }, { index: '1', of: 3 }, 'second', { index: 0, of: 1 }, undefined]) {
       const broken = JSON.parse(JSON.stringify(stored));
       broken.payload.actions[0].target.position = position;
+      expect(readTraceEntry(broken)).toBeUndefined();
+    }
+    for (const before of ['Usage', [], ['Usage', 7], Array.from({ length: MAX_TRACE_NEIGHBOR_TEXTS + 1 }, (_, index) => `Usage ${index}`)]) {
+      const broken = JSON.parse(JSON.stringify(stored));
+      broken.payload.actions[0].target.before = before;
       expect(readTraceEntry(broken)).toBeUndefined();
     }
   });
