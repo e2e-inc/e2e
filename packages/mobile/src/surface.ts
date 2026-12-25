@@ -949,7 +949,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const session = this.driving?.session;
     if (session === undefined || this.device === undefined) return undefined;
     if (this.options.platform !== 'ios' || this.hostPlatform !== 'darwin' || !this.isOnThisHost(this.device)) return undefined;
-    const open = await listSessions(this.requireClient(), signal).catch(() => []);
+    const client = this.requireClient();
+    const open = await listSessions(client, signal).catch(() => []);
+    if (this.client !== client) throw invalidState('the handle has closed');
     const found = matchSession(session, open);
     return found?.kind === 'simulator' ? found : undefined;
   }

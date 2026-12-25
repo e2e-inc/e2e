@@ -180,6 +180,28 @@ describe('context.clearLocation', () => {
   });
 
   it.each([
+    { name: 'the session', list: [{ name: 'mine', device: { platform: 'ios', id: UDID, kind: 'simulator' } }] },
+    { name: 'no session', list: [] },
+  ])('sends nothing when its lookup returns $name after the worker was disposed', async ({ list }) => {
+    const { runner, calls } = scripted();
+    const h = await opened(runner);
+    const started = deferred();
+    const listed = deferred();
+    h.fake.respond('sessions.list', async () => {
+      started.resolve();
+      await listed.promise;
+      return list;
+    });
+    const pending = h.surface.clearLocation(new AbortController().signal);
+    await started.promise;
+    await h.worker.dispose(cleanup());
+    listed.resolve();
+    await expect(pending).rejects.toThrow('the handle has closed');
+    expect(calls).toEqual([]);
+    expect(settings(h)).toEqual([]);
+  });
+
+  it.each([
     { name: 'a physical iPhone', listed: { kind: 'device' } },
     { name: 'an Android emulator', listed: { platform: 'android', kind: 'emulator' } },
     { name: 'a host without simulators', listed: {}, host: 'linux' },
