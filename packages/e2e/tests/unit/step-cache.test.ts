@@ -1442,16 +1442,21 @@ describe('destination path settling', () => {
   it('allows an issued number in a verified mobile title only on the recorded app', async () => {
     const endPath = 'com.example / Order #4821';
     const details: SemanticNode = { ref: { id: 'details', revision: 'r1' }, role: 'heading', name: 'Details', text: 'Details' };
-    const replay = (path: string, text: string, startPath = 'com.example / Cart', named = false) => makeSession(
+    const replay = (path: string, text: string, startPath = 'com.example / Cart', slot?: 'name' | 'text') => makeSession(
       entryContext({
         startPath,
         endPath,
-        verify: [{ role: 'heading', ...(named && { name: 'Order #{integer}' }), check: 'pattern', expected: 'Order #{integer}' }],
+        verify: [{
+          ...(slot === 'text' ? { text: 'Order #{integer}' } : { role: 'heading', ...(slot && { name: 'Order #{integer}' }) }),
+          check: 'pattern',
+          expected: 'Order #{integer}',
+        }],
       }),
-      makeHost([startPath, path], [[], named ? [{ ...savedMarker, role: 'heading', name: text, text }, details] : [{ ...savedMarker, role: 'heading', text }]]),
+      makeHost([startPath, path], [[], slot ? [{ ...savedMarker, role: 'heading', name: text, text }, details] : [{ ...savedMarker, role: 'heading', text }]]),
     ).begin();
     expect(await replay('com.example / Order #4822', 'Order #4822')).toMatchObject({ status: 'passed' });
-    expect(await replay('com.example / Order #4822', 'Order #4822', undefined, true)).toMatchObject({ status: 'passed' });
+    expect(await replay('com.example / Order #4822', 'Order #4822', undefined, 'name')).toMatchObject({ status: 'passed' });
+    expect(await replay('com.example / Order #4822', 'Order #4822', undefined, 'text')).toMatchObject({ status: 'passed' });
     expect(await replay('com.other / Order #4822', 'Order #4822')).toBeUndefined();
     expect(await replay('com.example / Order #4822', 'Order #4822', endPath)).toBeUndefined();
     expect(await replay('com.example / Order #4822', 'Order #4823')).toBeUndefined();

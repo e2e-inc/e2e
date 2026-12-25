@@ -797,7 +797,13 @@ function destinationMatches(trace: Destination, live: string | undefined, nodes?
   return trace.verify.some((check) =>
     check.check === 'pattern' && check.expected?.includes('{integer}') &&
     matchesPattern(check.expected, recorded.slice(split + 3)) && matchesPattern(check.expected, title) &&
-    (!nodes || checksHold([{ ...check, ...(matchesPattern(check.name ?? '', title) && { name: title }), check: 'exact', expected: title }], [...nodes.values()])));
+    (!nodes || checksHold([{
+      ...check,
+      ...(matchesPattern(check.name ?? '', title) && { name: title }),
+      ...(matchesPattern(check.text ?? '', title) && { text: title }),
+      check: 'exact',
+      expected: title,
+    }], [...nodes.values()])));
 }
 
 function targetedAlert(screen: SemanticScreen, target?: TraceTargetDescriptor) {
