@@ -1259,6 +1259,41 @@ describe('StepTraceSession', () => {
     expect(session.verifyOnly).toBe(verifyOnly);
   });
 
+  it.each([
+    { cache: 'hands the step over', strict: false, code: 'STEP_TIMEOUT', staged: [{ kind: 'decided', outcome: 'kept' }] },
+    { cache: 'is strict', strict: true, code: 'REPLAY_STALE', staged: [] },
+  ])('keeps the recording and reports $code when the deadline passes at an alert stop between two actions and the cache $cache', async ({ strict, code, staged }) => {
+    const review: SemanticNode = { ref: { id: 'review', revision: 'r1' }, role: 'button', name: 'Review' };
+    const pay: SemanticNode = { ref: { id: 'pay', revision: 'r1' }, role: 'button', name: 'Pay' };
+    const alert: SemanticNode = { ref: { id: 'toast', revision: 'r1' }, role: 'alert', text: 'Card declined' };
+    const context = entryContext({
+      startPath: '/cart',
+      endPath: '/cart',
+      actions: [
+        { name: 'tap', summary: 'tap Review', target: { role: 'button', name: 'Review' } },
+        { name: 'tap', summary: 'tap Pay', target: { role: 'button', name: 'Pay' } },
+      ],
+    });
+    let tapped = false;
+    let alerted = false;
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const session = makeSession(strict ? { ...context, mode: 'read-only', strict: { advice: 're-record it', recordAdvice: 'record it' } } : context, {
+      ...makeHost([]),
+      observe: async () => {
+        if (alerted) throw new AgentError('STEP_TIMEOUT', 'the step ran out of time');
+        alerted = tapped;
+        return { kind: 'semantic', nodes: nodeMap(tapped ? [alert, pay] : [review]), viewport: { width: 1280, height: 720 }, path: '/cart' };
+      },
+      actions: { tap: async () => { tapped = true; } } as unknown as ExecutorActions,
+      remainingMs: () => 5000,
+    });
+    await expect(session.begin()).rejects.toMatchObject({ code });
+    await session.conclude('failed', undefined);
+    expect(session.cacheInfo).toMatchObject({ reason: 'end-mismatch', replayedActions: 1 });
+    expect(context.staged).toMatchObject(staged);
+  });
+
   it('measures evidence from the page a recorded navigate opened, for both targeted and free follow-up actions', async () => {
     const home: SemanticNode = { ref: { id: 'h', revision: 'r1' }, role: 'heading', name: 'Home' };
     const off: SemanticNode = { ref: { id: 's', revision: 'r1' }, role: 'switch', name: 'Email alerts' };
