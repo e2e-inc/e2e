@@ -265,10 +265,9 @@ of Firefox or WebKit, or another compatible browser such as
 web({ connect: { cdpEndpoint: async () => 'ws://127.0.0.1:9222' } });
 ```
 
-A remote WebKit build must support named isolated worlds and pass closed
-shadow roots from the page to the isolated world through
-`FocusEvent.relatedTarget`. Locators and password masking rely on this.
-Installing WebKit locally does not update a remote endpoint.
+For locators and password masking inside [closed shadow roots](#shadow-dom),
+run a compatible WebKit build on the remote endpoint. Installing WebKit
+locally does not update that endpoint.
 
 `reconnectEndpoint` opts into a persistent context; see
 [Recovering a CDP transport](#recovering-a-cdp-transport).
