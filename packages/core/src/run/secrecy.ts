@@ -312,12 +312,9 @@ export function shareLaunchSecrets(secrets: ResolvedConfig['allSecrets']): () =>
 
 const sharingByLedger = new WeakMap<SecretLedger, Sharing>();
 
-const runSecretsByLedger = new WeakMap<SecretLedger, RunSecrets>();
-
 function learn(ledger: SecretLedger, name: string, value: string): void {
   if (ledger.register(name, value)) sharingByLedger.get(ledger)?.add(name, value);
   processSecrets.register(name, value);
-  runSecretsByLedger.get(ledger)?.keep(name, value);
 }
 
 export async function resolveSecretValue(
@@ -335,6 +332,7 @@ export async function resolveSecretValue(
     );
   }
   learn(ledger, secret.name, plaintext);
+  runSecretsByConfig.get(store.allSecrets)?.keep(secret.name, plaintext);
   return plaintext;
 }
 
@@ -347,10 +345,8 @@ export function sessionLedger(
   let ledger = ledgerBySession.get(session);
   if (ledger === undefined) {
     const own = seedProcess(secrets);
-    const run = runSecretsByConfig.get(secrets);
-    ledger = new SecretLedger(own, run?.beside ?? processSecretsBeside);
+    ledger = new SecretLedger(own, runSecretsByConfig.get(secrets)?.beside ?? processSecretsBeside);
     sharingByLedger.set(ledger, launchSharing.get(secrets) ?? share(own));
-    if (run !== undefined) runSecretsByLedger.set(ledger, run);
     ledgerBySession.set(session, ledger);
   }
   return ledger;

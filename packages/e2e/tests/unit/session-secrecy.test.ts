@@ -155,6 +155,8 @@ describe('secrets shared by the sessions in one process', () => {
     await resolveSecretValue(appSecrets.get('token'), store, sessionLedger(third, config));
     releaseSessionLedger(third);
     expect(second.redact('minted-for-the-first-test-1187 then minted-for-the-third-test-2264')).toBe('minted-for-the-first-test-1187 then <secret:token>');
+    adoptSecrets(sessionLedger(newSession(), config), [['token', 'minted-for-the-first-test-1187']]);
+    expect(second.redact('minted-for-the-third-test-2264')).toBe('<secret:token>');
   });
 
   it('shares what a session learned with the sessions beside it, opened before or after, until the session ends', () => {
