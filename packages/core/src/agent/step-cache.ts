@@ -1,4 +1,4 @@
-import { alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
+import { alertDigest, bindRowChecks, checkFailure, checksHold, isSecretField, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
@@ -282,7 +282,7 @@ export class StepTraceSession {
       if (check === 'count' || check === 'hidden') return rejected(index, 'names a node, but hidden and count need a locator: testId, role or text');
       const node = nodes.get(id.replace(/^#/u, ''));
       if (!node || node.states?.hidden) return rejected(index, 'names a node that is not on the current screen');
-      if (node.states?.secure || (node.inputPurpose && node.inputPurpose !== 'none')) return rejected(index, 'names a password or autofill field, which a recording cannot check');
+      if (isSecretField(node)) return rejected(index, 'names a password or other secret field, which a recording cannot check');
       const locator = locateResult(node, check, nodes, parents);
       return typeof locator === 'string' ? rejected(index, locator) : { ...locator, check, ...(expected === undefined ? {} : { expected }) };
     }), { exempt: this.exempt, invalid: (problem) => { problems.push(problem); } });

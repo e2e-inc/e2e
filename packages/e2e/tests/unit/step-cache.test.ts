@@ -619,6 +619,20 @@ describe('StepTraceSession', () => {
     expect(session.cacheInfo?.detail).toContain('heading');
   });
 
+  it('records a value check picked on a username field and refuses one picked on a password field', async () => {
+    const field = (name: string, inputPurpose: NonNullable<SemanticNode['inputPurpose']>, value: string): SemanticNode => ({ ref: { id: name, revision: 'r1' }, role: 'textbox', name, inputPurpose, value });
+    const cache = fakeContext(noEntry.store.read);
+    const filled = [field('Username', 'username', 'ada'), field('Password', 'password', 'correct-horse')];
+    const host = makeHost(['/login', '/login'], [[field('Username', 'username', ''), field('Password', 'password', '')], filled]);
+    let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
+    const session = makeSession(cache, { ...host, latest: () => latest });
+    await session.begin();
+    session.record({ name: 'typeText', value: 'ada', replace: false });
+    latest = await host.observe('raw');
+    expect(session.recordChecks([{ node: 'Password', check: 'value', expected: 'correct-horse' }])).toMatch(/^verify\[0\] /u);
+    expect(session.recordChecks([{ node: 'Username', check: 'value', expected: 'ada' }])).toEqual([{ role: 'textbox', name: 'Username', check: 'value', expected: 'ada' }]);
+  });
+
   it('does not record a submit that the agent verified only by the value it typed', async () => {
     const email: SemanticNode = { ref: { id: 'email', revision: 'r1' }, role: 'textbox', name: 'Email', value: 'a@b.c' };
     const cache = fakeContext(noEntry.store.read);
