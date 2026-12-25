@@ -309,6 +309,7 @@ export function lostStepValue(
   const worded = (checks: readonly ReplayCheck[]) => checks.filter(({ check }) => check !== 'count');
   const shown = ({ expected, name, text, withinLabel }: ReplayCheck) => [expected, name, text, withinLabel].filter((part) => part !== undefined).join(' ');
   const said = ({ expected, name, text }: ReplayCheck) => expected ?? text ?? name ?? '';
+  const quoted = (check: ReplayCheck) => [said(check), check.withinLabel].filter(Boolean).join(' in ');
   for (const prior of worded(recorded)) {
     const after = worded(next).filter(({ check }) => check !== 'hidden' || prior.check === 'hidden');
     const located = after.filter((check) => LOCATOR_FIELDS.every((field) => check[field] === prior[field]));
@@ -318,8 +319,8 @@ export function lostStepValue(
     const [replacement] = same;
     const lost = replacement === undefined
       ? 'these checks do not'
-      : `its replacement "${said(replacement)}" does not. Fail the step if that is the value the step names, or leave this check out if it is an unrelated number`;
-    return `the step names ${dropped}, which the recorded check "${said(prior)}" showed and ${lost}`;
+      : `its replacement "${quoted(replacement)}" does not. Fail the step if that is the value the step names, or leave this check out if it is an unrelated number`;
+    return `the step names ${dropped}, which the recorded check "${quoted(prior)}" showed and ${lost}`;
   }
   return undefined;
 }
