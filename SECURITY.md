@@ -76,8 +76,9 @@ its own observation (an unresolved handle, a secure sink, an editable node
 with a compatible purpose, no control transfer since); the
 model never sees or picks the value. Screenshots mask secure fields only, so
 a value the app shows anywhere else, a secret filled into a plain input
-included, is in the pixels the model gets. A text download (`.txt`,
-`.csv`, `.json`, `.html`) is rewritten before it is registered or stored, every secret value becoming
+included, is in the pixels the model gets. A text download (`.css`,
+`.csv`, `.htm`, `.html`, `.ics`, `.js`, `.json`, `.jsonl`, `.log`, `.md`, `.ndjson`,
+`.rtf`, `.svg`, `.tsv`, `.txt`, `.vcf`, `.xml`, `.yaml`, `.yml`) is rewritten before it is registered or stored, every secret value becoming
 `<secret:name>`; any other download is kept as served and marked
 `incomplete`. Sessions are per-run, target-bound, encrypted
 with a memory-only key, and deleted at cleanup.
@@ -95,6 +96,15 @@ Register any sensitive value that can appear in a URL path or error body as a
 `Secret`. Setting `trace: 'off'` disables response body capture and 2xx/3xx step
 network events; failed requests and 4xx/5xx responses still record their
 stripped URL path in `appLog` (`report.json`).
+
+During `e2e explore`, the built-in `read_app_log` tool sends the model only
+the attempt's non-`traceOnly` errors and warnings (no `console.log` entries,
+no response bodies, and network URLs stripped of userinfo, query strings, and
+fragments). Each line passes through fragment- and cut-aware secret redaction
+before it reaches the model, where it is quoted as untrusted evidence.
+`read_app_log` is refused for `file:` apps, and `@e2e-dev/electron` drops
+page-authored console and uncaught-error events from windows showing local
+`file:` pages outside the app directory (renderer crashes are still reported).
 
 A `Blob` from `@e2e-dev/core`'s `context.storage.get()` is plaintext, an
 accepted trade-off: a program holds its own storage. Its facts live
@@ -137,8 +147,7 @@ its `app: { service }` yields), its registrable domain, are
 dropped from observations. The browser engine's `app.headers` and
 `app.basicAuth` are scoped tighter, to the exact origin of `app.url` plus the
 origins `app.credentialOrigins` lists. `app.headers` stay on a request's
-redirects to any origin, and WebKit answers a basic-auth challenge from any
-origin when an allowed origin is on a default port or an IPv6 host.
+redirects to any origin.
 `app.basicAuth.password` is a plain string of at least 6 characters (an unset
 or empty password fails with `INVALID_CONFIG` when that target starts).
 `web()` registers it, and the base64 `username:password` value with and
@@ -214,9 +223,11 @@ full list, integrations and reporters included, is under
   only; deterministic suites make no model calls, and cached steps replay
   without one)
 - readiness probes against the `server()` services the runner starts
-- Playwright browser downloads, once, when Chromium is missing
+- Chrome for Testing at `storage.googleapis.com` for missing Chromium builds
+- `downloads.e2e.com` for missing standalone Firefox and WebKit `e2e-browser`
+  builds. The engine checks them against pinned SHA-256 hashes before installing
 - GitHub Releases for [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static/releases)
-  when recording video locally with `@e2e-dev/web` (Chromium) or
+  when recording video locally with `@e2e-dev/web` or
   `@e2e-dev/electron` if no suitable ffmpeg is available. The engine checks
   the archive against a pinned SHA-256 hash before installing it
 - the app under test, and whatever that app itself loads

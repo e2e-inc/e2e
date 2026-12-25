@@ -420,8 +420,8 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
 `clip` are for `expect(screen)` only: a locator compares its match's box. A
 match larger than the viewport is compared whole on an engine that captures
 `fullPage`, and only its part inside the viewport on the others or when the
-page is past the size the browser captures in one screenshot (32,767 pixels on
-a side in Firefox, 16,384 in Electron).
+page is past the size the browser captures in one screenshot (16,384 pixels on
+a side in Electron).
 
 | Property | Value |
 | --- | --- |
@@ -451,6 +451,7 @@ a side in Firefox, 16,384 in Electron).
 | `maxDiffPixelRatio` | `number` | `0` |
 | `scale` | `'css' \| 'device'` | `'css'` |
 | `mask` | `readonly Locator[]` | - |
+| `maskRegions` | `readonly { x, y, width, height }[]` | - |
 | `maskColor` | `string` | `#ff00ff` |
 | `timeout` | `number` | `config.expect.timeout` |
 | `fullPage` | `boolean` | `false` |
@@ -473,7 +474,9 @@ a side in Firefox, 16,384 in Electron).
   changes from run to run. On the web and Electron, a hidden match that keeps
   its box, such as one under `visibility: hidden`, is painted over too, unless
   it is inside a frame: there a hidden frame hides it, and nothing is painted.
-- `maskColor` is the color of the `mask` boxes, as `#rrggbb`.
+- `maskRegions` lists rectangles painted over beside the `mask` boxes, for
+  content no locator reaches, such as part of a canvas.
+- `maskColor` is the color of the `mask` boxes and `maskRegions`, as `#rrggbb`.
 - `timeout` is the assertion budget in milliseconds.
 
 The options type is `ScreenshotOptions`.
@@ -488,6 +491,21 @@ The options type is `ScreenshotOptions`.
   outside the screenshot is left out. A clip with nothing of the viewport
   inside it is `INVALID_ARGUMENT` at once; one past the end of the page is
   retried until the timeout, since the page may still grow.
+- `maskRegions` are measured the way `clip` is: in the same unit at either
+  `scale`, from the viewport's top-left corner, or from the page's with
+  `fullPage`. They are never measured from the clip's corner or the locator's
+  box, so one region masks the same spot whatever the call keeps. Each region
+  needs finite numbers and a width and height above 0, or the call is
+  `INVALID_ARGUMENT` before the screen is read. The part of a region outside
+  the kept image is left out, and a region with nothing inside it paints
+  nothing.
+- On a locator, a region stays at its viewport coordinates after the match
+  is scrolled into view, so where it falls inside the match depends on the
+  viewport's size and the content above the match. A `mask` locator stays on
+  its node wherever it sits.
+- The engine masks secure fields before any `clip`, `mask`, or `maskRegions`
+  applies. A region over a secure field doesn't replace that: when the engine
+  can't prove every secure field is masked, the call is still `POLICY_DENIED`.
 
 </Fold>
 
@@ -588,7 +606,8 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
 - Primitives compare with `Object.is`, so `NaN` equals `NaN` and `0` does not
   equal `-0`.
 - Arrays and plain objects compare by their contents, `Date` by time,
-  `RegExp` by source and flags, `Map` and `Set` by their entries. Each entry must match
+  `RegExp` by source and flags, `ArrayBuffer` by its bytes, `DataView` by the
+  bytes in its view, `Map` and `Set` by their entries. Each entry must match
   a distinct entry in the other collection, in any order. A `Map` or `Set`
   subclass can equal its base type when their entries match.
 - A property whose value is `undefined` is treated as absent, and a sparse
@@ -629,6 +648,8 @@ expect(order).toMatchObject({ customer: { name: 'Ada' }, lines: [{ sku: 'a' }, {
   element, each element again as a subset.
 - A `RegExp` in `expected` matches another `RegExp` with the same source
   and flags. To test a string, use `expect.stringMatching(/^paid$/)`.
+- An `ArrayBuffer` or `DataView` in `expected` matches the same type with the
+  same bytes, not `null` or another object.
 - Both sides must be objects; a primitive on either side is refused.
 
 #### `toBeTruthy` and `toBeFalsy`
@@ -983,8 +1004,10 @@ ASSERTION_FAILED: 2 soft assertions failed
 <Note>
 Outside a test body there is nothing to keep a failure for, so `expect.soft`
 throws at once like `expect`: in a standalone script, and in an `afterEach`
-hook, which runs after the soft failures have been settled. There is no
-`expect.soft.poll`; `expect.poll` has its own timeout to fail on.
+hook, which runs after the soft failures have been settled. A soft failure
+from code a test body left running after it timed out is dropped: that test
+already has its verdict, and the test running then is not charged with it.
+There is no `expect.soft.poll`; `expect.poll` has its own timeout to fail on.
 </Note>
 
 ### Polling a value

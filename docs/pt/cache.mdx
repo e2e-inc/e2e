@@ -36,6 +36,9 @@ nenhuma mudança visível na UI.
 Sempre termine um teste com uma asserção. No modo `read-write`, o e2e só salva
 as gravações de `agent.act` no fim de um teste se uma verificação posterior
 passou. Uma verificação no fim confirma todo `agent.act` concluído antes dela.
+A exceção é um [`expect.soft`](/reference/expect#soft-assertions) que falha:
+uma verificação posterior que passa não confirma os passos que ainda não
+tinham sido verificados quando a asserção suave falhou.
 
 ```ts title="tests/cart.e2e.ts"
 import { expect, test } from 'e2e';
@@ -95,7 +98,7 @@ conjunto de parâmetros e um agente. Um cache miss acontece se você:
   teste,
 - mudar o texto da instrução ou um parâmetro comum,
 - trocar para outro agente ou mudar o `context` / `agentContext` dele,
-- trocar de engine, ou mudar o `projectId` ou a `identity` ou o `environment`
+- trocar de engine, ou mudar o `projectId` ou a `appIdentity` ou o `environment`
   do alvo.
 
 Trocar de modelo ou atualizar a engine **não** invalida o seu cache.
@@ -109,20 +112,17 @@ lugar durante o replay:
 import { unique } from 'e2e';
 
 const name = `E2E ${Date.now()} Company`;
-await agent.act('create a company named {name}', { params: { name: unique(name) } });
+await agent.act('Enter {name} and tap Create company', { params: { name: unique(name) } });
 await expect(screen.getByRole('heading', { name })).toBeVisible();
 ```
 
-Use `unique()` para dados que o fluxo insere ou exibe, e parâmetros comuns
-para valores que mudam o ramo do fluxo (como o nome de um plano). Não
-reutilize um valor `unique()` dentro do valor de outro parâmetro, senão o e2e
-pula a gravação desse passo. Para saber como `unique()` corresponde na saída
-de uma ferramenta do projeto somente leitura, veja
-[Execuções em cache](/tools#cached-runs).
+Use `unique()` para valores que você insere em campos. Use parâmetros comuns
+para escolhas e alvos, para que um novo plano ou linha gere uma nova gravação.
+Veja os [limites dos valores de entrada novos](/reference/agent#unique).
 
-Para URLs de preview que mudam a cada deploy, defina um
-[`identity`](/reference/config#appidentity) estável no alvo. Para reusar
-gravações feitas em `localhost`, use a mesma identidade localmente e defina
+Para URLs de preview que mudam a cada deploy, defina uma
+[`appIdentity`](/reference/config#appidentity) estável no alvo. Para reutilizar
+gravações feitas em `localhost`, use a mesma `appIdentity` localmente e defina
 [`environment`](/reference/config#environment) como `'test'` no preview.
 Se as duas execuções compartilham um cache, use
 [`cache: 'read-only'`](#modes) no preview para que ele não possa sobrescrever
@@ -188,8 +188,8 @@ rota, enquanto `?tab=notes` e `?tab=billing`, ou `/products/a` e
 `/products/b`, são tratadas como rotas diferentes.
 
 Páginas na própria origem do seu app são comparadas só pelo caminho, então as
-gravações funcionam entre URLs de preview que compartilham uma `identity` e um
-`environment`.
+gravações funcionam entre URLs de preview que compartilham uma `appIdentity`
+e um `environment`.
 </Accordion>
 
 <Accordion title="Como a verificação final confere a tela">
@@ -232,7 +232,7 @@ passo, em toda execução, até o passo mudar:
 | --- | --- | --- |
 | `no-entry` | Nenhuma gravação corresponde a este passo e aos parâmetros dele. | A próxima execução verificada que passar vai gravá-lo. |
 | `retry` | Novas tentativas rodam ao vivo (a menos que `--strict-cache` esteja ligado). | Nada. |
-| `invalid-entry` | A gravação está ilegível, é grande demais ou é de um schema incompatível. | Rode `npx e2e cache clear`. |
+| `invalid-entry` | A gravação está ilegível, é incompatível ou não pode usar os valores de entrada atuais com segurança. | Confira o detalhe do passo. Para um conflito de `unique()`, use valores de campo distintos e parâmetros comuns para os alvos. Limpe gravações ilegíveis com `npx e2e cache clear`. |
 | `truncated` | A gravação atingiu um limite de tamanho ou de ações ([veja abaixo](#limits-and-gaps)). | Divida o passo em objetivos menores, ou passe os segredos como referências `Secret`. |
 | `wrong-context` | O app começou em uma rota diferente da gravada. | Abra a mesma tela antes do passo. |
 | `target-not-found` | Um controle gravado não apareceu em 15 segundos. Para um toque, hover ou arrasto em um ponto gravado, isso inclui um controle que continuou oculto ou fora do viewport. | Se a UI mudou, a próxima execução que passar atualiza o cache. Dê rótulos aos controles sem nome ou coloque-os em contêineres com nome. |

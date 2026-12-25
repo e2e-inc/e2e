@@ -649,7 +649,7 @@ test('blocked setup', () => test.setTimeout(10_000));
       const modelCalls = loopCalls.length;
       expect(modelCalls).toBeGreaterThan(before);
       expect(loopCalls[before]!.prompt).toContain('Test: increments the counter');
-      expect(entriesFor(project, counter.title)).toHaveLength(1);
+      expect(await entriesFor(project, counter.title)).toHaveLength(1);
 
       expect((await sessions.open({ test: 'tests/flows.e2e.ts' })).text).toMatch(/^Test "increments the counter" \(tests\/flows\.e2e\.ts:\d+\) passed/);
       await sessions.close('done');
@@ -683,6 +683,26 @@ test('blocked setup', () => test.setTimeout(10_000));
       const executorDraftText = executorDraft.content.find((part) => part.type === 'text')?.text ?? '';
       expect(executorDraft.isError, executorDraftText).toBeUndefined();
       expect(executorDraftText).toContain('Prefer agent.act for user flows');
+    });
+  });
+
+  describe('a soft check and the replay cache', () => {
+    const counter = FLOWS.find((flow) => flow.title === 'increments the counter')!;
+    let project: FixtureProject;
+
+    afterAll(() => {
+      project?.cleanup();
+    });
+
+    it('records no step a soft check failed on, although a later check passed', async () => {
+      const body = `  await agent.act('increment the counter twice');
+  await expect.soft(screen.getByRole('status', { name: 'Counter' })).toHaveText('3', { timeout: 500 });
+  await expect(screen.getByRole('status', { name: 'Counter' })).toBeVisible();`;
+      project = createProject({ 'tests/flows.e2e.ts': flowsSuite([{ ...counter, body }], 'record') });
+      const sessions = inProcessHost(project, cacheConfig(flowsModel([counter])));
+      expect((await sessions.open({ test: 'tests/flows.e2e.ts' })).text).toContain('ASSERTION_FAILED');
+      await sessions.close('done');
+      expect(await entriesFor(project, counter.title)).toHaveLength(0);
     });
   });
 

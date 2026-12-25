@@ -636,6 +636,7 @@ describe('soft failure then skip', () => {
         'tests/broken.e2e.ts': `import { missing } from './not-written-yet.ts';\nimport { test } from 'e2e';\n\ntest('never collected', async () => { missing(); });\n`,
         'tests/invalid.e2e.ts': `import { test } from 'e2e';\n\ntest('no body', 'not a function' as never);\n`,
         'tests/duplicate.e2e.ts': `import { test } from 'e2e';\n\ntest('twice', async () => {});\ntest('twice', async () => {});\n`,
+        'tests/unknown-target.e2e.ts': `import { test } from 'e2e';\n\ntest('pays', { targets: ['ios'] }, async () => {});\n`,
       };
       const notices: string[] = [];
       const narrowed = await runProject(files, {
@@ -647,6 +648,7 @@ describe('soft failure then skip', () => {
         expect.stringMatching(/^warning: skipped tests\/broken\.e2e\.ts, which no positional selected and which failed to collect: Cannot find module .*not-written-yet\.ts/),
         expect.stringMatching(/^warning: skipped tests\/duplicate\.e2e\.ts, which no positional selected and which failed to collect: duplicate title path twice/),
         expect.stringMatching(/^warning: skipped tests\/invalid\.e2e\.ts, which no positional selected and which failed to collect: test body function is required$/),
+        expect.stringMatching(/^warning: skipped tests\/unknown-target\.e2e\.ts, which no positional selected and which failed to collect: test "pays" in tests\/unknown-target\.e2e\.ts names target "ios", which targets does not define/),
       ]);
       narrowed.project.cleanup();
 
@@ -1638,6 +1640,39 @@ test('fails', async () => {
       const fourth = await runExisting(project, { runOptions: { lastFailed: true } });
       expect(fourth.exitCode).toBe(2);
       expect(fourth.report.run.errors.map((error) => error.code)).toEqual(['NO_TESTS']);
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it(
+    '--last-failed runs every test again after a rejection no test carries, and stays red while it comes back',
+    async () => {
+      const leaking = `import { test } from 'e2e';
+test('leaves a promise behind', async () => {});
+test.afterAll(() => { void Promise.reject(new Error('order was not saved')); });
+`;
+      const failing = `import { test } from 'e2e';\ntest('fails', async () => { throw new Error('broken'); });\n`;
+      const project = createProject({
+        'tests/a.e2e.ts': leaking,
+        'tests/b.e2e.ts': failing,
+        'e2e.config.ts': workerFakeConfigSource(1),
+      });
+      const ran = (outcome: RunOutcome) => outcome.results.filter((result) => result.selected).map((result) => result.test.title).toSorted();
+      const codes = (outcome: RunOutcome) => outcome.report.run.errors.map((error) => error.code);
+
+      expect(codes(await runExistingWithConfigFile(project, {}))).toEqual(['UNHANDLED_REJECTION']);
+      writeFileSync(path.join(project.dir, 'tests', 'b.e2e.ts'), failing.replace(`throw new Error('broken');`, ''));
+
+      const again = await runExistingWithConfigFile(project, { runOptions: { lastFailed: true } });
+      expect(ran(again)).toEqual(['fails', 'leaves a promise behind']);
+      expect(codes(again)).toEqual(['UNHANDLED_REJECTION']);
+      expect(again.exitCode).toBe(1);
+
+      writeFileSync(path.join(project.dir, 'tests', 'a.e2e.ts'), leaking.replace(`void Promise.reject(new Error('order was not saved'));`, ''));
+      const gone = await runExistingWithConfigFile(project, { runOptions: { lastFailed: true } });
+      expect(ran(gone)).toEqual(['fails', 'leaves a promise behind']);
+      expect(gone.exitCode).toBe(0);
       project.cleanup();
     },
     120_000,

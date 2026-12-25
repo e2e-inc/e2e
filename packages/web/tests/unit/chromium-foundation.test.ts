@@ -11,7 +11,7 @@ import { Connection, pipeTransport, ProtocolError, type Transport } from '../../
 import { Keyboard, Mouse } from '../../src/chromium/cdp/input.ts';
 import { openCdpSocket } from '../../src/chromium/cdp/socket.ts';
 import { consoleText, exceptionEvent } from '../../src/chromium/console-text.ts';
-import { CLOCK_INIT_SCRIPT, clockControl } from '../../src/chromium/in-page/clock.ts';
+import { clockControl } from '../../src/chromium/in-page/clock.ts';
 import { connectChromium, launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
 import { ChromiumConnection } from '../../src/chromium/shared-browser.ts';
 import { importStorageState } from '../../src/chromium/storage.ts';
@@ -100,7 +100,7 @@ describe('flat CDP sessions', () => {
 describe('Chromium debugging pipe', () => {
   it('reads split CBOR envelopes, non-ASCII strings, and multiple frames in one chunk', () => {
     const input = new PassThrough();
-    const transport = pipeTransport(input, new PassThrough());
+    const transport = pipeTransport(input, new PassThrough(), 'cbor');
     const messages: unknown[] = [];
     transport.onMessage((message) => messages.push(message));
     const first = encodeCborMessage({
@@ -140,7 +140,7 @@ describe('Chromium debugging pipe', () => {
         release = done;
       },
     });
-    const transport = pipeTransport(new PassThrough(), output);
+    const transport = pipeTransport(new PassThrough(), output, 'cbor');
     for (const id of [1, 2, 3]) transport.send({ id, method: 'Browser.getVersion', params: {} });
     expect(sent).toHaveLength(1);
     release!();
@@ -153,7 +153,7 @@ describe('Chromium debugging pipe', () => {
   it.each(['input', 'output'])('rejects pending work once on %s failure', async (side) => {
     const input = new PassThrough();
     const output = new PassThrough();
-    const connection = new Connection(pipeTransport(input, output));
+    const connection = new Connection(pipeTransport(input, output, 'cbor'));
     const closed = vi.fn();
     connection.onClose(closed);
     const pending = connection.root.send('Browser.getVersion');
@@ -165,7 +165,7 @@ describe('Chromium debugging pipe', () => {
 
   it('closes the connection on a malformed CBOR envelope header', async () => {
     const input = new PassThrough();
-    const connection = new Connection(pipeTransport(input, new PassThrough()));
+    const connection = new Connection(pipeTransport(input, new PassThrough(), 'cbor'));
     const pending = connection.root.send('Browser.getVersion');
     input.write(Buffer.from('not-cbor'));
     await expect(pending).rejects.toThrow('connection closed');
@@ -272,12 +272,12 @@ describe('shared Chromium browser', () => {
     const pending = new Promise<LaunchedChromium>((resolve) => { release = resolve; });
     const close = vi.fn(async () => connection.close());
     const open = vi.fn((_signal: AbortSignal) => pending);
-    const browser = { connection, version: '1', close, isConnected: () => !connection.isClosed(), onDisconnect: () => () => {} };
+    const browser = { connection, browser: 'chromium' as const, version: '1', close, isConnected: () => !connection.isClosed(), onDisconnect: () => () => {} };
     return { open, close, browser, finish: () => release(browser) };
   }
 
   it('keeps the launch alive when the first caller cancels', async () => {
-    const shared = new ChromiumConnection();
+    const shared = new ChromiumConnection(null);
     const first = new AbortController();
     const { open, finish, browser } = launch();
     const canceled = shared.acquire(open, first.signal);
@@ -293,7 +293,7 @@ describe('shared Chromium browser', () => {
   });
 
   it('shares disposal and waits for a late browser to close, including a close failure', async () => {
-    const shared = new ChromiumConnection();
+    const shared = new ChromiumConnection(null);
     const { open, finish, close } = launch();
     let fail!: (error: Error) => void;
     close.mockReturnValue(new Promise<void>((_, reject) => { fail = reject; }));
@@ -375,6 +375,38 @@ describe('browser connection', () => {
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();
       server.close();
+    }
+  });
+
+  it('tells the browsers apart by the product they answer with, and completes the Safari agent WebKit cuts short', async () => {
+    const short = 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+    let product = '';
+    let userAgent: string | undefined = short;
+    const sockets = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    sockets.on('connection', (socket) => socket.on('message', (raw) => {
+      const { id }: Command = JSON.parse(raw.toString());
+      socket.send(JSON.stringify({ id, result: { product, userAgent } }));
+    }));
+    await once(sockets, 'listening');
+    try {
+      const { port } = sockets.address() as { port: number };
+      const identified: unknown[] = [];
+      for (product of ['Firefox/161.0.1', 'WebKit/624.1.2', 'HeadlessChrome/159.0.1', 'Lightpanda/1.0']) {
+        const browser = await connectChromium({ endpoint: `ws://127.0.0.1:${port}/browser` }, { timeoutMs: 3_000 });
+        identified.push([browser.browser, browser.version, browser.userAgent]);
+        await browser.close();
+      }
+      expect(identified).toEqual([
+        ['firefox', '161.0.1', undefined], ['webkit', '624.1.2', `${short} Version/26.0 Safari/605.1.15`], ['chromium', '159.0.1', undefined], ['chromium', '1.0', undefined],
+      ]);
+      for ([product, userAgent] of [['WebKit/624.1.2', `${short} Version/18.0 Safari/605.1.15`], ['WebKit/624.1.2', undefined]] as const) {
+        const browser = await connectChromium({ endpoint: `ws://127.0.0.1:${port}/browser` }, { timeoutMs: 3_000 });
+        expect(browser.userAgent).toBeUndefined();
+        await browser.close();
+      }
+    } finally {
+      for (const socket of sockets.clients) socket.terminate();
+      sockets.close();
     }
   });
 
@@ -555,7 +587,7 @@ describe('CDP input', () => {
 function clockPage(now: () => number = () => 0) {
   const context = createContext({ MessageChannel, setTimeout, clearTimeout, requestAnimationFrame: setTimeout, cancelAnimationFrame: clearTimeout, performance: { now } });
   const read = (expression: string): unknown => runInContext(expression, context);
-  read(`globalThis.window = globalThis; ${CLOCK_INIT_SCRIPT}`);
+  read(`globalThis.window = globalThis; (${clockControl.toString()})();`);
   const apply = (method: string, ms: number) => read(`(${clockControl.toString()})(${JSON.stringify({ method, ms })})`);
   return { read, apply };
 }

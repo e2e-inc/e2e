@@ -270,7 +270,7 @@ export default {
 | --- | --- |
 | `INVALID_CONFIG` | At config load: an `app.url`, an `app.bundleId`, or `app.permissions`; neither `app.appPath` nor `executablePath`; or an `app.launchArguments` entry the engine owns (see [Launch arguments](#launch-arguments)). |
 | `INVALID_CONFIG` | When the worker starts: `app.appPath` does not name an app the binary can run. The message says what is wrong with the path. |
-| `APP_NOT_OPEN` | The app quit before it opened a window, or right after it opened its first one. The message quotes the last lines the app wrote to stderr; a line over 500 characters shows only its length. |
+| `APP_NOT_OPEN` | The app quit before it opened a window, or right after it opened its first one. The message quotes the last lines the app wrote to stderr; a line over 500 characters shows only its length, and so does a last line with no newline while another process still holds stderr open. |
 | `APP_NOT_OPEN` | No window loaded a page in the launch's time: the app opened none, its windows loaded nothing, or Electron never became ready. The message says which, and on macOS suggests `--use-mock-keychain` for an app that waits on a keychain prompt. |
 | `ENGINE_FAILURE` | The operating system refused to start the binary. |
 
@@ -973,6 +973,9 @@ through [`app.logs`](/reference/app#logs) and
 - When a window's renderer crashes, `app.errors` and that window's
   `screen.errors` add an entry with `name` set to `Crash`, `message` set to
   `a window's renderer crashed`, and an empty `stack`.
+- Windows showing a local `file:` page outside your app's directory don't
+  report page-authored console or uncaught-error events to `app.logs`,
+  `screen.logs`, or `app.errors`; renderer crashes are still reported.
 - Chromium's own messages, such as failed loads, and app dialogs appear in
   the test trace only.
 - A string over 100 characters inside a logged object or array appears as
@@ -997,8 +1000,10 @@ through [`app.logs`](/reference/app#logs) and
   [where redaction stops](/reference/security#where-redaction-stops).
 - **Local file boundary:** if a window navigates to a `file:` path outside
   your app's directory, the agent gets no observation, screenshots and
-  video frames of it are refused, and `context.screens()` lists it with an
-  empty title. The app's directory is what the main
+  video frames of it are refused, `context.screens()` lists it with an
+  empty title, and `app.logs`, `screen.logs`, and `app.errors` skip
+  page-authored console and uncaught-error events from it (renderer crashes
+  are still reported). The app's directory is what the main
   process reports, else `app.appPath`, else the directory or `.asar` archive
   of the first local page the app showed. When `app.appPath` names a main
   script, it is the script's package inside the project. When none is known,

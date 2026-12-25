@@ -24,7 +24,7 @@ describe('a tap', () => {
 
   it('taps a button far down a page in a zoomed window', async () => {
     const page = '<body style="margin:0"><div style="height:30000px"></div><button style="height:12px" onclick="document.querySelector(\'output\').textContent = \'Tapped\'">Far</button><output></output></body>';
-    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, width: 800, height: 600, webPreferences: { zoomFactor: 1.5 } }).loadURL(${JSON.stringify(dataUrl(page))}));`);
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, width: 800, height: 600, autoHideMenuBar: true, webPreferences: { zoomFactor: 1.5 } }).loadURL(${JSON.stringify(dataUrl(page))}));`);
     await context.app.open();
 
     await context.screen.getByRole('button').tap();
@@ -130,6 +130,24 @@ describe('check()', () => {
     await expect(screen.getByText('Saved')).toHaveCount(1);
 
     await expect(screen.getByRole('checkbox', 'Reset').check()).rejects.toThrow(/did not check it: it left the page unchecked/);
+  });
+
+  it('clicks nothing when the app sets the wanted state while the check waits for the box', async () => {
+    await using context = await launchApp(oneWindow('<body><label><input type="checkbox" disabled onchange="window.saved = this.checked">Notify</label></body>'));
+    await context.app.open();
+    const { screen } = context;
+    await screen.evaluate(() => {
+      setTimeout(() => {
+        const loaded = document.querySelector('input')!;
+        loaded.checked = true;
+        loaded.disabled = false;
+      }, 300);
+    });
+
+    await screen.getByRole('checkbox', 'Notify').check();
+
+    await expect(screen.getByRole('checkbox', 'Notify')).toBeChecked();
+    expect(await screen.evaluate(() => Reflect.get(window, 'saved') ?? null)).toBeNull();
   });
 });
 

@@ -327,11 +327,19 @@ To mark every test in a group, use [`describe.fail`](#describe-fail).
   API misuse such as `INVALID_ARGUMENT` still fail the test.
 - An expected failure is not retried. An unexpected pass is.
 - A skip wins over the mark.
+- When the test fails as expected, a read-write run keeps no recording of an
+  `agent.act` step after the last passing check. It
+  [saves none and evicts the one it had](/cache#when-a-recording-is-written),
+  so under [`--strict-cache`](/cache#fail-on-a-stale-recording) that step
+  fails the test with `REPLAY_MISSING`. Put a passing check between the step
+  and the expected failure. If the step itself is the expected failure, leave
+  the test out of the strict run.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A Promise or function condition inside a running test, its hooks, or its fixtures. |
 | `INVALID_ARGUMENT` | A truthy condition in a setup test, a serial group member, an `afterEach` hook, or a fixture teardown. |
+| `INVALID_ARGUMENT` | A call from code a test left running after it ended. |
 | `COLLECTION_ERROR` | The conditional form, outside a test body, or the `fail` option inside a serial group. |
 
 #### `test.setTimeout`
@@ -1155,16 +1163,16 @@ fixtures](#your-own-fixtures) are set up before the first `beforeEach`.
 #### `services`
 
 Values yielded by the config's [`services`](/reference/config#services), keyed
-by name. Each worker or `e2e mcp` session receives a copy of the data. Each
-yielded function becomes an async function that calls the original in the
-process that started the services (the runner or the `e2e mcp` server) and
-resolves to a copy of the result.
+by name. Each worker or live session (`e2e mcp` or `e2e session`) receives a
+copy of the data. Each yielded function becomes an async function that calls the
+original in the process that started the services (the runner, the `e2e mcp`
+server, or the `e2e session` daemon) and resolves to a copy of the result.
 
 ```ts
-import { expect, test as base } from 'e2e';
-import type config from '../e2e.config.ts';
+import { createTest, expect } from 'e2e';
+import config from '../e2e.config.ts';
 
-const test = base.extend<{}, {}, typeof config>();
+const test = createTest(config);
 
 test('signing up sends one welcome email', async ({ screen, services }) => {
   const inbox = await services.email.createInbox();
@@ -1183,9 +1191,11 @@ test('signing up sends one welcome email', async ({ screen, services }) => {
 All workers share one instance of each service, so a test can observe state
 created by other tests.
 
-A service with [`autoStart: false`](/reference/config#services) is only
-available on targets that list it in [`needs`](/reference/config#needs), and
-reads as `undefined` on all other targets.
+A service with [`autoStart: false`](/reference/config#autostart) is only
+available on targets that open it with
+[`app: { service }`](/reference/config#a-served-app) or list it in
+[`needs`](/reference/config#needs), and reads as `undefined` on all other
+targets.
 
 ```ts
 test('charges a card', { targets: ['shop'] }, async ({ services }) => {
