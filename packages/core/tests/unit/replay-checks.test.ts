@@ -132,7 +132,7 @@ describe('replay checks', () => {
     const labelled = speed('Download speed in Mbps', 'Download 3 Mbps');
     const locate = (picked: RedactedNode, expected: string) => {
       const nodes = new Map([...titles, picked].map((item) => [item.ref.id, item]));
-      const located = locateResult(picked, 'pattern', nodes, parentsOf(nodes), expected);
+      const located = locateResult(picked, 'pattern', nodes, parentsOf(nodes), { pattern: expected, named: true });
       return { ...(typeof located === 'string' ? undefined : located), check: 'pattern' as const, expected };
     };
     const plain = { role: 'status', check: 'pattern', expected: 'Download {positive} Mbps' } as const;
@@ -154,6 +154,20 @@ describe('replay checks', () => {
     expect(checkFailure([inRow], [server('Download 0 Mbps')], [server('Download 20 Mbps')])).toBeUndefined();
     expect(checkFailure([inRow], [server('Download 0 Mbps', 'Limit 50 Mbps')], [server('Download 20 Mbps')])).toBe('ambiguous-baseline');
     expect(checksHold([inRow], [server('Download 20 Mbps')])).toBe(true);
+  });
+
+  it('finds a generated number in plain text picked by node by the pattern its text follows', () => {
+    const cart = node('cart', { text: '2 items, $40.00' });
+    const note = (number: string) => node('note', { text: `Order #${number} confirmed` });
+    const expected = 'Order #{integer} confirmed';
+    const nodes = new Map([cart, note('48213')].map((item) => [item.ref.id, item]));
+    const locate = (picked: RedactedNode) => locateResult(picked, 'pattern', nodes, parentsOf(nodes), { pattern: expected, named: false });
+    const check = { text: expected, check: 'pattern', expected } as const;
+    expect(locate(note('48213'))).toEqual({ text: expected });
+    expect(locate(cart)).toBeTypeOf('string');
+    expect(checkFailure([check], [cart], [cart, note('48214')])).toBeUndefined();
+    expect(checkFailure([check], [cart, note('48213')], [cart, note('48214')])).toBe('already-showing');
+    expect(checkFailure([{ ...check, text: 'Order #{positive} confirmed' }], [cart], [cart, note('0')])).toBe('check 1 (pattern) failed');
   });
 
   it('resolves a named control inside one visible parent and requires an explicit unchecked state', () => {

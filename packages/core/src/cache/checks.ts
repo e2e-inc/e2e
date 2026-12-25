@@ -24,7 +24,7 @@ export interface ReplayCheck {
   readonly role?: string;
   /** Accessible name. Only valid with `role`. In a `pattern` check it can hold the slot too. */
   readonly name?: string;
-  /** Exact visible text of the element. */
+  /** Exact visible text of the element. In a `pattern` check it can hold the slot too. */
   readonly text?: string;
   /** Test ID of the one container to search in. */
   readonly withinTestId?: string;
@@ -51,10 +51,9 @@ function hasPatternLabel(pattern: string, text: string): boolean {
   return !!slot && actual.startsWith(slot.prefix) && actual.endsWith(slot.suffix);
 }
 
-function hasName(check: ReplayCheck, node: RedactedNode, follows = hasPatternLabel): boolean {
-  if (check.name === undefined) return true;
-  const name = node.name ?? '';
-  return normalizeText(name) === normalizeText(check.name) || (check.check === 'pattern' && follows(check.name, name));
+function reads(check: ReplayCheck, label: string | undefined, shown = '', follows = hasPatternLabel): boolean {
+  if (label === undefined) return true;
+  return normalizeText(shown) === normalizeText(label) || (check.check === 'pattern' && follows(label, shown));
 }
 
 export function matchesPattern(expected: string, text: string): boolean {
@@ -204,8 +203,8 @@ function candidates(check: ReplayCheck, nodes: readonly RedactedNode[], before =
   const matches = scope.filter((node) => {
     if (node.states?.hidden) return false;
     if (check.testId !== undefined) return node.testId === check.testId;
-    if (check.text !== undefined) return normalizeText(node.text ?? '') === normalizeText(check.text);
-    return node.role === check.role && hasName(check, node);
+    if (check.text !== undefined) return reads(check, check.text, node.text);
+    return node.role === check.role && reads(check, check.name, node.name);
   });
   if (check.withinLabel !== undefined) {
     if (!parent) return undefined;
@@ -255,7 +254,7 @@ function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting
     case 'value':
       return node.value === check.expected;
     case 'pattern':
-      return hasName(check, node, matchesPattern) && matchesPattern(check.expected ?? '', resultText(node));
+      return reads(check, check.name, node.name, matchesPattern) && reads(check, check.text, node.text, matchesPattern) && matchesPattern(check.expected ?? '', resultText(node));
     case 'exact':
     case 'contains': {
       const text = normalizeText(resultText(node));
