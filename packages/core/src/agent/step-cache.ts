@@ -100,6 +100,7 @@ const TOOL_STOPS: Readonly<Record<NonNullable<ReplayOutcome['toolStop']>['kind']
 };
 
 const STRICT_HANDS_OFF_NOTHING = 'cache.strict hands no step to the agent';
+const POINTED_NODE = 'pointed-node';
 
 export class StepTraceSession {
   private readonly host: StepCacheHost;
@@ -300,8 +301,7 @@ export class StepTraceSession {
       const node = pointedNode(item, nodes);
       if (!node) return [undefined, all];
       const { node: _id, ...predicate } = item;
-      const testId = node.ref.id;
-      return [read({ ...predicate, testId }), [{ ...node, testId }]];
+      return [read({ ...predicate, testId: POINTED_NODE }), [{ ...node, testId: POINTED_NODE }]];
     });
   }
 
