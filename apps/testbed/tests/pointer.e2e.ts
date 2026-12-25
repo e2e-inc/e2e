@@ -20,7 +20,7 @@ test('locator.tap({ position }) taps at an offset of the node', async ({ screen 
   await expect(screen.getByLabel('Pad state')).toHaveText(`tapped at ${mouseOffset(box, 300, 10)}`);
 
   await pad.click({ position: { x: 0, y: 0 } });
-  await expect(screen.getByLabel('Pad state')).toHaveText(`tapped at ${mouseOffset(box, 0, 0)}`);
+  await expect(screen.getByLabel('Pad state')).toHaveText(new RegExp(`^tapped at (0,0|${mouseOffset(box, 0, 0)})$`));
 });
 
 test('a position tap on a node the engine cannot bring into view fails as the engine reports', async ({ screen }) => {

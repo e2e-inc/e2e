@@ -56,6 +56,7 @@ jobs:
       packages: ${{ steps.plan.outputs.packages }}
       packages-browser: ${{ steps.plan.outputs.packages-browser }}
       testbed: ${{ steps.plan.outputs.testbed }}
+      testbed-browsers: ${{ steps.plan.outputs.testbed-browsers }}
       bun: ${{ steps.plan.outputs.bun }}
       install: ${{ steps.plan.outputs.install }}
       crates: ${{ steps.plan.outputs.crates }}
@@ -254,6 +255,44 @@ jobs:
         if: ${{ matrix.part == 2 }}
         run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/testbed -- --config e2e.touch.config.ts
 
+  # The built CLI on the playground app across the pinned e2e-browser engines
+  # (Firefox and WebKit). Runs in parallel with the Chromium testbed and test
+  # legs on pull requests, pushes to main, and compatibility runs; trimmed from
+  # the merge queue like the other platform-specific legs.
+  testbed-browsers:
+    name: testbed (${{ matrix.browser }}, ${{ matrix.shard }}/3)
+    needs: changes
+    if: ${{ needs.changes.outputs.testbed-browsers == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TURBO_CACHE: ${{ needs.changes.outputs.turbo-cache || 'local:rw' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, webkit]
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
+      - uses: ./.github/actions/node
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: ./.github/actions/workspace-install
+        with:
+          agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
+      - name: Install ${{ matrix.browser }}
+        uses: ./.github/actions/e2e-browser
+        with:
+          browsers: ${{ matrix.browser }}
+      - name: Testbed (${{ matrix.browser }}), shard ${{ matrix.shard }} of 3
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/testbed -- --config e2e.${{ matrix.browser }}.config.ts --shard ${{ matrix.shard }}/3
+
   test:
     needs: changes
     if: ${{ needs.changes.outputs.suites != '[]' }}
@@ -300,13 +339,13 @@ jobs:
         uses: ./.github/actions/chromium
         with:
           only-shell: ${{ matrix.suite == 'packages' }}
-      # The pinned `e2e-browser` Firefox, for the web engine's own tests. The
-      # built CLI installs it, and the leg below reuses that build.
-      - name: Install Firefox
+      # The pinned `e2e-browser` Firefox and WebKit, for the web engine's own
+      # tests. The built CLI installs them, and the leg below reuses that build.
+      - name: Install Firefox and WebKit
         if: ${{ matrix.suite == 'web' }}
-        run: |
-          pnpm exec turbo run build --filter=@e2e-dev/web
-          node packages/web/dist/bin.js install firefox --with-deps
+        uses: ./.github/actions/e2e-browser
+        with:
+          browsers: firefox webkit
       # Each leg runs the packages of one or two of the root `test:*` scripts
       # through Turborepo, which builds what they need and reuses a result that
       # passed before: a package added to a script there is added here too.
@@ -327,8 +366,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           SUITE: ${{ matrix.suite }}
           PACKAGES: ${{ needs.changes.outputs.packages }}
-          # Fails the web leg without Firefox rather than skipping its tests.
-          E2E_REQUIRE_E2E_BROWSERS: ${{ matrix.suite == 'web' && 'firefox' || '' }}
+          # Fails the web leg without Firefox or WebKit rather than skipping their tests.
+          E2E_REQUIRE_E2E_BROWSERS: ${{ matrix.suite == 'web' && '1' || '' }}
         run: |
           turbo=(pnpm exec turbo run --log-order=stream --log-prefix=none)
           case "$SUITE" in
@@ -627,7 +666,7 @@ jobs:
   # passes (the change cannot reach it); a failed or cancelled one fails it.
   gate:
     name: spec gate
-    needs: [changes, check, testbed, test, bun, install, crates, native, native-windows, electron, electron-windows]
+    needs: [changes, check, testbed, testbed-browsers, test, bun, install, crates, native, native-windows, electron, electron-windows]
     if: ${{ always() }}
     runs-on: ubuntu-slim
     timeout-minutes: 5

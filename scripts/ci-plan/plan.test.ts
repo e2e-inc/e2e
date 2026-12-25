@@ -12,7 +12,7 @@ const WORKSPACE = readWorkspace(ROOT);
 const plan = (...files: string[]): Plan => planPullRequest(files, WORKSPACE);
 
 const RUNNER = ['runner 1/4', 'runner 2/4', 'runner 3/4', 'runner 4/4'];
-const NOTHING = { testbed: false, bun: false, install: false, crates: false, native: false, nativeWindows: false, electron: false };
+const NOTHING = { testbed: false, testbedBrowsers: false, bun: false, install: false, crates: false, native: false, nativeWindows: false, electron: false };
 
 function jobs(planned: Plan): Omit<Plan, 'affected'> {
   const { affected: _affected, ...rest } = planned;
@@ -125,6 +125,7 @@ void test("runs the web engine's legs, the testbed, and the packages built on it
     packages: ['@e2e-dev/acp', '@e2e-dev/browser-run', '@e2e-dev/decision', '@e2e-dev/e2b', '@e2e-dev/kernel', '@e2e-dev/lightpanda', '@e2e-dev/moli', '@e2e-dev/notte', '@e2e-dev/revyl', '@e2e-dev/smol', '@e2e-dev/testmu'],
     ...NOTHING,
     testbed: true,
+    testbedBrowsers: true,
     install: true,
   });
 });
@@ -170,9 +171,9 @@ void test('runs the Electron jobs and the DOM conformance for the Electron engin
   assert.deepEqual(jobs(plan('apps/electron-testbed/tests/window.e2e.ts')), { suites: [], packages: [], ...NOTHING, electron: true });
 });
 
-void test('runs the web leg alone for the DOM conformance app and the testbed job alone for the testbed', () => {
+void test('runs the web leg alone for the DOM conformance app and the testbed jobs for the testbed', () => {
   assert.deepEqual(jobs(plan('apps/dom-conformance/src/compare.ts')), { suites: ['web'], packages: [], ...NOTHING });
-  assert.deepEqual(jobs(plan('apps/testbed/tests/login.e2e.ts')), { suites: [], packages: [], ...NOTHING, testbed: true });
+  assert.deepEqual(jobs(plan('apps/testbed/tests/login.e2e.ts')), { suites: [], packages: [], ...NOTHING, testbed: true, testbedBrowsers: true });
 });
 
 void test('runs no spec job for the apps only other workflows run', () => {
@@ -195,6 +196,7 @@ void test('runs everything but the Rust and native jobs for the runner', () => {
     suites: [],
     packages: [],
     testbed: true,
+    testbedBrowsers: true,
     bun: true,
     install: true,
     crates: false,
@@ -213,6 +215,7 @@ void test('runs every package except the standalone recorder for core', () => {
     suites: SUITES,
     packages: packages.toSorted(),
     testbed: true,
+    testbedBrowsers: true,
     bun: true,
     install: true,
     crates: false,

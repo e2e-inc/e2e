@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { canVerify, readChecks } from './checks.ts';
+import { readChecks, unprovenResult } from './checks.ts';
 import { isKeyModifier, KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
 import type { ScrollDirection } from '../types.ts';
 import { VIEWPORT_LIMITS } from '../internal/geometry.ts';
 import { readBoundedText, readRecordedModel } from './trace-fields.ts';
-import { readToolInputJson } from './tool-call.ts';
+import { storableInput } from './tool-call.ts';
 import {
   DESCRIPTOR_FIELDS,
   each,
@@ -119,16 +119,13 @@ function readActionTrace(document: unknown, invalid: (path: string) => undefined
   const last = actions.at(-1);
   const prefix = truncated.truncated || last?.name === 'tool';
   const checks = raw['verify'];
-  const verify = prefix && Array.isArray(checks) && !checks.length ? [] : readChecks(checks);
-  if (!verify) {
-    if (!Array.isArray(checks)) return invalid('verify');
-    const index = checks.findIndex((check: unknown) => readChecks([check]) === undefined);
-    if (index < 0) return invalid('verify');
-    const expected = readObject(checks[index])?.['expected'];
-    return invalid(`verify[${index}]${expected !== undefined && typeof expected !== 'string' ? '.expected' : ''}`);
+  const verify = prefix && Array.isArray(checks) && !checks.length ? [] : readChecks(checks, { invalid: (problem) => invalid(`verify${problem}`) });
+  if (!verify) return undefined;
+  const unproven = assertion || prefix ? undefined : unprovenResult(verify, actions);
+  if (unproven !== undefined) return invalid(`verify: ${unproven}`);
+  if (assertion && verify.some(({ check }) => check !== 'exact' && check !== 'checked' && check !== 'unchecked')) {
+    return invalid('verify: an assertion recording takes only exact, checked and unchecked');
   }
-  if (!assertion && !prefix && !canVerify(verify, actions)) return invalid('verify');
-  if (assertion && verify.some(({ check }) => check !== 'exact' && check !== 'checked' && check !== 'unchecked')) return invalid('verify');
   const keyedBy = readKeyContext(raw['keyedBy']);
 
   return {
@@ -272,7 +269,7 @@ function readRecordedAction(raw: Record<string, unknown>): RecordedAction | unde
     }
     case 'callTool': {
       const tool = readBoundedText(raw['tool'], MAX_TRACE_DESCRIPTOR_CHARS);
-      const input = readToolInputJson(raw['input']);
+      const input = storableInput(raw['input']);
       const outputDigest = raw['outputDigest'];
       if (tool === undefined || input === undefined || typeof outputDigest !== 'string' || !SHA256_HEX.test(outputDigest)) return undefined;
       return { name: 'callTool', summary, tool, input, outputDigest };
@@ -291,7 +288,7 @@ function readScrollAction(raw: Record<string, unknown>, name: 'scroll' | 'scroll
     const text = readInputText(raw['text']);
     return text === undefined ? undefined : { name, summary, text, direction, ...target, ...spans };
   }
-  const times = readOptional(raw, 'times', accept((value): value is number => isCount(value) && value >= 2));
+  const times = readOptional(raw, 'times', accept((value): value is number => isIndex(value) && value >= 2));
   return times === undefined ? undefined : { name, summary, direction, ...target, ...times, ...spans };
 }
 
@@ -322,10 +319,6 @@ function readViewport(document: unknown): TraceViewport | undefined {
 
 function isFraction(value: unknown): value is number {
   return typeof value === 'number' && value >= 0 && value <= 1;
-}
-
-function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
 function isIndex(value: unknown): value is number {

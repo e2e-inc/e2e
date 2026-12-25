@@ -9,14 +9,17 @@ const READING_SLACK = 24;
 
 const WORD_CHAR = /[\p{L}\p{N}]/u;
 
-function reads(reading: string, needle: string): boolean {
-  if (reading === needle) return true;
-  for (let at = reading.indexOf(needle); at !== -1; at = reading.indexOf(needle, at + 1)) {
-    const before = at === 0 ? '' : reading.charAt(at - 1);
-    const after = reading.charAt(at + needle.length);
+export function hasWord(text: string, needle: string): boolean {
+  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
+    const before = at === 0 ? '' : text.charAt(at - 1);
+    const after = text.charAt(at + needle.length);
     if (!WORD_CHAR.test(before) && !WORD_CHAR.test(after)) return true;
   }
   return false;
+}
+
+function reads(reading: string, needle: string): boolean {
+  return reading === needle || hasWord(reading, needle);
 }
 
 function* descendants(node: SemanticNode): Generator<SemanticNode> {

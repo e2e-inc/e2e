@@ -516,10 +516,6 @@ export class Mouse {
     }, modifiers.length > 0);
   }
 
-  dblclick(x: number, y: number, options: ClickOptions = {}): Promise<void> {
-    return this.click(x, y, { ...options, clickCount: 2 });
-  }
-
   async wheelAt(x: number, y: number, deltaX: number, deltaY: number): Promise<void> {
     if (x === this.x && y === this.y) return this.wheel(deltaX, deltaY);
     if (this.buttons.length > 0) {

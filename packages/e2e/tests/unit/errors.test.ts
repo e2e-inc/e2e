@@ -8,7 +8,6 @@ import {
   exitCodeForCategory,
   InfrastructureError,
   messageWithCauses,
-  redactSerializedError,
   sanitizeRecordedText,
   sanitizeText,
   setErrorRedactor,
@@ -347,13 +346,5 @@ describe('redacting an error a program catches itself', () => {
     delete stackless.stack;
     const copy = redactedCopy(stackless, (text) => text.replaceAll(import.meta.filename, '<secret:workspace>'));
     expect(inspect(copy, { showHidden: true })).not.toContain(import.meta.filename);
-  });
-
-  it('rewrites the message, details, and stack of a serialized error taken from another session\'s record', () => {
-    const serialized = redactSerializedError(
-      { category: 'test', code: 'ASSERTION_FAILED', message: 'saw hunter2-secret', retryable: false, details: { observed: 'hunter2-secret', matches: 1 }, stack: 'Error: saw hunter2-secret\n    at test' },
-      redact,
-    );
-    expect(serialized).toEqual({ category: 'test', code: 'ASSERTION_FAILED', message: 'saw <secret:pw>', retryable: false, details: { observed: '<secret:pw>', matches: 1 }, stack: 'Error: saw <secret:pw>\n    at test' });
   });
 });

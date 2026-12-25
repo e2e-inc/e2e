@@ -1295,7 +1295,6 @@ export class StepRecorder {
       target.events.splice(oldestInfoIndex, 1);
       this.report.networkCounts.info = Math.max(0, this.report.networkCounts.info - 1);
     }
-    if (target.events.length >= this.maxEventsPerStep) return;
 
     this.report.networkBodyChars += bodyCharsCharged;
     this.report.networkCounts[bucket] += 1;

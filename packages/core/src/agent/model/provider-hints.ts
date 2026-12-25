@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256Hex } from '../../internal/ids.ts';
 import type { ModelMessage, SystemModelMessage } from 'ai';
 import type { ProviderOptions } from '../../types.ts';
 
@@ -55,7 +55,7 @@ function providerPrefix(model: ProviderModelRef | undefined, prefix: string): bo
 }
 
 export function promptCacheKey(system: string): string {
-  return `e2e-${createHash('sha256').update(system).digest('hex').slice(0, 16)}`;
+  return `e2e-${sha256Hex(system).slice(0, 16)}`;
 }
 
 function moveBreakpoint(messages: ModelMessage[]): ModelMessage[] {

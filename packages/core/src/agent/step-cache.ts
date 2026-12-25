@@ -164,12 +164,14 @@ export class StepTraceSession {
     const info = this.info;
     if (info === undefined) return undefined;
     const edited = this.edited && info.mode !== 'self-finalized';
-    const detail = [
+    const notices = [
       edited && 'Edited recording preserved.',
+      edited && !info.detail && 'Review the YAML checks.',
       this.locked && lockNotice(this.keyHash),
       !this.host.traceEligible && 'Replay needs a complete accessibility tree. The engine truncated it or returned no tree.',
-      info.detail ?? (edited && 'Review the YAML checks.'),
-    ].filter(Boolean).join(' ');
+    ].filter(Boolean).join(' ').replace(/\.$/u, '');
+    const reason = info.detail && notices ? asSentence(bound(info.detail, MAX_CACHE_DETAIL_CHARS - notices.length - 2)) : info.detail;
+    const detail = [reason, notices].filter(Boolean).join(' ');
     return {
       ...info,
       ...(detail && { detail: this.reportable(detail) }),
@@ -731,6 +733,10 @@ export class StepTraceSession {
 interface EndStateCheck {
   readonly matches: boolean;
   readonly failure?: string;
+}
+
+function asSentence(text: string): string {
+  return /[.!?…]$/u.test(text) ? text : `${text}.`;
 }
 
 function stopDetail(outcome: ReplayOutcome, reason: HandOffReason, trace: ActionTrace, failure?: EndStateCheck['failure']): string | undefined {

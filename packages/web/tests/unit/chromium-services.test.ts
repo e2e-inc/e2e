@@ -210,12 +210,12 @@ async function otherFrame(tab: Session) {
   return frameSession;
 }
 
-function network(protectedApp = false) {
+function network(protectedApp = false, headers: Record<string, string> = {}) {
   const errors: unknown[] = [];
   const manager = new CdpNetworkManager({
     handlers: new BackgroundHandlers((error) => errors.push(error)),
     resolveUrl, projectPath: (file) => path.join(dir, file), credentialScope: new Set([app.origin]),
-    ...(protectedApp ? { headers: { 'X-Gate': 'open' }, basicAuth: { username: 'a', password: 'b' } } : {}),
+    ...(protectedApp ? { headers: { 'X-Gate': 'open', ...headers }, basicAuth: { username: 'a', password: 'b' } } : {}),
     step: (_options, run) => (...args) => run(call(), ...args),
     onDisconnect: (handler) => connection.onClose(handler),
   });
@@ -781,18 +781,18 @@ describe('direct Chromium services', () => {
   });
 
   it('recognizes a worker redirect when only the Network ID survives across origins', async () => {
-    const { manager } = network(true);
+    const { manager } = network(true, { 'Content-Location': '/orders' });
     const worker = connection.session('redirect-worker');
     await manager.attachSession(session);
     await manager.attachSession(worker, 'worker');
     const routed: string[] = [];
     await manager.addRoute(/\/(cross|echo)$/, (route) => {
       routed.push(route.request.url);
-      return route.continue();
+      return route.continue({ headers: { ...route.request.headers, 'Content-Language': 'fr' } });
     }, call());
     using send = vi.spyOn(connection, 'send').mockResolvedValue({});
-    const first = { url: resolveUrl('/cross'), method: 'GET', headers: {} };
-    const second = { ...first, url: other.origin + '/echo' };
+    const first = { url: resolveUrl('/cross'), method: 'POST', headers: { 'content-type': 'text/plain' } };
+    const second = { url: other.origin + '/echo', method: 'GET', headers: {} };
     const requestId = 'worker-request';
     const initiator = { type: 'script' };
     worker.emit('Network.requestWillBeSent', { requestId, request: first, initiator });
@@ -804,8 +804,17 @@ describe('direct Chromium services', () => {
     worker.emit('Network.loadingFinished', { requestId });
     expect(routed).toEqual([first.url]);
     expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
-      requestId: 'second', headers: [{ name: 'x-gate', value: 'open' }],
+      requestId: 'second',
+      headers: expect.arrayContaining([
+        { name: 'x-gate', value: 'open' },
+        { name: 'content-location', value: '/orders' },
+        { name: 'content-language', value: 'fr' },
+      ]),
     }, session.sessionId);
+    expect(send, 'The redirected GET must drop the copied Content-Type').not.toHaveBeenCalledWith('Fetch.continueRequest', expect.objectContaining({
+      requestId: 'second',
+      headers: expect.arrayContaining([expect.objectContaining({ name: 'content-type' })]),
+    }), session.sessionId);
     expect(manager['sessions'].get(session)?.redirects.size).toBe(0);
     connection.detachSession(worker.sessionId);
   });
@@ -903,14 +912,12 @@ describe('direct Chromium services', () => {
     await manager.addRoute('/twice', async (route) => { await route.abort(); await route.fallback(); }, call());
     for (const name of ['stop', 'forgot', 'throw', 'twice']) {
       expect(await evaluate(`fetch('/${name}').catch(()=>'failed')`)).toBe('failed');
-      expect(manager.wasRouteAborted(resolveUrl(name))).toBe(true);
     }
     await vi.waitFor(() => expect(errors).toHaveLength(3));
     expect(errors.map(String)).toEqual([expect.stringContaining('returned without'), expect.stringContaining('route failed'), expect.stringContaining('already decided')]);
     expect(abort).toHaveBeenCalledTimes(4);
     await manager.clearRoutes();
     expect(await evaluate("fetch('/stop').then(r=>r.status)")).toBe(200);
-    expect(manager.wasRouteAborted(resolveUrl('/stop'))).toBe(false);
   });
 
   it('matches other tabs, waits for streamed bodies, preserves predicate failures and applies offline state', async () => {

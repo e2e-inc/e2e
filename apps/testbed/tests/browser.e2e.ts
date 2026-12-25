@@ -110,7 +110,7 @@ test.describe('browser members on context', { platforms: ['web'], tags: ['browse
     expect(await names()).toEqual(['elsewhere', 'encrypted', 'everywhere', 'scoped', 'shared']);
   });
 
-  test('app.logs and app.errors read the console and uncaught errors, and watch() and subscribe() what arrives after it, across a restart', async ({ app, screen }) => {
+  test('app.logs and app.errors read the console and uncaught errors, and watch() and subscribe() what arrives after it, across a restart', async ({ app, context, screen }) => {
     await screen.navigate(content(`<script>
 console.log('ready');
 console.warn('slow');
@@ -121,7 +121,12 @@ setTimeout(() => { throw new TypeError('thrown'); });
     await expect.poll(async () => (await app.errors.snapshot()).map(({ name, message }) => `${name}: ${message}`)).toEqual(['TypeError: thrown']);
     expect((await app.errors.snapshot())[0]?.stack).toContain('TypeError: thrown');
     expect((await app.logs.snapshot()).map(({ level, text }) => `${level} ${text}`)).toEqual(['info ready', 'warning slow', 'debug details']);
-    expect((await app.logs.snapshot())[0]?.location).toEqual({ url: expect.stringContaining('/content?html='), line: 2, column: 9 });
+    const webkit = context.metadata.browser === 'webkit';
+    expect((await app.logs.snapshot())[0]?.location).toEqual({
+      url: webkit ? new URL('/content', app.baseUrl).href : expect.stringContaining('/content?html='),
+      line: 2,
+      column: webkit ? 12 : 9,
+    });
 
     const later = app.logs.watch();
     const delivered: string[] = [];

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, existsSync, fstatSync, linkSync, openSync, renameSync, rmSync, statSync, type Stats } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -135,6 +135,23 @@ export async function missingBrowserLibraries(name: BrowserName, env: NodeJS.Pro
   return missingHostLibraries(name === 'firefox' ? path.join(path.dirname(executable), 'build', 'engines', 'gecko', 'firefox') : executable, env, probe);
 }
 
+async function webkitSandboxProblem(executable: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const root = path.join(path.dirname(executable), 'rootfs');
+  const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+  const lib = path.join(root, 'usr', 'lib', `${arch}-linux-gnu`);
+  const loader = path.join(lib, arch === 'aarch64' ? 'ld-linux-aarch64.so.1' : 'ld-linux-x86-64.so.2');
+  const args = [
+    '--library-path', lib, path.join(root, 'usr', 'bin', 'bwrap'),
+    '--unshare-user', '--unshare-pid', '--die-with-parent', '--ro-bind', root, '/', '--proc', '/proc', '--', '/usr/bin/true',
+  ];
+  return new Promise((resolve) => {
+    execFile(loader, args, { env, timeout: 5_000 }, (error, _stdout, stderr) => {
+      if (error === null) return resolve(undefined);
+      resolve(`Linux WebKit cannot start its bwrap sandbox. Use a host or container that allows unprivileged user namespaces and mounting /proc. ${stderr.trim() || message(error)}`);
+    });
+  });
+}
+
 export async function browserCheck(
   name: BrowserName,
   env: NodeJS.ProcessEnv,
@@ -144,8 +161,9 @@ export async function browserCheck(
 ): Promise<EngineDoctorCheck[]> {
   const problem = launchSupportProblem(name, headed);
   if (problem !== undefined) return [{ id: 'browser', status: 'fail', message: problem }];
+  const build = browserBuild(name, env, headed);
+  if (build === undefined) return [{ id: 'browser', status: 'fail', message: unsupportedPlatform(name) }];
   if (!await isInstalled(name)) {
-    if (browserBuild(name, env, headed) === undefined) return [{ id: 'browser', status: 'fail', message: unsupportedPlatform(name) }];
     return [
       {
         id: 'browser',
@@ -153,6 +171,10 @@ export async function browserCheck(
         message: `${name} is not installed; the first run downloads it, or run "npx @e2e-dev/web install ${name}" now`,
       },
     ];
+  }
+  if (name === 'webkit' && process.platform === 'linux') {
+    const sandbox = await webkitSandboxProblem(build.executable, env);
+    if (sandbox !== undefined) return [{ id: 'browser', status: 'fail', message: sandbox }];
   }
   const missing = await missingLibraries(name);
   if (missing.length > 0) return [{ id: 'browser', status: 'fail', message: missingLibrariesMessage(name, missing) }];

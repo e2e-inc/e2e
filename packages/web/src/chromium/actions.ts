@@ -33,7 +33,7 @@ import {
 import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
 import type { Session } from './cdp/connection.ts';
 import type { MouseButton } from './cdp/input.ts';
-import { classifyCdpActionError, classifyCdpInputError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
+import { classifyCdpActionError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale, translateCdpError } from './errors.ts';
 import { nextFrame, reportChecked, type NodeOps, type PressVerdict } from './in-page/node-ops.ts';
 import { locate } from './locate.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
@@ -160,7 +160,7 @@ async function withHandle(step: Step, run: (objectId: string) => Promise<void>, 
 
 async function sendOp<K extends keyof NodeOps>(
   budget: CallBudget,
-  target: Pick<NodeTarget, 'page' | 'frameId' | 'registryId'> | { readonly page: CdpPage; readonly frameId: string; readonly objectId: string },
+  target: Pick<NodeTarget, 'page' | 'frameId' | 'registryId'> | { readonly page: CdpPage; readonly frameId: string; readonly objectId: string; readonly world?: 'main' },
   name: K,
   ...args: Parameters<NodeOps[K]>
 ): Promise<Awaited<ReturnType<NodeOps[K]>>> {
@@ -168,7 +168,7 @@ async function sendOp<K extends keyof NodeOps>(
   try {
     const dispatch = <T>(input: () => Promise<T>): Promise<T> => budget.send(input);
     return 'objectId' in target
-      ? await target.page.callNodeOp(target.frameId, target.objectId, name, args, dispatch)
+      ? await target.page.callNodeOp(target.frameId, target.objectId, name, args, dispatch, target.world)
       : await target.page.callRegistryOp(target.frameId, target.registryId, name, args, dispatch);
   } catch (cause) {
     if (!alreadySent && isPreMutationDetached(cause)) budget.withdraw();
@@ -223,7 +223,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
 
 export function performAtPoint(page: CdpPage, at: ViewportPoint, action: PointerAction, call: EngineCall, touchscreen = false): Promise<void> {
   const label = `${action.kind} at point`;
-  const budget = new TabBudget(page, call, label, classifyCdpInputError);
+  const budget = new TabBudget(page, call, label, translateCdpError);
   return budget.run(async () => {
     switch (action.kind) {
       case 'tap':
@@ -253,7 +253,7 @@ export function performAtPoint(page: CdpPage, at: ViewportPoint, action: Pointer
 }
 
 export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOptions, call: EngineCall): Promise<void> {
-  const budget = new TabBudget(page, call, 'keyboard.type', classifyCdpInputError);
+  const budget = new TabBudget(page, call, 'keyboard.type', translateCdpError);
   return budget.run(async () => {
     const objectGroup = newObjectGroup();
     const focused = await requireEditableFocus(page, objectGroup, replace === true);
@@ -270,7 +270,7 @@ export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOpt
 }
 
 export function pressKey(page: CdpPage, { key, modifiers = [] }: EnginePressOptions, call: EngineCall): Promise<void> {
-  const budget = new TabBudget(page, call, 'keyboard.press', classifyCdpInputError);
+  const budget = new TabBudget(page, call, 'keyboard.press', translateCdpError);
   return budget.run(() => budget.send(() => page.keyboard.press(chord(key, modifiers), gesture(budget))));
 }
 
@@ -690,24 +690,9 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
     const labelledState = await op(labelled, 'fileInputState', count);
     if (labelledState.kind !== 'chooser') target = labelled;
   }
-  let reason = '';
-  let state: 'chooser' | 'ready' | undefined;
-  await pollCondition({
-    deadline: step.deadline,
-    signal: step.call.signal,
-    negated: false,
-    evaluate: async () => {
-      const checked = await op(target, 'fileInputState', count);
-      if (checked.kind === 'notReady') {
-        reason = checked.reason;
-        return false;
-      }
-      if (checked.kind === 'invalid') throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${checked.reason}`);
-      state = checked.kind;
-      return true;
-    },
-    onTimeout: () => notActionable(`the element cannot take the action: ${reason}`),
-  });
+  const checked = await op(target, 'fileInputState', count);
+  if (checked.kind === 'invalid') throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${checked.reason}`);
+  const state = checked.kind;
   if (state === 'chooser') {
     return step.page.withFileChooser(
       () => primaryTap(step),
@@ -758,6 +743,10 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
   const { carried } = upload;
   if (carried !== undefined) {
     const inDirectory = input.page.isolatedEngine && carried.some((file) => file.relativePath !== undefined);
+    if (inDirectory && input.page.browser === 'webkit') {
+      await sendOp(budget, { ...input, world: 'main' }, 'setFiles', carried, inDocument);
+      return;
+    }
     const attached = await sendOp(budget, input, 'setFiles', carried, inDocument, !inDirectory);
     if (attached === undefined) return;
     const stamped = await input.page.callOnMainWorldNode<boolean>(input.frameId, input.objectId, SET_RELATIVE_PATHS, [attached], (send) => budget.send(send));
