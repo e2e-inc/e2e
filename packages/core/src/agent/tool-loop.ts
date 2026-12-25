@@ -231,6 +231,7 @@ class LoopRun {
   private readonly requestModel: SdkLanguageModel;
   private sentCalls: readonly SentCall[] = [];
   private readonly ranCalls = new Map<string, Promise<string | undefined>>();
+  private repeated = { call: '', times: 0 };
   private executorTools: ToolSet = {};
   private readonly recordsChecks: boolean;
 
@@ -388,6 +389,8 @@ class LoopRun {
 
   private inTurnOrder(tools: ToolSet): ToolSet {
     const recorded: Record<string, ToolSet[string]> = {};
+    const waiting = waitingToolNames(tools);
+    const limit = DEFAULT_LOOP_GUARD_THRESHOLDS.variedStop;
     for (const [name, tool] of Object.entries(tools)) {
       if (tool.execute === undefined) {
         recorded[name] = tool;
@@ -398,6 +401,11 @@ class LoopRun {
         execute: (input: never, options: ToolExecutionOptions<unknown>) => {
           if (this.callsBefore(options.toolCallId).some((call) => call.toolName === 'complete_step')) {
             return Promise.resolve(`${name} did not run: complete_step came before it in this turn, and nothing after a verdict runs.`);
+          }
+          const call = `${name} ${JSON.stringify(input)}`;
+          this.repeated = { call, times: call === this.repeated.call ? this.repeated.times + 1 : 1 };
+          if (this.repeated.times > limit && !waiting.has(name)) {
+            return Promise.resolve(`${name} did not run: the same call already ran ${String(limit)} times in a row. Call complete_step with your best verdict.`);
           }
           if ((tool as { readonly [RECORDED_BY_HARNESS]?: unknown })[RECORDED_BY_HARNESS] !== tool.execute) toolGaps.get(this.context.budgets)?.(name);
           let result: unknown;
