@@ -91,7 +91,7 @@ impl Call {
             if started.elapsed() >= limit {
                 return Ok(None);
             }
-            self.wait(gap)?;
+            self.wait(gap.min(limit.saturating_sub(started.elapsed())))?;
         }
     }
 
@@ -143,6 +143,18 @@ mod tests {
         assert_eq!(call.until(Duration::from_secs(60), Duration::ZERO, || look(4)), Ok(Some(4)));
         let failed = call.until(Duration::from_secs(60), Duration::ZERO, || Err::<Option<()>, _>(DriverFailure::engine("lost")));
         assert_eq!(failed.unwrap_err().message, "lost");
+    }
+
+    #[test]
+    fn a_gap_longer_than_the_limit_ends_with_it_and_a_last_look() {
+        let call = Call::new("home", Duration::from_secs(60), CancelToken::default());
+        let (started, mut looks) = (Instant::now(), 0);
+        let mut look = || {
+            looks += 1;
+            Ok((looks == 2).then_some(()))
+        };
+        assert_eq!(call.until(Duration::from_millis(20), Duration::from_secs(60), &mut look), Ok(Some(())));
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

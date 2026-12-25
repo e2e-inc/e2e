@@ -30,8 +30,6 @@ final class Tree {
   private final UiAutomation ui;
   private final Screen screen;
   private final Nodes nodes;
-  private String protectedKey = "";
-  private boolean contentHidden;
 
   Tree(UiAutomation ui, Screen screen, Nodes nodes) {
     this.ui = ui;
@@ -59,8 +57,8 @@ final class Tree {
       if (ready || SystemClock.uptimeMillis() >= deadline) break;
       SystemClock.sleep(16);
     }
-    List<AccessibilityWindowInfo> shown = windows;
-    Future<Boolean> hidden = nodes.aside(() -> contentHidden(shown));
+    // An app can protect a window that is already up, so this is asked each time. It takes 2 ms next to the tree.
+    Future<Boolean> hidden = nodes.aside(screen::hidesContent);
     Rect display = Device.displayBounds();
     int depth = maxDepth < 0 ? DEEPEST : Math.min(maxDepth, DEEPEST);
     List<Nodes.Branch> trees = nodes.trees(roots, depth, maxChildren < 0 ? Integer.MAX_VALUE : maxChildren);
@@ -91,17 +89,6 @@ final class Tree {
       if (window.getType() == AccessibilityWindowInfo.TYPE_SYSTEM && across) return bounds.bottom;
     }
     return 0;
-  }
-
-  /** Asked again only when other windows are up, since the answer takes a capture. */
-  private boolean contentHidden(List<AccessibilityWindowInfo> windows) {
-    StringBuilder key = new StringBuilder();
-    for (AccessibilityWindowInfo window : windows) key.append(window.getId()).append(',').append(window.getTitle()).append(';');
-    if (!key.toString().equals(protectedKey)) {
-      contentHidden = screen.hidesContent();
-      protectedKey = key.toString();
-    }
-    return contentHidden;
   }
 
   private static Rect touchable(AccessibilityWindowInfo window, Rect bounds) {

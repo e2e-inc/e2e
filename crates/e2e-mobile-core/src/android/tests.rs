@@ -310,8 +310,8 @@ fn fills(status: impl Fn(u8) -> u8 + Send + Sync + 'static) -> (Asked, FakeAdb, 
                     server::answer(stream, id, 0, false, &server::hello());
                     continue;
                 }
-                server::answer(stream, id, status(operation), false, &[]);
                 log.lock().unwrap().push((operation, arguments));
+                server::answer(stream, id, status(operation), false, &[]);
             }
         } else if asked == "sync:" {
             server::take_push(stream);
@@ -788,8 +788,8 @@ fn video(name: &str, show_touches: bool) -> VideoStartParams {
     VideoStartParams { path: path.to_string_lossy().into_owned(), show_touches }
 }
 
-/// A recorder that ends at once when it is interrupted, and leaves a file with no index.
-fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool) -> bool {
+/// A recorder that ends at once when it is interrupted, and whose file is sent as `sends` says.
+fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool, sends: impl Fn() -> Vec<u8>) -> bool {
     if asked.contains("exec screenrecord") {
         read_exact(stream, 5);
         interrupted.store(false, Ordering::SeqCst);
@@ -812,7 +812,7 @@ fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool) -> bo
         read_exact(stream, u32::from_le_bytes(header[4..].try_into().unwrap()) as usize);
         let answer = match &header[..4] {
             b"STAT" => [&b"STAT"[..], &0o100_644u32.to_le_bytes(), &5u32.to_le_bytes(), &[0; 4]].concat(),
-            _ => b"DATA\x08\0\0\0\0\0\0\x08ftypDONE\0\0\0\0".to_vec(),
+            _ => sends(),
         };
         let _ = stream.write_all(&answer);
     }
@@ -826,17 +826,33 @@ fn a_recording_with_no_index_fails_once_and_the_next_one_starts() {
         if words(asked).as_deref() == Some("settings get system show_touches") {
             return stream.write_all(b"0").is_ok();
         }
-        recorder(asked, stream, &interrupted)
+        recorder(asked, stream, &interrupted, || b"DATA\x08\0\0\0\0\0\0\x08ftypDONE\0\0\0\0".to_vec())
     };
     let (adb, mut session) = phone(service, |_, _| Vec::new());
     let params = video("no-index", true);
     session.start_video(&params, &call(5000)).unwrap();
     let failure = session.stop_video(&call(5000)).unwrap_err();
     assert!(failure.message.contains("no index"), "{}", failure.message);
+    assert!(failure.delivered && !failure.retryable, "the recording is gone");
     assert_eq!(commands(&adb).last().unwrap(), "settings put system show_touches 0");
     assert_eq!(session.stop_video(&call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument, "it is over");
     session.start_video(&params, &call(5000)).unwrap();
     drop(session);
+    let _ = std::fs::remove_file(&params.path);
+}
+
+#[test]
+fn a_recording_whose_transfer_failed_is_brought_here_by_the_next_stop() {
+    let (interrupted, transfers) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let index = [&36u32.to_be_bytes()[..], b"moov", &28u32.to_be_bytes(), b"mvhd", &[0; 12], &1000u32.to_be_bytes(), &2500u32.to_be_bytes()].concat();
+    let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
+    let sends = move || if transfers.fetch_add(1, Ordering::SeqCst) == 0 { b"FAIL\x04\0\0\0busy".to_vec() } else { whole.clone() };
+    let (_adb, mut session) = phone(move |asked, stream| recorder(asked, stream, &interrupted, &sends), |_, _| Vec::new());
+    let params = video("transfer", false);
+    session.start_video(&params, &call(5000)).unwrap();
+    let failure = session.stop_video(&call(5000)).unwrap_err();
+    assert_eq!((failure.message.as_str(), failure.delivered, failure.retryable), ("test: busy", false, true));
+    assert_eq!(session.stop_video(&call(5000)).unwrap().duration_ms, 2500.0);
     let _ = std::fs::remove_file(&params.path);
 }
 

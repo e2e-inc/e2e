@@ -31,7 +31,15 @@ pub fn examine(device_id: Option<&str>, call: &Call) -> Outcome<Vec<DoctorCheck>
         Ok(instance) if !instance.directory.is_dir() => {
             check("android device", Pass, format!("{device_id} does not exist yet, and the first install creates it"), None)
         }
-        Ok(instance) if !instance.control().answers(call)? => check("android device", Pass, format!("{device_id} is ready, and no app runs in it"), None),
+        Ok(instance) if !instance.control().answers(call)? => match instance.control().listens() {
+            true => check(
+                "android device",
+                Fail,
+                format!("the engine of {device_id} is unresponsive: it takes connections and does not answer"),
+                Some("end the engine's process, and open the app again"),
+            ),
+            false => check("android device", Pass, format!("{device_id} is ready, and no app runs in it"), None),
+        },
         Ok(instance) => match instance.control().read_text("help", call).map(|help| misses(&help)) {
             Ok(missing) if missing.is_empty() => check("android device", Pass, format!("{device_id} is ready, and an app runs in it"), None),
             Ok(missing) => check(

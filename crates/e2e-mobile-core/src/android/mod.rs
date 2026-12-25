@@ -501,14 +501,15 @@ impl MobileSession for AndroidSession {
 
     fn stop_video(&mut self, call: &Call) -> Outcome<VideoStopResult> {
         let recording = self.recording.as_mut().ok_or_else(|| DriverFailure::invalid_argument(format!("{}: no recording is running", call.label())))?;
-        let stopped = recording.stop(call);
-        if let Err(failure) = &stopped {
-            // One that ran out of time can be stopped by another call. Any other failure would only repeat.
-            if matches!(failure.code, DriverErrorCode::Timeout | DriverErrorCode::Cancelled) {
-                return stopped;
+        let stopped = match recording.stop(call) {
+            // One that ran out of time or lost its way here can be stopped by another call. Any other failure would only repeat.
+            Err(failure) if failure.retryable || matches!(failure.code, DriverErrorCode::Timeout | DriverErrorCode::Cancelled) => return Err(failure),
+            Err(failure) => {
+                recording.discard(call);
+                Err(failure.delivered())
             }
-            recording.discard(call);
-        }
+            stopped => stopped,
+        };
         self.recording = None;
         self.touches.restore(&self.device, &call.cleanup(CLEANUP));
         stopped

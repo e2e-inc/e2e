@@ -316,7 +316,8 @@ impl SessionManager {
 
     pub fn doctor(&self, platform: Platform, device_id: Option<&str>, ticket: &Ticket) -> Outcome<DoctorReport> {
         let mut checks = Vec::new();
-        let named = device_id.and_then(|id| backend_of(platform, id));
+        // Simulators that cannot be listed are a problem for the checks to tell.
+        let named = device_id.and_then(|id| self.backend_for(platform, id, &ticket.call).ok());
         for backend in backends_of(platform).iter().filter(|backend| named.is_none_or(|named| named == **backend)) {
             ticket.call.check()?;
             match self.backends.get(*backend).doctor(device_id, &ticket.call) {
@@ -396,14 +397,7 @@ impl SessionManager {
     pub fn run<T>(&self, session_id: &str, ticket: &Ticket, operation: impl FnOnce(&mut dyn MobileSession, &Call) -> Outcome<T>) -> Outcome<T> {
         let call = &ticket.call;
         let slot = lock(&self.sessions).get(session_id).cloned().ok_or_else(|| not_open(session_id))?;
-        if let Some(owner) = &ticket.owner {
-            let mut state = lock(&slot.state);
-            // `retire` marks an owner before it looks for its sessions, so a late call hands it none.
-            if !owner.is_gone() {
-                state.owner = Some(owner.clone());
-            }
-        }
-        let mut lease = slot.acquire(call)?;
+        let mut lease = slot.acquire(call, ticket.owner.as_ref())?;
         let Some(session) = lease.session.as_mut() else {
             return Err(DriverFailure::engine("the session ended when the driver crashed; open a new one"));
         };
@@ -533,15 +527,16 @@ impl Slot {
         Self { state: Mutex::new(SlotState { session: Some(session), running: None, life: Life::Open, owner }), freed: Condvar::new(), _claim: claim }
     }
 
-    fn acquire(&self, call: &Call) -> Outcome<Lease<'_>> {
-        self.wait(call, Life::Open)
+    /// The session is `owner`'s from its turn on, and not while the call is still in line.
+    fn acquire(&self, call: &Call, owner: Option<&Owner>) -> Outcome<Lease<'_>> {
+        self.wait(call, Life::Open, owner)
     }
 
     /// The last turn: calls still in line fail from here on.
     fn close(&self, call: &Call) -> Outcome<Lease<'_>> {
         lock(&self.state).life = Life::Closing;
         self.freed.notify_all();
-        self.wait(call, Life::Closing).inspect_err(|_| self.abandon())
+        self.wait(call, Life::Closing, None).inspect_err(|_| self.abandon())
     }
 
     fn abandon(&self) {
@@ -553,7 +548,7 @@ impl Slot {
         drop(session);
     }
 
-    fn wait(&self, call: &Call, during: Life) -> Outcome<Lease<'_>> {
+    fn wait(&self, call: &Call, during: Life, owner: Option<&Owner>) -> Outcome<Lease<'_>> {
         let mut state = lock(&self.state);
         loop {
             if state.life != during {
@@ -567,6 +562,10 @@ impl Slot {
             })?;
             if state.running.is_none() {
                 state.running = Some(call.label());
+                // `retire` marks an owner before it looks for its sessions, so a late call hands it none.
+                if let Some(owner) = owner.filter(|owner| !owner.is_gone()) {
+                    state.owner = Some(owner.clone());
+                }
                 return Ok(Lease { slot: self, session: state.session.take() });
             }
             state = self.freed.wait_timeout(state, call.remaining()).unwrap_or_else(PoisonError::into_inner).0;

@@ -82,6 +82,20 @@ fn a_screen_settles_once_it_held_still_for_the_quiet_time() {
 }
 
 #[test]
+fn the_time_a_read_takes_is_no_quiet_time() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut frames = FrameTracker::new(Duration::from_millis(50));
+    assert!(!frames.observe_read(screen(240, &[]), at(0), at(100)));
+    assert!(!frames.observe_read(screen(240, &[]), at(116), at(216)));
+    assert!(frames.observe_read(screen(240, &[]), at(150), at(250)));
+    let mut bounds = BoundsTracker::new(VIEWPORT);
+    assert_eq!(bounds.observe_read(open(button(10.0)), at(0), at(100), false), Placement::Moving);
+    assert_eq!(bounds.observe_read(open(button(10.0)), at(131), at(140), false), Placement::Moving);
+    assert_eq!(bounds.observe_read(open(button(10.0)), at(132), at(140), false), Placement::Still(button(10.0)));
+}
+
+#[test]
 fn a_fade_too_slow_to_see_between_two_frames_is_still_motion() {
     let start = Instant::now();
     let mut tracker = FrameTracker::new(Duration::from_millis(100));

@@ -78,8 +78,8 @@ fn focused(views: &Views) -> Option<Focused> {
 
 /// What a field made of a text. The text is a password as often as not, so this says nothing of it.
 fn is_whole(shown: &str, text: &str) -> bool {
-    if shown.is_empty() {
-        return text.is_empty();
+    if shown.is_empty() || text.is_empty() {
+        return shown.is_empty() && text.is_empty();
     }
     let is_mask = shown.chars().all(|char| char == '•') && !text.contains('•');
     if is_mask { shown.chars().count() == text.chars().count() } else { matches!(kept(shown, "", text), Kept::Whole | Kept::Unsure) }
@@ -347,5 +347,11 @@ mod tests {
     fn a_masked_field_is_whole_when_it_has_as_many_signs() {
         assert!(is_whole("•••", "abc") && is_whole("abc", "abc"));
         assert!(!is_whole("••", "abc") && !is_whole("", "abc") && !is_whole("ab", "abc"));
+    }
+
+    #[test]
+    fn a_cleared_field_is_whole_only_when_it_is_empty() {
+        assert!(is_whole("", ""));
+        assert!(["abc", "-", "•••"].iter().all(|left| !is_whole(left, "")));
     }
 }

@@ -154,10 +154,16 @@ impl FrameTracker {
 
     /// Takes the next frame, and says whether the screen has settled.
     pub fn observe(&mut self, frame: Thumbnail, at: Instant) -> bool {
+        self.observe_read(frame, at, at)
+    }
+
+    /// The same for a frame that took from `began` to `ended` to capture. It can show the screen of any moment in between, so
+    /// only the time between two captures counts as quiet.
+    pub fn observe_read(&mut self, frame: Thumbnail, began: Instant, ended: Instant) -> bool {
         match &self.still {
-            Some((first, since)) if first.difference(&frame).is_still() => at.saturating_duration_since(*since) >= self.quiet,
+            Some((first, since)) if first.difference(&frame).is_still() => began.saturating_duration_since(*since) >= self.quiet,
             _ => {
-                self.still = Some((frame, at));
+                self.still = Some((frame, ended));
                 self.quiet.is_zero()
             }
         }
@@ -174,7 +180,8 @@ pub fn wait_until_still(params: &SettleParams, call: &Call, mut capture: impl Fn
     loop {
         call.check()?;
         let taken = Instant::now();
-        let settled = tracker.observe(capture()?, taken);
+        let frame = capture()?;
+        let settled = tracker.observe_read(frame, taken, Instant::now());
         frames += 1;
         let waited = started.elapsed();
         if settled || waited >= limit {
@@ -237,6 +244,11 @@ impl BoundsTracker {
     /// Takes the next read. Bounds are still once two reads `BOUNDS_GAP` apart agree, or after one read of a screen that
     /// `screen_still` says has settled. Pass `None` when the element was not there.
     pub fn observe(&mut self, seen: Option<Seen>, at: Instant, screen_still: bool) -> Placement {
+        self.observe_read(seen, at, at, screen_still)
+    }
+
+    /// The same for a read that took from `began` to `ended`, of which only the time between two reads counts.
+    pub fn observe_read(&mut self, seen: Option<Seen>, began: Instant, ended: Instant, screen_still: bool) -> Placement {
         let Some(Seen { rect, reach }) = seen else {
             self.first = None;
             return Placement::Moving;
@@ -244,11 +256,11 @@ impl BoundsTracker {
         let since = match self.first {
             Some((first, since)) if in_place(&first, &rect) => since,
             _ => {
-                self.first = Some((rect, at));
-                at
+                self.first = Some((rect, ended));
+                ended
             }
         };
-        if !screen_still && at.saturating_duration_since(since) < BOUNDS_GAP {
+        if !screen_still && began.saturating_duration_since(since) < BOUNDS_GAP {
             return Placement::Moving;
         }
         match reach {
@@ -270,13 +282,14 @@ pub fn in_place(a: &Rect, b: &Rect) -> bool {
 pub fn wait_until_in_place(viewport: ViewportSize, call: &Call, mut read: impl FnMut() -> Outcome<Option<Seen>>) -> Outcome<Rect> {
     let mut tracker = BoundsTracker::new(viewport);
     loop {
-        let taken = Instant::now();
+        let began = Instant::now();
         let seen = read()?;
-        let placement = tracker.observe(seen, taken, false);
+        let ended = Instant::now();
+        let placement = tracker.observe_read(seen, began, ended, false);
         if let Placement::Still(rect) = placement {
             return Ok(rect);
         }
-        call.wait(BOUNDS_GAP.saturating_sub(taken.elapsed())).map_err(|failure| match (failure.code, seen, placement) {
+        call.wait(BOUNDS_GAP.saturating_sub(ended.elapsed())).map_err(|failure| match (failure.code, seen, placement) {
             (DriverErrorCode::Timeout, None, _) => {
                 DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: the element is gone from the screen", call.label()))
             }

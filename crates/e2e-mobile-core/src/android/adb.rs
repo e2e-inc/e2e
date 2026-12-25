@@ -9,7 +9,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PORT: u16 = 5037;
@@ -285,7 +285,13 @@ impl Server {
     /// Starts the server. Sessions that find it missing at the same time start it once.
     fn start(&self, call: &Call) -> Outcome<Socket> {
         static STARTING: Mutex<()> = Mutex::new(());
-        let _turn = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = loop {
+            match STARTING.try_lock() {
+                Ok(turn) => break turn,
+                Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => call.wait(SLICE)?,
+            }
+        };
         if let Ok(socket) = self.try_connect(call)? {
             return Ok(socket);
         }

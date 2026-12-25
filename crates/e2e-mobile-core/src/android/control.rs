@@ -606,9 +606,12 @@ impl AndroidSession {
             FoldPose::Open => (Posture::Opened, "OPENED"),
         };
         let states = self.device.ask(&["device_state", "print-states"], call)?;
-        let Some(id) = device_state(&states, state).filter(|_| console.has_hinge(call).unwrap_or(false)) else {
-            return Err(DriverFailure::unsupported(format!("{}: {} does not fold that way", call.label(), self.info.name))
-                .with_hint("use an emulator with a foldable profile"));
+        let id = match device_state(&states, state) {
+            Some(id) if console.has_hinge(call)? => id,
+            _ => {
+                return Err(DriverFailure::unsupported(format!("{}: {} does not fold that way", call.label(), self.info.name))
+                    .with_hint("use an emulator with a foldable profile"));
+            }
         };
         self.display_switched = true;
         console.set_posture(posture, call).map_err(DriverFailure::delivered)?;

@@ -370,6 +370,21 @@ fn a_session_belongs_to_the_owner_that_used_it_last() {
 }
 
 #[test]
+fn a_call_that_never_got_its_turn_takes_no_session() {
+    let rig = rig();
+    let (worker, main) = (Owner::default(), Owner::default());
+    let id = rig.manager.open_session(&config("sim"), &owned(&rig, None, &main)).unwrap().session_id;
+    let held = rig.hold(&id);
+    let quick = rig.manager.begin("tap", Some(&id), None, Duration::from_millis(30)).unwrap().owned_by(&worker);
+    assert_eq!(code(rig.manager.run(&id, &quick, |_, _| Ok(()))), DriverErrorCode::Timeout);
+    rig.manager.retire(&worker);
+    held.release().unwrap();
+    assert_eq!(rig.journal.read(), Vec::<String>::new());
+    rig.manager.retire(&main);
+    assert_eq!(rig.journal.read(), ["drop"]);
+}
+
+#[test]
 fn a_session_that_opens_after_its_owner_ended_is_ended_at_once() {
     let rig = rig();
     let worker = Owner::default();
@@ -455,6 +470,15 @@ fn only_an_id_that_names_an_instance_reaches_apksim() {
         rig.manager.doctor(Platform::Android, device_id, &rig.ticket(None)).unwrap().checks.into_iter().map(|check| check.name).collect()
     };
     assert_eq!([checked(Some("apksim:demo")), checked(Some("emulator-5554")), checked(None)], [vec!["apksim"], vec!["android"], vec!["android", "apksim"]]);
+}
+
+#[test]
+fn an_ios_device_is_checked_by_the_backend_it_opens_on() {
+    let rig = rig();
+    let checked = |device_id| -> Vec<String> {
+        rig.manager.doctor(Platform::Ios, device_id, &rig.ticket(None)).unwrap().checks.into_iter().map(|check| check.name).collect()
+    };
+    assert_eq!([checked(Some("sim")), checked(Some("phone")), checked(None)], [vec!["ios-sim"], vec!["ios-xctest"], vec!["ios-sim", "ios-xctest"]]);
 }
 
 #[test]

@@ -12,7 +12,9 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.lang.reflect.Method;
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 
 /** Touches, keys, and text. */
 final class Input {
@@ -162,11 +164,23 @@ final class Input {
     KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
     if (events == null) throw new Refusal(Refusal.UNSPELLABLE, "the text has characters that no key types");
     afterEdit();
-    int down = 0;
-    for (int i = 0; i < events.length; i++) {
-      if (sensitive && down == 0) requireHanded(field());
-      down += events[i].getAction() == KeyEvent.ACTION_DOWN ? 1 : -1;
-      sendKey(KeyEvent.changeTimeRepeat(events[i], SystemClock.uptimeMillis(), 0), sensitive || i == events.length - 1 ? WAIT_FOR_FINISH : ASYNC);
+    Set<Integer> held = new HashSet<>();
+    int next = 0;
+    try {
+      for (; next < events.length; next++) {
+        KeyEvent event = events[next];
+        boolean press = event.getAction() == KeyEvent.ACTION_DOWN;
+        if (sensitive && press) requireHanded(field());
+        if (!press) held.remove(event.getKeyCode());
+        sendKey(KeyEvent.changeTimeRepeat(event, SystemClock.uptimeMillis(), 0), sensitive || next == events.length - 1 ? WAIT_FOR_FINISH : ASYNC);
+        if (press) held.add(event.getKeyCode());
+      }
+    } finally {
+      // A Shift whose character did not go out would stay down.
+      for (; next < events.length && !held.isEmpty(); next++) {
+        boolean lifts = events[next].getAction() == KeyEvent.ACTION_UP && held.remove(events[next].getKeyCode());
+        if (lifts) inject(KeyEvent.changeTimeRepeat(events[next], SystemClock.uptimeMillis(), 0), ASYNC);
+      }
     }
   }
 

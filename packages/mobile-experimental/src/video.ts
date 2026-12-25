@@ -153,6 +153,7 @@ export class VideoRecorder {
         },
         (cause: unknown) => {
           video.stopping = undefined;
+          if (driverFailure(cause)?.delivered === true) this.finished(video);
           throw cause;
         },
       );

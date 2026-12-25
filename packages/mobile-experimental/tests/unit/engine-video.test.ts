@@ -276,6 +276,19 @@ describe('video', () => {
     expect(existsSync(path.dirname(requested(h)))).toBe(false);
   });
 
+  it('records again after a stop that lost the recording for good', async () => {
+    const h = harness();
+    h.fake.respond('stopVideo', () => {
+      if (stops(h) === 1) throw new Refusal('ENGINE_FAILURE', 'the recording has no index', { delivered: true });
+      return finish(h);
+    });
+    await openHandle(h);
+    await h.handle.artifacts!.startVideo!(operation());
+    await expect(h.handle.artifacts!.stopVideo!(operation())).rejects.toThrow('the recording has no index');
+    await h.handle.artifacts!.startVideo!(operation());
+    expect(await h.handle.artifacts!.stopVideo!(operation())).toEqual([fileSegment]);
+  });
+
   it.each([0, 2])('retries a stop that rejects %i promise turns before cleanup after its first caller cancels', async (turns) => {
     const h = harness();
     const busy = deferred();
