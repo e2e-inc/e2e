@@ -933,6 +933,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   async clearLocation(signal: AbortSignal): Promise<void> {
+    await this.track(this.stopLocation(signal));
+  }
+
+  private async stopLocation(signal: AbortSignal): Promise<void> {
     const simulator = await this.localSimulator(signal);
     if (simulator !== undefined) {
       await raceAbort(() => this.track(clearSimulatedLocation(simulator.deviceId, simulator.simulatorSet, signal, this.stateRunner)), signal, 'context.clearLocation');

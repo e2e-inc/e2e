@@ -160,6 +160,25 @@ describe('context.clearLocation', () => {
     expect(reopened).toBe(true);
   });
 
+  it('is in flight while it looks up the session, so a close waits for the clear', async () => {
+    const { runner, calls } = scripted();
+    const h = await opened(runner);
+    const started = deferred();
+    const listed = deferred();
+    h.fake.respond('sessions.list', async () => {
+      started.resolve();
+      await listed.promise;
+      return [{ name: 'mine', device: { platform: 'ios', id: UDID, kind: 'simulator' } }];
+    });
+    const pending = h.surface.clearLocation(new AbortController().signal);
+    await started.promise;
+    let clearedAtSettle: number | undefined;
+    h.surface.whenSettled(() => { clearedAtSettle = calls.length; });
+    listed.resolve();
+    await pending;
+    await vi.waitFor(() => expect(clearedAtSettle).toBe(1));
+  });
+
   it.each([
     { name: 'a physical iPhone', listed: { kind: 'device' } },
     { name: 'an Android emulator', listed: { platform: 'android', kind: 'emulator' } },
