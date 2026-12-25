@@ -35,6 +35,7 @@ describe('replay checks', () => {
       { ...saved, expected: 'P@ssw0rd1234' },
       { ...saved, expected: 'aB3dE6gH9jK2' },
       { ...saved, expected: 'Code #Summer2024pass' },
+      { ...saved, expected: 'Temporary password aB3!kQ9#xZ2.' },
       { ...count, expected: '2 rows' },
     ]) expect(readChecks([saved, clause])).toBeUndefined();
   });
