@@ -41,6 +41,8 @@ import {
   DEFAULT_LOOP_GUARD_THRESHOLDS,
   extractGuardCalls,
   extractToolResults,
+  type GuardSeenResult,
+  type LoopGuardVerdict,
   waitingToolNames,
   isFailedResult,
 } from './loop-guards.ts';
@@ -209,7 +211,7 @@ class LoopRun {
   private guardStop: string | undefined;
   private noticedGuardReason: string | undefined;
   private readonly noticedWaits = new Set<string>();
-  private readonly looks = new Map<string, boolean>();
+  private readonly looks = new Map<string, GuardSeenResult>();
   private noticedLowClock = false;
   private noticedWindDown = false;
   private offeredTools: 'full' | 'verify' | 'forced' = 'full';
@@ -655,14 +657,7 @@ class LoopRun {
         if (guard.key === undefined) this.noticedGuardReason = guard.reason;
         else this.noticedWaits.add(guard.key);
         this.note(`loop guard warned before turn ${String(stepNumber + 1)}: ${guard.reason}`);
-        prepared = appendNotice(
-          prepared,
-          guard.waiting === true
-            ? `[SYSTEM NOTICE] ${guard.reason}. Observe again only while the screen still shows the work in progress; ` +
-                'once it is done, do what the step still asks for, then call complete_step with your verdict.'
-            : `[SYSTEM NOTICE] You appear to be going in circles: ${guard.reason}. ` +
-                'Change approach, or call complete_step with your best verdict.',
-        );
+        prepared = appendNotice(prepared, guardNotice(guard));
       }
     }
     if (this.guardStop === undefined) {
@@ -867,6 +862,18 @@ function callProblem(name: string, output: unknown): string | undefined {
 
 function appendNotice(messages: ModelMessage[], content: string): ModelMessage[] {
   return [...messages, { role: 'user', content }];
+}
+
+function guardNotice(guard: Exclude<LoopGuardVerdict, { kind: 'clear' }>): string {
+  if (guard.waiting === true) {
+    return `[SYSTEM NOTICE] ${guard.reason}. Observe again only while the screen still shows the work in progress; ` +
+      'once it is done, do what the step still asks for, then call complete_step with your verdict.';
+  }
+  if (guard.varied === true) {
+    return `[SYSTEM NOTICE] ${guard.reason}. Carry on only if the step asks for this repetition and each call did its part; ` +
+      'otherwise change approach, or call complete_step with your best verdict.';
+  }
+  return `[SYSTEM NOTICE] You appear to be going in circles: ${guard.reason}. Change approach, or call complete_step with your best verdict.`;
 }
 
 const OVERFLOW_TEXT_CLIP_CHARS = 16_384;

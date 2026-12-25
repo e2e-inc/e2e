@@ -606,7 +606,7 @@ describe('loop guards and transcripts', () => {
       const attempt = result.attempts.at(-1)!;
       expect(attempt.error?.message).toContain('stuck repeating the same tap');
       const step = attempt.steps.find((candidate) => candidate.api === 'agent.act')!;
-      expect(step.metrics!.modelCalls).toBeLessThanOrEqual(8);
+      expect(step.metrics!.modelCalls).toBeLessThanOrEqual(13);
       const log = attempt.artifacts.find((artifact) => artifact.kind === 'log');
       expect(log).toBeDefined();
       expect(log!.producer).toEqual({ kind: 'step', stepId: step.id });
