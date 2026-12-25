@@ -243,8 +243,8 @@ async function stepMessage(active: ActiveStep, tools: readonly ServedTool[], int
   if (!verifyOnly && step.secrets.length > 0) {
     parts.push(`Secrets to fill with type_secret, by name: ${step.secrets.map((secret) => `${secret.name} (${secret.purpose})`).join(', ')}`);
   }
-  const note = toolsNote(active, tools);
-  if (note !== undefined) parts.push(note);
+  const toolsLine = toolsNote(active, tools);
+  if (toolsLine !== undefined) parts.push(toolsLine);
   if (ctx.ledger !== '') parts.push(`Steps completed so far in this test, including any replayed without you:\n${ctx.ledger}`);
   const prefix = ctx.replayedPrefix;
   if (prefix !== undefined) {
