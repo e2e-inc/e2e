@@ -374,10 +374,25 @@ pub mod tests {
         std::env::temp_dir().join(format!("e2e-apksim-cli-{name}-{}", std::process::id()))
     }
 
+    fn is_alive(pid: libc::pid_t) -> bool {
+        // SAFETY: signal zero only asks whether the process is there.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return false;
+        }
+        // In a container whose PID 1 (such as `tail -f /dev/null`) never reaps orphans, a killed grandchild stays a zombie and
+        // `kill(pid, 0)` still answers 0.
+        #[cfg(target_os = "linux")]
+        if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            && status.lines().any(|line| line.starts_with("State:") && line.contains('Z'))
+        {
+            return false;
+        }
+        true
+    }
+
     fn wait_until_gone(pid: libc::pid_t) {
         let waiting = call(30_000);
-        // SAFETY: signal zero only asks whether the process is there.
-        while unsafe { libc::kill(pid, 0) } == 0 {
+        while is_alive(pid) {
             waiting.wait(POLL).expect("the app ends");
         }
     }
