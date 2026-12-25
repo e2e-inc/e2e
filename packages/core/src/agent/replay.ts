@@ -1,5 +1,5 @@
 import { fieldsEqual, isIdTarget, hasTwinsWithoutTestId, isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
-import type { CompletedToolCall } from '../cache/recorder.ts';
+import { gapTool, type CompletedToolCall } from '../cache/recorder.ts';
 import { canonicalDigest } from '../internal/ids.ts';
 import {
   isNodeAction,
@@ -84,7 +84,7 @@ export interface ReplayOutcome {
   readonly uncertainAction?: string;
   readonly stoppedMidAction?: true;
   readonly derived?: DerivedReason;
-  readonly toolStop?: { readonly tool: string; readonly kind: 'changed' | 'threw' | 'uncacheable' };
+  readonly toolStop?: { readonly tool: string; readonly kind: 'changed' | 'threw' | 'uncacheable' | 'gap' | 'derived' };
   readonly stoppedAt?: ReplayStop;
 }
 
@@ -100,7 +100,7 @@ interface ScrolledList {
 }
 
 type PlannedCall =
-  | { readonly kind: 'gap'; readonly derived?: DerivedReason }
+  | { readonly kind: 'gap'; readonly derived?: DerivedReason; readonly toolStop?: NonNullable<ReplayOutcome['toolStop']> }
   | {
       readonly kind: 'targeted';
       readonly descriptor: TraceTargetDescriptor;
@@ -142,8 +142,10 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
     };
   }
   switch (action.name) {
-    case 'tool':
-      return { kind: 'gap', ...(action.derived === undefined ? {} : { derived: action.derived }) };
+    case 'tool': {
+      const toolStop = gapTool(action);
+      return { kind: 'gap', ...(action.derived === undefined ? {} : { derived: action.derived }), ...(toolStop === undefined ? {} : { toolStop }) };
+    }
     case 'check':
       return { kind: 'targeted', descriptor: action.target, invoke: (t) => actions.check(t, action.checked) };
     case 'upload':
@@ -298,7 +300,11 @@ export async function replayTrace(
     const look = { ...lookBeforeAction(previous, initial), onPath };
     const planned = planCall(action, host.actions);
     if (planned.kind === 'gap') {
-      return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
+      return {
+        ...stop('gap'),
+        ...(planned.derived === undefined ? {} : { derived: planned.derived }),
+        ...(planned.toolStop === undefined ? {} : { toolStop: planned.toolStop }),
+      };
     }
     let repeated = 0;
     const partial = (): string | undefined =>

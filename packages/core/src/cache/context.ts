@@ -3,6 +3,7 @@ import { errorMessage } from '../internal/errors.ts';
 import { canonicalJson } from '../internal/ids.ts';
 import { displayPath, insideProjectRoot } from '../internal/paths.ts';
 import { processSecrets } from '../run/secrecy.ts';
+import { gapTool } from './recorder.ts';
 import { REPLAY_POLICY_VERSION } from './relocate.ts';
 import {
   buildTraceCacheKey,
@@ -84,11 +85,7 @@ function flowOf(trace: ActionTrace): string {
   return canonicalJson({
     ...flow,
     call: trace.assertionDigest ? null : callDigest(recordedFor) ?? null,
-    actions: actions.map((action) => {
-      if (action.name !== 'tool') return action;
-      const { derived: _derived, ...gap } = action;
-      return gap;
-    }),
+    actions: actions.map((action) => (action.name === 'tool' ? { ...action, derived: gapTool(action)?.kind === 'derived' } : action)),
   });
 }
 
