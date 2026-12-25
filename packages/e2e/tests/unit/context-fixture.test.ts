@@ -13,6 +13,7 @@ import { expect as check } from '../../src/expect/index.ts';
 import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
+import { failure } from '../helpers/failure.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
 import { createFakeEngine, startWith, type FakeEngineBehavior, type FakeEngineHandle, type FakeHandle } from '../helpers/fake-engine.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
@@ -29,15 +30,6 @@ async function windowed(behavior: FakeEngineBehavior = {}) {
       return fixtures.context as WindowContext;
     },
   };
-}
-
-async function failure(act: () => unknown): Promise<unknown> {
-  try {
-    await act();
-    return undefined;
-  } catch (error) {
-    return error;
-  }
 }
 
 const screensNamed = (fake: FakeEngineHandle, method: string): (string | undefined)[] =>

@@ -117,10 +117,6 @@ function userMessage(prompt: string, images: readonly ModelImage[]): ModelMessag
   };
 }
 
-export function instantiateLanguageModel(model: ResolvedModel): SdkLanguageModel {
-  return asSdkLanguageModel(model.model);
-}
-
 interface UsageCarrier {
   readonly usage?: SdkUsage | undefined;
   readonly text?: string | undefined;

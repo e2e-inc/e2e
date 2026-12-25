@@ -24,12 +24,9 @@ function compiled(): ValidateFunction {
   return validator;
 }
 
-function isValidSessionEnvelope(document: unknown): boolean {
-  return compiled()(document) as boolean;
-}
-
 export function assertValidSessionEnvelope(document: unknown): void {
-  if (!isValidSessionEnvelope(document)) {
+  const validate = compiled();
+  if (!validate(document)) {
     throw new Error(`session-1 schema violation:\n${JSON.stringify(compiled().errors, null, 2)}`);
   }
 }

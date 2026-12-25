@@ -545,7 +545,6 @@ const PAGE_READ = `function (readSemantics, options, selectors, base64, enterFra
         if (roots === undefined) return [];
         return roots.slice().sort((a, b) => (a.host.compareDocumentPosition(b.host) & 4 ? -1 : 1));
       };
-      // Collect every closed shadow root in host document order (DFS).
       const closedList = [];
       const collectClosed = (above) => {
         for (const root of sortRoots(above)) {
@@ -554,7 +553,6 @@ const PAGE_READ = `function (readSemantics, options, selectors, base64, enterFra
         }
       };
       collectClosed(document);
-      // Rank open roots under document first, then each closed root followed by its own nested open roots.
       const ranks = new Map();
       const rankOpen = (above) => {
         for (const root of sortRoots(above)) {

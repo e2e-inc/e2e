@@ -6,16 +6,10 @@
 
 import { test, type WebRoute } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content, CROSS, PREFIX } from './helpers.ts';
+import { content, CROSS, deferred, PREFIX } from './helpers.ts';
 
 const FETCH_ERROR = /Failed to fetch|NetworkError when attempting to fetch resource\.|Load failed/;
 const EMPTY_PAGE = `${PREFIX}/empty.html`;
-
-function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
 
 test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => {
   test('should intercept @smoke', async ({ context, screen }) => {

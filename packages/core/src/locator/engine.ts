@@ -632,12 +632,7 @@ export class LocatorEngine {
     timeoutMs?: number,
   ): Promise<void> {
     this.checkAction({ kind: 'focus' });
-    if (!this.session.verbs.has('typeText')) {
-      throw new ConfigurationError(
-        'UNSUPPORTED_CAPABILITY',
-        'pressSequentially is not available on this target: its engine declares no keyboard',
-      );
-    }
+    this.requireKeyboard('pressSequentially');
     const deadline = this.deadline(timeoutMs);
     await this.performUntil(expression, { kind: 'focus' }, deadline);
     const timedOut = (typed: number): TestError =>

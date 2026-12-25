@@ -491,13 +491,6 @@ function hideTouches(videoTouches: MobileOptions['videoTouches']): boolean {
   return videoTouches !== true;
 }
 
-function tellHarness(call: () => void): void {
-  try {
-    call();
-  } catch {
-  }
-}
-
 export interface BoundDevice {
   readonly session: string;
   readonly deviceId: string;
@@ -1517,7 +1510,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     let last: Capture = { startedAt: Date.now(), durationMs: 0, action: this.actions };
     for (const backoffMs of SPARSE_RETRY_BACKOFF_MS) {
       if (backoffMs > 0) {
-        if (budget !== undefined && budget.remainingMs() <= backoffMs + last.durationMs) return last;
+        if (budget.remainingMs() <= backoffMs + last.durationMs) return last;
         await sleep(backoffMs, signal);
       }
       if (this.handle !== handle) throw invalidState('the handle has closed');
@@ -1741,7 +1734,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       ...(isTruncated(raw) ? { truncated: true } : {}),
       ...(location === undefined ? {} : { location }),
     };
-    tellHarness(() => onEvent({ type: 'snapshot', snapshot }));
+    try {
+      onEvent({ type: 'snapshot', snapshot });
+    } catch {
+    }
   }
 
   async viewportIntersection(ref: NodeRef, operation: EngineCall, budget: InputBudget): Promise<ViewportIntersection> {

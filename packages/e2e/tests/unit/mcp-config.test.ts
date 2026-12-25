@@ -5,6 +5,7 @@ import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MCP_LOCATIONS } from '../../src/cli/init/choices.ts';
 import { findRegisteredMcpFiles, planMcpRegistration } from '../../src/cli/init/mcp-config.ts';
+import { supportsFileSymlinks } from '../helpers/symlinks.ts';
 
 let dir: string;
 
@@ -16,18 +17,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const symlinks = ((): boolean => {
-  const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-mcp-symlink-'));
-  try {
-    writeFileSync(path.join(probe, 'file'), '');
-    symlinkSync(path.join(probe, 'file'), path.join(probe, 'link'));
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(probe, { recursive: true, force: true });
-  }
-})();
+const symlinks = supportsFileSymlinks('e2e-mcp-symlink-');
 
 const canLinkDir = process.platform === 'win32' || symlinks;
 

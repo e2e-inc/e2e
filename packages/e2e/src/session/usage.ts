@@ -57,11 +57,8 @@ export class SessionUsage {
     if (code !== undefined) this.errorCodes.set(code, (this.errorCodes.get(code) ?? 0) + 1);
   }
 
-  closed(endedBy: SessionEndedBy): McpSessionSummary {
+  private baseSummary() {
     return {
-      outcome: 'closed',
-      endedBy,
-      openErrorCode: undefined,
       platform: this.target?.platform,
       engine: this.target?.engine,
       browser: this.browser,
@@ -76,22 +73,11 @@ export class SessionUsage {
     };
   }
 
+  closed(endedBy: SessionEndedBy): McpSessionSummary {
+    return { outcome: 'closed', endedBy, openErrorCode: undefined, ...this.baseSummary() };
+  }
+
   openFailed(code: string): McpSessionSummary {
-    return {
-      outcome: 'open-failed',
-      endedBy: undefined,
-      openErrorCode: code,
-      platform: this.target?.platform,
-      engine: this.target?.engine,
-      browser: this.browser,
-      headed: this.headed,
-      attached: this.attached,
-      durationMs: Date.now() - this.startedAt,
-      concurrent: this.concurrent,
-      toolCalls: new Map(),
-      projectToolCalls: 0,
-      failedCalls: 0,
-      errorCodes: new Map(),
-    };
+    return { outcome: 'open-failed', endedBy: undefined, openErrorCode: code, ...this.baseSummary() };
   }
 }

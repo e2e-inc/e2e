@@ -54,7 +54,6 @@ type CheckState =
 
 type FileInputState =
   | { readonly kind: 'chooser' }
-  | { readonly kind: 'notReady'; readonly reason: string }
   | { readonly kind: 'invalid'; readonly reason: string }
   | { readonly kind: 'ready' };
 
@@ -160,46 +159,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, option, optgroup';
   const FOLLOW_LABEL_ROLES = new Set(['link', 'button', 'checkbox', 'radio']);
   const explicitRole = (element: Element): string => (Element.prototype.getAttribute.call(element, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => VALID_ARIA_ROLES.has(token)) ?? '';
-  const pointerWatches = (): WeakMap<Element, { reached: boolean; readonly stop: () => void }> => {
-    const key = Symbol.for('e2e.pointerWatches');
-    const known = Reflect.get(globalThis, key) as WeakMap<Element, { reached: boolean; readonly stop: () => void }> | undefined;
+  const globalWeakMap = <Key extends WeakKey, Val>(symbolName: string): WeakMap<Key, Val> => {
+    const key = Symbol.for(symbolName);
+    const known = Reflect.get(globalThis, key) as WeakMap<Key, Val> | undefined;
     if (known !== undefined) return known;
-    const created = new WeakMap<Element, { reached: boolean; readonly stop: () => void }>();
+    const created = new WeakMap<Key, Val>();
     Reflect.set(globalThis, key, created);
     return created;
   };
-  const pendingUploads = (): WeakMap<HTMLInputElement, PendingUpload> => {
-    const key = Symbol.for('e2e.pendingUploadFiles');
-    const known = Reflect.get(globalThis, key) as WeakMap<HTMLInputElement, PendingUpload> | undefined;
-    if (known !== undefined) return known;
-    const created = new WeakMap<HTMLInputElement, PendingUpload>();
-    Reflect.set(globalThis, key, created);
-    return created;
-  };
-  const retainedUploads = (): WeakMap<object, unknown> => {
-    const key = Symbol.for('e2e.retainedUploadFiles');
-    const known = Reflect.get(globalThis, key) as WeakMap<object, unknown> | undefined;
-    if (known !== undefined) return known;
-    const created = new WeakMap<object, unknown>();
-    Reflect.set(globalThis, key, created);
-    return created;
-  };
-  const touchWatches = (): WeakMap<Element, { landing: TouchLanding; readonly stop: () => void }> => {
-    const key = Symbol.for('e2e.touchWatches');
-    const known = Reflect.get(globalThis, key) as WeakMap<Element, { landing: TouchLanding; readonly stop: () => void }> | undefined;
-    if (known !== undefined) return known;
-    const created = new WeakMap<Element, { landing: TouchLanding; readonly stop: () => void }>();
-    Reflect.set(globalThis, key, created);
-    return created;
-  };
-  const pressGuards = (): WeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }> => {
-    const key = Symbol.for('e2e.pressGuards');
-    const known = Reflect.get(globalThis, key) as WeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }> | undefined;
-    if (known !== undefined) return known;
-    const created = new WeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }>();
-    Reflect.set(globalThis, key, created);
-    return created;
-  };
+  const pointerWatches = () => globalWeakMap<Element, { reached: boolean; readonly stop: () => void }>('e2e.pointerWatches');
+  const pendingUploads = () => globalWeakMap<HTMLInputElement, PendingUpload>('e2e.pendingUploadFiles');
+  const retainedUploads = () => globalWeakMap<object, unknown>('e2e.retainedUploadFiles');
+  const touchWatches = () => globalWeakMap<Element, { landing: TouchLanding; readonly stop: () => void }>('e2e.touchWatches');
+  const pressGuards = () => globalWeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }>('e2e.pressGuards');
   const live = (beforeMutation = true): Element => {
     if (owner?.isConnected !== true) {
       throw new Error(beforeMutation ? 'Node is detached before action: it is no longer in the document' : 'Node is detached: it is no longer in the document');

@@ -71,8 +71,8 @@ jobs:
           # is ours: the playground (act flows + judgments) and the dogfood
           # expense app (custom executor tools through the config).
           all='[
-            {"suite":"agent","script":"test:agent","optional":false},
-            {"suite":"dogfood","script":"test:dogfood","optional":false}
+            {"suite":"agent","script":"test:agent"},
+            {"suite":"dogfood","script":"test:dogfood"}
           ]'
           if [ -z "$SUITE" ] || [ "$SUITE" = all ]; then
             selected=$(echo "$all" | jq -c .)
@@ -125,7 +125,6 @@ jobs:
       - name: Build
         run: pnpm run build
       - name: Run ${{ matrix.script }}
-        continue-on-error: ${{ matrix.optional }}
         env:
           # Every testbed config builds its model with the AI SDK's gateway(), which reads this variable.
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}

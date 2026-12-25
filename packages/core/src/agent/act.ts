@@ -18,7 +18,8 @@ import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
 import { RUNTIME_CODES, type StepExecutorContext, type StepVerdict } from './executor.ts';
 import { requireLiveModel, type AgentContext, type AgentSelection } from './invocation.ts';
 import { projectPriorSteps, serializeLedger } from './ledger.ts';
-import { instantiateLanguageModel, isUnservedModelError, unservedModelError } from './model/sdk.ts';
+import { asSdkLanguageModel } from './ai-sdk.ts';
+import { isUnservedModelError, unservedModelError } from './model/sdk.ts';
 import type { AgentObservation } from './observation.ts';
 import type { ObservationFeed } from './observation-feed.ts';
 import type { ObservedScreen, ReplayToolCall, ReplayToolResult } from './replay.ts';
@@ -502,7 +503,7 @@ class ActDispatch {
   private resolveModel(): ModelInstance | undefined {
     if (!this.sdkModelResolved) {
       const resolved = this.agent.config.model;
-      this.sdkModel = resolved === undefined ? undefined : instantiateLanguageModel(resolved);
+      this.sdkModel = resolved === undefined ? undefined : asSdkLanguageModel(resolved.model);
       this.sdkModelResolved = true;
     }
     return this.sdkModel;

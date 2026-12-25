@@ -2,16 +2,12 @@ import { describe, expect as vexpect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import type { AsyncExpectation } from '../../src/types/expect.ts';
 import { expect as expectFixture } from '../../src/expect/index.ts';
-import { createScreenFixture } from '../helpers/screen-fixture.ts';
+import { createScreenFixture, testIdNodeFactory } from '../helpers/screen-fixture.ts';
 import { useFakeTime } from '../helpers/fake-time.ts';
 
 useFakeTime();
 
-let nextId = 0;
-function node(testId: string, fields: Omit<SemanticNode, 'ref' | 'testId'>): SemanticNode {
-  nextId += 1;
-  return { ref: { id: `node-${String(nextId)}`, revision: '' }, testId, ...fields };
-}
+const node = testIdNodeFactory();
 
 const NODES: readonly SemanticNode[] = [
   node('field', { role: 'textbox', name: 'Name', states: { readonly: false } }),

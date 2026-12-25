@@ -30,7 +30,7 @@ import { ReplayTarget } from './replay.ts';
 import { resolveScrollTarget } from './scroll-target.ts';
 import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent } from './phases.ts';
-import { describePointAction, describePointDrag, describePointHit, hitTest, POINT_VERBS, type PointProse } from './point-tap.ts';
+import { describePointAction, describePointDrag, describePointHit, hitTest, POINT_VERBS } from './point-tap.ts';
 import { nodeReading, normalizeReading, pageLanded, pageMoved, readPage, type PageReading } from './reading.ts';
 import { SETTLE_POLL_MS, type AgentObservation, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
 import { fillWithKeyboardRecovery } from './fill.ts';
@@ -200,7 +200,7 @@ export class ActionDispatcher {
         point: clamped,
         ...(hit.control === undefined ? {} : { control: { id: hit.control.ref.id } }),
         ...(hit.under === undefined ? {} : { under: { id: hit.under.ref.id } }),
-        summary: describePointHit({ point: clamped, control: hit.control, under: hit.under, ...this.prose(observation) }),
+        summary: describePointHit({ point: clamped, control: hit.control, under: hit.under, observation }),
       });
     });
   }
@@ -224,7 +224,7 @@ export class ActionDispatcher {
         control: hit.control,
         under: hit.under,
         byId: control !== undefined,
-        ...this.prose(observation),
+        observation,
       });
       if (control !== undefined) {
         const target = { id: control.ref.id };
@@ -276,7 +276,7 @@ export class ActionDispatcher {
         fromUnder: fromHit.under,
         toUnder: toHit.under,
         byId,
-        ...this.prose(observation),
+        observation,
       });
       if (byId) {
         const source = { id: fromHit.control.ref.id };
@@ -396,10 +396,6 @@ export class ActionDispatcher {
   private get session() {
     this.assertMutable('input');
     return this.runtime.engine.session;
-  }
-
-  private prose(observation: AgentObservation): PointProse {
-    return { observation };
   }
 
   private get verbs() {

@@ -8,15 +8,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { test, type WebContext } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content, PREFIX } from './helpers.ts';
+import { content, deferred, PREFIX } from './helpers.ts';
 
 const EMPTY_PAGE = `${PREFIX}/empty.html`;
-
-function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
 
 async function networkIdleTest(context: WebContext, action: () => Promise<void>): Promise<void> {
   const held = (suffix: string) => {
