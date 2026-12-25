@@ -272,14 +272,16 @@ export class StepTraceSession {
     if (!Array.isArray(proposal)) return 'Invalid verify list';
     const nodes = redactNodesAgain(screen.nodes, this.redaction);
     const parents = parentsOf(nodes);
+    const prior = this.beforeAction && redactNodesAgain(this.beforeAction.nodes, this.redaction);
     const checks = readChecks(proposal.map((item: unknown) => {
       if (!isPlainObject(item) || !('node' in item)) return item;
       const { node: id, check, expected, ...extra } = item;
-      if (typeof id !== 'string' || Object.keys(extra).length || check === 'count' || check === 'hidden') return undefined;
-      const node = nodes.get(id.replace(/^#/u, ''));
-      if (!node || node.states?.hidden || node.states?.secure) return undefined;
+      if (typeof id !== 'string' || Object.keys(extra).length || check === 'count') return undefined;
+      const shown = check === 'hidden' ? prior : nodes;
+      const node = shown?.get(id.replace(/^#/u, ''));
+      if (!shown || !node || node.states?.hidden || node.states?.secure) return undefined;
       if (node.inputPurpose && node.inputPurpose !== 'none') return undefined;
-      const locator = resultLocator(node, check, nodes, parents);
+      const locator = resultLocator(node, check, shown, shown === nodes ? parents : parentsOf(shown));
       return locator && { ...locator, check, ...(expected === undefined ? {} : { expected }) };
     }), { exempt: this.exempt });
     if (!checks) return 'Invalid check or missing, ambiguous or sensitive node in verify';

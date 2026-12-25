@@ -1823,4 +1823,24 @@ describe('a step that ends by dismissing a dialog', () => {
       info: { reason: 'end-mismatch', replayedActions: 0 },
     });
   });
+
+  it('takes the closed dialog by the id it had, and refuses it while the dialog is still up', async () => {
+    const login = button('login', 'Log in');
+    const notNow = button('not-now', 'Not Now');
+    const open = [login, savedMarker, sheet, notNow];
+    for (const after of [[login, savedMarker], open]) {
+      const host = makeHost(Array<string>(4).fill('/login'), [[login], [login], open, after]);
+      let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
+      const session = makeSession(fakeContext(noEntry.store.read), { ...host, latest: () => latest });
+      await session.begin();
+      for (const tapped of [login, notNow]) {
+        latest = await host.observe('raw');
+        session.beforeDispatch();
+        session.record({ name: 'tap', node: redacted(tapped) });
+      }
+      latest = await host.observe('raw');
+      const checks = session.recordChecks([{ node: 'm1', check: 'exact', expected: 'saved' }, { node: 'sheet', check: 'hidden' }]);
+      expect(checks).toEqual(after === open ? 'check 2 (hidden) failed' : verify);
+    }
+  });
 });
