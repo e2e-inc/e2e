@@ -1763,9 +1763,9 @@ to `combobox`.
 | `navigation` | `NavigationBar` | |
 | `group` | | `ScrollView`, `ViewGroup`, `View`, `ComposeView`, `ViewFactoryHolder`, `CardView`, and any other `*Layout` |
 
-A tap on a SwiftUI `Menu` presses the button inside it. On iOS 26,
-agent-device refuses that tap for some menus, such as one with an icon and no
-accessibility identifier, and it fails with `ACTION_FAILED`.
+A tap on a SwiftUI `Menu` presses the unnamed button inside it, which has the
+role `group`. On iOS 26, agent-device refuses that press for some menus. A
+test's tap then fails with `ACTION_FAILED` once the action timeout runs out.
 
 React Native writes a role the platform has no type for into the
 accessibility value on iOS (`checkbox, unchecked`) and into the role
