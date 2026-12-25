@@ -137,6 +137,26 @@ describe('secrets shared by the sessions in one process', () => {
     expect(sessionLedger(newSession(), none).redact(value)).toBe('<secret:run>');
   });
 
+  it('keeps the last value each provider of a run\'s config returned redacted in that config\'s later sessions, which do not hold it', async () => {
+    const minted = ['minted-for-the-first-test-1187', 'minted-for-the-third-test-2264'];
+    const config: ResolvedConfig['secrets'] = new Map([
+      ['token', { name: 'token', purpose: 'generic-secret', value: () => minted.shift()! }],
+    ]);
+    registerStaticSecrets(config);
+    const store = { credentials: new Map(), secrets: config, allSecrets: config };
+    const first = newSession();
+    await resolveSecretValue(appSecrets.get('token'), store, sessionLedger(first, config));
+    releaseSessionLedger(first);
+    const second = sessionLedger(newSession(), config);
+    expect(second.redact('shows minted-for-the-first-test-1187')).toBe('shows <secret:token>');
+    expect(second.entries()).toEqual([]);
+    expect(sessionLedger(newSession(), none).redact('minted-for-the-first-test-1187')).toBe('minted-for-the-first-test-1187');
+    const third = newSession();
+    await resolveSecretValue(appSecrets.get('token'), store, sessionLedger(third, config));
+    releaseSessionLedger(third);
+    expect(second.redact('minted-for-the-first-test-1187 then minted-for-the-third-test-2264')).toBe('minted-for-the-first-test-1187 then <secret:token>');
+  });
+
   it('shares what a session learned with the sessions beside it, opened before or after, until the session ends', () => {
     const value = 'learned-mid-session-3317';
     const learning = newSession();

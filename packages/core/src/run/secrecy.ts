@@ -271,8 +271,35 @@ function seedProcess(secrets: ResolvedConfig['allSecrets']): SecretList {
   return entries;
 }
 
+interface RunSecrets {
+  readonly beside: SecretsBeside;
+  readonly keep: (name: string, value: string) => void;
+}
+
+function runSecrets(): RunSecrets {
+  const latest = new Map<string, string>();
+  let changes = 0;
+  return {
+    beside: {
+      get revision() {
+        return processSecretsBeside.revision + changes;
+      },
+      values: () => [...processSecretsBeside.values(), ...latest],
+      providerKeys: () => processSecretsBeside.providerKeys(),
+    },
+    keep: (name, value) => {
+      if (latest.get(name) === value) return;
+      latest.set(name, value);
+      changes += 1;
+    },
+  };
+}
+
+const runSecretsByConfig = new WeakMap<ResolvedConfig['allSecrets'], RunSecrets>();
+
 export function registerStaticSecrets(secrets: ResolvedConfig['allSecrets']): void {
   share(seedProcess(secrets));
+  if (!runSecretsByConfig.has(secrets)) runSecretsByConfig.set(secrets, runSecrets());
 }
 
 const launchSharing = new WeakMap<ResolvedConfig['allSecrets'], Sharing>();
@@ -285,9 +312,12 @@ export function shareLaunchSecrets(secrets: ResolvedConfig['allSecrets']): () =>
 
 const sharingByLedger = new WeakMap<SecretLedger, Sharing>();
 
+const runSecretsByLedger = new WeakMap<SecretLedger, RunSecrets>();
+
 function learn(ledger: SecretLedger, name: string, value: string): void {
   if (ledger.register(name, value)) sharingByLedger.get(ledger)?.add(name, value);
   processSecrets.register(name, value);
+  runSecretsByLedger.get(ledger)?.keep(name, value);
 }
 
 export async function resolveSecretValue(
@@ -317,8 +347,10 @@ export function sessionLedger(
   let ledger = ledgerBySession.get(session);
   if (ledger === undefined) {
     const own = seedProcess(secrets);
-    ledger = new SecretLedger(own, processSecretsBeside);
+    const run = runSecretsByConfig.get(secrets);
+    ledger = new SecretLedger(own, run?.beside ?? processSecretsBeside);
     sharingByLedger.set(ledger, launchSharing.get(secrets) ?? share(own));
+    if (run !== undefined) runSecretsByLedger.set(ledger, run);
     ledgerBySession.set(session, ledger);
   }
   return ledger;

@@ -476,6 +476,59 @@ test('reveals the output', async ({ app, agent, screen }) => {
       project.cleanup();
     }
   }, 60_000);
+
+  it('stays redacted in the worker\'s next test after a provider returned it for a fill', async () => {
+    const minted = 'minted-by-the-vault-7Qz41';
+    const children: SemanticNode[] = [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'Key' }];
+    const fake = createFakeEngine({
+      tree: { ref: { id: 'root', revision: '' }, role: 'document', children },
+      perform: (_ref, action) => {
+        if (action.kind === 'fill') children.push({ ref: { id: 'current', revision: '' }, role: 'status', text: `Current key ${action.value}` });
+      },
+    });
+    const seen: string[] = [];
+    const executor: StepExecutor = {
+      name: 'key-reader',
+      async runStep(context) {
+        const observation = await context.observe();
+        seen.push(observation.text);
+        if (context.step.instruction === 'save the key') await context.actions.typeSecret({ id: nodeIdFor(observation.text, /textbox "Key"/) }, 'key');
+        return { status: 'passed', summary: 'done' };
+      },
+    };
+    const suite = `import { test, secrets } from 'e2e';
+
+test('saves the key', async ({ app, agent }) => {
+  await app.open();
+  await agent.act('save the key', { params: { key: secrets.get('key') } });
+});
+
+test('shows the saved key', async ({ app, agent }) => {
+  await app.open();
+  await agent.act('read the key');
+});
+`;
+    const { outcome, project } = await runProject(
+      { 'tests/provider.e2e.ts': suite },
+      {
+        appUrl: FAKE_APP_URL,
+        config: {
+          targets: [{ name: 'fake', engine: fake.engine }],
+          agents: { default: { executor } },
+          secrets: { key: () => minted },
+          cache: 'off',
+        },
+      },
+    );
+    try {
+      expect(resultByTitle(outcome, 'shows the saved key').status).toBe('passed');
+      expect(seen).toHaveLength(2);
+      expect(seen[1]).toContain('Current key <secret:key>');
+      expect(JSON.stringify(outcome.report)).not.toContain(minted);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
 });
 
 describe('a secret fill the engine rejects', () => {
