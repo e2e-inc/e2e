@@ -86,10 +86,6 @@ export class ObservationFeed {
     return this.semanticHistory;
   }
 
-  shownText(): ReadonlySet<string> {
-    return this.shown;
-  }
-
   evidence(): Pick<StepEvidence, 'shown' | 'pixels'> {
     return { shown: this.shown, pixels: this.pixelsSent };
   }

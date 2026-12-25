@@ -164,6 +164,16 @@ describe('field text', () => {
     expect(text.prompts).toHaveLength(1);
     expect(fixture.turns[0]?.calls?.[0]).toContain('Buy milk');
   });
+  it('types the value the instruction names when the text model keeps its full stop', async () => {
+    const scripted = scriptedDecision(actOnce('type'));
+    const text = scriptedText(['Buy coffee.']);
+    const fixture = context({ tree: FIELD, model: text.model });
+    const step = { ...fixture.ctx.step, instruction: 'Add a todo named Buy coffee.' };
+    await decisionExecutor({ model: scripted.model }).runStep({ ...fixture.ctx, step });
+    expect(fixture.actions.type).toHaveBeenCalledWith({ id: 'name' }, 'Buy coffee');
+    const check = scripted.requests.find((request) => 'verdict' in request.questions);
+    expect(check?.questions['verdict']?.instructions).toContain('1. type into textbox "Name" = "Buy coffee"');
+  });
   it('passes an explicit fresh field reference through to the runner', async () => {
     const scripted = scriptedDecision(actOnce('type'));
     const text = scriptedOutputs([{ param: '/reminder/name', text: null }]);

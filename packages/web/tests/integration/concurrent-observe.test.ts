@@ -1,11 +1,7 @@
 import { expect, it } from 'vitest';
-import type { SemanticNode } from '@e2e-dev/core/engine';
+import { flatten } from '../helpers/dom-page.ts';
 import { web } from '../../src/index.ts';
 import { testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
-
-function nodes(node: SemanticNode): SemanticNode[] {
-  return [node, ...(node.children ?? []).flatMap(nodes)];
-}
 
 it('captures both of two concurrent observations, and the refs of the last stay actionable', async () => {
   const engine = web({ app: { url: 'http://127.0.0.1/' } });
@@ -27,7 +23,7 @@ it('captures both of two concurrent observations, and the refs of the last stay 
     ]);
     expect(first.pixels).toBeDefined();
     expect(second.pixels).toBeDefined();
-    const button = nodes(second.root).find((node) => node.role === 'button');
+    const button = flatten(second.root).find((node) => node.role === 'button');
     expect(button).toBeDefined();
     await handle.perform(button!.ref, { kind: 'tap' }, operation);
     expect(await page.evaluate(() => document.body.dataset.clicked)).toBe('yes');

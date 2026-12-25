@@ -53,8 +53,7 @@ export function checkLaunchArguments(label: string, declared: unknown): Resolved
   return Object.fromEntries(entries);
 }
 
-export function appleUserDefaults(launchArguments: ResolvedLaunchArguments): readonly string[] {
-  if (isArgumentList(launchArguments)) return launchArguments;
+export function appleUserDefaults(launchArguments: Readonly<Record<string, LaunchArgumentValue>>): readonly string[] {
   return Object.entries(launchArguments).flatMap(([name, value]) => [`-${name}`, appleUserDefault(value)]);
 }
 

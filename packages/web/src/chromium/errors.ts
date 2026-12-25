@@ -120,7 +120,3 @@ export function classifyCdpActionError(cause: unknown, action: LocatorAction, co
   const translated = translateCdpError(cause, action.kind, committed);
   return redacted(translated, action);
 }
-
-export function classifyCdpInputError(cause: unknown, label: string, committed: boolean): Error {
-  return translateCdpError(cause, label, committed);
-}

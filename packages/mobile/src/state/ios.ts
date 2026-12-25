@@ -26,6 +26,7 @@ import {
 } from './ios-prefs.ts';
 import {
   commandFailure,
+  defaultStateCommandRunner,
   installBeforeRestoreHint,
   type CommandExecOptions,
   type MobileStateContext,
@@ -312,19 +313,46 @@ export async function clearIosState(
     ensureDirs: IOS_DATA_ENSURE_DIRS,
   });
 
-  for (const [groupId, groupDir] of destGroups) {
-    if (!existsSync(groupDir)) continue;
-    await clearIosContainerPreferences(context.deviceId, groupDir, `${groupId}.plist`, runner, execOpts);
-    await unpackDirectory(groupDir, undefined, {
-      preserve: IOS_GROUP_PRESERVE,
-      clearDirs: IOS_GROUP_CLEAR_DIRS,
-    });
-  }
+  await emptyAppGroups(context.deviceId, destGroups, runner, execOpts);
 
   clearIosWebViewCookies(context.deviceId, dataDir);
   if (existsSync(simulatorKeychainPath(dataDir, context.deviceId))) {
     await resetIosKeychain(context.deviceId, runner, execOpts);
   }
+}
+
+async function emptyAppGroups(
+  udid: string,
+  groups: ReadonlyMap<string, string>,
+  runner: StateCommandRunner,
+  options: CommandExecOptions,
+): Promise<void> {
+  for (const [groupId, groupDir] of groups) {
+    if (!existsSync(groupDir)) continue;
+    await clearIosContainerPreferences(udid, groupDir, `${groupId}.plist`, runner, options);
+    await unpackDirectory(groupDir, undefined, {
+      preserve: IOS_GROUP_PRESERVE,
+      clearDirs: IOS_GROUP_CLEAR_DIRS,
+    });
+  }
+}
+
+const SIMULATOR_APP_CONTAINER = /^(.+)\/([^/]+)\/data\/Containers\/Data\/Application\/[^/]+$/;
+
+export async function clearIosAppGroups(
+  cleared: Readonly<Record<string, unknown>>,
+  options: CommandExecOptions,
+  runner: StateCommandRunner = defaultStateCommandRunner,
+): Promise<void> {
+  const { bundleId, containerPath } = cleared;
+  if (typeof bundleId !== 'string' || typeof containerPath !== 'string') return;
+  const [, set, udid] = SIMULATOR_APP_CONTAINER.exec(containerPath) ?? [];
+  if (set === undefined || udid === undefined || !existsSync(containerPath)) return;
+  const inSet: StateCommandRunner = {
+    ...runner,
+    execText: (file, args, opts) => runner.execText(file, args[0] === 'simctl' ? ['simctl', '--set', set, ...args.slice(1)] : args, opts),
+  };
+  await emptyAppGroups(udid, await resolveIosAppGroups(udid, bundleId, inSet, options), inSet, options);
 }
 
 async function resolveIosDataContainer(

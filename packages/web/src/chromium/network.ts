@@ -61,12 +61,20 @@ interface InFlight {
   finish?: (result: Session | string) => void;
 }
 
+interface RedirectHeaders {
+  readonly dropOnGet: readonly string[];
+  readonly headers: HeadersMap;
+  readonly configured: HeadersMap | undefined;
+  readonly replace: boolean;
+  readonly browserAuthorization?: boolean;
+}
+
 interface SessionState {
   readonly worker: boolean;
   readonly serviceWorker: boolean;
   readonly requests: Map<string, InFlight>;
   readonly paused: Map<string, Interception>;
-  readonly redirects: Map<string, { headers: HeadersMap; replace: boolean; browserAuthorization?: boolean }>;
+  readonly redirects: Map<string, RedirectHeaders>;
   readonly authAttempts: Set<string>;
   readonly fetchIds: Map<string, string>;
   readonly off: (() => void)[];
@@ -350,6 +358,17 @@ function browserOwned(name: string): boolean {
   return BROWSER_HEADERS.has(name) || /^(?:proxy-|sec-|:)/.test(name);
 }
 
+const BODY_HEADERS = ['content-type', 'content-encoding', 'content-language', 'content-location'];
+
+function redirectHeaders(request: WebRequest, replay: RedirectHeaders): HeadersMap {
+  const kept = replay.browserAuthorization && request.headers['authorization'] !== undefined ? { authorization: request.headers['authorization'] } : {};
+  const headers: Record<string, string> = { ...(replay.replace ? kept : request.headers), ...replay.headers };
+  if (request.method === 'GET') {
+    for (const name of replay.dropOnGet) delete headers[name];
+  }
+  return continueHeaders(request, { ...headers, ...replay.configured });
+}
+
 function continueHeaders(request: WebRequest, overrides: HeadersMap): HeadersMap {
   const headers = { ...overrides };
   for (const [name, value] of Object.entries(headers)) {
@@ -484,7 +503,6 @@ export class CdpNetworkManager {
   private readonly requests = new Set<Listener<WebRequest>>();
   private readonly responses = new Set<Listener<PageResponse>>();
   private readonly abortListeners = new Set<AbortListener>();
-  private readonly aborted = new Map<string, string>();
   private readonly heldDocuments = new Map<string, { readonly count: number; readonly url: string }>();
   private readonly readBody: ReadBody;
   private readonly headers: HeadersMap | undefined;
@@ -515,10 +533,6 @@ export class CdpNetworkManager {
       if (current !== undefined && current.count > 1) this.heldDocuments.set(frameId, { count: current.count - 1, url: current.url });
       else this.heldDocuments.delete(frameId);
     };
-  }
-
-  wasRouteAborted(url: string): boolean {
-    return this.aborted.has(url);
   }
 
   async attachSession(session: Session, type: 'page' | 'worker' | 'service_worker' = 'page'): Promise<void> {
@@ -571,7 +585,6 @@ export class CdpNetworkManager {
           previous.finish?.('Response body is unavailable for redirect responses');
         }
         const view = requestView(request);
-        if (this.aborted.get(view.url) !== requestId) this.aborted.delete(view.url);
         const sent: InFlight = {
           request: view, redirected: redirectResponse !== undefined, resourceType, frameId: state.worker ? undefined : frameId,
           waiting: state.serviceWorker ? [] : [...this.requests],
@@ -600,8 +613,7 @@ export class CdpNetworkManager {
         const sent = event.networkId && !preflightMatched ? ownerOf(event.networkId).requests.get(event.networkId) : undefined;
         const redirected = event.redirectedRequestId !== undefined || sent?.redirected === true || sent?.interception !== undefined;
         const replay = redirected && event.networkId ? ownerOf(event.networkId, 'redirects').redirects.get(event.networkId) : undefined;
-        const kept = replay?.browserAuthorization && view.headers['authorization'] !== undefined ? { authorization: view.headers['authorization'] } : {};
-        const replayed = replay && continueHeaders(view, replay.replace ? { ...kept, ...replay.headers } : { ...view.headers, ...replay.headers });
+        const replayed = replay && redirectHeaders(view, replay);
         const sentHeaders = replayed && { ...Object.fromEntries(Object.entries(view.headers).filter(([name]) => browserOwned(name))), ...replayed };
         const shown = sentHeaders === undefined ? view : { ...view, headers: sentHeaders };
         const paused: Interception = { request: redirected ? shown : this.withConfigured(shown) };
@@ -936,7 +948,9 @@ export class CdpNetworkManager {
         const overrides = { ...lowercaseNames(given ?? {}) };
         const passedThrough = overrides['authorization'] !== undefined && overrides['authorization'] === request.headers['authorization'];
         if (passedThrough) delete overrides['authorization'];
-        state.redirects.set(networkId, { headers: { ...overrides, ...configured }, replace: given !== undefined, browserAuthorization: passedThrough });
+        const dropOnGet = (changes.method ?? request.method) === 'GET' ? [] : BODY_HEADERS.filter((name) =>
+          overrides[name] === undefined || overrides[name] === request.headers[name]);
+        state.redirects.set(networkId, { dropOnGet, headers: overrides, configured, replace: given !== undefined, browserAuthorization: passedThrough });
       }
       await session.send('Fetch.continueRequest', {
         requestId, ...changes,
@@ -946,8 +960,6 @@ export class CdpNetworkManager {
     };
     const abort = async (): Promise<void> => {
       const id = networkId ?? requestId;
-      this.aborted.set(request.url, id);
-      if (this.aborted.size > 256) this.aborted.delete(this.aborted.keys().next().value!);
       for (const listener of this.abortListeners) {
         try {
           listener(request.url, id, frameId, event.resourceType);
@@ -992,7 +1004,9 @@ export class CdpNetworkManager {
           const parsed = parseFulfill(response, this.settings.projectPath);
           if (networkId && parsed.status >= 300 && parsed.status < 400) {
             const configured = this.configured(request.url);
-            if (configured !== undefined) state.redirects.set(networkId, { headers: { ...configured }, replace: false });
+            if (configured !== undefined) {
+              state.redirects.set(networkId, { dropOnGet: request.method === 'GET' ? [] : BODY_HEADERS, headers: {}, configured, replace: false });
+            }
           }
           return fulfill(session, requestId, interception, parsed);
         }),

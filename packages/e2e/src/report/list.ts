@@ -225,11 +225,6 @@ interface Failure {
   readonly skipReason?: string | undefined;
 }
 
-const DEFAULT_OUTPUT: ListReporterOutput = {
-  write: (line) => process.stdout.write(`${line}\n`),
-  raw: (text) => process.stdout.write(text),
-};
-
 /** Options of the built-in `list` reporter. */
 export interface ListReporterOptions {
   /** The terminal stream it prints to; without it, `stdout`, or `stderr` beside `json`, as the `list` id. */
@@ -314,7 +309,7 @@ export class ListReporter {
   private readonly pendingOutput = new Map<string, { readonly heading: string; readonly pair: string | undefined; fragment: string }>();
 
   constructor(
-    private readonly output: ListReporterOutput = DEFAULT_OUTPUT,
+    private readonly output: ListReporterOutput,
     options: ListViewOptions = {},
   ) {
     this.progress = options.progress;

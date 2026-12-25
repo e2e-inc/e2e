@@ -413,15 +413,6 @@ function mapDetailText(details: ErrorDetails, rewrite: (text: string) => string)
   return mapped;
 }
 
-export function redactSerializedError(error: SerializedError, redact: (text: string) => string): SerializedError {
-  return {
-    ...error,
-    message: redact(error.message),
-    ...(error.details === undefined ? {} : { details: mapDetailText(error.details, redact) }),
-    ...(error.stack === undefined ? {} : { stack: redact(error.stack) }),
-  };
-}
-
 function boundedDetails(details: ErrorDetails, redact: (text: string) => string): ErrorDetails | undefined {
   const bounded = mapDetailText(details, (text) => recordedText(text, redact, MAX_DETAIL_BYTES));
   return Object.keys(bounded).length === 0 ? undefined : bounded;
