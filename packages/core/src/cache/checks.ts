@@ -226,10 +226,19 @@ function sameWords(a: string, b: string): boolean {
   return a.split(' ').toSorted().join(' ') === b.split(' ').toSorted().join(' ');
 }
 
+const WORD_CHARACTER = /[\p{LC}\p{N}]/u;
+
+function readsWithin(line: string, text: string): boolean {
+  for (let at = line.indexOf(text); at !== -1; at = line.indexOf(text, at + 1)) {
+    if (!WORD_CHARACTER.test(line.charAt(at - 1)) && !WORD_CHARACTER.test(line.charAt(at + text.length))) return true;
+  }
+  return false;
+}
+
 function wholeText(node: RedactedNode): string {
   if (node.states?.hidden || node.states?.secure) return '';
   const own = node.text?.trim() ? normalizeText(node.text) : '';
-  const nested = node.children?.map(wholeText).filter((text) => text && !own.includes(text)) ?? [];
+  const nested = node.children?.map(wholeText).filter((text) => text && !readsWithin(own, text)) ?? [];
   const listed = [...(own ? [own] : []), ...nested].join(' ') || normalizeText(shownText(node) ?? '');
   const name = normalizeText(node.name ?? '');
   return name && sameWords(name, listed) ? name : listed;

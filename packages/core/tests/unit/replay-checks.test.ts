@@ -132,6 +132,9 @@ describe('replay checks', () => {
     const buy = node('buy', { role: 'button', name: 'Buy' });
     const card = node('card', { testId: 'address', text: 'Pro Buy', children: [node('price', { text: '$9' }), buy] });
     expect(checkFailure([shows('exact', 'Pro Buy $9')], [], [card])).toBeUndefined();
+    const order = (...badges: SemanticNode[]) => node('order', { testId: 'address', text: 'Order 123 (paid).', children: [node('state', { text: 'paid' }), node('total', { text: '$9' }), ...badges] });
+    expect(checkFailure([shows('exact', 'Order 123 (paid). $9')], [], [order()])).toBeUndefined();
+    expect(checkFailure([shows('exact', 'Order 123 (paid). $9')], [], [order(node('badge', { text: '2' }))])).toBe('check 1 (exact) failed');
   });
 
   it('checks a fresh positive reading without accepting zero or an unavailable reading', () => {
