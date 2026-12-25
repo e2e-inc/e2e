@@ -91,8 +91,9 @@ export function describeNoTests(
       const glob = own.length === 0 ? `a glob such as "${suggestedGlob(nearMisses, javascript)}"` : 'a glob that matches';
       return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set ${setting} to ${glob}`;
     }
-    if (nearMisses.length > 0 && nearMisses.every((file) => file.endsWith('.e2e.ts'))) {
-      const glob = own.length === 0 ? `"${suggestedGlob(nearMisses, '.e2e.ts')}"` : 'a glob that matches';
+    const typescript = ['.e2e.ts', '.e2e.mts', '.e2e.tsx'].find((suffix) => nearMisses.length > 0 && nearMisses.every((file) => file.endsWith(suffix)));
+    if (typescript !== undefined) {
+      const glob = own.length === 0 ? `"${suggestedGlob(nearMisses, typescript)}"` : 'a glob that matches';
       return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set ${setting} to ${glob}`;
     }
     if (nearMisses.length > 0) {

@@ -874,6 +874,9 @@ describe('select', () => {
     expect(() => select(emptyCollection(['e2e/login.e2e.ts']), config())).toThrow(
       'found e2e/login.e2e.ts, which the pattern does not match: set tests in the config to "e2e/**/*.e2e.ts"',
     );
+    expect(() => select(emptyCollection(['e2e/login.e2e.mts']), config())).toThrow(
+      'found e2e/login.e2e.mts, which the pattern does not match: set tests in the config to "e2e/**/*.e2e.mts"',
+    );
     expect(() => select(emptyCollection(['tests/a.e2e.js', 'tests/b.e2e.mjs']), config())).toThrow('rename to *.e2e.ts');
     expect(() => select(emptyCollection(), config(), {}, { passWithNoTests: true })).not.toThrow();
   });

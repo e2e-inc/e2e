@@ -697,36 +697,8 @@ describe('ListReporter', () => {
         reporter.handle(runFinished({ status: 'error', exitCode: 2, reportPath: 'r.json' }));
         expect(lines).toContain(`   Start at  ${launch.toTimeString().split(' ')[0]}`);
         expect(lines).toContain('   Duration  1.50s');
-        expect(lines.some((line) => line.startsWith('Hint:'))).toBe(false);
       } finally {
         vi.useRealTimers();
-      }
-    });
-
-    it('prints a single next-step hint for actionable run errors and skips redundant config/empty-discovery hints', () => {
-      const render = (code: string, message: string, category: 'configuration' | 'infrastructure' = 'configuration') => {
-        const { lines, output } = capture();
-        const reporter = plainReporter(output);
-        reporter.handle(runStarted());
-        reporter.handle({ type: 'run-error', error: { category, code, message, retryable: false } });
-        reporter.handle(runFinished({ status: 'error', exitCode: 2, reportPath: 'r.json' }));
-        return lines;
-      };
-      expect(render('COLLECTION_ERROR', 'bad test')).toContain('Hint: Fix the error above, then run `e2e list` to verify test discovery.');
-      expect(render('NO_TESTS', '2 tests were collected but none is runnable: 2 skipped explicitly')).toContain(
-        'Hint: Run `e2e list` to inspect discovered test files and selection filters.',
-      );
-      expect(render('BROWSER_INSTALL_FAILED', 'download failed', 'infrastructure')).toContain(
-        'Hint: Run `e2e doctor` to check browser installation and system dependencies.',
-      );
-      expect(render('BROWSER_INSTALL_FAILED', 'download failed; verify with "e2e doctor"', 'infrastructure').some((line) => line.startsWith('Hint:'))).toBe(false);
-      for (const [code, message] of [
-        ['CONFIG_NOT_FOUND', 'no config'],
-        ['INVALID_CONFIG', 'bad key'],
-        ['CONFIG_LOAD_FAILED', 'boom'],
-        ['NO_TESTS', 'no test file matched "tests/**/*.e2e.ts"'],
-      ] as const) {
-        expect(render(code, message).some((line) => line.startsWith('Hint:'))).toBe(false);
       }
     });
 

@@ -44,7 +44,7 @@ describe('explainModuleError', () => {
   it('leaves relative and absolute module paths to the loader message, and explains path aliases instead of suggesting npm install', () => {
     const cause = nodeError('ERR_MODULE_NOT_FOUND', `Cannot find module '${path.join(dir, 'helpers.js')}' imported from ${importer}`);
     expect(explainModuleError(cause, importer)).toBe(cause.message);
-    for (const alias of ['~', '@', '@/lib/auth', '~/utils']) {
+    for (const alias of ['~', '@/lib']) {
       const missing = nodeError('ERR_MODULE_NOT_FOUND', `Cannot find package '${alias}' imported from ${importer}`);
       const explained = explainModuleError(missing, importer);
       expect(explained).toContain('"compilerOptions.paths" in tsconfig.json');

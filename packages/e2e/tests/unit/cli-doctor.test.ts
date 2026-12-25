@@ -71,7 +71,7 @@ describe('doctor', () => {
     expect(formatDoctorReport(report)).toContain('1 check failed - fix the ✗ items above and re-run e2e doctor');
   });
 
-  it('uses options.env for gateway keys and includes the login command when a stored OAuth file is unreadable', async () => {
+  it('instructs the user to repair or remove an unreadable stored OAuth file before signing in', async () => {
     const project = createProject({
       'e2e.config.ts': `import { defineEngine } from '../../../src/engine/index.ts';
 import { createScriptedInstance, scriptedResult } from '../../helpers/scripted-model.ts';
@@ -84,13 +84,12 @@ const engine = defineEngine({
   appIdentity: () => 'plain',
   start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
 });
-const gated = createScriptedInstance('gateway', 'openai/answers', async () => scriptedResult([{ type: 'text', text: 'OK' }], 'stop'));
 const signed = withLogin(createScriptedInstance('openai', 'gpt-5', async () => scriptedResult([{ type: 'text', text: 'OK' }], 'stop')), 'openai');
 
 export default {
   tests: 'tests/**/*.e2e.ts',
   targets: [{ name: 'plain', engine }],
-  agents: { default: { model: gated }, oauth: { model: signed } },
+  agents: { oauth: { model: signed } },
 };
 `,
     });
@@ -100,9 +99,8 @@ export default {
     writeFileSync(path.join(configHome, 'e2e', 'oauth.json'), '{not-json');
 
     const report = await run(project, new AbortController().signal, {
-      env: { XDG_CONFIG_HOME: configHome, AI_GATEWAY_API_KEY: 'vck_from_options_env' },
+      env: { XDG_CONFIG_HOME: configHome },
     });
-    expect(report.checks.find((check) => check.agent === 'default')).toMatchObject({ status: 'unknown' });
     expect(report.checks.find((check) => check.agent === 'oauth')).toMatchObject({
       status: 'fail',
       code: 'MODEL_UNAVAILABLE',

@@ -298,7 +298,7 @@ function doctorModel(model: ResolvedModel): DoctorModel {
   return { provider: redactError(model.provider), modelId: redactError(model.id) };
 }
 
-async function loginCredential(provider: ProviderId, env: NodeJS.ProcessEnv = process.env): Promise<{ readonly ok: boolean; readonly message: string }> {
+async function loginCredential(provider: ProviderId, env: NodeJS.ProcessEnv): Promise<{ readonly ok: boolean; readonly message: string }> {
   const { apiKeyFor, getProvider, loginHint } = await import('../oauth/providers.ts');
   const variable = getProvider(provider).apiKeyEnv;
   if (variable !== undefined && apiKeyFor(provider, env) !== undefined) return { ok: true, message: `${variable} is set` };
