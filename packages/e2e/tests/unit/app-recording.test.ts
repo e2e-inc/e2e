@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineEngine, type EngineEvent } from '@e2e-dev/core/lib/engine/index';
 import type { EngineCall, SessionVideoSegment, TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import { sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
+import { recordedPageEnding, recordedVideoInfo, sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 
@@ -87,6 +87,29 @@ describe('screen recordings', () => {
     expect(readFileSync(path.join(dir, 'recordings', '001-dialog_opens.webm'), 'utf8')).toBe('2');
     expect(calls).toEqual(['start', 'stop', 'start', 'stop']);
     expect(recordings.spanRunning).toBe(false);
+  });
+
+  it.each([
+    ['before the video starts', [-200], 2000],
+    ['as the video starts', [0], 0],
+    ['before and after the video starts', [-200, 700, 900], 700],
+  ])('measures coverage with a page closed %s', async (_, closes, capturedMs) => {
+    const startedAt = Date.parse('2026-10-27T10:00:00.000Z');
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const recorded = { ...session(), baseUrl: Object.assign(new URL('http://127.0.0.1/'), { basePath: '/' }) };
+      const recordings = sessionRecordings(recorded, 'web');
+      await recordings.startSpan('early', operation);
+      for (const at of closes) {
+        now.mockReturnValue(startedAt + at);
+        recordedPageEnding(recorded);
+      }
+      now.mockReturnValue(startedAt + 2000);
+      const { videos } = await recordings.stopSpan(operation, sink());
+      expect(recordedVideoInfo(videos)).toMatchObject({ capturedMs });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('returns a provider link as a url and registers it as a link', async () => {

@@ -321,6 +321,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
           stepsRan = steps.all().length;
         }
         await withTimeout(work, config.cleanupTimeout, () => new Error('the test body did not stop')).catch(() => undefined);
+        await polls.settle();
         await guests.quiesce();
         await new Promise<void>((resolve) => setImmediate(resolve));
         const lateSoft = soft.close(env.redact);

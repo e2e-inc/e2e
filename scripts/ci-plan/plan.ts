@@ -5,7 +5,7 @@ export interface WorkspacePackage {
   readonly dev: readonly string[];
 }
 
-type Job = 'crates' | 'native' | 'native-windows' | 'install';
+type Job = 'crates' | 'video' | 'native' | 'native-windows' | 'install';
 
 export interface Plan {
   readonly suites: readonly string[];
@@ -14,6 +14,7 @@ export interface Plan {
   readonly bun: boolean;
   readonly install: boolean;
   readonly crates: boolean;
+  readonly video: boolean;
   readonly native: boolean;
   readonly nativeWindows: boolean;
   readonly electron: boolean;
@@ -73,6 +74,7 @@ const RULES: readonly Rule[] = [
     paths: ['.github/workflows/spec.yml', '.github/actions/**', '.github/scripts/agent-device.cjs', 'scripts/stamp-dist.ts', 'scripts/compact-in-page.ts', 'scripts/ci-plan/**'],
     full: true,
   },
+  { paths: ['packages/e2e/src/expect/video-media.ts', 'packages/e2e/tests/unit/video-encoding.test.ts'], owner: true, jobs: ['video'] },
   { paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'rustfmt.toml'], jobs: ['crates', 'native', 'native-windows'] },
   { paths: ['scripts/native/**'], jobs: ['native', 'native-windows'] },
   { paths: ['scripts/install-smoke.ts', 'scripts/public-packages.ts'], jobs: ['install'] },
@@ -133,7 +135,7 @@ export function ruleFor(file: string): Rule | undefined {
   return RULES.find((rule) => rule.paths.some((glob) => PATTERNS.get(glob)!.test(file)));
 }
 
-const ALL_JOBS = { testbed: true, bun: true, install: true, crates: true, native: true, nativeWindows: true, electron: true } as const;
+const ALL_JOBS = { testbed: true, bun: true, install: true, crates: true, video: true, native: true, nativeWindows: true, electron: true } as const;
 
 function fullPlan(why: string, workspace: readonly WorkspacePackage[]): Plan {
   return { suites: SUITES, packages: 'all', ...ALL_JOBS, full: why, affected: workspace.map((pkg) => pkg.name).toSorted() };
@@ -229,6 +231,7 @@ export function planPullRequest(files: readonly string[], workspace: readonly Wo
     bun: reached.has('e2e'),
     install: jobs.has('install') || INSTALL_SMOKE.some((name) => reached.has(name)),
     crates: jobs.has('crates'),
+    video: jobs.has('video'),
     native,
     nativeWindows: native || jobs.has('native-windows') || affected.has('@e2e-dev/desktop-testbed'),
     electron: affected.has('@e2e-dev/electron') || affected.has('@e2e-dev/electron-testbed'),
@@ -246,6 +249,7 @@ export function planMergeQueue(plan: Plan): Plan {
     bun: false,
     install: false,
     crates: false,
+    video: false,
     native: false,
     nativeWindows: false,
     electron: false,

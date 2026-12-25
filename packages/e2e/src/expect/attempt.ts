@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { InfrastructureError, type TestError } from '@e2e-dev/core/lib/internal/errors';
+import { InfrastructureError, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import type { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import type { PassOptions } from '@e2e-dev/core/lib/types';
@@ -11,7 +11,7 @@ export interface PublishedAttempt {
   readonly testKind: 'test' | 'setup';
   readonly assertionTimeout: number;
   readonly toPass: Readonly<Required<PassOptions>>;
-  readonly recordSecondaryError: (error: TestError) => void;
+  readonly recordSecondaryError: (error: E2EError) => void;
   readonly budget: AttemptBudget;
   readonly soft: SoftFailures;
   readonly expectFailure?: (reason: string) => void;

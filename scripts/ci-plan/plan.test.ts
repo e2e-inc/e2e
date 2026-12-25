@@ -12,7 +12,7 @@ const WORKSPACE = readWorkspace(ROOT);
 const plan = (...files: string[]): Plan => planPullRequest(files, WORKSPACE);
 
 const RUNNER = ['runner 1/4', 'runner 2/4', 'runner 3/4', 'runner 4/4'];
-const NOTHING = { testbed: false, bun: false, install: false, crates: false, native: false, nativeWindows: false, electron: false };
+const NOTHING = { testbed: false, bun: false, install: false, crates: false, video: false, native: false, nativeWindows: false, electron: false };
 
 function jobs(planned: Plan): Omit<Plan, 'affected'> {
   const { affected: _affected, ...rest } = planned;
@@ -198,6 +198,7 @@ void test('runs everything but the Rust and native jobs for the runner', () => {
     bun: true,
     install: true,
     crates: false,
+    video: false,
     native: false,
     nativeWindows: true,
     electron: true,
@@ -216,10 +217,17 @@ void test('runs every package except the standalone recorder for core', () => {
     bun: true,
     install: true,
     crates: false,
+    video: false,
     native: true,
     nativeWindows: true,
     electron: true,
   });
+});
+
+void test('runs the media tools for video changes and preserves the existing runner jobs', () => {
+  for (const file of ['packages/e2e/src/expect/video-media.ts', 'packages/e2e/tests/unit/video-encoding.test.ts']) {
+    assert.deepEqual(jobs(plan(file)), { ...jobs(plan('packages/e2e/src/run/runner.ts')), video: true }, file);
+  }
 });
 
 void test('runs the Rust and native jobs for the crates and the toolchain', () => {

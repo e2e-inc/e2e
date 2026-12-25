@@ -9,7 +9,7 @@ import type { ResolvedTarget } from '../config/resolve.ts';
 import type { ActionOptions, App, ScreenScreenshotOptions, RecordedVideo, RecordingOptions } from '../types.ts';
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
 import type { ClientEnvironment } from './client.ts';
-import { sessionRecordings } from './recordings.ts';
+import { recordedPageEnding, sessionRecordings } from './recordings.ts';
 import { adoptSecrets, sessionLedger } from './secrecy.ts';
 import { rememberStorage, restorableStorage } from './storage-blob.ts';
 
@@ -140,6 +140,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       const { timeout: requested, ...given } = options ?? {};
       const timeout = stepTimeout(requested, 'app.open') ?? lifecycleMs();
       await steps.run('app', 'app.open', options?.restart === true ? '{ restart: true }' : '', async () => {
+        if (options?.restart === true) recordedPageEnding(engine.session);
         try {
           await engine.session.app.open(engine.operation(timeout), options === undefined ? undefined : given);
         } catch (cause) {
@@ -150,7 +151,10 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     async close(options) {
       rejectUnknownOptions('app.close', options, ['timeout']);
       const timeout = stepTimeout(options?.timeout, 'app.close') ?? lifecycleMs();
-      await steps.run('app', 'app.close', '', () => engine.session.app.close(engine.operation(timeout)));
+      await steps.run('app', 'app.close', '', () => {
+        recordedPageEnding(engine.session);
+        return engine.session.app.close(engine.operation(timeout));
+      });
     },
     navigate: (url, options) => {
       const api = 'screen.navigate';
@@ -176,7 +180,10 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         }
       });
     },
-    clear: () => steps.run('app', 'context.storage.clear', '', () => engine.session.app.reset(engine.operation(lifecycleMs()))),
+    clear: () => steps.run('app', 'context.storage.clear', '', () => {
+      recordedPageEnding(engine.session);
+      return engine.session.app.reset(engine.operation(lifecycleMs()));
+    }),
     back: (options) => steps.run('app', 'screen.back', '', async () => {
       const api = 'screen.back';
       rejectUnknownOptions(api, options, ['timeout']);
@@ -220,6 +227,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         const secrets = restorableStorage(`${api}()`, data, target);
         const { restore } = storage('set');
         adoptSecrets(sessionLedger(environment.session, config.allSecrets), secrets);
+        recordedPageEnding(engine.session);
         await restore({ data }, engine.operation(lifecycleMs()));
       }),
     logs,
