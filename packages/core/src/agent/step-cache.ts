@@ -138,6 +138,7 @@ export class StepTraceSession {
   private locked = false;
 
   private correctingVerdict = false;
+  private offeredChecks = false;
 
   get verifyOnly(): boolean {
     return this.correctingVerdict || ((this.edited || this.consumedReplay) && this.info?.reason === 'end-mismatch');
@@ -264,9 +265,11 @@ export class StepTraceSession {
   }
 
   recordChecks(proposal: unknown): readonly ReplayCheck[] | string {
-    this.correctingVerdict = true;
+    this.offeredChecks = true;
     const screen = this.host.latest?.();
-    if (screen?.kind !== 'semantic' || !this.startNodes || !this.host.traceEligible) return 'No complete screen is available';
+    if (screen?.kind !== 'semantic' || !this.startNodes || !this.host.traceEligible) return [];
+    if (!this.recorder?.recordedCount || !this.recorder.keepsChecks) return [];
+    this.correctingVerdict = true;
     if (!Array.isArray(proposal)) return 'Invalid verify list';
     const nodes = redactNodesAgain(screen.nodes, this.redaction);
     const parents = parentsOf(nodes);
@@ -670,15 +673,17 @@ export class StepTraceSession {
       return 'no-change';
     };
     if (this.unconfirmedAction) return noChange('the engine could not confirm an action, so the recording may be incomplete');
-    if (!verify?.length) return noChange('the agent returned no valid replay checks');
+    const { keepsChecks } = recorder;
+    if (!verify?.length && (keepsChecks || !this.offeredChecks)) return noChange('the agent returned no valid replay checks');
+    const kept = keepsChecks ? verify : undefined;
     const latest = this.host.latest?.();
     const observation = await probeScreen(this.host, 'held-still');
     if (!this.host.traceEligible || observation?.kind !== 'semantic') return 'skipped';
     const { nodes: endNodes, path: endPath } = observation;
-    if (latest?.kind === 'semantic' && unexpectedAlert(verify, this.beforeActionNodes(this.startNodes), [...redactNodesAgain(latest.nodes, this.redaction).values()])) {
+    if (kept && latest?.kind === 'semantic' && unexpectedAlert(kept, this.beforeActionNodes(this.startNodes), [...redactNodesAgain(latest.nodes, this.redaction).values()])) {
       return noChange('unexpected-alert on the last observation before settlement');
     }
-    const checks = this.resultChecks(verify, endPath, endNodes);
+    const checks = kept ? this.resultChecks(kept, endPath, endNodes) : [];
     if (typeof checks === 'string') return noChange(checks);
     const trace = recorder.finalize({
       executor: this.options.executor,

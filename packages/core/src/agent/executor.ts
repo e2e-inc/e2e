@@ -484,7 +484,9 @@ export interface StepExecutorContext {
   readonly replayedPrefix?: ReplayedPrefix;
   /**
    * When recording, turn the model's observations into durable checks.
-   * A string explains a rejected proposal so the agent can correct it.
+   * A string explains a rejected proposal so the agent can correct it. An
+   * empty list means the recording keeps no checks, because the step cannot
+   * be saved or its recording stops early, so there is nothing to correct.
    */
   readonly recordChecks?: (proposal: unknown) => readonly ReplayCheck[] | string;
   /**
