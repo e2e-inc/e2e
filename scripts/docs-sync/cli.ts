@@ -69,12 +69,11 @@ function writeOutput(name: string, value: string): void {
 }
 
 function lines(output: string): string[] {
-  return output ? output.split('\n').filter((line) => line.length > 0) : [];
+  return output.split('\n').filter((line) => line.length > 0);
 }
 
 function gitNullRecords(...args: string[]): string[] {
-  const raw = execFileSync('git', args, { encoding: 'utf8' });
-  return raw ? raw.split('\0').filter((entry) => entry.length > 0) : [];
+  return execFileSync('git', args, { encoding: 'utf8' }).split('\0').filter((entry) => entry.length > 0);
 }
 
 function parseShaArray(raw: string, label: string): string[] {

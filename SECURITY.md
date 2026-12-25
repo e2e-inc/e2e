@@ -164,7 +164,8 @@ OS versions, the CPU count and memory class, and whether the shell is a
 container, a CI vendor, or a coding agent. One `e2e_init_completed` event per
 `e2e init` carries how it ended and the ids of the engine and gateway chosen. One `e2e_run_completed`
 event per run carries the report's numbers: status, exit code, duration, test
-and step counts, attempt counts, engine names and versions, platforms, cache
+and step counts, attempt counts, engine names and versions, platforms, browser
+names (`chromium`, `firefox`, `webkit`, or `other`), cache
 replay counts, the agent's action counts by the runner's own action names,
 model provider and public model id, token totals, and the runner's error codes,
 each paired for an engine or provider failure with a kind from a closed list
@@ -174,16 +175,20 @@ agents, recording modes, ...) and, for `e2e explore`, why it stopped and how
 many steps and findings of each kind and severity it had. One `e2e_mcp_session`
 event per `e2e mcp` session that closes or fails to open (one still open when
 the client kills the server is lost) carries the name and version the MCP client gives
-itself, the platform and engine, how the session ended, its duration, and its
+itself, the platform, engine, and browser, how the session ended, its duration, and its
 tool calls counted by the runner's own tool names with the error codes they
 failed with. When a session closes or fails to open, the detached
 `e2e session` daemon sends an `e2e_session` event with the same summary
 except for the MCP client name and version; foreground `e2e session`
 subcommands discard `e2e_cli_session`.
 Events are attributed to a random per-machine id and a hashed project id (the
-SHA-256 of the repository's root commit); in CI the vendor's name stands in for
+SHA-256 of the repository's root commit, or in a shallow clone or CI without
+full history, an unsalted SHA-256 of the canonicalized git remote or CI repository slug
+with credentials and local paths stripped, alongside `project_id_source`; because
+the fallback hash is unsalted so clones share an id, someone who knows or guesses
+a repository's host and slug can verify a match against `project_id`); in CI the vendor's name stands in for
 the machine, a platform that sets `E2E_TELEMETRY_FLEET` is attributed to that
-name, and without git, or with a shallow checkout, there is no project id. Test titles, file paths,
+name, and without git or CI repository metadata there is no project id. Test titles, file paths,
 URLs, instructions, observations, messages, stack traces, environment
 variables, and credentials are never sent as telemetry, nor are MCP or CLI session tool
 arguments or results, exploration goals, or findings. Engine names, platforms, model

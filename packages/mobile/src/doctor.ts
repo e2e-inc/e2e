@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { isAgentDeviceError } from 'agent-device';
 import type { EngineDoctorCheck } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
@@ -16,6 +17,30 @@ const MACHINE_CHECKS = new Set(['agent-device', 'toolchain', 'ios-runner-cache']
 const DROPPED_CHECKS = new Set(['metro', 'target-app-device']);
 
 const CHECK_ID = /^[a-z][a-z0-9-]*$/;
+
+function reportedVersion(identity: unknown): string | undefined {
+  if (typeof identity !== 'object' || identity === null || !('version' in identity)) return undefined;
+  const { version } = identity;
+  return typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(version) ? version : undefined;
+}
+
+function versionConflict(cause: unknown): string | undefined {
+  if (!isAgentDeviceError(cause) || cause.details?.reason !== 'daemon-incompatible') return undefined;
+  const daemon = reportedVersion(cause.details.daemon);
+  const client = reportedVersion(cause.details.client);
+  if (!daemon || !client || daemon === client) return undefined;
+  return `The running agent-device daemon (${daemon}) cannot serve the client used by e2e (${client}).`;
+}
+
+function attachFailure(cause: unknown): EngineDoctorCheck {
+  const conflict = versionConflict(cause instanceof Error ? cause.cause : undefined);
+  if (conflict === undefined) return { id: 'attach-session', status: 'fail', message: cause instanceof Error ? cause.message : String(cause) };
+  return {
+    id: 'attach-session',
+    status: 'fail',
+    message: `${conflict} Leave it running to keep its sessions. To use a separate daemon, unset AGENT_DEVICE_SESSION and set AGENT_DEVICE_STATE_DIR to a separate directory for e2e doctor and e2e run.`,
+  };
+}
 
 export interface DoctorInfo {
   readonly app: MobileAppDeclaration;
@@ -37,9 +62,17 @@ export async function mobileDoctor(runtime: MobileRuntime, info: DoctorInfo): Pr
   } catch (cause) {
     if (info.signal.aborted) throw cause;
     const build = await buildCheck(options, info, async () => 'unknown');
-    return [{ id: 'attach-session', status: 'fail', message: cause instanceof Error ? cause.message : String(cause) }, ...build];
+    return [attachFailure(cause), ...build];
   }
-  if (found === undefined) await runtime.ensureDaemon(info.signal);
+  if (found === undefined) {
+    try {
+      await runtime.ensureDaemon(info.signal);
+    } catch (cause) {
+      const conflict = versionConflict(cause);
+      if (conflict === undefined) throw cause;
+      return [{ id: 'daemon-version', status: 'fail', message: `${conflict} Set AGENT_DEVICE_STATE_DIR to a separate directory for e2e doctor and e2e run.` }, ...(await buildCheck(options, info, async () => 'unknown'))];
+    }
+  }
   const client = createClient(found !== undefined ? 'e2e-doctor' : options.session ?? 'e2e-doctor');
   const checks: EngineDoctorCheck[] = found === undefined
     ? []

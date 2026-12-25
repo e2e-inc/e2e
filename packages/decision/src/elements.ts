@@ -189,12 +189,9 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
   for (const [position, [expected, node]] of shownResults.entries()) {
     results.set(String(statuses.length + position + 1), { node, expected });
   }
-  const ordered = [...rows]
-    .map((row, order) => ({ row, order }))
-    .toSorted((a, b) =>
-      Number(a.row.passive) - Number(b.row.passive) || Number(b.row.inViewport) - Number(a.row.inViewport) || a.order - b.order,
-    )
-    .map(({ row }) => row);
+  const ordered = rows.toSorted((a, b) =>
+    Number(a.passive) - Number(b.passive) || Number(b.inViewport) - Number(a.inViewport),
+  );
   const omitted = Math.max(0, ordered.length - MAX_TARGETS);
   const kept = ordered.slice(0, MAX_TARGETS);
   const destinations = new Map<string, Destination>();
@@ -208,38 +205,30 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
   }
   const targets = new Map<Operation, Map<string, Target>>();
   const byIndex = new Map<string, Element>();
-  let selectCount = 0;
   const elements: Element[] = kept.map((row, position) => {
     const index = String(position + 1);
     const label = clip(nodeLabel(row.node), 120);
     const role = row.node.role ?? '';
     const operations = destinations.size === 0 ? row.operations.filter((operation) => operation !== 'drag') : row.operations;
     for (const operation of operations) {
+      const group = targets.get(operation) ?? new Map<string, Target>();
       if (operation === 'select') {
-        const options = new Map<string, Target>();
         for (const [optionIndex, child] of (row.node.children ?? []).entries()) {
+          if (group.size >= MAX_TARGETS) break;
           if (child.role !== 'option') continue;
           if (child.states?.hidden === true || child.states?.disabled === true) continue;
-          if (selectCount >= MAX_TARGETS) continue;
           const key = `${index}:${optionIndex}`;
           const optionLabel = child.name ?? child.text ?? '';
-          options.set(key, { id: row.node.id, description: `select option ${JSON.stringify(optionLabel)} in ${named(role, label)}`, optionLabel });
-          selectCount += 1;
-        }
-        if (options.size > 0) {
-          const group = targets.get('select') ?? new Map<string, Target>();
-          for (const [key, target] of options) group.set(key, target);
-          targets.set('select', group);
+          group.set(key, { id: row.node.id, description: `select option ${JSON.stringify(optionLabel)} in ${named(role, label)}`, optionLabel });
         }
       } else {
-        const group = targets.get(operation) ?? new Map<string, Target>();
         group.set(index, {
           id: row.node.id,
           description: `${VERBS[operation]} ${named(role, label)}`,
           ...(row.node.states?.checked === undefined ? {} : { checked: row.node.states.checked }),
         });
-        targets.set(operation, group);
       }
+      if (group.size > 0) targets.set(operation, group);
     }
     const element: Element = {
       index,
@@ -303,7 +292,7 @@ const VERBS: Readonly<Record<Operation, string>> = {
   upload: 'upload to',
   drag: 'drag',
 };
-export function targetKeyIndex(key: string): string {
+function targetKeyIndex(key: string): string {
   const at = key.indexOf(':');
   return at === -1 ? key : key.slice(0, at);
 }

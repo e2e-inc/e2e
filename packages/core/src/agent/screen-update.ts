@@ -1,6 +1,7 @@
 import type { ToolResultPart } from 'ai';
 import type { ExecutorObservation, ExecutorPixels } from './executor.ts';
-import { interactiveNodeCount, pixelDigest } from './observation.ts';
+import { sha256Hex } from '../internal/ids.ts';
+import { interactiveNodeCount } from './observation.ts';
 import { foldListing } from './screen-fold.ts';
 import type { VisionDegradation } from '../run/steps.ts';
 
@@ -198,7 +199,7 @@ export class ScreenPresenter {
   private attach(observation: ExecutorObservation): PixelEvidence {
     if (observation.pixelsWithheld === 'UNSUPPORTED_CAPABILITY') this.pixelsDenied = true;
     if (observation.pixels === undefined) return 'none';
-    const digest = pixelDigest(observation.pixels.data);
+    const digest = sha256Hex(observation.pixels.data);
     const previous = this.screenshotDigest;
     this.screenshot = { pixels: observation.pixels, viewport: observation.viewport };
     this.screenshotDigest = digest;

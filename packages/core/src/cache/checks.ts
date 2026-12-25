@@ -70,6 +70,7 @@ export function resemblesCredential(text: string): boolean {
 interface ReadChecksOptions {
   readonly checkCredentials?: boolean;
   readonly exempt?: readonly string[];
+  readonly invalid?: (problem: string) => void;
 }
 
 function withoutExempt(text: string, exempt: readonly string[]): string {
@@ -80,36 +81,60 @@ function withoutExempt(text: string, exempt: readonly string[]): string {
   }, text);
 }
 
-function isCheck(value: unknown, { checkCredentials = true, exempt = [] }: ReadChecksOptions): value is ReplayCheck {
-  if (!isPlainObject(value)) return false;
+interface CheckProblem {
+  readonly field?: string;
+  readonly rule: string;
+}
+
+function checkProblem(value: unknown, { checkCredentials = true, exempt = [] }: Omit<ReadChecksOptions, 'invalid'>): CheckProblem | undefined {
+  if (!isPlainObject(value)) return { rule: 'must be a mapping' };
   for (const [key, field] of Object.entries(value)) {
-    if (!fields.has(key) || typeof field !== 'string' || field.length > 240) return false;
+    if (!fields.has(key)) return { rule: `has an unknown field. A check takes ${[...fields].join(', ')}` };
+    if (typeof field !== 'string') return { field: key, rule: 'must be a quoted string' };
+    if (field.length > 240) return { field: key, rule: 'must be at most 240 characters' };
     const cleared = key === 'expected' && value['check'] === 'value' && field === '';
-    if (!cleared && !field.trim()) return false;
-    if (field.includes('<secret:')) return false;
-    if (checkCredentials && key !== 'testId' && key !== 'withinTestId' && resemblesCredential(withoutExempt(field, exempt))) return false;
+    if (!cleared && !field.trim()) return { field: key, rule: 'must not be empty' };
+    if (field.includes('<secret:')) return { field: key, rule: 'must not hold a secret placeholder' };
+    if (checkCredentials && key !== 'testId' && key !== 'withinTestId' && resemblesCredential(withoutExempt(field, exempt))) {
+      return { field: key, rule: 'looks like a credential, which a recording cannot hold' };
+    }
     for (const char of field) {
-      if (char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) return false;
+      if (char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) return { field: key, rule: 'must not hold a tab, a line break or another control character' };
     }
   }
-  if (value['withinLabel'] !== undefined && value['withinTestId'] === undefined) return false;
-  if (value['beforeLabel'] !== undefined && value['withinLabel'] === undefined) return false;
+  if (value['withinLabel'] !== undefined && value['withinTestId'] === undefined) return { field: 'withinLabel', rule: 'needs withinTestId' };
+  if (value['beforeLabel'] !== undefined && value['withinLabel'] === undefined) return { field: 'beforeLabel', rule: 'needs withinLabel' };
   const { testId, role, name, text, check, expected } = value;
-  if ([testId, role, text].filter(Boolean).length !== 1 || (name !== undefined && role === undefined)) return false;
-  if (!REPLAY_PREDICATES.some((predicate) => predicate === check)) return false;
-  if (check === 'visible' && role !== undefined && name === undefined) return false;
-  if (check === 'pattern') return typeof expected === 'string' && numericSlot(expected) !== undefined;
+  if ([testId, role, text].filter(Boolean).length !== 1) return { rule: 'needs exactly one of testId, role or text' };
+  if (name !== undefined && role === undefined) return { field: 'name', rule: 'needs role' };
+  if (!REPLAY_PREDICATES.some((predicate) => predicate === check)) return { field: 'check', rule: `must be one of ${REPLAY_PREDICATES.join(', ')}` };
+  if (check === 'visible' && role !== undefined && name === undefined) return { rule: 'needs name to check that a role is visible' };
+  if (check === 'pattern') {
+    return typeof expected === 'string' && numericSlot(expected) !== undefined
+      ? undefined
+      : { field: 'expected', rule: 'needs text around exactly one {positive} or {integer} slot' };
+  }
   if (check === 'count') {
     const count = Number(expected);
-    return Number.isSafeInteger(count) && count >= 0 && String(count) === expected;
+    return Number.isSafeInteger(count) && count >= 0 && String(count) === expected ? undefined : { field: 'expected', rule: 'must be a whole number in quotes' };
   }
-  return (check === 'exact' || check === 'contains' || check === 'value') === (expected !== undefined);
+  const takesExpected = check === 'exact' || check === 'contains' || check === 'value';
+  if (takesExpected === (expected !== undefined)) return undefined;
+  return { field: 'expected', rule: takesExpected ? 'is required by exact, contains and value' : 'is only used by exact, contains, pattern, value and count' };
 }
 
 export function readChecks(value: unknown, options: ReadChecksOptions = {}): readonly ReplayCheck[] | undefined {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_VERIFY_CHECKS) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_VERIFY_CHECKS) {
+    options.invalid?.(`: must be a list of 1 to ${MAX_VERIFY_CHECKS} checks`);
+    return undefined;
+  }
   const checks = Array.from<unknown>(value);
-  return checks.every((check): check is ReplayCheck => isCheck(check, options)) ? checks : undefined;
+  const valid = checks.every((check, index): check is ReplayCheck => {
+    const problem = checkProblem(check, options);
+    if (problem !== undefined) options.invalid?.(`[${index}]${problem.field === undefined ? '' : `.${problem.field}`}: ${problem.rule}`);
+    return problem === undefined;
+  });
+  return valid ? checks : undefined;
 }
 
 export interface RowTap {
@@ -228,16 +253,26 @@ function isInput({ check }: ReplayCheck): boolean {
   return check === 'value' || check === 'checked' || check === 'unchecked';
 }
 
-export function canVerify(checks: readonly ReplayCheck[], actions: readonly RecordedAction[]): boolean {
-  if (!actions.length || !outcomeChecks(checks).length) return false;
-  if (!checks.every(isInput)) return true;
-  const last = actions.findLast((action) => action.name !== 'callTool');
-  if (!last) return false;
-  if (last.name === 'type' || last.name === 'typeText' || last.name === 'select') return checks.some((clause) => clause.check === 'value');
-  if (last.name === 'check' || (last.name === 'tap' && ['checkbox', 'radio', 'switch'].includes(last.target.role ?? ''))) {
-    return checks.some((clause) => clause.check === 'checked' || clause.check === 'unchecked');
+export function unprovenResult(checks: readonly ReplayCheck[], actions: readonly RecordedAction[]): string | undefined {
+  if (!actions.length) return 'there is no step to verify';
+  if (!outcomeChecks(checks).length) {
+    return 'needs a positive check such as exact, because contains, hidden, and a count that is zero or has no withinTestId cannot verify a step alone';
   }
-  return false;
+  if (!checks.every(isInput)) return undefined;
+  const last = actions.findLast((action) => action.name !== 'callTool');
+  if (last?.name === 'type' || last?.name === 'typeText' || last?.name === 'select') {
+    return checks.some((clause) => clause.check === 'value') ? undefined : 'needs a value check, because the last step fills a control';
+  }
+  if (last?.name === 'check' || (last?.name === 'tap' && ['checkbox', 'radio', 'switch'].includes(last.target.role ?? ''))) {
+    return checks.some((clause) => clause.check === 'checked' || clause.check === 'unchecked')
+      ? undefined
+      : 'needs a checked or unchecked check, because the last step toggles a control';
+  }
+  return 'needs a positive check such as exact, because value, checked and unchecked alone only verify a last step that fills or toggles a control';
+}
+
+export function canVerify(checks: readonly ReplayCheck[], actions: readonly RecordedAction[]): boolean {
+  return unprovenResult(checks, actions) === undefined;
 }
 
 function outcomeChecks(checks: readonly ReplayCheck[]): readonly ReplayCheck[] {

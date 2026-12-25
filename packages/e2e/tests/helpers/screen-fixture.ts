@@ -5,6 +5,14 @@ import { snapshot } from './snapshot.ts';
 
 export const SCREEN_FIXTURE_TIMEOUT_MS = 300;
 
+export function testIdNodeFactory(): (testId: string, fields: Omit<SemanticNode, 'ref' | 'testId'>) => SemanticNode {
+  let nextId = 0;
+  return (testId, fields) => {
+    nextId += 1;
+    return { ref: { id: `node-${String(nextId)}`, revision: '' }, testId, ...fields };
+  };
+}
+
 export async function createScreenFixture(nodes: readonly SemanticNode[]): Promise<ScreenScope> {
   const { screen } = await screenOver({
     locate: (expression) => resolveExpression(expression, nodes),

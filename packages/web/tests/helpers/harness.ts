@@ -76,6 +76,21 @@ export async function openHandle(worker: AnyWorker, options: Partial<EngineLaunc
   return { handle, events, errors, close: () => handle.dispose({ signal: AbortSignal.timeout(10_000) }) };
 }
 
+export interface BootedWorker {
+  readonly worker: AnyWorker;
+  readonly opened: OpenedHandle;
+}
+
+export async function bootWorker(url: string): Promise<BootedWorker> {
+  const { worker } = await startWorker({ app: { url } });
+  return { worker, opened: await openHandle(worker) };
+}
+
+export async function shutdownWorker(booted: BootedWorker | undefined): Promise<void> {
+  await booted?.opened.close();
+  await booted?.worker.dispose({ signal: AbortSignal.timeout(30_000) });
+}
+
 export function chromiumOf(handle: AnySurface): ChromiumSurface {
   if (handle instanceof ChromiumSurface) return handle;
   throw new Error('expected a Chromium handle');

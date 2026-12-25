@@ -365,7 +365,6 @@ jobs:
         with:
           pattern: desktop-native*
           merge-multiple: true
-          # Outside the checkout: changesets/action commits every untracked file into the version pull request.
           path: ${{ runner.temp }}/desktop-native
       # After the version step, so the stamp names the snapshot version.
       - name: Place the desktop driver

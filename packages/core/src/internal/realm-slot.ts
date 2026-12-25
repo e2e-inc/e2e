@@ -5,6 +5,7 @@ import { ConfigurationError } from './error-classes.ts';
 export interface RealmSlot<T> {
   set(host: object, value: T): void;
   get(host: unknown): T | undefined;
+  getOrCreate(host: object, create: () => T): T;
   delete(host: object): void;
 }
 
@@ -24,6 +25,13 @@ export function realmSlot<T>(key: string | symbol): RealmSlot<T> {
         return undefined;
       }
       return (host as Record<PropertyKey, unknown>)[symbol] as T | undefined;
+    },
+    getOrCreate(host, create) {
+      const existing = (host as Record<PropertyKey, unknown>)[symbol] as T | undefined;
+      if (existing !== undefined) return existing;
+      const created = create();
+      this.set(host, created);
+      return created;
     },
     delete(host) {
       delete (host as Record<PropertyKey, unknown>)[symbol];

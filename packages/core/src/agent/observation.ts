@@ -388,11 +388,7 @@ export function observationShape(observation: AgentObservation): string | undefi
     })
     .replaceAll(CLOCK_PATTERN, CLOCK_MASK);
   const pixels = observation.pixels;
-  return pixels === undefined ? text : `${text}\n<pixels ${pixelDigest(pixels.data)}>`;
-}
-
-export function pixelDigest(bytes: Uint8Array): string {
-  return sha256Hex(bytes);
+  return pixels === undefined ? text : `${text}\n<pixels ${sha256Hex(pixels.data)}>`;
 }
 
 const CLOCK_PATTERN = new RegExp(CLOCK_TIME.source, `${CLOCK_TIME.flags}g`);

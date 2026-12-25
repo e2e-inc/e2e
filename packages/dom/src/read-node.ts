@@ -1,6 +1,3 @@
-import { readSemanticsFunction } from './in-page/read-semantics.ts';
-import { encodeJsonTransfer, type JsonTransfer } from './transfer.ts';
-
 /**
  * The one definition of a secure field.
  *
@@ -123,8 +120,7 @@ export interface RegistryObservation extends ObservedDocument {
 
 export type RawObservation = HandleObservation | RegistryObservation;
 
-/** Pattern used by a page-side `text` candidate filter. */
-export type TextFilterPattern =
+type TextFilterPattern =
   | { readonly kind: 'string'; readonly value: string; readonly exact: boolean }
   | { readonly kind: 'regexp'; readonly source: string; readonly flags: string };
 
@@ -139,7 +135,6 @@ export type AllCandidateFilter =
   | { readonly kind: 'testId'; readonly pattern?: TextFilterPattern }
   | { readonly kind: 'placeholder' }
   | { readonly kind: 'displayValue' }
-  | { readonly kind: 'text'; readonly pattern: TextFilterPattern }
   | { readonly kind: 'keep' }
   | { readonly kind: 'any'; readonly filters: readonly AllCandidateFilter[] };
 
@@ -178,43 +173,3 @@ export type SemanticResult<Mode extends SemanticMode, Registry extends string | 
     : Registry extends string
       ? RegistryObservation
       : HandleObservation;
-
-/** Options for one document's tree walk. */
-interface TreeReadOptions {
-  readonly testIdAttribute: string;
-  readonly secureFieldSelector: string;
-  readonly mode: Extract<SemanticMode, { kind: 'tree' }>;
-}
-
-/** One walked document and its `location.href`, taken in the same call as the walk. */
-interface DocumentObservation extends HandleObservation {
-  href: string;
-}
-
-/**
- * Walks a whole document from its root element in one in-page call. Built
- * from the reader's source, so the caller
- * evaluates it directly on a page or frame instead of first resolving a
- * `:root` locator - one fewer protocol round trip per document per capture.
- */
-// oxlint-disable-next-line typescript/no-implied-eval -- Playwright needs a self-contained function containing the reader source
-export const readDocumentSemanticsFunction = new Function(
-  'options',
-  `return { ...(${readSemanticsFunction.toString()})(document.documentElement, options), href: location.href };`,
-) as (options: TreeReadOptions) => DocumentObservation;
-
-/** A walked document's JSON data: everything but its live elements. */
-export type DocumentMetadata = Omit<DocumentObservation, 'elements'>;
-
-/**
- * Picks a `readDocumentSemanticsFunction` answer's JSON data, called on the
- * handle to that answer, and encodes it for transfer (`encodeJsonTransfer`,
- * with `base64` as its own): one string instead of every field of every
- * node encoded on its own across the protocol.
- */
-// oxlint-disable-next-line typescript/no-implied-eval -- Playwright needs a self-contained function containing the encoder source
-export const transferDocumentMetadataFunction = new Function(
-  'observation',
-  'base64',
-  `return (${encodeJsonTransfer.toString()})({ nodes: observation.nodes, ids: observation.ids, truncated: observation.truncated, href: observation.href }, base64);`,
-) as (observation: DocumentObservation, base64: boolean) => JsonTransfer<DocumentMetadata>;

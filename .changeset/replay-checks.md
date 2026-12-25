@@ -13,7 +13,7 @@ The built-in `agent.assert()` judge can save exact text and checked state checks
 
 #### Migration
 
-Run the tests once with a model and commit the new recordings before enabling strict replay again. Then delete the old `.json` files from `.e2e/cache/`, which no longer replay. Custom executors can return `verify` on a passing verdict to record a step.
+Run the tests once with a model and commit the new recordings before enabling strict replay again. Then delete the old `.json` files from `.e2e/cache/`, which no longer replay. Custom executors can return `verify` on a passing verdict to record a step. Upgrade `@e2e-dev/acp` and `@e2e-dev/decision` together with `e2e`: their earlier versions return no checks, so their steps pass but are never recorded.
 
 ```diff
 - pnpm exec e2e run --strict-cache

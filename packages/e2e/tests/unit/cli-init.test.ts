@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
+import { supportsFileSymlinks } from '../helpers/symlinks.ts';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
@@ -41,18 +42,7 @@ let dir: string;
 let stdoutSpy: ReturnType<typeof vi.spyOn>;
 let answers: Record<'engines' | 'skills' | 'mcp', string[] | typeof clack.CANCEL_SYMBOL>;
 
-const symlinks = ((): boolean => {
-  const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-init-symlink-'));
-  try {
-    writeFileSync(path.join(probe, 'file'), '');
-    symlinkSync(path.join(probe, 'file'), path.join(probe, 'link'));
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(probe, { recursive: true, force: true });
-  }
-})();
+const symlinks = supportsFileSymlinks('e2e-init-symlink-');
 
 function output(): string {
   return stdoutSpy.mock.calls.map((call: readonly unknown[]) => String(call[0])).join('');

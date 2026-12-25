@@ -4,7 +4,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EngineSnapshot, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
+import type { EngineSnapshot, LocatorExpression } from '@e2e-dev/core/engine';
+import { flatten } from '../helpers/dom-page.ts';
 import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
 import type { WebEngine } from '../../src/engine.ts';
 import { driverOf, call, focusOpened, openHandle, startWorker, testPage, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
@@ -32,16 +33,6 @@ const PAGES: Readonly<Record<string, string>> = {
 const HEADING: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'heading', exact: true } } };
 
 const shown = () => call({ timeoutMs: 30_000 });
-
-function nodesOf(snapshot: EngineSnapshot): SemanticNode[] {
-  const nodes: SemanticNode[] = [];
-  const walk = (node: SemanticNode): void => {
-    nodes.push(node);
-    for (const child of node.children ?? []) walk(child);
-  };
-  walk(snapshot.root);
-  return nodes;
-}
 
 describe('tabs', () => {
   let server: Server;
@@ -116,7 +107,7 @@ describe('tabs', () => {
   const observe = (handle: AnySurface): Promise<EngineSnapshot> => handle.observe({}, shown());
 
   async function tap(handle: AnySurface, name: string): Promise<void> {
-    const node = nodesOf(await observe(handle)).find((candidate) => candidate.name === name);
+    const node = flatten((await observe(handle)).root).find((candidate) => candidate.name === name);
     if (node === undefined) throw new Error(`no node named ${name} on the screen`);
     await handle.perform(node.ref, { kind: 'tap' }, shown());
   }
@@ -257,14 +248,14 @@ describe('tabs', () => {
       await withTabs(handle, 3);
       expect(await tabsOf(handle)).toEqual({ count: 3, focused: 0 });
       await focus(handle, 2);
-      await expect.poll(async () => nodesOf(await observe(handle)).some((node) => node.text === 'Code TAB-88421'), { timeout: 10_000 }).toBe(true);
+      await expect.poll(async () => flatten((await observe(handle)).root).some((node) => node.text === 'Code TAB-88421'), { timeout: 10_000 }).toBe(true);
       expect(await tabsOf(handle)).toEqual({ count: 3, focused: 2 });
     });
   });
 
   it('modifier-clicking a plain link opens a new tab or window without waiting for the opener to navigate', async () => {
     await withAttempt(async (handle) => {
-      const link = nodesOf(await observe(handle)).find((candidate) => candidate.name === 'Plain link');
+      const link = flatten((await observe(handle)).root).find((candidate) => candidate.name === 'Plain link');
       expect(link).toBeDefined();
       await handle.perform(link!.ref, { kind: 'tap', modifiers: ['ControlOrMeta'] }, call({ timeoutMs: 3_000 }));
       await withTabs(handle, 2);

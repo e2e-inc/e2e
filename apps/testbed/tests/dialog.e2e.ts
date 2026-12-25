@@ -7,16 +7,7 @@
 
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content } from './helpers.ts';
-
-async function failure(act: () => unknown): Promise<unknown> {
-  try {
-    await act();
-    return undefined;
-  } catch (error) {
-    return error;
-  }
-}
+import { content, failure } from './helpers.ts';
 
 test.describe('page dialog', { platforms: ['web'], tags: ['playwright'] }, () => {
   test('should fire', async ({ context, screen }) => {
