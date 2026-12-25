@@ -360,7 +360,7 @@ pub trait Keyboard: Sized {
         // While the keyboard slides in, the app is busy, and one that sets the field's text on each key, as React Native
         // does, can lose some.
         let busy_until = Instant::now() + if newly { Duration::from_millis(600) } else { Duration::ZERO };
-        let mut may_leave = self.enter(text, target, busy_until, pace, call)?;
+        let mut may_leave = self.enter(text, target, params.sensitive, busy_until, pace, call)?;
         let Target::Named(named) = target else { return Ok(()) };
         if text.is_empty() {
             return Ok(());
@@ -386,13 +386,17 @@ pub trait Keyboard: Sized {
                     let mut rest = rest.chars();
                     match self.takes_more(rest.by_ref().take(1), named, pace, call)? {
                         More::Full => return Ok(()),
-                        More::Left if named.secure => return Err(lost_focus(call)),
+                        More::Left if named.secure || (params.sensitive && !rest.as_str().is_empty()) => return Err(lost_focus(call)),
                         More::Left => return Ok(()),
                         More::Taken => {}
                     }
                     // It had room for more, so it lost keys. A password does not tell which.
                     if !named.secure {
-                        self.type_keys(rest, pace.max(SLOW_PACE), call)?;
+                        if params.sensitive {
+                            self.enter_guarded(rest, named, pace.max(SLOW_PACE), call)?;
+                        } else {
+                            self.type_keys(rest, pace.max(SLOW_PACE), call)?;
+                        }
                         let typed = self.wait_for_text(text, "", "", named, call)?;
                         return if matches!(typed, Typed::Whole | Typed::Left) { Ok(()) } else { Err(incomplete(call.label())) };
                     }
@@ -407,7 +411,7 @@ pub trait Keyboard: Sized {
             let again = |state: &mut Self| {
                 state.select_all(call)?;
                 let left = state.empty(named, call)?;
-                Ok((left, state.enter(text, target, Instant::now(), pace.max(SLOW_PACE), call)?))
+                Ok((left, state.enter(text, target, params.sensitive, Instant::now(), pace.max(SLOW_PACE), call)?))
             };
             (old, may_leave) = if surely {
                 self.switched(Some(target), call, |state| {
@@ -424,11 +428,11 @@ pub trait Keyboard: Sized {
     /// Types the text, and answers whether the app may take the focus away once it has it, as one does that sends off a code
     /// after its last digit. A password field may only after it was seen to hold all the text but the last key: when the
     /// focus left earlier, the rest went elsewhere.
-    fn enter(&mut self, text: &str, target: &Target, busy_until: Instant, pace: Duration, call: &Call) -> Outcome<bool> {
-        if let Target::Named(named) = target
-            && named.secure
-        {
-            return self.enter_secret(text, named, pace, call);
+    fn enter(&mut self, text: &str, target: &Target, sensitive: bool, busy_until: Instant, pace: Duration, call: &Call) -> Outcome<bool> {
+        match target {
+            Target::Named(named) if named.secure => return self.enter_secret(text, named, pace, call),
+            Target::Named(named) if sensitive => return self.enter_guarded(text.chars(), named, pace, call).map(|()| true),
+            _ => {}
         }
         let mut keys = text.chars().peekable();
         while keys.peek().is_some() && Instant::now() < busy_until {
@@ -451,9 +455,30 @@ pub trait Keyboard: Sized {
         Ok(true)
     }
 
-    /// Whether the password field, which must still have the focus, shows that many characters. An app that redraws may have no
-    /// focus for a moment.
+    /// Types a sensitive text into a field that shows it, each key only once the field has the focus and reacted to the one
+    /// before. The app may give the text another form, or drop a key, so one that shows no change does not end it.
+    fn enter_guarded(&mut self, keys: impl Iterator<Item = char>, named: &Naming, pace: Duration, call: &Call) -> Outcome<()> {
+        let mut last: Option<String> = None;
+        for key in keys {
+            let mut now = String::new();
+            self.shows(named, call, |value| {
+                value.clone_into(&mut now);
+                last.as_deref() != Some(value)
+            })?;
+            self.type_keys(std::iter::once(key), pace, call)?;
+            last = Some(now);
+        }
+        Ok(())
+    }
+
+    /// Whether the password field, which must still have the focus, shows that many characters.
     fn shows_secret(&mut self, length: usize, named: &Naming, call: &Call) -> Outcome<bool> {
+        self.shows(named, call, |value| value.chars().count() >= length)
+    }
+
+    /// Whether the field, which must still have the focus, comes to hold what `fits`. An app that redraws may have no focus for
+    /// a moment.
+    fn shows(&mut self, named: &Naming, call: &Call, mut fits: impl FnMut(&str) -> bool) -> Outcome<bool> {
         const SHOWS: Duration = Duration::from_millis(300);
         const GAP: Duration = Duration::from_millis(8);
         let mut has_focus = true;
@@ -464,7 +489,7 @@ pub trait Keyboard: Sized {
             if field.is_none() && focused(&elements).is_some() {
                 return Err(lost_focus(call));
             }
-            Ok(field.is_some_and(|field| held_by(field).chars().count() >= length).then_some(()))
+            Ok(field.is_some_and(|field| fits(held_by(field))).then_some(()))
         })?;
         if has_focus { Ok(shows.is_some()) } else { Err(lost_focus(call)) }
     }
@@ -812,6 +837,23 @@ mod tests {
         let mut form = Form { secure: true, full: 4, ..Form::holding("") };
         form.fill("1234").expect("the last digit sends it off");
         assert_eq!(form.values, ["1234".to_owned(), String::new()]);
+    }
+
+    #[test]
+    fn a_sensitive_text_in_a_plain_field_goes_to_no_other() {
+        let taps: fn(&mut Form) = |form| form.focus = 0;
+        let mut form = Form { focus: 1, full: 4, ..Form::holding("") };
+        let failure = form.tap_and_fill("secret12", true, taps).expect_err("the app moved on after four keys");
+        assert_eq!((failure.code, form.values), (DriverErrorCode::ElementNotActionable, ["secr".to_owned(), String::new()]));
+        let mut form = Form { focus: 1, full: 4, ..Form::holding("") };
+        form.tap_and_fill("1234", true, taps).expect("the last digit sends it off");
+        assert_eq!(form.values, ["1234".to_owned(), String::new()]);
+        // The retry and the end of a text are typed the same way.
+        for lost in [1, 5] {
+            let mut form = Form { focus: 1, loses: Some(lost), ..Form::holding("") };
+            form.tap_and_fill("secret", true, taps).expect("what was lost is typed again");
+            assert_eq!(form.values, ["secret".to_owned(), String::new()]);
+        }
     }
 
     #[test]

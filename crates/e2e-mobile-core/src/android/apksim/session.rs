@@ -97,9 +97,13 @@ impl ApksimSession {
             tree::cover(&mut views.tree, &tree::listed(&self.control.read("windows", call)?, call)?);
         }
         self.geometry = Geometry::new(views.tree.display, self.coordinates);
+        let whole = limits.depth.is_none() && limits.children.is_none();
         if !views.fields.is_empty() {
             let ime = self.ime(call)?;
-            self.secrets.look(&views, ime, limits.depth.is_none() && limits.children.is_none(), Instant::now());
+            self.secrets.look(&views, ime, whole, Instant::now());
+        } else if whole {
+            // Every field is gone, and the next one of the same name can be another.
+            self.secrets = Secrets::default();
         }
         Ok(views)
     }
@@ -167,7 +171,9 @@ impl ApksimSession {
     fn settled(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
         let started = Instant::now();
         let (quiet, limit) = (Duration::from_millis(params.quiet_ms.into()), Duration::from_millis(params.timeout_ms.into()));
-        let mut calm = started.checked_sub(self.watch(call)?).unwrap_or(started);
+        let idle = self.watch(call)?;
+        let watched = Instant::now();
+        let mut calm = watched.checked_sub(idle).unwrap_or(watched);
         let mut seen = self.frames.as_ref().map(|(frames, _)| frames.clone()).unwrap_or_default();
         let (mut frames, mut drawn_at, mut views) = (0, None::<Instant>, None);
         let mut pictures = FrameTracker::new(quiet);

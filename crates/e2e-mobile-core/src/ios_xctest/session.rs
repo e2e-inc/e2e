@@ -29,6 +29,8 @@ const TYPING_CHUNK: usize = 60;
 const FOCUS: Duration = Duration::from_millis(1500);
 /// How long a field's value holds still once the app has taken every key.
 const CAUGHT_UP: Duration = Duration::from_millis(250);
+/// How long an app that redraws may have no field in focus.
+const REDRAWS: Duration = Duration::from_millis(300);
 /// How long a field may take to show one more character before it counts as full.
 const FULL: Duration = Duration::from_millis(600);
 /// How many paragraphs are erased one by one before a field counts as one that cannot be emptied.
@@ -283,8 +285,9 @@ impl Session {
             .with_hint("tap the field first, or fill it"))
     }
 
-    /// Presses backspace `erase` times, then types.
-    fn enter_text(&mut self, text: &str, erase: usize, sensitive: bool, key_delay_ms: Option<u32>, call: &Call) -> Outcome<()> {
+    /// Presses backspace `erase` times, then types. The keys go to whatever has the focus, so a text that is for one `field`
+    /// goes on only while that has it.
+    fn enter_text(&mut self, text: &str, erase: usize, sensitive: bool, key_delay_ms: Option<u32>, field: Option<&Filled>, call: &Call) -> Outcome<()> {
         let rate = key_delay_ms.map_or(TYPING_RATE, |delay| (1000 / delay.max(1)).max(1));
         // A cancel stops the text between two requests, so a slow one is cut into shorter parts.
         let chunk = TYPING_CHUNK.min(rate as usize);
@@ -299,6 +302,9 @@ impl Session {
             parts.extend(split_text(text, chunk).into_iter().map(|part| (part, rate)));
         }
         for (position, (part, rate)) in parts.into_iter().filter(|(part, _)| !part.is_empty()).enumerate() {
+            if let Some(field) = field.filter(|_| position > 0) {
+                after_input(self.need_field(field, call))?;
+            }
             let typed = self.act(json!({ "op": "type_text", "text": part, "rate": rate, "sensitive": sensitive }), call);
             if position > 0 {
                 after_input(typed)?
@@ -307,6 +313,14 @@ impl Session {
             };
         }
         Ok(())
+    }
+
+    fn need_field(&mut self, field: &Filled, call: &Call) -> Outcome<()> {
+        let holds = |screen: &RawSnapshot| {
+            let holds = field.find(screen).is_some();
+            (holds || in_focus(screen).is_some()).then_some(holds)
+        };
+        if self.watch(REDRAWS, call, holds)? == Some(true) { Ok(()) } else { Err(lost_focus(call)) }
     }
 
     /// Taps a field until it has the focus, and answers the screen then. An app that still loads loses the first tap, and a
@@ -338,12 +352,15 @@ impl Session {
     /// Command-A would select everything at once, but iOS takes it for a hardware keyboard's, hides its own keyboard for more
     /// than a second, and loses what is typed until then.
     fn clear_field(&mut self, field: &Filled, call: &Call) -> Outcome<()> {
-        for _ in 0..MOST_PARAGRAPHS {
+        for left in (0..=MOST_PARAGRAPHS).rev() {
             let screen = self.look(&WHOLE, call)?;
             let Some(found) = field.find(&screen) else { return Err(lost_focus(call)) };
             let before = shown_text(found).to_owned();
             if before.is_empty() {
                 return Ok(());
+            }
+            if left == 0 {
+                break;
             }
             self.erase_paragraph(overlap_center(found.rect, &screen), call)?;
             let changed = |screen: &RawSnapshot| field.find(screen).is_none_or(|found| shown_text(found) != before).then_some(());
@@ -416,7 +433,7 @@ impl Session {
         let mut delay = *key_delay_ms;
         let mut unsure = None;
         if erase <= MOST_BACKSPACES {
-            self.enter_text(text, erase, *sensitive, delay, call)?;
+            self.enter_text(text, erase, *sensitive, delay, Some(&field), call)?;
             match after_input(self.typed(text, old, &field, call))? {
                 Typed::Whole => return Ok(()),
                 Typed::Start(held) => return after_input(self.complete(text, &held, &field, params, call)),
@@ -428,7 +445,7 @@ impl Session {
         after_input((|| {
             loop {
                 self.clear_field(&field, call)?;
-                self.enter_text(text, 0, *sensitive, delay, call)?;
+                self.enter_text(text, 0, *sensitive, delay, Some(&field), call)?;
                 match self.typed(text, "", &field, call)? {
                     Typed::Whole => return Ok(()),
                     Typed::Start(held) => return self.complete(text, &held, &field, params, call),
@@ -447,7 +464,7 @@ impl Session {
         if filled {
             self.clear_secret(field, *sensitive, call)?;
         }
-        let typed = self.enter_text(text, 0, *sensitive, *key_delay_ms, call);
+        let typed = self.enter_text(text, 0, *sensitive, *key_delay_ms, Some(field), call);
         if filled {
             after_input(typed)?
         } else {
@@ -457,7 +474,7 @@ impl Session {
             for last in [false, true] {
                 let Some(held) = self.secret_too_short(text, field, call)? else { return Ok(()) };
                 let next: String = text.chars().skip(held).take(1).collect();
-                self.enter_text(&next, 0, *sensitive, slowly, call)?;
+                self.enter_text(&next, 0, *sensitive, slowly, Some(field), call)?;
                 let changed = call.until(FULL, BOUNDS_GAP, || Ok(Some(self.secret_length(field, call)?).filter(|now| *now != Some(held))))?;
                 // A field that is full takes no more, nor does one that lost the focus. Any other lost a key, and a password
                 // does not tell which.
@@ -466,7 +483,7 @@ impl Session {
                 }
                 if !last {
                     self.clear_secret(field, *sensitive, call)?;
-                    self.enter_text(text, 0, *sensitive, slowly, call)?;
+                    self.enter_text(text, 0, *sensitive, slowly, Some(field), call)?;
                 }
             }
             Err(incomplete(call.label()))
@@ -478,12 +495,12 @@ impl Session {
     fn complete(&mut self, text: &str, held: &str, field: &Filled, params: &FillParams, call: &Call) -> Outcome<()> {
         let Kept::Start(rest) = kept(held, "", text) else { return Ok(()) };
         let (next, rest) = rest.split_at(rest.chars().next().map_or(0, char::len_utf8));
-        self.enter_text(next, 0, params.sensitive, params.key_delay_ms, call)?;
+        self.enter_text(next, 0, params.sensitive, params.key_delay_ms, Some(field), call)?;
         let changed = |screen: &RawSnapshot| field.find(screen).is_none_or(|found| shown_text(found) != held).then(|| field.find(screen).is_some());
         if self.watch(FULL, call, changed)? != Some(true) {
             return Ok(());
         }
-        self.enter_text(rest, 0, params.sensitive, params.key_delay_ms, call)?;
+        self.enter_text(rest, 0, params.sensitive, params.key_delay_ms, Some(field), call)?;
         if self.typed(text, "", field, call)? == Typed::Whole { Ok(()) } else { Err(incomplete(call.label())) }
     }
 
@@ -947,7 +964,7 @@ impl MobileSession for Session {
             return Ok(());
         }
         self.need_focus(typed, call)?;
-        self.enter_text(&params.text, 0, params.sensitive, params.key_delay_ms, call)?;
+        self.enter_text(&params.text, 0, params.sensitive, params.key_delay_ms, None, call)?;
         self.typed = true;
         Ok(())
     }

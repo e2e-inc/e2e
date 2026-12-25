@@ -156,6 +156,17 @@ fn change_each(services: &[&str], all: bool, mut change: impl FnMut(&str) -> Out
     Ok(())
 }
 
+/// Removes an app and puts it back. A removal that was cut short may have happened all the same.
+fn remove_and_restore(remove: impl FnOnce() -> Outcome<()>, restore: impl FnOnce() -> Outcome<()>) -> Outcome<()> {
+    match remove() {
+        Err(failure) if !failure.delivered => Err(failure),
+        removed => {
+            let restored = restore().map_err(DriverFailure::delivered);
+            removed.and(restored)
+        }
+    }
+}
+
 impl Host for Simctl {
     fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<Option<u32>> {
         let mut command = simctl(&["launch"])?;
@@ -226,10 +237,9 @@ impl Host for Simctl {
             if !copied.ok {
                 return Err(complain(call, &copied));
             }
-            self.act(&["uninstall", &self.udid, bundle_id], call)?;
-            // The app is gone now, so a cancel must not keep it from coming back.
-            let restore = call.cleanup(std::time::Duration::from_secs(60));
-            self.act(&["install", &self.udid, &app.to_string_lossy()], &restore).map_err(DriverFailure::delivered)
+            // Once the app is gone, a cancel must not keep it from coming back.
+            let restore = || self.act(&["install", &self.udid, &app.to_string_lossy()], &call.cleanup(std::time::Duration::from_secs(60)));
+            remove_and_restore(|| self.act(&["uninstall", &self.udid, bundle_id], call), restore)
         })();
         let _ = std::fs::remove_dir_all(&copy);
         cleared
@@ -310,6 +320,24 @@ mod tests {
             assert!(change_each(photos, false, failing("photos-add", failure.clone())).unwrap_err().delivered);
             assert!(!change_each(photos, false, failing("photos", failure)).unwrap_err().delivered);
         }
+    }
+
+    #[test]
+    fn an_app_comes_back_after_a_removal_that_was_cut_short() {
+        let refused = DriverFailure::engine("simctl said no");
+        let stopped = DriverFailure::new(DriverErrorCode::Cancelled, "cancelled").delivered();
+        for (removed, comes_back) in [(Ok(()), true), (Err(stopped), true), (Err(refused), false)] {
+            let mut restored = false;
+            let outcome = remove_and_restore(
+                || removed.clone(),
+                || {
+                    restored = true;
+                    Ok(())
+                },
+            );
+            assert_eq!((outcome, restored), (removed, comes_back));
+        }
+        assert!(remove_and_restore(|| Ok(()), || Err(DriverFailure::engine("no space"))).unwrap_err().delivered);
     }
 
     #[test]

@@ -121,9 +121,13 @@ final class Device {
 
   private func named(_ r: [String: Any]) throws -> XCUIApplication {
     guard let id = r["app"] as? String, !id.isEmpty else { throw Failure("the request names no app", code: "INVALID_ARGUMENT") }
+    remember(id)
+    return app(id)
+  }
+
+  private func remember(_ id: String) {
     named.removeAll { $0 == id }
     named.append(id)
-    return app(id)
   }
 
   /// The app in front. SpringBoard is on the home screen, and while a system alert is up.
@@ -144,6 +148,8 @@ final class Device {
   }
 
   private func foregroundApp(behind known: String?) -> Response {
+    // The client's own tools may have launched it, and then no other request named it.
+    if let known { remember(known) }
     let front = foreground()
     var id = bundle(front), pid = fast.contains("foreground") ? front.processID() : 0
     // An alert puts SpringBoard in front of an app that is still in the foreground.

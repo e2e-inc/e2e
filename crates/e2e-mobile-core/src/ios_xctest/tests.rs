@@ -448,6 +448,40 @@ fn a_field_that_the_app_moves_on_to_is_neither_erased_nor_typed_into() {
 }
 
 #[test]
+fn a_long_text_stops_at_the_part_after_which_the_app_moved_on() {
+    for kind in [49, 50] {
+        let (runner, form) = form(kind, &["", ""], |form, keys| {
+            form.values[form.focused].push_str(keys);
+            form.focused = 1;
+        });
+        let slow = FillParams { key_delay_ms: Some(80), ..fill("1234567890123") };
+        let failure = runner.session().fill(&slow, &call(20_000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+        assert_eq!(form.lock().unwrap().values, ["123456789012", ""]);
+    }
+}
+
+#[test]
+fn a_field_that_only_the_last_erase_empties_is_filled() {
+    for (paragraphs, filled) in [(12, true), (13, false)] {
+        let (mut held, mut selected) = (vec!["x".repeat(20); paragraphs], false);
+        let runner = Runner::start(move |request, _| {
+            match request["op"].as_str().unwrap() {
+                "snapshot" => return Answer::Json(screen("com.example.shop", vec![json!([2, 52, 4, 20, 100, 360, 40, "note", "", held.join("\n")])])),
+                "multi_tap" => selected = true,
+                "type_text" if std::mem::take(&mut selected) => drop(held.pop()),
+                "type_text" => held.push(request["text"].as_str().unwrap().to_owned()),
+                _ => {}
+            }
+            Answer::Json(Value::Null)
+        });
+        let outcome = runner.session().fill(&fill("new"), &call(20_000));
+        assert_eq!(outcome.map_err(|failure| failure.code), if filled { Ok(()) } else { Err(DriverErrorCode::ElementNotActionable) });
+        assert_eq!(typed_into(&runner), if filled { vec!["new"] } else { vec![] });
+    }
+}
+
+#[test]
 fn a_full_field_keeps_what_it_has_and_one_that_lost_its_last_keys_gets_them() {
     for kind in [49, 50] {
         let (runner, form) = form(kind, &[""], |form, keys| {

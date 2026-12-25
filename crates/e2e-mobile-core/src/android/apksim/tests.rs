@@ -657,6 +657,23 @@ fn the_captured_keyboard_of_a_secure_field_keeps_it_hidden() {
 }
 
 #[test]
+fn a_field_that_was_plain_is_judged_anew_after_a_screen_with_no_fields() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        _ => LAYERS.to_vec(),
+    });
+    let mut session = engine.session();
+    let views = views_of(ALERT);
+    session.secrets.learn(views.fields.iter().filter_map(|field| field.key.as_ref()).find(|(_, id)| *id == FieldId::Virtual(5)).unwrap(), PLAIN);
+    assert_eq!(hidden(&session.secrets)[0].as_deref(), Some("s3cret9"));
+    session.snapshot(&SnapshotParams { max_depth: Some(1), ..WHOLE }, &call(5000)).unwrap();
+    assert!(hidden(&session.secrets)[0].is_some(), "a part of the screen does not tell which fields are gone");
+    session.snapshot(&WHOLE, &call(5000)).unwrap();
+    assert_eq!(hidden(&session.secrets)[0], None);
+}
+
+#[test]
 fn only_layers_that_show_count_as_frames() {
     let layers = |frame: u64, hidden: bool, pending: u64| {
         let answer = json!({ "pending": pending, "root": { "id": 0, "children": [{ "id": 3, "buffer": { "frame": 5 } }, { "id": 4, "hidden": hidden, "buffer": { "frame": frame } }] } });
@@ -700,6 +717,23 @@ fn a_screen_that_never_stops_drawing_settles_once_it_looks_the_same() {
     assert!(still.settled && still.frames > 0);
     let moving = drawing(|frame| if frame % 2 == 0 { 0 } else { 255 }).session().settle(&params(1_000), &call(60_000)).unwrap();
     assert!(!moving.settled);
+}
+
+#[test]
+fn the_time_an_engine_takes_to_answer_is_no_quiet_time() {
+    let mut frame = 0;
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        _ => {
+            // The one that `settle` asks for first shows a new frame, and comes late.
+            frame += 1;
+            std::thread::sleep(Duration::from_millis(if frame == 2 { 200 } else { 0 }));
+            ok(json!({ "root": { "id": 0, "buffer": { "frame": frame.min(2) } } }).to_string())
+        }
+    });
+    let settled = engine.session().settle(&SettleParams { quiet_ms: 100, timeout_ms: 30_000 }, &call(60_000)).unwrap();
+    assert!(settled.settled && settled.waited_ms >= 300.0, "{}", settled.waited_ms);
 }
 
 #[test]

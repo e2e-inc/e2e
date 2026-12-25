@@ -2,7 +2,7 @@
 
 use super::ax::{Accessibility, App};
 use super::device::{
-    Build, Device, Family, LinkPrompt, LocaleSetting, Simulators, bundle_info, bundle_of_process, ends_within, is_running, privacy_services, process_name,
+    Build, Device, Family, LinkPrompt, LocaleSetting, Simulators, TICK, bundle_info, bundle_of_process, ends_within, is_running, privacy_services, process_name,
 };
 use super::field::{Focused, Keyboard, POLL, Target, Touch, check_typeable, focused, needs_paste, needs_shift};
 use super::hid::{self, Ending, Hid};
@@ -19,6 +19,7 @@ use crate::types::*;
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 const LOCK_STATE: &str = "com.apple.springboard.lockstate";
@@ -76,6 +77,9 @@ const RESTORES_KEYBOARD: Duration = Duration::from_millis(1500);
 /// How long after a change of its permission iOS may take to end an app. It takes about 120 ms, and for some it never does.
 const PERMISSION_END: Duration = Duration::from_millis(500);
 
+/// How long a recording may take to finish its file, whether or not the call that ended it still waits.
+const FINISHES: Duration = Duration::from_secs(30);
+
 const DEFAULT_QUALITY: u8 = 80;
 
 pub fn boot(udid: &str, call: &Call) -> Outcome<DeviceInfo> {
@@ -114,7 +118,7 @@ struct State {
     pulse: Pulse,
     screen: Arc<Screen>,
     pasteboard: Option<Pasteboard>,
-    video: Option<Recording>,
+    video: Option<Video>,
     /// Whether the keyboard is set up for typing, which changes settings that outlive the session.
     types: bool,
     /// Whether the system ignores Shift while no hardware keyboard is attached.
@@ -137,6 +141,43 @@ struct State {
     resumed: Cell<Option<Instant>>,
     /// Until when what the last swipe set in motion may go on, until a touch waited for that.
     in_motion: Option<Instant>,
+}
+
+/// A recording, until a call got what came of it.
+enum Video {
+    Runs(Recording),
+    /// It was told to end, and says here what came of it.
+    Ends(Receiver<Outcome<VideoStopResult>>),
+}
+
+impl Video {
+    /// Ends the recording, and answers what came of it. Its file can take longer than the call, and then the next one goes on
+    /// with what this leaves.
+    fn stop(self, call: &Call) -> (Outcome<VideoStopResult>, Option<Self>) {
+        let ended = match self {
+            Self::Ends(ended) => ended,
+            Self::Runs(recording) => {
+                let (end, ended) = mpsc::sync_channel(1);
+                let finish = call.cleanup(FINISHES);
+                let run = move || drop(end.send(recording.stop(&finish)));
+                if let Err(error) = std::thread::Builder::new().name("ios-sim-video-end".into()).spawn(run) {
+                    return (Err(DriverFailure::engine(format!("could not start a thread: {error}"))), None);
+                }
+                ended
+            }
+        };
+        loop {
+            match ended.recv_timeout(TICK) {
+                Ok(outcome) => return (outcome, None),
+                Err(RecvTimeoutError::Disconnected) => return (Err(DriverFailure::engine("the recording was lost")), None),
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Err(stopped) = call.check() {
+                        return (Err(stopped), Some(Self::Ends(ended)));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What the last snapshot read, when it began, and how many frames had been drawn before it.
@@ -1031,8 +1072,15 @@ impl State {
             return Err(DriverFailure::invalid_argument("a recording already runs").with_hint("stop it first"));
         }
         let touches = params.show_touches.then(|| Touches { finger: self.hid.finger(), scale: self.scale });
-        self.video = Some(Recording::start(&params.path, self.screen.clone(), touches, call)?);
+        self.video = Some(Video::Runs(Recording::start(&params.path, self.screen.clone(), touches, call)?));
         Ok(())
+    }
+
+    fn stop_video(&mut self, call: &Call) -> Outcome<VideoStopResult> {
+        let video = self.video.take().ok_or_else(|| DriverFailure::invalid_argument("no recording runs"))?;
+        let (outcome, left) = video.stop(call);
+        self.video = left;
+        outcome
     }
 }
 
@@ -1208,7 +1256,7 @@ macro_rules! set {
 impl MobileSession for Session {
     fn close(&mut self, call: &Call) -> Outcome<()> {
         // The recording needs a moment to finish its file.
-        let closed = self.0.read(call, |state, call| state.video.take().map_or(Ok(()), |video| video.stop(call).map(drop)));
+        let closed = self.0.read(call, |state, call| if state.video.is_some() { state.stop_video(call).map(drop) } else { Ok(()) });
         self.0.stop(call.remaining().max(Duration::from_millis(500)));
         closed
     }
@@ -1436,7 +1484,7 @@ impl MobileSession for Session {
 
     fn stop_video(&mut self, call: &Call) -> Outcome<VideoStopResult> {
         // Also after the simulator shut down, for what was recorded until then.
-        self.0.read(call, |state, call| state.video.take().ok_or_else(|| DriverFailure::invalid_argument("no recording runs"))?.stop(call))
+        self.0.read(call, State::stop_video)
     }
 }
 
@@ -1462,6 +1510,18 @@ mod tests {
     #[test]
     fn shift_needs_a_hardware_keyboard_before_ios_27() {
         assert_eq!(["18.6", "26.2", "26.5.1", "27.0", "28"].map(drops_shift), [true, true, true, false, false]);
+    }
+
+    #[test]
+    fn a_recording_that_ends_after_its_call_is_there_for_the_next_one() {
+        let call = |ms| Call::new("stopVideo", Duration::from_millis(ms), CancelToken::default());
+        let (end, ended) = mpsc::sync_channel(1);
+        let (outcome, left) = Video::Ends(ended).stop(&call(0));
+        assert_eq!(outcome.expect_err("its file is not finished").code, DriverErrorCode::Timeout);
+        let result = VideoStopResult { path: "/tmp/a.mp4".into(), duration_ms: 1200.0 };
+        end.send(Ok(result.clone())).expect("the result is still wanted");
+        let (outcome, left) = left.expect("the recording").stop(&call(60_000));
+        assert!(outcome == Ok(result) && left.is_none());
     }
 
     #[test]

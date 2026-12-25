@@ -45,6 +45,8 @@ pub fn check(cache: &Path, device_id: Option<&str>, call: &Call) -> Outcome<Vec<
                 None,
             ));
             checks.push(signing(named_phone, &ThisMac(call)));
+            // It tells of a keychain that was not read in time as of one with no team in it.
+            call.check()?;
             match named_phone {
                 Some(udid) => match phones.iter().find(|phone| phone.udid.eq_ignore_ascii_case(udid)) {
                     Some(phone) => checks.extend(state_of(phone, call)?),

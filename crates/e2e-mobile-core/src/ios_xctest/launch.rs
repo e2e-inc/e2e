@@ -25,6 +25,8 @@ const IDLE_SECONDS: u32 = 600;
 const POLL: Duration = Duration::from_millis(15);
 /// A runner that answers at all answers its first ping within this.
 const ANSWER: Duration = Duration::from_secs(5);
+/// How long ending a runner that no session can use may take.
+const CLEANUP: Duration = Duration::from_secs(5);
 
 /// Starts and finds the runners of this machine.
 #[derive(Clone, Debug)]
@@ -187,19 +189,27 @@ impl Launcher {
         for (name, value) in environment(*port, &link.token, false) {
             launch.env(format!("SIMCTL_CHILD_{name}"), value);
         }
-        let started = tool::run(&mut launch, call)?;
-        if !started.ok {
-            return Err(DriverFailure::engine(format!("{}: the XCTest runner did not start: {}", call.label(), started.complaint())));
+        let running = (|| {
+            let started = tool::run(&mut launch, call)?;
+            if !started.ok {
+                return Err(DriverFailure::engine(format!("{}: the XCTest runner did not start: {}", call.label(), started.complaint())));
+            }
+            let greeting = wait_until_ready(&link, Duration::from_secs(60), call, || None).map_err(|failure| {
+                let home = std::env::home_dir().unwrap_or_default();
+                let said = std::fs::read(home.join("Library/Developer/CoreSimulator/Devices").join(udid).join("data").join(log.trim_start_matches('/')))
+                    .unwrap_or_default();
+                with_log(failure, &String::from_utf8_lossy(&said))
+            })?;
+            let running = Running { link, device, greeting };
+            self.save(artifact, &running, None).map(|()| running)
+        })();
+        if running.is_err()
+            && let Ok(mut terminate) = simctl::simctl(&["terminate", udid, &artifact.bundle_id])
+        {
+            // Nobody else knows its token.
+            let _ = tool::run(&mut terminate, &call.cleanup(CLEANUP));
         }
-        let greeting = wait_until_ready(&link, Duration::from_secs(60), call, || None).map_err(|failure| {
-            let home = std::env::home_dir().unwrap_or_default();
-            let said = std::fs::read(home.join("Library/Developer/CoreSimulator/Devices").join(udid).join("data").join(log.trim_start_matches('/')))
-                .unwrap_or_default();
-            with_log(failure, &String::from_utf8_lossy(&said))
-        })?;
-        let running = Running { link, device, greeting };
-        self.save(artifact, &running, None)?;
-        Ok(running)
+        running
     }
 
     /// Installs the runner unless the simulator has this very build, which a file inside the installed app says.
@@ -250,10 +260,13 @@ impl Launcher {
             }
         };
         let running = Running { link, device: phone.info(), greeting };
-        let saved = self.save(artifact, &running, Some(keeper.id()));
+        if let Err(failure) = self.save(artifact, &running, Some(keeper.id())) {
+            tool::end(&mut keeper);
+            return Err(failure);
+        }
         // It ends with the runner, and someone has to ask how it ended.
         std::thread::spawn(move || keeper.wait());
-        saved.map(|()| running)
+        Ok(running)
     }
 
     /// Starts the `xcodebuild` that installs the runner and stays for as long as it runs. It leads a process group of its
