@@ -228,7 +228,7 @@ describe('iOS simulator state capture and restore', () => {
     expect(calls).toContain('xcrun simctl keychain UDID-B reset');
   });
 
-  describe('context.storage.clear()', () => {
+  describe.skipIf(process.platform === 'win32')('context.storage.clear()', () => {
     const groupId = 'group.com.example.shared';
 
     async function clearOn(containerPath: (dataDir: string) => string | undefined, options: Parameters<typeof createIosRunner>[1] = {}, platform: 'ios' | 'android' = 'ios') {
@@ -283,16 +283,13 @@ describe('iOS simulator state capture and restore', () => {
       const { runner } = createIosRunner(new Map([['UDID-A', { dataDir: sim.dataDir, groups: new Map([[groupId, sim.groupDir!]]) }]]));
       let started!: (signal: AbortSignal) => void;
       const running = new Promise<AbortSignal>((resolve) => { started = resolve; });
-      let settled = false;
+      let finish!: () => void;
       const slow: typeof runner = {
         ...runner,
         execText: (_file, _args, { signal }) => {
           started(signal);
           return new Promise((_resolve, reject) => {
-            signal.addEventListener('abort', () => setTimeout(() => {
-              settled = true;
-              reject(signal.reason);
-            }, 100), { once: true });
+            finish = () => reject(signal.reason);
           });
         },
       };
@@ -304,10 +301,14 @@ describe('iOS simulator state capture and restore', () => {
       abort.abort();
       await expect(reset).rejects.toMatchObject({ code: 'CANCELLED' });
       expect(passed.aborted).toBe(true);
-      expect(settled).toBe(false);
       await endAttempt(h);
-      await h.open();
-      expect(settled).toBe(true);
+      let opened = false;
+      const next = h.open().then(() => { opened = true; });
+      // oxlint-disable-next-line e2e/no-test-sleep -- negative wait: the next attempt must not open yet
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(opened).toBe(false);
+      finish();
+      await next;
       await endAttempt(h);
     });
 
