@@ -811,6 +811,10 @@ describe('direct Chromium services', () => {
         { name: 'content-language', value: 'fr' },
       ]),
     }, session.sessionId);
+    expect(send, 'The redirected GET must drop the copied Content-Type').not.toHaveBeenCalledWith('Fetch.continueRequest', expect.objectContaining({
+      requestId: 'second',
+      headers: expect.arrayContaining([expect.objectContaining({ name: 'content-type' })]),
+    }), session.sessionId);
     expect(manager['sessions'].get(session)?.redirects.size).toBe(0);
     connection.detachSession(worker.sessionId);
   });

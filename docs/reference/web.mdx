@@ -1210,8 +1210,9 @@ unless the configured headers set one. Its `body()` is decoded, while
   to send it.
 - When a redirect turns a POST into a GET, e2e drops unchanged
   `Content-Type`, `Content-Encoding`, `Content-Language`, and `Content-Location`
-  headers copied from `route.request.headers`. It passes new or changed
-  values to the browser, which may still strip them.
+  headers copied from `route.request.headers`. It keeps new or changed
+  values and reapplies [`app.headers`](#headers) from the starting request.
+  The browser may still strip these headers.
 - A `fulfill` takes one of `json`, `body`, or `path`, or none for an empty
   body. A `body` is a string or bytes (`Buffer`, `Uint8Array`), sent as is.
   A `path` names a file relative to the project root, and its `Content-Type`
