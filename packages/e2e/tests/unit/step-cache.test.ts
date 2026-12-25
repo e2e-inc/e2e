@@ -554,6 +554,41 @@ describe('StepTraceSession', () => {
     expect(cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
   });
 
+  it('names the check it rejects, with a reason of its own for each cause', async () => {
+    const ref = (id: string) => ({ id, revision: 'r1' });
+    const twin = (id: string): SemanticNode => ({ ref: ref(id), role: 'button', name: 'Set up', testId: 'setup' });
+    const cell: SemanticNode = { ref: ref('cell'), role: 'cell', text: 'Paid' };
+    const screen: SemanticNode[] = [
+      savedMarker,
+      { ref: ref('password'), role: 'textbox', name: 'Password', inputPurpose: 'password' },
+      twin('t1'),
+      twin('t2'),
+      { ref: ref('row'), role: 'row', children: [cell] },
+      cell,
+      { ref: ref('order'), text: 'Order #15086 confirmed' },
+    ];
+    const host = makeHost(['/settings', '/settings'], [[], screen]);
+    let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
+    const session = makeSession(fakeContext(noEntry.store.read), { ...host, latest: () => latest });
+    await session.begin();
+    session.record({ name: 'pressKey', key: 'Enter' });
+    latest = await host.observe('raw');
+    const saved = { node: 'm1', check: 'exact', expected: 'saved' };
+    const rejections = [
+      { ...saved, testId: 'marker' },
+      { node: 'm1', check: 'hidden' },
+      { node: 'gone', check: 'visible' },
+      { node: 'password', check: 'visible' },
+      { node: 't1', check: 'visible' },
+      { node: 'cell', check: 'exact', expected: 'Paid' },
+      { node: 'order', check: 'pattern', expected: 'Order #{integer} confirmed' },
+      { role: 'status', name: 'Marker', check: 'exact' },
+    ].map((bad) => session.recordChecks([saved, bad]));
+    for (const rejection of rejections.slice(0, -1)) expect(rejection).toMatch(/^verify\[1\] /u);
+    expect(rejections.at(-1)).toMatch(/^verify\[1\]\.expected: /u);
+    expect(new Set(rejections).size).toBe(rejections.length);
+  });
+
   it.each(['/home', '/billing'])('does not save a result already showing before the final action from %s', async (start) => {
     const cache = fakeContext(noEntry.store.read);
     const host = makeHost([start, '/billing', '/billing'], [[], [savedMarker], [savedMarker]]);
