@@ -9,7 +9,7 @@ import { checkModel, checkProviderOptions } from './model.ts';
 import type { Point, Screenshot } from './overlay.ts';
 import { nonSecretParams } from './params.ts';
 import { describe, gated, invalid, need, pick, verdictOf, type Gates, type Verdict } from './picks.ts';
-import { assertionRequest, completionRequest, operationRequest, proofRequest, takenLine, targetRequest, type Completion, type DecisionRequest, type HistoryEntry } from './questions.ts';
+import { assertionRequest, completionRequest, NONE, operationRequest, proofRequest, takenLine, targetRequest, type Completion, type DecisionRequest, type HistoryEntry } from './questions.ts';
 import { askText, DRAWN_FIELD, PATHS, TARGET, TEXT, TEXT_WITH_INPUTS, withoutSentenceStop, type Ask, type FieldInput } from './text.ts';
 import type { DecisionExecutorOptions } from './types.ts';
 const RUNTIME_CODES = new Set(['STEP_BUDGET_EXHAUSTED', 'STEP_TIMEOUT', 'CANCELLED']);
@@ -358,11 +358,12 @@ class Step {
       if (verify !== undefined) return this.passed(picked, verify);
       this.transcript.push(JSON.stringify({ rejected: picked.expected, reasons: [...reasons] }));
     }
-    const declined = new Set(picked === undefined ? completion.proofs.values() : [picked]);
-    const checks = accepted(record, candidates.filter((candidate) => !declined.has(candidate)));
+    const offered = new Set(completion.proofs.values());
+    const checks = accepted(record, candidates.filter((candidate) => candidate !== picked && (key !== NONE || !offered.has(candidate))));
     const offer = candidates.filter((candidate) => checks.has(candidate));
     const keepsNone = offer.some((proof) => checks.get(proof)?.length === 0);
-    if (offer.length === 0 || keepsNone) return this.passed();
+    const repeats = offer.length === offered.size && offer.every((proof) => offered.has(proof));
+    if (offer.length === 0 || keepsNone || repeats) return this.passed();
     const proofs = new Map(offer.map((proof, index) => [String(index + 1), proof]));
     const again = this.chosen(await this.askAgain({ ...completion, proofs }));
     const second = again === undefined ? undefined : proofs.get(again);

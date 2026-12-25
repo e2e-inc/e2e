@@ -697,18 +697,20 @@ describe('context', () => {
     { id: 'toast', role: 'status', name: 'Cart', text: 'Added to cart' },
   ] };
   const nodeOf = (proposal: unknown): string | undefined => (proposal as readonly { node: string }[])[0]?.node;
-  async function actThenProve(before: ExecutorNode, after: ExecutorNode, picks: readonly string[], recordChecks: NonNullable<StepExecutorContext['recordChecks']>) {
+  async function actThenProve(before: ExecutorNode, after: ExecutorNode, picks: readonly string[], recordChecks: NonNullable<StepExecutorContext['recordChecks']>, minProbability = 0) {
     const result = inTurn(picks, 'none');
     const { model, requests } = scriptedDecision((id, keys, call) => {
       if (id === 'operation') return { choice: call === 0 ? 'tap' : 'done' };
       if (id !== 'result') return { choice: id === 'verdict' ? 'holds' : keys[0] ?? '' };
       const pick = result();
       if (pick === 'unavailable') throw new Error('the provider is unavailable');
-      return { choice: pick };
+      if (!pick.endsWith('?')) return { choice: pick };
+      const choice = pick.slice(0, -1);
+      return { choice, probabilities: Object.fromEntries(keys.map((key) => [key, key === choice ? 0.5 : 0.5 / (keys.length - 1)])) };
     });
     const fixture = context({ tree: after });
     fixture.observe.mockResolvedValueOnce({ revision: '0', text: '#add button', truncated: false, viewport: { width: 800, height: 600 }, tree: before });
-    const verdict = await decisionExecutor({ model }).runStep({ ...fixture.ctx, recordChecks });
+    const verdict = await decisionExecutor({ model, minProbability }).runStep({ ...fixture.ctx, recordChecks });
     const offered = requests.flatMap((request) => request.questions['result'] === undefined ? [] : [request.questions['result'].criteria]);
     const followUps = requests.filter((request) => 'result' in request.questions && !('verdict' in request.questions)).length;
     return { verdict, offered, followUps, transcript: fixture.transcripts.join('\n') };
@@ -747,6 +749,14 @@ describe('context', () => {
     expect(proposals).toHaveLength(1);
     expect(followUps).toBe(0);
     expect(verdict).toEqual({ status: 'passed', summary: acted(shows) });
+  });
+  it.each([
+    ['asks again among the texts the harness accepts', ['toast', 'count', 'total', 'shop'], [{ 1: 'Added to cart', 2: '1 item', 3: 'Total due', 4: 'Shop', none: expect.any(String) }], '"Added to cart"'],
+    ['does not ask the same question again', ['toast', 'title', 'count', 'total'], [], 'the step is done'],
+  ])('%s after a result answer below the gate', async (_name, kept, again, shows) => {
+    const { verdict, offered } = await actThenProve(SHOP, CART, ['2?', '1'], (proposal) => kept.includes(nodeOf(proposal) ?? '') ? ADDED : REJECTED, 0.6);
+    expect(offered.slice(1)).toEqual(again);
+    expect(verdict).toEqual({ status: 'passed', summary: acted(shows), ...(again.length > 0 && { verify: ADDED }) });
   });
   const LISTED: ExecutorNode = { id: 'root', children: [
     { id: 'shop', role: 'heading', name: 'Shop' },
