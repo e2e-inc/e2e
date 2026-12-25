@@ -256,10 +256,11 @@ valid checks isn't cached.
 With `ctx.recordChecks`, the model can send a check like
 `{ node: "n42", check: "exact", expected: "Order confirmed" }` in
 `complete_step`. The runner resolves the observed node to a locator.
-`checks: true` has no screen to resolve a node on, so it takes locator
-checks only and rejects a `node` check. A rejected check leaves the verdict
-open for correction. Omit `verify` to finish a successful step without
-recording it. Executors returning a `StepVerdict` directly must supply
+`checks: true` has no screen to resolve a node on. Its `complete_step` asks
+the model for a locator instead (a `testId`, a `role` and `name`, or `text`)
+and takes no `node` check. A rejected check leaves the verdict open for
+correction. Omit `verify` to finish a successful step without recording it.
+Executors returning a `StepVerdict` directly must supply
 durable locators in `verify`, typed as `ReplayCheck` from `e2e`.
 
 `decisionExecutor` picks one visible text for this check: a status, alert, or

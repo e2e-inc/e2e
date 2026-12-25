@@ -232,6 +232,26 @@ describe('the schema a provider receives', () => {
     expect(Object.keys(sent(schema)).toSorted()).toEqual(['$schema', 'additionalProperties', 'properties', 'required', 'type']);
     expect(Object.keys(emitted(schema)).toSorted()).toEqual(['$schema', 'additionalProperties', 'properties', 'required', 'type']);
   });
+
+  it('shows the model a check that complete_step then takes on the first try: a locator when nothing resolves node ids, a node id when the step does', async () => {
+    const told = (schema: z.ZodType) => {
+      const { verify } = (sent(schema) as { properties: { verify: { description: string; items: { properties: Record<string, unknown> } } } }).properties;
+      const example = /e\.g\. (\{"[^}]*\})/.exec(verify.description)?.[1];
+      if (example === undefined) throw new Error('the verify rule shows no example check');
+      return { fields: Object.keys(verify.items.properties), example: JSON.parse(example) as Record<string, string> };
+    };
+    const passed = { status: 'passed', summary: 'saved' };
+    const locators = createVerdictTool('act', { checks: true });
+    const unresolved = locators.tool.inputSchema as z.ZodType;
+    const verify = [told(unresolved).example];
+    expect(unresolved.safeParse({ ...passed, verify }).success).toBe(true);
+    expect(await locators.tool.execute!({ ...passed, verify }, { toolCallId: 'verdict', messages: [], context: undefined })).toBe('Step concluded.');
+    expect(locators.verdict()).toEqual({ ...passed, verify });
+    expect(told(unresolved).fields).not.toContain('node');
+    const resolved = createVerdictTool('act', { checks: () => [] }).tool.inputSchema as z.ZodType;
+    expect(told(resolved).example).toHaveProperty('node');
+    expect(resolved.safeParse({ ...passed, verify: [told(resolved).example] }).success).toBe(true);
+  });
 });
 
 it('offers only viewport exploration tools to assertion steps', () => {
