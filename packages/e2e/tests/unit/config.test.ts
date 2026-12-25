@@ -1249,6 +1249,12 @@ describe('discoverConfig', () => {
         message: expect.stringContaining('found apps/web/e2e.config.ts: run from apps/web, or pass --config apps/web/e2e.config.ts'),
       });
     });
+    inTree(['.git/', 'apps/my app/e2e.config.ts'], (root) => {
+      expect(missingConfigError(root)).toMatchObject({
+        code: 'CONFIG_NOT_FOUND',
+        message: expect.stringContaining('found apps/my app/e2e.config.ts: run from "apps/my app", or pass --config "apps/my app/e2e.config.ts"'),
+      });
+    });
   });
 });
 

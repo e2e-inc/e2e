@@ -98,6 +98,10 @@ function findChildConfig(root: string): string | undefined {
   return undefined;
 }
 
+function shellArg(value: string): string {
+  return /\s/.test(value) ? JSON.stringify(value) : value;
+}
+
 export function missingConfigError(cwd: string, alternative = 'pass --config <path>'): ConfigurationError {
   const root = path.resolve(cwd);
   const lookalike = CONFIG_LOOKALIKES.find((name) => existsSync(path.join(root, name)));
@@ -113,7 +117,7 @@ export function missingConfigError(cwd: string, alternative = 'pass --config <pa
   if (nested !== undefined) {
     return new ConfigurationError(
       'CONFIG_NOT_FOUND',
-      `${searched}; found ${nested}: run from ${path.posix.dirname(nested)}, or pass --config ${nested}`,
+      `${searched}; found ${nested}: run from ${shellArg(path.posix.dirname(nested))}, or pass --config ${shellArg(nested)}`,
     );
   }
   return new ConfigurationError('CONFIG_NOT_FOUND', `${searched}; run e2e init to create one, or ${alternative}`);
