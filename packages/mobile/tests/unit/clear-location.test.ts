@@ -160,7 +160,7 @@ describe('context.clearLocation', () => {
     expect(reopened).toBe(true);
   });
 
-  it('is in flight while it looks up the session, so a close waits for the clear', async () => {
+  it('is in flight while it looks up the session, so the worker waits for the clear', async () => {
     const { runner, calls } = scripted();
     const h = await opened(runner);
     const started = deferred();
