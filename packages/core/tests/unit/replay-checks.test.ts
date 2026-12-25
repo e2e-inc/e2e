@@ -149,6 +149,11 @@ describe('replay checks', () => {
     expect(checkFailure([named], [speed('Last run', 'Download 20 Mbps')], [fresh])).toBe('already-showing');
     expect(checkFailure([named], [node('clipped', { role: 'status', childrenOutOfView: 1 })], [fresh])).toBe('ambiguous-baseline');
     expect(checkFailure([{ ...heading, check: 'exact', expected: 'Order #48214' }], idle, [...titles, order('48214')])).toBe('check 1 (exact) failed');
+    const server = (reading: string, limit = 'Limit 100 Mbps') => node('server', { role: 'listitem', testId: 'server', children: [speed('Limit', limit), speed(reading, reading)] });
+    const inRow = { ...named, withinTestId: 'server', withinLabel: 'Limit 100 Mbps' };
+    expect(checkFailure([inRow], [server('Download 0 Mbps')], [server('Download 20 Mbps')])).toBeUndefined();
+    expect(checkFailure([inRow], [server('Download 0 Mbps', 'Limit 50 Mbps')], [server('Download 20 Mbps')])).toBe('ambiguous-baseline');
+    expect(checksHold([inRow], [server('Download 20 Mbps')])).toBe(true);
   });
 
   it('resolves a named control inside one visible parent and requires an explicit unchecked state', () => {

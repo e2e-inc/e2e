@@ -230,9 +230,10 @@ function incompleteText(node: RedactedNode): boolean {
 }
 
 function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting = false, phase: 'before' | 'after' = 'after'): boolean | undefined {
-  const { name: _name, ...byRole } = check;
+  const { name: _name, withinLabel: _label, ...byRole } = check;
   const baseline = phase === 'before' && check.check === 'pattern' && numericSlot(check.name ?? '') !== undefined;
-  const matches = candidates(baseline ? byRole : check, nodes, phase === 'before');
+  const scoped = candidates(check, nodes, phase === 'before');
+  const matches = baseline && scoped ? candidates(byRole, nodes) : scoped;
   if (!matches || matches.some((node) => node.states?.secure || (node.inputPurpose && node.inputPurpose !== 'none'))) return undefined;
   if (baseline) return matches.some((node) => matchesPattern(check.expected ?? '', resultText(node))) || (matches.some(incompleteText) ? undefined : false);
   if (check.check === 'hidden') return matches.length === 0;
