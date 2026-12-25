@@ -32,7 +32,7 @@ import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent } from './phases.ts';
 import { describePointAction, describePointDrag, describePointHit, hitTest, POINT_VERBS, type PointProse } from './point-tap.ts';
 import { nodeReading, normalizeReading, pageLanded, pageMoved, readPage, type PageReading } from './reading.ts';
-import { isTransitionalObservation, SETTLE_POLL_MS, type AgentObservation, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
+import { isTransitionalObservation, SETTLE_POLL_MS, type AgentObservation, type ConfirmsChange, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
 import { fillWithKeyboardRecovery } from './fill.ts';
 import { authorizeSecretFill } from './secrets.ts';
 import { changeWaitAfter, HELD_STILL_MS, SETTLE_AFTER, type SettleMode } from './settle-policy.ts';
@@ -823,14 +823,15 @@ export class ActionDispatcher {
     const changeWaitMs = changeWaitAfter(action, { replaying });
     if (changeWaitMs === undefined) return;
     const before = this.feed.latest;
-    let confirmed: ((seen: AgentObservation) => boolean) | undefined;
+    let confirmsChange: ConfirmsChange<AgentObservation> | undefined;
     if (replaying && action.name === 'switchTab' && before?.tabs !== undefined && before.tabs.active !== action.tab + 1) {
       const { count } = before.tabs;
-      confirmed = (seen) => seen.tabs?.active === action.tab + 1 && seen.tabs.count === count;
-    } else if (replaying && action.name === 'dismissKeyboard' && measuredKeyboard(before) !== undefined) {
-      confirmed = (seen) => measuredKeyboard(seen) === false;
+      const onTab = (seen: AgentObservation) => seen.tabs?.active === action.tab + 1 && seen.tabs.count === count;
+      confirmsChange = (previous, current) => onTab(previous) && onTab(current);
+    } else if (replaying && action.name === 'dismissKeyboard' && keyboardIsHidden(before)) {
+      confirmsChange = (previous, current, firstPair) => firstPair && keyboardIsHidden(previous) && keyboardIsHidden(current);
     }
-    this.feed.armChange(changeWaitMs, confirmed);
+    this.feed.armChange(changeWaitMs, confirmsChange);
   }
 
   private commitTargeted(
@@ -916,9 +917,8 @@ export class ActionDispatcher {
 
 }
 
-function measuredKeyboard(seen: AgentObservation | undefined): boolean | undefined {
-  if (seen?.kind !== 'semantic' || seen.truncated || isTransitionalObservation(seen)) return undefined;
-  return seen.keyboardVisible;
+function keyboardIsHidden(seen: AgentObservation | undefined): boolean {
+  return seen?.kind === 'semantic' && seen.keyboardVisible === false && !seen.truncated && !isTransitionalObservation(seen);
 }
 
 function isInViewport(rect: SemanticNode['rect'], viewport: { readonly width: number; readonly height: number }): boolean {

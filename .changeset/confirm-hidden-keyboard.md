@@ -2,4 +2,4 @@
 '@e2e-dev/core': patch
 ---
 
-Speed up cached agent steps after `dismiss_keyboard()` when the device confirms the keyboard is hidden twice in a row.
+Speed up cached `dismiss_keyboard()` steps when the keyboard was already hidden and stays hidden.

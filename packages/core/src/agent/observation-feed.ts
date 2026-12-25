@@ -21,6 +21,7 @@ import {
   projectTree,
   settleObservation,
   type AgentObservation,
+  type ConfirmsChange,
   type PendingChange,
   type SettleClock,
   type RedactedNode,
@@ -64,7 +65,7 @@ export class ObservationFeed {
   private semanticHistory = true;
   private readonly shown = new Set<string>();
   private readonly recent: PastScreen[] = [];
-  private pendingChange: (PendingChange & { readonly confirmed: ((seen: AgentObservation) => boolean) | undefined }) | undefined;
+  private pendingChange: PendingChange<AgentObservation> | undefined;
   private pixelsDecided: string | undefined;
   private visionDegraded: VisionDegradation | undefined;
   private pixelsSent = false;
@@ -158,13 +159,13 @@ export class ObservationFeed {
     };
   }
 
-  armChange(waitMs: number, confirmed?: (seen: AgentObservation) => boolean): void {
+  armChange(waitMs: number, confirmsChange?: ConfirmsChange<AgentObservation>): void {
     if (this.newest === undefined) return;
     const shape = changeShape(this.newest);
     this.pendingChange = shape === undefined ? undefined : {
       shape,
       deadlineMs: Date.now() + waitMs,
-      confirmed: this.pendingChange === undefined ? confirmed : undefined,
+      confirmsChange: this.pendingChange === undefined ? confirmsChange : undefined,
     };
   }
 
@@ -331,7 +332,6 @@ export class ObservationFeed {
   ): Promise<AgentObservation> {
     if (mode === 'raw') return this.capture(pixels, diagnostic, clock);
     const changedFrom = this.pendingChange;
-    const confirmed = changedFrom?.confirmed;
     this.pendingChange = undefined;
     return settleObservation(
       () => this.capture(pixels, diagnostic, clock),
@@ -345,7 +345,6 @@ export class ObservationFeed {
         stableWaitMs: mode === 'held-still' ? HELD_STILL_MS : 0,
         ...(mode === 'held-still' && settledWhen !== undefined ? { settledWhen } : {}),
         changeShapeOf: changeShape,
-        confirmsChange: confirmed === undefined ? undefined : (previous, current) => confirmed(previous) && confirmed(current),
         transitional: isTransitionalObservation,
       },
     );
