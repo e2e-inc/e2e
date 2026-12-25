@@ -39,6 +39,8 @@ describe('observation', () => {
     await openHandle(interactive);
     const observedInteractive = await interactive.handle.observe!({}, operation());
     expect(interactive.fake.lastArgs('capture.snapshot')).toEqual({ interactiveOnly: true });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
     const [located] = await interactive.handle.locate!(testIdQuery('ABOUT'), operation());
     expect(located).toBeDefined();
     const snapshotsAfterLocate = interactive.fake.calls.filter((call) => call.method === 'capture.snapshot').length;
@@ -132,7 +134,6 @@ describe('observation', () => {
     const published = harness();
     published.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 402, height: 874 } }));
     await openHandle(published);
-    published.fake.respond('capture.snapshot', () => ({ nodes: [] }));
     expect((await published.handle.observe!({}, operation())).viewport).toEqual({ width: 402, height: 874 });
     expect(published.fake.methods()).not.toContain('capture.screenshot');
 

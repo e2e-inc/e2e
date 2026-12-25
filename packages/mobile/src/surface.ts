@@ -1258,8 +1258,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (signal.aborted) throw cancelled(`${label} cancelled`);
       const reads = this.inputBudget(label, { signal, timeoutMs: until.remaining() });
       try {
-        const raw = await this.snapshot(signal, true, reads);
-        if (raw.viewport !== undefined) this.learnScreen(raw.viewport, true);
+        await this.snapshot(signal, true, reads);
         return;
       } catch (cause) {
         if (signal.aborted) throw cause;

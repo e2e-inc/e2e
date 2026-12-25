@@ -124,7 +124,7 @@ export function isLocal(binding: SlotBinding): boolean {
 interface LocalSource {
   readonly size?: number | undefined;
   bind(info: PoolPrepareInfo): Promise<readonly SlotBinding[]>;
-  candidates(signal: AbortSignal, taken: ReadonlySet<string>, listed?: readonly ListedDevice[]): Promise<readonly SlotBinding[]>;
+  candidates(taken: ReadonlySet<string>, listed: readonly ListedDevice[]): readonly SlotBinding[];
 }
 
 type SessionNamer = (runId: string, slot: number, targetName: string) => string;
@@ -152,10 +152,10 @@ class ConfiguredDevices implements LocalSource {
     return bindFromInventory(slice, this.platform, await this.inventory(info.signal), true);
   }
 
-  async candidates(signal: AbortSignal, taken: ReadonlySet<string>, listed?: readonly ListedDevice[]): Promise<readonly SlotBinding[]> {
+  candidates(taken: ReadonlySet<string>, listed: readonly ListedDevice[]): readonly SlotBinding[] {
     const bindings = this.devices.every(readsAsDeviceId)
       ? this.devices.map((device) => ({ device }))
-      : bindFromInventory(this.devices, this.platform, listed ?? (await this.inventory(signal)), true);
+      : bindFromInventory(this.devices, this.platform, listed, true);
     return bindings.filter((binding) => !taken.has(deviceKey(binding) ?? ''));
   }
 }
@@ -216,8 +216,8 @@ class BootedDevices implements LocalSource {
     return chosen.map((device) => ({ deviceId: device.id }));
   }
 
-  async candidates(signal: AbortSignal, taken: ReadonlySet<string>, listed?: readonly ListedDevice[]): Promise<readonly SlotBinding[]> {
-    const booted = (listed ?? (await this.inventory(signal))).filter((device) => device.booted);
+  candidates(taken: ReadonlySet<string>, listed: readonly ListedDevice[]): readonly SlotBinding[] {
+    const booted = listed.filter((device) => device.booted);
     if (booted.length === 0) return taken.size === 0 ? [{}] : [];
     return booted.filter((device) => !taken.has(device.id)).map((device) => ({ deviceId: device.id }));
   }
@@ -396,7 +396,7 @@ export class DevicePool {
         const driven = new Set(bindings.filter((_, other) => other !== slot).map((binding) => deviceKey(binding) ?? ''));
         const listed = await this.inventory(info.signal);
         const held = heldDeviceIds(listed, own);
-        const next = (await source.candidates(info.signal, taken, listed)).find((binding) => {
+        const next = source.candidates(taken, listed).find((binding) => {
           const key = deviceKey(binding) ?? '';
           return (
             !driven.has(key) &&
@@ -484,7 +484,7 @@ export class DevicePool {
     const listed = await this.inventory(signal);
     const held = heldDeviceIds(listed, new Set([session]));
     const reserved = (id: string | undefined): boolean => id === undefined || reserve === undefined || reserve(id);
-    for (const candidate of await source.candidates(signal, skip, listed)) {
+    for (const candidate of source.candidates(skip, listed)) {
       if (isHeld(candidate, held)) continue;
       const named = deviceKey(candidate);
       if (!reserved(named)) continue;
