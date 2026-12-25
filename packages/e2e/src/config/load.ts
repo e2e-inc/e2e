@@ -102,7 +102,9 @@ function shellArg(value: string): string {
   return /\s/.test(value) ? JSON.stringify(value) : value;
 }
 
-export function missingConfigError(cwd: string, alternative = 'pass --config <path>'): ConfigurationError {
+const DEFAULT_MISSING_CONFIG_ALTERNATIVE = 'pass --config <path>';
+
+export function missingConfigError(cwd: string, alternative = DEFAULT_MISSING_CONFIG_ALTERNATIVE): ConfigurationError {
   const root = path.resolve(cwd);
   const lookalike = CONFIG_LOOKALIKES.find((name) => existsSync(path.join(root, name)));
   const names = `${CONFIG_NAMES.slice(0, -1).join(', ')}, or ${CONFIG_NAMES.at(-1)}`;
@@ -115,10 +117,11 @@ export function missingConfigError(cwd: string, alternative = 'pass --config <pa
   }
   const nested = findChildConfig(root);
   if (nested !== undefined) {
-    return new ConfigurationError(
-      'CONFIG_NOT_FOUND',
-      `${searched}; found ${nested}: run from ${shellArg(path.posix.dirname(nested))}, or pass --config ${shellArg(nested)}`,
-    );
+    const how =
+      alternative === DEFAULT_MISSING_CONFIG_ALTERNATIVE
+        ? `run from ${shellArg(path.posix.dirname(nested))}, or pass --config ${shellArg(nested)}`
+        : alternative;
+    return new ConfigurationError('CONFIG_NOT_FOUND', `${searched}; found ${nested}: ${how}`);
   }
   return new ConfigurationError('CONFIG_NOT_FOUND', `${searched}; run e2e init to create one, or ${alternative}`);
 }

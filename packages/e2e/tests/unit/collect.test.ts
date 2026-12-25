@@ -324,6 +324,7 @@ describe('near-miss and unmatched positional diagnostics', () => {
     const project = createProject({
       'e2e/login.e2e.ts': '',
       'dist/compiled.e2e.ts': '',
+      'packages/app/dist/compiled.e2e.ts': '',
     });
     try {
       const resolved = resolveConfig({ targets: [{ name: 'web', engine: stubEngine('web') }] }, { projectRoot: project.dir });

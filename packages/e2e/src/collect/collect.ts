@@ -137,7 +137,7 @@ function findNearMissTestFiles(projectRoot: string, patterns: readonly string[])
   );
   const elsewhere = E2E_SUFFIXES.map((suffix) => `**/${suffix}`);
   const candidates = [...new Set([...scoped, ...elsewhere])];
-  return discoverFiles(projectRoot, [...candidates, '!dist/**', '!build/**']).filter(
+  return discoverFiles(projectRoot, [...candidates, '!**/dist/**', '!**/build/**']).filter(
     (file) => ![...include, ...exclude].some((glob) => matchesGlob(glob, file)),
   );
 }

@@ -1248,6 +1248,10 @@ describe('discoverConfig', () => {
         code: 'CONFIG_NOT_FOUND',
         message: expect.stringContaining('found apps/web/e2e.config.ts: run from apps/web, or pass --config apps/web/e2e.config.ts'),
       });
+      expect(missingConfigError(root, 'pass config in open_session')).toMatchObject({
+        code: 'CONFIG_NOT_FOUND',
+        message: expect.stringContaining('found apps/web/e2e.config.ts: pass config in open_session'),
+      });
     });
     inTree(['.git/', 'apps/my app/e2e.config.ts'], (root) => {
       expect(missingConfigError(root)).toMatchObject({
