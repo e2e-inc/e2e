@@ -585,7 +585,7 @@ export class StepTraceSession {
       this.info = this.missed(stopReason, outcome.total, outcome.derived, detail);
       return undefined;
     }
-    this.handOff(outcome, stopReason, detail);
+    this.handOff(outcome, stopReason, detail, end?.failure === undefined ? undefined : failureText(end.failure, trace.verify));
     return undefined;
   }
 
@@ -605,6 +605,7 @@ export class StepTraceSession {
         return 'reject' as const;
       }
       if (!destinationMatches(trace, screen.path)) {
+        mismatch = undefined;
         if (!unexpectedAlert(trace.verify, prior, after)) return false;
         mismatch = 'unexpected-alert';
         return 'reject' as const;
@@ -641,7 +642,7 @@ export class StepTraceSession {
     return { status: 'passed', summary: replaySummary(outcome.executed, trace.summary) };
   }
 
-  private handOff(outcome: ReplayOutcome, stopReason: HandOffReason, detail: string | undefined): void {
+  private handOff(outcome: ReplayOutcome, stopReason: HandOffReason, detail: string | undefined, mismatch?: string): void {
     this.prefix = {
       replayedActions: outcome.summaries.slice(0, outcome.executed).map((recorded, index) => {
         const summary = this.options.redact(recorded);
@@ -652,6 +653,7 @@ export class StepTraceSession {
       totalActions: outcome.total,
       stopReason,
       ...(outcome.uncertainAction === undefined ? {} : { uncertainAction: this.options.redact(outcome.uncertainAction) }),
+      ...(mismatch === undefined ? {} : { mismatch: this.reportable(mismatch) }),
     };
     this.info = {
       mode: 'agent-concluded',

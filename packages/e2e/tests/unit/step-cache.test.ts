@@ -731,9 +731,13 @@ describe('StepTraceSession', () => {
     const announcer = { role: 'alert', name: 'Acme Notes', check: 'visible' } as const;
     const declined: SemanticNode = { ref: { id: 'd1', revision: 'r1' }, role: 'alert', name: 'Card declined' };
 
-    const missing = makeSession(entryContext({ endPath: '/customers', verify: [announcer, savedCheck] }), makeHost(['/pricing', '/customers'], [[], [savedMarker]]));
+    const secrets = new SecretLedger();
+    secrets.register('brand', 'Acme Notes');
+    const missing = makeSession(entryContext({ endPath: '/customers', verify: [announcer, savedCheck] }), makeHost(['/pricing', '/customers'], [[], [savedMarker]]), { redact: secrets.redact });
     expect(await missing.begin()).toBeUndefined();
     expect(missing.replayedPrefix).toMatchObject({ stopReason: 'end-mismatch', replayedActions: ['navigate to "/customers"'] });
+    expect(missing.replayedPrefix?.mismatch).toContain('check 1 (visible) failed: no element matches role "alert" named "<secret:brand>"');
+    expect(missing.replayedPrefix?.mismatch).not.toContain('Acme Notes');
     expect(missing.cacheInfo).toEqual({
       mode: 'agent-concluded',
       reason: 'end-mismatch',
@@ -755,6 +759,7 @@ describe('StepTraceSession', () => {
         reason: 'end-mismatch',
         detail: expect.stringContaining('an alert that no check matches'),
       });
+      expect(raised.replayedPrefix?.mismatch).toContain('an alert that no check matches');
     }
   });
 
@@ -1431,6 +1436,11 @@ describe('destination path settling', () => {
     expect(await tight.begin()).toBeUndefined();
     expect(tight.replayedPrefix?.stopReason).toBe('end-mismatch');
     expect(Date.now() - tightStart).toBeLessThan(1_000);
+
+    const left = makeSession(entryContext({ endPath: '/pricing' }), hostFor(2_000, 60_000));
+    expect(await left.begin()).toBeUndefined();
+    expect(left.replayedPrefix?.stopReason).toBe('end-mismatch');
+    expect(left.replayedPrefix?.mismatch).toBeUndefined();
   });
 });
 
