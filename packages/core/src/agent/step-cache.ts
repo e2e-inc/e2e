@@ -298,8 +298,10 @@ export class StepTraceSession {
     return sent.map((item): ScopedCheck => {
       if (!isPlainObject(item) || !('node' in item)) return [read(item), all];
       const node = pointedNode(item, nodes);
+      if (!node) return [undefined, all];
       const { node: _id, ...predicate } = item;
-      return node ? [read({ role: node.role, ...predicate }), [node]] : [undefined, all];
+      const testId = node.ref.id;
+      return [read({ ...predicate, testId }), [{ ...node, testId }]];
     });
   }
 

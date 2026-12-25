@@ -557,7 +557,7 @@ describe('StepTraceSession', () => {
   it('takes checks the recording cannot keep as sent unless the screen contradicts one, and only asks for a correction it could save', async () => {
     const pay: SemanticNode = { ref: { id: 'pay', revision: 'r1' }, role: 'button', name: 'Pay invoice', text: 'Pay' };
     const payShown = { role: 'button', name: 'Pay invoice', check: 'visible' };
-    const status: SemanticNode = { ref: { id: 'status', revision: 'r1' }, role: 'cell', text: 'Pending' };
+    const status: SemanticNode = { ref: { id: 'status', revision: 'r1' }, text: 'Pending' };
     const row: SemanticNode = { ref: { id: 'row', revision: 'r1' }, role: 'row', children: [status] };
     const inRow = (expected: string) => ({ node: 'status', check: 'exact', expected });
     const unknownNode = [{ node: 'gone', check: 'exact', expected: 'saved' }];
