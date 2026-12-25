@@ -2328,6 +2328,18 @@ describe('a covered target', () => {
     expect(h.fake.methods().filter((method) => method === 'interactions.press').length).toBeGreaterThan(1);
   });
 
+  it('fails a tap refused as not hittable at once, without pressing again', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    const refusal = () => new AppError('COMMAND_FAILED', '"@e4" is not hittable', { reason: 'target_not_hittable', dispatched: 'no' });
+    coveredFor(h, 'interactions.press', Infinity, refusal);
+    const about = await located(h, ABOUT);
+
+    await expect(h.handle.perform!(about.ref, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+
+    expect(h.fake.methods().filter((method) => method === 'interactions.press')).toHaveLength(1);
+  });
+
   it('fails with the cover when the budget runs out during a retry\'s capture', async () => {
     const h = harness({ transition: 0 });
     await openHandle(h);

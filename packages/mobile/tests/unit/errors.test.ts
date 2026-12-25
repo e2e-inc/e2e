@@ -96,14 +96,6 @@ describe('error translation', () => {
     });
   });
 
-  it.each([
-    { dispatched: 'no' as const, code: 'NOT_ACTIONABLE' },
-    { dispatched: 'unknown' as const, code: 'ENGINE_FAILURE' },
-  ])('fails a tap agent-device refused as not hittable with $code when dispatched is $dispatched', ({ dispatched, code }) => {
-    const refused = new AppError('COMMAND_FAILED', '"@e26" is not hittable: a tap would land on another element.', { reason: 'target_not_hittable', dispatched });
-    expect(staleOr(refused, 'perform tap')).toMatchObject({ code, cause: refused });
-  });
-
   it('fails an action agent-device refused as window-origin-unknown with NOT_ACTIONABLE, the offset bounds, and the tapAt move', () => {
     const text = 'Ref @e2 has no established screen-coordinate origin';
     const hint = 'Take a fresh snapshot after the accessibility channel recovers, or use screenshot to choose screen coordinates.';
