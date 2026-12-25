@@ -6,7 +6,7 @@
 use super::build::{self, Artifact};
 use super::client::{Client, Greeting, Link, Route};
 use super::devicectl;
-use super::signing::{Chosen, Keys, Signing, explain, valid_prefix};
+use super::signing::{Keys, Signing, explain};
 use super::simctl;
 use super::tool;
 use super::usbmuxd::Usbmuxd;
@@ -70,19 +70,15 @@ pub struct Running {
 }
 
 impl Place {
-    pub fn new(config: &DeviceSessionConfig, keys: &impl Keys) -> Outcome<Self> {
-        let udid = config.device_id.clone();
-        let bundle_prefix = config.bundle_prefix.as_deref().map(valid_prefix).transpose()?;
-        if simctl::is_simulator(&udid) {
-            return Ok(Self { udid, signing: None });
+    pub fn new(udid: &str, keys: &impl Keys) -> Outcome<Self> {
+        if simctl::is_simulator(udid) {
+            return Ok(Self { udid: udid.into(), signing: None });
         }
         if udid.is_empty() || !udid.chars().all(|char| char.is_ascii_alphanumeric() || char == '-') {
             return Err(DriverFailure::invalid_config(format!("deviceId \"{udid}\" is not the UDID of an iPhone or iPad"))
                 .with_hint("list them with: xcrun devicectl list devices"));
         }
-        let chosen = Chosen { team: config.signing_team.as_deref(), bundle_prefix, update_profiles: config.allow_provisioning_updates };
-        let signing = Signing::resolve(chosen, Some(&udid), keys)?;
-        Ok(Self { udid, signing: Some(signing) })
+        Ok(Self { udid: udid.into(), signing: Some(Signing::resolve(Some(udid), keys)?) })
     }
 
     pub fn is_phone(&self) -> bool {
@@ -110,10 +106,6 @@ fn free_port() -> Outcome<u16> {
 }
 
 impl Launcher {
-    pub fn cache(&self) -> &PathBuf {
-        &self.root
-    }
-
     fn file(&self, udid: &str, extension: &str) -> PathBuf {
         self.root.join("sessions").join(format!("{}.{extension}", udid.to_uppercase()))
     }
@@ -157,7 +149,7 @@ impl Launcher {
 
     fn save(&self, artifact: &Artifact, running: &Running, keeper: Option<u32>) -> Outcome<()> {
         let (host, port) = match &running.link.route {
-            Route::Tcp { host, port } | Route::Http { host, port } => ((!host.starts_with("127.")).then(|| host.clone()), *port),
+            Route::Tcp { host, port } => ((!host.starts_with("127.")).then(|| host.clone()), *port),
             Route::Usb { port, .. } => (None, *port),
         };
         let saved = Saved { key: artifact.key.clone(), host, port, token: running.link.token.clone(), keeper, device: running.device.clone() };
@@ -320,27 +312,12 @@ mod tests {
     use super::super::signing::{Identity, Profile};
     use super::*;
 
-    fn config(device_id: &str) -> DeviceSessionConfig {
-        DeviceSessionConfig {
-            platform: Platform::Ios,
-            device_id: device_id.into(),
-            backend: None,
-            coordinates: None,
-            adb_host: None,
-            adb_port: None,
-            signing_team: None,
-            bundle_prefix: None,
-            allow_provisioning_updates: None,
-            runner: None,
-        }
-    }
-
-    /// A Mac with no keys.
-    struct Bare;
+    /// A Mac with no keys, and with this team in its environment.
+    struct Bare(Option<&'static str>);
 
     impl Keys for Bare {
-        fn variable(&self, _name: &str) -> Option<String> {
-            None
+        fn variable(&self, name: &str) -> Option<String> {
+            self.0.filter(|_| name == "E2E_IOS_TEAM_ID").map(Into::into)
         }
 
         fn identities(&self) -> Outcome<Vec<Identity>> {
@@ -354,13 +331,13 @@ mod tests {
 
     #[test]
     fn a_phone_needs_a_team_and_a_simulator_does_not() {
-        assert!(!Place::new(&config("8A1B2C3D-0000-4000-8000-00000000000F"), &Bare).unwrap().is_phone());
-        let refused = Place::new(&config("00008150-001A2B3C4D5E6F70"), &Bare).unwrap_err();
+        assert!(!Place::new("8A1B2C3D-0000-4000-8000-00000000000F", &Bare(None)).unwrap().is_phone());
+        let refused = Place::new("00008150-001A2B3C4D5E6F70", &Bare(None)).unwrap_err();
         assert_eq!(refused.code, DriverErrorCode::InvalidConfig);
-        let signed = DeviceSessionConfig { signing_team: Some("ABCDE12345".into()), ..config("00008150-001A2B3C4D5E6F70") };
-        assert_eq!(Place::new(&signed, &Bare).unwrap().signing.unwrap().bundle_prefix, "dev.e2e.abcde12345");
+        let team = Bare(Some("ABCDE12345"));
+        assert_eq!(Place::new("00008150-001A2B3C4D5E6F70", &team).unwrap().signing.unwrap().bundle_prefix, "dev.e2e.abcde12345");
         // The id is part of file names and of xcodebuild's destination.
-        assert!(Place::new(&DeviceSessionConfig { device_id: "../x,name=y".into(), ..signed }, &Bare).is_err());
+        assert!(Place::new("../x,name=y", &team).is_err());
     }
 
     #[test]

@@ -76,6 +76,22 @@ fn focused(views: &Views) -> Option<Focused> {
     Some(Focused { field: field.clone(), text: node(field).text.clone().unwrap_or_default() })
 }
 
+/// Where the pieces of a text go.
+struct Goal {
+    field: Option<Field>,
+    /// A fill is for this field alone. Typing goes along with the focus, as a keyboard does.
+    is_fill: bool,
+}
+
+impl Goal {
+    fn is_met_by(&self, now: Option<&Field>) -> bool {
+        match (&self.field, now) {
+            (Some(field), Some(now)) => field.is_same(now),
+            (field, now) => field.is_none() && now.is_none(),
+        }
+    }
+}
+
 /// What a field made of a text. The text is a password as often as not, so this says nothing of it.
 fn is_whole(shown: &str, text: &str) -> bool {
     if shown.is_empty() || text.is_empty() {
@@ -219,7 +235,8 @@ impl ApksimSession {
                 .with_hint("the app moved the focus on: take a snapshot, and fill the field that has it now"));
             }
         }
-        let kind = self.send_text(&params.text, params.key_delay_ms, call)?;
+        let goal = Goal { field: Some(field.field.clone()), is_fill: true };
+        let kind = self.send_text(&params.text, params.key_delay_ms, goal, call)?;
         let Some((after, whole)) = self.shown(SHOWS, call, |text| is_whole(text, &params.text))? else {
             // The app moved on by itself, as one does when a code is complete.
             return Ok(());
@@ -254,15 +271,39 @@ impl ApksimSession {
         }
     }
 
+    /// Looks where the next piece of a text would go. The last one can have moved the focus on, be it to a password.
+    fn look_again(&mut self, goal: &mut Goal, after_enter: bool, call: &Call) -> Outcome<()> {
+        let mut now = focused(&self.look(Limits::default(), call)?).map(|now| now.field);
+        let has_moved = !goal.is_met_by(now.as_ref());
+        // Enter is a character of a text that has lines. In any other field it can move the focus, and like the keyboard's side of
+        // the move that shows some frames late.
+        if !(has_moved && goal.is_fill) && (has_moved || after_enter && self.ime(call)?.kind & MULTI_LINE == 0) {
+            call.wait(LASTS)?;
+            now = focused(&self.look(Limits::default(), call)?).map(|now| now.field);
+        }
+        if goal.is_fill && !goal.is_met_by(now.as_ref()) {
+            return Err(DriverFailure::new(
+                DriverErrorCode::ElementNotActionable,
+                format!("{}: the field lost the focus before all of the text was in it", call.label()),
+            )
+            .with_hint("the app moved the focus on: take a snapshot, and fill each field with its own part"));
+        }
+        refuse_secret(is_secret(self.ime(call)?.kind) || now.as_ref().is_some_and(|now| self.secrets.is_password(now)), call)?;
+        goal.field = now;
+        Ok(())
+    }
+
     /// Hands a text to the field with the focus as a keyboard does, and answers with the type of the field that took it.
-    fn send_text(&mut self, text: &str, delay_ms: Option<u32>, call: &Call) -> Outcome<Option<u32>> {
-        let mut kind = None;
+    fn send_text(&mut self, text: &str, delay_ms: Option<u32>, mut goal: Goal, call: &Call) -> Outcome<Option<u32>> {
+        let (mut kind, mut after_enter) = (None, false);
         for (at, piece) in pieces(text, delay_ms.is_some()).into_iter().enumerate() {
-            let sent = match delay_ms {
+            let ready = match delay_ms {
                 Some(delay) if at > 0 => call.wait(Duration::from_millis(delay.into())),
                 _ => Ok(()),
             };
-            let sent = sent.and_then(|()| match piece {
+            let ready = ready.and_then(|()| if at > 0 && (after_enter || delay_ms.is_some()) { self.look_again(&mut goal, after_enter, call) } else { Ok(()) });
+            after_enter = piece.is_none();
+            let sent = ready.and_then(|()| match piece {
                 Some(piece) => {
                     let answer = self.control.deliver(&format!("input text {}", serde_json::Value::from(piece)), || refused(call), call)?;
                     kind = kind_in(&answer);
@@ -286,7 +327,8 @@ impl ApksimSession {
         if kind == Some(0) {
             return Err(refused(call));
         }
-        let kind = self.send_text(&params.text, params.key_delay_ms, call)?;
+        let goal = Goal { field: before.as_ref().map(|before| before.field.clone()), is_fill: false };
+        let kind = self.send_text(&params.text, params.key_delay_ms, goal, call)?;
         let (Some(before), Some(kind)) = (before, kind) else { return Ok(()) };
         // The field that shows more than it did is the one whose type came back.
         let after = self.shown(SHOWS, &call.capped(SHOWS), |text| text != before.text);

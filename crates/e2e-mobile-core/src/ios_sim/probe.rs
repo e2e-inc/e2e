@@ -1,12 +1,13 @@
 //! What a simulator needs from this Mac, checked one part at a time.
 
 use super::ax::Accessibility;
-use super::device::{Device, Simulators, developer_dir};
+use super::device::{Device, Simulators};
 use super::hid::is_suspect;
 use super::objc::*;
 use super::screen::Screen;
 use super::tree;
 use crate::call::Call;
+use crate::ios_xctest::developer_dir;
 use crate::types::*;
 use objc2::{class, msg_send, sel};
 use std::path::Path;
@@ -59,12 +60,12 @@ pub fn run(device_id: Option<&str>, call: &Call) -> Outcome<Vec<DoctorCheck>> {
 
 fn xcode() -> DoctorCheck {
     let directory = developer_dir();
-    let version = plist_text(&Path::new(&directory).join("../version.plist"), "CFBundleShortVersionString");
+    let version = plist_text(&directory.join("../version.plist"), "CFBundleShortVersionString");
     match version {
-        Some(version) => check("Xcode", DoctorStatus::Pass, format!("{version} at {directory}")),
+        Some(version) => check("Xcode", DoctorStatus::Pass, format!("{version} at {}", directory.display())),
         None => DoctorCheck {
             hint: Some("install Xcode, and select it with `sudo xcode-select -s /Applications/Xcode.app`".into()),
-            ..check("Xcode", DoctorStatus::Fail, format!("no Xcode at {directory}"))
+            ..check("Xcode", DoctorStatus::Fail, format!("no Xcode at {}", directory.display()))
         },
     }
 }

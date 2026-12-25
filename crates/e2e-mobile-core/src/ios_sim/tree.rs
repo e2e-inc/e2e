@@ -226,10 +226,13 @@ pub fn is_field_of_page(elements: &[Element], point: Point) -> bool {
     let mut pages = elements.iter().enumerate().filter(|(_, element)| element.kind == kind::WEB_VIEW);
     pages.any(|(page, _)| elements[page..ends[page]].iter().any(|element| element.is_field() && element.frame.contains(point)))
 }
+
 /// Which elements the user can see some of, or hold one that they can. A list keeps rows far beyond its edges, and a
 /// screen the ones behind it. One with no size says nothing itself, so it goes with what holds it.
-fn on_screen(elements: &[Element], screen: Rect) -> Vec<bool> {
-    let mut shown = vec![false; elements.len()];
+///
+/// Beside them the elements that take a tap themselves, each with the part of it that its scrollers show.
+fn on_screen(elements: &[Element], screen: Rect) -> (Vec<bool>, Vec<(usize, Rect)>) {
+    let (mut shown, mut controls) = (vec![false; elements.len()], Vec::new());
     // Per open ancestor: its position, and what it clips its content to.
     let mut open: Vec<(usize, Rect)> = Vec::new();
     for (at, element) in elements.iter().enumerate() {
@@ -239,6 +242,9 @@ fn on_screen(elements: &[Element], screen: Rect) -> Vec<bool> {
         if !seen.is_empty() {
             shown[at] = true;
             open.iter().for_each(|(ancestor, _)| shown[*ancestor] = true);
+            if element.takes_tap() {
+                controls.push((at, seen));
+            }
         }
         open.push((at, if element.is_scroller() && !element.frame.is_empty() { seen } else { clip }));
     }
@@ -250,7 +256,7 @@ fn on_screen(elements: &[Element], screen: Rect) -> Vec<bool> {
         }
         parents.push(at);
     }
-    shown
+    (shown, controls)
 }
 
 /// Something in front of other elements.
@@ -294,8 +300,8 @@ pub fn read(elements: &[Element], viewport: ViewportSize, params: &SnapshotParam
     let screen = viewport.rect();
     let on_keyboard = keyboard_parts(elements, &ends, &screen);
     let keyboard = keyboard(elements, &on_keyboard, &screen);
-    let front = Front { elements, ends: &ends, covers: covers(elements, &ends, viewport, &keyboard), controls: controls(elements, screen) };
-    let on_screen = on_screen(elements, screen);
+    let (on_screen, controls) = on_screen(elements, screen);
+    let front = Front { elements, ends: &ends, covers: covers(elements, &ends, viewport, &keyboard), controls };
 
     let mut taps: Vec<Point> = Vec::with_capacity(elements.len());
     let mut nodes: Vec<RawNode> = Vec::with_capacity(elements.len());
@@ -502,22 +508,6 @@ fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard
     covers
 }
 
-/// The elements that take a tap themselves, each with the part of it that its scrollers show.
-fn controls(elements: &[Element], screen: Rect) -> Vec<(usize, Rect)> {
-    let mut controls = Vec::new();
-    let mut open: Vec<(usize, Rect)> = Vec::new();
-    for (at, element) in elements.iter().enumerate() {
-        while open.pop_if(|(last, _)| elements[*last].depth >= element.depth).is_some() {}
-        let clip = open.last().map_or(screen, |(_, clip)| *clip);
-        let shown = clip.clip(&element.frame);
-        if element.takes_tap() && !shown.is_empty() {
-            controls.push((at, shown));
-        }
-        open.push((at, if element.is_scroller() && !element.frame.is_empty() { shown } else { clip }));
-    }
-    controls
-}
-
 /// The bar around the search field of a toolbar, when it floats: it stands clear of both sides of the screen.
 fn floating_search_bar(elements: &[Element], ends: &[usize], toolbar: usize, viewport: ViewportSize) -> Option<Rect> {
     let field = (toolbar..ends[toolbar]).find(|at| elements[*at].kind == SEARCH_FIELD && !elements[*at].frame.is_empty())?;
@@ -637,8 +627,11 @@ fn alert(elements: &[Element]) -> Option<&[Element]> {
     Some(&elements[at..subtree_ends(elements)[at]])
 }
 
-/// The button of the alert in front that an earlier read found, where it is now.
-pub fn same_button<'a>(elements: &'a [Element], button: &Element) -> Option<&'a Element> {
+/// Where the button that an earlier read found is now. `None` once another alert, or none, is in front.
+pub fn same_button<'a>(elements: &'a [Element], before: &[Element], button: &Element) -> Option<&'a Element> {
+    if !same_alert(elements, before) {
+        return None;
+    }
     let from = button.frame.center();
     let distance = |part: &Element| (part.frame.center().x - from.x).hypot(part.frame.center().y - from.y);
     let same = |part: &&Element| part.kind == BUTTON && part.label == button.label && !part.frame.is_empty();
@@ -1127,6 +1120,11 @@ mod tests {
         assert!(same_alert(&camera, &asks("“App” Would Like to Access the Camera")));
         assert!(!same_alert(&asks("“App” Would Like to Access the Microphone"), &camera));
         assert!(!same_alert(&app(), &camera) && !same_alert(&app(), &app()));
+        let button = alert_button(&camera, AlertAction::Dismiss).expect("the alert has it");
+        let mut moved = camera.clone();
+        moved[3].frame.y += 40.0;
+        assert_eq!(same_button(&moved, &camera, &button), Some(&moved[3]));
+        assert_eq!(same_button(&asks("“App” Would Like to Access the Microphone"), &camera, &button), None, "it came up while the first one settled");
     }
 
     #[test]

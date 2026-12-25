@@ -54,39 +54,7 @@ adbHost?: string,
 /**
  * 5037 when omitted.
  */
-adbPort?: number,
-/**
- * The Apple team that signs the XCTest runner for an iPhone or iPad. Omitted, it is `E2E_IOS_TEAM_ID`, or the team whose
- * certificate and profiles on this Mac fit the device.
- */
-signingTeam?: string,
-/**
- * The start of the runner's bundle id, which one Apple team alone can own. Omitted, it is `E2E_IOS_BUNDLE_PREFIX`, or
- * `dev.e2e.` and the team.
- */
-bundlePrefix?: string,
-/**
- * Lets Xcode register app ids and devices, and create profiles, in the team's Apple account while it signs the runner.
- * Omitted, `E2E_IOS_ALLOW_PROVISIONING_UPDATES` says so.
- */
-allowProvisioningUpdates?: boolean,
-/**
- * An XCTest runner that already runs, on a device in a cloud. Any host can reach one, with no Mac and no Xcode.
- */
-runner?: RunnerEndpoint, };
-
-/**
- * Where an XCTest runner listens. What it carries is not encrypted, so it belongs on loopback or inside a tunnel.
- */
-export type RunnerEndpoint = { host: string, port: number,
-/**
- * The secret the runner was started with.
- */
-token: string,
-/**
- * Sends each request as a `POST /rpc`, for a proxy that forwards HTTP alone.
- */
-http?: boolean, };
+adbPort?: number, };
 
 export type SessionInfo = { sessionId: string, device: DeviceInfo, backend: DeviceBackend, unit: CoordinateUnit,
 /**

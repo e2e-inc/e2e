@@ -3,6 +3,7 @@ package dev.e2e.android;
 import android.app.UiAutomation;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.hardware.HardwareBuffer;
 import android.hardware.display.DisplayManager;
 import android.media.Image;
 import android.media.ImageReader;
@@ -238,7 +239,7 @@ final class Screen {
 
   /** Width, height, and the encoded picture. */
   byte[] shot(boolean png, int quality) throws Exception {
-    Bitmap bitmap = capture(1f).bitmap;
+    Bitmap bitmap = capture();
     ByteArrayOutputStream out = new ByteArrayOutputStream(1 << 18);
     out.write(ByteBuffer.allocate(8).putInt(bitmap.getWidth()).putInt(bitmap.getHeight()).array());
     if (!bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, out)) {
@@ -251,34 +252,26 @@ final class Screen {
   boolean hidesContent() {
     if (captureMissing || Build.VERSION.SDK_INT < 34) return false;
     try {
-      return capture(1f / 16).secure;
-    } catch (Exception unknown) {
+      if (capture == null) capture = new Capture();
+      return capture.hasSecureLayers();
+    } catch (ReflectiveOperationException | RuntimeException missing) {
+      captureMissing = true;
       return false;
     }
   }
 
-  private Shot capture(float scale) throws Exception {
+  private Bitmap capture() throws Exception {
     if (!captureMissing && Build.VERSION.SDK_INT >= 34) {
       try {
         if (capture == null) capture = new Capture();
-        return capture.take(scale);
+        return capture.picture();
       } catch (ReflectiveOperationException | RuntimeException missing) {
         captureMissing = true;
       }
     }
     Bitmap full = ui.takeScreenshot();
     if (full == null) throw new Refusal(Refusal.FAILED, "Android returned no screenshot");
-    return new Shot(full, false);
-  }
-
-  private static final class Shot {
-    final Bitmap bitmap;
-    final boolean secure;
-
-    Shot(Bitmap bitmap, boolean secure) {
-      this.bitmap = bitmap;
-      this.secure = secure;
-    }
+    return full;
   }
 
   /** `IWindowManager.captureDisplay`, which the public call wraps in work that doubles its time. */
@@ -310,16 +303,29 @@ final class Screen {
       captureDisplay = found;
     }
 
-    Shot take(float scale) throws ReflectiveOperationException {
+    Bitmap picture() throws ReflectiveOperationException {
+      Object buffer = take(1f);
+      Bitmap bitmap = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
+      if (bitmap == null) throw new InvocationTargetException(null, "captureDisplay returned no picture");
+      return bitmap;
+    }
+
+    boolean hasSecureLayers() throws ReflectiveOperationException {
+      Object buffer = take(1f / 16);
+      // The picture is of no use here, and its memory is not the heap's to count.
+      ((HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer)).close();
+      return (Boolean) buffer.getClass().getMethod("containsSecureLayers").invoke(buffer);
+    }
+
+    /** A `ScreenshotHardwareBuffer`. */
+    private Object take(float scale) throws ReflectiveOperationException {
       Object arguments = builder.getConstructor().newInstance();
       builder.getMethod("setFrameScale", float.class).invoke(arguments, scale);
       Object listener = createListener.invoke(null);
       captureDisplay.invoke(manager, 0, builder.getMethod("build").invoke(arguments), listener);
       Object buffer = getBuffer.invoke(listener);
       if (buffer == null) throw new InvocationTargetException(null, "captureDisplay returned nothing");
-      Bitmap bitmap = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
-      if (bitmap == null) throw new InvocationTargetException(null, "captureDisplay returned no picture");
-      return new Shot(bitmap, (Boolean) buffer.getClass().getMethod("containsSecureLayers").invoke(buffer));
+      return buffer;
     }
   }
 

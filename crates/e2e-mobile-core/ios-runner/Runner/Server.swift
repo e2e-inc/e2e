@@ -39,12 +39,10 @@ struct Response {
 }
 
 /// Serves one client at a time and refuses a second one as busy. A connection carries request frames (`u32 length`, then
-/// that much JSON with an `op` and the session's `token`), or one `POST /rpc` whose body is a single request frame and
-/// whose answer's body is a single reply frame, for a proxy that forwards HTTP alone. `hello` alone carries a nonce and no
-/// token: its answer proves that this is the runner, before the client gives the token away.
+/// that much JSON with an `op` and the session's `token`). `hello` alone carries a nonce and no token: its answer proves
+/// that this is the runner, before the client gives the token away.
 final class Server {
   private static let largestRequest = 1 << 20
-  private static let largestHead = 16 << 10
 
   private let listener: Int32
   private let token: [UInt8]
@@ -99,13 +97,9 @@ final class Server {
       release(client)
       close(client)
     }
-    guard var head = Self.read(client, 4) else { return }
-    if head.elementsEqual("POST".utf8) { return serveHTTP(client) }
-    while let body = Self.read(client, Self.length(head)), let answer = respond(client, body, bearer: nil) {
+    while let head = Self.read(client, 4), let body = Self.read(client, Self.length(head)), let answer = respond(client, body) {
       guard Self.send(client, answer.response.frame), !answer.last else { return }
       if answer.trusted { deadline(client, seconds: 0) }
-      guard let next = Self.read(client, 4) else { return }
-      head = next
     }
   }
 
@@ -113,20 +107,18 @@ final class Server {
     let response: Response
     /// The connection ends with it.
     var last = false
-    var refused = false
     /// The client showed the token, so it may stay as long as it likes.
     var trusted = false
   }
 
-  /// Answers one request; `nil` drops a client that sent none. A proxy may keep the header's credential for itself, so
-  /// the frame's own token does as well as `bearer`.
-  private func respond(_ client: Int32, _ body: Data, bearer: String?) -> Answer? {
+  /// Answers one request; `nil` drops a client that sent none.
+  private func respond(_ client: Int32, _ body: Data) -> Answer? {
     guard let request = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return nil }
     if request["op"] as? String == "hello", let nonce = request["nonce"] as? String {
       return Answer(response: Response(json: "{\"proof\":\"\(proof(nonce))\"}"))
     }
-    guard matches(bearer) || matches(request["token"] as? String) else {
-      return Answer(response: Response(Failure("the runner refused the session's token", code: "INVALID_CONFIG")), last: true, refused: true)
+    guard matches(request["token"] as? String) else {
+      return Answer(response: Response(Failure("the runner refused the session's token", code: "INVALID_CONFIG")), last: true)
     }
     guard claim(client) else { return Answer(response: Response(Failure("another client drives the runner", code: "BUSY")), last: true) }
     return Answer(response: answer(request), trusted: true)
@@ -135,40 +127,6 @@ final class Server {
   private func proof(_ nonce: String) -> String {
     let code = HMAC<SHA256>.authenticationCode(for: Data("e2e runner \(nonce)".utf8), using: SymmetricKey(data: token))
     return code.map { String(format: "%02x", $0) }.joined()
-  }
-
-  private func serveHTTP(_ client: Int32) {
-    var received = Data()
-    var end: Range<Data.Index>?
-    while end == nil {
-      guard received.count < Self.largestHead, let more = Self.some(client) else { return }
-      received.append(more)
-      end = received.range(of: Data("\r\n\r\n".utf8))
-    }
-    guard let end, let head = String(data: received[..<end.lowerBound], encoding: .utf8) else { return }
-    let lines = head.components(separatedBy: "\r\n")
-    var headers: [String: String] = [:]
-    for line in lines.dropFirst() {
-      let parts = line.split(separator: ":", maxSplits: 1)
-      if parts.count == 2 { headers[parts[0].lowercased()] = parts[1].trimmingCharacters(in: .whitespaces) }
-    }
-    // The first line has lost its `POST`.
-    guard lines[0].split(separator: " ").first == "/rpc" else { return http(client, "404 Not Found") }
-    guard let length = Int(headers["content-length"] ?? "") else { return http(client, "411 Length Required") }
-    guard (4...Self.largestRequest + 4).contains(length) else { return http(client, "413 Content Too Large") }
-    if headers["expect"]?.lowercased() == "100-continue" { _ = Self.send(client, Data("HTTP/1.1 100 Continue\r\n\r\n".utf8)) }
-    var body = Data(received[end.upperBound...])
-    guard body.count <= length, let rest = Self.read(client, length - body.count) else { return http(client, "400 Bad Request") }
-    body.append(rest)
-    guard Self.length(body.prefix(4)) == length - 4 else { return http(client, "400 Bad Request") }
-    let bearer = headers["authorization"].flatMap { $0.lowercased().hasPrefix("bearer ") ? String($0.dropFirst(7)) : nil }
-    guard let answer = respond(client, Data(body.dropFirst(4)), bearer: bearer) else { return http(client, "400 Bad Request") }
-    http(client, answer.refused ? "401 Unauthorized" : "200 OK", answer.response.frame)
-  }
-
-  private func http(_ client: Int32, _ status: String, _ body: Data = Data()) {
-    let head = "HTTP/1.1 \(status)\r\nContent-Type: application/octet-stream\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-    _ = Self.send(client, Data(head.utf8) + body)
   }
 
   private func claim(_ client: Int32) -> Bool {
@@ -212,12 +170,6 @@ final class Server {
       return true
     }
     return complete ? data : nil
-  }
-
-  private static func some(_ client: Int32) -> Data? {
-    var buffer = [UInt8](repeating: 0, count: 4096)
-    let n = recv(client, &buffer, buffer.count, 0)
-    return n > 0 ? Data(buffer[..<n]) : nil
   }
 
   private static func send(_ client: Int32, _ data: Data) -> Bool {

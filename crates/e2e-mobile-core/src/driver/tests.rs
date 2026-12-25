@@ -108,18 +108,7 @@ fn rig() -> Rig {
 }
 
 fn config(device_id: &str) -> DeviceSessionConfig {
-    DeviceSessionConfig {
-        platform: Platform::Ios,
-        device_id: device_id.into(),
-        backend: None,
-        coordinates: None,
-        adb_host: None,
-        adb_port: None,
-        signing_team: None,
-        bundle_prefix: None,
-        allow_provisioning_updates: None,
-        runner: None,
-    }
+    DeviceSessionConfig { platform: Platform::Ios, device_id: device_id.into(), backend: None, coordinates: None, adb_host: None, adb_port: None }
 }
 
 impl Rig {
@@ -451,14 +440,11 @@ fn an_ios_device_opens_on_a_machine_that_has_no_simulators() {
 #[test]
 fn a_config_that_cannot_work_is_refused_before_a_device_is_touched() {
     let rig = rig();
-    let team = Some("ABCDE12345".to_owned());
     for bad in [
         config("  "),
         DeviceSessionConfig { coordinates: Some(AndroidCoordinates::Px), ..config("sim") },
         DeviceSessionConfig { adb_port: Some(5038), ..config("sim") },
         DeviceSessionConfig { backend: Some(DeviceBackend::Android), ..config("sim") },
-        DeviceSessionConfig { backend: Some(DeviceBackend::IosSim), signing_team: team.clone(), ..config("sim") },
-        DeviceSessionConfig { platform: Platform::Android, bundle_prefix: team, ..config("emulator-5596") },
         DeviceSessionConfig { platform: Platform::Android, backend: Some(DeviceBackend::Android), ..config("apksim:demo") },
         DeviceSessionConfig { platform: Platform::Android, backend: Some(DeviceBackend::Apksim), ..config("emulator-5596") },
         DeviceSessionConfig { platform: Platform::Android, adb_port: Some(5038), ..config("apksim:demo") },

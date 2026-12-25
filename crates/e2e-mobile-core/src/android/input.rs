@@ -417,7 +417,7 @@ impl AndroidSession {
     }
 
     pub(super) fn read_tree(&mut self, call: &Call) -> Outcome<Tree> {
-        let tree = self.agent.tree(None, None, call)?;
+        let tree = self.agent.tree(None, None, false, call)?;
         self.measure(tree.display);
         Ok(tree)
     }

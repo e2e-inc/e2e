@@ -38,17 +38,16 @@ impl Signing {
         Ok(Self { team: team.into(), bundle_prefix, update_profiles })
     }
 
-    /// Takes what is `chosen`, then what the environment says, and else the team that can sign for the phone.
-    pub fn resolve(chosen: Chosen, udid: Option<&str>, keys: &impl Keys) -> Outcome<Self> {
+    /// Takes what the environment says, and else the team that can sign for the phone.
+    pub fn resolve(udid: Option<&str>, keys: &impl Keys) -> Outcome<Self> {
         let set = |name: &str| keys.variable(name).filter(|value| !value.is_empty());
-        let prefix = chosen.bundle_prefix.map(str::to_owned).or_else(|| set(BUNDLE_PREFIX));
-        let update_profiles = match (chosen.update_profiles, set(UPDATE_PROFILES).as_deref()) {
-            (Some(update), _) => update,
-            (None, None | Some("0" | "false")) => false,
-            (None, Some("1" | "true")) => true,
-            (None, Some(other)) => return Err(DriverFailure::invalid_config(format!("{UPDATE_PROFILES} is 1 or true, and not \"{other}\""))),
+        let prefix = set(BUNDLE_PREFIX);
+        let update_profiles = match set(UPDATE_PROFILES).as_deref() {
+            None | Some("0" | "false") => false,
+            Some("1" | "true") => true,
+            Some(other) => return Err(DriverFailure::invalid_config(format!("{UPDATE_PROFILES} is 1 or true, and not \"{other}\""))),
         };
-        let team = match chosen.team.map(str::to_owned).or_else(|| set(TEAM)) {
+        let team = match set(TEAM) {
             Some(team) => team,
             None => detect(&keys.identities()?, || keys.profiles(), prefix.as_deref(), udid)?,
         };
@@ -61,14 +60,6 @@ impl Signing {
     }
 }
 
-/// What a session says about signing itself.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Chosen<'a> {
-    pub team: Option<&'a str>,
-    pub bundle_prefix: Option<&'a str>,
-    pub update_profiles: Option<bool>,
-}
-
 pub fn runner_id(bundle_prefix: &str) -> String {
     format!("{bundle_prefix}.runner.xctrunner")
 }
@@ -77,7 +68,7 @@ fn default_prefix(team: &str) -> String {
     format!("dev.e2e.{}", team.to_lowercase())
 }
 
-/// Where the signing that a session does not choose comes from.
+/// Where the signing comes from.
 pub trait Keys {
     fn variable(&self, name: &str) -> Option<String>;
     fn identities(&self) -> Outcome<Vec<Identity>>;
@@ -210,7 +201,7 @@ fn detect(identities: &[Identity], profiles: impl FnOnce() -> Vec<Profile>, pref
 }
 
 /// The prefix becomes a build setting and part of a bundle id, so nothing else may be in it.
-pub fn valid_prefix(prefix: &str) -> Outcome<&str> {
+fn valid_prefix(prefix: &str) -> Outcome<&str> {
     let part = |part: &str| !part.is_empty() && part.chars().all(|char| char.is_ascii_alphanumeric() || char == '-');
     if prefix.contains('.') && prefix.len() <= 120 && prefix.split('.').all(part) {
         return Ok(prefix);
@@ -523,25 +514,21 @@ mod tests {
             ("so does one of a team with no certificate", vec![profile_of("NOCERT0000", "*", Some(&[PHONE]))], "NEWTEAM000"),
         ] {
             let keys = Fake { identities: TWO.to_vec(), profiles, ..Default::default() };
-            let signing = Signing::resolve(Chosen::default(), Some(PHONE), &keys).unwrap();
+            let signing = Signing::resolve(Some(PHONE), &keys).unwrap();
             assert_eq!((signing.team.as_str(), signing.update_profiles), (team, false), "{why}");
         }
         // The same team twice, after a certificate was renewed.
         let keys = Fake { identities: vec![("OLDTEAM000", "1"), ("OLDTEAM000", "2")], profiles: vec![other_phone()], ..Default::default() };
-        assert_eq!(Signing::resolve(Chosen::default(), Some(PHONE), &keys).unwrap().bundle_prefix, "dev.e2e.oldteam000");
+        assert_eq!(Signing::resolve(Some(PHONE), &keys).unwrap().bundle_prefix, "dev.e2e.oldteam000");
     }
 
     #[test]
-    fn a_session_goes_before_the_environment_which_goes_before_the_keychain() {
+    fn the_environment_goes_before_the_keychain() {
         let variables = vec![(TEAM, "ENVTEAM000"), (BUNDLE_PREFIX, "com.example.env"), (UPDATE_PROFILES, "true")];
         let keys = Fake { variables, identities: TWO.to_vec(), ..Default::default() };
         let signing = |team: &str, prefix: &str, update_profiles| Signing { team: team.into(), bundle_prefix: prefix.into(), update_profiles };
-        assert_eq!(Signing::resolve(Chosen::default(), Some(PHONE), &keys), Ok(signing("ENVTEAM000", "com.example.env", true)));
-        let chosen = Chosen { team: Some("OWNTEAM000"), bundle_prefix: Some("com.example.own"), update_profiles: Some(false) };
-        assert_eq!(Signing::resolve(chosen, Some(PHONE), &keys), Ok(signing("OWNTEAM000", "com.example.own", false)));
-        let with = |name, value| {
-            Signing::resolve(Chosen::default(), Some(PHONE), &Fake { variables: vec![(name, value)], identities: TWO.to_vec(), ..Default::default() })
-        };
+        assert_eq!(Signing::resolve(Some(PHONE), &keys), Ok(signing("ENVTEAM000", "com.example.env", true)));
+        let with = |name, value| Signing::resolve(Some(PHONE), &Fake { variables: vec![(name, value)], identities: TWO.to_vec(), ..Default::default() });
         assert_eq!(with(TEAM, "").unwrap().team, "NEWTEAM000", "an empty one is not set");
         assert_eq!([("1", true), ("0", false), ("", false)].map(|(value, update)| with(UPDATE_PROFILES, value).unwrap().update_profiles == update), [true; 3]);
         for (name, value) in [(TEAM, "team"), (BUNDLE_PREFIX, "com example"), (UPDATE_PROFILES, "yes")] {
@@ -556,7 +543,7 @@ mod tests {
         let live = Profile::parse(&profile("*", "2099-01-01T00:00:00Z")).unwrap();
         let expired = Profile { team: "OLD0000000".into(), expires: SystemTime::UNIX_EPOCH, ..live.clone() };
         let keys = Fake { profiles: vec![live.clone(), expired, live], ..Default::default() };
-        let failure = Signing::resolve(Chosen::default(), Some(PHONE), &keys).unwrap_err();
+        let failure = Signing::resolve(Some(PHONE), &keys).unwrap_err();
         assert_eq!(failure.code, DriverErrorCode::InvalidConfig);
         let hint = failure.hint.unwrap();
         assert!(hint.contains("Manage Certificates") && hint.contains(TEAM), "{hint}");

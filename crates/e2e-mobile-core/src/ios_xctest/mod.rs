@@ -1,17 +1,13 @@
 //! iPhones and iPads, and simulators on request, driven through a persistent XCTest runner.
 //!
 //! The runner, `ios-runner/`, is a small server inside an XCTest bundle. It carries out one request at a time and decides
-//! nothing. On a Mac this module builds, signs, starts, and finds it: a simulator's is on loopback, and a phone's is
-//! behind `usbmuxd` or in CoreDevice's tunnel. A runner that already runs elsewhere needs only an address and a token, from
-//! any system.
-
-mod client;
-mod protocol;
-mod session;
-mod tree;
+//! nothing. This module builds, signs, starts, and finds it: a simulator's is on loopback, and a phone's is behind
+//! `usbmuxd` or in CoreDevice's tunnel.
 
 #[cfg(target_os = "macos")]
 mod build;
+#[cfg(target_os = "macos")]
+mod client;
 #[cfg(target_os = "macos")]
 mod devicectl;
 #[cfg(target_os = "macos")]
@@ -19,19 +15,27 @@ mod doctor;
 #[cfg(target_os = "macos")]
 mod launch;
 #[cfg(target_os = "macos")]
+mod protocol;
+#[cfg(target_os = "macos")]
+mod session;
+#[cfg(target_os = "macos")]
 mod signing;
 #[cfg(target_os = "macos")]
 mod simctl;
 #[cfg(target_os = "macos")]
 mod tool;
 #[cfg(target_os = "macos")]
+mod tree;
+#[cfg(target_os = "macos")]
 mod usbmuxd;
 
 use crate::call::Call;
 use crate::driver::{Claim, MobileBackend, OpenedSession};
 use crate::types::*;
-use client::{Greeting, Link, Route};
-use session::Session;
+#[cfg(target_os = "macos")]
+use std::sync::Arc;
+#[cfg(target_os = "macos")]
+pub(crate) use tool::developer_dir;
 
 #[derive(Default)]
 pub struct IosXctest {
@@ -41,42 +45,7 @@ pub struct IosXctest {
 
 #[cfg(not(target_os = "macos"))]
 fn needs_mac<T>() -> Outcome<T> {
-    Err(DriverFailure::unsupported("Xcode runs on a Mac alone, so this machine reaches no iPhone of its own")
-        .with_hint("set runner to the address of an XCTest runner that already runs"))
-}
-
-/// Connects to a runner that another machine started.
-fn open_remote(config: &DeviceSessionConfig, endpoint: &RunnerEndpoint, call: &Call) -> Outcome<OpenedSession> {
-    let RunnerEndpoint { host, port, token, http } = endpoint;
-    if host.is_empty() || host.contains(['/', '@', ' ', '\r', '\n']) || *port == 0 {
-        return Err(DriverFailure::invalid_config("runner needs a host name or an IP address with no scheme, and a port"));
-    }
-    if token.is_empty() || !token.chars().all(|char| char.is_ascii_graphic()) {
-        return Err(DriverFailure::invalid_config("runner.token must be the secret the runner was started with"));
-    }
-    if config.signing_team.is_some() || config.bundle_prefix.is_some() || config.allow_provisioning_updates.is_some() {
-        return Err(DriverFailure::invalid_config(
-            "a runner that already runs is already signed: leave out signingTeam, bundlePrefix, and allowProvisioningUpdates",
-        ));
-    }
-    let (host, port) = (host.trim_start_matches('[').trim_end_matches(']').to_owned(), *port);
-    let route = if *http == Some(true) { Route::Http { host, port } } else { Route::Tcp { host, port } };
-    let mut session = Session::new(Link { route, token: token.clone() }, None);
-    let greeting = session.greet(call)?;
-    let device = DeviceInfo {
-        id: config.device_id.clone(),
-        name: greeting.name.clone(),
-        platform: Platform::Ios,
-        kind: if greeting.simulator { DeviceKind::Simulator } else { DeviceKind::Device },
-        backend: DeviceBackend::IosXctest,
-        os_version: Some(greeting.os_version.clone()),
-        booted: true,
-    };
-    Ok(opened(device, &greeting, session))
-}
-
-fn opened(device: DeviceInfo, greeting: &Greeting, session: Session) -> OpenedSession {
-    OpenedSession { device, unit: CoordinateUnit::Pt, scale: greeting.scale, session: Box::new(session) }
+    Err(DriverFailure::unsupported("iPhones are driven from a Mac only, since Xcode runs nowhere else"))
 }
 
 #[cfg(target_os = "macos")]
@@ -95,24 +64,18 @@ impl MobileBackend for IosXctest {
     }
 
     fn open(&self, config: &DeviceSessionConfig, _claim: &Claim, call: &Call) -> Outcome<OpenedSession> {
-        if let Some(endpoint) = &config.runner {
-            return open_remote(config, endpoint, call);
-        }
-        let place = launch::Place::new(config, &signing::ThisMac(call))?;
-        let running = self.launcher.open(&place, call)?;
-        let host: std::sync::Arc<dyn session::Host> = if place.is_phone() {
-            std::sync::Arc::new(devicectl::Devicectl { udid: place.udid.clone() })
-        } else {
-            std::sync::Arc::new(simctl::Simctl { udid: place.udid.clone() })
-        };
+        let place = launch::Place::new(&config.device_id, &signing::ThisMac(call))?;
+        let launch::Running { link, device, greeting } = self.launcher.open(&place, call)?;
+        let host: Arc<dyn session::Host> =
+            if place.is_phone() { Arc::new(devicectl::Devicectl { udid: place.udid.clone() }) } else { Arc::new(simctl::Simctl { udid: place.udid.clone() }) };
         let launcher = self.launcher.clone();
         let start = Box::new(move |call: &Call| Ok(launcher.open(&place, call)?.link));
-        let session = Session::new(running.link, Some((host, start)));
-        Ok(opened(running.device, &running.greeting, session))
+        let session = session::Session::new(link, greeting.scale, host, start);
+        Ok(OpenedSession { device, unit: CoordinateUnit::Pt, scale: greeting.scale, session: Box::new(session) })
     }
 
     fn doctor(&self, device_id: Option<&str>, call: &Call) -> Outcome<Vec<DoctorCheck>> {
-        doctor::check(self.launcher.cache(), device_id, call)
+        doctor::check(device_id, call)
     }
 }
 
@@ -126,22 +89,14 @@ impl MobileBackend for IosXctest {
         needs_mac()
     }
 
-    fn open(&self, config: &DeviceSessionConfig, _claim: &Claim, call: &Call) -> Outcome<OpenedSession> {
-        match &config.runner {
-            Some(endpoint) => open_remote(config, endpoint, call),
-            None => needs_mac(),
-        }
+    fn open(&self, _config: &DeviceSessionConfig, _claim: &Claim, _call: &Call) -> Outcome<OpenedSession> {
+        needs_mac()
     }
 
     fn doctor(&self, _device_id: Option<&str>, _call: &Call) -> Outcome<Vec<DoctorCheck>> {
-        Ok(vec![DoctorCheck {
-            name: "XCTest".into(),
-            status: DoctorStatus::Warn,
-            detail: "this machine is no Mac, so it drives only iPhones whose runner already runs elsewhere".into(),
-            hint: Some("set runner to the address of an XCTest runner".into()),
-        }])
+        needs_mac()
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests;

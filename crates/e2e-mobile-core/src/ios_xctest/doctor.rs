@@ -1,13 +1,11 @@
 //! What this Mac, and the phone when one is named, lack for a session.
 
-use super::build::{self, SIMULATOR_PREFIX};
 use super::devicectl::{self, Phone};
-use super::signing::{Chosen, Keys, Profile, Signing, ThisMac};
+use super::signing::{Keys, Profile, Signing, ThisMac};
 use super::simctl;
 use super::tool;
 use crate::call::Call;
 use crate::types::*;
-use std::path::Path;
 use std::time::SystemTime;
 
 const RENEW_DAYS: u64 = 14;
@@ -20,18 +18,13 @@ fn problem(name: &str, failure: DriverFailure) -> DoctorCheck {
     DoctorCheck { name: name.into(), status: DoctorStatus::Fail, detail: failure.message, hint: failure.hint }
 }
 
-pub fn check(cache: &Path, device_id: Option<&str>, call: &Call) -> Outcome<Vec<DoctorCheck>> {
+pub fn check(device_id: Option<&str>, call: &Call) -> Outcome<Vec<DoctorCheck>> {
     let mut checks = Vec::new();
     match tool::xcode_version() {
         Ok((version, build)) => checks.push(check_of("Xcode", DoctorStatus::Pass, format!("Xcode {version} ({build})"), None)),
         // Nothing below can be asked without it.
         Err(failure) => return Ok(vec![problem("Xcode", failure)]),
     }
-    checks.push(match build::cached(cache, None, None) {
-        Ok(Some(_)) => check_of("XCTest runner", DoctorStatus::Pass, "built for simulators", None),
-        Ok(None) => check_of("XCTest runner", DoctorStatus::Pass, format!("the first session builds it, as {SIMULATOR_PREFIX} on simulators"), None),
-        Err(failure) => problem("XCTest runner", failure),
-    });
     let named_phone = match device_id {
         Some(id) if simctl::is_simulator(id) => {
             checks.push(simulator(id, call)?);
@@ -117,7 +110,7 @@ fn state_of(phone: &Phone, call: &Call) -> Outcome<Vec<DoctorCheck>> {
 fn signing(udid: Option<&str>, keys: &impl Keys) -> DoctorCheck {
     const NAME: &str = "signing";
     const RENEW: &str = "renew it in Xcode, or set E2E_IOS_ALLOW_PROVISIONING_UPDATES=1 to let Xcode do so";
-    let signing = match Signing::resolve(Chosen::default(), udid, keys) {
+    let signing = match Signing::resolve(udid, keys) {
         Ok(signing) => signing,
         Err(failure) if udid.is_some() => return problem(NAME, failure),
         Err(failure) => return warning(NAME, failure),

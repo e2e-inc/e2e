@@ -118,12 +118,12 @@ pub fn end_group(leader: u32) {
 
 /// The developer directory of the Xcode in use, as `xcode-select -p` answers it.
 pub fn developer_dir() -> PathBuf {
-    std::env::var_os("DEVELOPER_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .map(|dir| if dir.join("Contents/Developer").is_dir() { dir.join("Contents/Developer") } else { dir })
-        .or_else(|| std::fs::read_link("/var/db/xcode_select_link").ok())
-        .unwrap_or_else(|| "/Applications/Xcode.app/Contents/Developer".into())
+    let chosen = std::env::var_os("DEVELOPER_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    let chosen = chosen.or_else(|| std::fs::read_link("/var/db/xcode_select_link").ok());
+    let chosen = chosen.unwrap_or_else(|| "/Applications/Xcode.app/Contents/Developer".into());
+    // `DEVELOPER_DIR` may name the app itself, as `xcrun` allows.
+    let inside = chosen.join("Contents/Developer");
+    if inside.is_dir() { inside } else { chosen }
 }
 
 /// One of Xcode's own tools, started without the lookup `xcrun` does each time.

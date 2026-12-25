@@ -456,27 +456,33 @@ struct FormField {
     most: usize,
     /// The end of the text that a tap selects.
     selected: String,
-    /// The app gives the focus to the next field once this one is emptied.
-    moves_on: bool,
+    /// The command that makes the app give the focus to the next field: `delete`, `text`, or the name of a key.
+    moves_on: &'static str,
 }
 
 fn field(text: &str, kind: u32) -> FormField {
-    FormField { text: text.into(), kind, most: 100, selected: String::new(), moves_on: false }
+    FormField { text: text.into(), kind, most: 100, selected: String::new(), moves_on: "" }
 }
 
 const PLAIN: u32 = 0x1;
 const SECRET: u32 = 0x81;
 
+/// How long the keyboard's side of a focus that the app moved stays behind.
+const LAGS: Duration = Duration::from_millis(30);
+
 /// A Compose app with a column of fields, each 100 pixels high.
 fn form(mut fields: Vec<FormField>) -> FakeEngine {
     let (mut focus, mut starts, mut frame) = (None::<usize>, 1, 1);
+    let mut moved = None::<Instant>;
     FakeEngine::replying(move |command| {
         let words: Vec<&str> = command.splitn(3, ' ').collect();
         match words[..] {
             ["ping"] => return ok("pong\n"),
             ["layers"] => return ok(json!({ "root": { "id": 0, "children": [{ "id": 3, "buffer": { "frame": frame } }] } }).to_string()),
             ["input", "ime"] => {
-                let kind = focus.map_or(0, |at| fields[at].kind);
+                let lags = usize::from(moved.is_some_and(|at| at.elapsed() < LAGS));
+                let kind = focus.map_or(0, |at| fields[at - lags].kind);
+                let starts = starts - lags;
                 let start = format!("reason=START_INPUT editor{{inputType=0x{kind:x} fieldId=0xffffffff package=dev.form}} connection=true");
                 return ok(json!({ "startInputs": starts, "lastStartInput": start, "editorInputType": format!("0x{kind:x}") }).to_string());
             }
@@ -497,23 +503,23 @@ fn form(mut fields: Vec<FormField>) -> FakeEngine {
             _ => {}
         }
         frame += 1;
-        match (words[1], focus) {
+        let was = focus;
+        let answer = match (words[1], focus) {
             ("tap", _) => {
                 let row = words[2].split(' ').next_back().unwrap().parse::<usize>().unwrap() / 100;
                 if row < fields.len() && focus != Some(row) {
-                    (focus, starts) = (Some(row), starts + 1);
+                    (focus, starts, moved) = (Some(row), starts + 1, None);
                 }
                 ok("ok\n")
             }
             ("delete", Some(at)) => {
                 fields[at].text = fields[at].selected.clone();
-                if fields[at].moves_on {
-                    (focus, starts) = (Some(at + 1), starts + 1);
-                }
                 ok("ok\n")
             }
             ("key", Some(at)) => {
-                fields[at].text.clear();
+                if words[2] == "DEL" {
+                    fields[at].text.clear();
+                }
                 ok("ok\n")
             }
             ("text", Some(at)) => {
@@ -523,7 +529,11 @@ fn form(mut fields: Vec<FormField>) -> FakeEngine {
                 ok(format!("text={typed:?} connection=RecordingInputConnection inputType=0x{:x}\n", field.kind))
             }
             _ => ok("FAILED\n"),
+        };
+        if let Some(at) = was.filter(|at| [words[1], words[2]].contains(&fields[*at].moves_on)) {
+            (focus, starts, moved) = (Some(at + 1), starts + 1, Some(Instant::now()));
         }
+        answer
     })
 }
 
@@ -548,10 +558,46 @@ fn a_fill_removes_the_word_a_tap_selected() {
 
 #[test]
 fn a_fill_whose_field_loses_the_focus_once_it_is_emptied_leaves_the_next_one_alone() {
-    let engine = form(vec![FormField { moves_on: true, ..field("old", PLAIN) }, field("kept", PLAIN)]);
+    let engine = form(vec![FormField { moves_on: "delete", ..field("old", PLAIN) }, field("kept", PLAIN)]);
     let failure = engine.session().fill(&fill(0, "new", false), &call(10_000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
     assert_eq!(engine.changes(), ["input tap 500 50", "input delete 1000000 1000000"]);
+}
+
+#[test]
+fn the_rest_of_a_fill_stays_out_of_the_field_that_the_focus_moved_on_to() {
+    for (next, text, key_delay_ms, moves_on, sent) in [
+        (SECRET, "a\nbc", None, "ENTER", &["input text \"a\"", "input key ENTER"][..]),
+        (PLAIN, "a\nbc", None, "ENTER", &["input text \"a\"", "input key ENTER"]),
+        (SECRET, "abc", Some(1), "text", &["input text \"a\""]),
+    ] {
+        let engine = form(vec![FormField { moves_on, ..field("", PLAIN) }, field("", next)]);
+        let failure = engine.session().fill(&FillParams { key_delay_ms, ..fill(0, text, false) }, &call(10_000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true), "{text:?}");
+        assert_eq!(engine.changes()[1..], *sent);
+    }
+}
+
+#[test]
+fn typing_follows_the_focus_to_the_next_field_unless_that_is_a_password() {
+    let typed = |text: &str, key_delay_ms| TypeParams { text: text.into(), sensitive: false, key_delay_ms };
+    let onto = |next, moves_on| {
+        let engine = form(vec![FormField { moves_on, ..field("", PLAIN) }, field("", next)]);
+        let mut session = engine.session();
+        session.tap(&TapParams { point: fill(0, "", false).point, target: None }, &call(10_000)).unwrap();
+        (engine, session)
+    };
+    for (params, moves_on, sent) in
+        [(typed("a\nbc", None), "ENTER", &["input text \"a\"", "input key ENTER"][..]), (typed("abc", Some(1)), "text", &["input text \"a\""])]
+    {
+        let (engine, mut session) = onto(SECRET, moves_on);
+        let failure = session.type_text(&params, &call(10_000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::UnsupportedCapability, true));
+        assert_eq!(engine.changes()[1..], *sent);
+    }
+    let (engine, mut session) = onto(PLAIN, "ENTER");
+    session.type_text(&typed("a\nbc", None), &call(10_000)).unwrap();
+    assert_eq!(engine.changes()[1..], ["input text \"a\"", "input key ENTER", "input text \"bc\""]);
 }
 
 #[test]

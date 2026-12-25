@@ -561,7 +561,7 @@ impl Shell {
     const STDERR: u8 = 2;
     const EXIT: u8 = 3;
     /// A packet of no bytes on the channel that ends the command's input.
-    const CLOSE_STDIN: [u8; 5] = [3, 0, 0, 0, 0];
+    const CLOSE_STDIN: [u8; 5] = [4, 0, 0, 0, 0];
 
     fn new(socket: Socket) -> Self {
         Self { socket, output: Output::default(), pending: Vec::new(), ended: false }
@@ -617,6 +617,11 @@ impl Shell {
         }
     }
 
+    /// Whether the command was seen to end, which a lost connection does not tell.
+    pub fn has_exited(&self) -> bool {
+        self.ended
+    }
+
     /// Whether the command ended, without waiting for it.
     pub fn has_ended(&mut self) -> bool {
         if self.ended || self.socket.stream.set_nonblocking(true).is_err() {
@@ -668,14 +673,13 @@ impl Sync {
         Ok(([a, b, c, d], u32::from_le_bytes(length)))
     }
 
-    fn refusal(&mut self, id: [u8; 4], length: u32, call: &Call) -> DriverFailure {
+    /// What the device says against a transfer, as long as it says something.
+    fn refusal(&mut self, id: [u8; 4], length: u32, call: &Call) -> Outcome<DriverFailure> {
         if &id != b"FAIL" || length as usize > MOST_REASON {
-            return DriverFailure::engine(format!("{}: the file transfer lost its place", call.label()));
+            return Err(DriverFailure::engine(format!("{}: the file transfer lost its place", call.label())));
         }
-        match self.socket.vec(length as usize, call) {
-            Ok(reason) => DriverFailure::engine(format!("{}: {}", call.label(), String::from_utf8_lossy(&reason))),
-            Err(failure) => failure,
-        }
+        let reason = self.socket.vec(length as usize, call)?;
+        Ok(DriverFailure::engine(format!("{}: {}", call.label(), String::from_utf8_lossy(&reason))))
     }
 
     /// The size of a file, or `None` when it is not there. Files past 4 GB wrap.
@@ -685,7 +689,8 @@ impl Sync {
         Ok((mode != [0; 4]).then(|| u32::from_le_bytes([s0, s1, s2, s3])))
     }
 
-    pub fn push(&mut self, data: &[u8], path: &str, mode: u32, call: &Call) -> Outcome<()> {
+    /// Copies a file to the device, whose refusal is the inner failure, kept apart from a transfer that got lost.
+    pub fn push(&mut self, data: &[u8], path: &str, mode: u32, call: &Call) -> Outcome<Outcome<()>> {
         const REGULAR_FILE: u32 = 0o100_000;
         let mut frames = Self::packet(b"SEND", format!("{path},{}", REGULAR_FILE | mode).as_bytes());
         for chunk in data.chunks(SYNC_CHUNK) {
@@ -696,8 +701,8 @@ impl Sync {
         frames.extend_from_slice(&now.to_le_bytes());
         self.socket.write_all(&frames, call)?;
         match self.header(call)? {
-            (id, _) if &id == b"OKAY" => Ok(()),
-            (id, length) => Err(self.refusal(id, length, call)),
+            (id, _) if &id == b"OKAY" => Ok(Ok(())),
+            (id, length) => self.refusal(id, length, call).map(Err),
         }
     }
 
@@ -713,7 +718,7 @@ impl Sync {
                     file.write_all(&data).map_err(unwritable)?;
                 }
                 (id, _) if &id == b"DONE" => return file.flush().map_err(unwritable),
-                (id, length) => return Err(self.refusal(id, length, call)),
+                (id, length) => return Err(self.refusal(id, length, call)?),
             }
         }
     }

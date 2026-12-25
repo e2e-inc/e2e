@@ -29,18 +29,7 @@ fn a_device_that_cannot_be_asked_keeps_the_name_adb_has() {
 }
 
 fn config(serial: &str) -> DeviceSessionConfig {
-    DeviceSessionConfig {
-        platform: Platform::Android,
-        device_id: serial.into(),
-        backend: None,
-        coordinates: None,
-        adb_host: None,
-        adb_port: None,
-        signing_team: None,
-        bundle_prefix: None,
-        allow_provisioning_updates: None,
-        runner: None,
-    }
+    DeviceSessionConfig { platform: Platform::Android, device_id: serial.into(), backend: None, coordinates: None, adb_host: None, adb_port: None }
 }
 
 #[test]
@@ -404,7 +393,7 @@ fn a_tap_at_a_covered_element_waits_until_it_is_uncovered() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(None, None, &call(5000)).unwrap();
+    let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
     let nodes = tree::nodes(&tree, &session.geometry);
     let node = nodes.iter().find(|node| node.label.as_deref() == Some("Submit") || node.value.as_deref() == Some("Submit")).unwrap();
     let target = NodeTarget { role: node.role.clone(), identifier: node.identifier.clone(), label: node.label.clone(), rect: node.rect };
@@ -445,7 +434,7 @@ fn frames_that_look_the_same_hold_a_tap_only_until_the_last_change_showed() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(None, None, &call(5000)).unwrap();
+    let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
     let node = tree::nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
     let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect };
     let tap = TapParams { point: node.rect.center(), target: Some(target) };
@@ -516,6 +505,31 @@ fn a_denied_permission_is_denied_for_good_and_a_reset_one_may_be_asked_for() {
     assert_eq!(flags(PermissionState::Grant), "package grant --user 0 dev.app android.permission.CAMERA");
 }
 
+/// Android 11 leaves an already revoked permission as it is, so another revoke would not make it ask again.
+#[test]
+fn an_older_android_resets_no_permission_that_was_denied_for_good() {
+    let declared = Wire::default().int(2).text("android.permission.CAMERA").text("android.permission.RECORD_AUDIO").0;
+    let (adb, mut session) = phone(
+        |asked, stream| {
+            let dump = b"Packages:\n  Package [dev.app] (1a2b3c):\n    User 0: installed=true\n      runtime permissions:\n        \
+                android.permission.CAMERA: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED]\n        \
+                android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_FIXED|USER_SENSITIVE_WHEN_GRANTED]\n    \
+                User 10: installed=true\n      runtime permissions:\n        android.permission.CAMERA: granted=false, flags=[ USER_FIXED]\n";
+            asked.contains("dumpsys package 'dev.app'") && stream.write_all(&[packet(1, dump), packet(3, &[0])].concat()).is_ok()
+        },
+        move |operation, _| if operation == Operation::Permissions as u8 { declared.clone() } else { Vec::new() },
+    );
+    session.hello.sdk = 30;
+    let mut reset = |permission| {
+        let done = session.set_permission(&PermissionParams { bundle_id: "dev.app".into(), permission, state: PermissionState::Reset }, &call(5000));
+        done.map_err(|failure| (failure.code, failure.delivered))
+    };
+    assert_eq!([reset(Permission::Microphone), reset(Permission::All)], [const { Err((DriverErrorCode::UnsupportedCapability, false)) }; 2]);
+    assert!(!commands(&adb).iter().any(|command| command.starts_with("package revoke")), "all of it is refused before anything changes");
+    reset(Permission::Camera).unwrap();
+    assert_eq!(commands(&adb).last().unwrap(), "package revoke --user 0 dev.app android.permission.CAMERA");
+}
+
 #[test]
 fn what_a_device_cannot_do_is_a_failure_and_no_silent_success() {
     let (adb, mut session) = phone(|_, _| false, |_, _| Wire::default().int(1).text("android.permission.POST_NOTIFICATIONS").0);
@@ -551,6 +565,9 @@ fn an_older_android_gets_only_commands_it_has() {
         (32, "location set-location-enabled true", "window user-rotation lock 0"),
     ] {
         let service = move |asked: &str, stream: &mut TcpStream| {
+            if asked.contains("dumpsys package 'dev.app'") {
+                return stream.write_all(&[packet(1, b"Packages:\n  Package [dev.app] (1a2b3c):\n"), packet(3, &[0])].concat()).is_ok();
+            }
             let Some(text) = words(asked).and_then(|words| location(sdk, &words)) else { return false };
             stream.write_all(text.as_bytes()).is_ok()
         };
@@ -849,8 +866,9 @@ fn video(name: &str, show_touches: bool) -> VideoStartParams {
     VideoStartParams { path: path.to_string_lossy().into_owned(), show_touches }
 }
 
-/// A recorder that ends at once when it is interrupted, and whose file is sent as `sends` says: nothing is a lost connection.
-fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool, sends: impl Fn() -> Vec<u8>) -> bool {
+/// A recorder that ends at once when it is interrupted, with a word of it or not, and whose file is sent as `sends` says:
+/// nothing is a lost connection.
+fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool, last_word: &[u8], sends: impl Fn() -> Vec<u8>) -> bool {
     if asked.contains("exec screenrecord") {
         read_exact(stream, 5);
         interrupted.store(false, Ordering::SeqCst);
@@ -858,7 +876,7 @@ fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool, sends
         while !interrupted.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
-        return stream.write_all(&packet(3, &[0])).is_ok();
+        return stream.write_all(last_word).is_ok();
     }
     if asked.contains("kill -INT 42") {
         interrupted.store(true, Ordering::SeqCst);
@@ -884,25 +902,27 @@ fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool, sends
 }
 
 #[test]
-fn a_recording_with_no_index_fails_once_and_the_next_one_starts() {
-    let interrupted = AtomicBool::new(false);
-    let service = move |asked: &str, stream: &mut TcpStream| {
-        if words(asked).as_deref() == Some("settings get system show_touches") {
-            return stream.write_all(b"0").is_ok();
-        }
-        recorder(asked, stream, &interrupted, || b"DATA\x08\0\0\0\0\0\0\x08ftypDONE\0\0\0\0".to_vec())
-    };
-    let (adb, mut session) = phone(service, |_, _| Vec::new());
-    let params = video("no-index", true);
-    session.start_video(&params, &call(5000)).unwrap();
-    let failure = session.stop_video(&call(5000)).unwrap_err();
-    assert!(failure.message.contains("no index"), "{}", failure.message);
-    assert!(failure.delivered && !failure.retryable, "the recording is gone");
-    assert_eq!(commands(&adb).last().unwrap(), "settings put system show_touches 0");
-    assert_eq!(session.stop_video(&call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument, "it is over");
-    session.start_video(&params, &call(5000)).unwrap();
-    drop(session);
-    let _ = std::fs::remove_file(&params.path);
+fn a_recording_that_is_lost_fails_once_and_the_next_one_starts() {
+    for (last_word, reason) in [(packet(3, &[0]), "no index"), (Vec::new(), "ADB closed the connection")] {
+        let interrupted = AtomicBool::new(false);
+        let service = move |asked: &str, stream: &mut TcpStream| {
+            if words(asked).as_deref() == Some("settings get system show_touches") {
+                return stream.write_all(b"0").is_ok();
+            }
+            recorder(asked, stream, &interrupted, &last_word, || b"DATA\x08\0\0\0\0\0\0\x08ftypDONE\0\0\0\0".to_vec())
+        };
+        let (adb, mut session) = phone(service, |_, _| Vec::new());
+        let params = video("lost", true);
+        session.start_video(&params, &call(5000)).unwrap();
+        let failure = session.stop_video(&call(5000)).unwrap_err();
+        assert!(failure.message.contains(reason), "{}", failure.message);
+        assert!(failure.delivered && !failure.retryable, "the recording is gone");
+        assert_eq!(commands(&adb).last().unwrap(), "settings put system show_touches 0");
+        assert_eq!(session.stop_video(&call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument, "it is over");
+        session.start_video(&params, &call(5000)).unwrap();
+        drop(session);
+        let _ = std::fs::remove_file(&params.path);
+    }
 }
 
 #[test]
@@ -911,7 +931,7 @@ fn a_recording_whose_transfer_failed_is_brought_here_by_the_next_stop() {
     let index = [&36u32.to_be_bytes()[..], b"moov", &28u32.to_be_bytes(), b"mvhd", &[0; 12], &1000u32.to_be_bytes(), &2500u32.to_be_bytes()].concat();
     let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
     let sends = move || if transfers.fetch_add(1, Ordering::SeqCst) == 0 { Vec::new() } else { whole.clone() };
-    let (_adb, mut session) = phone(move |asked, stream| recorder(asked, stream, &interrupted, &sends), |_, _| Vec::new());
+    let (_adb, mut session) = phone(move |asked, stream| recorder(asked, stream, &interrupted, &packet(3, &[0]), &sends), |_, _| Vec::new());
     let params = video("transfer", false);
     session.start_video(&params, &call(5000)).unwrap();
     let failure = session.stop_video(&call(5000)).unwrap_err();

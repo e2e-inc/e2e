@@ -4,7 +4,6 @@
 //! reply is `u32 json length, u32 blob length, u8 ok, u32 zero`, the JSON, and the blob: a screenshot's own bytes.
 //! A client first sends `hello` with a nonce and no token, and the runner answers its HMAC under the token, so a program
 //! that took a dead runner's port is not sent the token. It is no defence against one that relays to the live runner.
-//! Over HTTP, one request frame is the body of a `POST /rpc`, and one reply frame the body of its answer.
 
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use serde::Deserialize;
@@ -137,41 +136,6 @@ impl Reply {
     }
 }
 
-/// A `POST /rpc` that carries one request frame. The token goes in the header too, for a proxy that checks it there.
-pub fn http_request(host: &str, token: &str, frame: &[u8]) -> Vec<u8> {
-    let host = if host.contains(':') { format!("[{host}]") } else { host.to_owned() };
-    let mut request = format!(
-        "POST /rpc HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        frame.len()
-    )
-    .into_bytes();
-    request.extend_from_slice(frame);
-    request
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum HttpHead {
-    /// The blank line that ends it has not come yet.
-    Partial,
-    /// `body` is where the body starts in the bytes received.
-    Complete { status: u16, body: usize },
-}
-
-/// Reads the head of an HTTP answer; `None` when the bytes are no such thing.
-pub fn http_head(received: &[u8]) -> Option<HttpHead> {
-    const LARGEST_HEAD: usize = 32 << 10;
-    let opening = b"HTTP/1.";
-    if !received.starts_with(&opening[..opening.len().min(received.len())]) {
-        return None;
-    }
-    let Some(end) = received.windows(4).position(|four| four == b"\r\n\r\n") else {
-        return (received.len() <= LARGEST_HEAD).then_some(HttpHead::Partial);
-    };
-    let head = std::str::from_utf8(&received[..end]).ok()?;
-    let status = head.lines().next()?.split_ascii_whitespace().nth(1)?.parse().ok()?;
-    Some(HttpHead::Complete { status, body: end + 4 })
-}
-
 #[cfg(test)]
 pub fn reply_frame(ok: bool, json: &str, blob: &[u8]) -> Vec<u8> {
     let mut frame = Vec::new();
@@ -234,24 +198,5 @@ mod tests {
     fn bytes_from_something_else_on_the_port_are_no_reply() {
         assert_eq!(ReplyHead::parse(b"HTTP/1.1 400 "), None);
         assert_eq!(ReplyHead::parse(b"\0\0\0\x01\0\0\0\0\x02\0\0\0\0"), None);
-    }
-
-    #[test]
-    fn an_http_request_wraps_one_frame_and_names_the_token() {
-        let frame = request_frame(&json!({ "op": "ping" })).unwrap();
-        let request = http_request("fd00::1", "secret", &frame);
-        let end = request.windows(4).position(|four| four == b"\r\n\r\n").unwrap() + 4;
-        let head = std::str::from_utf8(&request[..end]).unwrap();
-        assert!(head.starts_with("POST /rpc HTTP/1.1\r\nHost: [fd00::1]\r\n"));
-        assert!(head.contains("\r\nAuthorization: Bearer secret\r\n") && head.contains("\r\nContent-Length: 17\r\n"));
-        assert_eq!(request[end..], frame);
-    }
-
-    #[test]
-    fn an_http_head_is_read_once_it_is_whole() {
-        assert_eq!(http_head(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"), Some(HttpHead::Partial));
-        assert_eq!(http_head(b"HTTP/1.1 401 Unauthorized\r\n\r\nbody"), Some(HttpHead::Complete { status: 401, body: 29 }));
-        assert_eq!(http_head(b"HTTP/1.1 200\r\nContent-Length: 0\r\n\r\n"), Some(HttpHead::Complete { status: 200, body: 35 }), "the reason is optional");
-        assert_eq!(http_head(b"\0\0\0\x05"), None);
     }
 }

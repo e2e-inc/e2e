@@ -101,41 +101,6 @@ pub struct DeviceSessionConfig {
     /// 5037 when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adb_port: Option<u16>,
-    /// The Apple team that signs the XCTest runner for an iPhone or iPad. Omitted, it is `E2E_IOS_TEAM_ID`, or the team whose
-    /// certificate and profiles on this Mac fit the device.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub signing_team: Option<String>,
-    /// The start of the runner's bundle id, which one Apple team alone can own. Omitted, it is `E2E_IOS_BUNDLE_PREFIX`, or
-    /// `dev.e2e.` and the team.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bundle_prefix: Option<String>,
-    /// Lets Xcode register app ids and devices, and create profiles, in the team's Apple account while it signs the runner.
-    /// Omitted, `E2E_IOS_ALLOW_PROVISIONING_UPDATES` says so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub allow_provisioning_updates: Option<bool>,
-    /// An XCTest runner that already runs, on a device in a cloud. Any host can reach one, with no Mac and no Xcode.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub runner: Option<RunnerEndpoint>,
-}
-
-/// Where an XCTest runner listens. What it carries is not encrypted, so it belongs on loopback or inside a tunnel.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(TS), ts(optional_fields))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RunnerEndpoint {
-    pub host: String,
-    pub port: u16,
-    /// The secret the runner was started with.
-    pub token: String,
-    /// Sends each request as a `POST /rpc`, for a proxy that forwards HTTP alone.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub http: Option<bool>,
-}
-
-impl std::fmt::Debug for RunnerEndpoint {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunnerEndpoint").field("host", &self.host).field("port", &self.port).field("http", &self.http).finish_non_exhaustive()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

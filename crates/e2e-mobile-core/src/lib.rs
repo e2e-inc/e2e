@@ -10,12 +10,15 @@
 pub mod android;
 pub mod call;
 pub mod driver;
+#[cfg(target_os = "macos")]
 mod facing;
 pub mod ios_sim;
+#[cfg(target_os = "macos")]
 mod ios_tree;
 pub mod ios_xctest;
 pub mod settle;
 pub mod types;
+#[cfg(unix)]
 mod typing;
 
 pub use call::{Call, CancelToken};

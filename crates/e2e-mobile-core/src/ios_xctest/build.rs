@@ -16,7 +16,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 /// The start of the runner's bundle ids on a simulator, which needs no signature.
-pub const SIMULATOR_PREFIX: &str = "dev.e2e.mobile";
+const SIMULATOR_PREFIX: &str = "dev.e2e.mobile";
 const TARGET: &str = "E2EMobileRunner";
 
 macro_rules! sources {
@@ -166,12 +166,6 @@ fn patch(plan: &mut Value, environment: &[(&str, String)]) -> Outcome<()> {
         }
     }
     Ok(())
-}
-
-/// Whether the runner is built, for a check that builds nothing.
-pub fn cached(cache: &Path, signing: Option<&Signing>, udid: Option<&str>) -> Outcome<Option<Artifact>> {
-    let artifact = Artifact::at(cache, current_key(signing)?, signing);
-    Ok(artifact.is_usable(udid).then_some(artifact))
 }
 
 /// The runner, built first when it is not there. One process builds while the others that need the same build wait.

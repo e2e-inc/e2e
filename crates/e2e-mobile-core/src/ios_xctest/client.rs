@@ -3,7 +3,7 @@
 //! A runner that is gone is started again when this machine can, but a request that may have reached it is never sent
 //! twice unless it only reads.
 
-use super::protocol::{HttpHead, Proof, REPLY_HEAD, Reply, ReplyHead, VERSION, http_head, http_request, nonce, prove, request_frame};
+use super::protocol::{Proof, REPLY_HEAD, Reply, ReplyHead, VERSION, nonce, prove, request_frame};
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use serde::Deserialize;
@@ -26,12 +26,9 @@ impl<T: Read + Write + Send> Wire for T {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// A simulator on this Mac's loopback, a phone inside CoreDevice's tunnel, or a runner in a cloud.
+    /// A simulator on this Mac's loopback, or a phone inside CoreDevice's tunnel.
     Tcp { host: String, port: u16 },
-    /// The same, for a proxy that forwards HTTP alone.
-    Http { host: String, port: u16 },
     /// A phone on a cable.
-    #[cfg(target_os = "macos")]
     Usb { udid: String, port: u16 },
 }
 
@@ -57,7 +54,7 @@ impl Route {
 
     fn connect(&self, limit: Duration) -> std::io::Result<Box<dyn Wire>> {
         match self {
-            Self::Tcp { host, port } | Self::Http { host, port } => {
+            Self::Tcp { host, port } => {
                 let until = Instant::now() + limit;
                 let mut failure = std::io::Error::new(ErrorKind::NotFound, format!("{host} has no address"));
                 for address in (host.as_str(), *port).to_socket_addrs()? {
@@ -74,7 +71,6 @@ impl Route {
                 }
                 Err(failure)
             }
-            #[cfg(target_os = "macos")]
             Self::Usb { udid, port } => {
                 let stream = super::usbmuxd::Usbmuxd::system().connect(udid, *port, limit)?;
                 stream.set_read_timeout(Some(SLICE))?;
@@ -108,13 +104,9 @@ pub enum Effect {
 
 /// What the runner says about itself and its device.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Greeting {
     protocol: u32,
     pub scale: f64,
-    pub os_version: String,
-    pub name: String,
-    pub simulator: bool,
 }
 
 pub struct Client {
@@ -133,8 +125,6 @@ struct Broken {
 enum Why {
     /// The call was cancelled or ran out of time.
     Stopped(DriverFailure),
-    /// A proxy turned the request away, so the runner never saw it.
-    Denied,
     Lost(String),
 }
 
@@ -190,10 +180,6 @@ impl Client {
             let delivered = broken.sent && effect == Effect::Act;
             let failure = match broken.why {
                 Why::Stopped(failure) => failure,
-                Why::Denied => {
-                    return Err(DriverFailure::invalid_config(format!("{}: the proxy before the XCTest runner refused the session's token", call.label()))
-                        .with_hint("check that the token is the lease's own and has not expired"));
-                }
                 Why::Lost(_) if !delivered && !retried => {
                     retried = true;
                     continue;
@@ -217,25 +203,22 @@ impl Client {
     }
 
     /// Opens a connection, and has the runner prove that it knows the token before the token goes out: when a runner ends,
-    /// any program on this machine can take its port. A proxy asks for the token first, so over HTTP it does go out.
+    /// any program on this machine can take its port.
     fn reach(&mut self, call: &Call) -> Outcome<()> {
         let mut wire = self.link.route.open(call)?;
-        if !matches!(self.link.route, Route::Http { .. }) {
-            let nonce = nonce();
-            let hello = request_frame(&json!({ "op": "hello", "nonce": nonce }))?;
-            let limited = call.capped(CONNECT);
-            let answer = write_all(wire.as_mut(), &hello, &limited).and_then(|()| read_reply(wire.as_mut(), Vec::new(), &limited));
-            call.check()?;
-            match answer {
-                Ok(reply) if reply.read::<Proof>().is_ok_and(|answer| answer.proof == prove(&self.link.token, &nonce)) => {}
-                Ok(_) => {
-                    let why = format!("{}: what answers at the XCTest runner's address does not know the session's token", call.label());
-                    return Err(DriverFailure::invalid_config(why)
-                        .with_hint("check the token, and that the runner ships with this version of @e2e-dev/mobile-experimental"));
-                }
-                Err(Why::Lost(cause)) => return Err(unreachable(&cause, call)),
-                Err(Why::Stopped(_) | Why::Denied) => return Err(unreachable(&"it did not answer", call)),
+        let nonce = nonce();
+        let hello = request_frame(&json!({ "op": "hello", "nonce": nonce }))?;
+        let limited = call.capped(CONNECT);
+        let answer = write_all(wire.as_mut(), &hello, &limited).and_then(|()| read_reply(wire.as_mut(), &limited));
+        call.check()?;
+        match answer {
+            Ok(reply) if reply.read::<Proof>().is_ok_and(|answer| answer.proof == prove(&self.link.token, &nonce)) => {}
+            Ok(_) => {
+                let why = format!("{}: what answers at the XCTest runner's address does not know the session's token", call.label());
+                return Err(DriverFailure::invalid_config(why).with_hint("end the program that took the runner's port, and open the session again"));
             }
+            Err(Why::Lost(cause)) => return Err(unreachable(&cause, call)),
+            Err(Why::Stopped(_)) => return Err(unreachable(&"it did not answer", call)),
         }
         self.wire = Some((wire, Instant::now()));
         Ok(())
@@ -245,16 +228,9 @@ impl Client {
         let frame = request_frame(request).map_err(|failure| Broken { sent: false, why: Why::Stopped(failure) })?;
         let Some((wire, used)) = self.wire.as_mut() else { return Err(Broken { sent: false, why: Why::Lost("no connection".into()) }) };
         let wire = wire.as_mut();
-        let over_http = match &self.link.route {
-            Route::Http { host, .. } => Some(http_request(host, &self.link.token, &frame)),
-            _ => None,
-        };
-        write_all(wire, over_http.as_deref().unwrap_or(&frame), call).map_err(|why| Broken { sent: false, why })?;
-        let reply = if over_http.is_some() { read_http_reply(wire, call) } else { read_reply(wire, Vec::new(), call) };
+        write_all(wire, &frame, call).map_err(|why| Broken { sent: false, why })?;
+        let reply = read_reply(wire, call);
         *used = Instant::now();
-        if over_http.is_some() {
-            self.wire = None;
-        }
         reply.map_err(|why| Broken { sent: true, why })
     }
 }
@@ -268,35 +244,13 @@ fn refused(failure: DriverFailure, effect: Effect) -> DriverFailure {
     if failure.code == DriverErrorCode::EngineFailure { failure.retryable() } else { failure }
 }
 
-fn read_reply(wire: &mut dyn Wire, received: Vec<u8>, call: &Call) -> Result<Reply, Why> {
-    let received = read_until(wire, received, REPLY_HEAD, call)?;
+fn read_reply(wire: &mut dyn Wire, call: &Call) -> Result<Reply, Why> {
+    let received = read_until(wire, Vec::new(), REPLY_HEAD, call)?;
     let (head, body) = received.split_first_chunk().ok_or_else(|| Why::Lost("a short answer".into()))?;
     let head = ReplyHead::parse(head).ok_or_else(|| Why::Lost("something else answers on its port".into()))?;
     let mut body = read_until(wire, body.to_vec(), head.body(), call)?;
     body.truncate(head.body());
     Ok(head.reply(body))
-}
-
-fn read_http_reply(wire: &mut dyn Wire, call: &Call) -> Result<Reply, Why> {
-    let mut received = Vec::new();
-    loop {
-        let more = received.len() + 1;
-        received = read_until(wire, received, more, call)?;
-        match http_head(&received) {
-            Some(HttpHead::Partial) => {}
-            Some(HttpHead::Complete { status: 200, body }) => return read_reply(wire, received.split_off(body), call),
-            // The runner puts its refusal of a token in the body, as it does every other answer. A proxy has a body of its own,
-            // or none, and may keep the connection open after it.
-            Some(HttpHead::Complete { status: 401, body }) => {
-                return read_reply(wire, received.split_off(body), &call.capped(CONNECT)).or_else(|_| {
-                    call.check().map_err(Why::Stopped)?;
-                    Err(Why::Denied)
-                });
-            }
-            Some(HttpHead::Complete { status, .. }) => return Err(Why::Lost(format!("HTTP status {status}"))),
-            None => return Err(Why::Lost("something else answers on its port".into())),
-        }
-    }
 }
 
 /// Reads until `received` holds `wanted` bytes or more. A runner that sends a little at a time gets no more than the call's time.

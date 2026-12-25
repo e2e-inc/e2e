@@ -13,8 +13,8 @@ final class Device {
   /// The apps a request named, the latest last: where to look for the one in front without the private call for it.
   private var named: [String] = []
 
-  init(publicOnly: Bool) {
-    fast = publicOnly ? [] : E2EPrivate.capabilities()
+  init() {
+    fast = E2EPrivate.capabilities()
     // Prove the two that can be tried without touching the device.
     if fast.contains("snapshot"), (try? E2EPrivate.snapshot(app(Self.springboard).processID(), maxDepth: 2, maxChildren: 0)) == nil { fast.remove("snapshot") }
     if fast.contains("screenshot"), (try? E2EPrivate.screenshot("public.jpeg", quality: 0.1)) == nil { fast.remove("screenshot") }
@@ -62,12 +62,6 @@ final class Device {
       try prefer("key") { try E2EPrivate.toggleKeyboard() } else: { throw Failure("this Xcode cannot hide the keyboard", code: "UNSUPPORTED_CAPABILITY") }
       return done
 
-    case "launch_app":
-      try launch(r)
-      return done
-    case "terminate_app":
-      try named(r).terminate()
-      return done
     case "open_url":
       guard let url = URL(string: r["url"] as? String ?? "") else { throw Failure("the url is not valid", code: "INVALID_ARGUMENT") }
       if r["app"] is String { try named(r).open(url) } else { XCUIDevice.shared.system.open(url) }
@@ -135,15 +129,8 @@ final class Device {
     apps.first { $0.value === app }?.key ?? (fast.contains("foreground") ? app.bundleID() : "")
   }
 
-  private func launch(_ r: [String: Any]) throws {
-    let app = try named(r)
-    app.launchArguments = r["arguments"] as? [String] ?? []
-    app.launchEnvironment = r["environment"] as? [String: String] ?? [:]
-    if r["relaunch"] as? Bool == true { app.launch() } else { app.activate() }
-  }
-
   private func foregroundApp(behind known: String?) -> Response {
-    // The client's own tools may have launched it, and then no other request named it.
+    // The client's own tools launched it, and no other request may have named it.
     if let known { remember(known) }
     let front = foreground()
     var id = bundle(front), pid = fast.contains("foreground") ? front.processID() : 0
@@ -160,20 +147,11 @@ final class Device {
   }
 
   private func ping() -> Response {
-    var out = JSON()
-    out.text = "{\"protocol\":\(Self.protocolVersion),\"scale\":\(UIScreen.main.scale),\"osVersion\":"
-    out.string(UIDevice.current.systemVersion)
-    out.text += ",\"name\":"
-    out.string(UIDevice.current.name)
     #if targetEnvironment(simulator)
-      out.text += ",\"simulator\":true"
       // Every session starts with a ping, and Simulator.app may have plugged it in again since the last one.
       E2EPrivate.detachHardwareKeyboard()
-    #else
-      out.text += ",\"simulator\":false"
     #endif
-    out.text += "}"
-    return Response(json: out.text)
+    return Response(json: "{\"protocol\":\(Self.protocolVersion),\"scale\":\(UIScreen.main.scale)}")
   }
 
   // MARK: Input

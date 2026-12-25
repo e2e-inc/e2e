@@ -12,7 +12,7 @@ use super::screen::Screen;
 use super::tree::{self, Element};
 use super::video::{Recording, Touches};
 use super::worker::{Worker, change};
-use crate::call::Call;
+use crate::call::{Call, CancelToken};
 use crate::driver::{Claim, MobileSession, OpenedSession};
 use crate::settle::{self, BoundsTracker, Placement, Seen, Thumbnail};
 use crate::types::*;
@@ -76,6 +76,9 @@ const RESTORES_KEYBOARD: Duration = Duration::from_millis(1500);
 /// How long after a change of its permission iOS may take to end an app. It takes about 120 ms, and for some it never does.
 const PERMISSION_END: Duration = Duration::from_millis(500);
 
+/// How long putting a setting back may take once the call it belongs to has no time left.
+const RESTORE_LIMIT: Duration = Duration::from_secs(5);
+
 const DEFAULT_QUALITY: u8 = 80;
 
 pub fn boot(udid: &str, call: &Call) -> Outcome<DeviceInfo> {
@@ -125,8 +128,7 @@ struct State {
     detached: Option<Instant>,
     /// The locale the device had before the first change, and the tag that change answered for it.
     first_locale: Option<(Option<String>, LocaleSetting)>,
-    /// The keyboards the device had before this session changed them, for when it ends.
-    first_keyboards: Option<Option<String>>,
+    first_keyboards: FirstKeyboards,
     /// The app that was last seen in front.
     app: Option<(i32, ForegroundAppInfo)>,
     link_prompts: Option<Vec<LinkPrompt>>,
@@ -172,6 +174,37 @@ struct Aim {
     look: Option<Look>,
 }
 
+/// Sets the keyboards of a device.
+type SetKeyboards = Box<dyn Fn(Option<&str>, &Call) -> Outcome<()>>;
+
+/// The keyboards the device had before this session changed them. They are put back when it closes, or else when its thread
+/// lets go of the device: a close that ran out of time behind a stuck call never gets to it.
+struct FirstKeyboards {
+    /// `None` within when they followed the language.
+    saved: Option<Option<String>>,
+    put_back: SetKeyboards,
+}
+
+impl FirstKeyboards {
+    fn of(device: Device) -> Self {
+        let put_back = move |keyboards: Option<&str>, call: &Call| if device.is_booted() { device.set_keyboards(keyboards, call) } else { Ok(()) };
+        Self { saved: None, put_back: Box::new(put_back) }
+    }
+
+    fn restore(&mut self, call: &Call) -> Outcome<()> {
+        let Some(first) = &self.saved else { return Ok(()) };
+        (self.put_back)(first.as_deref(), call).map_err(|failure| not_put_back("keyboards", failure))?;
+        self.saved = None;
+        Ok(())
+    }
+}
+
+impl Drop for FirstKeyboards {
+    fn drop(&mut self) {
+        let _ = self.restore(&Call::new("close", RESTORE_LIMIT, CancelToken::default()));
+    }
+}
+
 impl State {
     fn connect(device: Device, touched: Arc<AtomicBool>, call: &Call) -> Outcome<Self> {
         // A boot that still runs, started by someone else.
@@ -184,6 +217,7 @@ impl State {
         let pulse = Pulse::connect(&device, call)?;
         let boot = device.boot_id();
         let drops_shift = !tv && device.os_version().is_some_and(|version| drops_shift(&version));
+        let first_keyboards = FirstKeyboards::of(device.clone());
         let mut state = Self {
             device,
             boot,
@@ -202,7 +236,7 @@ impl State {
             attached: false,
             detached: None,
             first_locale: None,
-            first_keyboards: None,
+            first_keyboards,
             app: None,
             link_prompts: None,
             acted: Instant::now(),
@@ -221,8 +255,10 @@ impl State {
             return Err(DriverFailure::engine(format!("{} shut down", self.device.name())).with_hint("boot it, and open the session again"));
         }
         if self.device.boot_id() != self.boot {
-            let (first_locale, first_keyboards) = (self.first_locale.take(), self.first_keyboards.take());
-            *self = Self { first_locale, first_keyboards, ..Self::connect(self.device.clone(), self.touched.clone(), call)? };
+            let mut next = Self::connect(self.device.clone(), self.touched.clone(), call)?;
+            next.first_locale = self.first_locale.take();
+            std::mem::swap(&mut next.first_keyboards, &mut self.first_keyboards);
+            *self = next;
         }
         Ok(())
     }
@@ -269,17 +305,11 @@ impl State {
 
     /// Text is typed by the keys of a US keyboard, which mean other characters under another language's layout.
     fn set_us_keys(&mut self, call: &Call) -> Outcome<()> {
-        if self.first_keyboards.is_none() {
-            self.first_keyboards = Some(self.device.keyboards(call)?);
+        let saved = &mut self.first_keyboards.saved;
+        if saved.is_none() {
+            *saved = Some(self.device.keyboards(call)?);
         }
-        self.device.set_us_keys(self.first_keyboards.as_ref().and_then(Option::as_deref), call)
-    }
-
-    fn restore_keyboards(&mut self, call: &Call) -> Outcome<()> {
-        match self.first_keyboards.take() {
-            Some(first) if self.device.is_booted() => self.device.set_keyboards(first.as_deref(), call),
-            _ => Ok(()),
-        }
+        self.device.set_us_keys(saved.as_ref().and_then(Option::as_deref), call)
     }
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
@@ -737,34 +767,36 @@ impl State {
     }
 
     fn alert(&mut self, action: AlertAction, call: &Call) -> Outcome<()> {
-        let mut button = None;
-        let shown = self.until(Duration::from_secs(2), call, |state, call| {
-            button = tree::alert_button(&state.look(None, call)?.list, action);
-            Ok(button.is_some())
+        let mut found = None;
+        self.until(Duration::from_secs(2), call, |state, call| {
+            let asked = state.look(None, call)?.list;
+            found = tree::alert_button(&asked, action).map(|button| (button, asked));
+            Ok(found.is_some())
         })?;
-        let Some(button) = button.filter(|_| shown) else {
+        let Some((button, asked)) = found else {
             return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, "no alert is on the screen").retryable());
         };
-        self.answer(&button, call)
+        self.answer(&button, &asked, call)
     }
 
-    fn answer(&mut self, button: &Element, call: &Call) -> Outcome<()> {
+    /// Taps a button of the alert that was in front when `asked` was read, and of no other that took its place.
+    fn answer(&mut self, button: &Element, asked: &[Element], call: &Call) -> Outcome<()> {
         // It takes no touch while it still grows into place.
         self.screen.settle(&SettleParams { quiet_ms: 50, timeout_ms: 600 }, Duration::ZERO, call)?;
         let mut look = self.look(None, call)?;
         // The alert may have moved, or turned with the device, since it was found.
-        if tree::same_button(&look.list, button).is_none() {
+        if tree::same_button(&look.list, asked, button).is_none() {
             return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("the alert went away before \"{}\" was tapped", button.label)).retryable());
         }
         // iOS drops a touch on a system alert that has just come up, so one that stayed as it was is tapped once more.
-        let (asked, mut gone) = (look.list.clone(), false);
+        let mut gone = false;
         for limit in [Duration::from_secs(1), Duration::from_secs(3)] {
-            let Some(at) = tree::same_button(&look.list, button).map(|now| now.frame.center()) else { break };
+            let Some(at) = tree::same_button(&look.list, asked, button).map(|now| now.frame.center()) else { break };
             self.hid.press(hid::upright(at, look.orientation, self.size), TAP, call)?;
             gone = self.until(limit, call, |state, call| {
                 look = state.look(None, call)?;
                 // Another alert may have waited behind it.
-                Ok(!tree::same_alert(&look.list, &asked))
+                Ok(!tree::same_alert(&look.list, asked))
             })?;
             if gone {
                 break;
@@ -915,20 +947,17 @@ impl State {
         if url.starts_with("https:") || url.starts_with("http:") {
             return Ok(());
         }
-        let mut button = None;
+        let mut found = None;
         self.until(Duration::from_millis(1200), call, |state, call| {
             if state.accessibility.frontmost(call)?.is_none_or(|front| !is_home(front.pid)) {
                 return Ok(false);
             }
-            let list = state.look(None, call)?.list;
+            let asked = state.look(None, call)?.list;
             // Another prompt that came up just then is the test's to answer.
-            button = tree::link_button(&list, state.link_prompts());
-            Ok(button.is_some())
+            found = tree::link_button(&asked, state.link_prompts()).map(|button| (button, asked));
+            Ok(found.is_some())
         })?;
-        match button {
-            Some(button) => self.answer(&button, call),
-            None => Ok(()),
-        }
+        found.map_or(Ok(()), |(button, asked)| self.answer(&button, &asked, call))
     }
 
     fn link_prompts(&mut self) -> &[LinkPrompt] {
@@ -1016,9 +1045,8 @@ impl State {
             if self.tv { Ok(()) } else { self.set_us_keys(call) }
         });
         if let Err(failure) = set {
-            let after = call.cleanup(Duration::from_secs(5));
-            let _ = self.device.set_locale(&before, &after);
-            return Err(failure);
+            let restored = self.device.set_locale(&before, &call.cleanup(RESTORE_LIMIT));
+            return Err(also(failure, restored.err().map(|failure| not_put_back("locale", failure))));
         }
         Ok(LocaleChange { previous })
     }
@@ -1177,6 +1205,18 @@ const STEP: Duration = Duration::from_millis(800);
 /// goes as far and stops as softly, so the list rests where it would after the full time. From about 250 ms down it coasts.
 const STEP_PACE: Duration = Duration::from_millis(400);
 
+fn not_put_back(what: &str, failure: DriverFailure) -> DriverFailure {
+    DriverFailure { message: format!("the {what} the device had could not be put back: {}", failure.message), ..failure }
+}
+
+/// The first failure, which also tells of one that came while cleaning up after it.
+fn also(failure: DriverFailure, cleanup: Option<DriverFailure>) -> DriverFailure {
+    match cleanup {
+        Some(cleanup) => DriverFailure { message: format!("{}; {}", failure.message, cleanup.message), ..failure },
+        None => failure,
+    }
+}
+
 fn ms(duration: u32) -> Duration {
     Duration::from_millis(duration.into())
 }
@@ -1246,7 +1286,11 @@ impl MobileSession for Session {
         // The recording needs a moment to finish its file.
         let closed = self.0.read(call, |state, call| {
             let stopped = if state.video.is_some() { state.stop_video(call).map(drop) } else { Ok(()) };
-            stopped.and(state.restore_keyboards(&call.cleanup(Duration::from_secs(5))))
+            let restored = state.first_keyboards.restore(&call.cleanup(RESTORE_LIMIT));
+            match stopped {
+                Ok(()) => restored,
+                Err(failure) => Err(also(failure, restored.err())),
+            }
         });
         self.0.stop(call.remaining().max(Duration::from_millis(500)));
         closed
@@ -1488,11 +1532,60 @@ fn shares_network() -> DriverFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CancelToken;
+    use std::sync::mpsc;
 
     #[test]
     fn shift_needs_a_hardware_keyboard_before_ios_27() {
         assert_eq!(["18.6", "26.2", "26.5.1", "27.0", "28"].map(drops_shift), [true, true, true, false, false]);
+    }
+
+    /// The keyboards a device had, and what was put back so far. The first `failures` tries fail.
+    fn keyboards(failures: usize) -> (FirstKeyboards, mpsc::Receiver<Option<String>>) {
+        let (sent, put_back) = mpsc::channel();
+        let tries = Cell::new(0);
+        let put_back_by = move |keyboards: Option<&str>, _: &Call| {
+            tries.set(tries.get() + 1);
+            if tries.get() <= failures {
+                return Err(DriverFailure::engine("no answer"));
+            }
+            sent.send(keyboards.map(str::to_owned)).map_err(|_| DriverFailure::engine("nobody listens"))
+        };
+        (FirstKeyboards { saved: Some(Some("(emoji)".into())), put_back: Box::new(put_back_by) }, put_back)
+    }
+
+    #[test]
+    fn keyboards_that_were_put_back_stay_so_and_a_failed_try_is_told_and_made_again() {
+        let call = Call::new("close", Duration::from_secs(60), CancelToken::default());
+        let (mut first, put_back) = keyboards(0);
+        assert_eq!(first.restore(&call), Ok(()));
+        drop(first);
+        assert_eq!(put_back.iter().collect::<Vec<_>>(), [Some("(emoji)".into())], "once");
+        let (mut first, put_back) = keyboards(1);
+        let failure = first.restore(&call).expect_err("no answer");
+        assert_eq!(failure.message, "the keyboards the device had could not be put back: no answer");
+        drop(first);
+        assert_eq!(put_back.iter().count(), 1);
+    }
+
+    #[test]
+    fn a_close_that_ends_behind_a_stuck_call_still_puts_the_keyboards_back_before_the_device_is_free() {
+        let device = Arc::new(());
+        let (kept, call) = (Arc::downgrade(&device), |ms| Call::new("close", Duration::from_millis(ms), CancelToken::default()));
+        let (sent, put_back) = mpsc::channel();
+        let mut worker = Worker::start("test".into(), Arc::default(), device, &call(5000), move |_| {
+            let put_back = move |_: Option<&str>, _: &Call| sent.send(kept.strong_count()).map_err(|_| DriverFailure::engine("nobody listens"));
+            Ok(FirstKeyboards { saved: Some(None), put_back: Box::new(put_back) })
+        })
+        .unwrap_or_else(|failure| panic!("{failure}"));
+        let (release, stuck) = mpsc::channel::<()>();
+        let failure = worker.act(&call(30), move |_, _| stuck.recv().map_err(|_| DriverFailure::engine("lost"))).expect_err("it is stuck");
+        assert_eq!(failure.code, DriverErrorCode::Timeout);
+        let closed = worker.read(&call(30), |first: &mut FirstKeyboards, call| first.restore(call)).expect_err("the thread is busy");
+        assert_eq!(closed.code, DriverErrorCode::Timeout);
+        worker.stop(Duration::ZERO);
+        assert!(put_back.try_recv().is_err(), "the stuck call still has the device");
+        release.send(()).expect("it still waits");
+        assert_eq!(put_back.recv_timeout(Duration::from_secs(5)), Ok(1), "the claim is held meanwhile");
     }
 
     #[test]

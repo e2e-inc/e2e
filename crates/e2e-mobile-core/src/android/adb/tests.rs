@@ -185,7 +185,8 @@ fn arguments_reach_a_service_as_they_are() {
 #[test]
 fn a_shell_command_is_unpacked_however_its_packets_arrive() {
     let adb = FakeAdb::new(|_, stream| {
-        assert_eq!(read_exact(stream, 5), Shell::CLOSE_STDIN);
+        // `kIdCloseStdin` of AOSP's `shell_service.h`, next to 3 for `kIdExit`.
+        assert_eq!(read_exact(stream, 5), [4, 0, 0, 0, 0]);
         let packets = [packet(1, b"pid=42\nou"), packet(2, b"oops"), packet(1, b"t"), packet(3, &[7])].concat();
         for piece in packets.chunks(3) {
             stream.write_all(piece).unwrap();
@@ -220,7 +221,7 @@ fn a_file_is_pushed_in_chunks_a_device_takes() {
         *received.lock().unwrap() = packets;
         stream.write_all(b"OKAY\0\0\0\0").unwrap();
     });
-    adb.device().sync(&call(5000)).unwrap().push(&data, "/data/local/tmp/x.dex", 0o644, &call(5000)).unwrap();
+    adb.device().sync(&call(5000)).unwrap().push(&data, "/data/local/tmp/x.dex", 0o644, &call(5000)).unwrap().unwrap();
     let packets = sent.lock().unwrap();
     assert_eq!(packets[0], ("SEND".into(), b"/data/local/tmp/x.dex,33188".to_vec()));
     assert_eq!(packets[1..].iter().map(|(id, chunk)| (id.as_str(), chunk.len())).collect::<Vec<_>>(), [("DATA", SYNC_CHUNK), ("DATA", 10)]);

@@ -37,14 +37,15 @@ final class Tree {
     this.nodes = nodes;
   }
 
-  void write(Writer reply, int maxDepth, int maxChildren) throws Exception {
+  /** `forSnapshot` asks as well whether a window forbids captures, which takes a capture to tell. */
+  void write(Writer reply, int maxDepth, int maxChildren, boolean forSnapshot) throws Exception {
     nodes.undisturbed(() -> {
-      read(reply, maxDepth, maxChildren);
+      read(reply, maxDepth, maxChildren, forSnapshot);
       return null;
     });
   }
 
-  private void read(Writer reply, int maxDepth, int maxChildren) throws Exception {
+  private void read(Writer reply, int maxDepth, int maxChildren, boolean forSnapshot) throws Exception {
     long started = SystemClock.uptimeMillis();
     long deadline = started + ROOT_MS;
     List<AccessibilityWindowInfo> windows;
@@ -58,13 +59,13 @@ final class Tree {
       SystemClock.sleep(16);
     }
     // An app can protect a window that is already up, so this is asked each time. It takes 2 ms next to the tree.
-    Future<Boolean> hidden = nodes.aside(screen::hidesContent);
+    Future<Boolean> hidden = forSnapshot ? nodes.aside(screen::hidesContent) : null;
     Rect display = Device.displayBounds();
     int depth = maxDepth < 0 ? DEEPEST : Math.min(maxDepth, DEEPEST);
     List<Nodes.Branch> trees = nodes.trees(roots, depth, maxChildren < 0 ? Integer.MAX_VALUE : maxChildren);
     Device.display(reply);
     screen.statusBar(display.width(), display.height(), statusBar(windows, display));
-    reply.number(screen.quietBefore(started)).number(screen.unseenBefore(started)).flag(Nodes.result(hidden, CAPTURE_SECONDS));
+    reply.number(screen.quietBefore(started)).number(screen.unseenBefore(started)).flag(hidden != null && Nodes.result(hidden, CAPTURE_SECONDS));
     reply.out.writeShort(windows.size());
     for (int i = 0; i < windows.size(); i++) {
       AccessibilityWindowInfo window = windows.get(i);

@@ -234,7 +234,7 @@ impl Accessibility {
     fn with_remote(&self, from: &AnyObject, elements: Elements, max_children: u32, nesting: u32, call: &Call) -> Outcome<Elements> {
         // An element of the tree is no reference. Only the `children` attribute of its parent has one.
         let Some(references) = self.raw_tree(from, &[attribute::CHILDREN, attribute::AUTOMATION_TYPE], MAX_DEPTH, max_children, call)? else {
-            return Ok(elements);
+            return Ok(Elements { truncated: true, ..elements });
         };
         let mut remotes = Vec::new();
         guard("reading the accessibility tree", || {
@@ -274,8 +274,12 @@ impl Accessibility {
                     inner = again;
                 }
             }
-            if nesting < MAX_NESTING && inner.list.iter().skip(1).any(self::is_remote) {
-                inner = self.with_remote(&reference, inner, max_children, nesting + 1, call)?;
+            if inner.list.iter().skip(1).any(self::is_remote) {
+                inner = if nesting < MAX_NESTING {
+                    self.with_remote(&reference, inner, max_children, nesting + 1, call)?
+                } else {
+                    Elements { truncated: true, ..inner }
+                };
             }
             // Other processes report where their elements are in their own window.
             let own_window = web.is_none() && inner.list.first().is_some_and(|root| root.frame.x == 0.0 && root.frame.y == 0.0);

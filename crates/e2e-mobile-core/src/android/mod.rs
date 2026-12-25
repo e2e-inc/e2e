@@ -336,7 +336,7 @@ impl MobileSession for AndroidSession {
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
         let started = Instant::now();
-        let tree = self.agent.tree(params.max_depth, params.max_children, call)?;
+        let tree = self.agent.tree(params.max_depth, params.max_children, true, call)?;
         self.measure(tree.display);
         // An empty snapshot would say that nothing is on the screen.
         if let Some(why) = tree::unanswered(&tree) {

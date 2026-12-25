@@ -6,6 +6,7 @@
 use super::hid::SendRight;
 use super::objc::*;
 use crate::call::Call;
+use crate::ios_xctest::developer_dir;
 use crate::types::*;
 use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
@@ -41,16 +42,6 @@ const GLOBAL_DOMAIN: &str = "-g";
 const KEYBOARDS: &str = "AppleKeyboards";
 const KEYBOARDS_CHANGED: &str = "AppleKeyboardsPreferencesChangedNotification";
 
-/// The developer directory that `xcrun` uses.
-pub fn developer_dir() -> String {
-    let chosen = std::env::var("DEVELOPER_DIR").ok().filter(|path| !path.is_empty());
-    let selected = || std::fs::read_link("/var/db/xcode_select_link").ok().map(|path| path.to_string_lossy().into_owned());
-    let chosen = chosen.or_else(selected).unwrap_or_else(|| "/Applications/Xcode.app/Contents/Developer".into());
-    // `DEVELOPER_DIR` may name the app itself, as `xcrun` allows.
-    let inside = Path::new(&chosen).join("Contents/Developer");
-    if inside.is_dir() { inside.to_string_lossy().into_owned() } else { chosen }
-}
-
 /// The default device set: what Xcode's Devices window and `simctl list` show.
 pub struct Simulators(Shared<Id>);
 
@@ -59,7 +50,7 @@ impl Simulators {
         load(CORE_SIMULATOR).map_err(|failure| failure.with_hint("install Xcode, open it once, and let it install its components"))?;
         guard("CoreSimulator", || {
             let class = class(c"SimServiceContext")?;
-            let directory = ns(&developer_dir());
+            let directory = ns(&developer_dir().to_string_lossy());
             let mut error = NIL;
             let context: Option<Id> = unsafe { msg_send![class, sharedServiceContextForDeveloperDir: &*directory, error: &mut error] };
             let context = some_or(context, "CoreSimulator could not start", error)?;
@@ -348,17 +339,19 @@ impl Device {
         })
     }
 
-    /// Runs one of the simulator's own command line tools, such as `usr/bin/defaults`, and answers what it printed.
+    /// Runs one of the simulator's own command line tools, such as `usr/bin/defaults`, and answers what it printed. The
+    /// failure of one says what it complained about.
     pub fn run_tool(&self, tool: &str, arguments: &[&str], call: &Call) -> Outcome<String> {
         let path = self.runtime_root().ok_or_else(|| DriverFailure::engine("the simulator's runtime has no files"))?.join(tool);
         let path = path.to_string_lossy().into_owned();
         let failed = |error: std::io::Error| DriverFailure::engine(format!("{tool}: {error}"));
         let (mut output, sink) = std::io::pipe().map_err(failed)?;
+        let (mut complaint, errors) = std::io::pipe().map_err(failed)?;
         let (exited, exit) = mpsc::sync_channel(1);
         guard("running a simulator tool", || {
             let arguments = strings(std::iter::once(path.as_str()).chain(arguments.iter().copied()));
-            let sink = NSNumber::new_i32(sink.as_raw_fd());
-            let options = dict(&[("arguments", &arguments), ("environment", &dict(&[])), ("stdout", &sink)]);
+            let [sink, errors] = [&sink, &errors].map(|end| NSNumber::new_i32(end.as_raw_fd()));
+            let options = dict(&[("arguments", &arguments), ("environment", &dict(&[])), ("stdout", &sink), ("stderr", &errors)]);
             let on_exit = RcBlock::new(move |status: i32| {
                 let _ = exited.try_send(status);
             });
@@ -378,12 +371,13 @@ impl Device {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(DriverFailure::engine(format!("{tool} was lost"))),
             }
         };
-        // This process's copy of the write end would keep the read below from ending.
-        drop(sink);
-        if status != 0 {
-            return Err(DriverFailure::engine(format!("{tool} failed with status {}", status >> 8)));
-        }
+        // This process's copies of the write ends would keep the reads below from ending.
+        drop((sink, errors));
         let mut text = String::new();
+        if status != 0 {
+            complaint.read_to_string(&mut text).map_err(failed)?;
+            return Err(DriverFailure::engine(format!("{tool} failed with status {}: {}", status >> 8, text.trim())));
+        }
         output.read_to_string(&mut text).map_err(failed)?;
         Ok(text)
     }
@@ -545,19 +539,17 @@ impl Device {
     }
 
     fn shared_setting(&self, key: &str, call: &Call) -> Outcome<Option<String>> {
-        // `defaults` fails for a key that is not there.
-        let text = self.run_tool(DEFAULTS, &["read", GLOBAL_DOMAIN, key], call).ok();
-        call.check().map(|()| text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()))
+        setting_read(self.run_tool(DEFAULTS, &["read", GLOBAL_DOMAIN, key], call))
     }
 
     fn set_shared_setting(&self, key: &str, value: Option<&str>, call: &Call) -> Outcome<()> {
         match value {
             Some(value) => self.run_tool(DEFAULTS, &["write", GLOBAL_DOMAIN, key, value], call).map(drop),
-            None => {
-                // Refused when the key is not there, which is what was asked for.
-                let _ = self.run_tool(DEFAULTS, &["delete", GLOBAL_DOMAIN, key], call);
-                call.check()
-            }
+            // Refused when the key is not there, which is what was asked for.
+            None => match self.run_tool(DEFAULTS, &["delete", GLOBAL_DOMAIN, key], call) {
+                Err(failure) if self.shared_setting(key, call)?.is_some() => Err(failure),
+                _ => Ok(()),
+            },
         }
     }
 
@@ -653,6 +645,16 @@ impl Device {
     pub fn rotate(&self, to: Orientation) -> Outcome<()> {
         let port = self.lookup("PurpleWorkspacePort")?;
         super::hid::send_mach(&mut rotation_message(port.name(), to), ROTATION_SIZE)
+    }
+}
+
+/// What `defaults read` said about a setting: `None` when it is not there. A read that failed another way does not tell, and
+/// who takes it for a missing setting would later remove the user's own.
+fn setting_read(answer: Outcome<String>) -> Outcome<Option<String>> {
+    match answer {
+        Ok(text) => Ok(Some(text.trim().to_owned()).filter(|text| !text.is_empty())),
+        Err(failure) if failure.message.contains("The domain/default pair of") => Ok(None),
+        Err(failure) => Err(failure),
     }
 }
 
@@ -1018,6 +1020,17 @@ mod tests {
         assert_eq!(on(&[]), [AUTOMATED], "the read failed");
         assert_eq!((on(&[None, None]), on(&[Some(false), Some(false)])), (vec![AUTOMATED], vec![ACCESSIBLE, AUTOMATED]));
         assert!(on(&[Some(true), Some(true)]).is_empty());
+    }
+
+    #[test]
+    fn a_setting_is_missing_only_when_the_tool_says_so() {
+        let missing = "usr/bin/defaults failed with status 1: defaults[37127:2130783] \n\
+            The domain/default pair of (kCFPreferencesAnyApplication, AppleKeyboards) does not exist";
+        assert_eq!(setting_read(Err(DriverFailure::engine(missing))), Ok(None));
+        assert_eq!(setting_read(Ok("(\n    emoji\n)\n".into())), Ok(Some("(\n    emoji\n)".into())));
+        for failure in [DriverFailure::engine("usr/bin/defaults failed with status 1: "), DriverFailure::new(DriverErrorCode::Timeout, "tap ran out of time")] {
+            assert_eq!(setting_read(Err(failure.clone())), Err(failure));
+        }
     }
 
     #[test]

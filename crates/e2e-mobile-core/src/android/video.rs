@@ -3,7 +3,7 @@
 use super::CLEANUP;
 use super::adb::{Device, Shell, said};
 use crate::call::Call;
-use crate::types::{DriverFailure, Outcome, VideoStartParams, VideoStopResult};
+use crate::types::{DriverErrorCode, DriverFailure, Outcome, VideoStartParams, VideoStopResult};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -100,15 +100,19 @@ impl Recording {
         Ok(())
     }
 
-    /// Lets the recorder finish its file, which it does on an interrupt alone, and brings the file here. After a lost
-    /// connection, which is retryable, the file is still on the device.
+    /// Lets the recorder finish its file, which it does on an interrupt alone, and brings the file here. A failure that is
+    /// retryable leaves the file on the device for the next stop.
     pub fn stop(&mut self, call: &Call) -> Outcome<VideoStopResult> {
         if !self.signalled {
             // It may have ended by itself.
             self.device.shell(&format!("kill -INT {} 2>/dev/null", self.pid), call)?;
             self.signalled = true;
         }
-        self.recorder.wait_end(call)?;
+        // Its stream cannot be opened again, so once that is lost another stop would find nothing new.
+        self.recorder.wait_end(call).map_err(|failure| match failure.code {
+            DriverErrorCode::Timeout | DriverErrorCode::Cancelled => failure,
+            _ => DriverFailure { message: format!("{}, so the recording may not be whole", failure.message), retryable: false, ..failure },
+        })?;
         self.device.sync(call).and_then(|mut files| files.pull(&self.remote, &self.path, call))?;
         let duration = File::open(&self.path).and_then(|mut file| duration_ms(&mut file));
         let duration_ms = match duration {

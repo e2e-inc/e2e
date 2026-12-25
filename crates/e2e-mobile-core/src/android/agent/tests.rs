@@ -118,6 +118,17 @@ fn a_start_that_was_slow_or_lost_its_connection_installs_nothing() {
 }
 
 #[test]
+fn a_server_that_came_up_and_cannot_be_reached_installs_nothing() {
+    let adb = FakeAdb::refusing(
+        |service| service.starts_with("localabstract:").then_some("closed"),
+        |service, stream| if service == "sync:" { take_push(stream) } else { host_until_closed(stream) },
+    );
+    let failure = Agent::start(adb.device(), &call(5000)).err().unwrap();
+    assert_eq!((failure.code, failure.message.as_str()), (DriverErrorCode::EngineFailure, "test: ADB refused: closed"));
+    assert!(!adb.services().iter().any(|service| service.starts_with("abb_exec:package")), "{:?}", adb.services());
+}
+
+#[test]
 fn a_taken_uiautomation_place_is_waited_for() {
     let starts = AtomicUsize::new(0);
     let adb = FakeAdb::new(move |service, stream| match service {

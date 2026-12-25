@@ -1,7 +1,7 @@
 //! One open device behind a runner: every decision about where to tap, when to wait, and what a gesture means is here,
 //! and the runner only carries it out.
 
-use super::client::{Client, Effect, Greeting, Link, Restart};
+use super::client::{Client, Effect, Link, Restart};
 use super::protocol::Reply;
 use super::tree::{self, Capture, SPRINGBOARD};
 use crate::call::Call;
@@ -61,7 +61,7 @@ const CHANGE: Duration = Duration::from_millis(1500);
 /// What is good enough to compare two frames.
 const MOTION_QUALITY: f64 = 0.4;
 
-/// What only the machine that holds the device can do, through Xcode's tools. A runner in a cloud has none.
+/// What Xcode's tools do on the Mac that holds the device, and the runner cannot.
 pub trait Host: Send + Sync {
     /// Starts an app or brings it to the front.
     fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<()>;
@@ -104,15 +104,15 @@ fn unsupported(call: &Call, why: &str) -> DriverFailure {
 
 pub struct Session {
     client: Client,
-    host: Option<Arc<dyn Host>>,
+    host: Arc<dyn Host>,
     /// The app the session opened last.
     app: Option<String>,
     /// The app that a runner which is started again brings back: the one above, unless the session left it.
     restore: Arc<Mutex<Option<String>>>,
     /// The last snapshot had a web page in it.
     web: bool,
-    /// Screen pixels per point, once the runner said so.
-    scale: Option<f64>,
+    /// Screen pixels per point.
+    scale: f64,
 }
 
 /// What an action does until the input goes out can be done again; what fails later cannot.
@@ -135,34 +135,22 @@ impl From<Front> for ForegroundAppInfo {
 }
 
 impl Session {
-    /// `owner` is this machine's hold on the device, and `None` for a runner that another machine started.
-    ///
-    /// A runner that starts shows the home screen, so when the session has to start its runner again, the app that was open
+    /// `start` starts the runner again. One that starts shows the home screen, so when the session has to start its runner again, the app that was open
     /// comes back to the front before the next request, which could be a tap.
-    pub fn new(link: Link, owner: Option<(Arc<dyn Host>, Restart)>) -> Self {
+    pub fn new(link: Link, scale: f64, host: Arc<dyn Host>, mut start: Restart) -> Self {
         let restore: Arc<Mutex<Option<String>>> = Arc::default();
-        let (host, restart) = match owner {
-            Some((host, mut start)) => {
-                let (restore, starter) = (Arc::clone(&restore), Arc::clone(&host));
-                let restart: Restart = Box::new(move |call| {
-                    let link = start(call)?;
-                    let open = restore.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                    if let Some(bundle_id) = open {
-                        let params = AppOpenParams { bundle_id: None, url: None, relaunch: false, arguments: Vec::new(), environment: Default::default() };
-                        starter.launch(&params, &bundle_id, call)?;
-                        wait_for_front(&mut Client::new(link.clone(), None), &bundle_id, call)?;
-                    }
-                    Ok(link)
-                });
-                (Some(host), Some(restart))
+        let (brought_back, starter) = (Arc::clone(&restore), Arc::clone(&host));
+        let restart: Restart = Box::new(move |call| {
+            let link = start(call)?;
+            let open = brought_back.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(bundle_id) = open {
+                let params = AppOpenParams { bundle_id: None, url: None, relaunch: false, arguments: Vec::new(), environment: Default::default() };
+                starter.launch(&params, &bundle_id, call)?;
+                wait_for_front(&mut Client::new(link.clone(), None), &bundle_id, call)?;
             }
-            None => (None, None),
-        };
-        Self { client: Client::new(link, restart), host, app: None, restore, web: false, scale: None }
-    }
-
-    pub fn greet(&mut self, call: &Call) -> Outcome<Greeting> {
-        self.client.greet(call).inspect(|greeting| self.scale = Some(greeting.scale))
+            Ok(link)
+        });
+        Self { client: Client::new(link, Some(restart)), host, app: None, restore, web: false, scale }
     }
 
     fn set_restore(&self, app: Option<String>) {
@@ -570,10 +558,6 @@ impl Session {
         self.act(request, call).map(drop)
     }
 
-    fn host(&self, call: &Call) -> Outcome<Arc<dyn Host>> {
-        self.host.clone().ok_or_else(|| unsupported(call, "a runner that another machine started cannot do this; its host has to"))
-    }
-
     fn image(&mut self, format: ImageFormat, quality: f64, call: &Call) -> Outcome<Vec<u8>> {
         let name = if format == ImageFormat::Png { "png" } else { "jpeg" };
         Ok(self.client.send(Effect::Read, json!({ "op": "screenshot", "format": name, "quality": quality }), call)?.blob)
@@ -815,13 +799,7 @@ impl MobileSession for Session {
         let fresh = params.relaunch || !params.arguments.is_empty() || !params.environment.is_empty();
         let mut acted = false;
         if fresh || params.url.is_none() {
-            match self.host.clone() {
-                Some(host) => host.launch(params, bundle_id, call)?,
-                None => {
-                    let request = json!({ "op": "launch_app", "app": bundle_id, "arguments": params.arguments, "environment": params.environment, "relaunch": params.relaunch });
-                    self.act(request, call)?;
-                }
-            }
+            self.host.launch(params, bundle_id, call)?;
             acted = true;
         }
         if let Some(url) = params.url.as_deref() {
@@ -841,28 +819,25 @@ impl MobileSession for Session {
     }
 
     fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        let closed = match self.host.clone() {
-            Some(host) => host.terminate(bundle_id, call),
-            None => self.act(json!({ "op": "terminate_app", "app": bundle_id }), call).map(drop),
-        };
+        let closed = self.host.terminate(bundle_id, call);
         self.forget(bundle_id, closed)
     }
 
     fn install_app(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
-        self.host(call)?.install(params, call)
+        self.host.install(params, call)
     }
 
     fn uninstall_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<bool> {
-        let removed = self.host(call)?.uninstall(bundle_id, call);
+        let removed = self.host.uninstall(bundle_id, call);
         self.forget(bundle_id, removed)
     }
 
     fn list_apps(&mut self, call: &Call) -> Outcome<Vec<InstalledAppInfo>> {
-        self.host(call)?.list_apps(call)
+        self.host.list_apps(call)
     }
 
     fn clear_app_data(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        let cleared = self.host(call)?.clear_app_data(bundle_id, call);
+        let cleared = self.host.clear_app_data(bundle_id, call);
         self.forget(bundle_id, cleared)
     }
 
@@ -894,7 +869,7 @@ impl MobileSession for Session {
     fn screenshot(&mut self, params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
         let quality = f64::from(params.quality.unwrap_or(70).clamp(1, 100)) / 100.0;
         let data = if params.normalize_status_bar {
-            let host = self.host(call)?;
+            let host = Arc::clone(&self.host);
             host.fix_status_bar(true, call)?;
             // The status bar draws the change a few frames later.
             let taken = call.wait(Duration::from_millis(250)).and_then(|()| self.image(params.format, quality, call));
@@ -908,11 +883,7 @@ impl MobileSession for Session {
             self.image(params.format, quality, call)?
         };
         let (width, height) = image_size(&data).ok_or_else(|| DriverFailure::engine(format!("{}: the runner sent no image", call.label())))?;
-        let scale = match self.scale {
-            Some(scale) => scale,
-            None => self.greet(call)?.scale,
-        };
-        Ok(ScreenshotResult { data, width, height, scale, format: params.format })
+        Ok(ScreenshotResult { data, width, height, scale: self.scale, format: params.format })
     }
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
@@ -1101,11 +1072,11 @@ impl MobileSession for Session {
     }
 
     fn is_locked(&mut self, call: &Call) -> Outcome<bool> {
-        self.host(call)?.is_locked(call)
+        self.host.is_locked(call)
     }
 
     fn set_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {
-        self.host(call)?.set_permission(params, call)
+        self.host.set_permission(params, call)
     }
 
     fn set_location(&mut self, params: &LocationParams, call: &Call) -> Outcome<()> {
@@ -1131,11 +1102,11 @@ impl MobileSession for Session {
     }
 
     fn clear_keychain(&mut self, call: &Call) -> Outcome<()> {
-        self.host(call)?.clear_keychain(call)
+        self.host.clear_keychain(call)
     }
 
     fn read_clipboard(&mut self, call: &Call) -> Outcome<String> {
-        if let Some(read) = self.host.as_ref().and_then(|host| host.read_clipboard(call)) {
+        if let Some(read) = self.host.read_clipboard(call) {
             return read;
         }
         self.read(json!({ "op": "clipboard_read" }), call)

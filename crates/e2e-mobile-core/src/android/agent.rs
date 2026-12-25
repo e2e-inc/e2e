@@ -31,6 +31,20 @@ enum Hosting {
     Instrumentation,
 }
 
+/// Why the server did not start.
+struct Unstarted {
+    failure: DriverFailure,
+    /// The device turned down this way to start it, so the other one is worth a try. A lost connection, or a server that came up
+    /// and then failed, says nothing of the way.
+    refused: bool,
+}
+
+impl From<DriverFailure> for Unstarted {
+    fn from(failure: DriverFailure) -> Self {
+        Self { failure, refused: false }
+    }
+}
+
 impl Operation {
     /// Whether it changes the device or the app, so that it must not be sent twice.
     fn changes(self) -> bool {
@@ -65,12 +79,10 @@ impl Agent {
         let mut agent = Self { device, hosting: Hosting::AppProcess, link: None, requests: 0 };
         let hello = match agent.launch(call) {
             Ok(hello) => hello,
-            Err(failure) if failure.retryable || failure.code != DriverErrorCode::EngineFailure || failure.message.contains(PLACE_TAKEN) => {
-                return Err(taken(failure));
-            }
-            Err(refused) => {
+            Err(Unstarted { failure, refused: false }) => return Err(taken(failure)),
+            Err(Unstarted { failure: refused, .. }) => {
                 agent.hosting = Hosting::Instrumentation;
-                agent.launch(call).map_err(|failure| {
+                agent.launch(call).map_err(|Unstarted { failure, .. }| {
                     if failure.code != DriverErrorCode::EngineFailure || failure.message.contains(PLACE_TAKEN) {
                         return taken(failure);
                     }
@@ -89,33 +101,35 @@ impl Agent {
     }
 
     /// Starts the server in the current way, waiting for the UiAutomation place if another client just left it.
-    fn launch(&mut self, call: &Call) -> Outcome<Hello> {
+    fn launch(&mut self, call: &Call) -> Result<Hello, Unstarted> {
         let deadline = Instant::now() + PLACE_FREES;
         loop {
             let limited = call.capped(START);
             let launched = self.launch_once(&limited).and_then(|()| {
                 let answer = self.send(Operation::Hello, &Arguments::default(), &limited)?.map_err(|(_, failure)| failure)?;
-                Reader::new(&answer).hello()
+                Ok(Reader::new(&answer).hello()?)
             });
             match launched {
-                Err(failure) if failure.message.contains(PLACE_TAKEN) && Instant::now() < deadline => call.wait(PLACE_RETRY)?,
-                Err(failure) => {
+                Err(Unstarted { failure, .. }) if failure.message.contains(PLACE_TAKEN) && Instant::now() < deadline => call.wait(PLACE_RETRY)?,
+                Err(Unstarted { failure, refused }) => {
                     self.link = None;
                     call.check()?;
-                    return Err(did_not_start(failure));
+                    let refused = refused && !failure.message.contains(PLACE_TAKEN);
+                    return Err(Unstarted { failure: did_not_start(failure), refused });
                 }
                 Ok(hello) => return Ok(hello),
             }
         }
     }
 
-    fn launch_once(&mut self, call: &Call) -> Outcome<()> {
+    fn launch_once(&mut self, call: &Call) -> Result<(), Unstarted> {
+        let refused = |failure| Unstarted { failure, refused: true };
         self.link = None;
         let socket = socket_name();
         let command = match self.hosting {
             Hosting::AppProcess => {
                 let dex = artifacts::dex_path();
-                self.device.sync(call)?.push(artifacts::DEX, &dex, 0o644, call)?;
+                self.device.sync(call)?.push(artifacts::DEX, &dex, 0o644, call)?.map_err(refused)?;
                 // Servers of other versions stay behind when the driver is updated.
                 format!(
                     "for old in /data/local/tmp/e2e-android-*.dex; do [ \"$old\" = {dex} ] || rm -f \"$old\"; done; CLASSPATH={dex} exec app_process / {} {socket} 2>&1",
@@ -128,7 +142,7 @@ impl Agent {
             }
         };
         let mut host = self.device.start(&command, call)?;
-        host.line_after(READY, call)?;
+        host.line_after(READY, call).map_err(|failure| Unstarted { failure, refused: host.has_exited() })?;
         let socket = self.device.open(&format!("localabstract:{socket}"), call)?;
         self.link = Some(Link { socket, _host: host, inbox: Vec::new(), unanswered: None });
         Ok(())
@@ -158,12 +172,12 @@ impl Agent {
     pub fn attempt(&mut self, operation: Operation, arguments: &Arguments, call: &Call) -> Outcome<Result<Vec<u8>, (Refusal, DriverFailure)>> {
         self.catch_up(call)?;
         if !self.link.as_ref().is_some_and(|link| link.socket.is_open()) {
-            self.launch(call)?;
+            self.launch(call).map_err(|unstarted| unstarted.failure)?;
         }
         match self.send(operation, arguments, call) {
             // The end of the server shows only now. What changes nothing can be asked again.
             Err(_) if self.link.is_none() && !operation.changes() && call.check().is_ok() => {
-                self.launch(call)?;
+                self.launch(call).map_err(|unstarted| unstarted.failure)?;
                 self.send(operation, arguments, call)
             }
             outcome => outcome,
@@ -214,9 +228,11 @@ impl Agent {
         }))
     }
 
-    pub fn tree(&mut self, max_depth: Option<u32>, max_children: Option<u32>, call: &Call) -> Outcome<Tree> {
+    /// `for_snapshot` asks as well whether a window forbids captures, which takes a capture to tell.
+    pub fn tree(&mut self, max_depth: Option<u32>, max_children: Option<u32>, for_snapshot: bool, call: &Call) -> Outcome<Tree> {
         let limit = |limit: Option<u32>| limit.map_or(-1, |limit| i32::try_from(limit).unwrap_or(i32::MAX));
-        let answer = self.request(Operation::Tree, &Arguments::default().int(limit(max_depth)).int(limit(max_children)), call)?;
+        let arguments = Arguments::default().int(limit(max_depth)).int(limit(max_children)).flag(for_snapshot);
+        let answer = self.request(Operation::Tree, &arguments, call)?;
         Reader::new(&answer).tree().map(fold_roles)
     }
 

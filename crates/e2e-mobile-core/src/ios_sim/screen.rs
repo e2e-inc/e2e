@@ -40,7 +40,7 @@ impl Locked {
     /// # Safety
     /// `surface` is an IOSurface, and outlives this.
     unsafe fn new(surface: *const c_void) -> Option<Self> {
-        (unsafe { IOSurfaceLock(surface, Self::READ_ONLY, std::ptr::null_mut()) } == 0).then_some(Self(surface))
+        (unsafe { IOSurfaceLock(surface, Self::READ_ONLY, std::ptr::null_mut()) } == 0).then(|| Self(surface))
     }
 }
 

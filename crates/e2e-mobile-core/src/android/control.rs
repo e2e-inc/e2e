@@ -1,6 +1,6 @@
 //! Apps, permissions, and the state of the device outside the screen.
 
-use super::adb::{Device, Shell, said};
+use super::adb::{Device, Shell, quote, said};
 use super::console::{Console, Posture, port_of};
 use super::input::keycode;
 use super::protocol::{Arguments, LockState, Operation, Reader};
@@ -333,11 +333,36 @@ impl AndroidSession {
             return Err(DriverFailure::invalid_argument(format!("{}: {package} asks for none of {}", call.label(), wanted.join(", ")))
                 .with_hint("declare the permission in the app's manifest"));
         }
+        if params.state == PermissionState::Reset && self.hello.sdk < 33 {
+            self.require_forgettable(package, &targets, call)?;
+        }
         for (at, permission) in targets.iter().enumerate() {
             let changed = self.change_one(package, permission, params.state, wanted.is_none(), call);
             changed.map_err(|failure| if at > 0 { failure.delivered() } else { failure })?;
         }
         Ok(())
+    }
+
+    /// Before Android 13 no command makes Android ask again for what the user denied for good, so a reset would change nothing
+    /// and say that it did.
+    fn require_forgettable(&mut self, package: &str, permissions: &[&str], call: &Call) -> Outcome<()> {
+        let user = self.user(call)?;
+        let dump = self.device.shell(&format!("dumpsys package {}", quote(package)), call)?.text();
+        if !dump.contains(&format!("Package [{package}]")) {
+            return Err(said(
+                call,
+                &format!("Android did not say which permissions of {package} are denied for good"),
+                dump.lines().next().unwrap_or_default(),
+            ));
+        }
+        match denied_for_good(&dump, &user).find(|name| permissions.contains(name)) {
+            None => Ok(()),
+            Some(permission) => Err(DriverFailure::unsupported(format!(
+                "{}: {permission} was denied for good, which Android forgets on command only from version 13 on",
+                call.label()
+            ))
+            .with_hint("clear the app's data, which resets its permissions too")),
+        }
     }
 
     fn change_one(&mut self, package: &str, permission: &str, state: PermissionState, skip_fixed: bool, call: &Call) -> Outcome<()> {
@@ -839,6 +864,19 @@ const LEANBACK: &str = "android.intent.category.LEANBACK_LAUNCHER";
 
 fn installed_info(app: super::protocol::App) -> InstalledAppInfo {
     InstalledAppInfo { bundle_id: app.package, name: app.label, version: app.version, system: app.system }
+}
+
+/// The permissions of a user that `dumpsys package` lists as never to be asked for again.
+fn denied_for_good<'a>(dump: &'a str, user: &str) -> impl Iterator<Item = &'a str> {
+    let heading = format!("User {user}:");
+    let mut is_theirs = false;
+    dump.lines().map(str::trim).filter_map(move |line| {
+        if line.starts_with("User ") {
+            is_theirs = line.starts_with(&heading);
+        }
+        let (permission, state) = line.split_once(": granted=")?;
+        (is_theirs && state.contains("USER_FIXED")).then_some(permission)
+    })
 }
 
 /// A system service's command says what went wrong in words alone.

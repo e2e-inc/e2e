@@ -123,6 +123,7 @@ fn changed(shown: &str, text: &str) -> Kept<'static> {
 }
 
 /// The text did not arrive whole, though it was typed slowly too.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the iOS backends ask"))]
 pub fn incomplete(label: &str) -> DriverFailure {
     DriverFailure::engine(format!("{label}: the field kept only a part of the text, and did so again when it was typed slowly"))
         .with_hint("check what the field accepts, and fill it with that")

@@ -13,7 +13,7 @@ final class Runner: XCTestCase {
     guard let port = UInt16(environment["E2E_PORT"] ?? ""), let token = environment["E2E_TOKEN"], token.utf8.count >= 16 else {
       return print("E2E_REFUSED the runner needs E2E_PORT, and an E2E_TOKEN of 16 bytes or more")
     }
-    let device = Device(publicOnly: environment["E2E_PUBLIC_API"] == "1")
+    let device = Device()
     let server: Server
     do {
       server = try Server(port: port, anyInterface: environment["E2E_BIND"] == "any", token: token, idle: Double(environment["E2E_IDLE_SECONDS"] ?? "") ?? 600)

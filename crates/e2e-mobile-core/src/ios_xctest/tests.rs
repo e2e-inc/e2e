@@ -1,7 +1,7 @@
 //! The client and the session against a runner that a test scripts.
 
 use super::client::{Client, Effect, Link, Route};
-use super::protocol::{HttpHead, http_head, prove, reply_frame};
+use super::protocol::{prove, reply_frame};
 use super::session::{Host, Session};
 use super::*;
 use crate::call::CancelToken;
@@ -55,7 +55,7 @@ impl Runner {
     }
 
     fn session(&self) -> Session {
-        Session::new(self.link(), None)
+        Session::new(self.link(), 3.0, Arc::new(Mac::default()), Box::new(|_| Err(DriverFailure::engine("it stays gone").retryable())))
     }
 
     /// The requests so far, without their token.
@@ -71,17 +71,6 @@ impl Runner {
 fn serve(mut stream: TcpStream, seen: &Sender<Value>, count: &mut usize, answer: &mut impl FnMut(&Value, usize) -> Answer) {
     let mut first = [0; 4];
     while stream.read_exact(&mut first).is_ok() {
-        let http = &first == b"POST";
-        if http {
-            let mut head = first.to_vec();
-            while !head.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                head.push(byte[0]);
-            }
-            assert!(String::from_utf8(head).unwrap().contains(&format!("Authorization: Bearer {TOKEN}\r\n")));
-            stream.read_exact(&mut first).unwrap();
-        }
         let mut body = vec![0; u32::from_be_bytes(first) as usize];
         stream.read_exact(&mut body).unwrap();
         let mut request: Value = serde_json::from_slice(&body).unwrap();
@@ -108,22 +97,12 @@ fn serve(mut stream: TcpStream, seen: &Sender<Value>, count: &mut usize, answer:
             }
         };
         *count += 1;
-        if http {
-            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", frame.len()).as_bytes()).unwrap();
-        }
         stream.write_all(&frame).unwrap();
-        if http {
-            return;
-        }
     }
 }
 
 fn call(timeout: u64) -> Call {
     Call::new("tap", Duration::from_millis(timeout), CancelToken::default())
-}
-
-fn ping() -> Value {
-    json!({ "protocol": 2, "scale": 3.0, "osVersion": "27.0", "name": "iPhone", "simulator": false })
 }
 
 fn tap() -> Value {
@@ -203,92 +182,24 @@ fn a_runner_that_is_gone_is_started_again_before_the_input() {
 }
 
 #[test]
-fn http_carries_the_same_frames_one_to_a_connection() {
-    let runner = Runner::start(|request, _| if request["op"] == "ping" { Answer::Json(ping()) } else { Answer::Bytes(vec![7; 300_000]) });
-    let mut client = Client::new(Link { route: Route::Http { host: "127.0.0.1".into(), port: runner.port }, token: TOKEN.into() }, None);
-    assert_eq!(client.greet(&call(5000)).unwrap().os_version, "27.0");
-    assert_eq!(client.send(Effect::Read, json!({ "op": "screenshot" }), &call(5000)).unwrap().blob, vec![7; 300_000]);
-    assert_eq!(http_head(b"HTTP/1.1 502 Bad Gateway\r\n\r\n"), Some(HttpHead::Complete { status: 502, body: 28 }));
-}
-
-#[test]
-fn a_token_that_a_proxy_refuses_is_a_mistake_in_the_config_and_no_lost_connection() {
-    for body in ["Unauthorized: the token expired", r#"{"error":"invalid_token"}"#, "no", ""] {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let asked = Arc::new(Mutex::new(0));
-        let count = asked.clone();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                *count.lock().unwrap() += 1;
-                let mut head = Vec::new();
-                while !head.ends_with(b"\r\n\r\n") {
-                    let mut byte = [0];
-                    stream.read_exact(&mut byte).unwrap();
-                    head.push(byte[0]);
-                }
-                let length: usize = String::from_utf8(head).unwrap().split_once("Content-Length: ").unwrap().1.lines().next().unwrap().parse().unwrap();
-                stream.read_exact(&mut vec![0; length]).unwrap();
-                let _ = write!(stream, "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-            }
-        });
-        let mut client = Client::new(Link { route: Route::Http { host: "127.0.0.1".into(), port }, token: TOKEN.into() }, None);
-        let failure = client.send(Effect::Act, tap(), &call(5000)).err().unwrap();
-        assert_eq!((failure.code, failure.delivered, failure.retryable), (DriverErrorCode::InvalidConfig, false, false), "{body}");
-        assert_eq!(*asked.lock().unwrap(), 1, "{body}");
-    }
+fn a_screenshot_comes_whole_with_the_scale_the_session_opened_with() {
+    let png = [b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".as_slice(), &1206u32.to_be_bytes(), &2622u32.to_be_bytes(), &[7; 300_000]].concat();
+    let sent = png.clone();
+    let runner = Runner::start(move |_, _| Answer::Bytes(sent.clone()));
+    let params = ScreenshotParams { format: ImageFormat::Png, quality: None, normalize_status_bar: false };
+    let taken = runner.session().screenshot(&params, &call(5000)).unwrap();
+    assert_eq!((taken.width, taken.height, taken.scale), (1206, 2622, 3.0));
+    assert!(taken.data == png);
+    assert_eq!(runner.ops(), ["screenshot"]);
 }
 
 #[test]
 fn a_runner_of_another_version_is_refused() {
-    let runner = Runner::start(|_, _| {
-        let mut newer = ping();
-        newer["protocol"] = 3.into();
-        Answer::Json(newer)
-    });
-    assert_eq!(runner.client().greet(&call(5000)).unwrap_err().code, DriverErrorCode::InvalidConfig);
-}
-
-fn remote(port: u16, change: impl FnOnce(&mut DeviceSessionConfig)) -> DeviceSessionConfig {
-    let mut config = DeviceSessionConfig {
-        platform: Platform::Ios,
-        device_id: "cloud-phone".into(),
-        backend: None,
-        coordinates: None,
-        adb_host: None,
-        adb_port: None,
-        signing_team: None,
-        bundle_prefix: None,
-        allow_provisioning_updates: None,
-        runner: Some(RunnerEndpoint { host: "127.0.0.1".into(), port, token: TOKEN.into(), http: None }),
+    let speaks = |protocol: u32| {
+        let runner = Runner::start(move |_, _| Answer::Json(json!({ "protocol": protocol, "scale": 3.0 })));
+        runner.client().greet(&call(5000)).map(|greeting| greeting.scale).map_err(|failure| failure.code)
     };
-    change(&mut config);
-    config
-}
-
-#[test]
-fn a_runner_that_already_runs_is_opened_with_no_xcode() {
-    let runner = Runner::start(|_, _| Answer::Json(ping()));
-    let mut opened = IosXctest::default().open(&remote(runner.port, |_| {}), &Claim::on_nothing(), &call(5000)).unwrap();
-    assert_eq!((opened.device.id.as_str(), opened.device.kind, opened.scale), ("cloud-phone", DeviceKind::Device, 3.0));
-    let install = AppInstallParams { path: "/tmp/a.ipa".into(), bundle_id: None, reinstall: false };
-    assert_eq!(opened.session.install_app(&install, &call(5000)).unwrap_err().code, DriverErrorCode::UnsupportedCapability);
-}
-
-#[test]
-fn a_runner_address_that_could_not_work_is_refused_before_it_is_tried() {
-    let refused = |change: fn(&mut DeviceSessionConfig)| match IosXctest::default().open(&remote(4711, change), &Claim::on_nothing(), &call(5000)) {
-        Err(failure) => failure.code,
-        Ok(_) => panic!("it opened"),
-    };
-    for change in [
-        (|config: &mut DeviceSessionConfig| config.runner.as_mut().unwrap().host = "http://phone".into()) as fn(&mut DeviceSessionConfig),
-        |config| config.runner.as_mut().unwrap().port = 0,
-        |config| config.runner.as_mut().unwrap().token = "a\r\nX-Header: b".into(),
-        |config| config.signing_team = Some("ABCDE12345".into()),
-    ] {
-        assert_eq!(refused(change), DriverErrorCode::InvalidConfig);
-    }
+    assert_eq!((speaks(2), speaks(3)), (Ok(3.0), Err(DriverErrorCode::InvalidConfig)));
 }
 
 /// A screen of one window with these rows in it.
@@ -820,7 +731,7 @@ fn a_runner_that_is_started_again_brings_back_only_an_app_that_was_not_left() {
         });
         let next = Runner::start(|request, _| shows(false)(request));
         let (mac, started) = (Arc::new(Mac::default()), next.link());
-        let mut session = Session::new(link, Some((mac.clone(), Box::new(move |_| Ok(started.clone())))));
+        let mut session = Session::new(link, 3.0, mac.clone(), Box::new(move |_| Ok(started.clone())));
         let open = AppOpenParams { bundle_id: Some(APP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
         session.open_app(&open, &call(5000)).unwrap();
         leave(&mut session).unwrap();
