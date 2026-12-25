@@ -637,7 +637,11 @@ export class StepTraceSession {
       totalActions: outcome.total,
       entry: this.keyHash,
     };
-    return { status: 'passed', summary: replaySummary(outcome.executed, trace.summary) };
+    return { status: 'passed', summary: replaySummary(outcome.executed, this.reusableSummary(trace.summary)) };
+  }
+
+  private reusableSummary(summary: string | undefined): string {
+    return (this.options.templates.length === 0 ? summary : undefined) ?? 'step passed';
   }
 
   private handOff(outcome: ReplayOutcome, stopReason: HandOffReason, detail: string | undefined): void {
@@ -684,7 +688,7 @@ export class StepTraceSession {
       executor: this.options.executor,
       recordedFor: this.claim.step,
       ...(recordedBy === undefined ? {} : { recordedBy }),
-      summary: verdictSummary ?? 'step passed',
+      summary: this.reusableSummary(verdictSummary),
       ...(this.startPath === undefined ? {} : { startPath: this.startPath }),
       ...(endPath === undefined ? {} : { endPath }),
       verify: checks,
