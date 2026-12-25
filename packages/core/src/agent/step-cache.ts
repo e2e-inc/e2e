@@ -138,7 +138,7 @@ export class StepTraceSession {
   private locked = false;
 
   private correctingVerdict = false;
-  private offeredChecks = false;
+  private tookChecksAsSent = false;
 
   get verifyOnly(): boolean {
     return this.correctingVerdict || ((this.edited || this.consumedReplay) && this.info?.reason === 'end-mismatch');
@@ -265,12 +265,12 @@ export class StepTraceSession {
   }
 
   recordChecks(proposal: unknown): readonly ReplayCheck[] | string {
-    this.offeredChecks = true;
+    this.tookChecksAsSent = true;
     const screen = this.host.latest?.();
     if (screen?.kind !== 'semantic' || !this.startNodes || !this.host.traceEligible) return [];
     const nodes = redactNodesAgain(screen.nodes, this.redaction);
     const parents = parentsOf(nodes);
-    const checks = Array.isArray(proposal) ? readChecks(proposal.map((item: unknown) => {
+    const located = Array.isArray(proposal) ? proposal.map((item: unknown) => {
       if (!isPlainObject(item) || !('node' in item)) return item;
       const { node: id, check, expected, ...extra } = item;
       if (typeof id !== 'string' || Object.keys(extra).length || check === 'count' || check === 'hidden') return undefined;
@@ -279,13 +279,17 @@ export class StepTraceSession {
       if (node.inputPurpose && node.inputPurpose !== 'none') return undefined;
       const locator = resultLocator(node, check, nodes, parents);
       return locator && { ...locator, check, ...(expected === undefined ? {} : { expected }) };
-    }), { exempt: this.exempt }) : undefined;
+    }) : undefined;
     const kept = !!this.recorder?.recordedCount && this.recorder.keepsChecks;
-    const contradicted = kept || !checks ? undefined : contradictedCheck(checks, [...nodes.values()]);
+    const contradicted = kept
+      ? undefined
+      : contradictedCheck((located ?? []).map((item) => readChecks([item], { exempt: this.exempt })?.[0]), [...nodes.values()]);
     if (!kept && !contradicted) return [];
+    this.tookChecksAsSent = false;
     this.correctingVerdict = true;
     if (contradicted) return contradicted;
-    if (!Array.isArray(proposal)) return 'Invalid verify list';
+    if (!located) return 'Invalid verify list';
+    const checks = readChecks(located, { exempt: this.exempt });
     if (!checks) return 'Invalid check or missing, ambiguous or sensitive node in verify';
     const verified = this.resultChecks(checks, screen.path, nodes);
     if (typeof verified === 'string') return verified;
@@ -677,7 +681,7 @@ export class StepTraceSession {
     };
     if (this.unconfirmedAction) return noChange('the engine could not confirm an action, so the recording may be incomplete');
     const { keepsChecks } = recorder;
-    if (!verify?.length && (keepsChecks || !this.offeredChecks)) return noChange('the agent returned no valid replay checks');
+    if (!verify?.length && (keepsChecks || !this.tookChecksAsSent)) return noChange('the agent returned no valid replay checks');
     const kept = keepsChecks ? verify : undefined;
     const latest = this.host.latest?.();
     const observation = await probeScreen(this.host, 'held-still');

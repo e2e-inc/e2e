@@ -298,8 +298,11 @@ export function unrelatedHeading(
   });
 }
 
-export function contradictedCheck(checks: readonly ReplayCheck[], nodes: readonly RedactedNode[]): string | undefined {
-  const index = checks.findIndex((check) => evaluate(check, nodes, true) === false);
+export function contradictedCheck(checks: readonly (ReplayCheck | undefined)[], nodes: readonly RedactedNode[]): string | undefined {
+  const index = checks.findIndex((check) => {
+    if (check?.check === 'visible') return candidates(check, nodes)?.length === 0;
+    return check !== undefined && evaluate(check, nodes, true) === false;
+  });
   return index === -1 ? undefined : `check ${index + 1} (${checks[index]!.check}) failed`;
 }
 

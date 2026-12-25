@@ -555,7 +555,8 @@ describe('StepTraceSession', () => {
   });
 
   it('takes checks the recording cannot keep as sent unless the screen contradicts one, and only asks for a correction it could save', async () => {
-    const pay: SemanticNode = { ref: { id: 'pay', revision: 'r1' }, role: 'button', name: 'Pay' };
+    const pay: SemanticNode = { ref: { id: 'pay', revision: 'r1' }, role: 'button', name: 'Pay invoice', text: 'Pay' };
+    const payShown = { role: 'button', name: 'Pay invoice', check: 'visible' };
     const unknownNode = [{ node: 'gone', check: 'exact', expected: 'saved' }];
     const open = async () => {
       const cache = fakeContext(noEntry.store.read);
@@ -573,20 +574,19 @@ describe('StepTraceSession', () => {
     expect(typeof saveable.session.recordChecks(unknownNode)).toBe('string');
     expect(saveable.session.verifyOnly).toBe(true);
 
-    const notShown = [{ ...savedCheck, expected: 'paid' }];
+    const notShown = { ...savedCheck, expected: 'paid' };
     const untouched = await open();
     await untouched.look();
-    expect(untouched.session.recordChecks(unknownNode)).toEqual([]);
-    expect(untouched.session.recordChecks([savedCheck])).toEqual([]);
+    expect(untouched.session.recordChecks([...unknownNode, savedCheck, payShown])).toEqual([]);
     expect(untouched.session.verifyOnly).toBe(false);
-    expect(typeof untouched.session.recordChecks(notShown)).toBe('string');
+    expect(untouched.session.recordChecks([...unknownNode, notShown])).toBe('check 2 (exact) failed');
     expect(untouched.session.verifyOnly).toBe(true);
 
     const cutOff = await open();
     tap(cutOff.session);
     cutOff.screen.complete = false;
     await cutOff.look();
-    expect(cutOff.session.recordChecks(notShown)).toEqual([]);
+    expect(cutOff.session.recordChecks([notShown])).toEqual([]);
     expect(cutOff.session.verifyOnly).toBe(false);
 
     const gap = await open();
@@ -603,6 +603,14 @@ describe('StepTraceSession', () => {
     noChecksSent.session.recordGap('read_inbox');
     await noChecksSent.session.conclude('passed', 'paid');
     expect(noChecksSent.cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
+
+    const disproved = await open();
+    tap(disproved.session);
+    disproved.session.recordGap('read_inbox');
+    await disproved.look();
+    expect(typeof disproved.session.recordChecks([notShown])).toBe('string');
+    await disproved.session.conclude('passed', 'paid');
+    expect(disproved.cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
   });
 
   it.each(['/home', '/billing'])('does not save a result already showing before the final action from %s', async (start) => {
