@@ -217,7 +217,8 @@ model calls:
 2. **Replay each recorded action** using the target saved in the recording.
    e2e waits for controls to appear and stops if a match is ambiguous.
 3. **Run the replay checks.** If the result already shows before the next
-   action, e2e stops before dispatching it. An alert seen during recording can appear again before the same action. A new or changed alert stops replay. After the final action, every check must pass.
+   action, e2e stops before dispatching it. The last action still runs when
+   it acts inside an element a `hidden` check names that is still on screen. An alert seen during recording can appear again before the same action. A new or changed alert stops replay. After the final action, every check must pass.
 4. **Finish with zero model calls**, or hand off to the live agent with a
    summary of what already ran.
 
