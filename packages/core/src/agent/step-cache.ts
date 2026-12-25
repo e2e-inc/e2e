@@ -1,4 +1,4 @@
-import { actsInHidden, alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, showsHidden, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
+import { actsInHidden, alertDigest, bindRowChecks, checkFailure, checksHold, dropLostScope, matchesPattern, readChecks, type ReplayCheck, type RowTap, showsHidden, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
@@ -282,7 +282,9 @@ export class StepTraceSession {
       if (!shown || !node || node.states?.hidden || node.states?.secure) return undefined;
       if (node.inputPurpose && node.inputPurpose !== 'none') return undefined;
       const locator = resultLocator(node, check, shown, shown === nodes ? parents : parentsOf(shown));
-      return locator && { ...locator, check, ...(expected === undefined ? {} : { expected }) };
+      if (!locator) return undefined;
+      const named = check === 'hidden' ? dropLostScope({ ...locator, check }, [...shown.values()], [...nodes.values()]) : { ...locator, check };
+      return { ...named, ...(expected === undefined ? {} : { expected }) };
     }), { exempt: this.exempt });
     if (!checks) return 'Invalid check or missing, ambiguous or sensitive node in verify';
     const verified = this.resultChecks(checks, screen.path, nodes);

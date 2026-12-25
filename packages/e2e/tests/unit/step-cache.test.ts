@@ -1843,23 +1843,28 @@ describe('a step that ends by dismissing a dialog', () => {
     });
   });
 
-  it('takes the closed dialog by the id it had, and refuses it while the dialog is still up', async () => {
+  it('takes the closed dialog, or a control that left with it, by the id it had, and refuses it while the dialog is still up', async () => {
     const login = button('login', 'Log in');
     const notNow = button('not-now', 'Not Now');
-    const open = [login, savedMarker, sheet, notNow];
-    for (const after of [[login, savedMarker], open]) {
-      const host = makeHost(Array<string>(4).fill('/login'), [[login], [login], open, after]);
+    const tagged = { ...notNow, testId: 'not-now' };
+    for (const [dialog, dismiss, named, stays, expected] of [
+      [sheet, notNow, 'sheet', false, verify],
+      [sheet, notNow, 'sheet', true, 'check 2 (hidden) failed'],
+      [{ ...sheetWith(tagged), testId: 'sheet' }, tagged, 'not-now', false, [savedCheck, { testId: 'not-now', check: 'hidden' }]],
+    ] as const) {
+      const open = [login, savedMarker, dialog, dismiss];
+      const host = makeHost(Array<string>(4).fill('/login'), [[login], [login], open, stays ? open : [login, savedMarker]]);
       let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
       const session = makeSession(fakeContext(noEntry.store.read), { ...host, latest: () => latest });
       await session.begin();
-      for (const tapped of [login, notNow]) {
+      for (const tapped of [login, dismiss]) {
         latest = await host.observe('raw');
         session.beforeDispatch();
         session.record({ name: 'tap', node: redacted(tapped) });
       }
       latest = await host.observe('raw');
-      const checks = session.recordChecks([{ node: 'm1', check: 'exact', expected: 'saved' }, { node: 'sheet', check: 'hidden' }]);
-      expect(checks).toEqual(after === open ? 'check 2 (hidden) failed' : verify);
+      const checks = session.recordChecks([{ node: 'm1', check: 'exact', expected: 'saved' }, { node: named, check: 'hidden' }]);
+      expect(checks, `${named} ${stays ? 'stays' : 'left'}`).toEqual(expected);
     }
   });
 });
