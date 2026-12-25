@@ -55,6 +55,9 @@ describe('withoutSentenceStop', () => {
     ['the full stop after a value that ends in a symbol', 'Set the discount to 20%.', '20%.', '20%'],
     ['the full stop after a value a longer one starts with', 'Enter the username alex. Enter the email alex.smith@example.com.', 'alex.', 'alex'],
     ['a full stop the goal leaves outside the quotes', 'Set the company name to "Acme Inc".', 'Acme Inc.', 'Acme Inc'],
+    ['the full stop after a domain with a one-letter name', 'Set the website to X.com.', 'X.com.', 'X.com'],
+    ['the full stop after a dotted name', 'Log in as John.Doe.', 'John.Doe.', 'John.Doe'],
+    ['the full stop after an initial and a five-letter surname', 'Log in as J.Smith.', 'J.Smith.', 'J.Smith'],
   ])('drops %s', (_name, instruction, answer, typed) => {
     expect(withoutSentenceStop({ instruction, params: undefined }, answer)).toBe(typed);
   });
@@ -63,6 +66,8 @@ describe('withoutSentenceStop', () => {
     ['a value the sentence goes on after', 'Type approx. into the notes field.', undefined, 'approx.'],
     ['an abbreviation', 'Set the street to 123 Main St.', undefined, '123 Main St.'],
     ['spaced initials', 'Set the initials to J. D.', undefined, 'J. D.'],
+    ['a dotted abbreviation that ends in an initial', 'Set the degree field to Ph.D.', undefined, 'Ph.D.'],
+    ['a dotted abbreviation that starts with an initial', 'Set the degree field to D.Phil.', undefined, 'D.Phil.'],
     ['a sentence the goal asks to end with one', 'Type this sentence, including the final period: The order shipped.', undefined, 'The order shipped.'],
     ['a value the goal does not spell out', 'Reply with a short greeting.', undefined, 'Hello there.'],
     ['a word the goal uses without a full stop', 'Reply to the Thanks message with a short thank you', undefined, 'Thanks.'],
