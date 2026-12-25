@@ -84,7 +84,7 @@ export interface ReplayOutcome {
   readonly uncertainAction?: string;
   readonly stoppedMidAction?: true;
   readonly derived?: DerivedReason;
-  readonly toolStop?: { readonly tool: string; readonly kind: 'changed' | 'threw' | 'uncacheable' | 'gap' };
+  readonly toolStop?: { readonly tool: string; readonly kind: 'changed' | 'threw' | 'uncacheable' | 'gap' | 'derived' };
   readonly stoppedAt?: ReplayStop;
 }
 
@@ -100,7 +100,7 @@ interface ScrolledList {
 }
 
 type PlannedCall =
-  | { readonly kind: 'gap'; readonly derived?: DerivedReason; readonly tool?: string }
+  | { readonly kind: 'gap'; readonly derived?: DerivedReason; readonly toolStop?: NonNullable<ReplayOutcome['toolStop']> }
   | {
       readonly kind: 'targeted';
       readonly descriptor: TraceTargetDescriptor;
@@ -143,8 +143,8 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
   }
   switch (action.name) {
     case 'tool': {
-      const tool = gapTool(action);
-      return { kind: 'gap', ...(action.derived === undefined ? {} : { derived: action.derived }), ...(tool === undefined ? {} : { tool }) };
+      const toolStop = gapTool(action);
+      return { kind: 'gap', ...(action.derived === undefined ? {} : { derived: action.derived }), ...(toolStop === undefined ? {} : { toolStop }) };
     }
     case 'check':
       return { kind: 'targeted', descriptor: action.target, invoke: (t) => actions.check(t, action.checked) };
@@ -303,7 +303,7 @@ export async function replayTrace(
       return {
         ...stop('gap'),
         ...(planned.derived === undefined ? {} : { derived: planned.derived }),
-        ...(planned.tool === undefined ? {} : { toolStop: { tool: planned.tool, kind: 'gap' } }),
+        ...(planned.toolStop === undefined ? {} : { toolStop: planned.toolStop }),
       };
     }
     let repeated = 0;
