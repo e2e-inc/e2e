@@ -105,10 +105,11 @@ export interface TraceTargetDescriptor {
   readonly position?: TracePosition;
   /**
    * Set with `position` when the step names texts (the "Two" in "delete
-   * card Two") shown between the twin before this one and this one. Replay
-   * takes the control at the recorded place only while all of them are
-   * still there and no other twin shows them all, so twins that changed
-   * places diverge instead of acting on the other one.
+   * card Two") shown between the twin before this one and this one, in the
+   * order they are shown. Replay takes the control at the recorded place
+   * only while it is the one twin that still shows them, and those of
+   * `before`, in that order, so twins that changed places diverge instead
+   * of acting on the other one.
    */
   readonly after?: readonly string[];
   /** The same for texts shown between this twin and the next one, such as a title that follows its play button. */

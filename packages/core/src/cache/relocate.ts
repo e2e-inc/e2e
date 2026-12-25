@@ -371,7 +371,12 @@ export function describePosition(
   return index === -1 ? undefined : { index, of: ids.length };
 }
 
-function textsBetween(ids: readonly string[], nodes: ReadonlyMap<string, RedactedNode>): { readonly order: readonly string[]; readonly gaps: readonly (readonly string[])[] } {
+interface Sides {
+  readonly after: readonly string[];
+  readonly before: readonly string[];
+}
+
+function textsAround(ids: readonly string[], nodes: ReadonlyMap<string, RedactedNode>): ReadonlyMap<string, Sides> {
   const twins = new Set(ids);
   const order: string[] = [];
   const gaps: string[][] = [[]];
@@ -387,12 +392,21 @@ function textsBetween(ids: readonly string[], nodes: ReadonlyMap<string, Redacte
   const [first = [], ...between] = gaps;
   const last = between.pop() ?? [];
   const reach = Math.max(0, ...between.map((gap) => gap.length));
-  return { order, gaps: [first.slice(Math.max(0, first.length - reach)), ...between, last.slice(0, reach)] };
+  const reached = [first.slice(Math.max(0, first.length - reach)), ...between, last.slice(0, reach)];
+  return new Map(order.map((id, twin) => [id, { after: reached[twin] ?? [], before: reached[twin + 1] ?? [] }]));
 }
 
-function tellsApart(gaps: readonly (readonly string[])[], side: number, texts: readonly string[]): boolean {
-  const holds = (gap: readonly string[] | undefined) => gap !== undefined && texts.every((text) => gap.includes(text));
-  return holds(gaps[side]) && gaps.filter(holds).length === 1;
+function inOrder(shown: readonly string[], texts: readonly string[] | undefined): boolean {
+  let from = 0;
+  return (texts ?? []).every((text) => {
+    from = shown.indexOf(text, from) + 1;
+    return from > 0;
+  });
+}
+
+function tellsApart(around: ReadonlyMap<string, Sides>, id: string, beside: Pick<Placement, 'after' | 'before'>): boolean {
+  const shows = (sides: Sides | undefined) => sides !== undefined && inOrder(sides.after, beside.after) && inOrder(sides.before, beside.before);
+  return shows(around.get(id)) && [...around.values()].filter(shows).length === 1;
 }
 
 function staysBeside(
@@ -401,11 +415,8 @@ function staysBeside(
   matches: readonly string[],
   nodes: ReadonlyMap<string, RedactedNode>,
 ): boolean {
-  const { after, before } = descriptor;
-  if (after === undefined && before === undefined) return true;
-  const { order, gaps } = textsBetween(matches, nodes);
-  const at = order.indexOf(id);
-  return at !== -1 && (after === undefined || tellsApart(gaps, at, after)) && (before === undefined || tellsApart(gaps, at + 1, before));
+  if (descriptor.after === undefined && descriptor.before === undefined) return true;
+  return tellsApart(textsAround(matches, nodes), id, descriptor);
 }
 
 export function describeNeighbors(
@@ -414,15 +425,13 @@ export function describeNeighbors(
   nodes: ReadonlyMap<string, RedactedNode>,
   named: (text: string) => boolean,
 ): Pick<Placement, 'after' | 'before'> {
-  const { order, gaps } = textsBetween(twinsOf(node, within, nodes), nodes);
-  const at = order.indexOf(node.ref.id);
-  if (at === -1 || order.length < 2) return {};
+  const around = textsAround(twinsOf(node, within, nodes), nodes);
+  const mine = around.get(node.ref.id);
+  if (mine === undefined) return {};
   const label = collapseText(ownLabel(node) ?? '');
-  const told = (side: number, nearest: (texts: readonly string[]) => readonly string[]) => {
-    const texts = nearest([...new Set(gaps[side]?.filter((text) => text !== label && named(text)))]);
-    return texts.length > 0 && tellsApart(gaps, side, texts) ? texts : undefined;
-  };
-  const after = told(at, (texts) => texts.slice(-MAX_TRACE_NEIGHBOR_TEXTS));
-  const before = told(at + 1, (texts) => texts.slice(0, MAX_TRACE_NEIGHBOR_TEXTS));
-  return { ...(after === undefined ? {} : { after }), ...(before === undefined ? {} : { before }) };
+  const told = (texts: readonly string[]) => [...new Set(texts.filter((text) => text !== label && named(text)))];
+  const after = told(mine.after).slice(-MAX_TRACE_NEIGHBOR_TEXTS);
+  const before = told(mine.before).slice(0, MAX_TRACE_NEIGHBOR_TEXTS);
+  const beside = { ...(after.length === 0 ? {} : { after }), ...(before.length === 0 ? {} : { before }) };
+  return tellsApart(around, node.ref.id, beside) ? beside : {};
 }
