@@ -62,7 +62,7 @@ interface InFlight {
 }
 
 interface RedirectHeaders {
-  readonly method: string;
+  readonly dropOnGet: readonly string[];
   readonly headers: HeadersMap;
   readonly configured: HeadersMap | undefined;
   readonly replace: boolean;
@@ -358,11 +358,13 @@ function browserOwned(name: string): boolean {
   return BROWSER_HEADERS.has(name) || /^(?:proxy-|sec-|:)/.test(name);
 }
 
+const BODY_HEADERS = ['content-type', 'content-encoding', 'content-language', 'content-location'];
+
 function redirectHeaders(request: WebRequest, replay: RedirectHeaders): HeadersMap {
   const kept = replay.browserAuthorization && request.headers['authorization'] !== undefined ? { authorization: request.headers['authorization'] } : {};
   const headers: Record<string, string> = { ...(replay.replace ? kept : request.headers), ...replay.headers };
-  if (request.method === 'GET' && replay.method !== 'GET') {
-    for (const name of ['content-type', 'content-encoding', 'content-language', 'content-location']) delete headers[name];
+  if (request.method === 'GET') {
+    for (const name of replay.dropOnGet) delete headers[name];
   }
   return continueHeaders(request, { ...headers, ...replay.configured });
 }
@@ -952,7 +954,9 @@ export class CdpNetworkManager {
         const overrides = { ...lowercaseNames(given ?? {}) };
         const passedThrough = overrides['authorization'] !== undefined && overrides['authorization'] === request.headers['authorization'];
         if (passedThrough) delete overrides['authorization'];
-        state.redirects.set(networkId, { method: changes.method ?? request.method, headers: overrides, configured, replace: given !== undefined, browserAuthorization: passedThrough });
+        const dropOnGet = (changes.method ?? request.method) === 'GET' ? [] : BODY_HEADERS.filter((name) =>
+          overrides[name] === undefined || overrides[name] === request.headers[name]);
+        state.redirects.set(networkId, { dropOnGet, headers: overrides, configured, replace: given !== undefined, browserAuthorization: passedThrough });
       }
       await session.send('Fetch.continueRequest', {
         requestId, ...changes,
@@ -1008,7 +1012,9 @@ export class CdpNetworkManager {
           const parsed = parseFulfill(response, this.settings.projectPath);
           if (networkId && parsed.status >= 300 && parsed.status < 400) {
             const configured = this.configured(request.url);
-            if (configured !== undefined) state.redirects.set(networkId, { method: request.method, headers: {}, configured, replace: false });
+            if (configured !== undefined) {
+              state.redirects.set(networkId, { dropOnGet: request.method === 'GET' ? [] : BODY_HEADERS, headers: {}, configured, replace: false });
+            }
           }
           return fulfill(session, requestId, interception, parsed);
         }),

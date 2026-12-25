@@ -265,6 +265,11 @@ of Firefox or WebKit, or another compatible browser such as
 web({ connect: { cdpEndpoint: async () => 'ws://127.0.0.1:9222' } });
 ```
 
+A remote WebKit build must support named isolated worlds and pass closed
+shadow roots from the page to the isolated world through
+`FocusEvent.relatedTarget`. Locators and password masking rely on this.
+Installing WebKit locally does not update a remote endpoint.
+
 `reconnectEndpoint` opts into a persistent context; see
 [Recovering a CDP transport](#recovering-a-cdp-transport).
 
@@ -1203,6 +1208,10 @@ unless the configured headers set one. Its `body()` is decoded, while
   the allowed origins, a header equal to a configured `headers` value is
   dropped too; list the origin in [`credentialOrigins`](#credentialorigins)
   to send it.
+- When a redirect turns a POST into a GET, e2e drops unchanged
+  `Content-Type`, `Content-Encoding`, `Content-Language`, and `Content-Location`
+  headers copied from `route.request.headers`. It passes new or changed
+  values to the browser, which may still strip them.
 - A `fulfill` takes one of `json`, `body`, or `path`, or none for an empty
   body. A `body` is a string or bytes (`Buffer`, `Uint8Array`), sent as is.
   A `path` names a file relative to the project root, and its `Content-Type`

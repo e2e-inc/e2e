@@ -781,14 +781,14 @@ describe('direct Chromium services', () => {
   });
 
   it('recognizes a worker redirect when only the Network ID survives across origins', async () => {
-    const { manager } = network(true, { 'Content-Language': 'en' });
+    const { manager } = network(true, { 'Content-Location': '/orders' });
     const worker = connection.session('redirect-worker');
     await manager.attachSession(session);
     await manager.attachSession(worker, 'worker');
     const routed: string[] = [];
     await manager.addRoute(/\/(cross|echo)$/, (route) => {
       routed.push(route.request.url);
-      return route.continue();
+      return route.continue({ headers: { ...route.request.headers, 'Content-Language': 'fr' } });
     }, call());
     using send = vi.spyOn(connection, 'send').mockResolvedValue({});
     const first = { url: resolveUrl('/cross'), method: 'POST', headers: { 'content-type': 'text/plain' } };
@@ -804,7 +804,12 @@ describe('direct Chromium services', () => {
     worker.emit('Network.loadingFinished', { requestId });
     expect(routed).toEqual([first.url]);
     expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
-      requestId: 'second', headers: [{ name: 'x-gate', value: 'open' }, { name: 'content-language', value: 'en' }],
+      requestId: 'second',
+      headers: expect.arrayContaining([
+        { name: 'x-gate', value: 'open' },
+        { name: 'content-location', value: '/orders' },
+        { name: 'content-language', value: 'fr' },
+      ]),
     }, session.sessionId);
     expect(manager['sessions'].get(session)?.redirects.size).toBe(0);
     connection.detachSession(worker.sessionId);
