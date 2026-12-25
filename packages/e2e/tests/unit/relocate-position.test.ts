@@ -49,19 +49,17 @@ describe('texts the step names beside a twin', () => {
     cards.flatMap(([title, team], at) => [shown(`t${at}`, title), button(`d${at}`, 'Delete'), shown(`m${at}`, team)]);
   const refused = (candidates: string[]) => ({ kind: 'failed', failure: 'target-ambiguous', candidates, twinLeft: true });
 
-  it('are recorded on the side and in the order they are shown, when they sit as close as one twin is to the next and tell it from the others', () => {
+  it('are recorded with the labels between them and the control, when they sit as close as one twin is to the next and tell it from the others', () => {
     const cards = screen(shown('h', 'Cards'), ...titled('One', 'Two'), { ...shown('m', 'Two'), states: { hidden: true } });
     expect(describeNeighbors(cards.get('Two')!, undefined, cards, (text) => text === 'Two')).toEqual({ after: ['Two'] });
     expect(describeNeighbors(cards.get('One')!, undefined, cards, (text) => text === 'Cards')).toEqual({});
-    const badged = screen(...titled('One'), shown('n', 'New'), shown('again', 'New'), ...titled('Two'));
-    expect(describeNeighbors(badged.get('Two')!, undefined, badged, () => true)).toEqual({ after: ['New', 'Two'] });
     const tracks = screen(...captioned('One', 'Two'), shown('f', 'Footer'));
     expect(describeNeighbors(tracks.get('Two')!, undefined, tracks, (text) => text === 'Two')).toEqual({ before: ['Two'] });
     expect(describeNeighbors(tracks.get('Two')!, undefined, tracks, (text) => text === 'Footer')).toEqual({});
     const files = screen(...filed(['Engineering', 'Roadmap'], ['Sales', 'Roadmap']));
-    expect(describeNeighbors(files.get('Engineering')!, undefined, files, (text) => text !== 'Sales')).toEqual({ after: ['Engineering', 'Roadmap'], before: ['Roadmap'] });
+    expect(describeNeighbors(files.get('Engineering')!, undefined, files, (text) => text !== 'Sales')).toEqual({ after: ['Engineering', 'Roadmap'], before: [null, 'Roadmap'] });
     const labelled = screen(shown('t1', 'One'), button('p1', 'Pay'), shown('c1', 'Pay'), shown('t2', 'Two'), button('p2', 'Pay'));
-    expect(describeNeighbors(labelled.get('p1')!, undefined, labelled, () => true)).toEqual({ after: ['One'], before: ['Two'] });
+    expect(describeNeighbors(labelled.get('p1')!, undefined, labelled, () => true)).toEqual({ after: ['One'], before: [null, 'Two'] });
     const rows = screen(...[0, 1, 2].flatMap((row) => [shown(`s${row}`, 'Unpaid'), button(`p${row}`, 'Pay')]));
     expect(describeNeighbors(rows.get('p0')!, undefined, rows, () => true)).toEqual({});
     const long = 'x'.repeat(MAX_TRACE_DESCRIPTOR_CHARS + 1);
@@ -70,9 +68,10 @@ describe('texts the step names beside a twin', () => {
     const letters = (text: string) => [...text].map((letter) => shown(letter, letter));
     const crowded = screen(...letters('abcde'), button('first', 'Delete'), ...letters('fghij'), button('second', 'Delete'));
     expect(describeNeighbors(crowded.get('first')!, undefined, crowded, () => true)).toEqual({ after: ['b', 'c', 'd', 'e'], before: ['f', 'g', 'h', 'i'] });
+    expect(describeNeighbors(crowded.get('first')!, undefined, crowded, (text) => text === 'a' || text === 'j')).toEqual({});
   });
 
-  it('keep the twin at the recorded place only while it is the one twin that still shows them all, in that order, on that side', () => {
+  it('keep the twin at the recorded place only while it is the one twin that still shows them at the same place on that side', () => {
     const after = { role: 'button', name: 'Delete', position: { index: 1, of: 2 }, after: ['Two'] };
     expect(relocateDescriptor(after, screen(...titled('One', 'Two')))).toEqual({ kind: 'found', id: 'Two' });
     expect(relocateDescriptor(after, screen(...titled('Two', 'One')))).toEqual(refused(['Two', 'One']));
@@ -89,16 +88,40 @@ describe('texts the step names beside a twin', () => {
     expect(relocateDescriptor(file, screen(...filed(['Sales', 'Plan'], ['Roadmap', 'Engineering'])))).toEqual(refused(['Sales', 'Roadmap']));
     const roadmap = { ...file, after: ['Roadmap'] };
     expect(relocateDescriptor(roadmap, screen(...filed(['Engineering', 'Roadmap'], ['Sales', 'Roadmap'])))).toEqual(refused(['Engineering', 'Sales']));
+    const team = { ...file, after: ['Engineering', null] };
+    expect(relocateDescriptor(team, screen(...filed(['Sales', 'Plan'], ['Engineering', 'Roadmap'])))).toEqual({ kind: 'found', id: 'Engineering' });
+    expect(relocateDescriptor(team, screen(...filed(['Sales', 'Engineering'], ['Plan', 'Roadmap'])))).toEqual(refused(['Sales', 'Plan']));
+    expect(relocateDescriptor(team, screen(...titled('One', 'Engineering')))).toEqual(refused(['One', 'Engineering']));
   });
 
-  it('tell a twin from one whose next card lends it the same text, by both sides together', () => {
-    const teams = screen(...split(['Roadmap', 'Engineering'], ['Roadmap', 'Sales'], ['Plan', 'Engineering']));
-    const beside = describeNeighbors(teams.get('d0')!, undefined, teams, (text) => text === 'Engineering' || text === 'Roadmap');
-    expect(beside).toEqual({ after: ['Roadmap'], before: ['Engineering', 'Roadmap'] });
-    const recorded = { role: 'button', name: 'Delete', position: { index: 0, of: 3 }, ...beside };
-    expect(relocateDescriptor(recorded, teams)).toEqual({ kind: 'found', id: 'd0' });
-    const reversed = screen(...split(['Plan', 'Engineering'], ['Roadmap', 'Sales'], ['Roadmap', 'Engineering']));
-    expect(relocateDescriptor(recorded, reversed)).toEqual(refused(['d0', 'd1', 'd2']));
+  it('tell a twin from one that a neighbouring card lends the same text', () => {
+    for (const { cards, names, beside, later } of [
+      {
+        cards: split(['Roadmap', 'Engineering'], ['Roadmap', 'Sales'], ['Plan', 'Engineering']),
+        names: ['Engineering', 'Roadmap'],
+        beside: { after: ['Roadmap'], before: ['Engineering', 'Roadmap'] },
+        later: split(['Plan', 'Engineering'], ['Roadmap', 'Sales'], ['Roadmap', 'Engineering']),
+      },
+      {
+        cards: split(['Paris', 'London'], ['London', 'Rome']),
+        names: ['Paris', 'London'],
+        beside: { after: ['Paris'], before: ['London', 'London'] },
+        later: split(['Paris', 'Berlin'], ['London', 'Rome']),
+      },
+      {
+        cards: filed(['Draft', 'Published'], ['Proposal', 'Draft']),
+        names: ['Draft'],
+        beside: { after: ['Draft', null], before: [null, 'Draft'] },
+        later: filed(['Proposal', 'Draft'], ['Draft', 'Published']),
+      },
+    ]) {
+      const recording = screen(...cards);
+      const picked = [...recording.values()].find((node) => node.role === 'button');
+      expect(describeNeighbors(picked!, undefined, recording, (text) => names.includes(text))).toEqual(beside);
+      const recorded = { role: 'button', name: 'Delete', position: describePosition(picked!, undefined, recording)!, ...beside };
+      expect(relocateDescriptor(recorded, recording)).toEqual({ kind: 'found', id: picked!.ref.id });
+      expect(relocateDescriptor(recorded, screen(...later))).toMatchObject({ kind: 'failed', failure: 'target-ambiguous', twinLeft: true });
+    }
   });
 
   it('do not stand in the way of a control its own test ID still finds alone', () => {
@@ -118,10 +141,10 @@ describe('texts the step names beside a twin', () => {
   it('are left out of the recording when redaction would change any of them', () => {
     const cards = screen(button('a'), button('b'));
     const described = describeAction(
-      { name: 'tap', node: cards.get('b')!, position: { index: 1, of: 2 }, after: ['Acme', 'Team hunter2'], before: ['Billing'] },
+      { name: 'tap', node: cards.get('b')!, position: { index: 1, of: 2 }, after: ['Acme', 'Team hunter2'], before: [null, 'Billing'] },
       { redact: (text) => text.replaceAll('hunter2', '[secret]'), redactCut: (text) => text },
     );
-    expect(described.target).toEqual({ role: 'button', name: 'Set up', position: { index: 1, of: 2 }, before: ['Billing'] });
+    expect(described.target).toEqual({ role: 'button', name: 'Set up', position: { index: 1, of: 2 }, before: [null, 'Billing'] });
   });
 });
 
@@ -195,7 +218,7 @@ describe('relocation with a recorded position', () => {
         {
           name: 'tap',
           summary: 'tap button "Set up" (2 of 3)',
-          target: { role: 'button', name: 'Set up', position: { index: 1, of: 3 }, after: ['Billing'], before: ['Usage'] },
+          target: { role: 'button', name: 'Set up', position: { index: 1, of: 3 }, after: ['Billing', null], before: ['Usage'] },
         },
       ],
       verify: [{ text: 'Saved', check: 'visible' }],
@@ -205,16 +228,17 @@ describe('relocation with a recorded position', () => {
     };
     const stored = JSON.parse(JSON.stringify(buildTraceEntry(payload)));
     expect(readTraceEntry(stored)?.payload.actions[0]).toMatchObject({
-      target: { position: { index: 1, of: 3 }, after: ['Billing'], before: ['Usage'] },
+      target: { position: { index: 1, of: 3 }, after: ['Billing', null], before: ['Usage'] },
     });
     for (const position of [{ index: 3, of: 3 }, { index: -1, of: 3 }, { index: 0, of: 0 }, { index: '1', of: 3 }, 'second', { index: 0, of: 1 }, undefined]) {
       const broken = JSON.parse(JSON.stringify(stored));
       broken.payload.actions[0].target.position = position;
       expect(readTraceEntry(broken)).toBeUndefined();
     }
-    for (const before of ['Usage', [], ['Usage', 7], Array.from({ length: MAX_TRACE_NEIGHBOR_TEXTS + 1 }, (_, index) => `Usage ${index}`)]) {
+    const tooMany = Array.from({ length: MAX_TRACE_NEIGHBOR_TEXTS + 1 }, (_, index) => `Usage ${index}`);
+    for (const [side, texts] of [['before', 'Usage'], ['before', []], ['before', ['Usage', 7]], ['before', tooMany], ['before', ['Usage', null]], ['after', [null, 'Billing']]] as const) {
       const broken = JSON.parse(JSON.stringify(stored));
-      broken.payload.actions[0].target.before = before;
+      broken.payload.actions[0].target[side] = texts;
       expect(readTraceEntry(broken)).toBeUndefined();
     }
   });

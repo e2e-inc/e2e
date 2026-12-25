@@ -104,16 +104,17 @@ export interface TraceTargetDescriptor {
    */
   readonly position?: TracePosition;
   /**
-   * Set with `position` when the step names texts (the "Two" in "delete
-   * card Two") shown between the twin before this one and this one, in the
-   * order they are shown. Replay takes the control at the recorded place
-   * only while it is the one twin that still shows them, and those of
-   * `before`, in that order, so twins that changed places diverge instead
-   * of acting on the other one.
+   * Set with `position` when the step names a text (the "Two" in "delete
+   * card Two") among the labels shown right before this control: those
+   * labels, from the farthest one the step names up to the control, with
+   * `null` for a label it does not name. Replay takes the control at the
+   * recorded place only while it is the one twin that still shows them
+   * there, and those of `before`, so twins that changed places diverge
+   * instead of acting on the other one.
    */
-  readonly after?: readonly string[];
-  /** The same for texts shown between this twin and the next one, such as a title that follows its play button. */
-  readonly before?: readonly string[];
+  readonly after?: readonly (string | null)[];
+  /** The same for the labels shown right after this control, up to the farthest one the step names, such as a title that follows its play button. */
+  readonly before?: readonly (string | null)[];
   /**
    * Set only on a target recorded by its test id when its other fields
    * matched other controls too (one "Set up" per integration, each with its

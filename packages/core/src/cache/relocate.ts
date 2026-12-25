@@ -387,7 +387,7 @@ function textsAround(ids: readonly string[], nodes: ReadonlyMap<string, Redacted
       continue;
     }
     const text = node.states?.hidden ? '' : collapseText(ownLabel(node) ?? '');
-    if (text !== '' && text.length <= MAX_TRACE_DESCRIPTOR_CHARS) gaps.at(-1)?.push(text);
+    if (text !== '') gaps.at(-1)?.push(text);
   }
   const [first = [], ...between] = gaps;
   const last = between.pop() ?? [];
@@ -396,16 +396,15 @@ function textsAround(ids: readonly string[], nodes: ReadonlyMap<string, Redacted
   return new Map(order.map((id, twin) => [id, { after: reached[twin] ?? [], before: reached[twin + 1] ?? [] }]));
 }
 
-function inOrder(shown: readonly string[], texts: readonly string[] | undefined): boolean {
-  let from = 0;
-  return (texts ?? []).every((text) => {
-    from = shown.indexOf(text, from) + 1;
-    return from > 0;
-  });
-}
+type Beside = Pick<Placement, 'after' | 'before'>;
 
-function tellsApart(around: ReadonlyMap<string, Sides>, id: string, beside: Pick<Placement, 'after' | 'before'>): boolean {
-  const shows = (sides: Sides | undefined) => sides !== undefined && inOrder(sides.after, beside.after) && inOrder(sides.before, beside.before);
+function tellsApart(around: ReadonlyMap<string, Sides>, id: string, beside: Beside): boolean {
+  const holds = (recorded: Beside['after'], labels: readonly string[]) =>
+    recorded === undefined || (labels.length === recorded.length && recorded.every((text, at) => text === null || text === labels[at]));
+  const shows = (sides: Sides | undefined) =>
+    sides !== undefined &&
+    holds(beside.after, sides.after.slice(Math.max(0, sides.after.length - (beside.after?.length ?? 0)))) &&
+    holds(beside.before, sides.before.slice(0, beside.before?.length ?? 0));
   return shows(around.get(id)) && [...around.values()].filter(shows).length === 1;
 }
 
@@ -424,14 +423,17 @@ export function describeNeighbors(
   within: string | undefined,
   nodes: ReadonlyMap<string, RedactedNode>,
   named: (text: string) => boolean,
-): Pick<Placement, 'after' | 'before'> {
+): Beside {
   const around = textsAround(twinsOf(node, within, nodes), nodes);
   const mine = around.get(node.ref.id);
   if (mine === undefined) return {};
   const label = collapseText(ownLabel(node) ?? '');
-  const told = (texts: readonly string[]) => [...new Set(texts.filter((text) => text !== label && named(text)))];
-  const after = told(mine.after).slice(-MAX_TRACE_NEIGHBOR_TEXTS);
-  const before = told(mine.before).slice(0, MAX_TRACE_NEIGHBOR_TEXTS);
+  const toFarthestNamed = (nearestFirst: readonly string[]) => {
+    const told = nearestFirst.slice(0, MAX_TRACE_NEIGHBOR_TEXTS).map((text) => (text !== label && text.length <= MAX_TRACE_DESCRIPTOR_CHARS && named(text) ? text : null));
+    return told.slice(0, told.findLastIndex((text) => text !== null) + 1);
+  };
+  const after = toFarthestNamed(mine.after.toReversed()).toReversed();
+  const before = toFarthestNamed(mine.before);
   const beside = { ...(after.length === 0 ? {} : { after }), ...(before.length === 0 ? {} : { before }) };
   return tellsApart(around, node.ref.id, beside) ? beside : {};
 }

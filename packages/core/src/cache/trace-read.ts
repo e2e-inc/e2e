@@ -349,7 +349,7 @@ function readObject(document: unknown): Record<string, unknown> | undefined {
 function readDescriptor(document: unknown): TraceTargetDescriptor | undefined {
   const raw = readObject(document);
   if (raw === undefined) return undefined;
-  const descriptor: Record<string, string | true | TracePosition | readonly string[]> = {};
+  const descriptor: Record<string, string | true | TracePosition | readonly (string | null)[]> = {};
   for (const field of DESCRIPTOR_FIELDS) {
     const value = raw[field];
     if (value === undefined) continue;
@@ -369,7 +369,7 @@ function readDescriptor(document: unknown): TraceTargetDescriptor | undefined {
   for (const side of ['after', 'before'] as const) {
     if (raw[side] === undefined) continue;
     const texts = readNeighborTexts(raw[side]);
-    if (texts === undefined || twins < 2) return undefined;
+    if (texts === undefined || twins < 2 || texts.at(side === 'after' ? 0 : -1) === null) return undefined;
     descriptor[side] = texts;
   }
   if (raw['twinsWithoutTestId'] !== undefined) {
@@ -383,9 +383,9 @@ function readDescriptor(document: unknown): TraceTargetDescriptor | undefined {
   return descriptor;
 }
 
-function readNeighborTexts(value: unknown): readonly string[] | undefined {
+function readNeighborTexts(value: unknown): readonly (string | null)[] | undefined {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_TRACE_NEIGHBOR_TEXTS) return undefined;
-  return each(value, (text) => readBoundedText(text, MAX_TRACE_DESCRIPTOR_CHARS));
+  return each(value, (text) => (text === null ? null : readBoundedText(text, MAX_TRACE_DESCRIPTOR_CHARS)));
 }
 
 function readPosition(document: unknown): TracePosition | undefined {
