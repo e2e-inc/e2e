@@ -37,6 +37,12 @@ mod worker;
 #[derive(Default)]
 pub struct IosSim {}
 
+/// A simulator's id is a UUID, and a phone's never is.
+pub fn is_simulator(udid: &str) -> bool {
+    let parts: Vec<usize> = udid.split('-').map(str::len).collect();
+    parts == [8, 4, 4, 4, 12] && udid.chars().all(|char| char.is_ascii_hexdigit() || char == '-')
+}
+
 #[cfg(target_os = "macos")]
 impl MobileBackend for IosSim {
     fn list_devices(&self, call: &Call) -> Outcome<Vec<DeviceInfo>> {

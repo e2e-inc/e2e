@@ -112,20 +112,38 @@ fn changed(shown: &str, text: &str) -> Kept<'static> {
         // An app may show capitals small, but none turns `@` into `2`.
         return if changed.iter().all(|(_, typed)| typed.is_alphabetic()) { Kept::Unsure } else { Kept::Part };
     }
+    if has_other_keys(shown, text) {
+        return Kept::Part;
+    }
     // The spaces and signs are the app's own, and it leaves out no letter or digit of the text.
     let (shown, text) = (letters_and_digits(shown), letters_and_digits(text));
     let folded = |shown: char, typed: char| shown.to_lowercase().eq(typed.to_lowercase());
     match picked(shown.iter().copied(), text.iter().copied(), folded) {
         Some(changed) if shown.len() < text.len() || changed.iter().any(|(_, typed)| typed.is_uppercase()) => Kept::Unsure,
-        // All of it, or a text of the app's own, such as another way to write a date.
-        _ => Kept::Whole,
+        Some(_) => Kept::Whole,
+        // A number or a date has more than one way to write it. Other text the app only adds to.
+        None if !text.iter().any(|char| char.is_alphabetic()) || picked(text.into_iter(), shown.into_iter(), folded).is_some() => Kept::Whole,
+        None => Kept::Part,
     }
+}
+
+/// Whether a field shows what the keys type under another layout, key for key: `yebraß1-z` for `zebra-1/y`, or `&é"` for `123`.
+fn has_other_keys(shown: &str, text: &str) -> bool {
+    let has_digits = |text: &str| text.chars().any(char::is_numeric);
+    let has_letters = text.chars().any(char::is_alphabetic);
+    // A `*` hides what was typed.
+    let is_sign = |char: char| char.is_ascii_punctuation() && char != '*';
+    let is_other = |(shown, typed): (char, char)| {
+        shown != typed && ((is_sign(typed) && shown.is_alphabetic()) || (has_letters && !typed.is_whitespace() && is_sign(shown)))
+    };
+    let lost_digits = !has_letters && has_digits(text) && !has_digits(shown) && shown.chars().any(|char| char.is_alphabetic() || is_sign(char));
+    lost_digits || (shown.chars().count() == text.chars().count() && shown.chars().zip(text.chars()).any(is_other))
 }
 
 /// The text did not arrive whole, though it was typed slowly too.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the iOS backends ask"))]
 pub fn incomplete(label: &str) -> DriverFailure {
-    DriverFailure::engine(format!("{label}: the field kept only a part of the text, and did so again when it was typed slowly"))
+    DriverFailure::engine(format!("{label}: the field does not hold the text as it was typed, and did not when it was typed slowly either"))
         .with_hint("check what the field accepts, and fill it with that")
         .delivered()
 }
@@ -169,6 +187,29 @@ mod tests {
         for (shown, text) in [("ad", "Ada"), ("jane2shop.com", "jane@shop.com"), ("jane2shop.com", "Jane@Shop.com"), ("hi1", "Hi!"), ("a-b", "a_b")] {
             assert_eq!(kept(shown, "", text), Kept::Part, "{shown} of {text}");
         }
+    }
+
+    #[test]
+    fn the_keys_of_another_layout_are_no_form_an_app_gives_the_text() {
+        let typed = [
+            ("yebraß1-z", "zebra-1/y"),
+            ("wébrq)&!y", "zebra-1/y"),
+            ("ㅋ듁ㅁ-1/ㅛ", "zebra-1/y"),
+            ("ぜbらー1・y", "zebra-1/y"),
+            ("httpsÖ--e2e.dev", "https://e2e.dev"),
+            ("snake?case", "snake_case"),
+            ("item(", "item5"),
+            ("&é\"", "123"),
+            ("1ß2", "1-2"),
+        ];
+        for (shown, text) in typed {
+            assert_eq!(kept(shown, "", text), Kept::Part, "{shown} of {text}");
+        }
+        // What an app adds, and what it writes in its own way.
+        for (shown, text) in [("Ada Lovelace", "ada"), ("$1,000.00", "1000"), ("say “hi”", "say \"hi\""), ("hello-world", "hello world")] {
+            assert_eq!(kept(shown, "", text), Kept::Whole, "{shown} of {text}");
+        }
+        assert_eq!(kept("***", "", "a12"), Kept::Unsure, "a mask");
     }
 
     #[test]

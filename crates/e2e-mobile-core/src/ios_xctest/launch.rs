@@ -71,7 +71,7 @@ pub struct Running {
 
 impl Place {
     pub fn new(udid: &str, keys: &impl Keys) -> Outcome<Self> {
-        if simctl::is_simulator(udid) {
+        if crate::ios_sim::is_simulator(udid) {
             return Ok(Self { udid: udid.into(), signing: None });
         }
         if udid.is_empty() || !udid.chars().all(|char| char.is_ascii_alphanumeric() || char == '-') {

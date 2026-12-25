@@ -147,7 +147,8 @@ impl Secrets {
         self.may_show(field) == Some(false)
     }
 
-    fn may_show(&self, field: &Field) -> Option<bool> {
+    /// Nothing while the field is unknown.
+    pub fn may_show(&self, field: &Field) -> Option<bool> {
         self.known.get(field.key.as_ref()?).map(|secret| !secret)
     }
 

@@ -601,6 +601,20 @@ fn typing_follows_the_focus_to_the_next_field_unless_that_is_a_password() {
 }
 
 #[test]
+fn typing_waits_until_the_keyboard_knows_the_field_that_just_got_the_focus() {
+    for (next, sent) in [(SECRET, false), (PLAIN, true)] {
+        let engine = form(vec![FormField { moves_on: "ENTER", ..field("", PLAIN) }, field("", next)]);
+        let mut session = engine.session();
+        session.fill(&fill(0, "ada", false), &call(10_000)).unwrap();
+        // The keyboard still has the type of the first field when this returns.
+        session.press_key(&PressKeyParams { key: Key::Enter }, &call(10_000)).unwrap();
+        let typed = session.type_text(&TypeParams { text: "hunter2".into(), sensitive: false, key_delay_ms: None }, &call(10_000));
+        assert_eq!(typed.map_err(|failure| failure.code), if sent { Ok(()) } else { Err(DriverErrorCode::UnsupportedCapability) });
+        assert_eq!(engine.changes().iter().any(|change| change.contains("hunter2")), sent);
+    }
+}
+
+#[test]
 fn a_fill_that_the_field_cuts_short_fails_and_repeats_no_text() {
     let engine = form(vec![FormField { most: 3, ..field("", PLAIN) }]);
     let failure = engine.session().fill(&fill(0, "hunter2", false), &call(10_000)).unwrap_err();

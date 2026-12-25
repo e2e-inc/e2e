@@ -184,12 +184,13 @@ fn backends_of(platform: Platform) -> &'static [DeviceBackend] {
     }
 }
 
-/// The backend that alone can have a device of this id. An iOS one takes a look at the simulators to tell.
-fn backend_of(platform: Platform, device_id: &str) -> Option<DeviceBackend> {
+/// The backend that a device of this id opens on, by the id alone: a simulator whose runtime is gone is still no phone.
+fn backend_of(platform: Platform, device_id: &str) -> DeviceBackend {
     match platform {
-        Platform::Ios => None,
-        Platform::Android if android::is_apksim(device_id) => Some(DeviceBackend::Apksim),
-        Platform::Android => Some(DeviceBackend::Android),
+        Platform::Ios if ios_sim::is_simulator(device_id) => DeviceBackend::IosSim,
+        Platform::Ios => DeviceBackend::IosXctest,
+        Platform::Android if android::is_apksim(device_id) => DeviceBackend::Apksim,
+        Platform::Android => DeviceBackend::Android,
     }
 }
 
@@ -319,14 +320,12 @@ impl SessionManager {
     }
 
     pub fn boot_device(&self, platform: Platform, device_id: &str, ticket: &Ticket) -> Outcome<DeviceInfo> {
-        let backend = self.backend_for(platform, device_id, &ticket.call)?;
-        self.backends.get(backend).boot(device_id, &ticket.call)
+        self.backends.get(backend_of(platform, device_id)).boot(device_id, &ticket.call)
     }
 
     pub fn doctor(&self, platform: Platform, device_id: Option<&str>, ticket: &Ticket) -> Outcome<DoctorReport> {
         let mut checks = Vec::new();
-        // Simulators that cannot be listed are a problem for the checks to tell.
-        let named = device_id.and_then(|id| self.backend_for(platform, id, &ticket.call).ok());
+        let named = device_id.map(|id| backend_of(platform, id));
         for backend in backends_of(platform).iter().filter(|backend| named.is_none_or(|named| named == **backend)) {
             ticket.call.check()?;
             match self.backends.get(*backend).doctor(device_id, &ticket.call) {
@@ -345,10 +344,7 @@ impl SessionManager {
     pub fn open_session(&self, config: &DeviceSessionConfig, ticket: &Ticket) -> Outcome<SessionInfo> {
         let call = &ticket.call;
         validate(config)?;
-        let backend = match config.backend {
-            Some(backend) => backend,
-            None => self.backend_for(config.platform, &config.device_id, call)?,
-        };
+        let backend = config.backend.unwrap_or_else(|| backend_of(config.platform, &config.device_id));
         let claim = self.claim(config)?;
         call.check()?;
         let opened = guarded(call, || self.backends.get(backend).open(config, &claim, call)).unwrap_or_else(Err)?;
@@ -417,24 +413,10 @@ impl SessionManager {
         })
     }
 
-    /// An Android id says whose it is. An iOS id is a simulator's when CoreSimulator lists it, and a phone's otherwise.
-    fn backend_for(&self, platform: Platform, device_id: &str, call: &Call) -> Outcome<DeviceBackend> {
-        if let Some(backend) = backend_of(platform, device_id) {
-            return Ok(backend);
-        }
-        let simulators = match self.backends.ios_sim.list_devices(call) {
-            // Only a Mac has simulators.
-            Err(failure) if failure.code == DriverErrorCode::UnsupportedCapability => Vec::new(),
-            listed => listed?,
-        };
-        Ok(if simulators.iter().any(|device| device.id == device_id) { DeviceBackend::IosSim } else { DeviceBackend::IosXctest })
-    }
-
     /// A lock on the device's file, which the system releases when the process ends, however it ends.
     fn claim(&self, config: &DeviceSessionConfig) -> Outcome<Claim> {
         let device = &config.device_id;
-        let adb =
-            (backend_of(config.platform, device) == Some(DeviceBackend::Android)).then(|| android::Server::new(config.adb_host.as_deref(), config.adb_port));
+        let adb = (backend_of(config.platform, device) == DeviceBackend::Android).then(|| android::Server::new(config.adb_host.as_deref(), config.adb_port));
         // Two ADB servers can each have an `emulator-5554`.
         let server = adb.iter().flat_map(android::Server::qualifiers);
         let name = server.chain([device.clone()]).collect::<Vec<_>>().join("_");
@@ -464,14 +446,15 @@ fn validate(config: &DeviceSessionConfig) -> Outcome<()> {
         return Err(DriverFailure::invalid_config("adbHost and adbPort name an ADB server, which an iOS session does not use"));
     }
     let named = backend_of(config.platform, &config.device_id);
-    if named == Some(DeviceBackend::Apksim) && (config.adb_host.is_some() || config.adb_port.is_some()) {
+    if named == DeviceBackend::Apksim && (config.adb_host.is_some() || config.adb_port.is_some()) {
         return Err(DriverFailure::invalid_config("adbHost and adbPort name an ADB server, which an apksim session does not use"));
     }
     match config.backend {
         Some(backend) if !backends_of(config.platform).contains(&backend) => {
             Err(DriverFailure::invalid_config(format!("the {} backend does not drive this platform", backend_name(backend))))
         }
-        Some(backend) if named.is_some_and(|named| named != backend) => {
+        // The XCTest runner drives simulators too.
+        Some(backend) if config.platform == Platform::Android && named != backend => {
             Err(DriverFailure::invalid_config(format!("the {} backend has no device {}", backend_name(backend), config.device_id)))
         }
         _ => Ok(()),

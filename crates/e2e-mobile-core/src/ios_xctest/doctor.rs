@@ -26,7 +26,7 @@ pub fn check(device_id: Option<&str>, call: &Call) -> Outcome<Vec<DoctorCheck>> 
         Err(failure) => return Ok(vec![problem("Xcode", failure)]),
     }
     let named_phone = match device_id {
-        Some(id) if simctl::is_simulator(id) => {
+        Some(id) if crate::ios_sim::is_simulator(id) => {
             checks.push(simulator(id, call)?);
             return Ok(checks);
         }

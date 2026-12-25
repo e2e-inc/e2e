@@ -1,6 +1,6 @@
 //! Touches, keys, and text.
 
-use super::secrets::{LASTS, is_secret, kind_in};
+use super::secrets::{Ime, LASTS, is_secret, kind_in};
 use super::session::ApksimSession;
 use super::tree::{Field, Limits, Views};
 use crate::android::CLEANUP;
@@ -301,7 +301,9 @@ impl ApksimSession {
                 Some(delay) if at > 0 => call.wait(Duration::from_millis(delay.into())),
                 _ => Ok(()),
             };
-            let ready = ready.and_then(|()| if at > 0 && (after_enter || delay_ms.is_some()) { self.look_again(&mut goal, after_enter, call) } else { Ok(()) });
+            let ready = ready.and_then(|()| {
+                if at > 0 && (after_enter || delay_ms.is_some() || goal.is_fill) { self.look_again(&mut goal, after_enter, call) } else { Ok(()) }
+            });
             after_enter = piece.is_none();
             let sent = ready.and_then(|()| match piece {
                 Some(piece) => {
@@ -316,17 +318,38 @@ impl ApksimSession {
         Ok(kind)
     }
 
+    /// Waits until the keyboard's side of the focus is the focused field's own, and not still the last one's. Answers with the
+    /// field, its type, and whether it is known to be no password.
+    fn settled_focus(&mut self, call: &Call) -> Outcome<(Option<Focused>, u32, bool)> {
+        let started = Instant::now();
+        let mut since: Option<(Ime, Goal, Instant)> = None;
+        loop {
+            let now = focused(&self.look(Limits::default(), call)?);
+            let ime = self.ime(call)?;
+            let known = now.as_ref().and_then(|now| self.secrets.may_show(&now.field));
+            if known == Some(false) || (known == Some(true) && ime.kind != 0 && !is_secret(ime.kind)) {
+                return Ok((now, ime.kind, known == Some(true)));
+            }
+            let field = now.as_ref().map(|now| now.field.clone());
+            let at = since.filter(|(last, goal, _)| *last == ime && goal.is_met_by(field.as_ref())).map_or_else(Instant::now, |(_, _, at)| at);
+            since = Some((ime, Goal { field, is_fill: false }, at));
+            // A field with no name of its own, or one that hides, is never known, and there the keyboard alone tells.
+            let is_nameless = now.as_ref().is_none_or(|now| now.field.key.is_none());
+            if (at.elapsed() >= LASTS && (is_nameless || ime.kind == 0)) || started.elapsed() >= FOCUS {
+                return Ok((now, ime.kind, is_nameless && !is_secret(ime.kind)));
+            }
+            call.wait(POLL)?;
+        }
+    }
+
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
         let secret = |is: bool| refuse_secret(is && !params.text.is_empty(), call);
         secret(params.sensitive)?;
-        let before = focused(&self.look(Limits::default(), call)?);
-        secret(before.as_ref().is_some_and(|before| self.secrets.is_password(&before.field)))?;
-        // The type may still be the last field's.
-        let kind = call.until(LASTS, POLL, || Ok(Some(self.ime(call)?.kind).filter(|kind| !is_secret(*kind))))?;
-        secret(kind.is_none())?;
-        if kind == Some(0) {
+        let (before, kind, is_plain) = self.settled_focus(call)?;
+        if kind == 0 {
             return Err(refused(call));
         }
+        secret(!is_plain)?;
         let goal = Goal { field: before.as_ref().map(|before| before.field.clone()), is_fill: false };
         let kind = self.send_text(&params.text, params.key_delay_ms, goal, call)?;
         let (Some(before), Some(kind)) = (before, kind) else { return Ok(()) };

@@ -40,6 +40,8 @@ const DEFAULTS: &str = "usr/bin/defaults";
 const GLOBAL_DOMAIN: &str = "-g";
 
 const KEYBOARDS: &str = "AppleKeyboards";
+/// Set once the list of `KEYBOARDS` is all there is. Without it the keyboards of the languages come before those of the list.
+const KEYBOARDS_EXPANDED: &str = "AppleKeyboardsExpanded";
 const KEYBOARDS_CHANGED: &str = "AppleKeyboardsPreferencesChangedNotification";
 
 /// The default device set: what Xcode's Devices window and `simctl list` show.
@@ -539,7 +541,9 @@ impl Device {
     }
 
     fn shared_setting(&self, key: &str, call: &Call) -> Outcome<Option<String>> {
-        setting_read(self.run_tool(DEFAULTS, &["read", GLOBAL_DOMAIN, key], call))
+        let value = setting_read(self.run_tool(DEFAULTS, &["read", GLOBAL_DOMAIN, key], call))?;
+        call.check()?;
+        Ok(value)
     }
 
     fn set_shared_setting(&self, key: &str, value: Option<&str>, call: &Call) -> Outcome<()> {
@@ -548,7 +552,10 @@ impl Device {
             // Refused when the key is not there, which is what was asked for.
             None => match self.run_tool(DEFAULTS, &["delete", GLOBAL_DOMAIN, key], call) {
                 Err(failure) if self.shared_setting(key, call)?.is_some() => Err(failure),
-                _ => Ok(()),
+                _ => {
+                    call.check()?;
+                    Ok(())
+                }
             },
         }
     }
@@ -558,20 +565,23 @@ impl Device {
         self.set_shared_setting("AppleLocale", setting.region.as_deref(), call)
     }
 
-    /// The keyboards of Settings > General > Keyboard as `defaults` writes them, or `None` when they follow the language.
-    pub fn keyboards(&self, call: &Call) -> Outcome<Option<String>> {
-        self.shared_setting(KEYBOARDS, call)
+    pub fn keyboards(&self, call: &Call) -> Outcome<Keyboards> {
+        Ok(Keyboards { list: self.shared_setting(KEYBOARDS, call)?, expanded: self.shared_setting(KEYBOARDS_EXPANDED, call)? })
     }
 
-    pub fn set_keyboards(&self, keyboards: Option<&str>, call: &Call) -> Outcome<()> {
-        self.set_shared_setting(KEYBOARDS, keyboards, call)?;
+    pub fn set_keyboards(&self, keyboards: &Keyboards, call: &Call) -> Outcome<()> {
+        self.set_shared_setting(KEYBOARDS, keyboards.list.as_deref(), call)?;
+        match &keyboards.expanded {
+            Some(number) => self.run_tool(DEFAULTS, &["write", GLOBAL_DOMAIN, KEYBOARDS_EXPANDED, "-int", number], call).map(drop)?,
+            None => self.set_shared_setting(KEYBOARDS_EXPANDED, None, call)?,
+        }
         self.post(KEYBOARDS_CHANGED)
     }
 
     /// Lets a key type what it does on a US keyboard, whatever the language. The keyboard on the screen stays the one of
-    /// `keyboards`, or of the language where that is `None`.
-    pub fn set_us_keys(&self, keyboards: Option<&str>, call: &Call) -> Outcome<()> {
-        let modes = match keyboards {
+    /// `list`, or of the language where that is `None`.
+    pub fn set_us_keys(&self, list: Option<&str>, call: &Call) -> Outcome<()> {
+        let modes = match list {
             Some(keyboards) => listed(keyboards),
             None => {
                 let languages = self.shared_setting("AppleLanguages", call)?.unwrap_or_default();
@@ -579,7 +589,7 @@ impl Device {
                 modes.chain(["emoji".into()]).collect()
             }
         };
-        self.set_keyboards(Some(&with_us_keys(&modes)), call)
+        self.set_keyboards(&Keyboards { list: Some(with_us_keys(&modes)), expanded: Some("1".into()) }, call)
     }
 
     /// The keyboards iOS has for a language such as `de-DE` before the user picks any.
@@ -653,7 +663,8 @@ impl Device {
 fn setting_read(answer: Outcome<String>) -> Outcome<Option<String>> {
     match answer {
         Ok(text) => Ok(Some(text.trim().to_owned()).filter(|text| !text.is_empty())),
-        Err(failure) if failure.message.contains("The domain/default pair of") => Ok(None),
+        // iOS 26 and 27 word it each in their own way.
+        Err(failure) if ["The domain/default pair of", "Could not find key"].iter().any(|missing| failure.message.contains(missing)) => Ok(None),
         Err(failure) => Err(failure),
     }
 }
@@ -778,6 +789,14 @@ impl LocaleSetting {
         let region = region.split('@').next().unwrap_or(region);
         Some(region.replace('_', "-")).filter(|tag| !tag.is_empty())
     }
+}
+
+/// The keyboards of Settings > General > Keyboard as `defaults` writes them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keyboards {
+    /// `None` when they follow the language.
+    pub list: Option<String>,
+    pub expanded: Option<String>,
 }
 
 /// The items of a list of strings as `defaults` writes it.
@@ -1026,7 +1045,10 @@ mod tests {
     fn a_setting_is_missing_only_when_the_tool_says_so() {
         let missing = "usr/bin/defaults failed with status 1: defaults[37127:2130783] \n\
             The domain/default pair of (kCFPreferencesAnyApplication, AppleKeyboards) does not exist";
-        assert_eq!(setting_read(Err(DriverFailure::engine(missing))), Ok(None));
+        let missing_on_27 = "usr/bin/defaults failed with status 1: Error: Could not find key 'AppleKeyboards' in domain 'kCFPreferencesAnyApplication'.";
+        for missing in [missing, missing_on_27] {
+            assert_eq!(setting_read(Err(DriverFailure::engine(missing))), Ok(None));
+        }
         assert_eq!(setting_read(Ok("(\n    emoji\n)\n".into())), Ok(Some("(\n    emoji\n)".into())));
         for failure in [DriverFailure::engine("usr/bin/defaults failed with status 1: "), DriverFailure::new(DriverErrorCode::Timeout, "tap ran out of time")] {
             assert_eq!(setting_read(Err(failure.clone())), Err(failure));

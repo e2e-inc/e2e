@@ -2,7 +2,8 @@
 
 use super::ax::{Accessibility, App};
 use super::device::{
-    Build, Device, Family, LinkPrompt, LocaleSetting, Simulators, bundle_info, bundle_of_process, ends_within, is_running, privacy_services, process_name,
+    Build, Device, Family, Keyboards, LinkPrompt, LocaleSetting, Simulators, bundle_info, bundle_of_process, ends_within, is_running, privacy_services,
+    process_name,
 };
 use super::field::{Focused, Keyboard, POLL, Target, Touch, check_typeable, focused, needs_paste, needs_shift};
 use super::hid::{self, Ending, Hid};
@@ -175,25 +176,24 @@ struct Aim {
 }
 
 /// Sets the keyboards of a device.
-type SetKeyboards = Box<dyn Fn(Option<&str>, &Call) -> Outcome<()>>;
+type SetKeyboards = Box<dyn Fn(&Keyboards, &Call) -> Outcome<()>>;
 
 /// The keyboards the device had before this session changed them. They are put back when it closes, or else when its thread
 /// lets go of the device: a close that ran out of time behind a stuck call never gets to it.
 struct FirstKeyboards {
-    /// `None` within when they followed the language.
-    saved: Option<Option<String>>,
+    saved: Option<Keyboards>,
     put_back: SetKeyboards,
 }
 
 impl FirstKeyboards {
     fn of(device: Device) -> Self {
-        let put_back = move |keyboards: Option<&str>, call: &Call| if device.is_booted() { device.set_keyboards(keyboards, call) } else { Ok(()) };
+        let put_back = move |keyboards: &Keyboards, call: &Call| if device.is_booted() { device.set_keyboards(keyboards, call) } else { Ok(()) };
         Self { saved: None, put_back: Box::new(put_back) }
     }
 
     fn restore(&mut self, call: &Call) -> Outcome<()> {
         let Some(first) = &self.saved else { return Ok(()) };
-        (self.put_back)(first.as_deref(), call).map_err(|failure| not_put_back("keyboards", failure))?;
+        (self.put_back)(first, call).map_err(|failure| not_put_back("keyboards", failure))?;
         self.saved = None;
         Ok(())
     }
@@ -309,7 +309,7 @@ impl State {
         if saved.is_none() {
             *saved = Some(self.device.keyboards(call)?);
         }
-        self.device.set_us_keys(saved.as_ref().and_then(Option::as_deref), call)
+        self.device.set_us_keys(saved.as_ref().and_then(|first| first.list.as_deref()), call)
     }
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
@@ -1090,13 +1090,7 @@ impl State {
     }
 
     fn stop_video(&mut self, call: &Call) -> Outcome<VideoStopResult> {
-        let video = self.video.as_mut().ok_or_else(|| DriverFailure::invalid_argument("no recording runs"))?;
-        let outcome = video.stop(call);
-        // Its file can take longer than the call, and then the next one goes on waiting for it.
-        if !outcome.as_ref().is_err_and(|failure| matches!(failure.code, DriverErrorCode::Timeout | DriverErrorCode::Cancelled)) {
-            self.video = None;
-        }
-        outcome
+        Recording::end(&mut self.video, call)
     }
 }
 
@@ -1539,18 +1533,22 @@ mod tests {
         assert_eq!(["18.6", "26.2", "26.5.1", "27.0", "28"].map(drops_shift), [true, true, true, false, false]);
     }
 
+    fn emoji() -> Keyboards {
+        Keyboards { list: Some("(emoji)".into()), expanded: None }
+    }
+
     /// The keyboards a device had, and what was put back so far. The first `failures` tries fail.
-    fn keyboards(failures: usize) -> (FirstKeyboards, mpsc::Receiver<Option<String>>) {
+    fn keyboards(failures: usize) -> (FirstKeyboards, mpsc::Receiver<Keyboards>) {
         let (sent, put_back) = mpsc::channel();
         let tries = Cell::new(0);
-        let put_back_by = move |keyboards: Option<&str>, _: &Call| {
+        let put_back_by = move |keyboards: &Keyboards, _: &Call| {
             tries.set(tries.get() + 1);
             if tries.get() <= failures {
                 return Err(DriverFailure::engine("no answer"));
             }
-            sent.send(keyboards.map(str::to_owned)).map_err(|_| DriverFailure::engine("nobody listens"))
+            sent.send(keyboards.clone()).map_err(|_| DriverFailure::engine("nobody listens"))
         };
-        (FirstKeyboards { saved: Some(Some("(emoji)".into())), put_back: Box::new(put_back_by) }, put_back)
+        (FirstKeyboards { saved: Some(emoji()), put_back: Box::new(put_back_by) }, put_back)
     }
 
     #[test]
@@ -1559,7 +1557,7 @@ mod tests {
         let (mut first, put_back) = keyboards(0);
         assert_eq!(first.restore(&call), Ok(()));
         drop(first);
-        assert_eq!(put_back.iter().collect::<Vec<_>>(), [Some("(emoji)".into())], "once");
+        assert_eq!(put_back.iter().collect::<Vec<_>>(), [emoji()], "once");
         let (mut first, put_back) = keyboards(1);
         let failure = first.restore(&call).expect_err("no answer");
         assert_eq!(failure.message, "the keyboards the device had could not be put back: no answer");
@@ -1573,13 +1571,27 @@ mod tests {
         let (kept, call) = (Arc::downgrade(&device), |ms| Call::new("close", Duration::from_millis(ms), CancelToken::default()));
         let (sent, put_back) = mpsc::channel();
         let mut worker = Worker::start("test".into(), Arc::default(), device, &call(5000), move |_| {
-            let put_back = move |_: Option<&str>, _: &Call| sent.send(kept.strong_count()).map_err(|_| DriverFailure::engine("nobody listens"));
-            Ok(FirstKeyboards { saved: Some(None), put_back: Box::new(put_back) })
+            let put_back = move |_: &Keyboards, _: &Call| sent.send(kept.strong_count()).map_err(|_| DriverFailure::engine("nobody listens"));
+            Ok(FirstKeyboards { saved: Some(Keyboards::default()), put_back: Box::new(put_back) })
         })
         .unwrap_or_else(|failure| panic!("{failure}"));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
         let (release, stuck) = mpsc::channel::<()>();
-        let failure = worker.act(&call(30), move |_, _| stuck.recv().map_err(|_| DriverFailure::engine("lost"))).expect_err("it is stuck");
-        assert_eq!(failure.code, DriverErrorCode::Timeout);
+        let cancel = CancelToken::default();
+        let stop_action = cancel.clone();
+        let stopper = std::thread::spawn(move || {
+            started_rx.recv().expect("the action starts");
+            stop_action.cancel();
+        });
+        let action_call = Call::new("action", Duration::from_secs(5), cancel);
+        let failure = worker
+            .act(&action_call, move |_, _| {
+                let _ = started_tx.send(());
+                stuck.recv().map_err(|_| DriverFailure::engine("lost"))
+            })
+            .expect_err("it is stuck");
+        stopper.join().unwrap();
+        assert_eq!(failure.code, DriverErrorCode::Cancelled);
         let closed = worker.read(&call(30), |first: &mut FirstKeyboards, call| first.restore(call)).expect_err("the thread is busy");
         assert_eq!(closed.code, DriverErrorCode::Timeout);
         worker.stop(Duration::ZERO);

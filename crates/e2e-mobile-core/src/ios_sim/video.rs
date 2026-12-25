@@ -133,8 +133,21 @@ impl Recording {
         }
     }
 
+    /// Stops the recording that runs. A failure that is `delivered` ended it too.
+    pub fn end(running: &mut Option<Self>, call: &Call) -> Outcome<VideoStopResult> {
+        let video = running.as_mut().ok_or_else(|| DriverFailure::invalid_argument("no recording runs"))?;
+        match video.stop(call) {
+            // Its file can take longer than the call, and then the next one goes on waiting for it.
+            Err(failure) if matches!(failure.code, DriverErrorCode::Timeout | DriverErrorCode::Cancelled) => Err(failure),
+            stopped => {
+                *running = None;
+                stopped.map_err(DriverFailure::delivered)
+            }
+        }
+    }
+
     /// Ends the recording, and returns once its file is complete. After a call that ended first, another can wait for the same.
-    pub fn stop(&mut self, call: &Call) -> Outcome<VideoStopResult> {
+    fn stop(&mut self, call: &Call) -> Outcome<VideoStopResult> {
         self.stop = None;
         let length = loop {
             match self.ended.recv_timeout(super::device::TICK) {
@@ -339,10 +352,25 @@ mod tests {
     fn a_recording_that_ends_after_its_call_is_there_for_the_next_one() {
         let call = |ms| Call::new("stopVideo", Duration::from_millis(ms), CancelToken::default());
         let (end, ended) = mpsc::sync_channel(1);
-        let mut recording = Recording { path: "/tmp/a.mp4".into(), stop: None, ended };
-        assert_eq!(recording.stop(&call(0)).expect_err("its file is not finished").code, DriverErrorCode::Timeout);
+        let mut running = Some(Recording { path: "/tmp/a.mp4".into(), stop: None, ended });
+        let failure = Recording::end(&mut running, &call(0)).expect_err("its file is not finished");
+        assert_eq!((failure.code, failure.delivered, running.is_some()), (DriverErrorCode::Timeout, false, true));
         end.send(Ok(Duration::from_millis(1200))).expect("the result is still wanted");
-        assert_eq!(recording.stop(&call(60_000)), Ok(VideoStopResult { path: "/tmp/a.mp4".into(), duration_ms: 1200.0 }));
+        assert_eq!(Recording::end(&mut running, &call(60_000)), Ok(VideoStopResult { path: "/tmp/a.mp4".into(), duration_ms: 1200.0 }));
+        assert!(running.is_none());
+    }
+
+    #[test]
+    fn a_recording_that_failed_is_over_and_its_failure_says_so() {
+        let call = Call::new("stopVideo", Duration::from_secs(60), CancelToken::default());
+        for outcome in [Some(Err(DriverFailure::engine("the disk is full"))), None] {
+            let (end, ended) = mpsc::sync_channel(1);
+            outcome.into_iter().for_each(|outcome| end.send(outcome).expect("the result is wanted"));
+            drop(end);
+            let mut running = Some(Recording { path: "/tmp/a.mp4".into(), stop: None, ended });
+            let failure = Recording::end(&mut running, &call).expect_err("there is no video");
+            assert_eq!((failure.code, failure.delivered, running.is_none()), (DriverErrorCode::EngineFailure, true, true));
+        }
     }
 
     #[test]

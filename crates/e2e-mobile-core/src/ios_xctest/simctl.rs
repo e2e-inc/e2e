@@ -28,12 +28,6 @@ fn act(arguments: &[&str], call: &Call) -> Outcome<Output> {
     if output.ok { Ok(output) } else { Err(complain(call, &output)) }
 }
 
-/// A simulator's id is a UUID, and a phone's never is.
-pub fn is_simulator(udid: &str) -> bool {
-    let parts: Vec<usize> = udid.split('-').map(str::len).collect();
-    parts == [8, 4, 4, 4, 12] && udid.chars().all(|char| char.is_ascii_hexdigit() || char == '-')
-}
-
 pub fn find(udid: &str, call: &Call) -> Outcome<DeviceInfo> {
     let listed = read(&["list", "devices", "--json"], call)?;
     let listed = serde_json::from_slice(&listed.stdout).map_err(|error| DriverFailure::engine(format!("simctl's list could not be read: {error}")))?;
@@ -290,14 +284,6 @@ impl Host for Simctl {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn a_simulator_and_a_phone_are_told_apart_by_their_ids() {
-        assert!(is_simulator("8A1B2C3D-0000-4000-8000-00000000000F"));
-        for phone in ["00008150-001A2B3C4D5E6F70", "a1b2c3d4e5f60718293a4b5c6d7e8f9001122334", "my-phone"] {
-            assert!(!is_simulator(phone));
-        }
-    }
 
     #[test]
     fn an_archive_is_the_app_it_installs_and_none_inside_it() {

@@ -4,6 +4,8 @@ use std::time::Instant;
 
 const LONG: Duration = Duration::from_secs(60);
 
+const SIM: &str = "8A1B2C3D-0000-4000-8000-00000000000F";
+
 /// What the fake devices saw, in order.
 #[derive(Clone, Default)]
 struct Journal(Arc<Mutex<Vec<String>>>);
@@ -99,7 +101,7 @@ fn rig() -> Rig {
     let journal = Journal::default();
     let fake = |backend, devices: &[&'static str]| Box::new(Fake { backend, devices: devices.to_vec(), journal: journal.clone() });
     let backends = Backends {
-        ios_sim: fake(DeviceBackend::IosSim, &["sim", "slow"]),
+        ios_sim: fake(DeviceBackend::IosSim, &[SIM, "slow"]),
         ios_xctest: fake(DeviceBackend::IosXctest, &[]),
         android: fake(DeviceBackend::Android, &[]),
         apksim: fake(DeviceBackend::Apksim, &["apksim:demo"]),
@@ -159,7 +161,7 @@ fn code<T>(outcome: Outcome<T>) -> DriverErrorCode {
 #[test]
 fn operations_on_a_session_run_one_at_a_time() {
     let rig = rig();
-    let id = rig.open("sim").unwrap();
+    let id = rig.open(SIM).unwrap();
     let held = rig.hold(&id);
     let writer = {
         let (manager, id) = (Arc::clone(&rig.manager), id.clone());
@@ -181,7 +183,7 @@ fn operations_on_a_session_run_one_at_a_time() {
 #[test]
 fn a_cancel_reaches_a_running_call_a_waiting_one_and_one_that_has_not_started() {
     let rig = rig();
-    let id = rig.open("sim").unwrap();
+    let id = rig.open(SIM).unwrap();
     let held = rig.hold(&id);
     let waiting = {
         let (manager, id) = (Arc::clone(&rig.manager), id.clone());
@@ -228,7 +230,7 @@ fn two_adb_servers_can_each_have_a_device_of_one_name() {
 #[test]
 fn a_doctor_whose_call_was_cancelled_reports_nothing() {
     let rig = rig();
-    assert!(rig.manager.doctor(Platform::Ios, Some("sim"), &rig.ticket(None)).is_ok());
+    assert!(rig.manager.doctor(Platform::Ios, Some(SIM), &rig.ticket(None)).is_ok());
     assert_eq!(code(rig.manager.doctor(Platform::Ios, Some("slow"), &rig.ticket(None))), DriverErrorCode::Cancelled);
 }
 
@@ -236,42 +238,42 @@ fn a_doctor_whose_call_was_cancelled_reports_nothing() {
 #[test]
 fn a_device_is_free_although_a_copy_of_its_file_is_still_open() {
     let rig = rig();
-    let claim = rig.manager.claim(&config("sim")).unwrap();
+    let claim = rig.manager.claim(&config(SIM)).unwrap();
     let copy = claim._file.0.try_clone().unwrap();
-    assert!(rig.manager.claim(&config("sim")).is_err());
+    assert!(rig.manager.claim(&config(SIM)).is_err());
     drop(claim);
-    assert!(rig.manager.claim(&config("sim")).is_ok());
+    assert!(rig.manager.claim(&config(SIM)).is_ok());
     drop(copy);
 }
 
 #[test]
 fn a_device_has_one_session_until_that_one_closes() {
     let rig = rig();
-    let id = rig.open("sim").unwrap();
-    let refused = rig.open("sim").expect_err("the device is taken");
+    let id = rig.open(SIM).unwrap();
+    let refused = rig.open(SIM).expect_err("the device is taken");
     assert_eq!((refused.code, refused.retryable), (DriverErrorCode::EngineFailure, true));
     // Another process has a manager of its own, and shares only the directory of claims.
     let elsewhere = SessionManager::new(
-        Backends { ios_sim: Box::new(Fake { backend: DeviceBackend::IosSim, devices: vec!["sim"], journal: Journal::default() }), ..Backends::default() },
+        Backends { ios_sim: Box::new(Fake { backend: DeviceBackend::IosSim, devices: vec![SIM], journal: Journal::default() }), ..Backends::default() },
         rig.claims.clone(),
     );
     let ticket = elsewhere.begin("openSession", None, None, LONG).unwrap();
-    assert!(elsewhere.open_session(&config("sim"), &ticket).is_err());
+    assert!(elsewhere.open_session(&config(SIM), &ticket).is_err());
     rig.manager.close_session(&id, &rig.ticket(Some(&id))).unwrap();
     assert_eq!(rig.journal.read(), ["close", "drop"]);
-    assert!(elsewhere.open_session(&config("sim"), &ticket).is_ok());
+    assert!(elsewhere.open_session(&config(SIM), &ticket).is_ok());
 }
 
 #[test]
 fn closing_cancels_what_still_runs_and_ends_the_session() {
     let rig = rig();
-    let id = rig.open("sim").unwrap();
+    let id = rig.open(SIM).unwrap();
     let held = rig.hold(&id);
     rig.manager.close_session(&id, &rig.ticket(Some(&id))).unwrap();
     assert_eq!(code(held.thread.join().unwrap()), DriverErrorCode::Cancelled);
     assert_eq!(rig.journal.read(), ["close", "drop"]);
     assert_eq!(code(rig.manager.run(&id, &rig.ticket(Some(&id)), |_, _| Ok(()))), DriverErrorCode::InvalidArgument);
-    assert_ne!(rig.open("sim").unwrap(), id, "an id is never used twice");
+    assert_ne!(rig.open(SIM).unwrap(), id, "an id is never used twice");
 }
 
 #[test]
@@ -279,7 +281,7 @@ fn a_close_that_gives_up_waiting_still_frees_the_device() {
     // Its time runs out, or it is cancelled while it waits.
     for (timeout, code_then) in [(Duration::from_millis(20), DriverErrorCode::Timeout), (LONG, DriverErrorCode::Cancelled)] {
         let rig = rig();
-        let id = rig.open("sim").unwrap();
+        let id = rig.open(SIM).unwrap();
         let (running, started) = channel();
         let (release, released) = channel::<()>();
         let stuck = {
@@ -310,25 +312,25 @@ fn a_close_that_gives_up_waiting_still_frees_the_device() {
         let (closed, took) = closing.join().unwrap();
         assert_eq!(code(closed), code_then);
         assert!(took < LONG / 2, "it waited for its deadline");
-        assert!(rig.open("sim").is_err(), "the operation still has the device");
+        assert!(rig.open(SIM).is_err(), "the operation still has the device");
         release.send(()).unwrap();
         stuck.join().unwrap().unwrap();
         assert_eq!(rig.journal.read(), ["drop"]);
-        assert!(rig.open("sim").is_ok());
+        assert!(rig.open(SIM).is_ok());
     }
 }
 
 #[test]
 fn a_crash_ends_the_session_and_is_never_sent_again() {
     let rig = rig();
-    let id = rig.open("sim").unwrap();
+    let id = rig.open(SIM).unwrap();
     let failure = rig.manager.run(&id, &rig.ticket(Some(&id)), |_, _| -> Outcome<()> { panic!("index out of range") }).expect_err("it crashed");
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, true));
     assert_eq!(failure.message, "call: the driver crashed: index out of range");
     assert_eq!(rig.journal.read(), ["drop"]);
     assert_eq!(code(rig.manager.run(&id, &rig.ticket(Some(&id)), |_, _| Ok(()))), DriverErrorCode::EngineFailure);
     rig.manager.close_session(&id, &rig.ticket(Some(&id))).unwrap();
-    assert!(rig.open("sim").is_ok());
+    assert!(rig.open(SIM).is_ok());
 }
 
 #[test]
@@ -357,13 +359,13 @@ fn an_owner_that_ends_leaves_its_devices_free_and_the_others_alone() {
     let rig = rig();
     let (worker, main) = (Owner::default(), Owner::default());
     let open = |device: &str, owner| rig.manager.open_session(&config(device), &owned(&rig, None, owner)).unwrap().session_id;
-    let (mine, other) = (open("sim", &worker), open("phone", &main));
+    let (mine, other) = (open(SIM, &worker), open("phone", &main));
     let held = rig.hold(&mine);
     rig.manager.retire(&worker);
     assert_eq!(code(held.thread.join().unwrap()), DriverErrorCode::Cancelled, "what it still ran is cancelled");
     assert_eq!(rig.journal.read(), ["drop"]);
     assert_eq!(code(rig.manager.run(&mine, &rig.ticket(Some(&mine)), |_, _| Ok(()))), DriverErrorCode::InvalidArgument);
-    assert!(rig.open("sim").is_ok(), "the device is free again");
+    assert!(rig.open(SIM).is_ok(), "the device is free again");
     assert_eq!(rig.manager.run(&other, &owned(&rig, Some(&other), &main), |_, _| Ok(7)), Ok(7));
 }
 
@@ -371,7 +373,7 @@ fn an_owner_that_ends_leaves_its_devices_free_and_the_others_alone() {
 fn a_session_belongs_to_the_owner_that_used_it_last() {
     let rig = rig();
     let (worker, main) = (Owner::default(), Owner::default());
-    let id = rig.manager.open_session(&config("sim"), &owned(&rig, None, &worker)).unwrap().session_id;
+    let id = rig.manager.open_session(&config(SIM), &owned(&rig, None, &worker)).unwrap().session_id;
     rig.manager.run(&id, &owned(&rig, Some(&id), &main), |_, _| Ok(())).unwrap();
     rig.manager.retire(&worker);
     // A call the worker began before it ended comes late, and takes nothing back.
@@ -386,7 +388,7 @@ fn a_session_belongs_to_the_owner_that_used_it_last() {
 fn a_call_that_never_got_its_turn_takes_no_session() {
     let rig = rig();
     let (worker, main) = (Owner::default(), Owner::default());
-    let id = rig.manager.open_session(&config("sim"), &owned(&rig, None, &main)).unwrap().session_id;
+    let id = rig.manager.open_session(&config(SIM), &owned(&rig, None, &main)).unwrap().session_id;
     let held = rig.hold(&id);
     let quick = rig.manager.begin("tap", Some(&id), None, Duration::from_millis(30)).unwrap().owned_by(&worker);
     assert_eq!(code(rig.manager.run(&id, &quick, |_, _| Ok(()))), DriverErrorCode::Timeout);
@@ -403,38 +405,51 @@ fn a_session_that_opens_after_its_owner_ended_is_ended_at_once() {
     let worker = Owner::default();
     let ticket = owned(&rig, None, &worker);
     rig.manager.retire(&worker);
-    assert_eq!(code(rig.manager.open_session(&config("sim"), &ticket)), DriverErrorCode::Cancelled);
+    assert_eq!(code(rig.manager.open_session(&config(SIM), &ticket)), DriverErrorCode::Cancelled);
     assert_eq!(rig.journal.read(), ["drop"]);
-    assert!(rig.open("sim").is_ok());
+    assert!(rig.open(SIM).is_ok());
 }
 
 #[test]
 fn work_that_outlives_its_session_keeps_the_device() {
     let rig = rig();
-    let claim = rig.manager.claim(&config("sim")).unwrap();
+    let claim = rig.manager.claim(&config(SIM)).unwrap();
     let kept = claim.clone();
     drop(claim);
-    assert!(rig.open("sim").expect_err("the stuck work can still reach the device").retryable);
+    assert!(rig.open(SIM).expect_err("the stuck work can still reach the device").retryable);
     drop(kept);
-    assert!(rig.open("sim").is_ok());
+    assert!(rig.open(SIM).is_ok());
 }
 
 #[test]
-fn an_ios_device_opens_on_the_backend_that_lists_it() {
+fn an_ios_id_alone_says_which_backend_has_the_device() {
     let rig = rig();
-    let open = |config: DeviceSessionConfig| rig.manager.open_session(&config, &rig.ticket(None));
-    assert_eq!(open(config("sim")).unwrap().backend, DeviceBackend::IosSim);
-    assert_eq!(open(config("00008140-000A11223344801C")).unwrap().backend, DeviceBackend::IosXctest);
-    let android = DeviceSessionConfig { platform: Platform::Android, ..config("emulator-5596") };
-    assert_eq!(open(android).unwrap().backend, DeviceBackend::Android);
+    // No simulator can be listed here, as when the runtime of the only one was removed.
+    let fake = |backend| Box::new(Fake { backend, devices: Vec::new(), journal: rig.journal.clone() });
+    let backends = Backends { ios_sim: fake(DeviceBackend::IosSim), ios_xctest: fake(DeviceBackend::IosXctest), ..Backends::default() };
+    let manager = SessionManager::new(backends, rig.claims.clone());
+    for (id, backend) in [
+        ("9b1b2c3d-0000-4000-8000-00000000000f", DeviceBackend::IosSim),
+        (SIM, DeviceBackend::IosSim),
+        ("00008140-000A11223344801C", DeviceBackend::IosXctest),
+        ("a1b2c3d4e5f60718293a4b5c6d7e8f9001122334", DeviceBackend::IosXctest),
+    ] {
+        assert_eq!(manager.boot_device(Platform::Ios, id, &rig.ticket(None)).unwrap().backend, backend, "{id}");
+        assert_eq!(manager.open_session(&config(id), &rig.ticket(None)).unwrap().backend, backend, "{id}");
+        let report = manager.doctor(Platform::Ios, Some(id), &rig.ticket(None)).unwrap();
+        assert_eq!(report.checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>(), [backend_name(backend)], "{id}");
+    }
+    let runner = DeviceSessionConfig { backend: Some(DeviceBackend::IosXctest), ..config("7C1B2C3D-0000-4000-8000-00000000000F") };
+    assert_eq!(manager.open_session(&runner, &rig.ticket(None)).unwrap().backend, DeviceBackend::IosXctest, "on request");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
-fn an_ios_device_opens_on_a_machine_that_has_no_simulators() {
+fn a_simulator_that_is_not_there_fails_its_checks() {
     let rig = rig();
-    let phones = Fake { backend: DeviceBackend::IosXctest, devices: vec!["phone"], journal: rig.journal.clone() };
-    let manager = SessionManager::new(Backends { ios_xctest: Box::new(phones), ..Backends::default() }, rig.claims.clone());
-    assert_eq!(manager.open_session(&config("phone"), &rig.ticket(None)).unwrap().backend, DeviceBackend::IosXctest);
+    let manager = SessionManager::new(Backends::default(), rig.claims.clone());
+    let report = manager.doctor(Platform::Ios, Some("00000000-0000-4000-8000-000000000000"), &rig.ticket(None)).unwrap();
+    assert!(!report.ok, "{:?}", report.checks);
 }
 
 #[test]
@@ -442,9 +457,9 @@ fn a_config_that_cannot_work_is_refused_before_a_device_is_touched() {
     let rig = rig();
     for bad in [
         config("  "),
-        DeviceSessionConfig { coordinates: Some(AndroidCoordinates::Px), ..config("sim") },
-        DeviceSessionConfig { adb_port: Some(5038), ..config("sim") },
-        DeviceSessionConfig { backend: Some(DeviceBackend::Android), ..config("sim") },
+        DeviceSessionConfig { coordinates: Some(AndroidCoordinates::Px), ..config(SIM) },
+        DeviceSessionConfig { adb_port: Some(5038), ..config(SIM) },
+        DeviceSessionConfig { backend: Some(DeviceBackend::Android), ..config(SIM) },
         DeviceSessionConfig { platform: Platform::Android, backend: Some(DeviceBackend::Android), ..config("apksim:demo") },
         DeviceSessionConfig { platform: Platform::Android, backend: Some(DeviceBackend::Apksim), ..config("emulator-5596") },
         DeviceSessionConfig { platform: Platform::Android, adb_port: Some(5038), ..config("apksim:demo") },
@@ -458,7 +473,7 @@ fn a_config_that_cannot_work_is_refused_before_a_device_is_touched() {
 fn a_backend_that_cannot_list_hides_no_devices_of_another() {
     let rig = rig();
     let list = rig.manager.list_devices(Platform::Ios, &rig.ticket(None)).unwrap();
-    assert_eq!(list.devices.iter().map(|device| device.id.as_str()).collect::<Vec<_>>(), ["sim", "slow"]);
+    assert_eq!(list.devices.iter().map(|device| device.id.as_str()).collect::<Vec<_>>(), [SIM, "slow"]);
     assert_eq!(list.warnings, ["ios-xctest found no tools"]);
     let android = rig.manager.list_devices(Platform::Android, &rig.ticket(None)).unwrap();
     assert_eq!((android.devices[0].id.as_str(), &android.warnings[..]), ("apksim:demo", &["android found no tools".to_owned()][..]));
@@ -488,13 +503,13 @@ fn an_ios_device_is_checked_by_the_backend_it_opens_on() {
     let checked = |device_id| -> Vec<String> {
         rig.manager.doctor(Platform::Ios, device_id, &rig.ticket(None)).unwrap().checks.into_iter().map(|check| check.name).collect()
     };
-    assert_eq!([checked(Some("sim")), checked(Some("phone")), checked(None)], [vec!["ios-sim"], vec!["ios-xctest"], vec!["ios-sim", "ios-xctest"]]);
+    assert_eq!([checked(Some(SIM)), checked(Some("phone")), checked(None)], [vec!["ios-sim"], vec!["ios-xctest"], vec!["ios-sim", "ios-xctest"]]);
 }
 
 #[test]
 fn an_operation_a_backend_leaves_out_is_unsupported() {
     let rig = rig();
-    let id = rig.open("sim").unwrap();
+    let id = rig.open(SIM).unwrap();
     let ticket = rig.manager.begin("shake", Some(&id), None, LONG).unwrap();
     let failure = rig.manager.run(&id, &ticket, |session, call| session.shake(call)).expect_err("the fake has no shake");
     assert_eq!((failure.code, failure.message.as_str()), (DriverErrorCode::UnsupportedCapability, "this device does not support shake"));

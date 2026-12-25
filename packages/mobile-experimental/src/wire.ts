@@ -39,7 +39,7 @@ export type AndroidCoordinates = "dp" | "px";
 export type DeviceSessionConfig = { platform: Platform, deviceId: string,
 /**
  * Omitted, the platform decides: an Android id that starts with `apksim:` is one of apksim's, and an iOS
- * one is looked up among the simulators.
+ * one that is a UUID is a simulator's.
  */
 backend?: DeviceBackend,
 /**

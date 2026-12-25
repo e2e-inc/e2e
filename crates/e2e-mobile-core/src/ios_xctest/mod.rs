@@ -56,7 +56,7 @@ impl MobileBackend for IosXctest {
     }
 
     fn boot(&self, device_id: &str, call: &Call) -> Outcome<DeviceInfo> {
-        if simctl::is_simulator(device_id) {
+        if crate::ios_sim::is_simulator(device_id) {
             return simctl::boot(device_id, call);
         }
         let phone = devicectl::find(device_id, call)?;
