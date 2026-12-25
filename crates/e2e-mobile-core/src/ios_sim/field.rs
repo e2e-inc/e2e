@@ -300,9 +300,12 @@ pub trait Keyboard: Sized {
             keyboard_is = state.shows_keyboard(&elements);
             let Some(now) = focused(&elements).filter(|field| touch.is_on(field) || is_new(field)) else { return Ok(false) };
             let has_it = Target::of_focused(&elements);
+            if !touch.is_on(now) && was.has_focus(&elements) {
+                // The field that had the focus before only moved (for example, a validation message shifted it).
+                return Ok(false);
+            }
             if touch.sensitive && !touch.is_for(&has_it) {
-                // The field that had the focus before may only have moved.
-                return if was.has_focus(&elements) { Ok(false) } else { Err(lost_focus(call)) };
+                return Err(lost_focus(call));
             }
             (field, target) = (Some(now.clone()), has_it);
             Ok(true)
@@ -701,6 +704,8 @@ mod tests {
         hint: &'static str,
         /// What the first field shows as its value while it is empty.
         placeholder: &'static str,
+        /// Vertical offset applied to all fields, simulating a banner pushing the form down.
+        shift: f64,
     }
 
     impl Form {
@@ -720,6 +725,7 @@ mod tests {
                 loses: None,
                 hint: "",
                 placeholder: "",
+                shift: 0.0,
             }
         }
 
@@ -732,7 +738,7 @@ mod tests {
                     identifier: at.to_string(),
                     label: if at == 0 && self.values[0].is_empty() { self.hint.into() } else { String::new() },
                     address: format!("0x{at}"),
-                    frame: Rect { x: 0.0, y: 100.0 * at as f64, width: 200.0, height: 50.0 },
+                    frame: Rect { x: 0.0, y: 100.0 * at as f64 + self.shift, width: 200.0, height: 50.0 },
                     placeholder: if at == 0 { self.placeholder.into() } else { String::new() },
                     value: if at == 0 && self.values[0].is_empty() {
                         self.placeholder.into()
@@ -1002,5 +1008,22 @@ mod tests {
             form.fill(text).unwrap_or_else(|failure| panic!("{text} over {old}: {}", failure.message));
             assert_eq!(form.values[0], shown);
         }
+    }
+
+    #[test]
+    fn a_previously_focused_field_that_only_moved_is_not_overwritten() {
+        let mut form = Form::holding("keep");
+        let call = Call::new("fill", Duration::from_secs(5), CancelToken::default());
+        let before = form.shown(&call).unwrap();
+        let touch = Touch { before: &before, at: Point { x: 100.0, y: 125.0 }, sensitive: false };
+        let moved = form
+            .take_focus(&touch, Duration::from_millis(40), &call, |form| {
+                // Tapping field B leaves focus in field A, which shifts down when a banner appears above it.
+                form.shift = 40.0;
+                Ok(())
+            })
+            .unwrap();
+        assert!(moved.is_none(), "shifting the previously focused field must not count as newly focused");
+        assert_eq!(form.values, ["keep", ""]);
     }
 }
