@@ -2373,10 +2373,12 @@ for (const source of ['inbox', 'profile', 'note']) {
     expect(replayed.results.map((result) => result.status)).toEqual(['passed', 'passed', 'passed']);
     expect(actStep(replayed, 'inbox')?.cache).toMatchObject({ reason: 'gap', replayedActions: 2, totalActions: 3 });
     expect(actStep(replayed, 'inbox')?.explanation).toBe('code 2');
-    for (const source of ['profile', 'note']) {
+    for (const source of ['profile', 'note'] as const) {
       expect(actStep(replayed, source)?.cache, source).toMatchObject({ mode: 'self-finalized', replayedActions: 3, totalActions: 3 });
       expect(actStep(replayed, source)?.metrics?.modelCalls, source).toBe(0);
-      expect(actStep(replayed, source)?.explanation, source).toMatch(/recorded verdict: step passed$/);
+      expect(actStep(replayed, source)?.explanation, source).toBe(
+        `replayed 3 recorded action(s) zero-turn from the trace cache; recorded verdict: step passed; a recording keeps no summary of a step that calls a project tool, so what "${tools[source]}" returned is not in it`,
+      );
     }
     expect(reads).toEqual({ inbox: 3, profile: 2, note: 2 });
   });

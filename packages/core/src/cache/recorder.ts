@@ -16,6 +16,7 @@ import {
   type RecordedAction,
   type RecordedModel,
   type ScrollAction,
+  type ToolGapAction,
   type TraceKeyContext,
   type TracePointEnd,
   type TraceProvenance,
@@ -26,6 +27,8 @@ import { canonicalDigest, sha256Hex } from '../internal/ids.ts';
 import { bound, boundIsAmbiguous } from '../internal/text.ts';
 
 const DERIVED_GAP_SUMMARY = 'tool type (run-time value)';
+const TOOL_SUMMARY_START = 'tool ';
+const NO_SUMMARY = 'step passed';
 
 export interface TraceRecorderOptions {
   readonly redact: (text: string) => string;
@@ -128,7 +131,7 @@ export class TraceRecorder {
       },
       recordedFor: recordedProvenance(conclusion.recordedFor, this.redact),
       ...(recordedBy === undefined ? {} : { recordedBy }),
-      summary: summary.trim() === '' ? 'step passed' : summary,
+      summary: summary.trim() === '' ? NO_SUMMARY : summary,
       ...(startPath === undefined ? {} : { startPath }),
       ...(endPath === undefined ? {} : { endPath }),
       verify,
@@ -272,7 +275,18 @@ export class TraceRecorder {
 }
 
 function toolSummary(toolName: string, redact: (text: string) => string): string {
-  return bound(`tool ${redact(toolName)}`, MAX_TRACE_SUMMARY_CHARS);
+  return bound(`${TOOL_SUMMARY_START}${redact(toolName)}`, MAX_TRACE_SUMMARY_CHARS);
+}
+
+export function gapTool(action: ToolGapAction): string | undefined {
+  if (action.derived !== undefined || !action.summary.startsWith(TOOL_SUMMARY_START)) return undefined;
+  return action.summary.slice(TOOL_SUMMARY_START.length);
+}
+
+export function recordedSummary(trace: Pick<ActionTrace, 'actions' | 'summary'>): string {
+  const tools = new Set(trace.actions.flatMap((action) => (action.name === 'callTool' ? [JSON.stringify(action.tool)] : [])));
+  if (trace.summary !== NO_SUMMARY || tools.size === 0) return trace.summary;
+  return `${NO_SUMMARY}; a recording keeps no summary of a step that calls a project tool, so what ${[...tools].join(', ')} returned is not in it`;
 }
 
 function withinOf(
