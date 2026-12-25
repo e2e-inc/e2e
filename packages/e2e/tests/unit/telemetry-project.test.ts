@@ -90,6 +90,8 @@ describe('anonymousProjectId', () => {
     }
 
     expect(await anonymousProjectId(plain, { GITHUB_REPOSITORY: 'not-a-slug' })).toBeUndefined();
+    expect(await anonymousProjectId(plain, { GITHUB_REPOSITORY: 'acme/app', GITHUB_SERVER_URL: 'http://localhost:3000' })).toBeUndefined();
+    expect(await anonymousProjectId(plain, { CI_PROJECT_PATH: 'group/app', CI_SERVER_HOST: '127.0.0.1' })).toBeUndefined();
     expect(await anonymousProjectId(plain, { GIT_URL: 'https://github.com/acme/secret-app.git' })).toBeUndefined();
     expect(await anonymousProjectId(plain, { CI: 'true', GIT_URL: 'https://github.com/acme/secret-app.git' })).toEqual({
       id: githubExpected,

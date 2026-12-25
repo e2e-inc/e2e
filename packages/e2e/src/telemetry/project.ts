@@ -93,8 +93,7 @@ function canonicalSlug(base: string | undefined, fallbackHost: string, slug: str
   const rawBase = base?.trim();
   if (rawBase !== undefined && rawBase !== '') {
     const withScheme = rawBase.includes('://') ? rawBase : `https://${rawBase}`;
-    const candidate = canonicalRemote(`${withScheme.replace(/\/+$/u, '')}/${cleanedSlug}`);
-    if (candidate !== undefined) return candidate;
+    return canonicalRemote(`${withScheme.replace(/\/+$/u, '')}/${cleanedSlug}`);
   }
   return canonicalRemote(`https://${fallbackHost}/${cleanedSlug}`);
 }
