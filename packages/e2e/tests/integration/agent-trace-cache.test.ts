@@ -232,22 +232,25 @@ it('writes an assertion recording only for a passing judgment with checks in rea
   const project = createProject({ 'tests/counter.e2e.ts': suite() });
   let holds = false;
   let picks = false;
+  let failsOnce = false;
   let calls = 0;
   let cache: unknown;
   const model = installFakeModel(({ observation }) => {
     calls += 1;
     if (observation === '') return judgment(true, 'The screenshot shows Increment');
+    const verdict = holds && !failsOnce ? 'holds' : 'fails';
+    failsOnce = false;
     return {
-      protocolVersion: 'agent-judgment-2', verdict: holds ? 'holds' : 'fails', explanation: 'Looked for Increment',
+      protocolVersion: 'agent-judgment-2', verdict, explanation: 'Looked for Increment',
       ...(picks && { verify: [{ node: nodeIdFor(observation, /button "Increment"/), check: 'exact' }] }),
     };
   });
-  const judged = async (mode: 'read-only' | 'read-write') => {
+  const judged = async (mode: 'read-only' | 'read-write', retries = 0) => {
     calls = 0;
     const outcome = await runExisting(project, {
-      config: { targets: [counterTarget('counter', { pixels: () => ({ pixels: TINY_PIXELS }) })], agents: { default: { model } }, cache: mode },
+      config: { targets: [counterTarget('counter', { pixels: () => ({ pixels: TINY_PIXELS }) })], agents: { default: { model } }, cache: mode, retries },
     });
-    cache = resultByTitle(outcome, 'counter').attempts[0]?.steps.find((step) => step.api === 'agent.assert')?.cache;
+    cache = resultByTitle(outcome, 'counter').attempts.at(-1)?.steps.find((step) => step.api === 'agent.assert')?.cache;
     return { exitCode: outcome.exitCode, calls };
   };
   const run = async (mode: 'read-only' | 'read-write') => ({ ...(await judged(mode)), recordings: (await readEntries(project)).length });
@@ -256,6 +259,9 @@ it('writes an assertion recording only for a passing judgment with checks in rea
     holds = true;
     expect(await run('read-write')).toEqual({ exitCode: 0, calls: 1, recordings: 0 });
     expect(cache).toMatchObject({ mode: 'missed', reason: 'no-entry', detail: expect.any(String), write: 'no-change' });
+    failsOnce = true;
+    expect(await judged('read-write', 1)).toEqual({ exitCode: 0, calls: 2 });
+    expect(cache).toMatchObject({ mode: 'missed', reason: 'retry', write: 'no-change' });
     picks = true;
     expect(await run('read-only')).toEqual({ exitCode: 0, calls: 1, recordings: 0 });
     expect(await run('read-write')).toEqual({ exitCode: 0, calls: 1, recordings: 1 });

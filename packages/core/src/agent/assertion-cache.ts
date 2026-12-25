@@ -94,7 +94,7 @@ export async function judgeAssertion(
   const verify = judgment.verify?.length ? resolveChecks(screen, judgment.verify) : undefined;
   const usable = verify !== undefined && assertionHolds(verify, nodes)
     && !verify.some((check) => Object.values({ ...check }).some((value) => runtime.redact(value) !== value));
-  if (read?.status === 'miss') missed('no-entry', usable ? undefined : noticed('The judge returned no valid replay checks.'));
+  if (read?.status === 'miss') missed(cache.replayEligible ? 'no-entry' : 'retry', usable ? undefined : noticed('The judge returned no valid replay checks.'));
   if (!usable) {
     cache.staged.push({ kind: 'decided', outcome: 'no-change', keyHash, step });
     return judgment;
