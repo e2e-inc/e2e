@@ -67,7 +67,7 @@ const LOCATION_CHANGED = 'The location changed to ';
 const CURRENT_SCREEN = 'Current screen (';
 const NO_TREE = 'semantic capture unavailable';
 
-const REFS = /\b(?:revision|observation) \S+|#(?=\D)\S+/g;
+const REFS = /\b(?:revision|observation) [\w-]+|#(?=\D)[\w-]+/g;
 
 export function withoutRefs(text: string): string {
   return text.replace(REFS, '');

@@ -154,7 +154,7 @@ describe('loop guards', () => {
         repeat(count, (index) => {
           const [called, result] = turn('job_status', '');
           const part = (result!.content as ToolResultPart[])[0]!;
-          return [called!, { role: 'tool' as const, content: [{ ...part, output: { type: 'json' as const, value: { progress: progress(index) } } }] }];
+          return [called!, { role: 'tool' as const, content: [{ ...part, output: { type: 'json' as const, value: { job: '#export', progress: progress(index) } } }] }];
         });
       expect(verdict(polls(5, (index) => index * 10))).toMatchObject({ kind: 'warn', varied: true });
       expect(verdict(polls(5, () => 10)).kind).toBe('stop');
