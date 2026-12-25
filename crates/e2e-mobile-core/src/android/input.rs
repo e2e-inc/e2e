@@ -176,7 +176,8 @@ pub(super) trait Screen {
     fn aim_at(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Point> {
         let (seen, quiet) = self.place_of(target, call)?;
         let viewport = self.geometry().viewport();
-        if quiet && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(seen, Instant::now(), true) {
+        let now = Instant::now();
+        if quiet && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(seen, now, now, true) {
             return Ok(self.geometry().pixels(rect.center()));
         }
         let mut missing: Option<Instant> = seen.is_none().then(Instant::now);

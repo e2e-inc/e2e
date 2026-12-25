@@ -32,8 +32,6 @@ final class Device {
       return try snapshot(app: r["app"] as? String, levels: Int(n("levels")), children: Int(n("maxChildren")))
     case "foreground_app":
       return foregroundApp(behind: r["app"] as? String)
-    case "idle_check":
-      return Response(json: E2EPrivate.waitIdle(foreground(), runLoop: n("runLoopMs", 1000) / 1000, animations: n("animationsMs", 1000) / 1000) ? "true" : "false")
     case "screenshot":
       return Response(json: "null", blob: try screenshot(jpeg: r["format"] as? String == "jpeg", quality: n("quality", 0.7)))
 
@@ -47,7 +45,7 @@ final class Device {
       }
       try touch(strokes)
       return done
-    case "swipe", "drag":
+    case "drag":
       let hold = n("holdMs") / 1000, move = max(n("durationMs"), 1) / 1000
       // A carried element is held where it lands, so that it drops there and is not flung.
       let rest = hold > 0 ? 0.1 : 0
@@ -66,9 +64,6 @@ final class Device {
 
     case "launch_app":
       try launch(r)
-      return done
-    case "activate_app":
-      try named(r).activate()
       return done
     case "terminate_app":
       try named(r).terminate()
@@ -177,7 +172,7 @@ final class Device {
     #else
       out.text += ",\"simulator\":false"
     #endif
-    out.text += ",\"fast\":[" + fast.sorted().map { "\"\($0)\"" }.joined(separator: ",") + "]}"
+    out.text += "}"
     return Response(json: out.text)
   }
 

@@ -87,14 +87,13 @@ struct Watched {
 
 #[derive(Default)]
 pub struct Secrets {
-    /// Whether a field is a password. One that was stays one, though its app may show it and change its type.
+    /// Whether a field is a password. One that was stays one, though its app may show it and change its type. A plain one is
+    /// unknown again as soon as the keyboard's side says password while it has the focus, be it this field's or still the last one's.
     known: HashMap<Key, bool>,
     /// How often the keyboard was asked for when a field was last seen without the focus.
     elsewhere: HashMap<Key, u64>,
     /// The field with the focus, and since when nothing changed about it.
     watched: Option<Watched>,
-    /// The field with the focus while the keyboard's side says password, be it this field's or still the last one's.
-    suspect: Option<Key>,
 }
 
 impl Secrets {
@@ -119,7 +118,9 @@ impl Secrets {
                 self.known.insert(key.clone(), true);
             }
         }
-        self.suspect = focused.filter(|_| is_secret(ime.kind)).cloned();
+        if let Some(key) = focused.filter(|_| is_secret(ime.kind)) {
+            self.known.retain(|known, secret| *secret || known != key);
+        }
         let Some(key) = focused.filter(|key| ime.kind != 0 && ime.is_of(&key.1)) else {
             self.watched = None;
             return;
@@ -147,8 +148,7 @@ impl Secrets {
     }
 
     fn may_show(&self, field: &Field) -> Option<bool> {
-        let key = field.key.as_ref()?;
-        self.known.get(key).map(|secret| !secret && self.suspect.as_ref() != Some(key))
+        self.known.get(field.key.as_ref()?).map(|secret| !secret)
     }
 
     /// Marks the passwords, and takes the text out of them and of every field that may be one.

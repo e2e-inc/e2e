@@ -189,7 +189,7 @@ impl Screen {
                 _ => self.thumbnail()?,
             };
             last = Some((drawn, thumbnail.clone()));
-            let settled = tracker.observe(thumbnail, taken);
+            let settled = tracker.observe(thumbnail, taken, taken);
             frames += 1;
             let waited = started.elapsed();
             if settled || waited >= limit {

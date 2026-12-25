@@ -353,7 +353,7 @@ impl Device {
         let path = self.runtime_root().ok_or_else(|| DriverFailure::engine("the simulator's runtime has no files"))?.join(tool);
         let path = path.to_string_lossy().into_owned();
         let failed = |error: std::io::Error| DriverFailure::engine(format!("{tool}: {error}"));
-        let (output, sink) = std::io::pipe().map_err(failed)?;
+        let (mut output, sink) = std::io::pipe().map_err(failed)?;
         let (exited, exit) = mpsc::sync_channel(1);
         guard("running a simulator tool", || {
             let arguments = strings(std::iter::once(path.as_str()).chain(arguments.iter().copied()));
@@ -370,14 +370,22 @@ impl Device {
             };
             ok_or(done, tool, error)
         })?;
-        let printed = drain(output);
-        let status = answer_of(&exit, tool, call)?;
-        // This process's copy of the write end would keep the read from ending.
+        // No tool prints more than a pipe holds, so the output can wait for the end.
+        let status = loop {
+            match exit.recv_timeout(TICK) {
+                Ok(status) => break status,
+                Err(mpsc::RecvTimeoutError::Timeout) => call.check()?,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(DriverFailure::engine(format!("{tool} was lost"))),
+            }
+        };
+        // This process's copy of the write end would keep the read below from ending.
         drop(sink);
         if status != 0 {
             return Err(DriverFailure::engine(format!("{tool} failed with status {}", status >> 8)));
         }
-        answer_of(&printed, tool, call)?.map_err(failed)
+        let mut text = String::new();
+        output.read_to_string(&mut text).map_err(failed)?;
+        Ok(text)
     }
 
     /// The process of one of the simulator's services, by its label.
@@ -928,20 +936,21 @@ pub fn bundle_info(bundle: &Path) -> Option<BundleInfo> {
     })
 }
 
-/// The bundle a process runs from. A simulator's processes are this Mac's own.
-pub fn bundle_of_process(pid: i32) -> Option<PathBuf> {
+/// The file a process runs. A simulator's processes are this Mac's own.
+fn path_of_process(pid: i32) -> Option<PathBuf> {
     let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
     path.truncate(usize::try_from(length).ok().filter(|length| *length > 0)?);
-    let path = PathBuf::from(String::from_utf8(path).ok()?);
-    path.ancestors().find(|directory| directory.extension().is_some_and(|extension| extension == "app")).map(Path::to_owned)
+    Some(PathBuf::from(String::from_utf8(path).ok()?))
+}
+
+/// The bundle a process runs from.
+pub fn bundle_of_process(pid: i32) -> Option<PathBuf> {
+    path_of_process(pid)?.ancestors().find(|directory| directory.extension().is_some_and(|extension| extension == "app")).map(Path::to_owned)
 }
 
 pub fn process_name(pid: i32) -> Option<String> {
-    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-    path.truncate(usize::try_from(length).ok().filter(|length| *length > 0)?);
-    Path::new(std::str::from_utf8(&path).ok()?).file_name()?.to_str().map(str::to_owned)
+    path_of_process(pid)?.file_name()?.to_str().map(str::to_owned)
 }
 
 /// Ends a process that still has this name, unless the call ended first, and answers whether it did.
@@ -966,42 +975,10 @@ pub fn new_uuid() -> Id {
     unsafe { msg_send![allocated, init] }
 }
 
-/// Reads a tool's output while it runs, since one that prints more than a pipe holds waits for that before it ends.
-fn drain(mut output: impl Read + Send + 'static) -> mpsc::Receiver<std::io::Result<String>> {
-    let (printed, answer) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = printed.send(output.read_to_string(&mut text).map(|_| text));
-    });
-    answer
-}
-
-/// What a tool that runs on its own answers, unless the call ends first.
-fn answer_of<T>(answer: &mpsc::Receiver<T>, tool: &str, call: &Call) -> Outcome<T> {
-    loop {
-        match answer.recv_timeout(TICK) {
-            Ok(value) => return Ok(value),
-            Err(mpsc::RecvTimeoutError::Timeout) => call.check()?,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(DriverFailure::engine(format!("{tool} was lost"))),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::CancelToken;
-
-    #[test]
-    fn a_tool_that_prints_more_than_a_pipe_holds_is_read_while_it_runs() {
-        let (output, sink) = std::io::pipe().expect("a pipe");
-        let printed = drain(output);
-        let call = |ms| Call::new("setPermission", Duration::from_millis(ms), CancelToken::default());
-        assert_eq!(answer_of(&printed, "launchctl", &call(0)).expect_err("it still runs").code, DriverErrorCode::Timeout);
-        let mut tool = std::process::Command::new("/bin/sh").args(["-c", "yes | head -c 1000000"]).stdout(sink).spawn().expect("a tool");
-        assert_eq!(answer_of(&printed, "launchctl", &call(30_000)).expect("its output").expect("text").len(), 1_000_000);
-        tool.wait().expect("its end");
-    }
 
     #[test]
     fn a_process_that_ends_a_moment_later_is_waited_for_and_one_that_stays_is_not() {

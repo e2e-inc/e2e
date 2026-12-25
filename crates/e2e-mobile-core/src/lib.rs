@@ -20,4 +20,4 @@ mod typing;
 
 pub use call::{Call, CancelToken};
 pub use driver::{Backends, Claim, MobileBackend, MobileSession, OpenedSession, Owner, SessionManager, Ticket};
-pub use types::{DriverErrorCode, DriverFailure, Envelope, Outcome};
+pub use types::{DriverErrorCode, DriverFailure, Outcome};

@@ -1,7 +1,7 @@
 //! What a machine, and one device, need before a session can open.
 
 use super::adb::{Server, adb_binary, sdk_tool};
-use super::{artifacts, emulator};
+use super::emulator;
 use crate::call::Call;
 use crate::types::{DoctorCheck, DoctorStatus, Outcome};
 use std::ffi::OsStr;
@@ -45,12 +45,6 @@ pub fn examine(server: &Server, serial: Option<&str>, call: &Call) -> Outcome<Ve
         (true, count) => check("android emulator", Pass, format!("virtual devices: {count}"), None),
         (false, _) => check("android emulator", Warn, "the emulator is not installed, so only connected devices can be used", None),
     });
-    checks.push(check(
-        "android server",
-        Pass,
-        format!("version {} is built in: a DEX of {} bytes and an APK of {} bytes", artifacts::stamp(), artifacts::DEX.len(), artifacts::APK.len()),
-        None,
-    ));
     match server.version(call) {
         Ok(version) => {
             let version = u32::from_str_radix(&version, 16).map_or(version, |version| version.to_string());

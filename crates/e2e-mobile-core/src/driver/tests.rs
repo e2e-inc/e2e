@@ -50,7 +50,11 @@ impl MobileBackend for Fake {
         Ok(OpenedSession { device: device(&config.device_id, self.backend), unit: CoordinateUnit::Pt, scale: 3.0, session })
     }
 
-    fn doctor(&self, _: Option<&str>, _: &Call) -> Outcome<Vec<DoctorCheck>> {
+    fn doctor(&self, device_id: Option<&str>, call: &Call) -> Outcome<Vec<DoctorCheck>> {
+        if device_id == Some("slow") {
+            // Its caller leaves meanwhile.
+            call.token().cancel();
+        }
         Ok(vec![DoctorCheck { name: backend_name(self.backend).into(), status: DoctorStatus::Warn, detail: String::new(), hint: None }])
     }
 }
@@ -223,12 +227,32 @@ fn a_request_id_names_one_live_call_of_its_session() {
 #[test]
 fn two_adb_servers_can_each_have_a_device_of_one_name() {
     let rig = rig();
-    let open = |host: Option<&str>, port| {
-        let config = DeviceSessionConfig { platform: Platform::Android, adb_host: host.map(str::to_owned), adb_port: port, ..config("emulator-5554") };
+    // Each is named in full, since the environment may name a server of its own.
+    let open = |host: &str, port| {
+        let config = DeviceSessionConfig { platform: Platform::Android, adb_host: Some(host.into()), adb_port: Some(port), ..config("emulator-5554") };
         rig.manager.open_session(&config, &rig.ticket(None)).is_ok()
     };
-    assert_eq!([open(None, None), open(Some("sandbox-1"), None), open(Some("sandbox-2"), None), open(None, Some(5038))], [true; 4]);
-    assert!(!open(Some("127.0.0.1"), Some(5037)), "the usual server, by its name");
+    assert_eq!([open("127.0.0.1", 5037), open("sandbox-1", 5037), open("sandbox-2", 5037), open("127.0.0.1", 5038)], [true; 4]);
+    assert!(!open("localhost", 5037), "the usual server, by its other name");
+}
+
+#[test]
+fn a_doctor_whose_call_was_cancelled_reports_nothing() {
+    let rig = rig();
+    assert!(rig.manager.doctor(Platform::Ios, Some("sim"), &rig.ticket(None)).is_ok());
+    assert_eq!(code(rig.manager.doctor(Platform::Ios, Some("slow"), &rig.ticket(None))), DriverErrorCode::Cancelled);
+}
+
+/// As every child does between its fork and the program it runs.
+#[test]
+fn a_device_is_free_although_a_copy_of_its_file_is_still_open() {
+    let rig = rig();
+    let claim = rig.manager.claim(&config("sim")).unwrap();
+    let copy = claim._file.0.try_clone().unwrap();
+    assert!(rig.manager.claim(&config("sim")).is_err());
+    drop(claim);
+    assert!(rig.manager.claim(&config("sim")).is_ok());
+    drop(copy);
 }
 
 #[test]

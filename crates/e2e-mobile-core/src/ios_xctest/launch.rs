@@ -128,8 +128,7 @@ impl Launcher {
         if let Some(running) = self.attach(place, &key, call)? {
             return Ok(running);
         }
-        let mut artifact = build::ensure(&self.root, place.signing.as_ref(), place.is_phone().then_some(place.udid.as_str()), call)?;
-        artifact.key = key;
+        let artifact = build::ensure(&self.root, key, place.signing.as_ref(), place.is_phone().then_some(place.udid.as_str()), call)?;
         build::private_dir(&self.root.join("sessions"))?;
         // Two processes that open one device at once would start two runners, and each would end the other's.
         let _turn = build::lock(&self.file(&place.udid, "lock"), call)?;

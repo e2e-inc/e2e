@@ -142,6 +142,10 @@ impl Instance {
     pub fn clear_data(&self, package: &str) -> std::io::Result<()> {
         let data = self.directory.join("data");
         for directory in [data.join("data").join(package), data.join("user_de").join("0").join(package)] {
+            // What a link on the way leads to is no part of the instance.
+            if let Some(link) = directory.ancestors().take_while(|path| *path != self.directory).find(|path| path.is_symlink()) {
+                return Err(std::io::Error::other(format!("{} is a link", link.display())));
+            }
             let entries = match std::fs::read_dir(&directory) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 entries => entries?,

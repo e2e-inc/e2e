@@ -516,6 +516,21 @@ fn a_denied_permission_is_denied_for_good_and_a_reset_one_may_be_asked_for() {
     assert_eq!(flags(PermissionState::Grant), "package grant --user 0 dev.app android.permission.CAMERA");
 }
 
+#[test]
+fn what_a_device_cannot_do_is_a_failure_and_no_silent_success() {
+    let (adb, mut session) = phone(|_, _| false, |_, _| Wire::default().int(1).text("android.permission.POST_NOTIFICATIONS").0);
+    session.hello.sdk = 32;
+    let before = commands(&adb).len();
+    let notifications = |permission| PermissionParams { bundle_id: "dev.app".into(), permission, state: PermissionState::Deny };
+    let refused = [
+        session.set_permission(&notifications(Permission::Notifications), &call(5000)),
+        session.biometric(&BiometricParams { sensor: BiometricSensor::Fingerprint, result: BiometricMatch::Match }, &call(5000)),
+    ];
+    assert_eq!(refused.map(|outcome| outcome.unwrap_err().code), [DriverErrorCode::UnsupportedCapability; 2]);
+    session.set_permission(&notifications(Permission::All), &call(5000)).unwrap();
+    assert_eq!(commands(&adb).len(), before, "the permission of a later Android is none here");
+}
+
 /// Each command from the version on that has it, in AOSP's own sources of its shell commands.
 #[test]
 fn an_older_android_gets_only_commands_it_has() {
@@ -834,7 +849,7 @@ fn video(name: &str, show_touches: bool) -> VideoStartParams {
     VideoStartParams { path: path.to_string_lossy().into_owned(), show_touches }
 }
 
-/// A recorder that ends at once when it is interrupted, and whose file is sent as `sends` says.
+/// A recorder that ends at once when it is interrupted, and whose file is sent as `sends` says: nothing is a lost connection.
 fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool, sends: impl Fn() -> Vec<u8>) -> bool {
     if asked.contains("exec screenrecord") {
         read_exact(stream, 5);
@@ -861,6 +876,9 @@ fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool, sends
             _ => sends(),
         };
         let _ = stream.write_all(&answer);
+        if answer.is_empty() {
+            break;
+        }
     }
     true
 }
@@ -892,12 +910,12 @@ fn a_recording_whose_transfer_failed_is_brought_here_by_the_next_stop() {
     let (interrupted, transfers) = (AtomicBool::new(false), AtomicUsize::new(0));
     let index = [&36u32.to_be_bytes()[..], b"moov", &28u32.to_be_bytes(), b"mvhd", &[0; 12], &1000u32.to_be_bytes(), &2500u32.to_be_bytes()].concat();
     let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
-    let sends = move || if transfers.fetch_add(1, Ordering::SeqCst) == 0 { b"FAIL\x04\0\0\0busy".to_vec() } else { whole.clone() };
+    let sends = move || if transfers.fetch_add(1, Ordering::SeqCst) == 0 { Vec::new() } else { whole.clone() };
     let (_adb, mut session) = phone(move |asked, stream| recorder(asked, stream, &interrupted, &sends), |_, _| Vec::new());
     let params = video("transfer", false);
     session.start_video(&params, &call(5000)).unwrap();
     let failure = session.stop_video(&call(5000)).unwrap_err();
-    assert_eq!((failure.message.as_str(), failure.delivered, failure.retryable), ("test: busy", false, true));
+    assert_eq!((failure.delivered, failure.retryable), (false, true), "{}", failure.message);
     assert_eq!(session.stop_video(&call(5000)).unwrap().duration_ms, 2500.0);
     let _ = std::fs::remove_file(&params.path);
 }

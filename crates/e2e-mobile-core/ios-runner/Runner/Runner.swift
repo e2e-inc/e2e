@@ -1,7 +1,6 @@
 import XCTest
 
-/// One XCTest method that serves requests until a client sends `shutdown` or none has come for a while. XCUITest wants
-/// the main thread, so each request hops there from its connection's thread, and the main run loop turns in between.
+/// One XCTest method that serves requests until none has come for a while. XCUITest wants the main thread, so each request hops there from its connection's thread, and the main run loop turns in between.
 final class Runner: XCTestCase {
   /// What XCTest reported while a request ran: it answers that request instead of failing the test.
   private var issues: [String] = []
@@ -22,7 +21,7 @@ final class Runner: XCTestCase {
       return print("E2E_REFUSED \((error as? Failure)?.message ?? error.localizedDescription)")
     }
     print("E2E_READY port=\(port)")
-    let done = expectation(description: "shutdown")
+    let done = expectation(description: "nobody asks any more")
     Thread.detachNewThread {
       server.serve { request in DispatchQueue.main.sync { self.answer(request, device) } }
       done.fulfill()
@@ -33,7 +32,6 @@ final class Runner: XCTestCase {
 
   private func answer(_ request: [String: Any], _ device: Device) -> Response {
     issues = []
-    let start = DispatchTime.now().uptimeNanoseconds
     var response = Response(json: "null")
     do {
       var raised: Error?
@@ -45,7 +43,6 @@ final class Runner: XCTestCase {
     } catch {
       response = Response(Failure(error.localizedDescription, delivered: (error as NSError).code == E2EFailureDelivered))
     }
-    response.micros = (DispatchTime.now().uptimeNanoseconds - start) / 1000
     return response
   }
 }

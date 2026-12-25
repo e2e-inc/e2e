@@ -65,9 +65,10 @@ fn a_shake_that_is_cancelled_still_puts_the_sensor_back() {
     let shaking = Call::new("shake", Duration::from_secs(5), token);
     let failure = Console::open_with(port, None, &shaking).unwrap().shake(&shaking).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Cancelled, true));
-    let heard = heard.lock().unwrap();
-    assert_eq!(heard[1], "sensor set acceleration 20:9.77631:0.812349");
-    assert_eq!(heard.last().unwrap(), "sensor set acceleration 0:9.77631:0.812349");
+    assert_eq!(heard.lock().unwrap()[1], "sensor set acceleration 20:9.77631:0.812349");
+    let is_back = || Ok(heard.lock().unwrap().last().is_some_and(|line| line == "sensor set acceleration 0:9.77631:0.812349").then_some(()));
+    let restored = call(5000).until(Duration::from_secs(5), Duration::from_millis(1), is_back).unwrap();
+    assert!(restored.is_some(), "{:?}", heard.lock().unwrap());
 }
 
 #[test]

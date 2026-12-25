@@ -6,8 +6,6 @@ struct Response {
   var json: String
   var blob = Data()
   var ok = true
-  /// How long the request held the main thread.
-  var micros: UInt64 = 0
 
   init(json: String, blob: Data = Data()) {
     self.json = json
@@ -25,7 +23,7 @@ struct Response {
     ok = false
   }
 
-  /// `u32 json length, u32 blob length, u8 ok, u32 micros`, the JSON, then the blob. Integers are big-endian.
+  /// `u32 json length, u32 blob length, u8 ok, u32 zero`, the JSON, then the blob. Integers are big-endian.
   var frame: Data {
     let body = Data(json.utf8)
     var frame = Data(capacity: 13 + body.count + blob.count)
@@ -33,7 +31,7 @@ struct Response {
     word(UInt32(body.count))
     word(UInt32(blob.count))
     frame.append(ok ? 1 : 0)
-    word(UInt32(clamping: micros))
+    word(0)
     frame.append(body)
     frame.append(blob)
     return frame
@@ -54,7 +52,6 @@ final class Server {
   private let lock = NSLock()
   private var owner: Int32?
   private var lastUse = Date()
-  private var stopping = false
   private var answer: ([String: Any]) -> Response = { _ in Response(json: "null") }
 
   /// Binds loopback unless `anyInterface`: a simulator shares its Mac's loopback, and usbmuxd connects to a phone's.
@@ -76,11 +73,11 @@ final class Server {
     guard bound == 0, listen(listener, 16) == 0 else { throw Failure("cannot listen on port \(port): \(String(cString: strerror(errno)))") }
   }
 
-  /// Serves until `shutdown`, or until no client has been connected for `idle` seconds.
+  /// Serves until no client has been connected for `idle` seconds.
   func serve(_ answer: @escaping ([String: Any]) -> Response) {
     self.answer = answer
     var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
-    while !lock.withLock({ stopping || (owner == nil && -lastUse.timeIntervalSinceNow > idle) }) {
+    while !lock.withLock({ owner == nil && -lastUse.timeIntervalSinceNow > idle }) {
       guard poll(&waiting, 1, 250) > 0 else { continue }
       let client = accept(listener, nil, nil)
       guard client >= 0 else { continue }
@@ -132,10 +129,6 @@ final class Server {
       return Answer(response: Response(Failure("the runner refused the session's token", code: "INVALID_CONFIG")), last: true, refused: true)
     }
     guard claim(client) else { return Answer(response: Response(Failure("another client drives the runner", code: "BUSY")), last: true) }
-    guard request["op"] as? String != "shutdown" else {
-      lock.withLock { stopping = true }
-      return Answer(response: Response(json: "null"), last: true)
-    }
     return Answer(response: answer(request), trusted: true)
   }
 

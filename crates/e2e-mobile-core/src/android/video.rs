@@ -100,8 +100,8 @@ impl Recording {
         Ok(())
     }
 
-    /// Lets the recorder finish its file, which it does on an interrupt alone, and brings the file here. A failure on the way
-    /// here is retryable: the file is still on the device.
+    /// Lets the recorder finish its file, which it does on an interrupt alone, and brings the file here. After a lost
+    /// connection, which is retryable, the file is still on the device.
     pub fn stop(&mut self, call: &Call) -> Outcome<VideoStopResult> {
         if !self.signalled {
             // It may have ended by itself.
@@ -109,7 +109,7 @@ impl Recording {
             self.signalled = true;
         }
         self.recorder.wait_end(call)?;
-        self.device.sync(call).and_then(|mut files| files.pull(&self.remote, &self.path, call)).map_err(DriverFailure::retryable)?;
+        self.device.sync(call).and_then(|mut files| files.pull(&self.remote, &self.path, call))?;
         let duration = File::open(&self.path).and_then(|mut file| duration_ms(&mut file));
         let duration_ms = match duration {
             Ok(Some(duration)) => duration,

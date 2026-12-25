@@ -50,11 +50,10 @@ fn wire_ts_is_what_these_types_say() {
 
 #[test]
 fn an_envelope_has_a_value_or_an_error_and_never_both() {
-    let done: Envelope<()> = Outcome::Ok(()).into();
-    assert_eq!(serde_json::to_value(done).unwrap(), json!({ "ok": true, "value": null }));
-    let failed: Envelope<bool> = Outcome::Err(DriverFailure::engine("adb went away").retryable().delivered()).into();
+    assert_eq!(envelope(Ok(())), json!({ "ok": true, "value": null }));
+    let failed: Outcome<bool> = Err(DriverFailure::engine("adb went away").retryable().delivered());
     assert_eq!(
-        serde_json::to_value(failed).unwrap(),
+        envelope(failed),
         json!({ "ok": false, "error": { "code": "ENGINE_FAILURE", "message": "adb went away", "delivered": true, "retryable": false } })
     );
 }

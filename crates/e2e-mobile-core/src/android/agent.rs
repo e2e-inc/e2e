@@ -26,7 +26,8 @@ const READY: &str = "e2e-ready";
 enum Hosting {
     /// Pushes the DEX and runs it as the shell user, with nothing installed.
     AppProcess,
-    /// Installs the APK and runs it as an instrumentation, for a device that refuses the other way.
+    /// Installs the APK and runs it as an instrumentation, for a device that refuses the other way. The APK stays installed,
+    /// so a slow start or a lost connection is no reason for it.
     Instrumentation,
 }
 
@@ -64,7 +65,9 @@ impl Agent {
         let mut agent = Self { device, hosting: Hosting::AppProcess, link: None, requests: 0 };
         let hello = match agent.launch(call) {
             Ok(hello) => hello,
-            Err(failure) if failure.code != DriverErrorCode::EngineFailure || failure.message.contains(PLACE_TAKEN) => return Err(taken(failure)),
+            Err(failure) if failure.retryable || failure.code != DriverErrorCode::EngineFailure || failure.message.contains(PLACE_TAKEN) => {
+                return Err(taken(failure));
+            }
             Err(refused) => {
                 agent.hosting = Hosting::Instrumentation;
                 agent.launch(call).map_err(|failure| {
@@ -98,9 +101,8 @@ impl Agent {
                 Err(failure) if failure.message.contains(PLACE_TAKEN) && Instant::now() < deadline => call.wait(PLACE_RETRY)?,
                 Err(failure) => {
                     self.link = None;
-                    // Only this way of starting ran out of time, not the call.
                     call.check()?;
-                    return Err(DriverFailure::engine(failure.message));
+                    return Err(did_not_start(failure));
                 }
                 Ok(hello) => return Ok(hello),
             }
@@ -244,6 +246,12 @@ impl Link {
             }
         }
     }
+}
+
+/// Of a start whose call still has time. One that was slow may work the next time, and nothing of the request went out.
+fn did_not_start(failure: DriverFailure) -> DriverFailure {
+    let retryable = failure.retryable || failure.code == DriverErrorCode::Timeout;
+    DriverFailure { code: DriverErrorCode::EngineFailure, delivered: false, retryable, ..failure }
 }
 
 fn taken(failure: DriverFailure) -> DriverFailure {

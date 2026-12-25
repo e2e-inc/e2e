@@ -34,9 +34,18 @@ pub trait MobileBackend: Send + Sync {
 /// The hold on a device, which is free again once every clone is gone.
 #[derive(Clone)]
 pub struct Claim {
-    _file: Arc<File>,
+    _file: Arc<LockedFile>,
     /// The ADB server that was claimed on, which is the one to connect to.
     pub(crate) adb: Option<android::Server>,
+}
+
+/// Unlocked by hand: a child that was just forked holds a copy of the file until it runs its own program, and the lock with it.
+struct LockedFile(File);
+
+impl Drop for LockedFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 #[cfg(test)]
@@ -44,7 +53,7 @@ impl Claim {
     /// A hold on no device.
     pub(crate) fn on_nothing() -> Self {
         let file = std::env::current_exe().and_then(File::open).expect("a test runs from a file");
-        Self { _file: Arc::new(file), adb: None }
+        Self { _file: Arc::new(LockedFile(file)), adb: None }
     }
 }
 
@@ -327,6 +336,8 @@ impl SessionManager {
                 }
             }
         }
+        // A backend may tell of a cancel as a check that failed.
+        ticket.call.check()?;
         Ok(DoctorReport { ok: checks.iter().all(|check| check.status != DoctorStatus::Fail), checks })
     }
 
@@ -397,7 +408,7 @@ impl SessionManager {
     pub fn run<T>(&self, session_id: &str, ticket: &Ticket, operation: impl FnOnce(&mut dyn MobileSession, &Call) -> Outcome<T>) -> Outcome<T> {
         let call = &ticket.call;
         let slot = lock(&self.sessions).get(session_id).cloned().ok_or_else(|| not_open(session_id))?;
-        let mut lease = slot.acquire(call, ticket.owner.as_ref())?;
+        let mut lease = slot.wait(call, Life::Open, ticket.owner.as_ref())?;
         let Some(session) = lease.session.as_mut() else {
             return Err(DriverFailure::engine("the session ended when the driver crashed; open a new one"));
         };
@@ -434,7 +445,7 @@ impl SessionManager {
         std::fs::create_dir_all(&self.claims).map_err(failed)?;
         let file = File::options().create(true).truncate(false).write(true).open(&path).map_err(failed)?;
         match file.try_lock() {
-            Ok(()) => Ok(Claim { _file: Arc::new(file), adb }),
+            Ok(()) => Ok(Claim { _file: Arc::new(LockedFile(file)), adb }),
             Err(TryLockError::WouldBlock) => Err(DriverFailure::engine(format!("another session drives the device {device}"))
                 .with_hint("close that session, or give this one another device")
                 .retryable()),
@@ -527,11 +538,6 @@ impl Slot {
         Self { state: Mutex::new(SlotState { session: Some(session), running: None, life: Life::Open, owner }), freed: Condvar::new(), _claim: claim }
     }
 
-    /// The session is `owner`'s from its turn on, and not while the call is still in line.
-    fn acquire(&self, call: &Call, owner: Option<&Owner>) -> Outcome<Lease<'_>> {
-        self.wait(call, Life::Open, owner)
-    }
-
     /// The last turn: calls still in line fail from here on.
     fn close(&self, call: &Call) -> Outcome<Lease<'_>> {
         lock(&self.state).life = Life::Closing;
@@ -548,6 +554,7 @@ impl Slot {
         drop(session);
     }
 
+    /// The session is `owner`'s from its turn on, and not while the call is still in line.
     fn wait(&self, call: &Call, during: Life, owner: Option<&Owner>) -> Outcome<Lease<'_>> {
         let mut state = lock(&self.state);
         loop {

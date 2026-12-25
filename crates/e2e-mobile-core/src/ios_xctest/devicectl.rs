@@ -232,13 +232,11 @@ fn launch_arguments(params: &AppOpenParams, bundle_id: &str) -> Outcome<Vec<Stri
 }
 
 impl Host for Devicectl {
-    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<Option<u32>> {
-        let mut command = devicectl(&["--quiet", "--json-output", "/dev/stdout", "device", "process", "launch", "--device", &self.udid])?;
+    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<()> {
+        let mut command = devicectl(&["--quiet", "device", "process", "launch", "--device", &self.udid])?;
         let output = tool::act(command.args(launch_arguments(params, bundle_id)?), call)?;
         if output.ok {
-            let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
-            let pid = answer.pointer("/result/process/processIdentifier").and_then(Value::as_u64);
-            return Ok(pid.and_then(|pid| pid.try_into().ok()));
+            return Ok(());
         }
         if self.app(bundle_id, call).map_err(DriverFailure::delivered)?.is_none() {
             return Err(not_installed(bundle_id, call));

@@ -133,8 +133,8 @@ impl Recording {
         }
     }
 
-    /// Ends the recording, and returns once its file is complete.
-    pub fn stop(mut self, call: &Call) -> Outcome<VideoStopResult> {
+    /// Ends the recording, and returns once its file is complete. After a call that ended first, another can wait for the same.
+    pub fn stop(&mut self, call: &Call) -> Outcome<VideoStopResult> {
         self.stop = None;
         let length = loop {
             match self.ended.recv_timeout(super::device::TICK) {
@@ -333,6 +333,17 @@ fn draw_mark(pixels: &mut [u8], stride: usize, at: Point, radius: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CancelToken;
+
+    #[test]
+    fn a_recording_that_ends_after_its_call_is_there_for_the_next_one() {
+        let call = |ms| Call::new("stopVideo", Duration::from_millis(ms), CancelToken::default());
+        let (end, ended) = mpsc::sync_channel(1);
+        let mut recording = Recording { path: "/tmp/a.mp4".into(), stop: None, ended };
+        assert_eq!(recording.stop(&call(0)).expect_err("its file is not finished").code, DriverErrorCode::Timeout);
+        end.send(Ok(Duration::from_millis(1200))).expect("the result is still wanted");
+        assert_eq!(recording.stop(&call(60_000)), Ok(VideoStopResult { path: "/tmp/a.mp4".into(), duration_ms: 1200.0 }));
+    }
 
     #[test]
     fn a_transform_puts_each_corner_where_the_turned_picture_has_it() {

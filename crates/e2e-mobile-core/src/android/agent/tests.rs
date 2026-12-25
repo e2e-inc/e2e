@@ -105,6 +105,19 @@ fn a_device_that_refuses_both_says_what_each_said() {
 }
 
 #[test]
+fn a_start_that_was_slow_or_lost_its_connection_installs_nothing() {
+    assert!(did_not_start(DriverFailure::new(DriverErrorCode::Timeout, "openSession ran out of time")).retryable);
+    let adb = FakeAdb::new(|service, stream| {
+        if service == "sync:" {
+            take_push(stream);
+        }
+    });
+    let failure = Agent::start(adb.device(), &call(5000)).err().unwrap();
+    assert_eq!((failure.code, failure.retryable), (DriverErrorCode::EngineFailure, true));
+    assert!(!adb.services().iter().any(|service| service.starts_with("abb_exec:package")), "{:?}", adb.services());
+}
+
+#[test]
 fn a_taken_uiautomation_place_is_waited_for() {
     let starts = AtomicUsize::new(0);
     let adb = FakeAdb::new(move |service, stream| match service {

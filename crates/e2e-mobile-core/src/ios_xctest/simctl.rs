@@ -169,7 +169,7 @@ fn remove_and_restore(remove: impl FnOnce() -> Outcome<()>, restore: impl FnOnce
 }
 
 impl Host for Simctl {
-    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<Option<u32>> {
+    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<()> {
         let mut command = simctl(&["launch"])?;
         if params.relaunch {
             command.arg("--terminate-running-process");
@@ -180,8 +180,7 @@ impl Host for Simctl {
         }
         let output = tool::act(&mut command, call)?;
         if output.ok {
-            // `com.apple.Preferences: 4242`
-            return Ok(output.text().rsplit(": ").next().and_then(|pid| pid.trim().parse().ok()));
+            return Ok(());
         }
         if container(&self.udid, bundle_id, "app", call).map_err(DriverFailure::delivered)?.is_none() {
             return Err(not_installed(bundle_id, call));

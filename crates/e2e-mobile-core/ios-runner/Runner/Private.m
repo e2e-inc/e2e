@@ -37,9 +37,6 @@ const NSInteger E2EFailureMissing = 3;
 - (NSArray *)activeForegroundApplications;
 - (BOOL)hasKeyboardFocus;
 - (uint64_t)traits;
-- (NSObject *)currentProcess;
-- (void)_notifyWhenMainRunLoopIsIdle:(void (^)(NSError *_Nullable))reply;
-- (void)_notifyWhenAnimationsAreIdle:(void (^)(NSError *_Nullable))reply;
 - (instancetype)initWithUniformTypeIdentifier:(NSString *)type compressionQuality:(double)quality;
 - (id)screenshotWithEncoding:(id)encoding options:(NSUInteger)options;
 - (id)internalImage;
@@ -208,13 +205,6 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
   __block NSArray *found = nil;
   Reach(^{ found = [[XCUIDevice.sharedDevice accessibilityInterface] activeForegroundApplications]; }, nil);
   return found ?: @[];
-}
-
-+ (BOOL)waitIdle:(XCUIApplication *)app runLoop:(double)runLoop animations:(double)animations {
-  NSObject *process = [(id)app respondsToSelector:@selector(currentProcess)] ? [(id)app currentProcess] : nil;
-  if (![process respondsToSelector:@selector(_notifyWhenMainRunLoopIsIdle:)] || ![process respondsToSelector:@selector(_notifyWhenAnimationsAreIdle:)]) return YES;
-  if (!Await(runLoop, ^(void (^reply)(NSError *)) { [process _notifyWhenMainRunLoopIsIdle:reply]; })) return NO;
-  return animations <= 0 || Await(animations, ^(void (^reply)(NSError *)) { [process _notifyWhenAnimationsAreIdle:reply]; });
 }
 
 + (nullable NSData *)screenshot:(NSString *)type quality:(double)quality error:(NSError **)error {

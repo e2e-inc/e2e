@@ -57,7 +57,7 @@ impl ApksimSession {
             .clone()
             .or_else(|| front.clone().filter(|_| params.url.is_some()))
             .ok_or_else(|| DriverFailure::invalid_argument(format!("{}: no app runs in the apksim instance, so name the one to open", call.label())))?;
-        self.instance.require_app(&package, call)?;
+        let directory = self.instance.require_app(&package, call)?;
         if !params.relaunch && front.as_ref() == Some(&package) {
             match &params.url {
                 Some(url) => self.send_link(&package, url, &params.arguments, call)?,
@@ -70,7 +70,6 @@ impl ApksimSession {
             return Ok(self.about(&package));
         }
         let cli = Cli::find(call)?;
-        let directory = self.instance.require_app(&package, call)?;
         libs::unpack(&directory, call).map_err(|error| {
             let broken = |error| DriverFailure::engine(format!("{}: could not unpack the native libraries of {package}: {error}", call.label()));
             error.downcast::<DriverFailure>().unwrap_or_else(broken)
@@ -216,7 +215,9 @@ impl ApksimSession {
         Ok(apps)
     }
 
+    /// A call that ended while its app was stopped or installed deletes nothing.
     fn wipe(&self, package: &str, call: &Call) -> Outcome<()> {
+        call.check()?;
         self.instance.clear_data(package).map_err(|error| DriverFailure::engine(format!("{}: could not clear the data of {package}: {error}", call.label())))
     }
 

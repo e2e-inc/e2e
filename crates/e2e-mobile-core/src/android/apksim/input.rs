@@ -81,8 +81,17 @@ fn is_whole(shown: &str, text: &str) -> bool {
     if shown.is_empty() || text.is_empty() {
         return shown.is_empty() && text.is_empty();
     }
-    let is_mask = shown.chars().all(|char| char == '•') && !text.contains('•');
-    if is_mask { shown.chars().count() == text.chars().count() } else { matches!(kept(shown, "", text), Kept::Whole | Kept::Unsure) }
+    if shown.chars().all(|char| char == '•') && !text.contains('•') {
+        return shown.chars().count() == text.chars().count();
+    }
+    // The signs in a number are the app's to choose, and its digits are not.
+    let digits = |text: &str| text.chars().filter(|char| char.is_numeric()).collect::<String>();
+    let is_number = !text.chars().any(char::is_alphabetic);
+    match kept(shown, "", text) {
+        Kept::Whole => true,
+        Kept::Unsure => !is_number || digits(shown) == digits(text),
+        _ => false,
+    }
 }
 
 impl ApksimSession {
@@ -176,7 +185,7 @@ impl ApksimSession {
             if let Some(focused) = focused(&views).filter(|_| ime.kind != 0) {
                 let bounds = views.tree.windows[focused.field.window].nodes[focused.field.node].bounds;
                 let is_under = (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y);
-                let is_same = was.as_ref().is_some_and(|was| was == &focused.field || (was.key.is_some() && was.key == focused.field.key));
+                let is_same = was.as_ref().is_some_and(|was| was.is_same(&focused.field));
                 if (is_same && is_under) || (!is_same && ime.starts > starts) {
                     return Ok(Some(focused));
                 }
@@ -196,10 +205,18 @@ impl ApksimSession {
         if !field.text.is_empty() {
             self.control.deliver(&format!("input delete {ALL} {ALL}"), || refused(call), call)?;
             // That spares a selection, which is a word after a second tap, and all of the text in a field that selects it.
-            if let Some((_, false)) = self.shown(EMPTIES, call, |text| text.is_empty())? {
+            let mut left = self.shown(EMPTIES, call, str::is_empty)?;
+            if left.as_ref().is_some_and(|(now, empty)| !empty && now.field.is_same(&field.field)) {
                 self.press(Key::Backspace, call)?;
                 // A field that keeps a sign of its own is never empty.
-                self.shown(EMPTIES, call, |text| text.is_empty())?;
+                left = self.shown(EMPTIES, call, str::is_empty)?;
+            }
+            if !params.text.is_empty() && !left.is_some_and(|(now, _)| now.field.is_same(&field.field)) {
+                return Err(DriverFailure::new(
+                    DriverErrorCode::ElementNotActionable,
+                    format!("{}: the field lost the focus once it was emptied", call.label()),
+                )
+                .with_hint("the app moved the focus on: take a snapshot, and fill the field that has it now"));
             }
         }
         let kind = self.send_text(&params.text, params.key_delay_ms, call)?;
@@ -357,6 +374,7 @@ mod tests {
     fn a_masked_field_is_whole_when_it_has_as_many_signs() {
         assert!(is_whole("•••", "abc") && is_whole("abc", "abc"));
         assert!(!is_whole("••", "abc") && !is_whole("", "abc") && !is_whole("ab", "abc"));
+        assert!(is_whole("123-456", "123456") && !is_whole("123-456", "12345678"));
     }
 
     #[test]

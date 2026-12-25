@@ -175,8 +175,8 @@ pub fn cached(cache: &Path, signing: Option<&Signing>, udid: Option<&str>) -> Ou
 }
 
 /// The runner, built first when it is not there. One process builds while the others that need the same build wait.
-pub fn ensure(cache: &Path, signing: Option<&Signing>, udid: Option<&str>, call: &Call) -> Outcome<Artifact> {
-    let artifact = Artifact::at(cache, current_key(signing)?, signing);
+pub fn ensure(cache: &Path, key: String, signing: Option<&Signing>, udid: Option<&str>, call: &Call) -> Outcome<Artifact> {
+    let artifact = Artifact::at(cache, key, signing);
     if artifact.is_usable(udid) {
         return Ok(artifact);
     }

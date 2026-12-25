@@ -112,16 +112,16 @@ impl ApksimSession {
         Ime::read(&self.control.read("input ime", call)?, call)
     }
 
-    /// How long nothing was drawn and no input went out.
-    fn watch(&mut self, call: &Call) -> Outcome<Duration> {
+    /// The frames drawn so far, and since when there are no more.
+    fn watch(&mut self, call: &Call) -> Outcome<(&Frames, Instant)> {
         let frames = Frames::read(&self.control.read("layers", call)?, call)?;
         let now = Instant::now();
         let since = match &self.frames {
             Some((seen, since)) if *seen == frames && !frames.pending => *since,
             _ => now,
         };
-        self.frames = Some((frames, since));
-        Ok(now.saturating_duration_since(since.max(self.changed_at)))
+        let (frames, since) = self.frames.insert((frames, since));
+        Ok((frames, *since))
     }
 
     fn picture(&self, call: &Call) -> Outcome<Vec<u8>> {
@@ -171,10 +171,8 @@ impl ApksimSession {
     fn settled(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
         let started = Instant::now();
         let (quiet, limit) = (Duration::from_millis(params.quiet_ms.into()), Duration::from_millis(params.timeout_ms.into()));
-        let idle = self.watch(call)?;
-        let watched = Instant::now();
-        let mut calm = watched.checked_sub(idle).unwrap_or(watched);
-        let mut seen = self.frames.as_ref().map(|(frames, _)| frames.clone()).unwrap_or_default();
+        let (seen, mut calm) = self.watch(call)?;
+        let mut seen = seen.clone();
         let (mut frames, mut drawn_at, mut views) = (0, None::<Instant>, None);
         let mut pictures = FrameTracker::new(quiet);
         loop {
@@ -187,21 +185,21 @@ impl ApksimSession {
                 return done(false);
             }
             if started.elapsed() >= DRAWS_ON && drawn_at.is_some_and(|at| now - at < BLINK) {
+                let picture = self.picture(call)?;
                 let taken = Instant::now();
-                if pictures.observe(thumbnail(&self.picture(call)?, call)?, taken) {
+                if pictures.observe(thumbnail(&picture, call)?, now, taken) {
                     return done(true);
                 }
             }
             call.wait(POLL.min(limit.saturating_sub(started.elapsed())))?;
-            self.watch(call)?;
-            let latest = self.frames.as_ref().map(|(frames, _)| frames.clone()).unwrap_or_default();
-            if latest == seen {
+            let (latest, _) = self.watch(call)?;
+            if *latest == seen {
                 continue;
             }
             let now = Instant::now();
             let drawn = latest.since(&seen);
             frames += drawn.unwrap_or(1) as u32;
-            seen = latest;
+            seen = latest.clone();
             // Only a wait longer than a blink has to tell a caret from a change.
             let shows = if quiet >= BLINK { Some(self.read_tree(call)?) } else { None };
             let blinks = drawn == Some(1) && drawn_at.is_some_and(|at| now - at >= BLINK) && shows.is_some() && shows == views;

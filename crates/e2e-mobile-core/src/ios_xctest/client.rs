@@ -115,8 +115,6 @@ pub struct Greeting {
     pub os_version: String,
     pub name: String,
     pub simulator: bool,
-    /// The private XCTest paths this runner found; public ones do the rest.
-    pub fast: Vec<String>,
 }
 
 pub struct Client {

@@ -160,35 +160,10 @@ pub fn check_typeable(text: &str, sensitive: bool) -> Outcome<()> {
     Ok(())
 }
 
-pub trait Text {
-    fn is_sensitive(&self) -> bool;
-    fn delay(&self) -> Option<u32>;
-}
-
-impl Text for FillParams {
-    fn is_sensitive(&self) -> bool {
-        self.sensitive
-    }
-
-    fn delay(&self) -> Option<u32> {
-        self.key_delay_ms
-    }
-}
-
-impl Text for TypeParams {
-    fn is_sensitive(&self) -> bool {
-        self.sensitive
-    }
-
-    fn delay(&self) -> Option<u32> {
-        self.key_delay_ms
-    }
-}
-
-pub fn needs_paste(text: &str, params: &impl Text) -> bool {
+pub fn needs_paste(text: &str, sensitive: bool, key_delay_ms: Option<u32>) -> bool {
     let mut length = 0;
     let typeable = text.chars().inspect(|_| length += 1).all(|char| us_key(char).is_some());
-    !params.is_sensitive() && (!typeable || (params.delay().is_none() && length >= PASTE_FROM))
+    !sensitive && (!typeable || (key_delay_ms.is_none() && length >= PASTE_FROM))
 }
 
 /// What became of one more character.
@@ -346,7 +321,7 @@ pub trait Keyboard: Sized {
 
     fn fill_focused(&mut self, text: &str, params: &FillParams, start: Start<'_>, target: &Target, call: &Call) -> Outcome<()> {
         let Start { field, filled, newly } = start;
-        let pastes = needs_paste(text, params);
+        let pastes = needs_paste(text, params.sensitive, params.key_delay_ms);
         if filled {
             self.select_all(call)?;
             if text.is_empty() || pastes || field.is_none_or(Element::is_secure) {
@@ -449,7 +424,7 @@ pub trait Keyboard: Sized {
     /// caller to tell.
     fn enter_secret(&mut self, text: &str, named: &Naming, pace: Duration, call: &Call) -> Outcome<bool> {
         for (typed, key) in text.chars().enumerate() {
-            if !self.shows_secret(typed, named, call)? {
+            if !self.shows(named, call, |value| value.chars().count() >= typed)? {
                 return Ok(false);
             }
             self.type_keys(std::iter::once(key), pace, call)?;
@@ -471,11 +446,6 @@ pub trait Keyboard: Sized {
             last = Some(now);
         }
         Ok(())
-    }
-
-    /// Whether the password field, which must still have the focus, shows that many characters.
-    fn shows_secret(&mut self, length: usize, named: &Naming, call: &Call) -> Outcome<bool> {
-        self.shows(named, call, |value| value.chars().count() >= length)
     }
 
     /// Whether the field, which must still have the focus, comes to hold what `fits`. An app that redraws may have no focus for
@@ -584,13 +554,12 @@ mod tests {
 
     #[test]
     fn a_secret_never_goes_through_the_clipboard() {
-        let typed = |text: &str, sensitive| TypeParams { text: text.into(), sensitive, key_delay_ms: None };
         let long = "a".repeat(PASTE_FROM);
         for (text, sensitive, pastes) in [("abc", false, false), ("zażółć", false, true), (&long, false, true), (&long, true, false)] {
-            assert_eq!(needs_paste(text, &typed(text, sensitive)), pastes, "{} characters", text.len());
+            assert_eq!(needs_paste(text, sensitive, None), pastes, "{} characters", text.len());
         }
         // One key at a time was asked for.
-        assert!(!needs_paste(&long, &TypeParams { key_delay_ms: Some(20), ..typed(&long, false) }));
+        assert!(!needs_paste(&long, false, Some(20)));
         let refused = check_typeable("hasło-ż", true).expect_err("it has characters no key types");
         assert_eq!(refused.code, DriverErrorCode::UnsupportedCapability);
         assert!(!refused.message.contains("has\u{142}o"));

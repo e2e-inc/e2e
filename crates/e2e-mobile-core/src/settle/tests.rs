@@ -74,11 +74,11 @@ fn a_screen_settles_once_it_held_still_for_the_quiet_time() {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
     let mut tracker = FrameTracker::new(Duration::from_millis(50));
-    assert!(!tracker.observe(screen(240, &[]), at(0)));
-    assert!(!tracker.observe(screen(240, &[(0, 0, WIDTH, 100, 0)]), at(60)), "it moved, so the quiet time starts over");
-    assert!(!tracker.observe(screen(240, &[(0, 0, WIDTH, 100, 0)]), at(100)));
-    assert!(tracker.observe(screen(240, &[(0, 0, WIDTH, 100, 0)]), at(110)));
-    assert!(FrameTracker::new(Duration::ZERO).observe(screen(240, &[]), start), "no quiet time asked for");
+    assert!(!tracker.observe(screen(240, &[]), at(0), at(0)));
+    assert!(!tracker.observe(screen(240, &[(0, 0, WIDTH, 100, 0)]), at(60), at(60)), "it moved, so the quiet time starts over");
+    assert!(!tracker.observe(screen(240, &[(0, 0, WIDTH, 100, 0)]), at(100), at(100)));
+    assert!(tracker.observe(screen(240, &[(0, 0, WIDTH, 100, 0)]), at(110), at(110)));
+    assert!(FrameTracker::new(Duration::ZERO).observe(screen(240, &[]), start, start), "no quiet time asked for");
 }
 
 #[test]
@@ -86,13 +86,13 @@ fn the_time_a_read_takes_is_no_quiet_time() {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
     let mut frames = FrameTracker::new(Duration::from_millis(50));
-    assert!(!frames.observe_read(screen(240, &[]), at(0), at(100)));
-    assert!(!frames.observe_read(screen(240, &[]), at(116), at(216)));
-    assert!(frames.observe_read(screen(240, &[]), at(150), at(250)));
+    assert!(!frames.observe(screen(240, &[]), at(0), at(100)));
+    assert!(!frames.observe(screen(240, &[]), at(116), at(216)));
+    assert!(frames.observe(screen(240, &[]), at(150), at(250)));
     let mut bounds = BoundsTracker::new(VIEWPORT);
-    assert_eq!(bounds.observe_read(open(button(10.0)), at(0), at(100), false), Placement::Moving);
-    assert_eq!(bounds.observe_read(open(button(10.0)), at(131), at(140), false), Placement::Moving);
-    assert_eq!(bounds.observe_read(open(button(10.0)), at(132), at(140), false), Placement::Still(button(10.0)));
+    assert_eq!(bounds.observe(open(button(10.0)), at(0), at(100), false), Placement::Moving);
+    assert_eq!(bounds.observe(open(button(10.0)), at(131), at(140), false), Placement::Moving);
+    assert_eq!(bounds.observe(open(button(10.0)), at(132), at(140), false), Placement::Still(button(10.0)));
 }
 
 #[test]
@@ -100,7 +100,8 @@ fn a_fade_too_slow_to_see_between_two_frames_is_still_motion() {
     let start = Instant::now();
     let mut tracker = FrameTracker::new(Duration::from_millis(100));
     for step in 0..20u8 {
-        assert!(!tracker.observe(screen(240 - step, &[]), start + Duration::from_millis(u64::from(step) * 16)), "frame {step}");
+        let at = start + Duration::from_millis(u64::from(step) * 16);
+        assert!(!tracker.observe(screen(240 - step, &[]), at, at), "frame {step}");
     }
 }
 
@@ -135,20 +136,20 @@ fn bounds_hold_still_after_two_equal_reads_far_enough_apart() {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
     let mut tracker = BoundsTracker::new(VIEWPORT);
-    assert_eq!(tracker.observe(open(button(10.0)), at(0), false), Placement::Moving);
-    assert_eq!(tracker.observe(open(button(10.0)), at(5), false), Placement::Moving, "both reads may be of one frame");
-    assert_eq!(tracker.observe(open(button(40.0)), at(40), false), Placement::Moving);
-    assert_eq!(tracker.observe(open(button(40.3)), at(72), false), Placement::Still(button(40.3)), "less than half a point is rounding");
-    assert_eq!(tracker.observe(None, at(80), false), Placement::Moving);
-    assert_eq!(tracker.observe(open(button(40.0)), at(120), false), Placement::Moving, "it went away, so it starts over");
-    assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(button(10.0)), start, true), Placement::Still(button(10.0)), "the frames already proved it");
+    assert_eq!(tracker.observe(open(button(10.0)), at(0), at(0), false), Placement::Moving);
+    assert_eq!(tracker.observe(open(button(10.0)), at(5), at(5), false), Placement::Moving, "both reads may be of one frame");
+    assert_eq!(tracker.observe(open(button(40.0)), at(40), at(40), false), Placement::Moving);
+    assert_eq!(tracker.observe(open(button(40.3)), at(72), at(72), false), Placement::Still(button(40.3)), "less than half a point is rounding");
+    assert_eq!(tracker.observe(None, at(80), at(80), false), Placement::Moving);
+    assert_eq!(tracker.observe(open(button(40.0)), at(120), at(120), false), Placement::Moving, "it went away, so it starts over");
+    assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(button(10.0)), start, start, true), Placement::Still(button(10.0)), "the frames already proved it");
 }
 
 #[test]
 fn an_element_a_tap_cannot_reach_never_counts_as_in_place() {
     let start = Instant::now();
     for rect in [button(-90.0), button(400.0), Rect { width: 0.0, ..button(10.0) }] {
-        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, true), Placement::OutOfReach(rect));
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach);
     }
 }
 
@@ -174,7 +175,7 @@ fn an_element_that_is_disabled_or_covered_is_waited_for_and_never_tapped() {
     let start = Instant::now();
     let shut = |reach| Some(Seen { rect: button(10.0), reach });
     for (reach, why) in [(Reach::Disabled, "the element is disabled"), (Reach::Covered, "something covers the element")] {
-        assert_eq!(BoundsTracker::new(VIEWPORT).observe(shut(reach), start, true), Placement::Blocked(button(10.0), reach));
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(shut(reach), start, start, true), Placement::Blocked(reach));
         let failure = wait_until_in_place(VIEWPORT, &call(Duration::from_millis(120)), || Ok(shut(reach))).expect_err("a tap would miss it");
         assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
         assert!(failure.message.contains(why), "{}", failure.message);

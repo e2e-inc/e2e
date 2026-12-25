@@ -57,9 +57,6 @@ typedef struct {
 /// The apps in front, the topmost first. A system alert makes SpringBoard the one.
 + (NSArray<XCUIApplication *> *)foreground;
 
-/// Waits for the app's main run loop to go idle, then for its animations. NO when `runLoop` seconds passed first.
-+ (BOOL)waitIdle:(XCUIApplication *)app runLoop:(double)runLoop animations:(double)animations;
-
 /// The screen as testmanagerd encodes it: `public.png` or `public.jpeg`. Its pixels are always portrait.
 + (nullable NSData *)screenshot:(NSString *)type quality:(double)quality error:(NSError **)error;
 

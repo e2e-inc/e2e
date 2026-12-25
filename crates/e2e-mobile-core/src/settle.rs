@@ -152,14 +152,9 @@ impl FrameTracker {
         Self { quiet, still: None }
     }
 
-    /// Takes the next frame, and says whether the screen has settled.
-    pub fn observe(&mut self, frame: Thumbnail, at: Instant) -> bool {
-        self.observe_read(frame, at, at)
-    }
-
-    /// The same for a frame that took from `began` to `ended` to capture. It can show the screen of any moment in between, so
-    /// only the time between two captures counts as quiet.
-    pub fn observe_read(&mut self, frame: Thumbnail, began: Instant, ended: Instant) -> bool {
+    /// Takes the next frame, and says whether the screen has settled. One that took from `began` to `ended` to capture can show
+    /// the screen of any moment in between, so only the time between two captures counts as quiet.
+    pub fn observe(&mut self, frame: Thumbnail, began: Instant, ended: Instant) -> bool {
         match &self.still {
             Some((first, since)) if first.difference(&frame).is_still() => began.saturating_duration_since(*since) >= self.quiet,
             _ => {
@@ -181,7 +176,7 @@ pub fn wait_until_still(params: &SettleParams, call: &Call, mut capture: impl Fn
         call.check()?;
         let taken = Instant::now();
         let frame = capture()?;
-        let settled = tracker.observe_read(frame, taken, Instant::now());
+        let settled = tracker.observe(frame, taken, Instant::now());
         frames += 1;
         let waited = started.elapsed();
         if settled || waited >= limit {
@@ -196,9 +191,9 @@ pub enum Placement {
     /// It moved, or was read only once so far.
     Moving,
     /// It holds still, but its center is off the screen or it has no size, so no tap reaches it.
-    OutOfReach(Rect),
+    OutOfReach,
     /// It holds still, but it is disabled, or a tap at its center reaches something else.
-    Blocked(Rect, Reach),
+    Blocked(Reach),
     Still(Rect),
 }
 
@@ -241,14 +236,9 @@ impl BoundsTracker {
         Self { viewport, first: None }
     }
 
-    /// Takes the next read. Bounds are still once two reads `BOUNDS_GAP` apart agree, or after one read of a screen that
-    /// `screen_still` says has settled. Pass `None` when the element was not there.
-    pub fn observe(&mut self, seen: Option<Seen>, at: Instant, screen_still: bool) -> Placement {
-        self.observe_read(seen, at, at, screen_still)
-    }
-
-    /// The same for a read that took from `began` to `ended`, of which only the time between two reads counts.
-    pub fn observe_read(&mut self, seen: Option<Seen>, began: Instant, ended: Instant, screen_still: bool) -> Placement {
+    /// Takes the next read, which took from `began` to `ended`. Bounds are still once two reads `BOUNDS_GAP` apart agree, or after
+    /// one read of a screen that `screen_still` says has settled. Pass `None` when the element was not there.
+    pub fn observe(&mut self, seen: Option<Seen>, began: Instant, ended: Instant, screen_still: bool) -> Placement {
         let Some(Seen { rect, reach }) = seen else {
             self.first = None;
             return Placement::Moving;
@@ -264,9 +254,9 @@ impl BoundsTracker {
             return Placement::Moving;
         }
         match reach {
-            _ if rect.is_empty() || !self.viewport.contains(rect.center()) => Placement::OutOfReach(rect),
+            _ if rect.is_empty() || !self.viewport.contains(rect.center()) => Placement::OutOfReach,
             Reach::Open => Placement::Still(rect),
-            blocked => Placement::Blocked(rect, blocked),
+            blocked => Placement::Blocked(blocked),
         }
     }
 }
@@ -288,13 +278,13 @@ pub fn wait_until_in_place(viewport: ViewportSize, call: &Call, mut read: impl F
             (Ok(seen), _) => seen,
             // Most of the wait is spent in here, and what was seen last says why the element took no tap.
             (Err(failure), Some(seen)) if failure.code == DriverErrorCode::Timeout => {
-                return Err(gave_up(failure, seen, tracker.observe(seen, Instant::now(), true), call));
+                return Err(gave_up(failure, seen, tracker.observe(seen, began, began, true), call));
             }
             (Err(failure), _) => return Err(failure),
         };
         last = Some(seen);
         let ended = Instant::now();
-        let placement = tracker.observe_read(seen, began, ended, false);
+        let placement = tracker.observe(seen, began, ended, false);
         if let Placement::Still(rect) = placement {
             return Ok(rect);
         }
@@ -311,13 +301,13 @@ fn gave_up(failure: DriverFailure, seen: Option<Seen>, placement: Placement, cal
         return DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: the element is gone from the screen", call.label()));
     }
     let why = match placement {
-        Placement::OutOfReach(_) => "the element is off the screen",
-        Placement::Blocked(_, Reach::Disabled) => "the element is disabled",
-        Placement::Blocked(..) => "something covers the element",
+        Placement::OutOfReach => "the element is off the screen",
+        Placement::Blocked(Reach::Disabled) => "the element is disabled",
+        Placement::Blocked(_) => "something covers the element",
         Placement::Moving | Placement::Still(_) => "the element never stopped moving",
     };
     let failure = DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: {why}", call.label()));
-    if matches!(placement, Placement::Blocked(_, Reach::Covered)) {
+    if matches!(placement, Placement::Blocked(Reach::Covered)) {
         return failure.with_hint("answer the alert or close what is over it first");
     }
     failure

@@ -314,6 +314,11 @@ impl AndroidSession {
 
     pub(super) fn change_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {
         let package = params.bundle_id.as_str();
+        // Before Android 13 every app may notify until the user turns it off in Settings.
+        let asks_to_notify = self.hello.sdk >= 33;
+        if params.permission == Permission::Notifications && !asks_to_notify {
+            return Err(DriverFailure::unsupported(format!("{}: notifications are no permission before Android 13", call.label())));
+        }
         let wanted = match params.permission {
             Permission::All => None,
             named => Some(android_permissions(named).ok_or_else(|| DriverFailure::unsupported(format!("{}: Android has no Siri permission", call.label())))?),
@@ -321,25 +326,16 @@ impl AndroidSession {
         let answer = self.agent.request(Operation::Permissions, &Arguments::default().text(package), call)?;
         let declared = Reader::new(&answer).list(|reader| Ok(reader.text()?.unwrap_or_default()))?;
         let mut targets: Vec<&str> = declared.iter().map(String::as_str).filter(|name| wanted.is_none_or(|wanted| wanted.contains(name))).collect();
-        // Before Android 13 every app may notify until the user turns it off, and declares nothing.
-        let notifies = self.hello.sdk < 33 && matches!(params.permission, Permission::Notifications | Permission::All);
-        if notifies {
+        if !asks_to_notify {
             targets.retain(|name| *name != NOTIFICATIONS);
-            let mode = match params.state {
-                PermissionState::Grant => "allow",
-                PermissionState::Deny => "ignore",
-                PermissionState::Reset => "default",
-            };
-            let user = self.user(call)?;
-            self.silent(&["appops", "set", "--user", &user, package, "POST_NOTIFICATION", mode], call)?;
         }
-        if let (Some(wanted), true, true, PermissionState::Grant) = (wanted, targets.is_empty(), !notifies, params.state) {
+        if let (Some(wanted), true, PermissionState::Grant) = (wanted, targets.is_empty(), params.state) {
             return Err(DriverFailure::invalid_argument(format!("{}: {package} asks for none of {}", call.label(), wanted.join(", ")))
                 .with_hint("declare the permission in the app's manifest"));
         }
         for (at, permission) in targets.iter().enumerate() {
             let changed = self.change_one(package, permission, params.state, wanted.is_none(), call);
-            changed.map_err(|failure| if at > 0 || notifies { failure.delivered() } else { failure })?;
+            changed.map_err(|failure| if at > 0 { failure.delivered() } else { failure })?;
         }
         Ok(())
     }
@@ -596,14 +592,7 @@ impl AndroidSession {
             return Err(DriverFailure::unsupported(format!("{}: Android simulates a fingerprint alone", call.label())));
         }
         let known = params.result == BiometricMatch::Match;
-        if let Some(console) = self.console(call) {
-            return console?.touch_fingerprint(known, call);
-        }
-        let answer = self.device.cmd(&["fingerprint", "touch", if known { "1" } else { "9999" }], call)?;
-        if is_complaint(&answer) || answer.contains("find service") {
-            return Err(DriverFailure::unsupported(format!("{}: this phone does not simulate a fingerprint", call.label())));
-        }
-        Ok(())
+        self.require_console("a fingerprint", call)?.touch_fingerprint(known, call)
     }
 
     pub(super) fn set_fold(&mut self, pose: FoldPose, call: &Call) -> Outcome<()> {

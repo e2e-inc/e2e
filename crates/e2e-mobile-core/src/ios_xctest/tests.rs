@@ -2,13 +2,14 @@
 
 use super::client::{Client, Effect, Link, Route};
 use super::protocol::{HttpHead, http_head, prove, reply_frame};
-use super::session::Session;
+use super::session::{Host, Session};
 use super::*;
 use crate::call::CancelToken;
 use crate::driver::MobileSession;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -122,7 +123,7 @@ fn call(timeout: u64) -> Call {
 }
 
 fn ping() -> Value {
-    json!({ "protocol": 2, "scale": 3.0, "osVersion": "27.0", "name": "iPhone", "simulator": false, "fast": ["touch"] })
+    json!({ "protocol": 2, "scale": 3.0, "osVersion": "27.0", "name": "iPhone", "simulator": false })
 }
 
 fn tap() -> Value {
@@ -132,8 +133,8 @@ fn tap() -> Value {
 #[test]
 fn a_read_whose_answer_was_lost_is_asked_again() {
     let runner = Runner::start(|_, count| if count == 0 { Answer::Hang } else { Answer::Json(json!(true)) });
-    assert!(runner.client().send(Effect::Read, json!({ "op": "idle_check" }), &call(5000)).unwrap().read::<bool>().unwrap());
-    assert_eq!(runner.ops(), ["idle_check", "idle_check"]);
+    assert!(runner.client().send(Effect::Read, json!({ "op": "ping" }), &call(5000)).unwrap().read::<bool>().unwrap());
+    assert_eq!(runner.ops(), ["ping", "ping"]);
 }
 
 #[test]
@@ -741,6 +742,91 @@ fn a_fill_never_types_into_the_field_that_kept_the_focus() {
         let _ = runner.session().fill(&second(), &call(2000));
         let typed: Vec<Value> = runner.requests().into_iter().filter(|request| request["op"] == "type_text").collect();
         assert_eq!(typed[0]["text"], "new", "nothing of the first field's text is erased");
+    }
+}
+
+#[test]
+fn a_secret_never_goes_to_a_field_that_took_the_focus_from_its_own() {
+    let secret = || FillParams { point: Point { x: 200.0, y: 220.0 }, sensitive: true, ..fill("1234") };
+    let runner = two_fields(Some(2));
+    let failure = runner.session().fill(&secret(), &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+    assert!(!runner.ops().contains(&"type_text".into()));
+    // Its own field moves with the keyboard, and gets it.
+    let runner = two_fields(Some(1));
+    let _ = runner.session().fill(&secret(), &call(2000));
+    assert!(runner.ops().contains(&"type_text".into()));
+}
+
+/// Counts how often an app was started.
+#[derive(Default)]
+struct Mac(AtomicUsize);
+
+impl Host for Mac {
+    fn launch(&self, _: &AppOpenParams, _: &str, _: &Call) -> Outcome<()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn terminate(&self, _: &str, _: &Call) -> Outcome<()> {
+        Ok(())
+    }
+
+    fn install(&self, _: &AppInstallParams, _: &Call) -> Outcome<InstalledAppInfo> {
+        Err(DriverFailure::engine("no test installs one"))
+    }
+
+    fn uninstall(&self, _: &str, _: &Call) -> Outcome<bool> {
+        Ok(true)
+    }
+
+    fn list_apps(&self, _: &Call) -> Outcome<Vec<InstalledAppInfo>> {
+        Ok(Vec::new())
+    }
+
+    fn clear_app_data(&self, _: &str, _: &Call) -> Outcome<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_runner_that_is_started_again_brings_back_only_an_app_that_was_not_left() {
+    const APP: &str = "com.example.shop";
+    fn shows(home: bool) -> impl Fn(&Value) -> Answer {
+        move |request| match request["op"].as_str() {
+            Some("snapshot") => Answer::Json(screen(APP, vec![])),
+            Some("foreground_app") if home => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 1 })),
+            Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
+            _ => Answer::Json(Value::Null),
+        }
+    }
+    type Leave = fn(&mut Session) -> Outcome<()>;
+    let leaves: [(Leave, usize); 4] = [
+        (|_| Ok(()), 2),
+        (|session| session.home(&call(5000)), 1),
+        (|session| session.uninstall_app(APP, &call(5000)).map(drop), 1),
+        (|session| session.clear_app_data(APP, &call(5000)), 1),
+    ];
+    for (at, (leave, starts)) in leaves.into_iter().enumerate() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = Link { route: Route::Tcp { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port() }, token: TOKEN.into() };
+        std::thread::spawn(move || {
+            let mut home = false;
+            // This runner is gone once a request has no answer.
+            serve(listener.accept().unwrap().0, &channel().0, &mut 0, &mut |request, _| {
+                home |= request["op"] == "home";
+                if request["op"] == "set_location" { Answer::Hang } else { shows(home)(request) }
+            });
+        });
+        let next = Runner::start(|request, _| shows(false)(request));
+        let (mac, started) = (Arc::new(Mac::default()), next.link());
+        let mut session = Session::new(link, Some((mac.clone(), Box::new(move |_| Ok(started.clone())))));
+        let open = AppOpenParams { bundle_id: Some(APP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+        session.open_app(&open, &call(5000)).unwrap();
+        leave(&mut session).unwrap();
+        session.set_location(&LocationParams { latitude: 1.0, longitude: 2.0 }, &call(5000)).unwrap_err();
+        session.foreground_app(&call(5000)).unwrap();
+        assert_eq!(mac.0.load(Ordering::SeqCst), starts, "case {at}");
     }
 }
 

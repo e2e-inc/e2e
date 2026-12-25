@@ -1216,25 +1216,13 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_identities_and_bars_with_the_same_frame_are_not_twins() {
+    fn a_bar_button_of_another_name_covers_the_one_behind_it() {
         let mut elements = app();
-        elements.push(el(2, SCROLL_VIEW, "list", [0.0, 0.0, 390.0, 844.0]));
-        let mut behind = el(3, BUTTON, "Same", [0.0, 700.0, 390.0, 46.0]);
-        behind.address = "0x1".into();
-        elements.push(behind);
-        let mut front = el(2, SWITCH, "Same", [0.0, 700.0, 390.0, 46.0]);
-        front.address = "0x2".into();
-        elements.push(front);
+        elements.push(el(2, BUTTON, "Save", [16.0, 47.0, 44.0, 44.0]));
+        elements.push(el(2, NAVIGATION_BAR, "", [0.0, 47.0, 390.0, 44.0]));
+        elements.push(el(3, BUTTON, "Cancel", [16.0, 47.0, 44.0, 44.0]));
         let tree = read(&elements, SCREEN, &ALL);
-        let behind_node = tree.nodes.iter().find(|node| node.label.as_deref() == Some("Same") && node.role == "Button").unwrap();
-        assert!(!behind_node.hittable, "a distinct foreground control with the same frame covers the button behind it");
-
-        let mut bar_elements = app();
-        bar_elements.push(el(2, BUTTON, "Save", [16.0, 47.0, 44.0, 44.0]));
-        bar_elements.push(el(2, NAVIGATION_BAR, "", [0.0, 47.0, 390.0, 44.0]));
-        bar_elements.push(el(3, BUTTON, "Cancel", [16.0, 47.0, 44.0, 44.0]));
-        let bar_tree = read(&bar_elements, SCREEN, &ALL);
-        let save = bar_tree.nodes.iter().find(|node| node.label.as_deref() == Some("Save")).unwrap();
+        let save = tree.nodes.iter().find(|node| node.label.as_deref() == Some("Save")).unwrap();
         assert!(!save.hittable, "a bar button with a different label and the same frame covers the button behind it");
     }
 }

@@ -33,7 +33,10 @@ pub fn check(cache: &Path, device_id: Option<&str>, call: &Call) -> Outcome<Vec<
         Err(failure) => problem("XCTest runner", failure),
     });
     let named_phone = match device_id {
-        Some(id) if simctl::is_simulator(id) => return Ok(checks),
+        Some(id) if simctl::is_simulator(id) => {
+            checks.push(simulator(id, call)?);
+            return Ok(checks);
+        }
         named => named,
     };
     match devicectl::list(call) {
@@ -66,6 +69,18 @@ pub fn check(cache: &Path, device_id: Option<&str>, call: &Call) -> Outcome<Vec<
         }
     }
     Ok(checks)
+}
+
+fn simulator(udid: &str, call: &Call) -> Outcome<DoctorCheck> {
+    let device = match simctl::find(udid, call) {
+        Ok(device) => device,
+        Err(failure) => return call.check().map(|()| problem("simulator", failure)),
+    };
+    if device.booted {
+        return Ok(check_of("simulator", DoctorStatus::Pass, format!("{} is booted", device.name), None));
+    }
+    let hint = format!("boot it: xcrun simctl boot {udid}");
+    Ok(check_of("simulator", DoctorStatus::Warn, format!("{} is not booted", device.name), Some(&hint)))
 }
 
 /// A phone that nobody asked about does not fail the machine.

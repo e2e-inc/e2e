@@ -29,7 +29,7 @@ const SYNC_CHUNK: usize = 64 * 1024;
 const MOST_REASON: usize = 1 << 20;
 
 fn closed(what: &str) -> DriverFailure {
-    DriverFailure::engine(format!("{what}: ADB closed the connection")).with_hint("check that the device is still connected with `adb devices`")
+    DriverFailure::engine(format!("{what}: ADB closed the connection")).with_hint("check that the device is still connected with `adb devices`").retryable()
 }
 
 /// A socket that keeps to a call: it stops when the call is cancelled or out of time, wherever it is in a frame.
@@ -64,7 +64,7 @@ impl Socket {
                 // Not an end: whatever ran at the other side may or may not have finished.
                 Err(error) if matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => {
                     call.check()?;
-                    return Err(closed(call.label()).retryable());
+                    return Err(closed(call.label()));
                 }
                 Err(error) => return Err(DriverFailure::engine(format!("{}: reading from ADB failed: {error}", call.label()))),
             }

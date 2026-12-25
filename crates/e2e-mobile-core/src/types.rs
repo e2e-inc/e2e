@@ -7,8 +7,7 @@
 //! from the top left of the screen as the user sees it, so they turn with the
 //! interface. Durations are milliseconds.
 
-use serde::ser::SerializeStruct;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -938,35 +937,10 @@ impl std::fmt::Display for DriverFailure {
 impl std::error::Error for DriverFailure {}
 
 /// What every call answers: `{ ok: true, value }` or `{ ok: false, error }`.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Envelope<T> {
-    Ok { value: T },
-    Err { error: DriverFailure },
-}
-
-impl<T> From<Outcome<T>> for Envelope<T> {
-    fn from(outcome: Outcome<T>) -> Self {
-        match outcome {
-            Ok(value) => Self::Ok { value },
-            Err(error) => Self::Err { error },
-        }
-    }
-}
-
-impl<T: Serialize> Serialize for Envelope<T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut envelope = serializer.serialize_struct("Envelope", 2)?;
-        match self {
-            Self::Ok { value } => {
-                envelope.serialize_field("ok", &true)?;
-                envelope.serialize_field("value", value)?;
-            }
-            Self::Err { error } => {
-                envelope.serialize_field("ok", &false)?;
-                envelope.serialize_field("error", error)?;
-            }
-        }
-        envelope.end()
+pub fn envelope<T: Serialize>(outcome: Outcome<T>) -> serde_json::Value {
+    match outcome {
+        Ok(value) => serde_json::json!({ "ok": true, "value": value }),
+        Err(error) => serde_json::json!({ "ok": false, "error": error }),
     }
 }
 

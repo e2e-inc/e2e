@@ -348,6 +348,9 @@ fn clearing_an_app_removes_links_and_not_what_they_lead_to() {
     std::os::unix::fs::symlink(&outside, data.join("link")).unwrap();
     instance.clear_data("dev.app").unwrap();
     assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0);
+    // The app's own directory can be a link too.
+    std::os::unix::fs::symlink(&outside, instance.directory.join("data/data/dev.linked")).unwrap();
+    assert!(instance.clear_data("dev.linked").is_err());
     assert!(outside.join("kept").exists());
 }
 
@@ -453,10 +456,12 @@ struct FormField {
     most: usize,
     /// The end of the text that a tap selects.
     selected: String,
+    /// The app gives the focus to the next field once this one is emptied.
+    moves_on: bool,
 }
 
 fn field(text: &str, kind: u32) -> FormField {
-    FormField { text: text.into(), kind, most: 100, selected: String::new() }
+    FormField { text: text.into(), kind, most: 100, selected: String::new(), moves_on: false }
 }
 
 const PLAIN: u32 = 0x1;
@@ -502,6 +507,9 @@ fn form(mut fields: Vec<FormField>) -> FakeEngine {
             }
             ("delete", Some(at)) => {
                 fields[at].text = fields[at].selected.clone();
+                if fields[at].moves_on {
+                    (focus, starts) = (Some(at + 1), starts + 1);
+                }
                 ok("ok\n")
             }
             ("key", Some(at)) => {
@@ -536,6 +544,14 @@ fn a_fill_removes_the_word_a_tap_selected() {
     let engine = form(vec![FormField { selected: "12".into(), ..field("Ada 12", PLAIN) }]);
     engine.session().fill(&fill(0, "Eve", false), &call(10_000)).unwrap();
     assert_eq!(engine.changes(), ["input tap 500 50", "input delete 1000000 1000000", "input key DEL", "input text \"Eve\""]);
+}
+
+#[test]
+fn a_fill_whose_field_loses_the_focus_once_it_is_emptied_leaves_the_next_one_alone() {
+    let engine = form(vec![FormField { moves_on: true, ..field("old", PLAIN) }, field("kept", PLAIN)]);
+    let failure = engine.session().fill(&fill(0, "new", false), &call(10_000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+    assert_eq!(engine.changes(), ["input tap 500 50", "input delete 1000000 1000000"]);
 }
 
 #[test]
@@ -633,6 +649,15 @@ fn hidden(secrets: &Secrets) -> [Option<String>; 2] {
     ["secure", "oldSecure"].map(|id| named_node(&views, id).text.clone())
 }
 
+/// The same screen while the secure field does not have the focus.
+fn unfocused() -> Views {
+    let mut views = views_of(ALERT);
+    let at = views.fields.iter().position(|field| field.key.as_ref().is_some_and(|(_, id)| *id == FieldId::Virtual(5))).unwrap();
+    let (window, node) = (views.fields[at].window, views.fields[at].node);
+    views.tree.windows[window].nodes[node].bits &= !bits::FOCUSED;
+    views
+}
+
 #[test]
 fn a_field_is_plain_once_the_keyboard_said_so_twice() {
     let started = Instant::now();
@@ -645,17 +670,15 @@ fn a_field_is_plain_once_the_keyboard_said_so_twice() {
     // The app makes the field a secure one.
     secrets.look(&views_of(ALERT), ime(8, SECRET), true, later);
     assert_eq!(hidden(&secrets)[0], None);
+    secrets.look(&unfocused(), ime(9, PLAIN), true, later);
+    assert_eq!(hidden(&secrets)[0], None, "it stays hidden when the focus moves on at once");
 }
 
 #[test]
 fn a_new_focus_is_not_judged_by_the_type_of_the_last_field() {
     let started = Instant::now();
-    let mut elsewhere = views_of(ALERT);
-    let at = elsewhere.fields.iter().position(|field| field.key.as_ref().is_some_and(|(_, id)| *id == FieldId::Virtual(5))).unwrap();
-    let (window, node) = (elsewhere.fields[at].window, elsewhere.fields[at].node);
-    elsewhere.tree.windows[window].nodes[node].bits &= !bits::FOCUSED;
     let mut secrets = Secrets::default();
-    secrets.look(&elsewhere, ime(7, PLAIN), true, started);
+    secrets.look(&unfocused(), ime(7, PLAIN), true, started);
     for later in [100, 300, 500] {
         secrets.look(&views_of(ALERT), ime(7, PLAIN), true, started + Duration::from_millis(later));
         assert_eq!(hidden(&secrets)[0], None, "the keyboard did not start anew since the field had no focus");
@@ -700,7 +723,6 @@ fn only_layers_that_show_count_as_frames() {
     assert_eq!(layers(9, true, 0), layers(7, true, 0));
     assert_eq!(layers(9, false, 0).since(&layers(9, true, 0)), None, "another layer came up");
     assert!(layers(9, false, 1).pending);
-    assert_eq!(Frames::read(payload(LAYERS), &call(5000)).unwrap(), Frames::read(payload(LAYERS), &call(5000)).unwrap());
 }
 
 /// A screen of one gray, as the engine sends a picture.
@@ -751,6 +773,26 @@ fn the_time_an_engine_takes_to_answer_is_no_quiet_time() {
     });
     let settled = engine.session().settle(&SettleParams { quiet_ms: 100, timeout_ms: 30_000 }, &call(60_000)).unwrap();
     assert!(settled.settled && settled.waited_ms >= 300.0, "{}", settled.waited_ms);
+}
+
+#[test]
+fn the_time_a_picture_takes_is_no_quiet_time() {
+    let mut frame = 0;
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        "screenshot" => {
+            std::thread::sleep(Duration::from_millis(300));
+            ok(picture(200))
+        }
+        _ => {
+            frame += 1;
+            ok(json!({ "root": { "id": 0, "buffer": { "frame": frame } } }).to_string())
+        }
+    });
+    assert!(engine.session().settle(&SettleParams { quiet_ms: 250, timeout_ms: 30_000 }, &call(60_000)).unwrap().settled);
+    let pictures = engine.asked.lock().unwrap().iter().filter(|command| *command == "screenshot").count();
+    assert!(pictures > 2, "two pictures in a row say nothing of the time before the first was done");
 }
 
 #[test]

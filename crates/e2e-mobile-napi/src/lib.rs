@@ -70,10 +70,6 @@ async fn answer<T: Serialize + Send + 'static>(ticket: Outcome<Ticket>, work: im
     Ok(envelope(blocking(ticket, work).await))
 }
 
-fn envelope<T: Serialize>(outcome: Outcome<T>) -> Value {
-    serde_json::to_value(Envelope::from(outcome)).expect("every wire type is plain data with string keys")
-}
-
 fn read<T: DeserializeOwned>(label: &str, value: Value) -> Outcome<T> {
     serde_json::from_value(value).map_err(|error| DriverFailure::invalid_argument(format!("{label}: {error}")))
 }

@@ -99,6 +99,12 @@ pub struct Field {
     pub key: Option<(String, FieldId)>,
 }
 
+impl Field {
+    pub fn is_same(&self, other: &Self) -> bool {
+        self == other || (self.key.is_some() && self.key == other.key)
+    }
+}
+
 /// What one look at the engine found.
 pub struct Views {
     pub tree: Tree,
