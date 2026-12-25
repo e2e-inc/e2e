@@ -11,6 +11,7 @@ import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { createScriptedInstance } from '../helpers/scripted-model.ts';
 import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { TINY_PIXELS } from '../helpers/snapshot.ts';
+import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 import {
   counterTarget,
   createProject,
@@ -112,6 +113,53 @@ it('keeps unique values and registered secrets out of assertion recordings', asy
       config: { targets: [counterTarget('counter')], secrets: { account: 'private-token-987' }, agents: { default: { model }, account: { model, context: 'Account private-token-987' } }, cache: 'read-write' },
     });
     expect(result.exitCode).toBe(0);
+    expect(await readEntries(project)).toHaveLength(0);
+  } finally {
+    project.cleanup();
+  }
+});
+
+it('records nothing for a step, in any session of the test, that repeats a unique() value an earlier step passed', async () => {
+  const project = createProject({ 'tests/companies.e2e.ts': `import { test, expect, unique } from 'e2e';
+    for (const earlier of ['act', 'assert'] as const) {
+      test(earlier, async ({ app, agent, launch }) => {
+        await app.open();
+        const params = { name: unique('E2E 101 Company') };
+        if (earlier === 'act') await agent.act('Create the company {name}', { params, agent: 'opener' });
+        else await agent.assert('The company {name} is listed', { params });
+        const viewer = await launch({ name: 'viewer' });
+        await viewer.screen.navigate('/');
+        await viewer.agent.act('Open the newest company', { agent: 'opener' });
+        await expect(viewer.screen.getByRole('status')).toHaveText('E2E 101 Company');
+      });
+    }` });
+  const { engine } = createFakeEngine({
+    scene: () => {
+      const opened: ScriptedNode = { id: 'opened', role: 'status', name: 'Opened company', text: 'none' };
+      return [{ id: 'open', role: 'button', name: 'Open newest', on: () => { opened.text = 'E2E 101 Company'; } }, opened];
+    },
+  });
+  const executor: StepExecutor = {
+    name: 'opener',
+    version: 'test',
+    async runStep(context) {
+      if (context.step.instruction.startsWith('Create')) return { status: 'passed', summary: 'created it' };
+      const observation = await context.observe();
+      await context.actions.tap({ id: nodeIdFor(observation.text, /button "Open newest"/) });
+      return { status: 'passed', summary: 'opened it', verify: [{ role: 'status', name: 'Opened company', check: 'exact', expected: 'E2E 101 Company' }] };
+    },
+  };
+  const model = installFakeModel(() => judgment(true, 'The company is listed'));
+  try {
+    const outcome = await runExisting(project, {
+      config: { targets: [{ name: 'fake', engine }], agents: { default: { model }, opener: { executor } }, cache: 'read-write' },
+    });
+    for (const earlier of ['act', 'assert']) {
+      const attempt = resultByTitle(outcome, earlier).attempts[0]!;
+      expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+      const opened = attempt.steps.findLast((step) => step.api === 'agent.act');
+      expect([earlier, opened?.actor, opened?.cache?.notRecorded]).toEqual([earlier, 'viewer', 'param-collision']);
+    }
     expect(await readEntries(project)).toHaveLength(0);
   } finally {
     project.cleanup();

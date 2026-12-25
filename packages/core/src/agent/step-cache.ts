@@ -4,7 +4,7 @@ import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from
 import { sameRoute } from '../cache/route.ts';
 import { keyContextChanges, type CacheAgentIdentity } from '../cache/identity.ts';
 import { recordedProvenance, TraceRecorder, type CompletedToolCall } from '../cache/recorder.ts';
-import { expandTrace, templateParams, templateText, templateTrace, type ParamTemplate } from '../cache/template.ts';
+import { expandTrace, repeatsInput, templateParams, templateText, templateTrace, type ParamTemplate } from '../cache/template.ts';
 import { holdsSecret } from '../cache/tool-call.ts';
 import { type ActionTrace, type DerivedReason, type RecordedAction, type RecordedModel, type TraceEntry, type TraceTargetDescriptor } from '../cache/trace.ts';
 import { lockNotice, readRecording } from '../cache/store.ts';
@@ -100,6 +100,7 @@ const TOOL_STOPS: Readonly<Record<NonNullable<ReplayOutcome['toolStop']>['kind']
 };
 
 const STRICT_HANDS_OFF_NOTHING = 'cache.strict hands no step to the agent';
+const REPEATED_INPUT = 'This step repeats a unique() input from another step, so a recording would replay the value from this run.';
 
 export class StepTraceSession {
   private readonly host: StepCacheHost;
@@ -704,15 +705,14 @@ export class StepTraceSession {
     if (trace === undefined) return noChange('the checks cannot verify the final action');
     if (trace.startPath === undefined && !opensWithNavigate(trace)) return 'skipped';
     const { trace: templated, detail } = templateTrace(trace, this.options, redactNodesAgain(this.startNodes, this.redaction));
-    if (templated === undefined) return this.skipBinding(detail);
+    if (templated === undefined) return this.options.templates.length > 0 ? this.notRecorded(detail) : 'skipped';
+    if (repeatsInput(templated, this.cache.freshInputs, this.options)) return this.notRecorded(REPEATED_INPUT);
     this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, step: this.options.step, prompt: this.prompt, redact: this.options.redact });
     return 'staged';
   }
 
-  private skipBinding(detail: string): 'skipped' {
-    if (this.info !== undefined && this.options.templates.length > 0) {
-      this.info = { ...this.info, notRecorded: 'param-collision', detail: this.info.detail ?? this.reportable(detail) };
-    }
+  private notRecorded(detail: string): 'skipped' {
+    if (this.info !== undefined) this.info = { ...this.info, notRecorded: 'param-collision', detail: this.info.detail ?? this.reportable(detail) };
     return 'skipped';
   }
 

@@ -70,6 +70,7 @@ function fakeContext(read: AgentCacheContext['store']['read']): AgentCacheContex
     strict: false,
     claimKey: () => claimedKey('a'.repeat(64)),
     staged: [],
+    freshInputs: new Set(),
   };
 }
 
@@ -737,6 +738,24 @@ describe('StepTraceSession', () => {
 
   });
 
+  it('records a step that passes an earlier unique() value again, with the value as a slot', async () => {
+    const context = fakeContext(noEntry.store.read);
+    context.freshInputs.add('E2E 101 Company');
+    const field: SemanticNode = { ref: { id: 'f', revision: 'r1' }, role: 'textbox', name: 'Name' };
+    const save: SemanticNode = { ref: { id: 's', revision: 'r1' }, role: 'button', name: 'Save' };
+    const name = { pointer: '/name', value: 'E2E 101 Company' };
+    const session = makeSession(context, makeHost(['/companies/7/edit', '/companies/7'], [[field, save], [{ ...savedMarker, text: 'Saved E2E 101 Company' }]]), {
+      instruction: 'Enter the name and press Save',
+      params: { name: name.value },
+      templates: [name],
+    });
+    await session.begin();
+    session.record({ name: 'type', node: redacted(field), source: { kind: 'param', ...name } });
+    session.record({ name: 'tap', node: redacted(save) });
+    await session.conclude('passed', 'renamed it', undefined, [{ ...savedCheck, expected: 'Saved E2E 101 Company' }]);
+    expect(stagedTrace(context).verify).toEqual([{ ...savedCheck, expected: 'Saved {{param:/name}}' }]);
+  });
+
   it('accepts the settled destination after a redirect between generated URLs', async () => {
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');
@@ -1323,6 +1342,7 @@ describe('StepTraceSession', () => {
       strict: false,
       claimKey: () => claimedKey('a'.repeat(64)),
       staged: [],
+      freshInputs: new Set(),
     });
     const run = async (paths: string[], screens: (readonly SemanticNode[])[], expected = 'saved', passed = true) => {
       const current = context();
@@ -1413,6 +1433,7 @@ function entryContext(overrides: Partial<ActionTrace>): AgentCacheContext {
     strict: false,
     claimKey: () => claimedKey('a'.repeat(64)),
     staged: [],
+    freshInputs: new Set(),
   };
 }
 
@@ -1481,6 +1502,7 @@ describe('settleStagedTraces and a re-recorded flow', () => {
         strict: false,
         claimKey: () => claimedKey(keyHash),
         staged: [{ kind: 'write', keyHash, step: { index: 0, firstCheck: 1, completionOrder: 1 }, trace: staged }],
+        freshInputs: new Set(),
       };
       await settleStagedTraces(context, { lastVerifiedStepIndex: 1, implicatesUnconfirmed: true });
     };
@@ -1549,6 +1571,7 @@ describe('settleStagedTraces and a re-recorded flow', () => {
         strict: false,
         claimKey: () => claimedKey('e'.repeat(64)),
         staged: [{ kind: 'write', keyHash: 'e'.repeat(64), step: { index: 0, firstCheck: 1, completionOrder: 1 }, trace }],
+        freshInputs: new Set(),
       };
       return (await settleStagedTraces(context, { lastVerifiedStepIndex: 1, implicatesUnconfirmed: true })).get(0);
     };
@@ -1635,6 +1658,7 @@ describe('cache.strict and a step whose key changed under its recording', () => 
       strict: { advice: 're-record it', recordAdvice: 'record it', recordings: new StoredRecordings(store) },
       claimKey: () => claimedKey(OWN_KEY),
       staged: [],
+      freshInputs: new Set(),
     };
   }
 
