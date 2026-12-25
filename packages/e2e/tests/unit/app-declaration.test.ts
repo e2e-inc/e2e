@@ -26,7 +26,7 @@ describe('target app fields', () => {
   it('refuses the removed app key and points at the engine factory', () => {
     expect(refusal({ app: { url: 'http://localhost:3000' } })).toMatchObject({
       code: 'INVALID_CONFIG',
-      message: expect.stringMatching(/^target "web" sets app, which targets no longer accept\. The engine factory takes the app under test: web\(\{ app: \{ url \} \}\).*Move app\.identity to appIdentity and app\.environment to environment on the target itself, and app\.command into services as a server\(\) with autoStart: false,/),
+      message: expect.stringMatching(/^target "web" sets app, which targets no longer accept\. The engine factory takes the app under test: web\(\{ app: \{ url \} \}\).*Move app\.identity to appIdentity and app\.environment to environment on the target itself, and app\.command into services as a server\(\) with autoStart: false,.*If app\.command is set and app\.url has a path, keep app\.url and use needs$/),
     });
   });
 
