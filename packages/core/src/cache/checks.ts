@@ -55,7 +55,7 @@ export function matchesPattern(expected: string, text: string): boolean {
 
 const RECORD_ID = /^[A-Z]?[a-z]+(?:-[a-z]+)*(?:-\d+)+$/u;
 const REFERENCE = /^#[A-Z\d]+(?:-[A-Z\d]+)*$/u;
-const PRICE = /^[a-z]{0,3}\$(?:[\d,.]+\/[a-z]+|\d{1,3}(?:,\d{3})*(?:\.\d{2})?)$/iu;
+const PRICE = /^[A-Z]{0,3}\$(?:[\d,.]+\/[A-Za-z]+|\d{1,3}(?:,\d{3})*(?:\.\d{2})?)$/u;
 const KNOWN_TOKEN = /^(?:sk_|gh[a-z]_|eyJ)/u;
 
 export function resemblesCredential(text: string): boolean {
