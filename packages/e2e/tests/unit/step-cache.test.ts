@@ -181,28 +181,31 @@ describe('failedStepOutcome', () => {
 });
 
 describe('StepTraceSession', () => {
-  it('does not replay, stage or evict after an observation loses semantic evidence', async () => {
-    const cache = entryContext({});
-    const evict = vi.fn(async () => undefined);
-    cache.store.delete = evict;
-    let eligible = true;
-    let captures = 0;
-    let actions = 0;
-    const host = makeHost(['/pricing']);
-    const session = makeSession(cache, {
-      ...host,
-      get traceEligible() { return eligible; },
-      observe: async () => { captures += 1; eligible = false; return { kind: 'pixels', path: '/pricing', viewport: { width: 1280, height: 720 } }; },
-      actions: { navigate: async () => { actions += 1; } } as unknown as ExecutorActions,
-    });
-    expect(await session.begin()).toBeUndefined();
-    expect(session.cacheInfo?.mode).toBe('missed');
-    expect(actions).toBe(0);
-    expect(captures).toBe(1);
-    session.record({ name: 'navigate', url: '/customers' });
-    await session.conclude('passed', 'read screenshot', undefined, [savedCheck]);
-    expect(cache.staged).toMatchObject([{ kind: 'decided', outcome: 'kept' }]);
-    expect(evict).not.toHaveBeenCalled();
+  it('does not replay, stage or evict after an observation loses semantic evidence, and still reports a kept recording that never replays', async () => {
+    for (const [stored, write] of [[{}, 'kept'], [{ truncated: true, verify: [] }, 'truncated']] as const) {
+      const cache = entryContext(stored);
+      const evict = vi.fn(async () => undefined);
+      cache.store.delete = evict;
+      let eligible = true;
+      let captures = 0;
+      let actions = 0;
+      const host = makeHost(['/pricing']);
+      const session = makeSession(cache, {
+        ...host,
+        get traceEligible() { return eligible; },
+        observe: async () => { captures += 1; eligible = false; return { kind: 'pixels', path: '/pricing', viewport: { width: 1280, height: 720 } }; },
+        actions: { navigate: async () => { actions += 1; } } as unknown as ExecutorActions,
+      });
+      expect(await session.begin()).toBeUndefined();
+      expect(session.cacheInfo?.mode).toBe('missed');
+      expect(actions).toBe(0);
+      expect(captures).toBe(1);
+      session.record({ name: 'navigate', url: '/customers' });
+      await session.conclude('passed', 'read screenshot', undefined, [savedCheck]);
+      expect(cache.staged).toMatchObject([{ kind: 'decided', outcome: 'kept' }]);
+      expect(evict).not.toHaveBeenCalled();
+      expect((await settleStagedTraces(cache, { passed: true, lastVerifiedStepIndex: 2, implicatesUnconfirmed: true })).get(1)).toBe(write);
+    }
   });
 
   it('keeps a recording when the tree is cut short while waiting for the first target', async () => {

@@ -19,7 +19,7 @@ import {
   type TraceCallSignature,
 } from './identity.ts';
 import type { StoredRecordings } from './rekeyed.ts';
-import { FileCacheStore, MAX_CACHE_WIRE_BYTES, type CacheStore } from './store.ts';
+import { FileCacheStore, MAX_CACHE_WIRE_BYTES, readRecording, type CacheStore } from './store.ts';
 import type { ActionTrace, TraceKeyContext, TraceProvenance } from './trace.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import type { JsonValue } from '../types.ts';
@@ -111,15 +111,22 @@ function containsSecret(value: unknown, redact: (text: string) => string): boole
   );
 }
 
-async function completeProvenance(store: CacheStore, entry: Extract<StagedTrace, { kind: 'keep' }>): Promise<void> {
-  const { keyHash, recordedFor } = entry;
-  const existing = await store.read(keyHash);
-  if (existing.status !== 'hit') return;
-  const stored = existing.entry.payload.recordedFor;
+async function completeProvenance(store: CacheStore, entry: Extract<StagedTrace, { kind: 'keep' }>, held: ActionTrace): Promise<void> {
+  const { recordedFor } = entry;
+  const stored = held.recordedFor;
   const complete = stored && 'callDigest' in stored
     ? stored.callDigest === callDigest(recordedFor)
     : stored?.callIndex !== undefined && stored.identityDigest === recordedFor.identityDigest;
-  if (!complete) await writeRecording(store, entry, { ...existing.entry.payload, recordedFor });
+  if (!complete) await writeRecording(store, entry, { ...held, recordedFor });
+}
+
+async function heldRecording(store: CacheStore, keyHash: string): Promise<ActionTrace | undefined> {
+  const held = await readRecording(store, keyHash);
+  return held?.status === 'hit' ? held.entry.payload : undefined;
+}
+
+function keptAs(held: Pick<ActionTrace, 'actions' | 'truncated'> | undefined): CacheWrite {
+  return (held && partialRecording(held)) ?? 'kept';
 }
 
 export interface AttemptSettlement {
@@ -159,7 +166,7 @@ export async function settleStagedTraces(
       outcomes.set(at, write);
     };
     if (entry.kind === 'decided') {
-      tell(entry.outcome);
+      tell(entry.outcome === 'kept' ? keptAs(await heldRecording(context.store, entry.keyHash)) : entry.outcome);
       continue;
     }
     if (settlement === undefined || context.mode !== 'read-write') continue;
@@ -174,16 +181,18 @@ export async function settleStagedTraces(
       }
       if (entry.kind === 'keep') {
         tell('kept');
-        await completeProvenance(context.store, entry);
+        const held = await context.store.read(entry.keyHash);
+        if (held.status !== 'hit') continue;
+        tell(keptAs(held.entry.payload));
+        await completeProvenance(context.store, entry, held.entry.payload);
         continue;
       }
-      const partial = partialRecording(entry.trace);
       if (await holdsSameFlow(context.store, entry.keyHash, entry.trace)) {
-        tell(partial ?? 'kept');
+        tell(keptAs(entry.trace));
         continue;
       }
       const written = await writeRecording(context.store, entry, entry.trace);
-      tell(written === undefined ? 'not-written' : partial ?? 'saved');
+      tell(written === undefined ? 'not-written' : partialRecording(entry.trace) ?? 'saved');
     } catch (cause) {
       entry.step.reportWriteFailure?.(errorMessage(cause));
       if (entry.kind === 'write' && confirmed) tell('not-written');

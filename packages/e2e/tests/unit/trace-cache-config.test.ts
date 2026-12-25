@@ -268,7 +268,7 @@ describe('settleStagedTraces', () => {
     }
   });
 
-  it('isolates custom store write and delete rejections without failing sibling entries', async () => {
+  it('isolates custom store read, write and delete rejections without failing sibling entries', async () => {
     const writeStore = memoryStore();
     const rejectingWrite: CacheStore = {
       ...writeStore,
@@ -297,6 +297,19 @@ describe('settleStagedTraces', () => {
     expect(deleteStore.entries.get(KEY_B)).toBe(stored);
     expect([...deleteResults]).toEqual([[1, 'saved'], [3, 'unconfirmed'], [4, 'unconfirmed']]);
     expect(deleteStore.entries.has(KEY_A)).toBe(true);
+
+    const readStore = memoryStore();
+    const readCtx = contextWith({
+      ...readStore,
+      read: async (keyHash) => {
+        if (keyHash === KEY_A) throw new Error('store unavailable');
+        return readStore.read(keyHash);
+      },
+    });
+    readCtx.staged.push({ kind: 'decided', outcome: 'kept', keyHash: KEY_A, step: completed(1) });
+    readCtx.staged.push({ kind: 'write', keyHash: KEY_B, trace: trace('healthy'), step: completed(2) });
+    const readResults = await settleStagedTraces(readCtx, { lastVerifiedStepIndex: 3, implicatesUnconfirmed: true });
+    expect([...readResults]).toEqual([[1, 'kept'], [2, 'saved']]);
   });
 
   it('completes kept provenance when occurrence fields or identityDigest differ, and skips writing when already complete', async () => {
@@ -364,7 +377,7 @@ describe('settleStagedTraces', () => {
     expect([...writes]).toEqual([[1, 'saved'], [3, 'unconfirmed'], [4, 'unconfirmed']]);
   });
 
-  it('reports a recording that never replays in full as gap or truncated, when it is written and while the store holds it', async () => {
+  it('reports a recording that never replays in full as gap or truncated, when it is written, while the store holds it, and when a replay keeps it', async () => {
     const store = memoryStore();
     const settle = async (keyHash: string, staged: ActionTrace) => {
       const context = contextWith(store);
@@ -377,6 +390,10 @@ describe('settleStagedTraces', () => {
     expect([await settle(KEY_A, gap), await settle(KEY_A, gap)]).toEqual(['gap', 'gap']);
     expect([await settle(KEY_B, truncated), await settle(KEY_B, truncated)]).toEqual(['truncated', 'truncated']);
     expect([...store.entries.keys()]).toEqual([KEY_A, KEY_B]);
+
+    const replayed = contextWith(store);
+    replayed.staged.push({ kind: 'keep', keyHash: KEY_A, step: completed(1), recordedFor: STEP });
+    expect((await settleStagedTraces(replayed, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true })).get(1)).toBe('gap');
   });
 
   it('invalidates later acts when an earlier prompt or parameter changes', () => {
