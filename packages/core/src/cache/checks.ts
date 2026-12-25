@@ -217,6 +217,29 @@ function incompleteText(node: RedactedNode): boolean {
   return !!node.childrenOutOfView || !!node.children?.some(incompleteText);
 }
 
+function cutOff(node: RedactedNode): boolean {
+  if (node.states?.hidden || node.states?.secure) return false;
+  return !!node.childrenOutOfView || !!node.children?.some(cutOff);
+}
+
+function sameWords(a: string, b: string): boolean {
+  return a.split(' ').toSorted().join(' ') === b.split(' ').toSorted().join(' ');
+}
+
+function wholeText(node: RedactedNode): string {
+  if (node.states?.hidden || node.states?.secure) return '';
+  const own = node.text?.trim() ? normalizeText(node.text) : '';
+  const nested = node.children?.map(wholeText).filter((text) => text && !own.includes(text)) ?? [];
+  const listed = [...(own ? [own] : []), ...nested].join(' ') || normalizeText(shownText(node) ?? '');
+  const name = normalizeText(node.name ?? '');
+  return name && sameWords(name, listed) ? name : listed;
+}
+
+function shownTexts(node: RedactedNode): readonly string[] {
+  const plain = normalizeText(resultText(node));
+  return cutOff(node) ? [plain] : [...new Set([wholeText(node), plain])];
+}
+
 function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting = false, phase: 'before' | 'after' = 'after'): boolean | undefined {
   const matches = candidates(check, nodes, phase === 'before');
   if (!matches || matches.some((node) => node.states?.secure || (node.inputPurpose && node.inputPurpose !== 'none'))) return undefined;
@@ -239,12 +262,11 @@ function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting
     case 'value':
       return node.value === check.expected;
     case 'pattern':
-      return matchesPattern(check.expected ?? '', resultText(node));
+      return shownTexts(node).some((text) => matchesPattern(check.expected ?? '', text));
     case 'exact':
     case 'contains': {
-      const text = normalizeText(resultText(node));
       const expected = normalizeText(check.expected ?? '');
-      return check.check === 'exact' ? text === expected : text.includes(expected);
+      return shownTexts(node).some((text) => (check.check === 'exact' ? text === expected : text.includes(expected)));
     }
   }
 }

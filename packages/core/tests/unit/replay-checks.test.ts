@@ -113,6 +113,27 @@ describe('replay checks', () => {
     expect(checksHold(checks, [list(partial)])).toBe(false);
   });
 
+  it('reads text nested under a node that has text of its own', () => {
+    const label = node('label', { text: 'Cabin' });
+    const street = node('street', { text: '7 Pine Way', children: [label] });
+    const remove = node('remove', { role: 'button', name: 'Delete' });
+    const row = (fields: Omit<SemanticNode, 'ref'> = {}, first = street) => node('row', { role: 'listitem', testId: 'address', children: [first, remove], ...fields });
+    const shows = (check: 'exact' | 'contains', expected: string) => ({ testId: 'address', check, expected }) as const;
+    const named = row({ name: 'Cabin 7 Pine Way Delete' });
+    expect(checkFailure([shows('exact', 'Cabin 7 Pine Way Delete')], [], [named])).toBeUndefined();
+    expect(checkFailure([shows('exact', '7 Pine Way Cabin Delete')], [], [named])).toBe('check 1 (exact) failed');
+    expect(checkFailure([shows('exact', '7 Pine Way Cabin Delete')], [], [row()])).toBeUndefined();
+    expect(checkFailure([shows('exact', '7 Pine Way Cabin Delete')], [], [row({ name: 'Cabin 9 Pine Way Delete' })])).toBeUndefined();
+    expect(checkFailure([shows('exact', '7 Pine Way Delete'), shows('contains', 'Cabin')], [], [named])).toBeUndefined();
+    expect(checkFailure([shows('exact', 'Cabin Delete')], [], [named])).toBe('check 1 (exact) failed');
+    expect(checkFailure([{ testId: 'address', check: 'pattern', expected: 'Cabin {integer} Pine Way Delete' }], [], [named])).toBeUndefined();
+    const paged = node('street', { text: '7 Pine Way', children: [label], childrenOutOfView: 1 });
+    expect(checkFailure([shows('exact', '7 Pine Way Cabin Delete')], [], [row({}, paged)])).toBe('check 1 (exact) failed');
+    const buy = node('buy', { role: 'button', name: 'Buy' });
+    const card = node('card', { testId: 'address', text: 'Pro Buy', children: [node('price', { text: '$9' }), buy] });
+    expect(checkFailure([shows('exact', 'Pro Buy $9')], [], [card])).toBeUndefined();
+  });
+
   it('checks a fresh positive reading without accepting zero or an unavailable reading', () => {
     const checks = [{ testId: 'download', check: 'pattern', expected: 'Download {positive} Mbps' }] as const;
     const reading = (text: string) => [node('reading', { testId: 'download', text })];
