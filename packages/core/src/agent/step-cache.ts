@@ -1,4 +1,4 @@
-import { alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
+import { actsInHidden, alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
@@ -118,6 +118,7 @@ export class StepTraceSession {
   private beforeAction: SemanticScreen | undefined;
   private readonly rowTaps = new Map<string, RowTap>();
   private actedFrom: ObservedNodes | undefined;
+  private lastFreshFrom: ObservedNodes | undefined;
   private replayedWhole = false;
   private actionsCompleted = false;
   private unreadableScreen = false;
@@ -231,6 +232,7 @@ export class StepTraceSession {
     this.actedFrom = before?.nodes;
     if (action.name === 'navigate') this.navigated = true;
     if (!this.recorder) return;
+    this.lastFreshFrom = fresh ? before.nodes : undefined;
     this.earlierScreens.push(...this.seenInLastAction, ...(fresh ? [before] : []));
     this.seenInLastAction = this.seenInAction;
     this.seenInAction = [];
@@ -296,6 +298,12 @@ export class StepTraceSession {
     return [...redactNodesAgain(this.beforeAction?.nodes ?? fallback, this.redaction).values()];
   }
 
+  private lastStepTarget(screen: ObservedNodes): string | undefined {
+    const steps = this.recorder?.steps ?? [];
+    const opening = screen === this.startNodes && steps.length === 1;
+    return opening || screen === this.lastFreshFrom ? actedOn(steps.at(-1), screen) : undefined;
+  }
+
   private resultChecks(verify: readonly ReplayCheck[], path: string | undefined, after: ObservedNodes): readonly ReplayCheck[] | string {
     const before = this.baseline(path);
     const nodes = [...after.values()];
@@ -313,11 +321,13 @@ export class StepTraceSession {
       };
       const alreadyShowed = [{ path: this.startPath, nodes: this.startNodes }, ...this.earlierScreens].some((screen) => {
         const shown = redactNodesAgain(screen.nodes, this.redaction);
-        return destinationMatches(destination, screen.path, shown) && checksHold(checks, [...shown.values()]);
+        const seen = [...shown.values()];
+        return destinationMatches(destination, screen.path, shown) && checksHold(checks, seen) && !actsInHidden(checks, seen, this.lastStepTarget(screen.nodes));
       });
       if (alreadyShowed) return 'already-showing';
     }
-    return checkFailure(checks, [...before.values()], nodes, this.beforeActionNodes(before)) ?? checks;
+    const acted = this.beforeAction && this.lastStepTarget(this.beforeAction.nodes);
+    return checkFailure(checks, [...before.values()], nodes, this.beforeActionNodes(before), acted) ?? checks;
   }
 
   get replaying(): boolean {
@@ -491,13 +501,17 @@ export class StepTraceSession {
       verify: trace.verify,
       stayOn: staysOnStart(trace.startPath, trace.endPath, navigates) ? this.startPath : undefined,
     };
-    const alreadyShowing = (screen: SemanticScreen) =>
-      destinationMatches(destination, screen.path, screen.nodes) && checksHold(trace.verify, [...screen.nodes.values()]);
-    if (start?.kind === 'semantic' && alreadyShowing(start)) {
+    const firstAction = trace.actions.find(({ name }) => name !== 'callTool');
+    const lastAction = trace.actions.findLast(({ name }) => name !== 'callTool');
+    const alreadyShowing = (screen: SemanticScreen, next?: RecordedAction) => {
+      const nodes = [...screen.nodes.values()];
+      return destinationMatches(destination, screen.path, screen.nodes) && checksHold(trace.verify, nodes) &&
+        !actsInHidden(trace.verify, nodes, next === lastAction ? actedOn(next, screen.nodes) : undefined);
+    };
+    if (start?.kind === 'semantic' && alreadyShowing(start, firstAction)) {
       this.info = this.missed('end-mismatch', trace.actions.length, undefined, 'the recorded outcome already showed before replay, so no actions ran');
       return undefined;
     }
-    const firstAction = trace.actions.find(({ name }) => name !== 'callTool');
     if (start?.kind === 'semantic' && firstAction && firstAction.name !== 'tool') {
       const alerts = this.alertsOn(start.nodes);
       const unexplained = unexpectedAlert(trace.verify, this.cache.settledAlerts ?? [], [...start.nodes.values()], targetedAlert(start, targetOf(firstAction)));
@@ -514,9 +528,10 @@ export class StepTraceSession {
         unexpectedAlert(trace.verify, [...redactNodesAgain(prior.nodes, this.redaction).values()], after, targeted));
     };
     let recordedAlerts: string | undefined;
+    let currentAction: RecordedAction | undefined;
     let nextAction: RecordedAction | undefined;
     const guard = (screen: SemanticScreen, target?: TraceTargetDescriptor) => {
-      if (alreadyShowing(screen)) throw new ReplayGuardError('the outcome already showed before the next action');
+      if (alreadyShowing(screen, currentAction)) throw new ReplayGuardError('the outcome already showed before the next action');
       if (newAlert(screen, targetedAlert(screen, target)) && (!recordedAlerts || this.alertsOn(screen.nodes) !== recordedAlerts)) {
         throw new ReplayGuardError('unexpected alert before the next action');
       }
@@ -563,6 +578,7 @@ export class StepTraceSession {
       outcome = await replayTrace(watched, trace, {
         beforeAction: (action, position) => {
           recordedAlerts = action.alertDigest;
+          currentAction = action;
           nextAction = trace.actions.slice(position + 1).find(({ name }) => name !== 'callTool');
         },
         ...(start?.kind === 'semantic' ? { initial: start } : {}),
@@ -576,7 +592,7 @@ export class StepTraceSession {
     this.actionsCompleted = outcome.completed;
     this.toolStop = outcome.toolStop;
     if (outcome.toolStop?.kind === 'uncacheable') this.recorder?.recordGap(outcome.toolStop.tool);
-    const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(destination, start, this.beforeAction ?? start) : undefined;
+    const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(destination, start, this.beforeAction ?? start, lastAction) : undefined;
     if (outcome.completed && end?.matches === true) return this.selfFinalize(trace, outcome);
     const stopReason: HandOffReason = outcome.completed ? 'end-mismatch' : outcome.stopReason ?? 'action-failed';
     const detail = stopDetail(outcome, stopReason, trace, end?.failure);
@@ -588,10 +604,12 @@ export class StepTraceSession {
     return undefined;
   }
 
-  private async endStateMatches(trace: Destination, start: SemanticScreen, last: SemanticScreen): Promise<EndStateCheck> {
+  private async endStateMatches(trace: Destination, start: SemanticScreen, last: SemanticScreen, lastAction: RecordedAction | undefined): Promise<EndStateCheck> {
     if (!this.host.traceEligible) return { matches: false };
     const prior = [...redactNodesAgain(last.nodes, this.redaction).values()];
     const opening = [...redactNodesAgain(start.nodes, this.redaction).values()];
+    const acted = actedOn(lastAction, last.nodes);
+    const dismissal = actsInHidden(trace.verify, prior, acted);
     const shown = this.takeShownToHook();
     if (shown && [opening, prior].some((before) => unexpectedAlert(trace.verify, before, [...shown.nodes.values()]))) {
       return { matches: false, failure: 'unexpected-alert' };
@@ -610,9 +628,9 @@ export class StepTraceSession {
       }
       const before = last.path === screen.path ? prior : opening;
       const checks = bindRowChecks(trace.verify, this.rowTaps, this.redaction, screen.path, after);
-      mismatch = checks ? checkFailure(checks, before, after, prior) : 'ambiguous-baseline';
+      mismatch = checks ? checkFailure(checks, before, after, prior, acted) : 'ambiguous-baseline';
       if (!checks || mismatch === 'unexpected-alert') return 'reject' as const;
-      if (checksHold(trace.verify, before)) {
+      if (!dismissal && checksHold(trace.verify, before)) {
         mismatch = 'already-showing';
         return 'reject' as const;
       }
@@ -765,6 +783,12 @@ function staysOnStart(startPath: string | undefined, endPath: string | undefined
 function targetOf(action: RecordedAction): TraceTargetDescriptor | undefined {
   if ('target' in action) return action.target;
   return 'within' in action ? action.within?.target : undefined;
+}
+
+function actedOn(action: RecordedAction | undefined, nodes: ObservedNodes): string | undefined {
+  const target = action && targetOf(action);
+  const match = target && relocateDescriptor(target, nodes);
+  return match?.kind === 'found' ? match.id : undefined;
 }
 
 function destinationMatches(trace: Destination, live: string | undefined, nodes?: ObservedNodes): boolean {

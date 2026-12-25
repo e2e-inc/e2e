@@ -1731,3 +1731,96 @@ describe('a replay that runs a tool after its last action', () => {
     }
   });
 });
+
+describe('a step that ends by dismissing a dialog', () => {
+  const location = 'https://fixture.test/login';
+  const button = (id: string, name: string): SemanticNode => ({ ref: { id, revision: '' }, role: 'button', name });
+  const sheet: SemanticNode = { ref: { id: 'sheet', revision: '' }, role: 'dialog', name: 'Save Password?', children: [button('not-now', 'Not Now')] };
+  const verify = [savedCheck, { role: 'dialog', name: 'Save Password?', check: 'hidden' }] as const;
+
+  async function act(
+    cache: AgentCacheContext,
+    looks: readonly (readonly string[])[],
+    app: { readonly loggedIn?: boolean; readonly sheet?: 'stays' | 'never' } = {},
+  ) {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const taps: string[] = [];
+    const loggedIn = () => app.loggedIn === true || taps.includes('login');
+    const open = () => loggedIn() && app.sheet !== 'never' && (app.sheet === 'stays' || !taps.includes('not-now'));
+    const engine = defineEngine({
+      name: 'fake', version: '1', platform: 'custom', appIdentity: () => 'fake',
+      start: startWith({
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        observe: async () => engineSnapshot(
+          [button('login', 'Log in'), button('details', 'Details'), ...(loggedIn() ? [savedMarker] : []), ...(open() ? [sheet] : [])],
+          { location },
+        ),
+        perform: async (ref) => { taps.push(ref.id); },
+      }),
+    });
+    const { fixtures } = await attemptFixtures(engine, {
+      budgetMs: 60_000,
+      cache,
+      config: { agents: { default: { executor: {
+        name: 'test',
+        async runStep({ actions, observe, verifyOnly }) {
+          if (verifyOnly) return { status: 'passed', summary: 'checked the screen' };
+          for (const ids of looks) {
+            await observe();
+            for (const id of ids) await actions.tap({ id });
+          }
+          return { status: 'passed', summary: 'declined to save the password', verify };
+        },
+      } } } },
+    });
+    const result = await fixtures.agent.act('decline to save the password');
+    return { taps, info: result.cache };
+  }
+
+  async function record(looks: readonly (readonly string[])[], loggedIn = false) {
+    const cache = fakeContext(noEntry.store.read);
+    const { info } = await act(cache, looks, { loggedIn });
+    return { cache, info };
+  }
+
+  it('is recorded and replays without a hand-off, unless the result showed before an earlier action', async () => {
+    for (const [loggedIn, looks] of [[false, [['login'], ['not-now']]], [true, [[], ['not-now']]]] as const) {
+      const trace = stagedTrace((await record(looks, loggedIn)).cache);
+      expect(trace.verify).toEqual(verify);
+      const taps = looks.flat();
+      expect(await act(entryContext(trace), [], { loggedIn })).toMatchObject({ taps, info: { mode: 'self-finalized', replayedActions: taps.length } });
+    }
+    for (const [loggedIn, looks] of [
+      [false, [['login'], ['details'], ['not-now']]],
+      [false, [['login'], ['details', 'not-now']]],
+      [true, [['details'], ['not-now']]],
+    ] as const) {
+      const { cache, info } = await record(looks, loggedIn);
+      expect(cache.staged.some((entry) => entry.kind === 'write'), JSON.stringify(looks)).toBe(false);
+      expect(info?.detail).toContain('already-showing');
+    }
+  });
+
+  it('runs the last tap only while the dialog is on screen, and never passes a replay that did not close it', async () => {
+    const recording = (...names: string[]) => entryContext({
+      startPath: location,
+      endPath: location,
+      verify,
+      actions: names.map((name) => ({ name: 'tap', summary: `tap button "${name}"`, target: { role: 'button', name } })),
+    });
+    expect(await act(recording('Log in', 'Not Now'), [], { sheet: 'stays' })).toMatchObject({
+      taps: ['login', 'not-now'],
+      info: { reason: 'end-mismatch', replayedActions: 2, detail: expect.stringContaining('check 2 (hidden) failed') },
+    });
+    expect(await act(recording('Log in', 'Not Now'), [], { sheet: 'never' })).toMatchObject({
+      taps: ['login'],
+      info: { mode: 'agent-concluded', reason: 'end-mismatch', replayedActions: 1 },
+    });
+    expect(await act(recording('Log in', 'Not Now', 'Details'), [])).toMatchObject({ taps: ['login'], info: { reason: 'end-mismatch', replayedActions: 1 } });
+    expect(await act(recording('Not Now'), [], { loggedIn: true, sheet: 'never' })).toMatchObject({
+      taps: [],
+      info: { reason: 'end-mismatch', replayedActions: 0 },
+    });
+  });
+});

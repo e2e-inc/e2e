@@ -167,6 +167,24 @@ describe('replay checks', () => {
     expect(checkFailure([{ role: 'row', check: 'count', expected: '0' }], [node('r', { role: 'row' })], [])).toBe('missing-positive-result');
   });
 
+  it('credits a dismissal only when the last action acted in the element a hidden check names', () => {
+    const notNow = node('not-now', { role: 'button', name: 'Not Now' });
+    const choices = node('choices', { role: 'group', children: [notNow] });
+    const sheet = node('sheet', { role: 'dialog', name: 'Save Password?', children: [choices] });
+    const refresh = node('refresh', { role: 'button', name: 'Refresh' });
+    const open = [result, refresh, sheet, choices, notNow];
+    const closed = [result, refresh];
+    const gone = { role: 'dialog', name: 'Save Password?', check: 'hidden' } as const;
+    expect(checkFailure([saved, gone], open, closed, open, 'not-now')).toBeUndefined();
+    expect(checkFailure([saved, { role: 'button', name: 'Not Now', check: 'hidden' }], open, closed, open, 'not-now')).toBeUndefined();
+    expect(checkFailure([saved, gone], open, closed, open, 'refresh')).toBe('already-showing');
+    expect(checkFailure([saved, gone], closed, closed, closed, 'refresh')).toBe('already-showing');
+    expect(checkFailure([saved, gone], open, open, open, 'not-now')).toBe('check 2 (hidden) failed');
+    for (const unproven of [[gone], [{ ...saved, check: 'contains' }, gone]] as const) {
+      expect(checkFailure(unproven, open, closed, open, 'not-now')).toBe('missing-positive-result');
+    }
+  });
+
   it('rejects an extra alert even when the expected result appears', () => {
     const alert = node('alert', { role: 'alert', text: 'Write failed' });
     const namedAlert = node('notice', { role: 'alert', name: 'Result', text: 'Save failed' });

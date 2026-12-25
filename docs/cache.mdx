@@ -433,6 +433,12 @@ alone cannot prove a deletion. A field value or checkbox state can verify
 the edit itself. If the step also submits the form, check the result of
 submitting it.
 
+A step that ends by closing something needs no new result. If its last
+action acts inside the element a `hidden` check names and that element then
+goes away, as when it taps `Not Now` in a dialog, the `hidden` check is the
+change. Keep one positive check beside it, which can be a result that was
+already on screen.
+
 ### Review and edit recordings
 
 You can edit `verify` and `steps` in a `.replay.yaml` file by hand, for

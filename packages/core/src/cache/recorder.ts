@@ -60,6 +60,10 @@ export class TraceRecorder {
     return this.actions.length;
   }
 
+  get steps(): readonly RecordedAction[] {
+    return this.actions.filter((action) => action.name !== 'callTool');
+  }
+
   private get endsAtGap(): boolean {
     return this.actions.at(-1)?.name === 'tool';
   }
@@ -262,8 +266,7 @@ export class TraceRecorder {
       this.actions[this.actions.length - 1] = { ...rest, times: (last.times ?? 1) + 1, ...(spans === undefined ? {} : { spans }) };
       return;
     }
-    const steps = this.actions.filter((recorded) => recorded.name !== 'callTool').length;
-    if (this.actions.length >= MAX_TRACE_ACTIONS || (action.name !== 'callTool' && steps >= this.maxActions)) {
+    if (this.actions.length >= MAX_TRACE_ACTIONS || (action.name !== 'callTool' && this.steps.length >= this.maxActions)) {
       this.truncated = true;
       return;
     }
