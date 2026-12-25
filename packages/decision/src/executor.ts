@@ -10,7 +10,7 @@ import type { Point, Screenshot } from './overlay.ts';
 import { nonSecretParams } from './params.ts';
 import { describe, gated, invalid, need, pick, verdictOf, type Gates, type Verdict } from './picks.ts';
 import { assertionRequest, completionRequest, operationRequest, targetRequest, type DecisionRequest, type HistoryEntry } from './questions.ts';
-import { askText, DRAWN_FIELD, PATHS, TARGET, TEXT, TEXT_WITH_INPUTS, type Ask, type FieldInput } from './text.ts';
+import { askText, DRAWN_FIELD, PATHS, TARGET, TEXT, TEXT_WITH_INPUTS, withoutSentenceStop, type Ask, type FieldInput } from './text.ts';
 import type { DecisionExecutorOptions } from './types.ts';
 const RUNTIME_CODES = new Set(['STEP_BUDGET_EXHAUSTED', 'STEP_TIMEOUT', 'CANCELLED']);
 const SECRET_FILL = /^fill secret "(?:[^"\\]|\\.)*"/;
@@ -237,7 +237,8 @@ class Step {
           return prepared({ operation: 'typeParam', target, path: answer.param }, `param ${answer.param}`);
         }
         if (answer.text === null || answer.text === '') return { skip: target.description, because: 'no value for this field' };
-        return prepared({ operation, target, text: answer.text }, answer.text);
+        const text = withoutSentenceStop(this.ctx.step, answer.text);
+        return prepared({ operation, target, text }, text);
       }
       case 'upload': {
         const answer = await this.askText(PATHS, operation, space.pageText, field);
@@ -277,7 +278,8 @@ class Step {
     const found = await this.pointFor(view, view.screenshot, named.target, 'field');
     if ('verdict' in found) return found;
     const label = `type into ${named.target} at (${found.x}, ${found.y})`;
-    return { action: { operation: 'type_at', point: found, text: named.text }, label, description: label, typed: named.text };
+    const text = withoutSentenceStop(this.ctx.step, named.text);
+    return { action: { operation: 'type_at', point: found, text }, label, description: label, typed: text };
   }
   private async pointFor({ path }: Acting, screenshot: Screenshot, wanted: string, aim: Aim): Promise<Point | { verdict: StepVerdict }> {
     const point = this.locator.known(path, wanted, aim) ?? (await this.locator.locate(screenshot, path, wanted, aim));

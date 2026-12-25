@@ -33,14 +33,15 @@ describe('vision', () => {
     expect(fixture.transcripts[0]).toContain('"screenshot":"800x600"');
     expect(fixture.turns[0]?.calls[0]).toBe('tap the Add key at (240, 263)');
   });
+  const typesAt = () => scriptedDecision((id, keys, call) => {
+    if (id === 'operation') return { choice: call === 0 ? 'type_at' : 'done' };
+    if (id === 'verdict') return { choice: 'holds' };
+    if (id === 'x') return { choice: '2', score: 2.5 };
+    if (id === 'y') return { choice: '3', score: 3 };
+    return { choice: keys[0] ?? '' };
+  }, { supported: ['choice', 'score'] });
   it('types into a drawn field: one text ask names it and its value, the locator finds it, a tap focuses it', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => {
-      if (id === 'operation') return { choice: call === 0 ? 'type_at' : 'done' };
-      if (id === 'verdict') return { choice: 'holds' };
-      if (id === 'x') return { choice: '2', score: 2.5 };
-      if (id === 'y') return { choice: '3', score: 3 };
-      return { choice: keys[0] ?? '' };
-    }, { supported: ['choice', 'score'] });
+    const { model, requests } = typesAt();
     const text = scriptedOutputs([{ target: 'the Name field', text: 'Ada' }]);
     const fixture = context({ tree: BUTTONS, observation: { pixels: PIXELS }, model: text.model });
     const verdict = await decisionExecutor({ model, textModel: text.model, vision: true }).runStep(fixture.ctx);
@@ -51,6 +52,13 @@ describe('vision', () => {
     expect(fixture.actions.typeText).toHaveBeenCalledWith('Ada');
     expect(text.prompts).toHaveLength(1);
     expect(fixture.turns[0]?.calls[0]).toBe('type into the Name field at (240, 263)');
+  });
+  it('types a drawn field value without the full stop that ends the instruction', async () => {
+    const text = scriptedOutputs([{ target: 'the Name field', text: 'Ada.' }]);
+    const fixture = context({ tree: BUTTONS, observation: { pixels: PIXELS }, model: text.model });
+    const step = { ...fixture.ctx.step, instruction: 'Sign the form as Ada.' };
+    await decisionExecutor({ model: typesAt().model, textModel: text.model, vision: true }).runStep({ ...fixture.ctx, step });
+    expect(fixture.actions.typeText).toHaveBeenCalledWith('Ada');
   });
   it('skips a drawn field the goal gives no value for, and never taps it', async () => {
     const { model } = scriptedDecision((id, keys, call) => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LanguageModel } from 'ai';
 import { LoadAPIKeyError, TypeValidationError } from 'ai';
-import { askText, TEXT } from '../src/text.ts';
+import { askText, TEXT, withoutSentenceStop } from '../src/text.ts';
 import { context, scriptedText } from './helpers.ts';
 function input() {
   return {
@@ -46,5 +46,29 @@ describe('askText', () => {
     const malformed: Exclude<LanguageModel, string> = { ...text.model, doGenerate: async () => { throw new TypeValidationError({ value: 'nope', cause: new Error('bad') }); } };
     await expect(askText(context({ model: missing }).ctx, missing, TEXT, input())).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE', message: 'Set OPENROUTER_API_KEY to the field-text model API key.' });
     await expect(askText(context({ model: malformed }).ctx, malformed, TEXT, input())).rejects.toMatchObject({ code: 'MODEL_OUTPUT_INVALID' });
+  });
+});
+describe('withoutSentenceStop', () => {
+  it.each([
+    ['the full stop that ends the goal', 'Add a todo named Buy coffee.', 'Buy coffee.', 'Buy coffee'],
+    ['the full stop of a sentence inside the goal', 'Add a todo named Buy coffee. Then open it.', 'Buy coffee.', 'Buy coffee'],
+    ['the full stop after a value that ends in a symbol', 'Set the discount to 20%.', '20%.', '20%'],
+    ['the full stop after a value a longer one starts with', 'Enter the username alex. Enter the email alex.smith@example.com.', 'alex.', 'alex'],
+    ['a full stop the goal leaves outside the quotes', 'Set the company name to "Acme Inc".', 'Acme Inc.', 'Acme Inc'],
+  ])('drops %s', (_name, instruction, answer, typed) => {
+    expect(withoutSentenceStop({ instruction, params: undefined }, answer)).toBe(typed);
+  });
+  it.each([
+    ['a value quoted with it', 'Type "Done." into the note field, then check the note says Done.', undefined, 'Done.'],
+    ['a value the sentence goes on after', 'Type approx. into the notes field.', undefined, 'approx.'],
+    ['an abbreviation', 'Set the street to 123 Main St.', undefined, '123 Main St.'],
+    ['spaced initials', 'Set the initials to J. D.', undefined, 'J. D.'],
+    ['a sentence the goal asks to end with one', 'Type this sentence, including the final period: The order shipped.', undefined, 'The order shipped.'],
+    ['a value the goal does not spell out', 'Reply with a short greeting.', undefined, 'Hello there.'],
+    ['a word the goal uses without a full stop', 'Reply to the Thanks message with a short thank you', undefined, 'Thanks.'],
+    ['a value a param supplies', 'Fill the note from {form} and click Done.', { form: { note: 'Done.' } }, 'Done.'],
+    ['an ellipsis', 'Set the status to Loading...', undefined, 'Loading...'],
+  ])('keeps the full stop of %s', (_name, instruction, params, answer) => {
+    expect(withoutSentenceStop({ instruction, params }, answer)).toBe(answer);
   });
 });
