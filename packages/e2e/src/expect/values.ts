@@ -34,7 +34,7 @@ function keylessEquality(actual: unknown, expected: unknown): boolean | undefine
 function isKeylessValue(value: unknown): boolean {
   if (typeof value !== 'object' || value === null) return false;
   const builtIn = types.isDate(value) || types.isNumberObject(value) || types.isBooleanObject(value)
-    || types.isArrayBuffer(value) || types.isDataView(value)
+    || types.isAnyArrayBuffer(value) || types.isDataView(value)
     || value instanceof URLSearchParams
     || (typeof Headers === 'function' && value instanceof Headers)
     || (typeof FormData === 'function' && value instanceof FormData);
