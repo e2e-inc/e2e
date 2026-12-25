@@ -70,7 +70,7 @@ export async function judgeAssertion(
   const noticed = (detail: string) => (read?.locked ? `${lockNotice(keyHash)} ${detail}` : detail);
   if (read?.status === 'invalid') {
     const fix = read.edited ? 'Fix or delete the edited assertion recording to record again. ' : '';
-    missed('invalid-entry', bound(runtime.redact(`${fix}${read.reason}`), MAX_CACHE_DETAIL_CHARS));
+    missed('invalid-entry', bound(runtime.redact(noticed(`${fix}${read.reason}`)), MAX_CACHE_DETAIL_CHARS));
     if (read.edited) return judge(false);
   }
   if (saved) {
