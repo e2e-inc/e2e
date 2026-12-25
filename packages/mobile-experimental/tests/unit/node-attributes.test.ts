@@ -35,9 +35,8 @@ describe('device node attributes', () => {
     expect(attributesOfNode({ role: 'android.widget.EditText', label: '', contentDescription: 'Email address', hintShowing: true })).toMatchObject({ label: 'Email address', 'content-desc': 'Email address' });
   });
 
-  it('drops the XCUIElementType prefix and leaves out what the platform did not report', () => {
+  it('leaves out what the platform did not report', () => {
     expect(attributesOfNode({ role: 'Other' })).toEqual({ class: 'Other' });
-    expect(attributesOfNode({ role: 'XCUIElementTypeTextField' })).toEqual({ class: 'TextField' });
     expect(attributesOfNode({ role: '' })).toBeUndefined();
   });
 

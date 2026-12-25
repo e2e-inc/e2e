@@ -226,7 +226,7 @@ const TAB_SUBROLES: ReadonlySet<string | undefined> = new Set(['_UITabButton', '
 
 function classKind(nodes: readonly RawNode[], position: number, platform: MobilePlatform): string | undefined {
   const node = nodes[position] as RawNode;
-  const full = withoutPrefix(roleOrElement(node));
+  const full = foldedRole(roleOrElement(node));
   const name = platform === 'android' ? full.slice(full.lastIndexOf('.') + 1) : full;
   const kind = platform === 'android' && name === 'textview' ? 'text' : CLASS_KINDS.get(name);
   return kind === 'button' && (TAB_SUBROLES.has(node.subrole) || sitsInTabs(nodes, position)) ? 'tab' : kind;
@@ -234,25 +234,25 @@ function classKind(nodes: readonly RawNode[], position: number, platform: Mobile
 
 function sitsInTabs(nodes: readonly RawNode[], position: number): boolean {
   const button = nodes[position] as RawNode;
-  if (withoutPrefix(button.role) !== 'button') return false;
+  if (foldedRole(button.role) !== 'button') return false;
   let { depth } = button;
   for (let at = position - 1; at >= 0; at -= 1) {
     const node = nodes[at] as RawNode;
     if (node.depth >= depth) continue;
     depth = node.depth;
-    const role = withoutPrefix(node.role);
+    const role = foldedRole(node.role);
     if (role === 'tabbar' || role === 'segmentedcontrol') return true;
     if (role !== 'other' && role !== 'group') return false;
   }
   return false;
 }
 
-function withoutPrefix(role: string): string {
-  return role.trim().toLowerCase().replaceAll('xcuielementtype', '');
+function foldedRole(role: string): string {
+  return role.trim().toLowerCase();
 }
 
 function shortClass(role: string): string {
-  const lower = withoutPrefix(role);
+  const lower = foldedRole(role);
   const plain = role.trim().startsWith('AX') ? lower.replace(/^ax/, '') : lower;
   return plain.slice(Math.max(plain.lastIndexOf('.'), plain.lastIndexOf('/')) + 1);
 }
@@ -290,7 +290,7 @@ const PLAIN_SPELLINGS: ReadonlyMap<string, string> = kinds({
 
 function plainSpelling(role: string): string {
   const android = ANDROID_CLASS.test(role);
-  let name = role.toLowerCase().replaceAll('xcuielementtype', '');
+  let name = role.toLowerCase();
   if (name.includes('.')) {
     for (const prefix of PACKAGES) if (name.startsWith(prefix)) name = name.slice(prefix.length);
     if (android) name = name.slice(name.lastIndexOf('.') + 1);

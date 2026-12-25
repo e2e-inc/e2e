@@ -119,8 +119,8 @@ describe('snapshot projection', () => {
     expect(project(nodes, { width: 1080, height: 1800 }).roots).toHaveLength(1);
   });
 
-  it('normalizes XCTest PascalCase and XCUIElementType-prefixed element types onto the role vocabulary', () => {
-    const native: NodeFixture[] = [
+  it('normalizes XCTest PascalCase element types onto the role vocabulary', () => {
+    const projected = project([
       { depth: 0, role: 'Application', label: 'Settings', rect: { x: 0, y: 0, width: 390, height: 844 } },
       { depth: 1, role: 'NavigationBar', identifier: 'Settings' },
       { depth: 2, role: 'StaticText', label: 'Settings' },
@@ -129,8 +129,7 @@ describe('snapshot projection', () => {
       { depth: 3, role: 'Button', label: 'General', identifier: 'com.apple.settings.general' },
       { depth: 1, role: 'SecureTextField', label: 'Passcode', value: '1234' },
       { depth: 1, role: 'PickerWheel' },
-    ];
-    const projected = project(native);
+    ]);
     expect(projected.index.map((entry) => [entry.kind, entry.node.role])).toEqual([
       ['application', 'application'],
       ['navigation-bar', 'navigation'],
@@ -144,11 +143,6 @@ describe('snapshot projection', () => {
     expect(projected.index[6]?.node.states).toEqual({ secure: true });
     expect(projected.index[6]?.node.value).toBeUndefined();
     expect(screenTitle(projected, 'ios')).toBe('Settings');
-
-    const webDriver = native.map((node) => ({ ...node, role: `XCUIElementType${node.role}` }));
-    expect(project(webDriver).index.map((entry) => [entry.kind, entry.node.role])).toEqual(
-      projected.index.map((entry) => [entry.kind, entry.node.role]),
-    );
   });
 
   it('maps tab bar and segmented control buttons (including inside Other wrappers) to tabs, and keeps other buttons as buttons', () => {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
-import { OPERATIONS, refused, type DriverCall, type DriverOperation, type MobileDriver, type MobileDriverAdapter } from './driver.ts';
+import { OPERATIONS, refused, type DriverCall, type DriverOperation, type MobileDriver, type OpenMobileDriver } from './driver.ts';
 import type * as native from './native.ts';
 import type { Envelope, SessionInfo } from './wire.ts';
 
@@ -73,7 +73,7 @@ export function nativeDriver(load: () => NativeMobileDriver = loadNativeDriver):
     }
   }
 
-  function adapter(session: SessionInfo): MobileDriverAdapter {
+  function openDriver(session: SessionInfo): OpenMobileDriver {
     const { sessionId } = session;
     const operations: Record<string, unknown> = Object.fromEntries(OPERATIONS.map((name) => {
       const operation = addon()[name] as (sessionId: string, ...rest: unknown[]) => Promise<Envelope<unknown>>;
@@ -89,7 +89,7 @@ export function nativeDriver(load: () => NativeMobileDriver = loadNativeDriver):
     openSession: async (config, call) => {
       const opened = await cancellable(null, call, (options) => addon().openSession(config, options));
       if (!opened.ok) return opened;
-      if (!call.signal.aborted) return { ok: true, value: adapter(opened.value) };
+      if (!call.signal.aborted) return { ok: true, value: openDriver(opened.value) };
       await addon().closeSession(opened.value.sessionId, { timeoutMs: CLOSE_LATE_SESSION_MS });
       return refused('CANCELLED', 'the call was cancelled while the session opened');
     },

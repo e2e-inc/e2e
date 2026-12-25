@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { EngineError, raceAbort, revocableHandle, type EngineDisposeOptions, type EngineLaunchOptions, type EngineStartOptions, type EngineRuntime } from '@e2e-dev/core/engine';
 import type { NamedMobileApp } from './app.ts';
-import { deviceKey, deviceLabel, reservationId, type MobileResource } from './bindings.ts';
+import { deviceKey, deviceLabel, isApksimId, reservationId, type MobileResource } from './bindings.ts';
 import type { MobileExtension } from './engine.ts';
 import { isHeldElsewhere } from './errors.ts';
 import { sessionHandle, type MobileHandle } from './handle.ts';
@@ -133,6 +133,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
   }
 
   private matchesPrimary(device: string): boolean {
+    if (isApksimId(device)) return this.primary.drives.includes(device);
     const lower = device.toLowerCase();
     if (this.own.binding.device?.toLowerCase() === lower || this.primary.boundDevice.deviceName.toLowerCase() === lower) return true;
     const { platform } = this.runtime.options;

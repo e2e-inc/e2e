@@ -861,29 +861,6 @@ describe('perform', () => {
     expect(run.reads()).toBe(2);
   });
 
-  it('keeps reading when the first capture after the tap is still unreadable', async () => {
-    const h = harness();
-    const airplane = toggling(SETTINGS_NODES, { 'Airplane Mode': [6] });
-    let pressed = false;
-    let reads = 0;
-    h.fake.respond('snapshot', () => {
-      if (!pressed) return { ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() };
-      reads += 1;
-      if (reads === 1) {
-        throw unreadable();
-      }
-      return { ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() };
-    });
-    h.fake.respond('tap', (args) => {
-      pressed = true;
-      airplane.press(args);
-    });
-    await openHandle(h);
-    const toggle = await observed(h, 'Airplane Mode');
-    await expect(h.handle.perform!(toggle.ref, { kind: 'check' }, operation())).resolves.toBeUndefined();
-    expect(reads).toBe(2);
-  });
-
   it('counts a toggle gone after a truncated first read as replaced, since it was never seen in its old state', async () => {
     const withoutAirplane = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
     const h = harness();

@@ -10,7 +10,7 @@ const DEPLOYMENT_TARGET = '13.0';
 const { values, positionals } = parseArgs({ args: scriptArgs(), allowPositionals: true, options: { target: { type: 'string' }, out: { type: 'string' }, types: { type: 'boolean', default: false } } });
 const addon = findAddon(positionals[0]);
 const host = `${process.platform}-${process.arch}${process.platform === 'linux' ? '-gnu' : ''}`;
-const targets: Readonly<Record<string, string>> = { ...addon.targets, ...addon.unpackagedTargets };
+const { targets } = addon;
 const target = values.target ?? Object.keys(targets).find((triple) => targets[triple] === host);
 if (target === undefined) throw new Error(`no ${addon.name} addon build for ${host}; name a target, one of ${Object.keys(targets).join(', ')}`);
 const platform = Object.hasOwn(targets, target) ? targets[target] : undefined;

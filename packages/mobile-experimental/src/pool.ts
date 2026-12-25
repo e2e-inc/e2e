@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ConfigurationError, EngineError, rejectUnknownOptions, TestError, type EngineProvisionResult } from '@e2e-dev/core/engine';
 import { isApksimId, isEmulatorSerial, readsAsDeviceId, reservationId, type MobileResource, type PoolPrepareInfo, type SlotBinding } from './bindings.ts';
-import { withDevice, type DeviceAccess } from './connection.ts';
+import { closeDevice, OPEN_DEVICE_MS, openDevice, type DeviceAccess } from './connection.ts';
 import type { MobileDriver } from './driver.ts';
 import { answered, isHeldElsewhere, runCommand } from './errors.ts';
 import type { MobileOptions, MobilePlatform } from './options.ts';
@@ -45,6 +45,7 @@ function firstToBoot(devices: readonly PoolDevice[]): PoolDevice | undefined {
 }
 
 export function findDevice<Device extends PoolDevice>(named: string, listed: readonly Device[], taken: readonly Device[] = []): Device | undefined {
+  if (isApksimId(named)) return listed.find(({ id }) => id === named);
   const id = named.toLowerCase();
   const byId = listed.find((device) => device.id.toLowerCase() === id);
   if (byId !== undefined) return byId;
@@ -290,8 +291,8 @@ export class DevicePool {
     return runCommand(`boot ${label}`, async () => answered(await driver.bootDevice(this.options.platform, device.id, { signal, timeoutMs: BOOT_MS })), signal);
   }
 
-  private check({ id, name }: PoolDevice, signal: AbortSignal): Promise<void> {
-    return withDevice(this.access, { deviceId: id, device: name }, signal, async () => {});
+  private async check({ id }: PoolDevice, signal: AbortSignal): Promise<void> {
+    await closeDevice(await openDevice(this.access, { deviceId: id }, { signal, timeoutMs: OPEN_DEVICE_MS }));
   }
 }
 

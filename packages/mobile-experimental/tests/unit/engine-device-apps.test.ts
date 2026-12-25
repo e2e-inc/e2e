@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deviceInfo, Refusal } from '../helpers/fake-driver.ts';
+import { deviceInfo, Refusal, type DriverMethod } from '../helpers/fake-driver.ts';
 import { ANDROID_APP_PACKAGE, SETTINGS_ID, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/screens.ts';
 import { navigationLabel } from '@e2e-dev/core/engine';
 import { harness, navigatorFor, openHandle, operation, recordedExtensions, stepFactory, UNREAD_SCREEN } from '../helpers/harness.ts';
@@ -268,102 +268,75 @@ describe('context apps and settings', () => {
     expect(free.fake.methods()).toEqual(['openSession']);
   });
 
-  it('sends one driver command per method', async () => {
+  it('opens a named app, closes the pinned one, and reads nothing until it opens again', async () => {
     const h = harness();
     await openHandle(h);
-    h.fake.respond('foregroundApp', () => ({ name: 'Settings', bundleId: 'com.apple.Preferences' }));
-    h.fake.respond('readClipboard', () => 'pasted');
-    const device = contextFor(h);
     const before = h.fake.calls.length;
-    await device.setPermission('camera', 'grant');
-    await device.setLocation({ latitude: 37.3349, longitude: -122.009 });
-    await device.clearLocation();
-    await device.setAppearance('dark');
-    await device.setOrientation('landscape-left');
-    await device.fold('half-open');
-    await device.setBiometrics('faceid', 'match');
-    await device.setBiometrics('fingerprint', 'nonmatch');
-    await device.enrollBiometrics('touchid', true);
     await h.handle.openApp!({ app: 'com.apple.reminders', restart: true }, operation());
     await h.handle.closeApp!(operation());
     await expect(h.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await h.handle.openApp!(undefined, operation());
-    expect(await device.foregroundApp()).toEqual({ name: 'Settings', bundleId: 'com.apple.Preferences' });
-    await device.home();
     await h.handle.back!(operation());
-    await device.shake();
-    await device.lock();
-    await device.unlock();
-    expect(await device.isLocked()).toBe(false);
-    await device.alert('accept');
     await h.handle.keyboard!.dismiss!(operation());
-    expect(await device.clipboard()).toBe('pasted');
-    await device.setClipboard('x');
     expect(h.fake.sent(before)).toEqual([
-      ['setPermission', { bundleId: SETTINGS_ID, permission: 'camera', state: 'grant' }],
-      ['setLocation', { latitude: 37.3349, longitude: -122.009 }],
-      ['clearLocation'],
-      ['setAppearance', 'dark'],
-      ['setOrientation', 'landscape-left'],
-      ['fold', 'half-open'],
-      ['biometric', { sensor: 'faceid', result: 'match' }],
-      ['biometric', { sensor: 'fingerprint', result: 'nonmatch' }],
-      ['enrollBiometric', { sensor: 'touchid', enrolled: true }],
       opening('com.apple.reminders'),
       ['closeApp', SETTINGS_ID],
       opening(SETTINGS_ID),
-      ['home'],
       ['back'],
-      ['shake'],
-      ['lock'],
-      ['unlock'],
-      ['isLocked'],
-      ['alert', 'accept'],
       ['dismissKeyboard'],
-      ['readClipboard'],
-      ['writeClipboard', 'x'],
     ]);
   });
 
   it.each([
     { platform: 'ios' as const, device: '73329AAC-8EB6-4AAD-B33C-8A8E911CD2A6' },
     { platform: 'android' as const, device: 'emulator-5556' },
-  ])('runs device commands on the selected $platform device before the app opens and after it closes, without opening it', async ({ platform, device }) => {
+  ])('sends one driver command per method to the selected $platform device before the app opens and after it closes, without opening it', async ({ platform, device }) => {
     const h = harness({ platform, device, bundleId: 'com.example.app' });
     h.fake.respond('listDevices', () => ({ devices: [deviceInfo(platform, { id: device })], warnings: [] }));
     const resource = { binding: { deviceId: device }, session: 's' };
     await h.start({ resource });
     await h.open();
     const selected = contextFor(h);
-    const commands: readonly (() => Promise<unknown>)[] = [
-      () => selected.setPermission('microphone', 'reset'),
-      () => selected.setLocation({ latitude: 37.3349, longitude: -122.009 }),
-      () => selected.clearLocation(),
-      () => selected.setAppearance('dark'),
-      () => selected.setOrientation('landscape-left'),
-      () => selected.fold('half-open'),
-      () => selected.setBiometrics(platform === 'ios' ? 'faceid' : 'fingerprint', 'match'),
-      () => selected.home(),
-      () => selected.lock(),
-      () => selected.unlock(),
-      () => selected.shake(),
-      () => selected.isLocked(),
-      () => selected.foregroundApp(),
-      () => selected.alert('accept'),
-      () => selected.clipboard(),
-      () => selected.setClipboard('x'),
-      () => selected.pressRemote('home'),
-      () => remoteTool(h, 'home'),
-      () => selected.pressButton('volume-up'),
+    const foreground = { name: 'Settings', bundleId: SETTINGS_ID };
+    h.fake.respond('foregroundApp', () => foreground);
+    h.fake.respond('readClipboard', () => 'pasted');
+    const sensor = platform === 'ios' ? 'faceid' : 'fingerprint';
+    const commands: readonly (readonly [run: () => Promise<unknown>, method: DriverMethod, args?: unknown, answer?: unknown])[] = [
+      [() => selected.setPermission('microphone', 'reset'), 'setPermission', { bundleId: 'com.example.app', permission: 'microphone', state: 'reset' }],
+      [() => selected.setLocation({ latitude: 37.3349, longitude: -122.009 }), 'setLocation', { latitude: 37.3349, longitude: -122.009 }],
+      [() => selected.clearLocation(), 'clearLocation'],
+      [() => selected.setAppearance('dark'), 'setAppearance', 'dark'],
+      [() => selected.setOrientation('landscape-left'), 'setOrientation', 'landscape-left'],
+      [() => selected.fold('half-open'), 'fold', 'half-open'],
+      [() => selected.setBiometrics(sensor, 'match'), 'biometric', { sensor, result: 'match' }],
+      [() => selected.setBiometrics(sensor, 'nonmatch'), 'biometric', { sensor, result: 'nonmatch' }],
+      [() => selected.home(), 'home'],
+      [() => selected.lock(), 'lock'],
+      [() => selected.unlock(), 'unlock'],
+      [() => selected.shake(), 'shake'],
+      [() => selected.isLocked(), 'isLocked', undefined, false],
+      [() => selected.foregroundApp(), 'foregroundApp', undefined, foreground],
+      [() => selected.alert('accept'), 'alert', 'accept'],
+      [() => selected.clipboard(), 'readClipboard', undefined, 'pasted'],
+      [() => selected.setClipboard('x'), 'writeClipboard', 'x'],
+      [() => selected.pressRemote('home'), 'pressRemote', 'home'],
+      [() => remoteTool(h, 'home'), 'pressRemote', 'home', expect.anything()],
+      [() => selected.pressButton('volume-up'), 'pressButton', 'volume-up'],
       ...(platform === 'ios'
-        ? [() => selected.enrollBiometrics('touchid', true), () => selected.clearKeychain()]
-        : [() => selected.setNetwork('offline'), () => selected.setAirplaneMode(true)]),
+        ? [
+            [() => selected.enrollBiometrics('touchid', true), 'enrollBiometric', { sensor: 'touchid', enrolled: true }],
+            [() => selected.clearKeychain(), 'clearKeychain'],
+          ] as const
+        : [
+            [() => selected.setNetwork('offline'), 'setWifi', false],
+            [() => selected.setAirplaneMode(true), 'setAirplaneMode', true],
+          ] as const),
     ];
     const runAll = async (): Promise<void> => {
-      for (const command of commands) {
+      for (const [run, method, args, answer] of commands) {
         const before = h.fake.calls.length;
-        await command();
-        expect(h.fake.calls.slice(before)).toMatchObject([{ device }]);
+        expect(await run()).toEqual(answer);
+        expect(h.fake.calls.slice(before).map((call) => [call.device, call.method, call.args])).toEqual([[device, method, args]]);
       }
       await expect(h.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('the app is not open') });
     };

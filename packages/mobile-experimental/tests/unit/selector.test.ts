@@ -168,7 +168,7 @@ describe('the selector grammar', () => {
     ['android', 'appcompatimagebutton', 'androidx.appcompat.widget.AppCompatImageButton'],
     ['android', 'text', 'android.widget.TextView'],
     ['android', 'textview', 'android.widget.TextView'],
-    ['ios', 'text', 'XCUIElementTypeStaticText'],
+    ['ios', 'text', 'StaticText'],
     ['ios', 'securetextfield', 'SecureTextField'],
     ['ios', 'switch', 'AXSwitch'],
     ['ios', 'element', ''],

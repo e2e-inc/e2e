@@ -33,7 +33,7 @@ export async function mobileDoctor({ options, pool }: MobileRuntime, info: Docto
     if (info.signal.aborted) throw cause;
     checks.push({ id: 'devices', status: 'fail', message: message(cause) });
   }
-  checks.push(...(await buildCheck(options, info, targetKind(named, listed))));
+  checks.push(...(await buildCheck(options, info, targetKinds(named, listed))));
   if (named.length === 0) return [...checks, ...(await driverChecks(driver, options, undefined, info))];
   const reported = new Set<string>();
   for (const name of named) {
@@ -60,16 +60,15 @@ function engineCheck({ name, status, detail, hint }: DoctorCheck, device: string
   return { id, status, message: device === undefined || !DEVICE_CHECKS.has(id) ? text : `"${device}": ${text}` };
 }
 
-type IosTargetKind = 'simulator' | 'device' | 'unknown';
+type IosTargetKind = 'simulator' | 'device';
 
-function targetKind(named: readonly string[], listed: readonly DeviceInfo[]): IosTargetKind {
+function targetKinds(named: readonly string[], listed: readonly DeviceInfo[]): readonly IosTargetKind[] {
   const booted = listed.filter((device) => device.booted);
   const targets = named.length > 0 ? named.map((name) => findDevice(name, listed)) : booted;
-  if (targets.length === 0) return 'simulator';
-  if (targets.some((device) => device === undefined)) return 'unknown';
-  const physical = targets.filter((device) => device?.kind === 'device').length;
-  if (physical === targets.length) return 'device';
-  return physical === 0 || named.length > 0 ? 'simulator' : 'unknown';
+  if (targets.length === 0) return ['simulator'];
+  if (targets.some((device) => device === undefined)) return [];
+  const kinds = [...new Set(targets.map((device): IosTargetKind => device?.kind === 'device' ? 'device' : 'simulator'))];
+  return kinds.length === 1 || named.length > 0 ? kinds : [];
 }
 
 const SIMULATOR_SDK: Readonly<Record<string, string>> = {
@@ -81,7 +80,7 @@ const SIMULATOR_SDK: Readonly<Record<string, string>> = {
 async function buildCheck(
   options: MobileOptions,
   info: DoctorInfo,
-  kind: IosTargetKind,
+  kinds: readonly IosTargetKind[],
 ): Promise<readonly EngineDoctorCheck[]> {
   const { appPath } = info.app;
   if (appPath === undefined) return [];
@@ -107,7 +106,7 @@ async function buildCheck(
   const rawPlatforms = plist.CFBundleSupportedPlatforms;
   const platforms = Array.isArray(rawPlatforms) ? rawPlatforms.filter((entry): entry is string => typeof entry === 'string') : undefined;
   if (platforms !== undefined && !platforms.some((platform) => platform.endsWith('Simulator'))) {
-    if (kind === 'simulator') {
+    if (kinds.includes('simulator')) {
       const sdk = platforms.map((platform) => SIMULATOR_SDK[platform]).find((entry) => entry !== undefined) ?? 'iphonesimulator';
       const detail = platforms.length > 0
         ? `is a device build (${platforms.join(', ')})`
@@ -118,6 +117,14 @@ async function buildCheck(
         message: `app.appPath ${resolved} ${detail}; build for the simulator (-sdk ${sdk}) or point app.appPath at a Debug-${sdk} build`,
       }];
     }
+  }
+  if (kinds.includes('device') && platforms?.length && platforms.every((platform) => platform.endsWith('Simulator'))) {
+    const sdk = platforms[0]!.toLowerCase().replace('simulator', 'os');
+    return [{
+      id: 'app-path',
+      status: 'fail',
+      message: `app.appPath ${resolved} is a simulator build (${platforms.join(', ')}); build for the device (-sdk ${sdk}) or point app.appPath at a Debug-${sdk} build`,
+    }];
   }
 
   const bundleId = typeof plist.CFBundleIdentifier === 'string' && plist.CFBundleIdentifier.length > 0

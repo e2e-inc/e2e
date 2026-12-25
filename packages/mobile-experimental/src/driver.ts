@@ -169,7 +169,7 @@ export const OPERATIONS = Object.keys({
   stopVideo: true,
 } satisfies Record<DriverOperation, true>) as readonly DriverOperation[];
 
-/** The device an adapter drives, and the unit it measures in. */
+/** The device a driver has open, and the unit it measures in. */
 export interface DriverSessionInfo {
   readonly sessionId: string;
   /** What points and frames are measured in. */
@@ -179,34 +179,19 @@ export interface DriverSessionInfo {
   readonly device: Omit<DeviceInfo, 'backend'>;
 }
 
-/**
- * One open device. An operation it leaves out is refused as
- * `UNSUPPORTED_CAPABILITY`. `close` ends this connection alone: the device and
- * its app stay as they are.
- */
-export interface MobileDriverAdapter extends Partial<Omit<MobileDriverOperations, 'snapshot'>>, Pick<MobileDriverOperations, 'snapshot'> {
+/** One open device. `close` ends this connection alone: the device and its app stay as they are. */
+export interface OpenMobileDriver extends MobileDriverOperations {
   readonly session: DriverSessionInfo;
   close(call: DriverCall): Promise<Envelope<null>>;
 }
-
-/** An open device with every operation: one its adapter leaves out answers `UNSUPPORTED_CAPABILITY`. */
-export type OpenMobileDriver = MobileDriverOperations & Pick<MobileDriverAdapter, 'session' | 'close'>;
 
 export interface MobileDriver {
   listDevices(platform: Platform, call: DriverCall): Promise<Envelope<DeviceList>>;
   bootDevice(platform: Platform, deviceId: string, call: DriverCall): Promise<Envelope<DeviceInfo>>;
   doctor(platform: Platform, deviceId: string | null, call: DriverCall): Promise<Envelope<DoctorReport>>;
-  openSession(config: DeviceSessionConfig, call: DriverCall): Promise<Envelope<MobileDriverAdapter>>;
+  openSession(config: DeviceSessionConfig, call: DriverCall): Promise<Envelope<OpenMobileDriver>>;
 }
 
 export function refused(code: DriverErrorCode, message: string): { readonly ok: false; readonly error: DriverFailure } {
   return { ok: false, error: { code, message, delivered: false, retryable: false } };
-}
-
-export function withEveryOperation(adapter: MobileDriverAdapter): OpenMobileDriver {
-  const operations: Partial<Record<DriverOperation, unknown>> = Object.fromEntries(OPERATIONS.map((name) => {
-    const operation = adapter[name] as ((...args: unknown[]) => unknown) | undefined;
-    return [name, operation?.bind(adapter) ?? (async () => refused('UNSUPPORTED_CAPABILITY', `this device does not support ${name}`))];
-  }));
-  return { ...(operations as MobileDriverOperations), session: adapter.session, close: (call) => adapter.close(call) };
 }

@@ -1,4 +1,4 @@
-import type { DriverCall, MobileDriver, MobileDriverAdapter, MobileDriverOperations } from '../../src/driver.ts';
+import type { DriverCall, MobileDriver, MobileDriverOperations, OpenMobileDriver } from '../../src/driver.ts';
 import type { MobilePlatform } from '../../src/options.ts';
 import type { DeviceInfo, DeviceSessionConfig, DriverErrorCode, DriverFailure, Envelope } from '../../src/wire.ts';
 import { screenOf, SETTINGS_ID, SETTINGS_SNAPSHOT, type ScreenFixture } from './screens.ts';
@@ -26,7 +26,6 @@ export interface FakeDriver {
   tapped(from?: number): unknown[];
   of(method: DriverMethod, from?: number): unknown[];
   lastArgs(method: DriverMethod): any;
-  adapter(device?: Partial<DeviceInfo>): MobileDriverAdapter;
 }
 
 export class Refusal extends Error {
@@ -107,11 +106,11 @@ export function createFakeDriver(platform: MobilePlatform = 'ios', coordinates: 
     }
   }
 
-  function adapter(given: Partial<DeviceInfo> = {}): MobileDriverAdapter {
+  function openDriver(given: Partial<DeviceInfo>): OpenMobileDriver {
     sessions += 1;
     const device = deviceInfo(platform, given);
     const session = { sessionId: `s${sessions}`, unit, scale, device };
-    return new Proxy({ session } as unknown as MobileDriverAdapter, {
+    return new Proxy({ session } as unknown as OpenMobileDriver, {
       get: (target, name) => {
         if (typeof name === 'symbol' || name === 'then' || name in target) return Reflect.get(target, name);
         return (...rest: unknown[]) => {
@@ -132,7 +131,7 @@ export function createFakeDriver(platform: MobilePlatform = 'ios', coordinates: 
         if (!opened.ok) return opened;
         const known = (await Promise.resolve(responders.get('listDevices')?.(platform, call, '')).catch(() => undefined)) as { devices?: DeviceInfo[] } | undefined;
         const listed = known?.devices?.find(({ id }) => id === config.deviceId);
-        return { ok: true, value: adapter({ id: config.deviceId, ...listed, ...(opened.value as Partial<DeviceInfo> | null) }) };
+        return { ok: true, value: openDriver({ id: config.deviceId, ...listed, ...(opened.value as Partial<DeviceInfo> | null) }) };
       },
     },
     calls,
@@ -148,6 +147,5 @@ export function createFakeDriver(platform: MobilePlatform = 'ios', coordinates: 
     sent: (from = 0) => calls.slice(from).filter(({ method }) => !READS.has(method)).map(described),
     of: (method, from = 0) => calls.slice(from).filter((call) => call.method === method).map(({ args }) => args),
     lastArgs: (method) => calls.findLast((call) => call.method === method)?.args,
-    adapter,
   };
 }

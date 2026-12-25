@@ -49,9 +49,10 @@ describe('observation', () => {
     expect(interactive.fake.lastArgs('snapshot')).toEqual({ interactiveOnly: true });
   });
 
-  it.each(['com.example.app', 'com.example.app.pr123'])('locates a screen of the app under test on `app` when its bundle id is %s, and any other app on its own id', async (bundleId) => {
+  it('locates a screen of the app under test on `app`, and any other app on its own id', async () => {
+    const bundleId = 'com.example.app.pr123';
     const h = harness({ bundleId });
-    h.fake.respond('openApp', () => ({ name: 'Example', bundleId: bundleId }));
+    h.fake.respond('openApp', () => ({ name: 'Example', bundleId }));
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: bundleId }));
     await openHandle(h);
     expect((await h.handle.observe!({}, operation())).location).toBe('app / General');

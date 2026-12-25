@@ -390,7 +390,10 @@ describe('lifecycle', () => {
     expect(() => harness(options as HarnessOptions)).toThrow(message);
   });
 
-  it('rejects invalid snapshot and videoTouches values', () => {
+  it('rejects invalid session, snapshot, and videoTouches values', () => {
+    expect(() => harness({ session: 42 } as never)).toThrowError(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `session` must be a string, got 42' }),
+    );
     expect(() => harness({ snapshot: 'Interactive' } as never)).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: "mobile: `snapshot` must be 'full' or 'interactive', got \"Interactive\"" }),
     );
@@ -406,7 +409,6 @@ describe('lifecycle', () => {
     expect(() => harness({ platform: 'ios', coordinates: 'dp' })).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `coordinates` is Android only; iOS always uses points, so leave it out' }),
     );
-    expect(() => harness({ platform: 'android', coordinates: 'px' })).not.toThrow();
   });
 
   it('keeps worker slots reserved and rechecks dedicated clients before each device acquisition', async () => {

@@ -30,6 +30,7 @@ export interface SurfaceSettings {
 
 export function surfaceSettings(options: MobileOptions): SurfaceSettings {
   rejectUnknownKeys('mobile()', options, MOBILE_OPTION_KEYS);
+  checkSession(options.session);
   checkCoordinates(options);
   return {
     settleQuietMs: settleQuietMs(options.settle),
@@ -65,6 +66,12 @@ function interactiveSnapshots(snapshot: MobileOptions['snapshot']): boolean {
     throw new ConfigurationError('INVALID_CONFIG', `mobile: \`snapshot\` must be ${oneOf(SNAPSHOT_MODES)}, got ${JSON.stringify(snapshot)}`);
   }
   return snapshot === 'interactive';
+}
+
+function checkSession(session: unknown): void {
+  if (session !== undefined && typeof session !== 'string') {
+    throw new ConfigurationError('INVALID_CONFIG', `mobile: \`session\` must be a string, got ${JSON.stringify(session)}`);
+  }
 }
 
 function checkCoordinates({ coordinates, platform }: MobileOptions): void {

@@ -236,17 +236,13 @@ function isAndroidClass(role: string): boolean {
   return role.includes('.');
 }
 
-function elementType(type: string): string {
-  return type.replace(/^XCUIElementType(?=[A-Z])/, '');
-}
-
 const KIND_CACHE_LIMIT = 1024;
 const normalizedKinds = new Map<string, string>();
 
 function normalizeKind(type: string): string {
   const kept = normalizedKinds.get(type);
   if (kept !== undefined) return kept;
-  const kind = elementType(type.slice(type.lastIndexOf('.') + 1))
+  const kind = type.slice(type.lastIndexOf('.') + 1)
     .replaceAll(/([a-z0-9])([A-Z])/g, '$1-$2')
     .replaceAll(/[\s_]+/g, '-')
     .toLowerCase();
@@ -332,7 +328,7 @@ function nodeAttributes(
   const contentDescription = android ? nonEmpty(source.contentDescription) : undefined;
   const ownText = source.hintShowing ? undefined : nonEmpty(source.label);
   const label = android ? (contentDescription ?? ownText) : nonEmpty(source.label);
-  const type = nonEmpty(elementType(source.role));
+  const type = nonEmpty(source.role);
   const attributes: Record<string, string> = {};
   if (label !== undefined) attributes.label = label;
   if (projected.identifier !== undefined) attributes['resource-id'] = projected.identifier;

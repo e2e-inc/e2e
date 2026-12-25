@@ -1871,122 +1871,49 @@ describe('deterministic actions', () => {
     expect(h.fake.tapped().at(-1)).toBe('About');
   });
 
-  it('waits before tapping a control that stayed in place on Android when the last action swapped a text row for one with another test id', async () => {
+  it.each([
+    ['waits before a tap', 'swapped a text row for one with another test id', { identifier: 'row-b' }],
+    ['waits before a tap', 'moved a text row with a test id', { rect: { x: 0, y: 650, width: 80, height: 44 } }],
+    ['acts at once', 'changed only the text and width of a text row with a test id', { label: 'Count 10', rect: { x: 0, y: 600, width: 96, height: 44 } }],
+  ])('%s on a control that stayed in place on Android when the last action %s', async (outcome, _change, changed) => {
     const h = harness({ platform: 'android', transition: 120 });
-    const row = (identifier: string): NodeFixture => ({ depth: 1, role: 'android.widget.TextView', label: 'Inbox', identifier, rect: { x: 0, y: 600, width: 390, height: 44 } });
-    h.fake.respond('snapshot', () => settingsWith(row('row-a')));
-    await openHandle(h);
-    await sleep(150);
-    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
-    await sleep(150);
-    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
-    const pushedAt = Date.now();
-    h.fake.respond('snapshot', () => settingsWith(row('row-b')));
-
-    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
-
-    expect(Date.now() - pushedAt).toBe(120);
-    expect(h.fake.tapped().at(-1)).toBe('About');
-  });
-
-  it('waits before tapping a control that stayed in place on Android when the last action moved a text row with a test id', async () => {
-    const h = harness({ platform: 'android', transition: 120 });
-    const row = (y: number): NodeFixture => ({ depth: 1, role: 'android.widget.TextView', label: 'Inbox', identifier: 'inbox', rect: { x: 0, y, width: 390, height: 44 } });
-    h.fake.respond('snapshot', () => settingsWith(row(600)));
-    await openHandle(h);
-    await sleep(150);
-    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
-    await sleep(150);
-    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
-    const pushedAt = Date.now();
-    h.fake.respond('snapshot', () => settingsWith(row(650)));
-
-    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
-
-    expect(Date.now() - pushedAt).toBe(120);
-    expect(h.fake.tapped().at(-1)).toBe('About');
-  });
-
-  it('acts at once on Android when only the text and width of a text row with a test id changed with the last action', async () => {
-    const h = harness({ platform: 'android', transition: 120 });
-    const row: NodeFixture = { depth: 1, role: 'android.widget.TextView', label: 'Count 1', identifier: 'count', rect: { x: 0, y: 600, width: 80, height: 44 } };
+    const row: NodeFixture = { depth: 1, role: 'android.widget.TextView', label: 'Count 1', identifier: 'row-a', rect: { x: 0, y: 600, width: 80, height: 44 } };
     h.fake.respond('snapshot', () => settingsWith(row));
     await openHandle(h);
-    await sleep(150);
-    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
-    await sleep(150);
-    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
-    h.fake.respond('snapshot', () => settingsWith({ ...row, label: 'Count 10', rect: { x: 0, y: 600, width: 96, height: 44 } }));
+    for (let press = 0; press < 2; press += 1) {
+      await sleep(150);
+      await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    }
+    const changedAt = Date.now();
+    h.fake.respond('snapshot', () => settingsWith({ ...row, ...changed }));
     await sleep(100);
+    const about = await observed(h, 'About');
 
-    await tapsAtOnce(h, await observed(h, 'About'));
+    if (outcome === 'acts at once') return tapsAtOnce(h, about);
+    await h.handle.perform!(about.ref, { kind: 'tap' }, test());
+    expect(Date.now() - changedAt).toBe(120);
+    expect(h.fake.tapped().at(-1)).toBe('About');
   });
 
-  it('taps the last of two identical controls at the same place when the read that picked it came right after an action', async () => {
+  it.each([
+    ['the last of two when the read that picked it came right after an action', ['covered', 'hittable'], 1, ['covered', 'hittable']],
+    ['the first of two when a node before them left after the read', ['banner', 'hittable', 'covered'], 0, ['hittable', 'covered']],
+    ['the last of two when a node before them left after the read', ['banner', 'covered', 'hittable'], 1, ['covered', 'hittable']],
+    ['the first nearest when one of three left after the read that picked the second', ['covered', 'hittable', 'covered'], 1, ['hittable', 'covered']],
+  ] as const)('taps, of identical controls at the same place, %s', async (_case, before, picked, after) => {
     const h = harness({ transition: 500 });
-    const continueAt = (hittable: boolean): NodeFixture => ({ hittable, depth: 1, role: 'button', label: 'Continue', identifier: 'go', rect: { x: 0, y: 700, width: 390, height: 44 } });
-    h.fake.respond('snapshot', () => settingsWith(continueAt(false), continueAt(true)));
+    const shown = (kinds: readonly ('banner' | 'covered' | 'hittable')[]) => settingsWith(...kinds.map((kind): NodeFixture => kind === 'banner'
+      ? { depth: 1, role: 'text', label: 'Saved', rect: { x: 0, y: 650, width: 390, height: 20 } }
+      : { hittable: kind === 'hittable', depth: 1, role: 'button', label: 'Continue', identifier: 'go', rect: { x: 0, y: 700, width: 390, height: 44 } }));
+    h.fake.respond('snapshot', () => shown(before));
     await openHandle(h);
     await sleep(600);
     await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
     const { root } = await h.handle.observe!({}, operation());
-    const last = [...walk(root)].findLast((node) => node.name === 'Continue');
-    if (last === undefined) throw new Error('no Continue control');
+    const target = [...walk(root)].filter((node) => node.name === 'Continue')[picked]!;
+    h.fake.respond('snapshot', () => shown(after));
 
-    await h.handle.perform!(last.ref, { kind: 'tap' }, test());
-
-    expect(h.fake.tapped()).toEqual(['Back', 'Continue']);
-  });
-
-  it('taps the first of two identical controls at the same place when a node before them left the screen after the read that picked it', async () => {
-    const h = harness({ transition: 500 });
-    const banner: NodeFixture = { depth: 1, role: 'text', label: 'Saved', rect: { x: 0, y: 650, width: 390, height: 20 } };
-    const continueAt = (hittable: boolean): NodeFixture => ({ hittable, depth: 1, role: 'button', label: 'Continue', identifier: 'go', rect: { x: 0, y: 700, width: 390, height: 44 } });
-    h.fake.respond('snapshot', () => settingsWith(banner, continueAt(true), continueAt(false)));
-    await openHandle(h);
-    await sleep(600);
-    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
-    const { root } = await h.handle.observe!({}, operation());
-    const first = [...walk(root)].find((node) => node.name === 'Continue');
-    if (first === undefined) throw new Error('no Continue control');
-    h.fake.respond('snapshot', () => settingsWith(continueAt(true), continueAt(false)));
-
-    await h.handle.perform!(first.ref, { kind: 'tap' }, test());
-
-    expect(h.fake.tapped()).toEqual(['Back', 'Continue']);
-  });
-
-  it('taps the last of two identical controls at the same place when a node before them left the screen after the read that picked it', async () => {
-    const h = harness({ transition: 500 });
-    const banner: NodeFixture = { depth: 1, role: 'text', label: 'Saved', rect: { x: 0, y: 650, width: 390, height: 20 } };
-    const continueAt = (hittable: boolean): NodeFixture => ({ hittable, depth: 1, role: 'button', label: 'Continue', identifier: 'go', rect: { x: 0, y: 700, width: 390, height: 44 } });
-    h.fake.respond('snapshot', () => settingsWith(banner, continueAt(false), continueAt(true)));
-    await openHandle(h);
-    await sleep(600);
-    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
-    const { root } = await h.handle.observe!({}, operation());
-    const last = [...walk(root)].findLast((node) => node.name === 'Continue');
-    if (last === undefined) throw new Error('no Continue control');
-    h.fake.respond('snapshot', () => settingsWith(continueAt(false), continueAt(true)));
-
-    await h.handle.perform!(last.ref, { kind: 'tap' }, test());
-
-    expect(h.fake.tapped()).toEqual(['Back', 'Continue']);
-  });
-
-  it('taps the first nearest of identical controls at the same place when one of them left the screen after the read that picked the second', async () => {
-    const h = harness({ transition: 500 });
-    const continueAt = (hittable: boolean): NodeFixture => ({ hittable, depth: 1, role: 'button', label: 'Continue', identifier: 'go', rect: { x: 0, y: 700, width: 390, height: 44 } });
-    h.fake.respond('snapshot', () => settingsWith(continueAt(false), continueAt(true), continueAt(false)));
-    await openHandle(h);
-    await sleep(600);
-    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
-    const { root } = await h.handle.observe!({}, operation());
-    const second = [...walk(root)].filter((node) => node.name === 'Continue')[1];
-    if (second === undefined) throw new Error('no second Continue control');
-    h.fake.respond('snapshot', () => settingsWith(continueAt(true), continueAt(false)));
-
-    await h.handle.perform!(second.ref, { kind: 'tap' }, test());
+    await h.handle.perform!(target.ref, { kind: 'tap' }, test());
 
     expect(h.fake.tapped()).toEqual(['Back', 'Continue']);
   });

@@ -88,6 +88,19 @@ describe('prepare', () => {
     expect(driven((await harness({ device: undefined, platform: 'android' }).prepare()).resources)).toEqual(['apksim:demo']);
   });
 
+  it('tells apksim instances apart by case, from the device list and from a launch override', async () => {
+    const instances = [{ id: 'apksim:demo', name: 'apksim:demo' }, { id: 'apksim:Demo', name: 'apksim:Demo' }, { id: 'emulator-5554', name: 'Pixel' }];
+    const pooled = harness({ device: ['apksim:Demo', 'Pixel'], platform: 'android' });
+    pooled.fake.list(...instances);
+    expect(driven((await pooled.prepare({ demand: 2 })).resources)).toEqual(['apksim:Demo', 'emulator-5554']);
+
+    const h = harness({ device: 'apksim:demo', platform: 'android' });
+    h.fake.list(...instances);
+    await h.start({ resource: (await h.prepare()).resources![0]! });
+    await h.open({ overrides: { device: 'apksim:Demo' } });
+    expect(h.surface.boundDevice).toMatchObject({ deviceId: 'apksim:Demo' });
+  });
+
   it('names each slot\'s session after the run, the target, and the slot, or after the `session` option', () => {
     const { pool } = harness().runtime;
     expect(pool.sessionFor('0193a5b2-7c4d-7e8f-9a0b-1c2d3e4f5a6b', 1, 'ios')).toBe(`e2e-0193a5b2_7c4d_7e8f_9a0b_1c2d3e4f5a6b-${IOS_TARGET}-1`);

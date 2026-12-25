@@ -148,6 +148,24 @@ describe('doctor', () => {
     });
   });
 
+  it('fails when an iOS .app is a simulator build and a target is a phone, and passes it when the target is unknown', async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
+    const appDir = writeAppBundle(dir, 'Sim.app', xmlPlist('com.example.app', ['iPhoneSimulator']));
+    const checked = async (device: string | string[]) => {
+      const h = doctorHarness({ device, appPath: 'Sim.app', bundleId: 'com.example.app' });
+      h.fake.list({ id: SIMULATOR_UDID, name: 'iPhone 17' }, { id: '00008110-001A2B3C4D5E6F70', name: 'My iPhone', kind: 'device' });
+      return (await h.engine.doctor!(info(h, dir)))[0];
+    };
+    const refused = {
+      id: 'app-path',
+      status: 'fail',
+      message: `app.appPath ${appDir} is a simulator build (iPhoneSimulator); build for the device (-sdk iphoneos) or point app.appPath at a Debug-iphoneos build`,
+    };
+    expect(await checked('My iPhone')).toEqual(refused);
+    expect(await checked(['iPhone 17', 'My iPhone'])).toEqual(refused);
+    expect(await checked('iPhone 99')).toEqual({ id: 'app-path', status: 'pass', message: appDir });
+  });
+
   it('checks the device E2E_DEVICE names, and the build for it, over the configured one', async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
     const appDir = writeAppBundle(dir, 'Phone.app', xmlPlist('com.example.app', ['iPhoneOS']));

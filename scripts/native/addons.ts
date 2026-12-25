@@ -8,7 +8,6 @@ interface AddonSpec {
   readonly package: string;
   readonly file: string;
   readonly targets: Readonly<Record<string, string>>;
-  readonly unpackagedTargets?: Readonly<Record<string, string>>;
   readonly types: string;
   readonly typeImports: readonly string[];
 }
