@@ -307,19 +307,15 @@
         "packages/web/tests/integration/provider-downloads.test.ts",
         "packages/web/tests/integration/routes.test.ts",
         "packages/web/tests/integration/screens.test.ts",
-        "packages/web/tests/integration/scroll-to.test.ts",
         "packages/web/tests/integration/tabs.test.ts",
         "packages/web/tests/integration/touch.test.ts",
         "packages/web/tests/integration/wait-for-response.test.ts",
         "packages/web/tests/integration/webmcp.test.ts",
-        "packages/web/tests/unit/actions.test.ts",
-        "packages/web/tests/unit/attempt-session.test.ts",
         "packages/web/tests/unit/chromium-committing-page.test.ts",
         "packages/web/tests/unit/chromium-page.test.ts",
         "packages/web/tests/unit/chromium-services.test.ts",
         "packages/web/tests/unit/dialogs.test.ts",
-        "packages/web/tests/unit/host-libraries.test.ts",
-        "packages/web/tests/unit/semantic-fallback.test.ts"
+        "packages/web/tests/unit/host-libraries.test.ts"
       ],
       "rules": {
         "e2e/no-test-sleep": "off"

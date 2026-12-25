@@ -1578,6 +1578,15 @@ bunx e2e doctor --target web --headed
 | Engine checks, with `target` | Target-specific checks reported by the engine (such as browser installation and Linux system libraries for `web()`, or toolchain, device, and app bundle checks for `mobile()`). `skip` when using a remote provider or when the engine has no doctor hook. |
 | `model`, with `agent` | Checks configured `model` and `judge` credentials (`pass`/`fail` for [`e2e login`](/subscriptions) subscriptions, `warn` for missing gateway/OpenRouter keys, `unknown` for custom providers/executors, `skip` when no model is configured). With `--check-model`, sends a live test prompt and reports `pass` or `fail`. |
 
+If a running local agent-device daemon is newer than the mobile client,
+`daemon-version` reports the daemon and client versions. To leave the other
+daemon running, set `AGENT_DEVICE_STATE_DIR` to a separate directory for
+`e2e doctor` and `e2e run`.
+
+With `AGENT_DEVICE_SESSION` set, `attach-session` reports both versions
+instead, for a newer or an older daemon. Unset it as well to use the separate
+directory.
+
 By default, doctor prints one line per check: a mark, the check id, the
 target or agent in brackets, and the details. The last line says whether a
 run can start, and counts the warnings.

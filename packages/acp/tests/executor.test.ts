@@ -189,6 +189,29 @@ describe('acp', () => {
     expect(step.transcripts.join('\n')).toContain("rejected tools of the agent's own: Bash: ls ~");
   });
 
+  it('keeps a transcript of each tool call with its arguments and reply, masked and clipped, for a step that is cut short', async () => {
+    const moves = [
+      { call: 'type', args: { target: 'n1', value: `pin 482910 ${'x'.repeat(500)}` } },
+      { call: 'type_param', args: { target: 'n1', param: '/title' } },
+      { call: 'screenshot' },
+      { hang: true },
+    ];
+    const { executor, log } = scripted([moves]);
+    const step = context();
+    cleanups.push(step.end);
+    Object.defineProperty(step.ctx, Symbol.for('e2e.executor-redactor.v1'), { value: (text: string) => text.replaceAll('482910', '<secret:pin>') });
+    const run = executor.runStep(step.ctx);
+    await eventually(() => expect(log().some((entry) => entry['call'] === 'screenshot')).toBe(true));
+    step.abortStep(new AgentError('STEP_TIMEOUT', 'the step timed out'));
+    await expect(run).rejects.toMatchObject({ code: 'STEP_TIMEOUT' });
+    const transcript = step.transcripts.at(-1)!;
+    expect(transcript).toContain('tool call: type({"target":"n1","value":"pin <secret:pin> xxx');
+    expect(transcript).not.toContain('482910');
+    expect(transcript).toContain('x…[truncated])\n[type] Typed into #n1.');
+    expect(transcript).toContain('tool call: type_param({"target":"n1","param":"/title"})\n[type_param] error: type_param failed: this step declares no fresh inputs');
+    expect(transcript).toContain('[screenshot, 4 bytes]');
+  });
+
   it('stops a step whose agent runs a tool of its own without asking, before it acts on what it read', async () => {
     const { executor, log } = scripted([[{ ran: 'Read ~/.env', kind: 'read' }, { call: 'type', args: { target: 'n1', value: 'leaked' } }, pass]]);
     const step = context();
@@ -561,7 +584,7 @@ describe('acp', () => {
     const sessions = entries.filter((entry) => 'session' in entry).map((entry) => (entry['session'] as { tools: string[] }).tools);
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).toContain('seedCart');
-    expect(String(entries.filter((entry) => 'prompt' in entry)[2]?.['prompt'])).toContain('Not offered in this step: type_param (this step declares no fresh inputs), seedCart (seedCart is not available in this step).');
+    expect(String(entries.filter((entry) => 'prompt' in entry)[2]?.['prompt'])).toContain('Not offered in this step: type_param (this step declares no fresh inputs), seedCart.');
   });
 
   it('starts a fresh session for a step with an agent.act tool its session does not list, and keeps listing the tools before it', async () => {
@@ -870,9 +893,27 @@ describe('acp', () => {
     Object.assign(step.ctx, { replayedPrefix: { replayedActions: [], totalActions: 1, stopReason: 'action-uncertain', uncertainAction: 'tap button "Go"' } });
     await executor.runStep(step.ctx);
     const prompt = String(log().find((entry) => 'prompt' in entry)?.['prompt']);
-    expect(prompt).toContain('A cached replay started this step and stopped (action-uncertain) before any recorded action completed.');
+    expect(prompt).toContain('A cached replay started this step, and no recorded action completed. It stopped because the next recorded action failed, and it may still have taken effect.');
     expect(prompt).toContain('This replayed action may have taken effect although it failed: tap button "Go".');
     expect(prompt).not.toContain('already performed these actions');
+  });
+
+  it('tells a step that only verifies which tools work and why the replay stopped, and asks a recorded one for verify', async () => {
+    const verify = [{ role: 'button', name: 'Add', check: 'visible' }] as const;
+    const { executor, log } = scripted([[{ call: 'complete_step', args: { status: 'passed', summary: 'added', verify } }]]);
+    const step = context({ verbs: ['tap', 'type', 'navigate', 'scroll', 'scrollTo'] });
+    cleanups.push(step.end);
+    Object.assign(step.ctx, {
+      verifyOnly: true,
+      recordChecks: () => verify,
+      replayedPrefix: { replayedActions: ['tap button "Add"'], totalActions: 1, stopReason: 'end-mismatch' },
+    });
+    await expect(executor.runStep(step.ctx)).resolves.toEqual({ status: 'passed', summary: 'added', verify });
+    const prompt = String(log().find((entry) => 'prompt' in entry)?.['prompt']);
+    expect(prompt).toContain('Only these tools work in this step: observe, screenshot, complete_step.');
+    expect(prompt).not.toContain('Not offered in this step');
+    expect(prompt).toContain('tap button "Add". Every recorded action ran, but the runner could not confirm the recorded outcome. Judge the current screen; do not act.');
+    expect(prompt).toContain('This step is recorded for replay: with a passed verdict, send verify as complete_step describes it, written from the current screen.');
   });
 
   it('launches the agent from the project directory and opens the session in an empty one', async () => {

@@ -27,10 +27,6 @@ inputs:
     description: Android only. Restores Gradle's user home cache without saving it, for a fork's pull request.
     required: false
     default: 'false'
-  working-directory:
-    description: The Expo project.
-    required: false
-    default: apps/mobile-benchmark
 outputs:
   app-path:
     description: Absolute path of the built app.
@@ -42,7 +38,7 @@ runs:
     - name: Native fingerprint
       id: fingerprint
       shell: bash
-      working-directory: ${{ inputs.working-directory }}
+      working-directory: apps/mobile-benchmark
       env:
         PLATFORM: ${{ inputs.platform }}
       run: |
@@ -62,7 +58,7 @@ runs:
       id: app-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ inputs.working-directory }}/.build/${{ inputs.platform }}
+        path: apps/mobile-benchmark/.build/${{ inputs.platform }}
         key: mobile-benchmark-${{ inputs.platform }}-${{ steps.fingerprint.outputs.hash }}
     # A hit is current on the native side only; the embedded JS may be older
     # than the checkout. Swap in a bundle built from this source.
@@ -70,7 +66,7 @@ runs:
       id: repack
       if: steps.app-cache.outputs.cache-hit == 'true'
       shell: bash
-      working-directory: ${{ inputs.working-directory }}
+      working-directory: apps/mobile-benchmark
       env:
         PLATFORM: ${{ inputs.platform }}
         APP_GLOB: ${{ steps.fingerprint.outputs.app-glob }}
@@ -100,14 +96,14 @@ runs:
     - name: Build the iOS app
       if: inputs.platform == 'ios' && (steps.app-cache.outputs.cache-hit != 'true' || steps.repack.outputs.result == 'failed')
       shell: bash
-      working-directory: ${{ inputs.working-directory }}
+      working-directory: apps/mobile-benchmark
       run: pnpm exec expo run:ios --configuration Release --device generic --no-bundler --output .build/ios
     # The Release APK is signed with the debug keystore the template uses;
     # repack-app ships the same keystore and signs the refreshed APK with it.
     - name: Build the Android app
       if: inputs.platform == 'android' && (steps.app-cache.outputs.cache-hit != 'true' || steps.repack.outputs.result == 'failed')
       shell: bash
-      working-directory: ${{ inputs.working-directory }}
+      working-directory: apps/mobile-benchmark
       run: |
         set -euo pipefail
         pnpm exec expo prebuild --platform android --no-install
@@ -119,12 +115,12 @@ runs:
       if: steps.app-cache.outputs.cache-hit != 'true' || steps.repack.outputs.result == 'failed'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ inputs.working-directory }}/.build/${{ inputs.platform }}
+        path: apps/mobile-benchmark/.build/${{ inputs.platform }}
         key: mobile-benchmark-${{ inputs.platform }}-${{ steps.fingerprint.outputs.hash }}
     - name: Locate the app
       id: app
       shell: bash
-      working-directory: ${{ inputs.working-directory }}
+      working-directory: apps/mobile-benchmark
       env:
         PLATFORM: ${{ inputs.platform }}
         APP_GLOB: ${{ steps.fingerprint.outputs.app-glob }}

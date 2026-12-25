@@ -39,13 +39,13 @@ export class PointLocator {
     if ('uncertain' in first) return first;
     let point = pointOf(grid, first.x, first.y);
     for (const box of LOOKS[aim]) {
-      const closer = await this.closer(screenshot, path, wanted, aim, point, box);
+      const closer = await this.closer(screenshot, path, wanted, point, box);
       if (closer === undefined || 'uncertain' in closer) return closer;
       point = closer;
     }
     return point;
   }
-  private async closer(screenshot: Screenshot, path: string, wanted: string, aim: Aim, point: Point, box: number): Promise<Located | undefined> {
+  private async closer(screenshot: Screenshot, path: string, wanted: string, point: Point, box: number): Promise<Located | undefined> {
     const zoom = await zoomAround(screenshot, point, box, ZOOM_FACTOR);
     if (zoom === undefined) return point;
     const side = zoom.screenshot.width;

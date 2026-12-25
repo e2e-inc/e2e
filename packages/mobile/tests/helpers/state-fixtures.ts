@@ -182,8 +182,9 @@ export function createIosRunner(
   let failDelete = options.failPreferenceDeleteOnce;
   const runner: StateCommandRunner = {
     hostPlatform: options.hostPlatform ?? 'darwin',
-    async execText(file, args) {
-      calls.push([file, ...args].join(' '));
+    async execText(file, given) {
+      calls.push([file, ...given].join(' '));
+      const args = given[1] === '--set' ? ['simctl', ...given.slice(3)] : given;
       if (file === 'xcrun' && args[0] === 'simctl' && args[1] === 'get_app_container') {
         const sim = sims.get(args[2]!);
         if (sim === undefined) return { exitCode: 1, stdout: '', stderr: 'No such file or directory' };

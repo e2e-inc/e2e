@@ -339,13 +339,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
             add({ kind: 'displayValue' });
             return true;
           case 'text':
-            add({
-              kind: 'text',
-              pattern:
-                part.query.value.kind === 'regexp'
-                  ? { kind: 'regexp', source: part.query.value.source, flags: part.query.value.flags }
-                  : { kind: 'string', value: part.query.value.value, exact: part.query.value.exact },
-            });
+            add({ kind: 'keep' });
             return true;
         }
       }

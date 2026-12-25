@@ -1,6 +1,6 @@
 import { readChecks } from './checks.ts';
 import { withinParts } from '../agent/container-label.ts';
-import { hasWord } from '../agent/derived.ts';
+import { hasWord } from '../agent/reading.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
 import { normalizeText } from '../internal/text.ts';

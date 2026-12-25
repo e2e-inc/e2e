@@ -62,7 +62,7 @@ await context.storage.clear();
 | --- | --- |
 | `get()` | Reads the storage. |
 | `set(storage)` | Replaces the whole storage with what `get()` returned and leaves the app closed. A failed web restore keeps the live tabs. |
-| `clear()` | Clears storage and leaves the app closed. On iOS, keychain items and [some permissions](/reference/mobile#launch-arguments-and-permissions) remain. If reset is unsupported, the app stays open. |
+| `clear()` | Clears storage and leaves the app closed. On iOS, keychain items and [some permissions](/reference/mobile#launch-arguments-and-permissions) remain, and [some App Group and `UserDefaults` data](/reference/mobile#app) can too. If reset is unsupported, the app stays open. |
 
 The app stays closed after `set` and `clear`: call
 [`app.open()`](/reference/app#open) next.
@@ -75,6 +75,9 @@ await app.open();
 - `get` and `set` work on web and on [supported mobile devices](/reference/mobile#session-storage).
   On local Android devices, `get` stops the app. In a [persistent web context](/reference/web#recovering-a-cdp-transport)
   or on an unsupported target, they fail with `UNSUPPORTED_CAPABILITY`.
+- On a local iOS simulator, `clear` also empties the app's
+  [App Groups](/reference/mobile#app). Other apps that share a group lose that
+  data too.
 - `get`, `set`, and `clear` are bounded by
   [`timeout`](/reference/config#timeout).
 

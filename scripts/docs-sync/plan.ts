@@ -79,8 +79,7 @@ export function resolveBaseSha(input: {
 export function parseCherryPickedCommits(logOutput: string): Set<string> {
   const picked = new Set<string>();
   for (const match of logOutput.matchAll(CHERRY_PICK_TRAILER)) {
-    const sha = match[1];
-    if (sha) picked.add(sha);
+    picked.add(match[1]!);
   }
   return picked;
 }

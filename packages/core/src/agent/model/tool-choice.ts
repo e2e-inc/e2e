@@ -1,4 +1,5 @@
-import { compareStrings } from '../../internal/ids.ts';
+import { canonicalJson } from '../../internal/ids.ts';
+import { causeChain } from './overflow.ts';
 
 const FORCED_CHOICE_PATTERNS: readonly RegExp[] = [
   /tool_choice.*not supported/i,
@@ -39,20 +40,14 @@ export function isForcedToolCallMismatched(error: unknown): error is { readonly 
   );
 }
 
-const MAX_CAUSE_DEPTH = 8;
-
 export function forcedToolChoiceRefusal(error: unknown): ForcedToolChoiceRefusal | undefined {
-  let current: unknown = error;
   let refusal: ForcedToolChoiceRefusal | undefined;
-  for (let depth = 0; depth < MAX_CAUSE_DEPTH && current !== undefined && current !== null; depth += 1) {
-    if (typeof current !== 'object') break;
+  for (const current of causeChain(error)) {
     const record = current as {
       message?: unknown;
       statusCode?: unknown;
       status?: unknown;
       responseBody?: unknown;
-      cause?: unknown;
-      lastError?: unknown;
     };
     const status = record.statusCode ?? record.status;
     if (typeof status === 'number' && (status < 400 || status >= 500)) return undefined;
@@ -61,7 +56,6 @@ export function forcedToolChoiceRefusal(error: unknown): ForcedToolChoiceRefusal
       if (MODEL_WIDE_PATTERNS.some((pattern) => pattern.test(text))) refusal = 'model';
       else if (FORCED_CHOICE_PATTERNS.some((pattern) => pattern.test(text))) refusal = 'options';
     }
-    current = record.cause ?? record.lastError;
   }
   return refusal;
 }
@@ -100,12 +94,5 @@ function providerOptionsScope(value: unknown): string | undefined {
   } catch {
     return undefined;
   }
-  return json === undefined ? undefined : JSON.stringify(sortKeys(JSON.parse(json)));
-}
-
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (typeof value !== 'object' || value === null) return value;
-  const entries = Object.entries(value as Record<string, unknown>).toSorted(([a], [b]) => compareStrings(a, b));
-  return Object.fromEntries(entries.map(([key, entry]) => [key, sortKeys(entry)]));
+  return json === undefined ? undefined : canonicalJson(JSON.parse(json));
 }

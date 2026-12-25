@@ -244,6 +244,19 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectIds('role=cell[name="Summary Sales by region"s]', ['report']);
   });
 
+  it('names a table with an empty caption by that caption, not its title', async () => {
+    await setPage(`
+      <table title="Unified patch" data-testid="patch"><caption></caption><tr><th scope="row">7</th><td>await backoff(attempt)</td></tr></table>
+      <table title="Split patch" data-testid="nocap"><tr><th scope="row">8</th><td>return retry()</td></tr></table>
+      <table title="Folded patch" data-testid="folded"><caption hidden></caption><tr><th scope="row">9</th><td>throw error</td></tr></table>
+    `);
+    expect(await handle.locate(byRole('table', 'Unified patch'), op)).toEqual([]);
+    expect((await handle.locate(byRole('table', 'Split patch'), op)).map((node) => [node.testId, node.name])).toEqual([['nocap', 'Split patch']]);
+    expect((await handle.locate(byRole('table', 'Folded patch'), op)).map((node) => [node.testId, node.name])).toEqual([['folded', 'Folded patch']]);
+    expect((await handle.locate(rawSelector('[data-testid="patch"]'), op)).map((node) => node.name ?? '')).toEqual(['']);
+    await expectIds('role=table[name="Unified patch"s]', []);
+  });
+
   it('aligns raw role= names that hold a presentational icon, whose alt and title add nothing', async () => {
     await setPage(`
       <button data-testid="pres-alt"><img role="presentation" alt="icon">Dismiss</button>

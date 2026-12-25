@@ -44,23 +44,6 @@ const LOGIN = `<!doctype html>
 </body>
 </html>`;
 
-const CLOSED_SHADOW = `<!doctype html>
-<html>
-<head><title>Fixture Closed Shadow</title></head>
-<body>
-<h1 id="status">Cart</h1>
-<x-checkout></x-checkout>
-<script>
-  const host = document.querySelector('x-checkout');
-  const root = host.attachShadow({ mode: 'closed' });
-  const button = document.createElement('button');
-  button.textContent = 'Checkout';
-  button.addEventListener('click', () => { document.getElementById('status').textContent = 'Checked out'; });
-  root.appendChild(button);
-</script>
-</body>
-</html>`;
-
 const CLOSED_FORM = `<!doctype html>
 <html>
 <head><title>Fixture Closed Form</title></head>
@@ -459,7 +442,6 @@ const PAGES: Readonly<Record<string, string>> = {
   '/nested-console': NESTED_CONSOLE,
   '/console-ticks': CONSOLE_TICKS,
   '/pointer': POINTER,
-  '/closed-shadow': CLOSED_SHADOW,
   '/closed-form': CLOSED_FORM,
   '/closed-order': CLOSED_ORDER,
   '/contents': CONTENTS,
