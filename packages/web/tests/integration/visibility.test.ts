@@ -185,9 +185,9 @@ describe('the bounding box', () => {
       delete proto.getBoxQuads;
     });
     try {
-      const { reader, playwright } = await boxOf('#box');
+      const { reader, chrome } = await boxOf('#box');
       expect(reader).toEqual({ x: 23, y: 73, width: 230, height: 10 });
-      expect(reader).toEqual(playwright);
+      expect(reader).toEqual(chrome);
     } finally {
       await page.evaluate(() => {
         const saved = (Element as { savedBoxQuads?: PropertyDescriptor }).savedBoxQuads;
