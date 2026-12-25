@@ -405,7 +405,7 @@ class LoopRun {
           const call = `${name} ${JSON.stringify(input)}`;
           this.repeated = { call, times: call === this.repeated.call ? this.repeated.times + 1 : 1 };
           if (this.repeated.times > limit && !waiting.has(name)) {
-            return Promise.resolve(`${name} did not run: the same call already ran ${String(limit)} times in a row. Call complete_step with your best verdict.`);
+            throw new Error(`${name} did not run: the same call already ran ${String(limit)} times in a row. Call complete_step with your best verdict.`);
           }
           if ((tool as { readonly [RECORDED_BY_HARNESS]?: unknown })[RECORDED_BY_HARNESS] !== tool.execute) toolGaps.get(this.context.budgets)?.(name);
           let result: unknown;
