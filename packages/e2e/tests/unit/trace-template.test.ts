@@ -354,10 +354,11 @@ describe('repeatsInput', () => {
     expect([{}, { instruction: 'Open E2E 101 Company' }, { params: { company: 'E2E 101 Company' } }].map((inputs) => repeats(opened, inputs))).toEqual([true, false, false]);
     expect(repeats(later({ actions: [tap('Ted')] }), { instruction: 'Open the contact you just created' }, ['Ted'])).toBe(true);
 
-    const editor = { role: 'textbox', text: 'E2E 101 Company', testId: 'editor' };
-    const targets = [editor, { role: 'button', name: 'Account menu', text: 'E2E 101 Company' }, { role: 'button', name: 'Save', selector: '#e2e-101-company' }, { role: 'cell', text: 'E2E 101 Company' }];
-    expect(targets.map((target) => repeats(later({ actions: [{ ...tap('Save'), target }] })))).toEqual([false, false, false, true]);
-    expect(repeats(later({ actions: [{ name: 'drag', summary: 'drag the logo', target: { role: 'img', name: 'Logo' }, destination: editor }] }))).toBe(false);
+    const cell = { role: 'cell', text: 'E2E 101 Company' };
+    const menu = { role: 'button', name: 'Account menu', text: 'E2E 101 Company', testId: 'account' };
+    const targets = [cell, { ...cell, testId: 'company-17' }, menu, { role: 'button', name: 'Save', selector: '#e2e-101-company' }];
+    expect(targets.map((target) => repeats(later({ actions: [{ ...tap('Save'), target }] })))).toEqual([true, true, false, false]);
+    expect(repeats(later({ actions: [{ name: 'drag', summary: 'drag the logo', target: { role: 'img', name: 'Logo' }, destination: menu }] }))).toBe(false);
     const row = { role: 'button', name: 'Open', within: JSON.stringify(['Edit', 'E2E "Acme" 101']) };
     expect(repeats(later({ actions: [{ ...tap('Open'), target: row }] }), {}, ['E2E "Acme" 101'])).toBe(true);
 

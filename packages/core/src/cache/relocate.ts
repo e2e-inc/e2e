@@ -25,8 +25,12 @@ const IDENTITY_FIELDS: readonly DescriptorField[] = ['role', 'name', 'testId', '
 
 const IDENTITY_FIELDS_WITH_TEXT: readonly DescriptorField[] = [...IDENTITY_FIELDS, 'text'];
 
-export function identityFields(recorded: TraceTargetDescriptor): readonly DescriptorField[] {
+function identityFields(recorded: TraceTargetDescriptor): readonly DescriptorField[] {
   return recorded.testId === undefined && recorded.name === undefined ? IDENTITY_FIELDS_WITH_TEXT : IDENTITY_FIELDS;
+}
+
+export function relocatesByText(descriptor: TraceTargetDescriptor): boolean {
+  return descriptorTiers(descriptor).some((tier) => identityFields(tier.descriptor).includes('text'));
 }
 
 function isAnonymous(descriptor: TraceTargetDescriptor): boolean {

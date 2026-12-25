@@ -6,7 +6,7 @@ import { isReadonlyArray } from '../internal/objects.ts';
 import { normalizeText } from '../internal/text.ts';
 import type { JsonValue } from '../types.ts';
 import { jsonWords } from './tool-call.ts';
-import { identityFields } from './relocate.ts';
+import { relocatesByText } from './relocate.ts';
 import { each, MAX_TRACE_INPUT_CHARS, type ActionTrace, type TraceTargetDescriptor } from './trace.ts';
 
 export interface ParamTemplate {
@@ -262,8 +262,9 @@ function mapResult(trace: ActionTrace, map: (text: string) => string | undefined
   return { ...trace, actions, verify, ...(endPath === undefined ? {} : { endPath }) };
 }
 
-function relocatedBy({ selector: _selector, text, ...target }: TraceTargetDescriptor): object {
-  return identityFields(target).includes('text') ? { ...target, text } : target;
+function relocatedBy({ selector: _selector, ...target }: TraceTargetDescriptor): object {
+  const { text: _text, ...named } = target;
+  return relocatesByText(target) ? target : named;
 }
 
 export function repeatsInput(trace: ActionTrace, fresh: Iterable<string>, { templates, instruction, params }: StepInputs): boolean {

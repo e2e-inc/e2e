@@ -576,10 +576,10 @@ keyboard fallback, press Enter, navigate, upload, check a box, tap more
 than once or call project tools run live. These steps and ambiguous
 targets fail under `--strict-cache` even after re-recording.
 
-A later step that acts on or checks a fresh value it was not given, such
-as opening the company the previous step created, also runs live and
-fails under `--strict-cache`, because its recording would replay this
-run's value.
+A later `agent.act` that acts on or checks a fresh value it was not
+given, such as opening the company the previous step created, also runs
+live and fails under `--strict-cache`, because its recording would replay
+this run's value.
 
 ```ts
 import { unique } from 'e2e';
