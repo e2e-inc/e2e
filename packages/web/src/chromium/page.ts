@@ -393,6 +393,8 @@ export interface PageEmulation {
   readonly touchscreen?: boolean;
 }
 
+type EmulationChange = 'viewport' | 'media' | 'touchscreen';
+
 export interface CdpPageOptions extends PageEmulation {
   readonly remote?: boolean;
   readonly connection: Connection;
@@ -630,10 +632,8 @@ export class CdpPage {
   private readonly frameStates = new Map<string, FrameState>();
   private readonly sessions = new Map<string, { readonly session: Session; readonly info: ChildSessionInfo; readonly offs: (() => void)[] }>();
   private readonly childParents = new Map<string, string>();
-  private readonly hooks = new Set<ChildSessionHook>();
   private readonly listeners = new Set<() => void>();
   private readonly closeHandlers = new Set<() => void>();
-  private readonly crashHandlers = new Set<() => void>();
   private readonly urlHandlers = new Set<(url: string) => void>();
   private readonly chooserWaits: ((chooser: FileChooser) => void)[] = [];
   private chooserTurn: Promise<unknown> = Promise.resolve();
@@ -642,6 +642,7 @@ export class CdpPage {
   private recovering: boolean;
   private emulation: PageEmulation;
   private readonly onDialog: ((dialog: CdpDialog) => void) | undefined;
+  private readonly onSession: ChildSessionHook | undefined;
   private readonly routes: { heldDocument(frameId: string): string | undefined } | undefined;
   private readonly openDialogs: { readonly session: Session; open: boolean; decided: boolean }[] = [];
   private closed = false;
@@ -692,7 +693,7 @@ export class CdpPage {
     };
     this.onDialog = options.onDialog;
     this.routes = options.routes;
-    if (options.onSession !== undefined) this.hooks.add(options.onSession);
+    this.onSession = options.onSession;
   }
 
   static async attach(options: CdpPageOptions): Promise<CdpPage> {
@@ -744,10 +745,6 @@ export class CdpPage {
     return this.closed;
   }
 
-  isCrashed(): boolean {
-    return this.crashedFlag;
-  }
-
   throwIfCrashed(afterSend = false): void {
     if (this.crashedFlag) throw pageCrashed(afterSend);
   }
@@ -758,20 +755,9 @@ export class CdpPage {
     return () => void this.closeHandlers.delete(handler);
   }
 
-  onCrash(handler: () => void): () => void {
-    this.crashHandlers.add(handler);
-    return () => void this.crashHandlers.delete(handler);
-  }
-
   onUrl(handler: (url: string) => void): () => void {
     this.urlHandlers.add(handler);
     return () => void this.urlHandlers.delete(handler);
-  }
-
-  onChildSession(hook: ChildSessionHook): () => void {
-    this.hooks.add(hook);
-    for (const { session, info } of this.sessions.values()) void Promise.resolve().then(() => hook(session, info)).catch(() => undefined);
-    return () => void this.hooks.delete(hook);
   }
 
   allSessions(): Session[] {
@@ -784,10 +770,6 @@ export class CdpPage {
 
   get frameChanges(): number {
     return this.frameChangeCount;
-  }
-
-  get sameDocumentNavigations(): number {
-    return this.withinDocument;
   }
 
   hasOpenDialog(): boolean {
@@ -1864,7 +1846,7 @@ export class CdpPage {
     return known.length === 0 ? undefined : Math.max(...known);
   }
 
-  private emulationCommands(session: Session, main: boolean, only?: keyof PageEmulation): Promise<unknown>[] {
+  private emulationCommands(session: Session, main: boolean, only?: EmulationChange): Promise<unknown>[] {
     const { viewport, deviceScaleFactor, media, userAgent, locale, timezoneId, touchscreen } = this.emulation;
     const sends: Promise<unknown>[] = [];
     const wants = (key: keyof PageEmulation): boolean => only === undefined || only === key || (only === 'viewport' && key === 'deviceScaleFactor');
@@ -1908,17 +1890,15 @@ export class CdpPage {
     }
   }
 
-  private workerEmulationCommands(session: Session, only?: keyof PageEmulation): Promise<unknown>[] {
-    if (only !== undefined && only !== 'userAgent' && only !== 'locale') return [];
+  private workerEmulationCommands(session: Session): Promise<unknown>[] {
     const override = userAgentOverride(this.browser, this.emulation.userAgent, this.emulation.locale);
     return override === undefined ? [] : [session.send('Emulation.setUserAgentOverride', override).catch(() => undefined)];
   }
 
-  private async emulate(change: PageEmulation, key: keyof PageEmulation): Promise<void> {
+  private async emulate(change: PageEmulation, only: EmulationChange): Promise<void> {
     this.emulation = { ...this.emulation, ...change };
     await Promise.all([...this.sessions.values()].flatMap(({ session, info }) => {
-      if (info.type === 'worker') return this.workerEmulationCommands(session, key);
-      if (info.type === 'page' || info.type === 'iframe') return this.emulationCommands(session, session === this.session, key);
+      if (info.type === 'page' || info.type === 'iframe') return this.emulationCommands(session, session === this.session, only);
       return [];
     }));
   }
@@ -1929,18 +1909,6 @@ export class CdpPage {
 
   emulateMedia(media: WebMedia): Promise<void> {
     return this.emulate({ media: { ...this.emulation.media, ...media } }, 'media');
-  }
-
-  setUserAgent(userAgent: string): Promise<void> {
-    return this.emulate({ userAgent }, 'userAgent');
-  }
-
-  setLocale(locale: string): Promise<void> {
-    return this.emulate({ locale }, 'locale');
-  }
-
-  setTimezone(timezoneId: string): Promise<void> {
-    return this.emulate({ timezoneId }, 'timezoneId');
   }
 
   async restoreTouchEmulation(): Promise<void> {
@@ -2059,12 +2027,6 @@ export class CdpPage {
     this.mouse.reset();
     for (const frame of this.frameStates.values()) this.dropContexts(frame);
     this.changed();
-    for (const handler of Array.from(this.crashHandlers)) {
-      try {
-        handler();
-      } catch {
-      }
-    }
   }
 
   private async setUpSession(session: Session, info: ChildSessionInfo, main: boolean, recovered: boolean): Promise<void> {
@@ -2092,7 +2054,7 @@ export class CdpPage {
       ...readerScripts,
       ...this.initScripts.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, ...(runImmediately ? { runImmediately } : {}) })),
     ];
-    const hooked = this.runHooks(session, info);
+    const hooked = this.sessionStarted(session, info);
     const running = session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
     const replayed = world === undefined
       ? Promise.resolve()
@@ -2107,8 +2069,8 @@ export class CdpPage {
     }
   }
 
-  private async runHooks(session: Session, info: ChildSessionInfo): Promise<void> {
-    await Promise.all([...this.hooks].map(async (hook) => hook(session, info)));
+  private async sessionStarted(session: Session, info: ChildSessionInfo): Promise<void> {
+    await this.onSession?.(session, info);
   }
 
   private claimTree(tree: Protocol.Page.FrameTree, session: Session): void {
@@ -2390,7 +2352,7 @@ export class CdpPage {
           : [],
       ];
       this.sessions.set(sessionId, { session: child, info, offs });
-      const setup: Promise<unknown>[] = [this.runHooks(child, info).catch(() => undefined)];
+      const setup: Promise<unknown>[] = [this.sessionStarted(child, info).catch(() => undefined)];
       if (targetInfo.type === 'worker') {
         setup.push(...this.workerEmulationCommands(child));
         setup.push(child.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => undefined));

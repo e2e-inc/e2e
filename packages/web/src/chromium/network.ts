@@ -484,7 +484,6 @@ export class CdpNetworkManager {
   private readonly requests = new Set<Listener<WebRequest>>();
   private readonly responses = new Set<Listener<PageResponse>>();
   private readonly abortListeners = new Set<AbortListener>();
-  private readonly aborted = new Map<string, string>();
   private readonly heldDocuments = new Map<string, { readonly count: number; readonly url: string }>();
   private readonly readBody: ReadBody;
   private readonly headers: HeadersMap | undefined;
@@ -515,10 +514,6 @@ export class CdpNetworkManager {
       if (current !== undefined && current.count > 1) this.heldDocuments.set(frameId, { count: current.count - 1, url: current.url });
       else this.heldDocuments.delete(frameId);
     };
-  }
-
-  wasRouteAborted(url: string): boolean {
-    return this.aborted.has(url);
   }
 
   async attachSession(session: Session, type: 'page' | 'worker' | 'service_worker' = 'page'): Promise<void> {
@@ -571,7 +566,6 @@ export class CdpNetworkManager {
           previous.finish?.('Response body is unavailable for redirect responses');
         }
         const view = requestView(request);
-        if (this.aborted.get(view.url) !== requestId) this.aborted.delete(view.url);
         const sent: InFlight = {
           request: view, redirected: redirectResponse !== undefined, resourceType, frameId: state.worker ? undefined : frameId,
           waiting: state.serviceWorker ? [] : [...this.requests],
@@ -946,8 +940,6 @@ export class CdpNetworkManager {
     };
     const abort = async (): Promise<void> => {
       const id = networkId ?? requestId;
-      this.aborted.set(request.url, id);
-      if (this.aborted.size > 256) this.aborted.delete(this.aborted.keys().next().value!);
       for (const listener of this.abortListeners) {
         try {
           listener(request.url, id, frameId, event.resourceType);

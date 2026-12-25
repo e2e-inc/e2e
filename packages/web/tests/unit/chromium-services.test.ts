@@ -903,14 +903,12 @@ describe('direct Chromium services', () => {
     await manager.addRoute('/twice', async (route) => { await route.abort(); await route.fallback(); }, call());
     for (const name of ['stop', 'forgot', 'throw', 'twice']) {
       expect(await evaluate(`fetch('/${name}').catch(()=>'failed')`)).toBe('failed');
-      expect(manager.wasRouteAborted(resolveUrl(name))).toBe(true);
     }
     await vi.waitFor(() => expect(errors).toHaveLength(3));
     expect(errors.map(String)).toEqual([expect.stringContaining('returned without'), expect.stringContaining('route failed'), expect.stringContaining('already decided')]);
     expect(abort).toHaveBeenCalledTimes(4);
     await manager.clearRoutes();
     expect(await evaluate("fetch('/stop').then(r=>r.status)")).toBe(200);
-    expect(manager.wasRouteAborted(resolveUrl('/stop'))).toBe(false);
   });
 
   it('matches other tabs, waits for streamed bodies, preserves predicate failures and applies offline state', async () => {
