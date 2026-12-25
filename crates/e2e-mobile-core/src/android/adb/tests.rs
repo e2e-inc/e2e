@@ -23,6 +23,19 @@ fn ask_of(stream: &mut TcpStream) -> Option<String> {
     String::from_utf8(read_exact(stream, length)).ok()
 }
 
+fn finish(mut stream: TcpStream) {
+    // Winsock resets a socket dropped with unread bytes or right after a write, discarding what the server already sent.
+    // On Unix a few tests set SO_LINGER=0 on the stream to force a reset on drop, so leave Unix drop untouched.
+    #[cfg(windows)]
+    {
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+        let _ = std::io::copy(&mut stream, &mut std::io::sink());
+    }
+    #[cfg(not(windows))]
+    let _ = &mut stream;
+}
+
 impl FakeAdb {
     pub fn new(answer: impl Fn(&str, &mut TcpStream) + Send + std::marker::Sync + 'static) -> Self {
         Self::refusing(|_| None, answer)
@@ -45,6 +58,7 @@ impl FakeAdb {
                         log.lock().unwrap().push(service.clone());
                         if let Some(reason) = script.0(&service) {
                             let _ = write!(stream, "FAIL{:04x}{reason}", reason.len());
+                            finish(stream);
                             return;
                         }
                         let _ = stream.write_all(b"OKAY");
@@ -54,6 +68,7 @@ impl FakeAdb {
                             } else {
                                 script.1(&service, &mut stream);
                             }
+                            finish(stream);
                             return;
                         }
                     }
@@ -299,7 +314,11 @@ fn a_connection_that_is_lost_is_made_anew_and_one_that_is_refused_is_not() {
 fn a_port_with_something_else_on_it_is_no_adb_server() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let server = Server { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), may_start: false };
-    thread::spawn(move || listener.accept().unwrap().0.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n"));
+    thread::spawn(move || {
+        let mut stream = listener.accept().unwrap().0;
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        finish(stream);
+    });
     assert!(server.version(&call(5000)).unwrap_err().hint.unwrap().contains("adbPort"));
 }
 

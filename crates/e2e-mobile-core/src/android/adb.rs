@@ -62,7 +62,7 @@ impl Socket {
                 Ok(count) => return Ok(count),
                 Err(error) if is_slice_over(&error) => call.check()?,
                 // Not an end: whatever ran at the other side may or may not have finished.
-                Err(error) if error.kind() == ErrorKind::ConnectionReset => {
+                Err(error) if matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => {
                     call.check()?;
                     return Err(closed(call.label()).retryable());
                 }
