@@ -68,9 +68,10 @@ export async function judgeAssertion(
     runtime.steps.attachAgentDetails({ cache: { ...details, mode: 'missed', reason, ...(detail === undefined ? {} : { detail }) } });
   };
   const noticed = (detail: string) => (read?.locked ? `${lockNotice(keyHash)} ${detail}` : detail);
-  if (read?.status === 'invalid' && read.edited) {
-    missed('invalid-entry', bound(runtime.redact(`Fix or delete the edited assertion recording to record again. ${read.reason}`), MAX_CACHE_DETAIL_CHARS));
-    return judge(false);
+  if (read?.status === 'invalid') {
+    const fix = read.edited ? 'Fix or delete the edited assertion recording to record again. ' : '';
+    missed('invalid-entry', bound(runtime.redact(`${fix}${read.reason}`), MAX_CACHE_DETAIL_CHARS));
+    if (read.edited) return judge(false);
   }
   if (saved) {
     const edited = read?.status === 'hit' && read.edited === true;
@@ -91,12 +92,13 @@ export async function judgeAssertion(
   const step = runtime.steps.trackCompletion();
   if (!step) return judgment;
   const verify = judgment.verify?.length ? resolveChecks(screen, judgment.verify) : undefined;
-  if (!verify || !assertionHolds(verify, nodes) || verify.some((check) => Object.values({ ...check }).some((value) => runtime.redact(value) !== value))) {
-    if (!saved) missed('no-entry', noticed('the judge returned no valid replay checks'));
+  const usable = verify !== undefined && assertionHolds(verify, nodes)
+    && !verify.some((check) => Object.values({ ...check }).some((value) => runtime.redact(value) !== value));
+  if (read?.status === 'miss') missed('no-entry', usable ? undefined : noticed('The judge returned no valid replay checks.'));
+  if (!usable) {
     cache.staged.push({ kind: 'decided', outcome: 'no-change', keyHash, step });
     return judgment;
   }
-  if (!saved) missed('no-entry');
   cache.staged.push({
     kind: 'write', step, keyHash, prompt: () => runtime.redact(instruction), redact: runtime.redact,
     trace: {

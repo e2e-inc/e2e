@@ -274,6 +274,11 @@ it('writes an assertion recording only for a passing judgment with checks in rea
     expect(await judged('read-write')).toEqual({ exitCode: 0, calls: 1 });
     expect(cache).toMatchObject({ mode: 'missed', reason: 'invalid-entry', detail: expect.stringContaining('verify[0].check') });
     expect(readFileSync(file, 'utf8')).toBe(document.toString());
+
+    const backup = path.join(path.dirname(file), `backup.${path.basename(file).split('.').at(-3)}.replay.yaml`);
+    writeFileSync(backup, recorded.bytes);
+    expect(await judged('read-write')).toEqual({ exitCode: 0, calls: 1 });
+    expect(cache).toMatchObject({ mode: 'missed', reason: 'invalid-entry', detail: expect.stringContaining(path.basename(backup)) });
   } finally {
     project.cleanup();
   }
