@@ -245,7 +245,18 @@ export async function recordLease(provider: RecordingDeviceProvider, lease: Devi
     throw failure(`could not start recording: ${shown.text}`, shown.cause);
   }
   if (!isProviderRecording(recording)) throw failure('returned a recording without a start time and a stop()');
-  return recording;
+  const started = recording;
+  return {
+    startedAt: started.startedAt,
+    stop: async (stopping) => {
+      try {
+        return await started.stop(stopping);
+      } catch (cause) {
+        const shown = leaseFailure(lease, cause);
+        throw shown.cause instanceof Error ? shown.cause : new Error(shown.text);
+      }
+    },
+  };
 }
 
 function storageErrorCode(cause: unknown): EngineError['code'] {
@@ -273,10 +284,7 @@ function wrapLeaseStateError(
   if (isE2EError(cause) && cause.category === 'configuration' && cause.code === 'SESSION_INVALID') {
     return new ConfigurationError('SESSION_INVALID', safeMessage);
   }
-  return new EngineError(storageErrorCode(cause), safeMessage, {
-    retryable: false,
-    cause,
-  });
+  return new EngineError(storageErrorCode(cause), safeMessage, { retryable: false });
 }
 
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;

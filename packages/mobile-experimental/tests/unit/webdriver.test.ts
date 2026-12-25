@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WebDriverTransport } from '../../src/bindings.ts';
 import type { DriverCall, MobileDriverAdapter } from '../../src/driver.ts';
 import type { RawNode } from '../../src/wire.ts';
@@ -99,6 +99,14 @@ describe('createWebDriverSession and deleteWebDriverSession', () => {
     const shown = await createWebDriverSession({ ...asked(server.url), capabilities }, signal()).catch((cause: unknown) => (cause as Error).message);
     expect(shown).toContain('iPhone 17 pending, app [redacted], id [redacted],');
     expect(shown).not.toMatch(/hunter22|abcdef|farm-key/);
+  });
+
+  it('redacts a short credential by its name and keeps other short values readable, with a password that is no valid escape', async () => {
+    const app = 'https://ci:p%zz@builds.example/app.ipa';
+    const server = await appium(() => refusal('session not created', `invalid token abc12 in eu, user ci:p%zz, pin 4821, build 77`));
+    const capabilities = { 'appium:app': app, passcode: 4821, build: '77' };
+    const shown = await createWebDriverSession({ ...asked(`${server.url}&token=abc12`), capabilities }, signal()).catch((cause: unknown) => (cause as Error).message);
+    expect(shown).toContain('invalid token [redacted] in eu, user [redacted], pin [redacted], build 77');
   });
 
   it.each([
@@ -211,6 +219,12 @@ describe('the WebDriver driver', () => {
     const { server, driver } = await attached('android', ({ method, url }) => (method === 'POST' && url.includes('/actions') ? reply : undefined));
     expect(await driver.tap!({ point: { x: 1, y: 1 } }, call(signal(), 200))).toMatchObject({ ok: false, error: { ...error, retryable: false } });
     expect(server.sent().filter((sent) => sent === 'POST actions')).toHaveLength(1);
+  });
+
+  it('answers a timed out gesture while the release it still sends goes unanswered', { timeout: 4_000 }, async () => {
+    const { server, driver } = await attached('android', ({ url }) => (url.includes('/actions') ? 'hang' : undefined));
+    expect(await driver.tap!({ point: { x: 1, y: 1 } }, call(signal(), 200))).toMatchObject({ ok: false, error: { code: 'TIMEOUT', delivered: true } });
+    await vi.waitFor(() => expect(server.sent()).toEqual(['POST actions', 'DELETE actions']));
   });
 
   it('types into the field it tapped, and hides sensitive text and headers in a failure after that input', async () => {

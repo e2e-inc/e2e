@@ -7,7 +7,21 @@ export type CompiledSelector = (entries: readonly ProjectedNode[]) => ProjectedN
 
 export function compileSelector(raw: string, platform: MobilePlatform): CompiledSelector {
   const chain = parsed(raw);
-  return (entries) => chain(entries.map((entry) => entry.raw), platform).flatMap((position) => entries[position] ?? []);
+  return (entries) => {
+    const candidates = new Set(entries);
+    const nodes = withAncestors(entries);
+    return chain(nodes.map((entry) => entry.raw), platform, (position) => candidates.has(nodes[position] as ProjectedNode)).flatMap((position) => nodes[position] ?? []);
+  };
+}
+
+function withAncestors(entries: readonly ProjectedNode[]): readonly ProjectedNode[] {
+  const nodes = new Set<ProjectedNode>();
+  for (const entry of entries) {
+    const missing = [entry];
+    for (let { parent } = entry; parent !== undefined && !nodes.has(parent); { parent } = parent) missing.push(parent);
+    for (const node of missing.toReversed()) nodes.add(node);
+  }
+  return [...nodes];
 }
 
 function parsed(raw: string): SelectorChain {

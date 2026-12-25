@@ -82,15 +82,16 @@ export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProv
 
 async function warmLease({ pool }: MobileRuntime, binding: SlotBinding, appPath: string | undefined, info: PoolPrepareInfo): Promise<SlotBinding> {
   return withDevice(pool.access, binding, info.signal, async (driver, call) => {
-    if (appPath === undefined || binding.installedApp !== undefined) return binding;
+    if (appPath === undefined) return binding;
     const named = info.app.bundleId;
     const pinned = named?.includes('.') === true ? named : undefined;
     const label = `install ${appPath}`;
-    const { bundleId } = await runCommand(label, async () => answered(await driver.installApp(obj({ path: appPath, bundleId: pinned, reinstall: false }), call)), info.signal, deviceLabel(binding));
-    if (pinned !== undefined && bundleId !== pinned) {
-      throw new ConfigurationError('INVALID_CONFIG', `app.appPath ${appPath} installed ${bundleId}, but app.bundleId is ${pinned}`);
+    const installedApp = binding.installedApp
+      ?? (await runCommand(label, async () => answered(await driver.installApp(obj({ path: appPath, bundleId: pinned, reinstall: false }), call)), info.signal, deviceLabel(binding))).bundleId;
+    if (pinned !== undefined && installedApp !== pinned) {
+      throw new ConfigurationError('INVALID_CONFIG', `app.appPath ${appPath} installed ${installedApp}, but app.bundleId is ${pinned}`);
     }
-    return { ...binding, installedApp: bundleId };
+    return { ...binding, installedApp };
   });
 }
 

@@ -89,6 +89,7 @@ const call = (signal: AbortSignal, timeoutMs = 5_000): DriverCall => ({ signal, 
 const ending: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(ending.splice(0).map((end) => end()));
 });
 
@@ -153,6 +154,7 @@ it('closes a session that opens after its call was cancelled', async () => {
 });
 
 it.each(['caller abort', 'input deadline', 'keyboard dismiss abort'] as const)('cancels input pending in the native driver after %s', async (reason) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   const fake = addon();
   const handle = await opened(fake);
   const controller = new AbortController();
@@ -163,7 +165,8 @@ it.each(['caller abort', 'input deadline', 'keyboard dismiss abort'] as const)('
   const sending = method === 'tap' ? handle.perform!(target!.ref, { kind: 'tap' }, given) : handle.keyboard!.dismiss!(given);
   const rejected = expect(sending).rejects.toMatchObject({ code: reason === 'input deadline' ? 'ACTION_MAY_HAVE_COMMITTED' : 'CANCELLED' });
   await started;
-  if (reason !== 'input deadline') controller.abort();
+  if (reason === 'input deadline') await vi.advanceTimersByTimeAsync(250);
+  else controller.abort();
   await rejected;
   const sent = fake.calls.filter((made) => made.method === method);
   expect(sent).toHaveLength(1);
@@ -171,10 +174,14 @@ it.each(['caller abort', 'input deadline', 'keyboard dismiss abort'] as const)('
 });
 
 it('cancels a hardware button press still pending when the input budget runs out', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   const fake = addon('android', ANDROID_ID_SNAPSHOT);
   const handle = await opened(fake, 'android');
-  void fake.hang('pressButton');
-  await expect(contextOn(handle, stepFactory(new AbortController().signal, 100)).pressButton('power')).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+  const started = fake.hang('pressButton');
+  const rejected = expect(contextOn(handle, stepFactory(new AbortController().signal, 100)).pressButton('power')).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+  await started;
+  await vi.advanceTimersByTimeAsync(250);
+  await rejected;
   expect(fake.cancelled).toHaveLength(1);
 });
 

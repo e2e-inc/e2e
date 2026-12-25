@@ -46,8 +46,9 @@ describe('support helpers', () => {
       let held = false;
       await expect(new InputBudget('longPress', 2_000, (pending) => pending, new AbortController().signal).send(async () => ok((held = true)), 3_000)).rejects.toMatchObject({
         code: 'NOT_ACTIONABLE',
-        message: expect.stringMatching(/^longPress needs more than 3000 ms, but only 2000 ms of its timeout are left/),
+        message: expect.stringMatching(/^longPress needs more than 3000 ms, but only 1950 ms of its timeout are left/),
       });
+      await expect(new InputBudget('drag', 1_020, (pending) => pending, new AbortController().signal).send(async () => ok((held = true)), 1_000)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
       expect(held).toBe(false);
 
     } finally {

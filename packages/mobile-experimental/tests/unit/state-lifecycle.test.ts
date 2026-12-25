@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { launch } from '@e2e-dev/core';
@@ -526,7 +527,7 @@ describe('DeviceProvider.storage seam', () => {
     expect(events).toEqual(['open-settled', 'clear:com.example.a', 'clear:com.example.b']);
   });
 
-  it('keeps raw third-party provider error text in cause only and never echoes it into EngineError.message', async () => {
+  it('keeps raw third-party provider error text out of the error and its causes', async () => {
     const provider: DeviceProvider = {
       name: 'leaky-error-farm',
       acquire: async () => ({ id: 'lease-secret', transport: farm }),
@@ -549,8 +550,7 @@ describe('DeviceProvider.storage seam', () => {
     expect(caught).toBeInstanceOf(EngineError);
     const err = caught as EngineError;
     expect(err.code).toBe('ENGINE_FAILURE');
-    expect(err.message).not.toContain('abc123');
-    expect(err.cause).toBeInstanceOf(Error);
-    expect((err.cause as Error).message).toContain('abc123');
+    expect(err.message).toBe('device provider "leaky-error-farm" storage restore failed for lease lease-secret');
+    expect(inspect(err)).not.toContain('abc123');
   });
 });

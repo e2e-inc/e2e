@@ -267,6 +267,22 @@ describe('observation', () => {
     expect(h.fake.of('screenshot')).toHaveLength(before + 2);
   });
 
+  it('masks both places of a secure field that moved by less than a dp around the image', async () => {
+    const h = harness({ platform: 'android' });
+    shoot(h, encodePng({ width: 1170, height: 2532, channels: 3, pixels: new Uint8Array(1170 * 2532 * 3).fill(255) }));
+    await openHandle(h);
+    let left = 10;
+    h.fake.respond('snapshot', () => {
+      const rect = { x: left, y: 100, width: 100, height: 40 };
+      left = 10 + 2 / 3;
+      return { scale: 3, nodes: [{ depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } }, { depth: 1, role: 'android.widget.EditText', label: 'PIN', secure: true, rect }] };
+    });
+    const seen = await h.handle.observe!({ pixels: true }, operation());
+    expect(seen.maskedRegionCount).toBe(1);
+    const image = decodePng(seen.pixels!.data);
+    expect([29, 30, 331, 332].map((x) => pixelAt(image, x, 360)[0])).toEqual([255, 0, 0, 255]);
+  });
+
   it('masks a secure field that appears only while the image is taken, and withholds one that keeps coming and going', async () => {
     const h = harness();
     shoot(h, encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4).fill(255) }));

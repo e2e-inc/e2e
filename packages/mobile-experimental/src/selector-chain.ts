@@ -9,7 +9,7 @@ type Term =
   | { readonly key: TextKey; readonly pattern: RegExp }
   | { readonly key: FlagKey; readonly is: boolean };
 
-export type SelectorChain = (nodes: readonly RawNode[], platform: MobilePlatform) => readonly number[];
+export type SelectorChain = (nodes: readonly RawNode[], platform: MobilePlatform, isCandidate: (position: number) => boolean) => readonly number[];
 
 const TEXT_KEYS: ReadonlyMap<string, TextKey> = new Map([
   ['id', 'id'],
@@ -31,9 +31,9 @@ function isFlag(key: string): key is FlagKey {
 
 export function parseChain(raw: string): SelectorChain {
   const alternatives = splitAlternatives(raw).map(parseAlternative);
-  return (nodes, platform) => {
+  return (nodes, platform, isCandidate) => {
     for (const terms of alternatives) {
-      const found = nodes.flatMap((_, position) => (terms.every((term) => holds(nodes, position, term, platform)) ? [position] : []));
+      const found = nodes.flatMap((_, position) => (isCandidate(position) && terms.every((term) => holds(nodes, position, term, platform)) ? [position] : []));
       if (found.length > 0) return found;
     }
     return [];

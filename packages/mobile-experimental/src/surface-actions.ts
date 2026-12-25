@@ -43,8 +43,9 @@ export class SurfaceActions {
       await raceAbort(() => link.track(this.scroll.toEdge(undefined, action.edge, operation, input)), operation.signal, 'perform scrollTo');
     } catch (cause) {
       throw staleOr(cause, 'perform scrollTo', link.where);
+    } finally {
+      if (input.hasSent) rest.markAction(before);
     }
-    rest.markAction(before);
   }
 
   private async waitBeforeScreenAction(action: ScreenAction, operation: EngineCall, input: InputBudget): Promise<void> {

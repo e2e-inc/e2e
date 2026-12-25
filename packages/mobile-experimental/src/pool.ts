@@ -71,6 +71,10 @@ function isCi(env: Readonly<Record<string, string | undefined>>): boolean {
   return value !== undefined && value !== '' && value !== '0' && value !== 'false';
 }
 
+export function chosenDevice(named = process.env[DEVICE_VARIABLE]): string | undefined {
+  return named === undefined || named.trim() === '' ? undefined : named;
+}
+
 type DeviceInventory = (signal: AbortSignal) => Promise<DeviceList>;
 
 interface LocalSource {
@@ -190,14 +194,15 @@ export class DevicePool {
   }
 
   async acquire(skip: ReadonlySet<string>, signal: AbortSignal, log: (line: string) => void, { primary = false, device, reserve = () => true }: AcquireOptions = {}): Promise<SlotBinding | undefined> {
-    const skipped = (id: string): boolean => skip.has(id) || skip.has(reservationId(this.options.platform, id));
+    const key = (id: string): string => reservationId(this.options.platform, id);
+    const skipped = (id: string): boolean => skip.has(id) || skip.has(key(id));
     if (device !== undefined && skipped(device)) return undefined;
     const source = primary || device !== undefined ? this.runSource(device) : this.local;
     if (source === undefined) return undefined;
     for (const candidate of await source.devices(signal)) {
       if (skipped(candidate.id) || !reserve(candidate.id)) continue;
       const ready = candidate.booted ? candidate : await this.boot(candidate, signal, log);
-      if (ready.id !== candidate.id && (skipped(ready.id) || !reserve(ready.id))) continue;
+      if (key(ready.id) !== key(candidate.id) && (skipped(ready.id) || !reserve(ready.id))) continue;
       return { deviceId: ready.id, device: ready.name };
     }
     return undefined;
@@ -217,9 +222,9 @@ export class DevicePool {
     return new ConfiguredDevices(device.map(namedDevice), platform, inventory);
   }
 
-  private runSource(named = process.env[DEVICE_VARIABLE]): LocalSource | undefined {
-    if (named === undefined || named.trim() === '' || this.local === undefined) return this.local;
-    return this.localSource(named);
+  private runSource(named?: string): LocalSource | undefined {
+    const chosen = chosenDevice(named);
+    return chosen === undefined || this.local === undefined ? this.local : this.localSource(chosen);
   }
 
   private isReserved(id: string, { reservedDevices }: PoolPrepareInfo): boolean {

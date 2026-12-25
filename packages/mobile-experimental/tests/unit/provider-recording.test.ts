@@ -1,5 +1,6 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderRecordContext, ProviderRecording, ProviderRecordingResult, ProviderRecordingStopContext } from '../../src/provider-recording.ts';
 import type { DeviceTransport } from '../../src/bindings.ts';
@@ -18,7 +19,7 @@ const plainProvider: DeviceProvider = {
 };
 
 const records = (h: Harness) => h.fake.methods().filter((method) => method === 'startVideo' || method === 'stopVideo');
-const VIDEO_DIR = /e2e-mobile-video-[^/]+\/[0-9a-f]{8}$/;
+const VIDEO_DIR = /e2e-mobile-video-[^/\\]+[/\\][0-9a-f]{8}$/;
 
 function recordingProvider(options: {
   start?: (lease: DeviceLease, context: ProviderRecordContext) => Promise<void>;
@@ -124,7 +125,7 @@ describe('device provider recording', () => {
   it('records the screen itself for a provider without record', async () => {
     const worker = await leasedWorker(plainProvider);
     await worker.handle.artifacts!.startVideo!(testCall());
-    expect(worker.fake.lastArgs('startVideo')).toEqual({ path: expect.stringMatching(/e2e-mobile-video-[^/]+\/video-[0-9a-f]{8}\.mp4$/), showTouches: false });
+    expect(worker.fake.lastArgs('startVideo')).toEqual({ path: expect.stringMatching(/e2e-mobile-video-[^/\\]+[/\\]video-[0-9a-f]{8}\.mp4$/), showTouches: false });
     await worker.handle.artifacts!.stopVideo!(testCall());
     expect(records(worker)).toHaveLength(2);
   });
@@ -197,6 +198,15 @@ describe('device provider recording', () => {
     await worker.open();
     await worker.handle.dispose(cleanup());
     expect(cloud.stopped).toHaveLength(2);
+  });
+
+  it('keeps the lease\'s secrets out of a failed stop and its causes', async () => {
+    const cloud = recordingProvider({ stop: async () => { throw new Error('401 for runner-token'); } });
+    const worker = await leasedWorker(cloud.impl);
+    await worker.handle.artifacts!.startVideo!(testCall());
+    const failure = await worker.handle.artifacts!.stopVideo!(testCall()).then(() => undefined, (cause: unknown) => cause as Error);
+    expect(failure?.message).toBe('device provider "toy-cloud" recording lease lease-0 could not finish: 401 for [redacted]');
+    expect(inspect(failure)).not.toContain('401 for runner-token');
   });
 
   it('removes the file a retained recording writes when worker disposal finally stops it after its handle closed', async () => {

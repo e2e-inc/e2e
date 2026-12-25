@@ -290,7 +290,21 @@ export function slotBinding(value: unknown, platform: MobilePlatform): SlotBindi
   });
 }
 
-const MIN_SECRET_LENGTH = 6;
+const MIN_UNNAMED_SECRET_LENGTH = 6;
+
+const SECRET_NAME = /access.?key|api.?key|token|secret|passw|passcode|credential|auth|cookie|\bkey\b/i;
+
+function unnamedSecrets(values: readonly string[]): string[] {
+  return values.filter((value) => value.length >= MIN_UNNAMED_SECRET_LENGTH);
+}
+
+function fieldSecrets(name: string, values: readonly string[]): readonly string[] {
+  return SECRET_NAME.test(name) ? values : unnamedSecrets(values);
+}
+
+function querySecrets({ search, searchParams }: URL): string[] {
+  return [...unnamedSecrets([search]), ...[...searchParams].flatMap(([name, value]) => fieldSecrets(name, [value]))];
+}
 
 function stringsIn(value: JsonValue): string[] {
   if (typeof value === 'string') return [value];
@@ -305,21 +319,29 @@ function secretsOf(transport: DeviceTransport): string[] {
       return [transport.token];
     case 'webdriver': {
       const url = new URL(transport.url);
-      const headers = Object.values(transport.headers ?? {}).flatMap((header) => [header, ...header.split(' ')]);
-      return [url.href, url.href.replace(/\/$/, ''), url.search, ...url.searchParams.values(), transport.sessionId, encodeURIComponent(transport.sessionId), ...headers];
+      const headers = Object.entries(transport.headers ?? {}).flatMap(([name, header]) => fieldSecrets(name, [header, ...header.split(' ')]));
+      return [url.href, url.href.replace(/\/$/, ''), ...querySecrets(url), transport.sessionId, encodeURIComponent(transport.sessionId), ...headers];
     }
     case 'custom':
-      return stringsIn(transport.data);
+      return [...unnamedSecrets(stringsIn(transport.data)), ...namedSecrets(transport.data)];
   }
 }
 
-const SECRET_NAME = /access.?key|api.?key|token|secret|passw|passcode|credential|auth/i;
+function passwordSecrets({ username, password }: URL): string[] {
+  if (password === '') return [];
+  const encoded = [`${username}:${password}`, password];
+  try {
+    return [...encoded, decodeURIComponent(password)];
+  } catch {
+    return encoded;
+  }
+}
 
 function urlSecrets(value: string): string[] {
   if (!URL.canParse(value)) return [];
-  const { username, password, search, searchParams } = new URL(value);
-  if (password === '' && search === '') return [];
-  return [value, `${username}:${password}`, password, decodeURIComponent(password), search, ...searchParams.values()];
+  const url = new URL(value);
+  if (url.password === '' && url.search === '') return [];
+  return [value, ...passwordSecrets(url), ...querySecrets(url)];
 }
 
 export function namedSecrets(data: JsonValue, secret = false): string[] {
@@ -331,7 +353,7 @@ export function namedSecrets(data: JsonValue, secret = false): string[] {
 
 export function withoutSecrets(message: string, transport: DeviceTransport, others: readonly string[] = []): string {
   return [...secretsOf(transport), ...others]
-    .filter((secret) => secret.length >= MIN_SECRET_LENGTH)
+    .filter((secret) => secret !== '')
     .toSorted((a, b) => b.length - a.length)
     .reduce((shown, secret) => shown.replaceAll(secret, '[redacted]'), message);
 }

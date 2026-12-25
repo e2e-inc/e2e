@@ -27,6 +27,7 @@ const COVER_READ_MAX_AGE_MS = 1_000;
 
 const DRAG_HOLD_MS = 600;
 const DRAG_MS = 500;
+const DRAG_REST_MS = 100;
 
 export function refuseFill(binding: NodeBinding, kind: LocatorAction['kind']): EngineError {
   return unsupported(`only editable fields take ${kind}; node ${binding.id} is ${binding.node.role ?? 'unknown'}`);
@@ -64,12 +65,16 @@ export class NodeAction {
 
   async perform(): Promise<void> {
     const { action: { kind }, entry, host: { link, rest }, input, operation: { signal } } = this;
-    if ((kind === 'check' || kind === 'uncheck') && entry.node.states?.checked === (kind === 'check')) return;
+    if ((kind === 'check' || kind === 'uncheck') && !this.isOutdated && entry.node.states?.checked === (kind === 'check')) return;
     await link.track(this.untilUncovered());
     if (kind === 'check' || kind === 'uncheck' || !input.hasSent) return;
     const settles = kind === 'scrollIntoView' || (!this.deterministic && kind !== 'hover' && kind !== 'scrollTo');
     if (settles) await raceAbort(() => rest.settleScreen(input, signal), signal, this.label);
     rest.markAction(this.before);
+  }
+
+  private get isOutdated(): boolean {
+    return this.entry.read.action !== this.host.rest.action;
   }
 
   private async untilUncovered(): Promise<void> {
@@ -205,12 +210,12 @@ export class NodeAction {
     const from = await this.reach(this.current(target));
     const { aim: to } = this.dropTarget(ref);
     if (to === undefined) throw notActionable(`node ${ref.id} has no bounds to drop on`);
-    return this.input.send((call) => this.driver.drag({ from: from.point, to: to.point, target: from.target, holdMs: DRAG_HOLD_MS, durationMs: DRAG_MS }, call), DRAG_HOLD_MS + DRAG_MS);
+    return this.input.send((call) => this.driver.drag({ from: from.point, to: to.point, target: from.target, holdMs: DRAG_HOLD_MS, durationMs: DRAG_MS }, call), DRAG_HOLD_MS + DRAG_MS + DRAG_REST_MS);
   }
 
   private async aimed(): Promise<NodeBinding> {
     const { action: { kind }, deterministic, filling, host: { rest }, input, operation } = this;
-    const reads = filling || kind === 'swipe';
+    const reads = filling || kind === 'swipe' || ((kind === 'check' || kind === 'uncheck') && this.isOutdated);
     let target = kind === 'dragTo' ? this.current(this.entry) : this.entry;
     if (deterministic && kind === 'focus' && this.fieldFocus(target) === 'pending') {
       await rest.waitOutTransition(operation, input, undefined, rest.afterChange());

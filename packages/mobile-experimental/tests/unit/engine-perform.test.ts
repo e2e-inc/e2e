@@ -400,6 +400,22 @@ describe('perform', () => {
     expect(h.fake.tapped()).toEqual(['Medium']);
   });
 
+  it.each(['test', 'agent'] as const)('unchecks and checks again through the ref an earlier %s action already flipped', async (origin) => {
+    const h = harness({ transition: 0 });
+    const airplane = toggling(SETTINGS_NODES, { 'Airplane Mode': [6] });
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() }));
+    h.fake.respond('tap', airplane.press);
+    await openHandle(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    const given: EngineCall = { ...operation(), origin };
+    await h.handle.perform!(toggle.ref, { kind: 'check' }, given);
+    await h.handle.perform!(toggle.ref, { kind: 'check' }, given);
+    expect(h.fake.of('tap')).toHaveLength(1);
+    await h.handle.perform!(toggle.ref, { kind: 'uncheck' }, given);
+    expect(h.fake.of('tap')).toHaveLength(2);
+    expect(airplane.nodes()[6]!.value).toBe('0');
+  });
+
   it('fails a check whose press the toggle ignores once the budget ends, without pressing again', async () => {
     const h = harness();
     await openHandle(h);
@@ -415,6 +431,7 @@ describe('perform', () => {
   });
 
   it('stops reading a toggle once another read as long as the last no longer fits, failing it as unchanged', async () => {
+    autoAdvanceTimers();
     const h = harness();
     await openHandle(h);
     const toggle = await observed(h, 'Airplane Mode');
@@ -582,6 +599,7 @@ describe('perform', () => {
   });
 
   it('reports an unchanged toggle when the deadline cuts off a later read', async () => {
+    autoAdvanceTimers();
     const h = harness({ transition: 0 });
     let pressed = false;
     let reads = 0;
@@ -751,6 +769,7 @@ describe('perform', () => {
   });
 
   it('keeps reading after a slow first read until the budget is spent', async () => {
+    autoAdvanceTimers();
     const h = harness({ transition: 0 });
     const airplane = toggling(SETTINGS_NODES, { 'Airplane Mode': [6] });
     let pressed = false;
@@ -953,6 +972,7 @@ describe('perform', () => {
   });
 
   it('reports a possibly committed check when the deadline cuts off the first read after the tap', async () => {
+    autoAdvanceTimers();
     // oxlint-disable-next-line e2e/no-test-sleep -- a fake device that answers slowly
     const run = await checkWithReads(() => new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 500)));
     await expect(run.result).rejects.toMatchObject({

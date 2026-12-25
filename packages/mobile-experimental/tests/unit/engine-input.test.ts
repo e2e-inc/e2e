@@ -434,6 +434,22 @@ describe('deterministic actions', () => {
     expect(h.fake.calls.filter((call) => call.method === 'tap')).toHaveLength(2);
   });
 
+  it('waits out the transition before a point when the last scroll of the screen failed after its swipe', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    await sleep(150);
+    const root = await screenRootOf(h);
+    h.fake.respond('swipe', () => {
+      h.fake.respond('snapshot', () => { throw new Error('the device stopped answering'); });
+    });
+    await expect(h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, test())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    const failedAt = Date.now();
+
+    await h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test());
+
+    expect(Date.now() - failedAt).toBe(120);
+  });
+
   it('waits out the transition before a point when only a keyboard check read the screen after the last action', async () => {
     const h = harness({ transition: 120 });
     await openHandle(h);
@@ -2858,6 +2874,17 @@ describe('a covered target', () => {
       retryable: true,
       message: expect.stringMatching(/^node \S+ changed while the action waited for its cover to go; re-resolve$/),
     });
+
+    expect(h.fake.methods()).not.toContain('drag');
+  });
+
+  it('sends no drag whose hold, move, and rest before the drop do not fit the timeout', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    const about = await located(h, ABOUT);
+    const back = await located(h, testIdQuery('BackButton'));
+
+    await expect(h.handle.perform!(about.ref, { kind: 'dragTo', target: back.ref }, test(1_240))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
 
     expect(h.fake.methods()).not.toContain('drag');
   });

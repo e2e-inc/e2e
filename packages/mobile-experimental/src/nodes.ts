@@ -153,6 +153,7 @@ const REACT_NATIVE_LOOSE_STATE_WORDS = new Set(['mixed', 'busy']);
 interface ReactNativeValue {
   readonly role: string;
   readonly states: { readonly checked?: boolean; readonly expanded?: boolean };
+  readonly mixed: boolean;
   readonly value: string | undefined;
 }
 
@@ -163,6 +164,7 @@ function reactNativeValue(value: string | undefined): ReactNativeValue | undefin
   if (role === undefined) return undefined;
   const states: { checked?: boolean; expanded?: boolean } = {};
   const rest: string[] = [];
+  let mixed = false;
   let position = 1;
   for (; position < parts.length; position += 1) {
     const word = parts[position]?.toLowerCase() ?? '';
@@ -172,13 +174,14 @@ function reactNativeValue(value: string | undefined): ReactNativeValue | undefin
       continue;
     }
     if (REACT_NATIVE_LOOSE_STATE_WORDS.has(word)) {
+      mixed ||= word === 'mixed';
       rest.push(parts[position] as string);
       continue;
     }
     break;
   }
   rest.push(...parts.slice(position));
-  return { role, states, value: rest.length === 0 ? undefined : rest.join(', ') };
+  return { role, states, mixed, value: rest.length === 0 ? undefined : rest.join(', ') };
 }
 
 const ANDROID_ROLE_MAP: Readonly<Record<string, string>> = {
@@ -449,7 +452,7 @@ export function projectSnapshot(
     const entry: ProjectedNode = {
       id,
       kind,
-      raw: source,
+      raw: spelled?.mixed === true ? { ...source, checked: 'mixed' } : source,
       parent,
       onKeyboard,
       get node(): SemanticNode {
@@ -499,7 +502,7 @@ export function projectSnapshot(
 }
 
 function quoteTerm(value: string): string {
-  return /[\s"]/.test(value) ? JSON.stringify(value) : value;
+  return /[\s"'|\\]/.test(value) ? JSON.stringify(value) : value;
 }
 
 export const ROOT_ID = 'root';

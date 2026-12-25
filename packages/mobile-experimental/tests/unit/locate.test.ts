@@ -63,13 +63,14 @@ describe('locator expressions over a device snapshot', () => {
       { depth: 0, role: 'application', label: 'Shop', rect: { x: 0, y: 0, width: 390, height: 844 } },
       { depth: 1, role: 'checkbox', label: 'All', checked: 'mixed', rect: { x: 0, y: 100, width: 390, height: 44 } },
       { depth: 1, role: 'checkbox', label: 'Milk', checked: false, rect: { x: 0, y: 150, width: 390, height: 44 } },
+      { depth: 1, role: 'Other', label: 'Some', value: 'checkbox, mixed', rect: { x: 0, y: 200, width: 390, height: 44 } },
     ];
     const { index } = project(nodes);
     const boxes = (states: SemanticQuery['states']): string[] =>
       resolveExpression(query('role', 'checkbox', { states }), index, 'ios').map((entry) => entry.node.name ?? '');
     expect(boxes({ checked: false })).toEqual(['Milk']);
     expect(boxes({ checked: true })).toEqual([]);
-    expect(boxes({})).toEqual(['All', 'Milk']);
+    expect(boxes({})).toEqual(['All', 'Milk', 'Some']);
   });
 
   it('drops hidden nodes from any query kind when it says visible', () => {
@@ -229,6 +230,26 @@ describe('locator expressions over a device snapshot', () => {
       expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }),
     );
   });
+});
+
+it('keeps the role a selector gives a node when a scope leaves out the ancestors that decide it, and matches none of them', () => {
+  const rect = { x: 0, y: 100, width: 100, height: 44 };
+  const { index } = project([
+    { depth: 0, role: 'Application', label: 'Shop', rect },
+    { depth: 1, role: 'TabBar', identifier: 'tabs', rect },
+    { depth: 2, role: 'Other', rect },
+    { depth: 3, role: 'Button', label: 'Home', rect },
+    { depth: 1, role: 'Cell', identifier: 'row', rect },
+    { depth: 2, role: 'Button', label: 'Buy', rect },
+  ]);
+  const within = (value: string, ...scopes: readonly [string, string?]): (string | undefined)[] => {
+    const [first, second] = scopes.map((id) => query('testId', id!));
+    const scope: LocatorExpression = second === undefined ? first! : { kind: 'union', left: first!, right: second };
+    return resolveExpression({ kind: 'custom', type: 'selector', value, scope }, index, 'ios').map((entry) => entry.node.name);
+  };
+  expect(within('role=tab', 'tabs')).toEqual(['Home']);
+  expect(within('role=tab', 'tabs', 'row')).toEqual(['Home']);
+  expect(within('role=tab-bar || role=application || label=Home', 'tabs')).toEqual(['Home']);
 });
 
 function testIds(

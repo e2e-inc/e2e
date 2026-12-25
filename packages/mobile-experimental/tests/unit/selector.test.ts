@@ -178,6 +178,11 @@ describe('the selector grammar', () => {
     expect(found('editable', nodes)).toEqual([2]);
   });
 
+  it.each(["profile's-save", 'save "all"', 'a||b', 'back\\slash', 'com.example:id/save'])('finds the node with the identifier %s by the selector projected for it', (identifier) => {
+    const nodes = [node('Button', 'Other', { identifier: 'a' }), node('Button', 'Save', { identifier })];
+    expect(found(form(nodes)[1]!.node.selector!, nodes)).toEqual([1]);
+  });
+
   it('calls a button in a tab bar a tab, and still a button', () => {
     const nodes = [node('TabBar'), node('Other', undefined, { depth: 1 }), node('Button', 'Home', { depth: 2 }), node('Cell', undefined, { depth: 1 }), node('Button', 'Badge', { depth: 2 }), node('Button', 'Compose'), node('Button', 'Search', { subrole: '_UITabButton' })];
     expect(found('role=tab', nodes)).toEqual([2, 6]);

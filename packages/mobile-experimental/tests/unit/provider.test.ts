@@ -166,8 +166,11 @@ describe('device provider', () => {
     expect(worker.fake.lastArgs('openApp')).toMatchObject({ bundleId: 'com.example.app', relaunch: true });
   });
 
-  it('refuses a build that installs another app than the one the config names, and releases the lease', async () => {
-    const cloud = provider();
+  it.each([
+    ['the engine', undefined],
+    ['the provider', 'com.example.shop.debug'],
+  ])('refuses a build %s installed as another app than the one the config names, and releases the lease', async (_by, installedApp) => {
+    const cloud = provider(installedApp === undefined ? {} : { installedApp });
     const h = harness({ device: cloud.impl, bundleId: 'com.example.shop', appPath: '/build/App.app' });
     h.fake.respond('installApp', () => ({ bundleId: 'com.example.shop.debug', system: false }));
     await expect(prepare(h, 1)).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: 'app.appPath /build/App.app installed com.example.shop.debug, but app.bundleId is com.example.shop' });

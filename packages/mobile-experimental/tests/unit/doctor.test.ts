@@ -155,6 +155,17 @@ describe('doctor', () => {
     });
   });
 
+  it('checks the device E2E_DEVICE names, and the build for it, over the configured one', async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
+    const appDir = writeAppBundle(dir, 'Phone.app', xmlPlist('com.example.app', ['iPhoneOS']));
+    const phone = '00008110-001A2B3C4D5E6F70';
+    vi.stubEnv('E2E_DEVICE', 'My iPhone');
+    const h = doctorHarness({ device: 'iPhone 17', appPath: 'Phone.app', bundleId: 'com.example.app' });
+    h.fake.list({ id: SIMULATOR_UDID, name: 'iPhone 17' }, { id: phone, name: 'My iPhone', kind: 'device' });
+    expect((await h.engine.doctor!(info(h, dir)))[0]).toEqual({ id: 'app-path', status: 'pass', message: appDir });
+    expect(h.fake.of('doctor')).toEqual([['ios', phone]]);
+  });
+
   it('handles missing or malformed Info.plist gracefully without crashing doctor', async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
     const missingDir = path.join(dir, 'NoPlist.app');

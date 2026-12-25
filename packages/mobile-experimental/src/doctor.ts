@@ -6,7 +6,7 @@ import type { MobileDriver } from './driver.ts';
 import { answered, message, runCommand } from './errors.ts';
 import type { MobileOptions } from './options.ts';
 import { parsePlistDict } from './plist.ts';
-import { findDevice, isDeviceList, listDevices } from './pool.ts';
+import { chosenDevice, findDevice, isDeviceList, listDevices } from './pool.ts';
 import type { DeviceInfo, DoctorCheck } from './wire.ts';
 import type { MobileRuntime } from './worker.ts';
 
@@ -25,7 +25,7 @@ export async function mobileDoctor({ options, pool }: MobileRuntime, info: Docto
     return [{ id: 'device', status: 'skip', message: `devices and the build come from the "${device.name}" provider` }];
   }
   const { driver } = pool.access;
-  const named = [device ?? []].flat();
+  const named = [chosenDevice() ?? device ?? []].flat();
   let listed: readonly DeviceInfo[] = [];
   const checks: EngineDoctorCheck[] = [];
   try {

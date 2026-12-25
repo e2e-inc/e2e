@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ViewportSize } from '@e2e-dev/core/engine';
+import { withTimeout, type ViewportSize } from '@e2e-dev/core/engine';
 import { isLoopback, withoutSecrets, type JsonObject, type WebDriverTransport } from '../bindings.ts';
 import { refused, type DriverCall, type MobileDriverAdapter, type ScreenshotImage } from '../driver.ts';
 import { answered, densityUnknown, DriverCallError } from '../errors.ts';
@@ -244,14 +244,15 @@ class AppiumDriver {
     try {
       await this.command('POST', 'actions', call, true, { actions: [{ type: 'pointer', id: 'finger', parameters: { pointerType: 'touch' }, actions }] });
     } catch (cause) {
-      if (cause instanceof DriverCallError && cause.failure.delivered) await this.release();
+      if (cause instanceof DriverCallError && cause.failure.delivered) await this.release(call);
       throw cause;
     }
     return null;
   }
 
-  private async release(): Promise<void> {
-    await this.command('DELETE', 'actions', stepOf({ signal: AbortSignal.timeout(RELEASE_MS), timeoutMs: RELEASE_MS }), true).catch(() => undefined);
+  private async release(call: Step): Promise<void> {
+    const released = this.command('DELETE', 'actions', stepOf({ signal: AbortSignal.timeout(RELEASE_MS), timeoutMs: RELEASE_MS }), true);
+    await withTimeout(released, call.timeoutMs, () => failed('TIMEOUT', 'the pointer release ran out of time')).catch(() => undefined);
   }
 
   async tap(point: Point, target: NodeTarget | undefined, call: Step, count = 1, gapMs = DOUBLE_TAP_GAP_MS): Promise<null> {

@@ -86,16 +86,16 @@ export class SurfaceScreenshots {
       const data = new Uint8Array(shot.data);
       if (secure.length > 0 && this.isAndroid && shot.scale !== screen.capture.raw.scale) return { problem: 'density-changed' };
       const after = await read();
-      if (sameSecureBounds(screen, after)) return this.mask(screen, data, secure);
+      if (sameSecureBounds(screen, after)) return this.mask(screen, data, secure, secureBounds(after) ?? []);
       if (screen !== first) return { problem: 'moved' };
       screen = after;
     }
   }
 
-  private async mask(screen: Screen, data: Uint8Array, secure: readonly Rect[]): Promise<MaskedShot> {
+  private async mask(screen: Screen, data: Uint8Array, secure: readonly Rect[], after: readonly Rect[]): Promise<MaskedShot> {
     if (secure.length === 0) return { data, masked: 0, screen };
     try {
-      const masked = await maskPng(data, secure, this.maskScale(screen));
+      const masked = await maskPng(data, [...secure, ...after], this.maskScale(screen));
       return masked === 'size-mismatch' ? { problem: masked } : { data: masked, masked: secure.length, screen };
     } catch {
       return { problem: 'unreadable' };

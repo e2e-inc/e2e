@@ -319,6 +319,17 @@ describe('lifecycle', () => {
     await second.dispose(cleanup());
   });
 
+  it('opens a second context on a UDID given in lowercase, which booting answers in uppercase', async () => {
+    const udid = '6F1C7E2A-8D4B-4F3A-9C1E-2B7D5A9E0F13';
+    const h = harness({ device: 'A' });
+    h.fake.list('A', { id: udid, name: 'iPhone 17 Pro' });
+    h.fake.respond('bootDevice', () => ({ id: udid, name: 'iPhone 17 Pro', platform: 'ios', kind: 'simulator', booted: true }));
+    await openHandle(h);
+    const second = await h.worker.launch({ signal: new AbortController().signal, overrides: { device: udid.toLowerCase() } });
+    expect(surfaceOf(second)!.boundDevice).toMatchObject({ deviceId: udid });
+    await second.dispose(cleanup());
+  });
+
   it('starts a worker without prepare on the first device no other session holds, under a run id of its own', async () => {
     const pool = ['iPhone 17', 'iPhone 17 Pro'] as const;
     const h = harness({ device: pool });

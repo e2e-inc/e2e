@@ -72,8 +72,9 @@ export class InputBudget {
   send<T>(dispatch: Dispatch<T>, minimumMs = 0, kind: 'input' | 'swipe' = 'input'): Promise<T> {
     const remaining = this.remainingMs();
     if (remaining <= 0) return Promise.reject(this.spent());
-    if (minimumMs >= remaining) {
-      const left = `needs more than ${minimumMs} ms, but only ${Math.floor(remaining)} ms of its timeout are left`;
+    const timeoutMs = answerWithin(remaining);
+    if (minimumMs >= timeoutMs) {
+      const left = `needs more than ${minimumMs} ms, but only ${Math.floor(timeoutMs)} ms of its timeout are left`;
       return Promise.reject(
         this.sent
           ? new EngineError('ACTION_MAY_HAVE_COMMITTED', `${this.label} sent partial input, and the next part ${left}. Raise the timeout.`, {
@@ -88,7 +89,7 @@ export class InputBudget {
     const signal = AbortSignal.any([this.signal, deadline.signal]);
     const sentBefore = this.sent;
     const pending = this.track(
-      dispatch({ signal, timeoutMs: answerWithin(remaining) }).then(answered).catch((cause: unknown) => {
+      dispatch({ signal, timeoutMs }).then(answered).catch((cause: unknown) => {
         if (driverFailure(cause)?.delivered === false) this.sent = sentBefore;
         throw cause;
       }),
