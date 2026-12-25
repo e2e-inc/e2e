@@ -339,6 +339,27 @@ describe('perform', () => {
     ]);
   });
 
+  it.each([
+    { nested: 'the unnamed button that opens it', inner: {}, pressed: '@e3' },
+    { nested: 'no unnamed button', inner: { label: 'Clear' }, pressed: '@e2' },
+  ])('finds a SwiftUI menu as one button and presses it, with $nested inside', async ({ inner, pressed }) => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'PopUpButton', label: 'Export', rect: { x: 16, y: 97, width: 370, height: 52 } },
+        { ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'Button', rect: { x: 32, y: 113, width: 47, height: 20 }, ...inner },
+        { ref: 'e4', index: 3, parentIndex: 2, depth: 3, type: 'StaticText', label: 'Export', rect: { x: 32, y: 113, width: 47, height: 20 } },
+      ],
+    }));
+    await openHandle(h);
+    const button = { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } as const;
+    const buttons = await h.handle.locate!({ kind: 'query', query: button }, operation());
+    expect(buttons.map((node) => node.name)).toEqual(['Export', ...('label' in inner ? [inner.label] : [])]);
+    await h.handle.perform!(buttons[0]!.ref, { kind: 'tap' }, operation());
+    expect(h.fake.calls.filter((call) => call.method === 'interactions.press').map((call) => call.args)).toMatchObject([{ ref: pressed }]);
+  });
+
   it('refuses to uncheck a checked radio without pressing it, and checks it as any toggle', async () => {
     const h = harness();
     let medium = 'unchecked';

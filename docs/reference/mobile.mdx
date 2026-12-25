@@ -1735,7 +1735,7 @@ to `combobox`.
 
 | Role | iOS | Android |
 | --- | --- | --- |
-| `button` | `Button` | `Button`, `ImageButton`, `MaterialButton` |
+| `button` | `Button`, `PopUpButton` (a SwiftUI `Menu`) | `Button`, `ImageButton`, `MaterialButton` |
 | `link` | `Link` | React Native's `role="link"`, see below |
 | `textbox` | `TextField`, `SearchField`, `TextView`, `SecureTextField` | `EditText`, `AutoCompleteTextView`, `TextInputEditText`, `SearchView` |
 | `combobox` | | `Spinner` |
@@ -1762,6 +1762,10 @@ to `combobox`.
 | `dialog` | `Dialog`, `Sheet`, `ActionSheet` | |
 | `navigation` | `NavigationBar` | |
 | `group` | | `ScrollView`, `ViewGroup`, `View`, `ComposeView`, `ViewFactoryHolder`, `CardView`, and any other `*Layout` |
+
+A tap on a SwiftUI `Menu` presses the button inside it. On iOS 26,
+agent-device refuses that tap for some menus, such as one with an icon and no
+accessibility identifier, and it fails with `ACTION_FAILED`.
 
 React Native writes a role the platform has no type for into the
 accessibility value on iOS (`checkbox, unchecked`) and into the role
