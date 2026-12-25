@@ -71,9 +71,9 @@ export function droppedStepValue(
   instruction: string,
   params: Readonly<Record<string, JsonValue>> | undefined,
 ): string | undefined {
-  const named = normalizeReading([instruction, ...paramStrings(params)].join(' '));
-  const kept = normalizeReading(after);
-  return normalizeReading(before)
+  const named = spaced([instruction, ...paramStrings(params)].join(' '));
+  const kept = spaced(after);
+  return spaced(before)
     .split(' ')
     .flatMap((word) => {
       const parts = [...word.matchAll(/[\p{L}\p{N}]+/gu)];
@@ -84,8 +84,14 @@ export function droppedStepValue(
 }
 
 export function sameWording(left: string, right: string): boolean {
-  const words = (text: string) => normalizeReading(text).split(' ').filter((word) => !isDataShaped(word)).join(' ');
+  const words = (text: string) => spaced(text).split(' ').filter((word) => !isDataShaped(word)).join(' ');
   return words(left) !== '' && words(left) === words(right);
+}
+
+const UNSPACED_SCRIPT_RUN = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}]+/gu;
+
+function spaced(text: string): string {
+  return normalizeReading(text.replace(UNSPACED_SCRIPT_RUN, ' $& '));
 }
 
 const DATE_OR_TIME = new RegExp(

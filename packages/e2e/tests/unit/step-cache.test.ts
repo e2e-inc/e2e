@@ -30,6 +30,7 @@ const savedMarker: SemanticNode = {
   text: 'saved',
 };
 const savedCheck = { role: 'status', name: 'Marker', check: 'exact', expected: 'saved' } as const;
+const targetCheck = { role: 'status', name: 'Target', check: 'exact' } as const;
 
 function nodeMap(list: readonly SemanticNode[]): ReadonlyMap<string, RedactedNode> {
   return redactedNodes(list);
@@ -837,13 +838,16 @@ describe('StepTraceSession', () => {
     { repaired: 'another number in a new place while another text has the digit', step: 'open customer 1', was: 'Customer 1 opened', verify: [{ text: 'Customer 2 opened', check: 'visible' }, { text: '1 invoice', check: 'visible' }], writes: 0 },
     { repaired: 'another number while a hidden check names the old one', step: 'open customer 1', was: 'Customer 1 opened', verify: [{ ...savedCheck, expected: 'Customer 2 opened' }, { text: 'Customer 1 opened', check: 'hidden' }], writes: 0 },
     { repaired: 'another number in a new place and new wording beside a count of 1', step: 'open customer 1', was: 'Customer 1 opened', verify: [{ text: 'Opened customer 2', check: 'visible' }, { testId: 'row', withinTestId: 'rows', check: 'count', expected: '1' }], writes: 0 },
-  ] as const)('stages $writes recordings when the check repaired after an end-mismatch shows $repaired', async ({ step, was, verify, writes }) => {
+    { repaired: 'another number in a step written without spaces while another text has the digit', step: '打开客户1', was: '客户1已打开', verify: [{ text: '客户2已打开', check: 'visible' }, { text: '1 invoice', check: 'visible' }], writes: 0 },
+    { repaired: 'two numbers swapped between their places', step: 'move customer 41 to customer 42', was: 'Customer 41', also: 'Customer 42', verify: [{ ...savedCheck, expected: 'Customer 42' }, { ...targetCheck, expected: 'Customer 41' }], writes: 0 },
+  ] as const)('stages $writes recordings when the check repaired after an end-mismatch shows $repaired', async ({ step, was, verify, writes, ...row }) => {
     const [result] = verify;
     const note: SemanticNode = { ref: { id: 'note', revision: 'r1' }, role: 'paragraph', text: '1 invoice' };
     const rows: SemanticNode = { ref: { id: 'rows', revision: 'r1' }, role: 'list', testId: 'rows', children: [{ ref: { id: 'row', revision: 'r1' }, role: 'listitem', testId: 'row', text: 'Invoice' }] };
-    const context = entryContext({ endPath: '/customers', verify: [{ ...savedCheck, expected: was }] });
+    const target: SemanticNode = { ref: { id: 'target', revision: 'r1' }, role: 'status', name: 'Target', text: 'Customer 41' };
+    const context = entryContext({ endPath: '/customers', verify: [{ ...savedCheck, expected: was }, ...('also' in row ? [{ ...targetCheck, expected: row.also }] : [])] });
     const shown = { ...savedMarker, text: 'expected' in result ? result.expected : result.text };
-    const session = recordingSession(context, ['/pricing', '/customers', '/customers'], [[], [shown, note, rows]], { instruction: step });
+    const session = recordingSession(context, ['/pricing', '/customers', '/customers'], [[], [shown, note, rows, target]], { instruction: step });
     await session.begin();
     expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
     await session.conclude('passed', 'the customer page is open', undefined, verify);
@@ -852,13 +856,19 @@ describe('StepTraceSession', () => {
 
   it('stages a live recording whose check drops a number the step names when no recorded action ran', async () => {
     const context = entryContext({
-      startPath: '/form',
+      startPath: '/pricing',
       actions: [{ name: 'tap', summary: 'tap button "Open"', target: { role: 'button', name: 'Open' } }],
       verify: [{ ...savedCheck, expected: 'Customer 41 opened' }],
     });
-    const session = recordingSession(context, ['/pricing', '/customers', '/customers'], [[], [savedMarker]], { instruction: 'open customer 41' });
+    let opened = false;
+    const host: StepCacheHost = {
+      ...makeHost([]),
+      observe: async () => ({ kind: 'semantic', nodes: nodeMap(opened ? [savedMarker] : []), viewport: { width: 1280, height: 720 }, path: opened ? '/customers' : '/pricing' }),
+    };
+    const session = makeSession(context, host, { instruction: 'open customer 41' });
     expect(await session.begin()).toBeUndefined();
-    expect(session.cacheInfo?.reason).toBe('wrong-context');
+    expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'target-not-found' });
+    opened = true;
     session.record({ name: 'navigate', url: '/customers' });
     await session.conclude('passed', 'the customer page is open', undefined, [savedCheck]);
     expect(stagedTrace(context).verify).toEqual([savedCheck]);

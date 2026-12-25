@@ -311,9 +311,15 @@ export function lostStepValue(
   const said = ({ expected, name, text }: ReplayCheck) => expected ?? text ?? name ?? '';
   for (const prior of worded(recorded)) {
     const after = worded(next).filter(({ check }) => check !== 'hidden' || prior.check === 'hidden');
-    const same = after.filter((check) => LOCATOR_FIELDS.every((field) => check[field] === prior[field]) || sameWording(said(check), said(prior)));
+    const located = after.filter((check) => LOCATOR_FIELDS.every((field) => check[field] === prior[field]));
+    const same = located.length ? located : after.filter((check) => sameWording(said(check), said(prior)));
     const dropped = droppedStepValue(shown(prior), (same.length ? same : after).map(shown).join(' '), instruction, params);
-    if (dropped !== undefined) return dropped;
+    if (dropped === undefined) continue;
+    const [replacement] = same;
+    const lost = replacement === undefined
+      ? 'these checks do not'
+      : `its replacement "${said(replacement)}" does not. Fail the step if that is the value the step names, or leave this check out if it is an unrelated number`;
+    return `the step names ${dropped}, which the recorded check "${said(prior)}" showed and ${lost}`;
   }
   return undefined;
 }

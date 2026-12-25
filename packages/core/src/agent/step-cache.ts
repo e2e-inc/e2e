@@ -299,8 +299,8 @@ export class StepTraceSession {
     const before = this.baseline(path);
     const nodes = [...after.values()];
     if (unrelatedHeading(verify, this.options.instruction, this.options.params, nodes)) return 'a heading alone does not establish this result';
-    const dropped = this.recordedChecks && lostStepValue(this.recordedChecks, verify, this.options.instruction, this.options.params);
-    if (dropped !== undefined) return `the step names ${dropped}, which the recorded result showed and these checks do not`;
+    const lost = this.recordedChecks && lostStepValue(this.recordedChecks, verify, this.options.instruction, this.options.params);
+    if (lost !== undefined) return lost;
     const checks = readChecks(bindRowChecks(verify, this.rowTaps, this.redaction, path, nodes), { exempt: this.exempt });
     if (!checks) return 'ambiguous-baseline';
     if (this.startNodes) {
