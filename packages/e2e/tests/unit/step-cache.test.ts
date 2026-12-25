@@ -554,7 +554,7 @@ describe('StepTraceSession', () => {
     expect(cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
   });
 
-  it('takes checks the recording cannot keep as sent, and only asks for a correction it could save', async () => {
+  it('takes checks the recording cannot keep as sent unless the screen contradicts one, and only asks for a correction it could save', async () => {
     const pay: SemanticNode = { ref: { id: 'pay', revision: 'r1' }, role: 'button', name: 'Pay' };
     const unknownNode = [{ node: 'gone', check: 'exact', expected: 'saved' }];
     const open = async () => {
@@ -573,16 +573,20 @@ describe('StepTraceSession', () => {
     expect(typeof saveable.session.recordChecks(unknownNode)).toBe('string');
     expect(saveable.session.verifyOnly).toBe(true);
 
+    const notShown = [{ ...savedCheck, expected: 'paid' }];
     const untouched = await open();
     await untouched.look();
     expect(untouched.session.recordChecks(unknownNode)).toEqual([]);
+    expect(untouched.session.recordChecks([savedCheck])).toEqual([]);
     expect(untouched.session.verifyOnly).toBe(false);
+    expect(typeof untouched.session.recordChecks(notShown)).toBe('string');
+    expect(untouched.session.verifyOnly).toBe(true);
 
     const cutOff = await open();
     tap(cutOff.session);
     cutOff.screen.complete = false;
     await cutOff.look();
-    expect(cutOff.session.recordChecks(unknownNode)).toEqual([]);
+    expect(cutOff.session.recordChecks(notShown)).toEqual([]);
     expect(cutOff.session.verifyOnly).toBe(false);
 
     const gap = await open();

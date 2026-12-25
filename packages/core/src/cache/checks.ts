@@ -298,6 +298,11 @@ export function unrelatedHeading(
   });
 }
 
+export function contradictedCheck(checks: readonly ReplayCheck[], nodes: readonly RedactedNode[]): string | undefined {
+  const index = checks.findIndex((check) => evaluate(check, nodes, true) === false);
+  return index === -1 ? undefined : `check ${index + 1} (${checks[index]!.check}) failed`;
+}
+
 export function checksHold(checks: readonly ReplayCheck[], nodes: readonly RedactedNode[]): boolean {
   const outcomes = outcomeChecks(checks);
   return outcomes.length > 0 && outcomes.every((check) => evaluate(check, nodes, false, 'before') === true);

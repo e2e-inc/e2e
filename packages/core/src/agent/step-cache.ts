@@ -1,4 +1,4 @@
-import { alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
+import { alertDigest, bindRowChecks, checkFailure, checksHold, contradictedCheck, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
@@ -268,12 +268,9 @@ export class StepTraceSession {
     this.offeredChecks = true;
     const screen = this.host.latest?.();
     if (screen?.kind !== 'semantic' || !this.startNodes || !this.host.traceEligible) return [];
-    if (!this.recorder?.recordedCount || !this.recorder.keepsChecks) return [];
-    this.correctingVerdict = true;
-    if (!Array.isArray(proposal)) return 'Invalid verify list';
     const nodes = redactNodesAgain(screen.nodes, this.redaction);
     const parents = parentsOf(nodes);
-    const checks = readChecks(proposal.map((item: unknown) => {
+    const checks = Array.isArray(proposal) ? readChecks(proposal.map((item: unknown) => {
       if (!isPlainObject(item) || !('node' in item)) return item;
       const { node: id, check, expected, ...extra } = item;
       if (typeof id !== 'string' || Object.keys(extra).length || check === 'count' || check === 'hidden') return undefined;
@@ -282,7 +279,13 @@ export class StepTraceSession {
       if (node.inputPurpose && node.inputPurpose !== 'none') return undefined;
       const locator = resultLocator(node, check, nodes, parents);
       return locator && { ...locator, check, ...(expected === undefined ? {} : { expected }) };
-    }), { exempt: this.exempt });
+    }), { exempt: this.exempt }) : undefined;
+    const kept = !!this.recorder?.recordedCount && this.recorder.keepsChecks;
+    const contradicted = kept || !checks ? undefined : contradictedCheck(checks, [...nodes.values()]);
+    if (!kept && !contradicted) return [];
+    this.correctingVerdict = true;
+    if (contradicted) return contradicted;
+    if (!Array.isArray(proposal)) return 'Invalid verify list';
     if (!checks) return 'Invalid check or missing, ambiguous or sensitive node in verify';
     const verified = this.resultChecks(checks, screen.path, nodes);
     if (typeof verified === 'string') return verified;

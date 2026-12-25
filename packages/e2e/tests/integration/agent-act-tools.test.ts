@@ -134,7 +134,7 @@ describe('agent.act tools', () => {
     } finally { project.cleanup(); }
   }, 120_000);
 
-  it('takes the first verdict of a loop whose own tool ended the recording, whatever checks came with it', async () => {
+  it('takes the first verdict of a loop whose own tool ended the recording, with a check it cannot place', async () => {
     const executor = createToolLoopExecutor({
       name: 'reads-first',
       system: 'Read the screen.',
