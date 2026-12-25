@@ -311,10 +311,7 @@ async function loginCredential(provider: ProviderId): Promise<{ readonly ok: boo
 }
 
 async function callModel(model: ResolvedModel, agent: ResolvedAgentConfig, signal: AbortSignal): Promise<unknown> {
-  const [{ createModelAdapter }, { ModelOutputInvalidError }] = await Promise.all([
-    import('@e2e-dev/core/lib/agent/model/sdk'),
-    import('@e2e-dev/core/lib/agent/model/adapter'),
-  ]);
+  const { createModelAdapter } = await import('@e2e-dev/core/lib/agent/model/sdk');
   try {
     await createModelAdapter(model).generate({
       system: 'You are checking that this model is reachable.',
@@ -331,7 +328,7 @@ async function callModel(model: ResolvedModel, agent: ResolvedAgentConfig, signa
     });
     return undefined;
   } catch (cause) {
-    if (cause instanceof ModelOutputInvalidError || (isAgentError(cause) && cause.code === 'MODEL_REFUSED')) return undefined;
+    if (isAgentError(cause) && cause.code === 'MODEL_REFUSED') return undefined;
     if (isAgentError(cause) && cause.code === 'STEP_TIMEOUT') {
       return new AgentError('MODEL_PROVIDER_FAILED', `the model did not answer within ${budgetText(MODEL_CALL_TIMEOUT_MS)}`, { cause });
     }
