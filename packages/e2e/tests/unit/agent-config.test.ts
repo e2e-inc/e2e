@@ -317,7 +317,7 @@ describe('model resolution', () => {
     );
     const gateway = () => ({});
     expect(() => resolve({ agents: { default: { model: gateway } } } as never)).toThrow(
-      /agents\.default\.model must be an AI SDK model instance, not the function gateway: call it with a model id/,
+      /agents\.default\.model must be an AI SDK model instance, not a function: call it with a model id/,
     );
   });
 });

@@ -106,7 +106,7 @@ export default {
     expect(report.checks.find((check) => check.agent === 'oauth')).toMatchObject({
       status: 'fail',
       code: 'MODEL_UNAVAILABLE',
-      message: expect.stringContaining('npx e2e login openai'),
+      message: expect.stringMatching(/repair or remove the credentials file, then run `npx e2e login openai`/),
     });
   });
 });

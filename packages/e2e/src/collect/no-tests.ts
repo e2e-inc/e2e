@@ -88,7 +88,7 @@ export function describeNoTests(
     const setting = testsSetting(own, config.targets.length);
     const javascript = ['.e2e.js', '.e2e.mjs'].find((suffix) => nearMisses.length > 0 && nearMisses.every((file) => file.endsWith(suffix)));
     if (javascript !== undefined) {
-      const glob = own.length === 0 ? `a glob such as "tests/**/*${javascript}"` : 'a glob that matches';
+      const glob = own.length === 0 ? `a glob such as "${suggestedGlob(nearMisses, javascript)}"` : 'a glob that matches';
       return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set ${setting} to ${glob}`;
     }
     if (nearMisses.length > 0 && nearMisses.every((file) => file.endsWith('.e2e.ts'))) {

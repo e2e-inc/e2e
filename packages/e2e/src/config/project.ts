@@ -129,7 +129,7 @@ const FOREIGN_TOP_LEVEL_KEYS: Readonly<Record<string, string>> = {
   headless: 'runs are headless by default; pass --headed on the CLI to show the browser',
   viewport: 'viewport is an engine option: targets: [{ engine: web({ viewport: { width: 1280, height: 720 }, app: { url } }) }]',
   env: 'pass environment variables to an app via server({ env }) in services, or declare secrets / credentials',
-  globalSetup: 'declare shared setup as a service in services with defineService(), or as a test.setup() file',
+  globalSetup: 'declare shared setup as a service in services with defineService(); use test.setup() only to prepare named sessions',
   globalTeardown: 'run shared teardown after yield in a defineService() service',
   screen: 'the test-id attribute is an engine option: engine: web({ testIdAttribute })',
 };

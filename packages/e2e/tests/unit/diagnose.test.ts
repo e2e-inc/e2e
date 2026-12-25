@@ -44,7 +44,7 @@ describe('explainModuleError', () => {
   it('leaves relative and absolute module paths to the loader message, and explains path aliases instead of suggesting npm install', () => {
     const cause = nodeError('ERR_MODULE_NOT_FOUND', `Cannot find module '${path.join(dir, 'helpers.js')}' imported from ${importer}`);
     expect(explainModuleError(cause, importer)).toBe(cause.message);
-    for (const alias of ['@/lib/auth', '~/utils']) {
+    for (const alias of ['~', '@', '@/lib/auth', '~/utils']) {
       const missing = nodeError('ERR_MODULE_NOT_FOUND', `Cannot find package '${alias}' imported from ${importer}`);
       const explained = explainModuleError(missing, importer);
       expect(explained).toContain('"compilerOptions.paths" in tsconfig.json');
@@ -59,9 +59,15 @@ describe('explainModuleError', () => {
     [new SyntaxError('Cannot use import statement outside a module'), '"type": "module"'],
     [nodeError('ERR_IMPORT_ATTRIBUTE_MISSING', 'Module "./data.json" needs an import attribute of "type: json"'), "with { type: 'json' }"],
     [nodeError('ERR_UNSUPPORTED_DIR_IMPORT', "Directory import './helpers' is not supported"), './dir/index.ts'],
-    [nodeError('ERR_UNSUPPORTED_ESM_URL_SCHEME', 'Only URLs with a scheme in: file, data, and node are supported'), 'pathToFileURL'],
+    [nodeError('ERR_UNSUPPORTED_ESM_URL_SCHEME', "Only URLs with a scheme in: file, data, and node are supported. Received protocol 'c:'"), 'pathToFileURL'],
   ])('adds an actionable ESM fix for %s', (cause, expected) => {
     expect(explainModuleError(cause, importer)).toContain(expected);
+  });
+
+  it('omits Windows pathToFileURL advice for non-drive URL schemes on POSIX', () => {
+    if (process.platform === 'win32') return;
+    const httpsImport = nodeError('ERR_UNSUPPORTED_ESM_URL_SCHEME', "Only URLs with a scheme in: file, data, and node are supported. Received protocol 'https:'");
+    expect(explainModuleError(httpsImport, importer)).toBe(httpsImport.message);
   });
 
   it('lists the subpaths a package exports and suggests the closest one', () => {

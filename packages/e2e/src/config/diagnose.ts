@@ -86,7 +86,7 @@ function moduleErrorHint(message: string, cause: unknown, importer: string): str
   if (code === 'ERR_MODULE_NOT_FOUND') {
     const missing = /Cannot find (?:package|module) '([^']+)'/.exec(message)?.[1];
     if (missing?.startsWith('#') === true) return packageImportHint(typeof specifier === 'string' ? specifier : missing, importer);
-    if (missing !== undefined && (missing.startsWith('@/') || missing.startsWith('~/'))) {
+    if (missing !== undefined && /^[@~](?:\/|$)/.test(missing)) {
       return `${missing} looks like a path alias: map it under "compilerOptions.paths" in tsconfig.json, or use a relative import`;
     }
     if (missing !== undefined && !missing.startsWith('.') && !path.isAbsolute(missing)) {
@@ -105,7 +105,10 @@ function moduleErrorHint(message: string, cause: unknown, importer: string): str
     return 'import a file directly (such as `./dir/index.ts`) instead of the directory';
   }
   if (code === 'ERR_UNSUPPORTED_ESM_URL_SCHEME') {
-    return 'on Windows, convert file paths with `pathToFileURL(filePath).href` from `node:url` before calling `import()`';
+    if (process.platform === 'win32' || /Received protocol '[a-z]:'/i.test(message)) {
+      return 'on Windows, convert file paths with `pathToFileURL(filePath).href` from `node:url` before calling `import()`';
+    }
+    return '';
   }
   const cjsHint = commonJsErrorHint(message, cause);
   if (cjsHint !== '') return cjsHint;

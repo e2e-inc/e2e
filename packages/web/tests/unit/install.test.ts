@@ -207,6 +207,7 @@ describe('installBrowsers', () => {
 
   it.each([
     ['TLS inspection', Object.assign(new Error('unable to verify the first certificate'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }), 'NODE_USE_SYSTEM_CA=1'],
+    ['expired TLS certificate', Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' }), 'check your system clock'],
     ['disk full', Object.assign(new Error('no space left'), { code: 'ENOSPC' }), 'E2E_BROWSERS_PATH'],
     ['locked cache', Object.assign(new Error('operation not permitted'), { code: 'EPERM' }), 'check write permissions'],
     ['network error without proxy', new Error('getaddrinfo ENOTFOUND'), 'E2E_DOWNLOAD_HOST'],

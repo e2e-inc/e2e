@@ -238,8 +238,11 @@ function installCauseHint(build: BrowserBuild, env: Env, cause: unknown, proxied
     cause instanceof Error ? errorCode(cause.cause) : '',
   ].join(' ');
   const cacheDir = path.dirname(build.directory);
-  if (/(?:UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|CERT_HAS_EXPIRED|ERR_TLS_CERT_ALTNAME_INVALID|unable to verify the first certificate|self-signed certificate)/i.test(details)) {
+  if (/(?:UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|unable to verify the first certificate|self-signed certificate)/i.test(details)) {
     return '; if behind a corporate proxy or TLS inspection, set NODE_USE_SYSTEM_CA=1 (or NODE_EXTRA_CA_CERTS=<ca.pem>) or set E2E_DOWNLOAD_HOST to an internal mirror';
+  }
+  if (/(?:CERT_HAS_EXPIRED|ERR_TLS_CERT_ALTNAME_INVALID)/i.test(details)) {
+    return '; check your system clock, the server TLS certificate, or the E2E_DOWNLOAD_HOST hostname';
   }
   if (/\bENOSPC\b/.test(details)) {
     return `; free disk space in ${cacheDir} or set E2E_BROWSERS_PATH to another directory`;
