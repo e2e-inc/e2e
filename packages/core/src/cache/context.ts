@@ -3,6 +3,7 @@ import { errorMessage } from '../internal/errors.ts';
 import { canonicalJson } from '../internal/ids.ts';
 import { displayPath, insideProjectRoot } from '../internal/paths.ts';
 import { processSecrets } from '../run/secrecy.ts';
+import { partialRecording } from './decide.ts';
 import { REPLAY_POLICY_VERSION } from './relocate.ts';
 import {
   buildTraceCacheKey,
@@ -70,9 +71,12 @@ export interface AgentCacheContext {
  * repair. `no-change`: the step passed but changed nothing a replay could
  * check, so there was nothing to record. `not-written`: confirmed, but the
  * store did not write it (the file store, for one, refuses a recording past
- * its size limit).
+ * its size limit). `gap` and `truncated`: the store holds the recording, but
+ * it never replays in full. A `gap` recording stops at an action that cannot
+ * replay, so later runs hand the rest of the step to the agent; a `truncated`
+ * one never replays at all.
  */
-export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'no-change' | 'not-written';
+export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'no-change' | 'not-written' | 'gap' | 'truncated';
 
 async function holdsSameFlow(store: CacheStore, keyHash: string, trace: ActionTrace): Promise<boolean> {
   const existing = await store.read(keyHash);
@@ -173,12 +177,13 @@ export async function settleStagedTraces(
         await completeProvenance(context.store, entry);
         continue;
       }
+      const partial = partialRecording(entry.trace);
       if (await holdsSameFlow(context.store, entry.keyHash, entry.trace)) {
-        tell('kept');
+        tell(partial ?? 'kept');
         continue;
       }
       const written = await writeRecording(context.store, entry, entry.trace);
-      tell(written === undefined ? 'not-written' : 'saved');
+      tell(written === undefined ? 'not-written' : partial ?? 'saved');
     } catch (cause) {
       entry.step.reportWriteFailure?.(errorMessage(cause));
       if (entry.kind === 'write' && confirmed) tell('not-written');

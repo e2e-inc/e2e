@@ -32,13 +32,21 @@ The run summary shows how often e2e reused a recording:
 
 ```text
            AI  4.1k tokens · 2 model calls · openai/gpt-6-luna-fast
-        Cache  4 replayed · 1 handed off · 1 missed · 1 not saved
+        Cache  4 replayed · 1 handed off · 1 missed · 1 not saved · 1 never replays in full
+               |web| tests/cart.e2e.ts > adds a note > agent.act "Add a note"  nothing recorded: the agent returned no valid replay checks
+               |web| tests/cart.e2e.ts > signs in > agent.act "Enter the emailed code"  recording stops at a gap: it never replays in full
 ```
 
 `not saved` counts steps that passed without writing a recording, usually
 because the agent couldn't name a check that proves the step worked.
 If the engine can't confirm whether an action took effect, e2e also leaves
 the step uncached, even when the agent finishes it successfully.
+
+`never replay in full` counts steps whose recording is `truncated` or stops
+at a `gap` ([Limits and gaps](#limits-and-gaps)).
+
+The lines under the row name each step from either count and the reason,
+up to ten.
 
 The decision executor can record a step when one visible text proves the
 result: a status, alert, or log message, a heading, or short text on an
@@ -131,6 +139,8 @@ In the JSON report, `step.cache.write` records what happened to the entry:
 | `evicted` | Deleted because the replay failed, needed repair, or wasn't confirmed before a failure. Files you edited are never evicted. |
 | `no-change` | Not saved because the step had no valid replay checks, or they were all true before the step (including steps that only touch a [cross-origin iframe](/reference/web#framelocator)). Such a step runs live on every run. |
 | `not-written` | Not saved because the cache store rejected it or failed to write it (for example, exceeding the size limit). |
+| `gap` | Saved or kept, but the recording stops at a [gap](#limits-and-gaps), so every run hands the rest of the step to the agent. |
+| `truncated` | Saved or kept, but the recording is [truncated](#limits-and-gaps) and never replays. |
 
 If a test fails partway through, e2e still saves earlier steps that a later
 passing check confirmed, such as a locator assertion, `locator.waitFor()`,

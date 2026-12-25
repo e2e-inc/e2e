@@ -85,9 +85,9 @@ steps:
     });
     const files = (await readdir(directory)).toSorted();
     expect(files).toEqual([`step-con.${'a'.repeat(16)}.replay.yaml`, `step-lpt9.${'b'.repeat(16)}.replay.yaml`]);
-    for (const file of files) {
-      expect(await readFile(path.join(directory, file), 'utf8')).toMatch(/^# Review only\. Delete this file to record again\.\n/u);
-    }
+    const [assertion, gap] = await Promise.all(files.map((file) => readFile(path.join(directory, file), 'utf8')));
+    expect(assertion).toMatch(/^# Review only\. Delete this file to record again\.\n/u);
+    expect(gap).toMatch(/^# Review only\. This recording stops at a gap and never replays in full\. Delete this file to record again\.\n/u);
   });
 
   it('spells letters that have no accent to strip, such as ł, ø and ß, in the filename', async () => {

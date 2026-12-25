@@ -31,7 +31,6 @@ import {
   formatClock,
   formatTime,
   modelsText,
-  notSavedCount,
   padTitle,
   rule,
   stateString,
@@ -45,12 +44,14 @@ import {
   tally,
   terminalColumns,
   terminalRows,
+  unsavedSteps,
   usageText,
   type AiUsage,
   type CacheTally,
   type Colors,
   type Counters,
   type ModelTally,
+  type UnsavedStep,
 } from './format.ts';
 import { leftOutTests } from './left-out.ts';
 import { ExploreView } from './list-explore.ts';
@@ -58,7 +59,7 @@ import {
   currentStep, isShownEvent, listStep, listsUnderTest, printsAtEnd, recordedSteps, stepOutcome,
   type ConfiguredModel, type FileGroup, type ListedStep, type PausedTest, type ReplayNotice, type RunningTest, type StepCall, type TestLine,
 } from './list-model.ts';
-import { fitLabel, pauseLinePrinter, replayLine, replayNotices, stepLine, stepPromptRows } from './list-steps.ts';
+import { fitLabel, pauseLinePrinter, replayLine, replayNotices, stepLine, stepPromptRows, unsavedLine } from './list-steps.ts';
 import { LiveWindow } from './live-window.ts';
 import type { TerminalProgress } from './progress.ts';
 import { repeatGroups, repeatLine, repeatSummary, type RepeatRun } from './repeats.ts';
@@ -74,6 +75,7 @@ const BADGE_COLORS = ['bgYellowBright', 'bgCyanBright', 'bgGreenBright', 'bgMage
 
 const ERROR_GLANCE_INDENT = 7;
 const SHOWN_SCREENSHOTS = 10;
+const SHOWN_UNSAVED = 10;
 
 export interface ListReporterOutput {
   write(line: string): void;
@@ -95,6 +97,7 @@ interface ResultDetails {
   readonly usage: AiUsage;
   readonly models: ModelTally;
   readonly cache: CacheTally;
+  readonly unsaved: readonly UnsavedStep[];
   readonly error: SerializedError | undefined;
   readonly videos: readonly string[];
   readonly screenshots: readonly string[];
@@ -131,11 +134,13 @@ function passingRunSteps(
 function attemptDetails(attempts: readonly AttemptRecord[], passed: boolean, configured: ConfiguredModel | undefined): ResultDetails {
   const steps = attempts.map((attempt) => attempt.steps);
   const told = attempts.findLast((attempt) => attempt.status !== 'interrupted') ?? attempts.at(-1);
+  const unsaved = unsavedSteps(passingRunSteps(attempts, passed));
   return {
     durationMs: attempts.reduce((total, attempt) => total + attempt.durationMs, 0),
     usage: stepsUsage(steps),
     models: stepsModelTally(steps),
-    cache: { ...stepsCacheTally(steps), notSaved: notSavedCount(passingRunSteps(attempts, passed)) },
+    cache: stepsCacheTally(steps, unsaved),
+    unsaved,
     error: told?.error,
     videos: videoPaths(attempts),
     screenshots: attempts.flatMap((attempt) => requestedScreenshots(attempt.steps, attempt.artifacts)),
@@ -188,11 +193,13 @@ function serialMemberDetails(group: SerialGroupRecord, testId: string, passed: b
   const own = last?.member;
   const neverRan = own === undefined || own.status === 'skipped';
   const steps = runs.map((run) => run.member?.steps ?? []);
+  const unsaved = unsavedSteps(passingRunSteps(runs.map((run) => run.member), passed));
   return {
     durationMs: runs.reduce((total, run) => total + (run.member?.durationMs ?? 0), 0),
     usage: stepsUsage(steps),
     models: stepsModelTally(steps),
-    cache: { ...stepsCacheTally(steps), notSaved: notSavedCount(passingRunSteps(runs.map((run) => run.member), passed)) },
+    cache: stepsCacheTally(steps, unsaved),
+    unsaved,
     error: own?.error ?? (neverRan ? last?.attempt.error : undefined),
     videos: videoPaths(group.attempts),
     screenshots: runs.flatMap((run) => requestedScreenshots(run.member?.steps ?? [], run.attempt.artifacts)),
@@ -300,6 +307,7 @@ export class ListReporter {
   private readonly runUsage = emptyUsage();
   private readonly runModels: ModelTally = new Map();
   private readonly runCache = emptyCacheTally();
+  private readonly unsaved: string[] = [];
   private models: string | undefined;
   private configuredModel: ConfiguredModel | undefined;
   private explore: ExploreView | undefined;
@@ -736,13 +744,14 @@ export class ListReporter {
     const group = this.group(result.test.file, result.target.name);
     const skippedAfter = failureBeforeSkip(result, (id) => this.pendingSerial.get(id)?.group);
     const id = resultId(result.test.id, result.target.name, result.agent, result.repeat);
-    const { durationMs, usage, models, cache, error, videos, screenshots, failure, screenPath, appLog, skipReason, replays, cleanupErrors } =
+    const { durationMs, usage, models, cache, unsaved, error, videos, screenshots, failure, screenPath, appLog, skipReason, replays, cleanupErrors } =
       this.detailsOf(result);
     this.screenshots.push(...screenshots);
     addUsage(this.runUsage, usage);
     addModelTally(this.runModels, models);
     addCacheTally(this.runCache, cache);
     const title = this.titledAs(result.test.titlePath.join(' > '), result.agent, result.repeat);
+    this.unsaved.push(...unsaved.map((entry) => `${this.named(group, title)}${this.separator}${unsavedLine(this.pc, entry)}`));
     const declared = projectSource(this.projectRoot, result.test.source, result.test.file);
     const declaredLine = declared?.file === result.test.file ? declared.line : undefined;
     if (this.progress !== undefined && !this.painted) this.beginTestSection();
@@ -934,7 +943,7 @@ export class ListReporter {
     }
     const cache = cacheText(pc, this.runCache);
     if (cache !== undefined) rows.push(padTitle(pc, 'Cache') + cache);
-    if (final) rows.push(...this.repeatRows());
+    if (final) rows.push(...this.unsavedRows(), ...this.repeatRows());
     const warnings = [
       ...(this.skippedFailures.length > 0 ? [`${this.skippedFailures.length} skipped after failure`] : []),
       ...(loadWarning === undefined ? [] : [loadWarning]),
@@ -971,6 +980,14 @@ export class ListReporter {
       return `${count} test${count === 1 ? '' : 's'} by ${name}`;
     }
     return counts.map(({ name, count }) => `${count} by ${name}`).join(', ');
+  }
+
+  private unsavedRows(): string[] {
+    const { pc } = this;
+    const rows = this.unsaved.slice(0, SHOWN_UNSAVED).map((line) => padTitle(pc, '') + line);
+    const rest = this.unsaved.length - rows.length;
+    if (rest > 0) rows.push(padTitle(pc, '') + pc.dim(`+${rest} more (the report has each step's cache.write)`));
+    return rows;
   }
 
   private repeatRows(): string[] {

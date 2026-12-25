@@ -98,10 +98,16 @@ describe('e2e cache ls', () => {
     expect(lines[2]).toMatch(/^tests\/signup\.e2e\.ts::signs up +web +<1m +3 +signup-signs-up\.a{16}\.replay\.yaml$/);
   });
 
-  it('marks a recording the action cap cut short', async () => {
-    await seed([{ keyHash: 'b'.repeat(64), trace: { ...trace(undefined, 2), truncated: true } }]);
+  it('marks a recording that never replays in full: one the action cap cut short and one that stops at a gap', async () => {
+    const tapped = trace(undefined, 1);
+    await seed([
+      { keyHash: 'b'.repeat(64), trace: { ...trace(undefined, 2), truncated: true } },
+      { keyHash: 'c'.repeat(64), trace: { ...tapped, actions: [...tapped.actions, { name: 'tool', summary: 'tool read_screen' }], verify: [] } },
+    ]);
     await invoke('cache', 'ls');
-    expect(written(stdoutSpy).trimEnd().split('\n')[1]).toMatch(/ 2 \(truncated\) +step\.b{16}\.replay\.yaml$/);
+    const listed = written(stdoutSpy);
+    expect(listed).toMatch(/ 2 \(truncated\) +step\.b{16}\.replay\.yaml$/m);
+    expect(listed).toMatch(/ 2 \(gap\) +step\.c{16}\.replay\.yaml$/m);
   });
 
   it('marks a recording changed by hand', async () => {

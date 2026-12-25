@@ -364,6 +364,21 @@ describe('settleStagedTraces', () => {
     expect([...writes]).toEqual([[1, 'saved'], [3, 'unconfirmed'], [4, 'unconfirmed']]);
   });
 
+  it('reports a recording that never replays in full as gap or truncated, when it is written and while the store holds it', async () => {
+    const store = memoryStore();
+    const settle = async (keyHash: string, staged: ActionTrace) => {
+      const context = contextWith(store);
+      context.staged.push({ kind: 'write', keyHash, trace: staged, step: completed(1) });
+      return (await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true })).get(1);
+    };
+    const flow = trace('flow');
+    const gap: ActionTrace = { ...flow, verify: [], actions: [...flow.actions, { name: 'tool', summary: 'tool read_screen' }] };
+    const truncated: ActionTrace = { ...flow, verify: [], truncated: true };
+    expect([await settle(KEY_A, gap), await settle(KEY_A, gap)]).toEqual(['gap', 'gap']);
+    expect([await settle(KEY_B, truncated), await settle(KEY_B, truncated)]).toEqual(['truncated', 'truncated']);
+    expect([...store.entries.keys()]).toEqual([KEY_A, KEY_B]);
+  });
+
   it('invalidates later acts when an earlier prompt or parameter changes', () => {
     const payment = (instruction: string, quantity: number) => {
       const context = contextWith(memoryStore());

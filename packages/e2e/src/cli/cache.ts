@@ -19,7 +19,7 @@ interface CacheEntrySummary {
   readonly bytes: number;
   readonly createdAt: string;
   readonly actions: number;
-  readonly truncated: boolean;
+  readonly partial: 'gap' | 'truncated' | undefined;
   readonly edited: boolean;
   readonly testId: string | undefined;
   readonly targetId: string | undefined;
@@ -85,6 +85,7 @@ async function resolveCacheDirectory(options: CacheOptions): Promise<string> {
 async function readContents(directory: string): Promise<CacheContents> {
   const { FileCacheStore, MAX_CACHE_WIRE_BYTES, storeFileKind } = await import('@e2e-dev/core/lib/cache/store');
   const { recordingTitle } = await import('@e2e-dev/core/lib/cache/recording-yaml');
+  const { partialRecording } = await import('@e2e-dev/core/lib/cache/decide');
   const store = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: false });
   const entries: CacheEntrySummary[] = [];
   const unreadable: string[] = [];
@@ -133,7 +134,7 @@ async function readContents(directory: string): Promise<CacheContents> {
       bytes: read.bytes,
       createdAt: read.entry.createdAt,
       actions: trace.actions.length,
-      truncated: trace.truncated === true,
+      partial: partialRecording(trace),
       edited: read.edited === true,
       testId: recordingTitle(trace.recordedFor),
       targetId: trace.recordedFor?.targetId,
@@ -160,7 +161,7 @@ function list(contents: CacheContents): number {
       entry.testId ?? '-',
       entry.targetId ?? '-',
       formatAge(entry.createdAt, now),
-      `${entry.actions}${entry.truncated ? ' (truncated)' : ''}`,
+      `${entry.actions}${entry.partial === undefined ? '' : ` (${entry.partial})`}`,
       `${entry.name}${entry.edited ? ' (edited)' : ''}`,
     ]);
   const header = ['TEST', 'TARGET', 'AGE', 'STEPS', 'FILE'];
