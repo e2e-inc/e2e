@@ -158,6 +158,9 @@ model reasoning or secrets). Confirmed results finish the step; an
 unconfirmed claim goes back to the model once before failing or blocking the
 step.
 
+A screen with no elements or text can't confirm a step. With
+[`vision: true`](#vision), its screenshot can.
+
 ## Gates
 
 Both gates are off by default, so the executor follows the most probable

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError, InvalidResponseDataError, LoadAPIKeyError } from 'ai';
 import { AgentError } from 'e2e/agent';
-import type { ExecutorNode } from 'e2e';
+import type { ExecutorNode, StepExecutorContext } from 'e2e';
 import { decisionExecutor } from '../src/index.ts';
-import { BUTTONS, FIELD, context, inTurn, invalidConfig, scriptedDecision, scriptedOutputs, scriptedText } from './helpers.ts';
+import { BUTTONS, FIELD, context, inTurn, invalidConfig, scriptedDecision, scriptedOutputs, scriptedText, whitePixels } from './helpers.ts';
 
 function choose(operation: string | ((call: number) => string), verdict = 'holds', targetIndex = 0) {
   return (id: string, keys: string[], call: number) => {
@@ -262,17 +262,21 @@ describe('terminal checks', () => {
       expect(requests.filter((request) => 'verdict' in request.questions)).toHaveLength(2);
     }
   });
+  const BLANK: ExecutorNode = { id: 'root', name: 'Board' };
   it.each([
-    ['holds', { status: 'passed' }, 1],
-    ['fails', { status: 'failed', errorCode: 'ACTION_FAILED' }, 1],
-    ['inconclusive', { status: 'failed', errorCode: 'ACTION_FAILED' }, 2],
-  ] as const)('judges a verify-only step from the screen without offering an operation (%s)', async (choice, expected, checks) => {
+    { name: 'holds', choice: 'holds', tree: BUTTONS, vision: false, expected: { status: 'passed' }, checks: 1 },
+    { name: 'fails', choice: 'fails', tree: BUTTONS, vision: false, expected: { status: 'failed', errorCode: 'ACTION_FAILED' }, checks: 1 },
+    { name: 'inconclusive', choice: 'inconclusive', tree: BUTTONS, vision: false, expected: { status: 'failed', errorCode: 'ACTION_FAILED' }, checks: 2 },
+    { name: 'holds on a blank page', choice: 'holds', tree: BLANK, vision: false, expected: { status: 'failed', errorCode: 'ACTION_FAILED' }, checks: 2 },
+    { name: 'holds on a screenshot of a blank tree', choice: 'holds', tree: BLANK, vision: true, expected: { status: 'passed' }, checks: 1 },
+  ] as const)('judges a verify-only step from the screen without offering an operation ($name)', async ({ choice, tree, vision, expected, checks }) => {
     const { model, requests } = scriptedDecision(() => ({ choice }));
     const fixture = context({
-      tree: BUTTONS,
+      tree,
+      observation: { pixels: whitePixels() },
       replayedPrefix: { replayedActions: ['tap button "Save"'], totalActions: 1, stopReason: 'end-mismatch' },
     });
-    const verdict = await decisionExecutor({ model }).runStep({ ...fixture.ctx, verifyOnly: true });
+    const verdict = await decisionExecutor({ model, vision }).runStep({ ...fixture.ctx, verifyOnly: true });
     expect(verdict).toMatchObject(expected);
     expect(requests.map((request) => Object.keys(request.questions))).toEqual(Array.from({ length: checks }, () => ['verdict']));
     expect(requests[0]?.questions['verdict']?.instructions).toContain('1. tap button "Save"');
@@ -590,7 +594,8 @@ describe('context', () => {
         uncertainAction: 'type Name',
       },
     });
-    await decisionExecutor({ model }).runStep(fixture.ctx);
+    const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
+    expect(verdict.summary).toBe('The screen shows the step is done after: tap button Save; tap button "Save".');
     const state = requests[0]?.state as Record<string, unknown[]> | undefined;
     const history = state?.recentActions as Record<string, unknown>[] | undefined;
     if (history === undefined) throw new Error('expected recent actions in the first request');
@@ -613,12 +618,13 @@ describe('context', () => {
         uncertainAction: 'tap button "Sign in"',
       },
     });
-    await decisionExecutor({ model }).runStep(fixture.ctx);
+    const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     const expected = [
       'tap button "password"',
       'fill secret <secret> into textbox "Password"',
       'fill secret <secret> into textbox "Token"',
     ];
+    expect(verdict.summary).toBe(`The screen shows the step is done after: ${expected.join('; ')}.`);
     const decision = requests[0]?.state as { recentActions: { action: string }[] };
     expect(decision.recentActions.slice(0, 3).map((entry) => entry.action)).toEqual(expected);
     const check = requests[1]?.questions['verdict']?.instructions ?? '';
@@ -671,42 +677,153 @@ describe('context', () => {
       { id: 'out', role: 'button', name: 'Sign out' },
     ] };
     const { model, requests } = scriptedDecision(choose('done'));
-    const fixture = context({ tree });
-    const verify = [{ role: 'status', name: 'Greeting', check: 'exact', expected: 'Welcome back, admin!' }] as const;
-    const verdict = await decisionExecutor({ model }).runStep({
-      ...fixture.ctx,
-      recordChecks(proposal) {
-        expect(proposal).toEqual([{ node: 'greeting', check: 'exact', expected: 'Welcome back, admin!' }]);
-        return verify;
-      },
-    });
-    expect(verdict.verify).toEqual(verify);
+    await decisionExecutor({ model }).runStep(context({ tree }).ctx);
     const check = requests.find((request) => 'verdict' in request.questions);
     const state = check?.state as { page: { text: string } } | undefined;
     expect(state?.page.text).toContain('Greeting text="Welcome back, admin!"');
   });
-  it('offers a heading and test ID text after live regions as recordable results', async () => {
-    const tree: ExecutorNode = { id: 'root', children: [
-      { id: 'title', role: 'heading', name: 'Your cart' },
-      { id: 'count', testId: 'cart-count', text: '1 item' },
-      { id: 'price', testId: 'cart-price', text: '$25' },
-      { id: 'hint', text: 'Free shipping over $50' },
-      { id: 'toast', role: 'status', text: 'Added to cart' },
-    ] };
-    const { model, requests } = scriptedDecision((id) => ({ choice: { operation: 'done', result: '3' }[id] ?? 'holds' }));
+  const SHOP: ExecutorNode = { id: 'root', children: [
+    { id: 'shop', role: 'heading', name: 'Shop' },
+    { id: 'add', role: 'button', name: 'Add to cart' },
+  ] };
+  const CART: ExecutorNode = { id: 'root', children: [
+    { id: 'shop', role: 'heading', name: 'Shop' },
+    { id: 'title', role: 'heading', name: 'Your cart' },
+    { id: 'count', testId: 'cart-count', text: '1 item' },
+    { id: 'price', testId: 'cart-price', text: '$25' },
+    { id: 'total', testId: 'cart-total', text: 'Total due' },
+    { id: 'hint', text: 'Free shipping over $50' },
+    { id: 'add', role: 'button', name: 'Add to cart' },
+    { id: 'toast', role: 'status', name: 'Cart', text: 'Added to cart' },
+  ] };
+  const nodeOf = (proposal: unknown): string | undefined => (proposal as readonly { node: string }[])[0]?.node;
+  async function actThenProve(before: ExecutorNode, after: ExecutorNode, picks: readonly string[], recordChecks: NonNullable<StepExecutorContext['recordChecks']>, minProbability = 0) {
+    const result = inTurn(picks, 'none');
+    const { model, requests } = scriptedDecision((id, keys, call) => {
+      if (id === 'operation') return { choice: call === 0 ? 'tap' : 'done' };
+      if (id !== 'result') return { choice: id === 'verdict' ? 'holds' : keys[0] ?? '' };
+      const pick = result();
+      if (pick === 'unavailable') throw new Error('the provider is unavailable');
+      if (!pick.endsWith('?')) return { choice: pick };
+      const choice = pick.slice(0, -1);
+      return { choice, probabilities: Object.fromEntries(keys.map((key) => [key, key === choice ? 0.5 : 0.5 / (keys.length - 1)])) };
+    });
+    const fixture = context({ tree: after });
+    fixture.observe.mockResolvedValueOnce({ revision: '0', text: '#add button', truncated: false, viewport: { width: 800, height: 600 }, tree: before });
+    const verdict = await decisionExecutor({ model, minProbability }).runStep({ ...fixture.ctx, recordChecks });
+    const offered = requests.flatMap((request) => request.questions['result'] === undefined ? [] : [request.questions['result'].criteria]);
+    const followUps = requests.filter((request) => 'result' in request.questions && !('verdict' in request.questions)).length;
+    return { verdict, offered, followUps, transcript: fixture.transcripts.join('\n') };
+  }
+  const ADDED = [{ role: 'status', name: 'Cart', check: 'exact', expected: 'Added to cart' }] as const;
+  const REJECTED = 'check 1 (exact) could describe a different action';
+  const acted = (shows: string) => `The screen shows ${shows} after: tap button "Add to cart".`;
+  it('offers text that changed during the step as a result and asks once more among the ones the harness accepts', async () => {
     const proposals: unknown[] = [];
-    await decisionExecutor({ model }).runStep({
-      ...context({ tree }).ctx,
-      recordChecks(proposal) {
-        proposals.push(proposal);
-        return 'rejected';
-      },
+    const { verdict, offered, transcript } = await actThenProve(SHOP, CART, ['3', '1'], (proposal) => {
+      proposals.push(proposal);
+      return nodeOf(proposal) === 'toast' ? ADDED : REJECTED;
     });
-    const check = requests.find((request) => 'verdict' in request.questions);
-    expect(check?.questions['result']?.criteria).toEqual({
-      1: 'Added to cart', 2: 'Your cart', 3: '1 item', none: expect.any(String),
+    expect(offered).toEqual([
+      { 1: 'Added to cart', 2: 'Your cart', 3: '1 item', 4: 'Total due', none: expect.any(String) },
+      { 1: 'Added to cart', none: expect.any(String) },
+    ]);
+    expect(proposals[0]).toEqual([{ node: 'count', check: 'exact', expected: '1 item' }]);
+    expect(verdict).toEqual({ status: 'passed', summary: acted('"Added to cart"'), verify: ADDED });
+    expect(transcript).toContain(REJECTED);
+  });
+  it('asks no second result question when the harness accepts no other text', async () => {
+    const { verdict, offered } = await actThenProve(SHOP, CART, ['3', '1'], () => REJECTED);
+    expect(offered).toHaveLength(1);
+    expect(verdict).toEqual({ status: 'passed', summary: acted('the step is done') });
+  });
+  it.each([
+    ['the picked text', SHOP, ['3'], '"1 item"'],
+    ['the first text the model was not offered', CART, [], 'the step is done'],
+  ])('ends the result question at %s once the harness keeps no checks', async (_name, before, picks, shows) => {
+    const proposals: unknown[] = [];
+    const { verdict, followUps } = await actThenProve(before, CART, picks, (proposal) => {
+      proposals.push(proposal);
+      return [];
     });
-    expect(proposals).toEqual([[{ node: 'count', check: 'exact', expected: '1 item' }]]);
+    expect(proposals).toHaveLength(1);
+    expect(followUps).toBe(0);
+    expect(verdict).toEqual({ status: 'passed', summary: acted(shows) });
+  });
+  it.each([
+    ['asks again among the texts the harness accepts', ['toast', 'count', 'total', 'shop'], [{ 1: 'Added to cart', 2: '1 item', 3: 'Total due', 4: 'Shop', none: expect.any(String) }], '"Added to cart"'],
+    ['does not ask the same question again', ['toast', 'title', 'count', 'total'], [], 'the step is done'],
+  ])('%s after a result answer below the gate', async (_name, kept, again, shows) => {
+    const { verdict, offered } = await actThenProve(SHOP, CART, ['2?', '1'], (proposal) => kept.includes(nodeOf(proposal) ?? '') ? ADDED : REJECTED, 0.6);
+    expect(offered.slice(1)).toEqual(again);
+    expect(verdict).toEqual({ status: 'passed', summary: acted(shows), ...(again.length > 0 && { verify: ADDED }) });
+  });
+  const LISTED: ExecutorNode = { id: 'root', children: [
+    { id: 'shop', role: 'heading', name: 'Shop' },
+    { id: 'title', role: 'heading', name: 'Your cart' },
+    { id: 'row', role: 'listitem', children: [{ id: 'row-name', testId: 'name', text: 'Widget' }] },
+    { id: 'summary', testId: 'summary', text: 'Widget' },
+    { id: 'add', role: 'button', name: 'Add to cart' },
+  ] };
+  const COPIES: ExecutorNode = { id: 'root', children: [
+    ...Array.from({ length: 36 }, (_, index) => ({ id: `copy-${index}`, testId: `copy-${index}`, text: `Label ${index % 12}` })),
+    { id: 'add', role: 'button', name: 'Add to cart' },
+  ] };
+  it.each([
+    ['a later element of a text once the harness rejects its first', SHOP, LISTED, ['1', '1'], ['summary', 'shop'], ['title', 'row-name', 'shop', 'summary'], { 1: 'Widget', 2: 'Shop', none: expect.any(String) }],
+    ['30 elements at most, the first of every text before any second', COPIES, COPIES, [], [], Array.from({ length: 30 }, (_, index) => `copy-${index}`), undefined],
+  ])('proposes %s among the texts the model did not pick', async (_name, before, after, picks, kept: readonly string[], proposed, asked) => {
+    const widget = [{ testId: 'summary', check: 'exact', expected: 'Widget' }] as const;
+    const proposals: unknown[] = [];
+    const { verdict, offered } = await actThenProve(before, after, picks, (proposal) => {
+      proposals.push(proposal);
+      return kept.includes(nodeOf(proposal) ?? '') ? widget : REJECTED;
+    });
+    expect(proposals.map(nodeOf)).toEqual(proposed);
+    expect(offered[1]).toEqual(asked);
+    expect(verdict.verify).toEqual(asked === undefined ? undefined : widget);
+  });
+  it('keeps a confirmed step passed when the second result question fails', async () => {
+    const { verdict } = await actThenProve(SHOP, CART, ['3', 'unavailable'], (proposal) => nodeOf(proposal) === 'toast' ? ADDED : REJECTED);
+    expect(verdict).toEqual({ status: 'passed', summary: acted('the step is done') });
+  });
+  it.each([
+    ['the node that newly shows it first', 2, '', ['state-1']],
+    ['every node in turn when the engine renumbers them', 2, '-after', ['state-0-after', 'state-1-after']],
+    ['at most 30 nodes', 40, '-after', Array.from({ length: 30 }, (_, index) => `state-${index}-after`)],
+  ])('proposes the picked text for %s', async (_name, count, renumbered, proposed) => {
+    const invoices = (suffix: string, last: string): ExecutorNode => ({ id: 'root', children: [
+      ...Array.from({ length: count }, (_, index) => ({ id: `invoice-${index}`, testId: `invoice-${index}`, children: [
+        { id: `state-${index}${suffix}`, testId: 'state', text: index === count - 1 ? last : 'Paid' },
+      ] })),
+      { id: 'pay', role: 'button', name: 'Pay' },
+    ] });
+    const paid = [{ withinTestId: `invoice-${count - 1}`, testId: 'state', check: 'exact', expected: 'Paid' }] as const;
+    const proposals: unknown[] = [];
+    const { verdict, offered, followUps } = await actThenProve(invoices('', 'Unpaid'), invoices(renumbered, 'Paid'), ['1'], (proposal) => {
+      proposals.push(proposal);
+      return nodeOf(proposal)?.startsWith(`state-${count - 1}`) ? paid : REJECTED;
+    });
+    expect(offered).toEqual([{ 1: 'Paid', none: expect.any(String) }]);
+    expect(followUps).toBe(0);
+    expect(proposals.map(nodeOf)).toEqual(proposed);
+    expect(verdict.verify).toEqual(proposed.length < 30 ? paid : undefined);
+  });
+  it('proposes up to 30 texts the model was not offered, changed and moved ones first in screen order', async () => {
+    const accounts = (active: string): ExecutorNode => ({ id: 'root', children: [
+      ...Array.from({ length: 30 }, (_, index) => ({ id: `menu-${index}`, testId: `menu-${index}`, text: `Menu ${index}` })),
+      ...['checking', 'savings'].map((account) => ({ id: account, role: 'group', name: account, testId: account, children: [
+        account === active ? { id: `${account}-badge`, testId: 'badge', text: 'Active' } : { id: `${account}-switch`, role: 'button', name: `Switch to ${account}` },
+      ] })),
+      ...Array.from({ length: 45 }, (_, index) => ({ id: `${active}-${index}`, testId: `entry-${index}`, text: `${active} entry ${index}` })),
+    ] });
+    const moved = [{ withinTestId: 'savings', testId: 'badge', check: 'exact', expected: 'Active' }] as const;
+    const entry = [{ testId: 'entry', check: 'exact', expected: 'savings entry' }] as const;
+    const { verdict, offered } = await actThenProve(accounts('checking'), accounts('savings'), ['none', '1'], (proposal) => nodeOf(proposal) === 'savings-badge' ? moved : entry);
+    const second = Object.values(offered[1] ?? {});
+    expect(second.slice(0, 2)).toEqual(['Active', 'savings entry 10']);
+    expect(second).toHaveLength(31);
+    expect(verdict).toMatchObject({ status: 'passed', verify: moved });
   });
   it('shows filled fields to the completion check even when the step cannot type', async () => {
     const tree: ExecutorNode = { id: 'root', children: [
@@ -722,17 +839,21 @@ describe('context', () => {
     const check = requests[1]?.state as { elements: { label: string; value?: string }[] };
     expect(check.elements).toContainEqual(expect.objectContaining({ label: 'Name', value: 'Ada' }));
   });
-  it('shows checked state in check target criteria', async () => {
+  it.each([
+    [0, 'milk', false, 'uncheck checkbox "Buy milk"'],
+    [1, 'dog', true, 'check checkbox "Walk the dog"'],
+  ])('shows checked state in check target criteria and names the toggle it makes (%i)', async (index, id, checked, action) => {
     const tree: ExecutorNode = { id: 'root', children: [
       { id: 'milk', role: 'checkbox', name: 'Buy milk', states: { checked: true } },
       { id: 'dog', role: 'checkbox', name: 'Walk the dog', states: { checked: false } },
     ] };
-    const { model, requests } = scriptedDecision(actOnce('check', 1));
+    const { model, requests } = scriptedDecision(actOnce('check', index));
     const fixture = context({ tree });
-    await decisionExecutor({ model }).runStep(fixture.ctx);
+    const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     const criteria = requests[1]?.questions['target']?.criteria as Record<string, unknown>;
     expect(Object.values(criteria).slice(0, 2)).toEqual(['[1] checkbox "Buy milk" checked', '[2] checkbox "Walk the dog" unchecked']);
-    expect(fixture.actions.check).toHaveBeenCalledWith({ id: 'dog' }, true);
+    expect(fixture.actions.check).toHaveBeenCalledWith({ id }, checked);
+    expect(verdict.summary).toBe(`The screen shows the step is done after: ${action}.`);
   });
   it('shows selected state in tap target criteria, so the model can tell which tab is active', async () => {
     const tree: ExecutorNode = { id: 'root', children: [
