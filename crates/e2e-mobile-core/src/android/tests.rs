@@ -317,6 +317,28 @@ fn a_screen_no_window_answers_for_is_a_failure_to_retry_and_an_empty_one_is_not(
     assert!(empty.nodes.is_empty() && !empty.truncated);
 }
 
+#[test]
+fn a_read_that_a_change_of_the_screen_tore_is_done_again_and_a_gap_that_stays_is_told() {
+    let params = SnapshotParams { interactive_only: false, max_depth: None, max_children: None };
+    for (torn, expected) in [(1, (false, 2)), (usize::MAX, (true, 2))] {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let asked = reads.clone();
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| match operation {
+                _ if operation == Operation::Tree as u8 => {
+                    let bits = if asked.fetch_add(1, Ordering::SeqCst) < torn { protocol::bits::PARTIAL } else { 0 };
+                    window_of(420, &[(bits, "android.widget.FrameLayout", "Row", [0, 0, 1080, 200])])
+                }
+                _ if operation == Operation::App as u8 => Wire::default().text("dev.app").text("App").text("1").byte(0).0,
+                _ => Vec::new(),
+            },
+        );
+        let read = session.snapshot(&params, &call(5000)).unwrap();
+        assert_eq!((read.truncated, reads.load(Ordering::SeqCst)), expected);
+    }
+}
+
 /// The opcode and the body of every request the device server got.
 type Asked = Arc<Mutex<Vec<(u8, Vec<u8>)>>>;
 

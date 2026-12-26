@@ -226,11 +226,27 @@ pub fn unanswered(tree: &Tree) -> Option<&'static str> {
     (silent || missing_active || told.is_empty() && !untold.is_empty()).then_some("no window of the device answered, so the screen is off or its app is busy")
 }
 
+/// Where the content of the screen is missing: the windows that did not answer, and the views that gave fewer children than
+/// they count. Keys and status icons that come and go say nothing about it.
+pub fn gaps(tree: &Tree) -> Vec<Gap> {
+    let content = tree.windows.iter().filter(|window| holds_content(window));
+    let of_window = |window: &Window| {
+        let views = window.nodes.iter().filter(|node| node.has(bits::PARTIAL)).map(|node| Gap::Children(window.id, node.view));
+        window.nodes.is_empty().then_some(Gap::Window(window.id)).into_iter().chain(views).collect::<Vec<_>>()
+    };
+    content.flat_map(of_window).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gap {
+    Window(i32),
+    Children(i32, u32),
+}
+
 pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_names: &HashMap<String, Option<String>>, capture_ms: f64) -> RawSnapshot {
     let app = app_of(&tree.windows);
     let mut nodes = nodes(tree, geometry);
-    let content = || tree.windows.iter().filter(|window| holds_content(window));
-    let is_whole = content().next().is_some() && content().all(|window| !window.nodes.is_empty());
+    let is_whole = tree.windows.iter().any(holds_content) && gaps(tree).is_empty();
     let mut warnings: Vec<String> = unanswered(tree).map(str::to_owned).into_iter().collect();
     if tree.content_hidden {
         warnings.push("a window on the screen forbids captures (FLAG_SECURE), so a screenshot shows it black".to_owned());
@@ -247,7 +263,7 @@ pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_n
         app_name: app.and_then(|app| app_names.get(app)?.clone()),
         app_bundle_id: app.map(str::to_owned),
         keyboard: keyboard(tree, geometry),
-        truncated: !is_whole || tree.windows.iter().flat_map(|window| &window.nodes).any(|node| node.has(bits::PARTIAL)),
+        truncated: !is_whole,
         warnings,
         capture_ms,
     }

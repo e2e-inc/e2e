@@ -140,6 +140,9 @@ fn a_tree_with_children_left_out_or_no_answer_is_truncated() {
     assert!(read(&tree(vec![partial]), false).truncated);
     let silent = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, Vec::new())]), false);
     assert!(silent.truncated && !silent.warnings.is_empty());
+    let app = window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400])]);
+    let keyboard = window(INPUT_METHOD, 2, "ime", WHOLE, vec![node(0, bits::PARTIAL, [0, 1600, 1080, 2400])]);
+    assert!(!read(&tree(vec![app, keyboard]), false).truncated, "keys that come and go are no part of the app");
 }
 
 #[test]
