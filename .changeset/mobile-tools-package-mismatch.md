@@ -2,4 +2,4 @@
 '@e2e-dev/mobile': patch
 ---
 
-Name the package to import from when `mobileTools()`, `tvTools()`, or `foldTools()` gets an engine that another package made.
+Fix the error of `mobileTools()`, `tvTools()`, and `foldTools()` for an engine that another package made. It now names the package to import from.
