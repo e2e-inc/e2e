@@ -351,6 +351,10 @@ pub fn read(elements: &[Element], viewport: ViewportSize, params: &SnapshotParam
         let secure = element.is_secure();
         let text = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
         let enabled = !element.has(trait_bit::NOT_ENABLED);
+        // All that is in a link or a heading of a web page has its trait too.
+        let is_part_of =
+            |bit: u32| open.iter().rev().skip(1).map(|(holder, ..)| &elements[*holder]).any(|holder| holder.has(bit) && holder.label.contains(&element.label));
+        let kind = if element.kind == LINK && element.has(trait_bit::STATIC_TEXT) && is_part_of(trait_bit::LINK) { STATIC_TEXT } else { element.kind };
         nodes.push(RawNode {
             subrole: text(&element.class),
             role_description: role.map(str::to_owned),
@@ -365,14 +369,14 @@ pub fn read(elements: &[Element], viewport: ViewportSize, params: &SnapshotParam
             focused: element.is_focused(),
             secure,
             hint_showing: element.shows_hint(),
-            heading: element.has(trait_bit::HEADING),
+            heading: element.has(trait_bit::HEADING) && !is_part_of(trait_bit::HEADING),
             scrollable: element.is_scroller(),
             hidden_above: above,
             hidden_below: below,
             hittable: enabled && tap.is_some(),
             on_keyboard: on_keyboard[at],
             window_id: text(&element.address).filter(|_| is_controller),
-            ..RawNode::new(nodes.len() as u32, depth, name(element.kind))
+            ..RawNode::new(nodes.len() as u32, depth, name(kind))
         });
         taps.push(tap.unwrap_or(element.frame.center()));
     }
@@ -884,6 +888,31 @@ mod tests {
     fn tap(tree: &Tree, label: &str) -> Option<Point> {
         let at = tree.nodes.iter().position(|node| node.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
         tree.nodes[at].hittable.then_some(tree.taps[at])
+    }
+
+    #[test]
+    fn the_words_of_a_link_or_a_heading_of_a_page_are_not_another_one() {
+        const TITLE: u64 = 1 << trait_bit::HEADING;
+        const WORDS: u64 = 1 << trait_bit::STATIC_TEXT;
+        const ANCHOR: u64 = 1 << trait_bit::LINK;
+        let mut elements = app();
+        elements.push(el(2, WEB_VIEW, "", [0.0, 100.0, 390.0, 600.0]));
+        for (depth, traits, label, y) in [
+            (3, TITLE, "Title", 120.0),
+            (4, TITLE | WORDS, "Title", 120.0),
+            (3, ANCHOR, "Read more", 200.0),
+            (4, ANCHOR | WORDS, "Read", 200.0),
+            (3, TITLE, "News", 300.0),
+            (4, TITLE | ANCHOR, "News", 300.0),
+            (5, TITLE | ANCHOR | WORDS, "News", 300.0),
+        ] {
+            elements.push(Element { traits, ..el(depth, element_kind(0, traits, "NSObject"), label, [20.0, y, 200.0, 30.0]) });
+        }
+        let tree = read(&elements, SCREEN, &ALL);
+        let page: Vec<_> = tree.nodes.iter().skip_while(|node| node.role != "WebView").skip(1).map(|node| (node.role.as_str(), node.heading)).collect();
+        let expected =
+            [("Other", true), ("StaticText", false), ("Link", false), ("StaticText", false), ("Other", true), ("Link", false), ("StaticText", false)];
+        assert_eq!(page, expected);
     }
 
     #[test]
