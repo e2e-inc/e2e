@@ -32,7 +32,12 @@ fn device(id: &str, backend: DeviceBackend) -> DeviceInfo {
 }
 
 impl MobileBackend for Fake {
-    fn list_devices(&self, _: &Call) -> Outcome<DeviceList> {
+    fn list_devices(&self, call: &Call) -> Outcome<DeviceList> {
+        if self.devices == ["slow"] {
+            // Its caller leaves meanwhile.
+            call.token().cancel();
+            call.check()?;
+        }
         if self.devices.is_empty() {
             return Err(DriverFailure::engine(format!("{} found no tools", backend_name(self.backend))));
         }
@@ -329,8 +334,8 @@ fn a_crash_ends_the_session_and_is_never_sent_again() {
     assert_eq!(failure.message, "call: the driver crashed: index out of range");
     assert_eq!(rig.journal.read(), ["drop"]);
     assert_eq!(code(rig.manager.run(&id, &rig.ticket(Some(&id)), |_, _| Ok(()))), DriverErrorCode::EngineFailure);
+    assert!(rig.open(SIM).is_ok(), "the device is free before the crashed session is closed");
     rig.manager.close_session(&id, &rig.ticket(Some(&id))).unwrap();
-    assert!(rig.open(SIM).is_ok());
 }
 
 #[test]
@@ -376,8 +381,9 @@ fn a_session_belongs_to_the_owner_that_used_it_last() {
     let id = rig.manager.open_session(&config(SIM), &owned(&rig, None, &worker)).unwrap().session_id;
     rig.manager.run(&id, &owned(&rig, Some(&id), &main), |_, _| Ok(())).unwrap();
     rig.manager.retire(&worker);
-    // A call the worker began before it ended comes late, and takes nothing back.
-    rig.manager.run(&id, &owned(&rig, Some(&id), &worker), |_, _| Ok(())).unwrap();
+    // A call the worker began before it ended comes late. Nobody waits for it, so it sends nothing and takes nothing back.
+    let late = rig.manager.run(&id, &owned(&rig, Some(&id), &worker), |_, _| -> Outcome<()> { panic!("it reached the device") });
+    assert_eq!(code(late), DriverErrorCode::Cancelled);
     rig.manager.retire(&worker);
     assert_eq!(rig.journal.read(), Vec::<String>::new());
     rig.manager.retire(&main);
@@ -478,10 +484,13 @@ fn a_backend_that_cannot_list_hides_no_devices_of_another() {
     let android = rig.manager.list_devices(Platform::Android, &rig.ticket(None)).unwrap();
     assert_eq!((android.devices[0].id.as_str(), &android.warnings[..]), ("apksim:demo", &["android found no tools".to_owned()][..]));
     // Nothing listed by one is no answer for the other.
-    let fake = |backend| Box::new(Fake { backend, devices: Vec::new(), journal: Journal::default() });
-    let broken =
-        SessionManager::new(Backends { android: fake(DeviceBackend::Android), apksim: fake(DeviceBackend::Apksim), ..Backends::default() }, rig.claims.clone());
-    assert_eq!(code(broken.list_devices(Platform::Android, &rig.ticket(None))), DriverErrorCode::EngineFailure);
+    let listed = |android: &[&'static str], apksim: &[&'static str]| {
+        let fake = |backend, devices: &[&'static str]| Box::new(Fake { backend, devices: devices.to_vec(), journal: Journal::default() });
+        let backends = Backends { android: fake(DeviceBackend::Android, android), apksim: fake(DeviceBackend::Apksim, apksim), ..Backends::default() };
+        SessionManager::new(backends, rig.claims.clone()).list_devices(Platform::Android, &rig.ticket(None))
+    };
+    assert_eq!(code(listed(&[], &[])), DriverErrorCode::EngineFailure);
+    assert_eq!(code(listed(&["phone"], &["slow"])), DriverErrorCode::Cancelled, "a cancel is no warning");
 }
 
 #[test]

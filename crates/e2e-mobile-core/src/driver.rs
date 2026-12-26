@@ -354,6 +354,8 @@ impl SessionManager {
                 }
             }
         }
+        // A backend's failure is a warning, and a cancel is none.
+        ticket.call.check()?;
         match refused {
             Some(failure) if list.devices.is_empty() => Err(failure),
             _ => Ok(list),
@@ -399,7 +401,7 @@ impl SessionManager {
         // Its owner may have ended while it opened, and looked for its sessions before this one was there.
         if let Some(owner) = ticket.owner.as_ref().filter(|owner| owner.is_gone()) {
             self.retire(owner);
-            return Err(DriverFailure::new(DriverErrorCode::Cancelled, format!("{}: its caller ended", call.label())));
+            return Err(caller_ended(call));
         }
         Ok(info)
     }
@@ -511,6 +513,10 @@ fn backend_name(backend: DeviceBackend) -> &'static str {
     }
 }
 
+fn caller_ended(call: &Call) -> DriverFailure {
+    DriverFailure::new(DriverErrorCode::Cancelled, format!("{}: its caller ended", call.label()))
+}
+
 fn not_open(session_id: &str) -> DriverFailure {
     DriverFailure::invalid_argument(format!("no session \"{session_id}\" is open"))
 }
@@ -529,7 +535,6 @@ fn panic_text(panic: &(dyn Any + Send)) -> &str {
 struct Slot {
     state: Mutex<SlotState>,
     freed: Condvar,
-    _claim: Claim,
 }
 
 struct SlotState {
@@ -538,6 +543,8 @@ struct SlotState {
     running: Option<&'static str>,
     life: Life,
     owner: Option<Owner>,
+    /// Gone with a session that crashed, so another can open.
+    claim: Option<Claim>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -551,7 +558,7 @@ enum Life {
 
 impl Slot {
     fn new(session: Box<dyn MobileSession>, claim: Claim, owner: Option<Owner>) -> Self {
-        Self { state: Mutex::new(SlotState { session: Some(session), running: None, life: Life::Open, owner }), freed: Condvar::new(), _claim: claim }
+        Self { state: Mutex::new(SlotState { session: Some(session), running: None, life: Life::Open, owner, claim: Some(claim) }), freed: Condvar::new() }
     }
 
     /// The last turn: calls still in line fail from here on.
@@ -584,11 +591,14 @@ impl Slot {
                 _ => failure,
             })?;
             if state.running.is_none() {
-                state.running = Some(call.label());
-                // `retire` marks an owner before it looks for its sessions, so a late call hands it none.
-                if let Some(owner) = owner.filter(|owner| !owner.is_gone()) {
+                if let Some(owner) = owner {
+                    // `retire` marks an owner before it looks for its sessions, so a late call hands it none.
+                    if owner.is_gone() {
+                        return Err(caller_ended(call));
+                    }
                     state.owner = Some(owner.clone());
                 }
+                state.running = Some(call.label());
                 return Ok(Lease { slot: self, session: state.session.take() });
             }
             state = self.freed.wait_timeout(state, call.remaining()).unwrap_or_else(PoisonError::into_inner).0;
@@ -613,6 +623,7 @@ impl Lease<'_> {
         // The driver crashed in it, so its cleanup may too.
         let session = self.session.take();
         let _ = catch_unwind(AssertUnwindSafe(|| drop(session)));
+        lock(&self.slot.state).claim = None;
     }
 }
 
