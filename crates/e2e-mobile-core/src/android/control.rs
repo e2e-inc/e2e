@@ -126,6 +126,9 @@ impl AndroidSession {
                     self.require_installed(package, call)?;
                     command.extend(["-p", package]);
                 }
+                if params.relaunch {
+                    command.extend(["-f", AFRESH]);
+                }
             }
             (None, Some(package)) => {
                 (category, component) = self.launcher_of(package, call)?;

@@ -188,7 +188,8 @@ export type AppOpenParams = {
  */
 bundleId?: string,
 /**
- * A link to open in the app.
+ * A link to open in the app. It is what starts one that does not run, unless iOS would open the link elsewhere or the app
+ * needs arguments, which a link cannot carry there.
  */
 url?: string,
 /**

@@ -357,7 +357,8 @@ pub struct AppOpenParams {
     /// May be left out only with a `url`, which Android then opens in the app that handles it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
-    /// A link to open in the app.
+    /// A link to open in the app. It is what starts one that does not run, unless iOS would open the link elsewhere or the app
+    /// needs arguments, which a link cannot carry there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// Ends a running copy first. Without it, a running app comes to the front as it is.

@@ -185,8 +185,12 @@ fn front(package: &str, pid: i32, home: bool) -> Vec<u8> {
 fn shows_after_a_start(locked: bool, shown: impl Fn(usize) -> Vec<u8> + Send + Sync + 'static) -> (FakeAdb, AndroidSession) {
     let looks = AtomicUsize::new(0);
     let service = |asked: &str, stream: &mut TcpStream| {
-        let start = words(asked).is_some_and(|command| command.starts_with("package resolve-activity"));
-        start && stream.write_all(b"dev.app/.Main").is_ok()
+        let answer: &[u8] = match words(asked) {
+            Some(command) if command.starts_with("package resolve-activity") => b"dev.app/.Main",
+            Some(command) if command.starts_with("package path") => b"package:/data/app/dev.app/base.apk",
+            _ => return false,
+        };
+        stream.write_all(answer).is_ok()
     };
     phone(service, move |operation, _| match operation {
         value if value == Operation::Foreground as u8 => shown(looks.fetch_add(1, Ordering::SeqCst)),
@@ -219,6 +223,17 @@ fn a_locked_screen_refuses_an_app_relaunch_before_stopping_the_app() {
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, false));
     assert!(failure.hint.is_some_and(|hint| hint.contains("unlock")));
     assert!(commands(&adb).iter().all(|command| !command.starts_with("activity force-stop ") && !command.starts_with("activity start-activity ")));
+}
+
+/// An app builds its screens from the link it starts with, so the link has to be what starts it.
+#[test]
+fn a_relaunch_on_a_link_starts_the_app_with_that_link_alone() {
+    let (adb, mut session) = shows_after_a_start(false, |_| front("dev.app", 7, false));
+    session.open_app(&AppOpenParams { url: Some("app://orders/42".into()), ..relaunch() }, &call(5000)).unwrap();
+    let sent: Vec<_> =
+        commands(&adb).into_iter().filter(|command| command.starts_with("activity force-stop ") || command.starts_with("activity start-activity ")).collect();
+    let link = "activity start-activity -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d app://orders/42 -p dev.app -f 0x10208000";
+    assert!(matches!(sent.as_slice(), [stop, start] if stop.starts_with("activity force-stop ") && start == link), "{sent:?}");
 }
 
 #[test]

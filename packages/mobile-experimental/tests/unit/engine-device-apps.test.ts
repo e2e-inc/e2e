@@ -107,10 +107,7 @@ describe('context apps and settings', () => {
 
     before = await change(null);
     await navigatorFor(h)('myapp://orders/42');
-    expect(h.fake.sent(before)).toEqual([
-      opening(SETTINGS_ID, { relaunch: false, arguments: ['-Mode', 'audit'] }),
-      opening(SETTINGS_ID, { relaunch: false, url: 'myapp://orders/42' }),
-    ]);
+    expect(h.fake.sent(before)).toEqual([opening(SETTINGS_ID, { relaunch: false, arguments: ['-Mode', 'audit'], url: 'myapp://orders/42' })]);
 
     before = h.fake.calls.length;
     await handle.openApp!(undefined, operation());
