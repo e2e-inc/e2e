@@ -25,6 +25,14 @@ const IDENTITY_FIELDS: readonly DescriptorField[] = ['role', 'name', 'testId', '
 
 const IDENTITY_FIELDS_WITH_TEXT: readonly DescriptorField[] = [...IDENTITY_FIELDS, 'text'];
 
+function identityFields(recorded: TraceTargetDescriptor): readonly DescriptorField[] {
+  return recorded.testId === undefined && recorded.name === undefined ? IDENTITY_FIELDS_WITH_TEXT : IDENTITY_FIELDS;
+}
+
+export function relocatesByText(descriptor: TraceTargetDescriptor): boolean {
+  return descriptorTiers(descriptor).some((tier) => identityFields(tier.descriptor).includes('text'));
+}
+
 function isAnonymous(descriptor: TraceTargetDescriptor): boolean {
   return (
     descriptor.testId === undefined &&
@@ -296,7 +304,7 @@ function tierMatches(tier: DescriptorTier, nodes: ReadonlyMap<string, RedactedNo
   }
   const equal = isAnonymous(recorded) ? fieldsIdentical : fieldsEqual;
   const byId = isIdTarget(recorded);
-  const fields = recorded.testId === undefined && recorded.name === undefined ? IDENTITY_FIELDS_WITH_TEXT : IDENTITY_FIELDS;
+  const fields = identityFields(recorded);
   const scope = recorded.withinTestId;
   const containers = scope === undefined ? [] : candidates.filter((candidate) => candidate.descriptor.testId === scope);
   if (scope !== undefined && containers.length !== 1) return [];

@@ -120,7 +120,10 @@ export function createAgentFixture(runtime: AgentContext): Agent {
 
   const judgmentParams = (params: AgentParams | undefined, api: string) => {
     const { projected, templates } = validateParams(params, api, runtime.config);
-    return projected === undefined ? { params: undefined, templates } : redactParams(projected, templates, runtime.redact, api);
+    if (projected === undefined) return { params: undefined, templates };
+    const redacted = redactParams(projected, templates, runtime.redact, api);
+    for (const { value } of redacted.templates) runtime.cache?.freshInputs.add(value);
+    return redacted;
   };
 
   const agent: Agent = {

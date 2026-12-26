@@ -86,8 +86,9 @@ export interface StepCacheInfo {
    */
   derived?: DerivedReason;
   /**
-   * `param-collision` when a fresh input overlaps another param or the
-   * step cannot be replayed with the input bound only to field fills.
+   * `param-collision` when a fresh input overlaps another param, the step
+   * cannot be replayed with the input bound only to field fills, or the
+   * step repeats a fresh input that an earlier step passed.
    */
   notRecorded?: 'param-collision';
   replayedActions: number;

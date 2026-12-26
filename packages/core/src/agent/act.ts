@@ -235,6 +235,7 @@ class ActDispatch {
             maxActions: this.accounting.maxActions,
             step,
           });
+    for (const { value } of spec.templates) runtime.cache?.freshInputs.add(value);
   }
 
   context(): StepExecutorContext {

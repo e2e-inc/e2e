@@ -59,6 +59,7 @@ export interface AgentCacheContext {
     agent: CacheAgentIdentity,
   ): ClaimedKey;
   settledAlerts?: readonly RedactedNode[] | undefined;
+  readonly freshInputs: Set<string>;
   readonly staged: StagedTrace[];
 }
 
@@ -196,6 +197,7 @@ export function createAgentCacheContext(options: {
   readonly replay?: boolean;
   readonly recordings?: StoredRecordings | undefined;
   readonly actor?: string | undefined;
+  readonly freshInputs?: Set<string> | undefined;
 }): AgentCacheContext | undefined {
   if (options.cache.mode === 'off') return undefined;
   const strict = options.cache.strict !== false;
@@ -258,6 +260,7 @@ export function createAgentCacheContext(options: {
       };
     },
     staged: [],
+    freshInputs: options.freshInputs ?? new Set(),
   };
 }
 

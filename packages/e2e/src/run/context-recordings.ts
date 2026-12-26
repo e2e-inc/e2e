@@ -4,10 +4,11 @@ import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext, type AttemptSettlement, type CacheWrite } from '@e2e-dev/core/lib/cache/context';
 
-type AttemptCacheIdentity = Omit<Parameters<typeof createAgentCacheContext>[0], 'actor'>;
+type AttemptCacheIdentity = Omit<Parameters<typeof createAgentCacheContext>[0], 'actor' | 'freshInputs'>;
 
 export class ContextRecordings {
   private readonly held: AgentCacheContext[] = [];
+  private readonly freshInputs = new Set<string>();
 
   constructor(private readonly identity: AttemptCacheIdentity) {}
 
@@ -21,7 +22,7 @@ export class ContextRecordings {
         destination: resolved.appIdentity,
       }),
     };
-    const cache = createAgentCacheContext({ ...this.identity, target, actor: key });
+    const cache = createAgentCacheContext({ ...this.identity, target, actor: key, freshInputs: this.freshInputs });
     if (cache !== undefined) this.held.push(cache);
     return cache;
   }

@@ -5,7 +5,9 @@ import type { RedactedNode } from '../agent/observation.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
 import { normalizeText } from '../internal/text.ts';
 import type { JsonValue } from '../types.ts';
-import { each, MAX_TRACE_INPUT_CHARS, type ActionTrace } from './trace.ts';
+import { jsonWords } from './tool-call.ts';
+import { relocatesByText } from './relocate.ts';
+import { each, MAX_TRACE_INPUT_CHARS, type ActionTrace, type TraceTargetDescriptor } from './trace.ts';
 
 export interface ParamTemplate {
   readonly pointer: string;
@@ -220,13 +222,16 @@ function bindingFailure(trace: ActionTrace, { templates, params, instruction }: 
   return inputs.size === used.size ? undefined : missing;
 }
 
-function inputMatcher(templates: readonly ParamTemplate[]): (text: string | undefined) => boolean {
+function inputMatcher(
+  templates: readonly ParamTemplate[],
+  holds = (text: string, form: string): boolean => text.includes(form),
+): (text: string | undefined) => boolean {
   const fold = (text: string) => text.normalize('NFC').toLowerCase();
   const variants = spellings(templates).map(({ text }) => fold(text));
   return (text) => {
     if (text === undefined) return false;
     const literal = fold(text);
-    return variants.some((form) => literal.includes(form));
+    return variants.some((form) => holds(literal, form));
   };
 }
 
@@ -255,6 +260,26 @@ function mapResult(trace: ActionTrace, map: (text: string) => string | undefined
   });
   if (!actions || !verify || !readChecks(verify, { checkCredentials })) return undefined;
   return { ...trace, actions, verify, ...(endPath === undefined ? {} : { endPath }) };
+}
+
+function relocatedBy({ selector: _selector, ...target }: TraceTargetDescriptor): object {
+  const { text: _text, ...named } = target;
+  return relocatesByText(target) ? target : named;
+}
+
+export function repeatsInput(trace: ActionTrace, fresh: Iterable<string>, { templates, instruction, params }: StepInputs): boolean {
+  const keyed = [instruction, ...literalLeaves(params, templates).map(({ value }) => value)];
+  const foreign = [...fresh].map((value) => ({ pointer: '', value })).filter((input) => !keyed.some(inputMatcher([input], hasWord)));
+  const inText = inputMatcher(foreign);
+  const inToolInput = (word: string | number): boolean => (typeof word === 'string' ? inText(word) : foreign.some(({ value }) => value === String(word)));
+  const quotes = (value: unknown, key?: string): boolean => {
+    if (typeof value === 'string') return withinParts(value).some(inText);
+    if (typeof value !== 'object' || value === null) return false;
+    const read = key === 'target' || key === 'destination' ? relocatedBy(value) : value;
+    return Object.entries(read).some(([name, field]) => quotes(field, name));
+  };
+  return trace.verify.some((check) => quotes(check)) || trace.actions.some(({ onPath: _onPath, alertDigest: _alertDigest, summary: _summary, ...action }) =>
+    action.name === 'callTool' ? [...jsonWords(action.input, { keys: true })].some(inToolInput) : quotes(action));
 }
 
 export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: ReadonlyMap<string, RedactedNode>): BindingResult {

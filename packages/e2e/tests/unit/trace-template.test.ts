@@ -7,6 +7,7 @@ import {
   expandText,
   expandTrace,
   paramPointer,
+  repeatsInput,
   templateParams,
   templatesCollide,
   templateText,
@@ -14,6 +15,7 @@ import {
   type ParamTemplate,
 } from '@e2e-dev/core/lib/cache/template';
 import type { ActionTrace } from '@e2e-dev/core/lib/cache/trace';
+import type { JsonValue } from '@e2e-dev/core/lib/types';
 import { unique } from '@e2e-dev/core/lib/params';
 import { redacted } from '../helpers/redacted.ts';
 
@@ -325,5 +327,50 @@ describe('templateTrace and expandTrace', () => {
 
   it('refuses a placeholder whose encoding it does not know', () => {
     expect(expandText('/x/{{param:/name|base64}}', values(name('Acme')))).toBeUndefined();
+  });
+});
+
+describe('repeatsInput', () => {
+  it('finds an earlier unique() value only where a replay would act on it or check it, unless the step is keyed by it', () => {
+    const page = '/companies/e2e-101-company';
+    const tap = (name: string) => ({ name: 'tap', summary: `tap button "${name}"`, target: { role: 'button', name } }) as const;
+    const later = (overrides: Partial<ActionTrace> = {}): ActionTrace => ({
+      actions: [tap('Archive')],
+      executor: { name: 'test' },
+      summary: 'archived',
+      verify: [{ role: 'status', check: 'exact', expected: 'Archived' }],
+      ...overrides,
+    });
+    const step = { instruction: 'Archive the company', params: undefined, templates: [] };
+    const repeats = (recorded: ActionTrace, inputs: Partial<Parameters<typeof repeatsInput>[2]> = {}, earlier = ['E2E 101 Company']) =>
+      repeatsInput(recorded, earlier, { ...step, ...inputs });
+
+    const archive = { name: 'tap', summary: 'tap button "Archive" in "E2E 101 Company"', target: { role: 'button', actionLabel: 'Archive', testId: 'archive' }, onPath: page } as const;
+    expect(repeats(later({ startPath: page, endPath: page, actions: [archive] }))).toBe(false);
+    expect(repeats(later({ actions: [{ name: 'navigate', summary: 'open the company', url: page }] }))).toBe(true);
+    expect(repeats(later({ verify: [{ role: 'heading', check: 'exact', expected: 'E2E 101 Company' }] }))).toBe(true);
+
+    const opened = later({ actions: [tap('Open E2E 101 Company')] });
+    expect([{}, { instruction: 'Open E2E 101 Company' }, { params: { company: 'E2E 101 Company' } }].map((inputs) => repeats(opened, inputs))).toEqual([true, false, false]);
+    expect(repeats(later({ actions: [tap('Ted')] }), { instruction: 'Open the contact you just created' }, ['Ted'])).toBe(true);
+
+    const cell = { role: 'cell', text: 'E2E 101 Company' };
+    const menu = { role: 'button', name: 'Account menu', text: 'E2E 101 Company', testId: 'account' };
+    const targets = [cell, { ...cell, testId: 'company-17' }, menu, { role: 'button', name: 'Save', selector: '#e2e-101-company' }];
+    expect(targets.map((target) => repeats(later({ actions: [{ ...tap('Save'), target }] })))).toEqual([true, true, false, false]);
+    expect(repeats(later({ actions: [{ name: 'drag', summary: 'drag the logo', target: { role: 'img', name: 'Logo' }, destination: menu }] }))).toBe(false);
+    const row = { role: 'button', name: 'Open', within: JSON.stringify(['Edit', 'E2E "Acme" 101']) };
+    expect(repeats(later({ actions: [{ ...tap('Open'), target: row }] }), {}, ['E2E "Acme" 101'])).toBe(true);
+
+    const invite = later({ actions: [{ name: 'type', summary: 'type param "/email"', target: { role: 'textbox', name: 'Invite to acme-101' }, value: { param: '/email' } }] });
+    const email = { params: { email: 'acme-101@example.com' }, templates: [{ pointer: '/email', value: 'acme-101@example.com' }] };
+    expect(repeats(invite, email, ['acme-101'])).toBe(true);
+
+    const call = (input: JsonValue): ActionTrace =>
+      later({ actions: [{ name: 'callTool', summary: 'tool accounts', tool: 'accounts', input, outputDigest: '101'.padEnd(64, 'a') }] });
+    const point = later({
+      actions: [{ name: 'tapAt', summary: 'tap the point (101, 40)', point: { x: 101, y: 40 }, viewport: { width: 1280, height: 720 }, alertDigest: '101'.padEnd(64, 'b') }],
+    });
+    expect([call({ id: 101 }), call({ open: { 101: true } }), call({ id: 1101 }), point].map((recorded) => repeats(recorded, {}, ['101']))).toEqual([true, true, false, false]);
   });
 });

@@ -114,6 +114,7 @@ function cachedTrace(trace: ActionTrace): AgentCacheContext {
     strict: { advice: 're-record', recordAdvice: 'record' },
     claimKey: () => claim,
     staged: [],
+    freshInputs: new Set(),
   };
 }
 
