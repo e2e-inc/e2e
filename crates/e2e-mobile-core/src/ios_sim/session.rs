@@ -32,6 +32,10 @@ const AT_REST: Duration = Duration::from_millis(100);
 /// How long an aimed touch waits for motion on the screen to end, when the element itself holds still.
 const MOTION_LIMIT: Duration = Duration::from_millis(400);
 
+/// How long an aimed touch waits for a view controller to come or go. UIKit's own take about half a second, and one that never
+/// ends must not hold up a test.
+const TRANSITION: Duration = Duration::from_secs(3);
+
 /// How long a list may coast on after a fling. A touch meanwhile only stops it, and WebKit reports where its elements are
 /// too seldom to tell from that whether they move.
 const COAST: Duration = Duration::from_millis(3000);
@@ -560,6 +564,7 @@ impl State {
     fn locate(&mut self, target: &NodeTarget, orientation: Orientation, call: &Call) -> Outcome<Option<(Point, Look)>> {
         const ALL: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None };
         let viewport = self.viewport(orientation);
+        let started = Instant::now();
         let (mut last, mut tap, mut turned) = (None, None, false);
         let mut missing: Option<Instant> = None;
         let in_motion = self.in_motion.take();
@@ -576,6 +581,9 @@ impl State {
             turned = look.orientation != orientation;
             if turned {
                 return Err(DriverFailure::engine("the device turned"));
+            }
+            if tree::drops_touches(&look.list) && started.elapsed() < TRANSITION {
+                return Ok(None);
             }
             let tree = tree::read(&look.list, viewport, &ALL);
             let found = target.find(&tree.nodes);

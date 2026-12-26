@@ -96,6 +96,10 @@ const MORPH: &str = "_UIMagicMorphView";
 /// The strip above the keys that holds the suggestions. It takes every touch, also while an iPad has nothing to put in it.
 /// iOS gives it either name: its own, or the one of the property that holds it.
 const ASSISTANT: [&str; 2] = ["SystemInputAssistantView", "inputAssistantView"];
+/// Holds the bar of a tab bar controller.
+const TABS: &str = "_UITabContainerView";
+/// Dims the view controller that another one is pushed over, or taken from.
+const PUSHED: &str = "_UIParallaxDimmingView";
 
 /// A bar taller than this share of the screen is a container of floating ones, and hides nothing by itself.
 const TALLEST_BAR: f64 = 0.4;
@@ -125,6 +129,8 @@ pub struct Element {
     pub placeholder: String,
     /// The same for as long as the element lives. Empty when the system does not say.
     pub address: String,
+    /// The app is on the way from one view controller to another.
+    pub in_transition: bool,
 }
 
 impl Element {
@@ -242,6 +248,20 @@ pub fn only_authenticates(springboard: &[Element]) -> bool {
     let Some(at) = springboard.iter().position(|element| element.identifier == "authentication_ui") else { return false };
     let depth = springboard[at].depth;
     !springboard[at + 1..].iter().take_while(|element| element.depth > depth).any(|element| matches!(element.kind, kind::BUTTON | kind::ALERT))
+}
+
+/// Whether UIKit drops touches: from when it presents or pushes a view controller, or takes it away, until that is done. That
+/// takes about half a second, and the elements are where they end up all the while. What a tab bar switches to takes touches
+/// at once, though it is as long on its way.
+pub fn drops_touches(elements: &[Element]) -> bool {
+    let has = |class: &str| elements.iter().any(|element| element.class == class);
+    elements.first().is_some_and(|app| app.in_transition) && (!has(TABS) || has(PUSHED) || presents(elements))
+}
+
+/// Whether some window shows a view controller over its first one.
+fn presents(elements: &[Element]) -> bool {
+    let mut windows = elements.chunk_by(|_, next| next.kind != WINDOW);
+    windows.any(|window| window.iter().filter(|element| element.class == PRESENTATION && element.depth == window[0].depth + 1).count() > 1)
 }
 
 /// Whether there is a text field of a web page at the point.
@@ -1109,6 +1129,20 @@ mod tests {
         // A tab bar controller holds the screen of its tab in a view of the same class, after the bar.
         let tabs = [el(2, OTHER, "", full), el(3, BUTTON, "Sign out", [0.0, 791.0, 402.0, 83.0]), of(PRESENTATION, el(3, OTHER, "", full))];
         assert!(hittable(&[app().as_slice(), &tabs].concat()));
+    }
+
+    #[test]
+    fn touches_are_dropped_while_a_view_controller_comes_or_goes_but_not_while_a_tab_does() {
+        let part = |depth, class: &str| Element { class: class.into(), in_transition: true, ..el(depth, OTHER, "", [0.0, 0.0, 1032.0, 1376.0]) };
+        let window = || Element { class: "UIWindow".into(), ..part(1, "") };
+        let app = |parts: Vec<Element>| [vec![part(0, "UIApplication"), Element { kind: WINDOW, ..window() }, part(2, PRESENTATION)], parts].concat();
+        let switches = || vec![part(6, TABS), part(6, PRESENTATION), part(7, "UINavigationTransitionView")];
+        assert!(!drops_touches(&app(switches())));
+        assert!(drops_touches(&app([switches(), vec![part(8, PUSHED)]].concat())), "pushed in a tab");
+        assert!(drops_touches(&app([switches(), vec![part(2, PRESENTATION)]].concat())), "presented over the tabs");
+        assert!(drops_touches(&app(vec![])), "no tabs");
+        let settled: Vec<_> = app(vec![part(2, PRESENTATION)]).into_iter().map(|part| Element { in_transition: false, ..part }).collect();
+        assert!(!drops_touches(&settled));
     }
 
     /// Frames and classes of a popover on an iPad, on iOS 26.5.

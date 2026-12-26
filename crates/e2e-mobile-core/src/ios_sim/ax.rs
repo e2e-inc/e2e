@@ -39,11 +39,13 @@ mod attribute {
     pub const CHILDREN: i64 = 5001;
     pub const BASE_TYPE: i64 = 5004;
     pub const IDENTIFIER: i64 = 5019;
+    /// Whether the app presents, pushes, or switches to a view controller, or goes back from one. Every element says the same.
+    pub const IN_TRANSITION: i64 = 5028;
     pub const PLACEHOLDER: i64 = 5043;
     /// Where the element is in the app's memory, which tells it from another that looks the same.
     pub const ADDRESS: i64 = 5046;
     pub const AUTOMATION_TYPE: i64 = 5058;
-    pub const ALL: [i64; 10] = [ADDRESS, AUTOMATION_TYPE, BASE_TYPE, LABEL, VALUE, IDENTIFIER, FRAME, ACTIVATION_POINT, TRAITS, PLACEHOLDER];
+    pub const ALL: [i64; 11] = [ADDRESS, AUTOMATION_TYPE, BASE_TYPE, LABEL, VALUE, IDENTIFIER, FRAME, ACTIVATION_POINT, TRAITS, PLACEHOLDER, IN_TRANSITION];
 }
 
 /// UIKit builds an element for every row of a table, on screen or not, so a very long list needs an end.
@@ -426,6 +428,7 @@ fn element(attributes: &Dict, depth: u32) -> Element {
         value: read(attribute::VALUE),
         placeholder: read(attribute::PLACEHOLDER),
         address: read(attribute::ADDRESS),
+        in_transition: get(attribute::IN_TRANSITION).is_some_and(|value| whole(&value) == 1),
     }
 }
 
