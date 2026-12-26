@@ -230,6 +230,12 @@ describe('prepare', () => {
     expect(driven((await h.prepare({ demand: 4 })).resources)).toEqual(['R58M12ABCDE', '1A2B3C4D', '5E6F7A8B', 'emulator-5554']);
   });
 
+  it('knows an iPhone that is reserved for this run by its UDID in either case', async () => {
+    const h = harness({ device: 'iPhone 17' });
+    h.fake.list({ id: '00008150-001A2B3C4D5E6F70', name: 'iPhone 17', kind: 'device' });
+    await expect(h.prepare({ reservedResources: ['00008150-001a2b3c4d5e6f70'] })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
   it('lists no devices for a target that names its device by simulator UDID or emulator serial', async () => {
     for (const [device, platform] of [['emulator-5556', 'android'], [HELD_UDID, 'ios']] as const) {
       const h = harness({ device, platform });
@@ -273,6 +279,23 @@ describe('prepare', () => {
     booted.resolve();
     expect(await refused).toMatchObject({ cause: { code: 'CANCELLED' }, reserved: [] });
   });
+
+  it('lets go of a device whose reservation ends after the run was cancelled', async () => {
+    const h = harness({ device: 'A' });
+    h.fake.list('A');
+    const [asked, answered] = [deferred(), deferred()];
+    h.fake.respond('reserveDevice', () => {
+      asked.resolve();
+      return answered.promise;
+    });
+    const cancel = new AbortController();
+    const refused = h.prepare({ signal: cancel.signal }).catch((cause: unknown) => ({ cause, reserved: [...h.fake.reserved] }));
+    await asked.promise;
+    cancel.abort();
+    answered.resolve();
+    expect(await refused).toMatchObject({ cause: { code: 'CANCELLED' }, reserved: [] });
+    expect(h.fake.methods()).not.toContain('bootDevice');
+  });
 });
 
 describe('a device another session holds', () => {
@@ -295,7 +318,7 @@ describe('a device another session holds', () => {
     await expect(h.prepare()).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       retryable: false,
-      message: expect.stringMatching(/another session drives the device B; no other ios device in the pool is free: boot another one, close the session that holds it, or name a free one/),
+      message: expect.stringMatching(/another session drives the device B; no other ios device in the pool is free: boot another one, end the run or session that holds it, or name a free one/),
     });
     await expect(h.prepare({ overrides: { device: 'A' } })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('another session drives the device A') });
   });

@@ -160,13 +160,8 @@ impl MobileBackend for Android {
         })?;
         let described = describe_all(&server, &listed, call);
         let running = described.into_iter().find(|device| device.kind != DeviceKind::Device && device.name == avd.name.replace('_', " "));
-        // One that someone else just started is offline, and only its console knows its name. Android runs no second one.
-        let starting = || {
-            listed
-                .iter()
-                .find(|device| !device.is_ready() && emulator::avd_of(&device.serial, call).as_ref() == Some(&avd.name))
-                .map(|device| device.serial.clone())
-        };
+        // While one starts, only its console knows its name. Android runs no second one.
+        let starting = || listed.iter().find(|device| emulator::avd_of(&device.serial, call).as_ref() == Some(&avd.name)).map(|device| device.serial.clone());
         match running.map(|device| device.id).or_else(starting) {
             Some(serial) => emulator::wait_until_booted(&server, &serial, None, call),
             None => emulator::boot(&server, &avd.name, call),

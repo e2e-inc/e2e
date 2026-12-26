@@ -110,14 +110,15 @@ export declare function pressRemote(sessionId: string, key: RemoteKey, call: Cal
 /** The text on the clipboard; empty when it holds none. */
 export declare function readClipboard(sessionId: string, call: CallOptions): Promise<Envelope<string>>
 
-/** Ends the hold that `reserveDevice` began in this process. */
+/** Ends the hold that `reserveDevice` began on this thread. */
 export declare function releaseDevice(platform: Platform, deviceId: string): Envelope<null>
 
 /**
  * Holds a device for this process until `releaseDevice`, over every process on this machine and before it is booted.
- * Fails with `DEVICE_BUSY` when another run or session has it. Sessions of this run open on it as before.
+ * Fails with `DEVICE_BUSY` when another run or session has it. Sessions of this run open on it as before. `bootedFrom` is
+ * the virtual device this thread holds and booted the emulator from, whose hold moves to the emulator.
  */
-export declare function reserveDevice(platform: Platform, deviceId: string): Envelope<null>
+export declare function reserveDevice(platform: Platform, deviceId: string, bootedFrom: string | null, call: CallOptions): Promise<Envelope<null>>
 
 /** Captures the screen. */
 export declare function screenshot(sessionId: string, params: ScreenshotParams, call: CallOptions): Promise<Envelope<ScreenshotImage>>

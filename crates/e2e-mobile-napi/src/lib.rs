@@ -92,17 +92,25 @@ pub fn boot_device<'env>(env: &'env Env, platform: Value, device_id: String, cal
 }
 
 /// Holds a device for this process until `releaseDevice`, over every process on this machine and before it is booted.
-/// Fails with `DEVICE_BUSY` when another run or session has it. Sessions of this run open on it as before.
-#[napi(ts_args_type = "platform: Platform, deviceId: string", ts_return_type = "Envelope<null>")]
-pub fn reserve_device(env: &Env, platform: Value, device_id: String) -> Result<Value> {
-    let owner = owner(env)?;
-    Ok(envelope(read("reserveDevice", platform).and_then(|platform| SESSIONS.reserve_device(platform, &device_id, &owner))))
+/// Fails with `DEVICE_BUSY` when another run or session has it. Sessions of this run open on it as before. `bootedFrom` is
+/// the virtual device this thread holds and booted the emulator from, whose hold moves to the emulator.
+#[napi(ts_args_type = "platform: Platform, deviceId: string, bootedFrom: string | null, call: CallOptions", ts_return_type = "Promise<Envelope<null>>")]
+pub fn reserve_device<'env>(
+    env: &'env Env,
+    platform: Value,
+    device_id: String,
+    booted_from: Option<String>,
+    call: CallOptions,
+) -> Result<PromiseRaw<'env, Value>> {
+    let work = move |ticket: &Ticket| SESSIONS.reserve_device(read("reserveDevice", platform)?, &device_id, booted_from.as_deref(), ticket);
+    spawn(env, answer(begin(env, "reserveDevice", None, &call), work))
 }
 
-/// Ends the hold that `reserveDevice` began in this process.
+/// Ends the hold that `reserveDevice` began on this thread.
 #[napi(ts_args_type = "platform: Platform, deviceId: string", ts_return_type = "Envelope<null>")]
-pub fn release_device(platform: Value, device_id: String) -> Value {
-    envelope(read("releaseDevice", platform).map(|platform| SESSIONS.release_device(platform, &device_id)))
+pub fn release_device(env: &Env, platform: Value, device_id: String) -> Result<Value> {
+    let owner = owner(env)?;
+    Ok(envelope(read("releaseDevice", platform).map(|platform| SESSIONS.release_device(platform, &device_id, &owner))))
 }
 
 /// What this machine, and the device when one is named, need before a session can open.

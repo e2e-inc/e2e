@@ -6,6 +6,7 @@ const LONG: Duration = Duration::from_secs(60);
 
 const SIM: &str = "8A1B2C3D-0000-4000-8000-00000000000F";
 const AVD: &str = "Pixel_9";
+const EMULATOR: &str = "emulator-5554";
 
 /// What the fake devices saw, in order.
 #[derive(Clone, Default)]
@@ -285,7 +286,8 @@ fn a_reserved_device_stays_with_its_run_between_the_sessions_of_its_workers() {
     let rig = rig();
     let (run, worker, other) = (rig.other_process(), &rig.manager, rig.other_process());
     let main = Owner::default();
-    let reserve = |manager: &SessionManager, id: &str| manager.reserve_device(Platform::Ios, id, &main).map_err(|failure| failure.code);
+    let reserve =
+        |manager: &SessionManager, id: &str| manager.reserve_device(Platform::Ios, id, None, &owned(&rig, None, &main)).map_err(|failure| failure.code);
     reserve(&run, SIM).unwrap();
     for _ in 0..2 {
         let session = rig.open(SIM).unwrap();
@@ -294,26 +296,43 @@ fn a_reserved_device_stays_with_its_run_between_the_sessions_of_its_workers() {
     }
     // The run ends while a worker of it does not.
     let orphan = rig.open(SIM).unwrap();
-    run.release_device(Platform::Ios, SIM);
+    run.release_device(Platform::Ios, SIM, &main);
     assert_eq!(reserve(&other, SIM), Err(DriverErrorCode::DeviceBusy));
     worker.close_session(&orphan, &rig.ticket(Some(&orphan))).unwrap();
     assert_eq!(reserve(&other, SIM), Ok(()));
     other.retire(&main);
     assert_eq!(reserve(&run, SIM), Err(DriverErrorCode::Cancelled), "a caller that ended reserves nothing");
-    assert_eq!(run.reserve_device(Platform::Ios, SIM, &Owner::default()), Ok(()));
+    assert_eq!(run.reserve_device(Platform::Ios, SIM, None, &rig.ticket(None)), Ok(()));
 }
 
 #[test]
 fn an_emulator_that_a_run_still_boots_is_no_other_runs_to_reserve() {
     let rig = rig();
     let (run, other) = (rig.other_process(), rig.other_process());
-    let reserve = |manager: &SessionManager, id: &str| manager.reserve_device(Platform::Android, id, &Owner::default()).map_err(|failure| failure.code);
-    reserve(&run, AVD).unwrap();
-    assert_eq!(reserve(&other, "emulator-5554"), Err(DriverErrorCode::DeviceBusy));
-    reserve(&run, "emulator-5554").unwrap();
-    run.release_device(Platform::Android, AVD);
-    assert_eq!(reserve(&other, "emulator-5554"), Err(DriverErrorCode::DeviceBusy));
-    assert_eq!(reserve(&other, "emulator-5556"), Ok(()), "an AVD can run more than once");
+    let (main, thread) = (Owner::default(), Owner::default());
+    let reserve = |manager: &SessionManager, id: &str, from, owner: &Owner| {
+        manager.reserve_device(Platform::Android, id, from, &owned(&rig, None, owner)).map_err(|failure| failure.code)
+    };
+    let busy = Err(DriverErrorCode::DeviceBusy);
+    reserve(&run, AVD, None, &main).unwrap();
+    assert_eq!(reserve(&other, EMULATOR, None, &main), busy);
+    // Nor another thread's of its own process, or a second pool's on its own thread.
+    assert_eq!(reserve(&run, EMULATOR, Some(AVD), &thread), busy);
+    assert_eq!(reserve(&run, EMULATOR, None, &main), busy);
+    run.release_device(Platform::Android, AVD, &thread);
+    assert_eq!(reserve(&other, AVD, None, &main), busy, "another owner cannot let go of it");
+    reserve(&run, EMULATOR, Some(AVD), &main).unwrap();
+    assert_eq!(reserve(&other, EMULATOR, None, &main), busy);
+    assert_eq!(reserve(&other, "emulator-5556", None, &main), Ok(()), "an AVD can run more than once");
+}
+
+#[test]
+fn a_reservation_that_was_cancelled_holds_nothing() {
+    let rig = rig();
+    let ticket = rig.ticket(None);
+    ticket.call().token().cancel();
+    assert_eq!(code(rig.manager.reserve_device(Platform::Ios, SIM, None, &ticket)), DriverErrorCode::Cancelled);
+    rig.other_process().reserve_device(Platform::Ios, SIM, None, &rig.ticket(None)).unwrap();
 }
 
 #[test]

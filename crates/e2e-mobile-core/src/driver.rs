@@ -43,8 +43,8 @@ pub trait MobileBackend: Send + Sync {
 const HANDOFF: Duration = Duration::from_secs(5);
 const HANDOFF_POLL: Duration = Duration::from_millis(25);
 
-/// How long a reservation may take, which its caller's thread waits for.
-const RESERVING: Duration = Duration::from_secs(1);
+/// How long a reservation waits to hear which virtual device an emulator runs.
+const LOOK: Duration = Duration::from_secs(3);
 
 /// The hold on a device, which is free again once every clone is gone.
 #[derive(Clone)]
@@ -408,35 +408,46 @@ impl SessionManager {
         Ok(DoctorReport { ok: checks.iter().all(|check| check.status != DoctorStatus::Fail), checks })
     }
 
-    /// Holds a device for `owner` until `release_device`, over every process on the machine and before the device is booted.
-    /// The sessions of one run come and go on it, in worker processes of their own, and no other run gets it in between.
-    pub fn reserve_device(&self, platform: Platform, device_id: &str, owner: &Owner) -> Outcome<()> {
+    /// Holds a device for the call's owner until `release_device`, over every process on the machine and before the device is
+    /// booted. The sessions of one run come and go on it, in worker processes of their own, and no other run gets it in
+    /// between. `booted_from` is the virtual device that its owner holds and booted this one from: that hold moves here.
+    pub fn reserve_device(&self, platform: Platform, device_id: &str, booted_from: Option<&str>, ticket: &Ticket) -> Outcome<()> {
+        let call = &ticket.call;
+        let owner = ticket.owner.clone().unwrap_or_default();
         let name_of = |id: &str| claim_name(id, platform, adb_server(platform, id, None, None).as_ref());
         let name = name_of(device_id);
-        // No claim of a device has a `~` in its name.
-        let run_of = |name: &str| self.lock_file(&format!("{name}~run"), device_id);
+        let own = booted_from.map(name_of).filter(|own| lock(&self.reservations).get(own).is_some_and(|(_, holder)| holder.is(&owner)));
         // A run holds the virtual device it boots, and gets to the serial last, when others have long seen it.
-        let looking = Call::new("reserveDevice", RESERVING, CancelToken::default());
-        if let Some(booted_from) = self.backends.get(backend_of(platform, device_id)).booted_from(device_id, &looking).map(|id| name_of(&id))
-            && !lock(&self.reservations).contains_key(&booted_from)
-        {
-            drop(run_of(&booted_from)?);
+        let source = self.backends.get(backend_of(platform, device_id)).booted_from(device_id, &call.capped(LOOK)).map(|id| name_of(&id));
+        if let Some(source) = source.filter(|source| own.as_ref() != Some(source)) {
+            drop(self.lock_run(&source, device_id)?);
         }
-        let run = run_of(&name)?;
+        let run = self.lock_run(&name, device_id)?;
         // The run before may be gone while a session of it still lets go.
-        drop(self.lock_file(&name, device_id)?);
-        lock(&self.reservations).insert(name, (run, owner.clone()));
+        drop(self.lock_session(&name, device_id)?);
+        // Nobody would release what a cancelled call reserved.
+        call.check()?;
+        {
+            let mut reservations = lock(&self.reservations);
+            reservations.insert(name, (run, owner.clone()));
+            if let Some(own) = own {
+                reservations.remove(&own);
+            }
+        }
         if owner.is_gone() {
-            self.retire(owner);
-            return Err(DriverFailure::new(DriverErrorCode::Cancelled, "reserveDevice: its caller ended"));
+            self.retire(&owner);
+            return Err(caller_ended(call));
         }
         Ok(())
     }
 
-    /// Ends what `reserve_device` of this process began. A session that is open on the device keeps it.
-    pub fn release_device(&self, platform: Platform, device_id: &str) {
+    /// Ends what `reserve_device` began for this owner. A session that is open on the device keeps it.
+    pub fn release_device(&self, platform: Platform, device_id: &str, owner: &Owner) {
         let name = claim_name(device_id, platform, adb_server(platform, device_id, None, None).as_ref());
-        lock(&self.reservations).remove(&name);
+        let mut reservations = lock(&self.reservations);
+        if reservations.get(&name).is_some_and(|(_, holder)| holder.is(owner)) {
+            reservations.remove(&name);
+        }
     }
 
     /// Opens a session on a device no other session holds, in this process or another. A session that is on its way out is
@@ -449,7 +460,7 @@ impl SessionManager {
             Err(failure) if failure.code == DriverErrorCode::DeviceBusy => Ok(None),
             claimed => claimed.map(Some),
         })?;
-        let claim = claimed.ok_or_else(|| busy(&config.device_id))?;
+        let claim = claimed.ok_or_else(|| session_has(&config.device_id))?;
         call.check()?;
         let opened = guarded(call, || self.backends.get(backend).open(config, &claim, call)).unwrap_or_else(Err)?;
         if call.token().is_cancelled() {
@@ -528,12 +539,21 @@ impl SessionManager {
     fn claim(&self, config: &DeviceSessionConfig) -> Outcome<Claim> {
         let DeviceSessionConfig { platform, device_id, .. } = config;
         let adb = adb_server(*platform, device_id, config.adb_host.as_deref(), config.adb_port);
-        let file = self.lock_file(&claim_name(device_id, *platform, adb.as_ref()), device_id)?;
+        let file = self.lock_session(&claim_name(device_id, *platform, adb.as_ref()), device_id)?;
         Ok(Claim { _file: Arc::new(file), adb })
     }
 
+    fn lock_run(&self, name: &str, device: &str) -> Outcome<LockedFile> {
+        // No claim of a device has a `~` in its name.
+        self.lock_file(&format!("{name}~run"), device, run_has)
+    }
+
+    fn lock_session(&self, name: &str, device: &str) -> Outcome<LockedFile> {
+        self.lock_file(name, device, session_has)
+    }
+
     /// A lock on a file, which the system releases when the process ends, however it ends.
-    fn lock_file(&self, name: &str, device: &str) -> Outcome<LockedFile> {
+    fn lock_file(&self, name: &str, device: &str, busy: fn(&str) -> DriverFailure) -> Outcome<LockedFile> {
         let path = self.claims.join(format!("{name}.lock"));
         let failed = |error: std::io::Error| DriverFailure::engine(format!("could not claim the device {device}: {}: {error}", path.display()));
         std::fs::create_dir_all(&self.claims).map_err(failed)?;
@@ -546,7 +566,13 @@ impl SessionManager {
     }
 }
 
-fn busy(device: &str) -> DriverFailure {
+fn run_has(device: &str) -> DriverFailure {
+    DriverFailure::new(DriverErrorCode::DeviceBusy, format!("another run holds the device {device}"))
+        .with_hint("wait until that run ends, or give this one another device")
+        .retryable()
+}
+
+fn session_has(device: &str) -> DriverFailure {
     DriverFailure::new(DriverErrorCode::DeviceBusy, format!("another session drives the device {device}"))
         .with_hint("close that session, or give this one another device")
         .retryable()
@@ -718,7 +744,7 @@ struct Lease<'a> {
 
 impl Lease<'_> {
     fn discard(&mut self) {
-        // The driver crashed in it, so its cleanup may too.
+        // One that the driver crashed in may crash again as it goes.
         let session = self.session.take();
         let _ = catch_unwind(AssertUnwindSafe(|| drop(session)));
         lock(&self.slot.state).claim = None;

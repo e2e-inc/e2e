@@ -129,9 +129,11 @@ export function createFakeDriver(platform: MobilePlatform = 'ios', coordinates: 
       listDevices: (on, call) => answer('listDevices', on, call),
       bootDevice: (on, id, call) => answer('bootDevice', [on, id], call),
       doctor: (on, id, call) => answer('doctor', [on, id], call),
-      reserveDevice: (_on, id) => {
+      reserveDevice: async (_on, id, bootedFrom, call) => {
+        await responders.get('reserveDevice')?.(id, call, id);
         if (reserved.has(id)) return { ok: false, error: held(id).failure };
         reserved.add(id);
+        if (bootedFrom !== null) reserved.delete(bootedFrom);
         return { ok: true, value: null };
       },
       releaseDevice: (_on, id) => {

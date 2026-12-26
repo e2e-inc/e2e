@@ -40,7 +40,7 @@ fn boots_under_way_at_once_never_share_a_port() {
     let reserve = || reserve_port(&claims, &[]).unwrap().unwrap();
     let held = std::thread::scope(|scope| [(); 2].map(|()| scope.spawn(reserve)).map(|boot| boot.join().unwrap()));
     // Another process has only the files in common, and any handle of its own finds them locked.
-    let is_locked = |port: u16| File::open(claims.join(format!("emulator-port-{port}.lock"))).unwrap().try_lock().is_err();
+    let is_locked = |port: u16| File::open(claims.join(format!("~emulator-port-{port}.lock"))).unwrap().try_lock().is_err();
     let ports = held.each_ref().map(|(port, _)| *port);
     assert_ne!(ports[0], ports[1]);
     assert_eq!(ports.map(is_locked), [true, true]);

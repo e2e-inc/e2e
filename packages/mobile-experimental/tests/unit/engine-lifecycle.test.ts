@@ -240,6 +240,40 @@ describe('lifecycle', () => {
     expect(h.fake.reserved.size).toBe(0);
   });
 
+  it('waits for a context that starts to close while another one lets go of its device', async () => {
+    const h = harness({ device: ['A', 'B', 'C'] });
+    h.fake.list('A', 'B', 'C');
+    await openHandle(h, { resource: { binding: { deviceId: 'A', device: 'A' }, session: 'e2e-run-1-0' } });
+    const [second, third] = [await launchOn(h), await launchOn(h)];
+    const closes = { B: deferred(), C: deferred() };
+    h.fake.respond('close', (_args, _call, device) => closes[device as 'B' | 'C'].promise);
+    const leaving = [second.dispose(cleanup())];
+    const fourth = h.worker.launch({ signal: new AbortController().signal, overrides: { device: 'C' } });
+    leaving.push(third.dispose(cleanup()));
+    closes.B.resolve();
+    await leaving[0];
+    await new Promise(setImmediate);
+    closes.C.resolve();
+    expect(surfaceOf(await fourth)!.boundDevice.deviceId).toBe('C');
+    await Promise.all(leaving);
+  });
+
+  it('is disposed once a context that was closing has let go of its device', async () => {
+    const h = harness({ device: ['A', 'B'] });
+    h.fake.list('A', 'B');
+    await openHandle(h, { resource: { binding: { deviceId: 'A', device: 'A' }, session: 'e2e-run-1-0' } });
+    const second = await launchOn(h);
+    const finish = deferred();
+    h.fake.respond('close', (_args, _call, device) => (device === 'B' ? finish.promise : undefined));
+    const leaving = second.dispose(cleanup());
+    const disposed = h.worker.dispose(cleanup()).then(() => [...h.fake.reserved]);
+    await vi.waitFor(() => expect(h.fake.of('close')).toHaveLength(2));
+    await new Promise(setImmediate);
+    finish.resolve();
+    expect(await disposed).toEqual([]);
+    await leaving;
+  });
+
   it('refuses an open whose signal already aborted, taking neither the worker\'s device nor another one', async () => {
     const h = harness({ device: ['iPhone 17', 'iPhone 17 Pro'] });
     h.fake.list({ name: 'iPhone 17', id: IPHONE_ID }, 'iPhone 17 Pro');

@@ -9,6 +9,7 @@ import type { DeviceInfo, DeviceList } from './wire.ts';
 
 const DEVICE_VARIABLE = 'E2E_DEVICE';
 const LIST_MS = 60_000;
+const RESERVE_MS = 10_000;
 const BOOT_MS = 300_000;
 
 type PoolDevice = Pick<DeviceInfo, 'id' | 'name' | 'booted'> & Partial<Pick<DeviceInfo, 'kind' | 'osVersion'>>;
@@ -150,7 +151,7 @@ export class DevicePool {
     const devices = await this.devices(names, info.signal);
     const eligible = devices.filter(({ id }) => info.reservedDevices?.has(reservationId(this.options.platform, id)) !== true);
     if (eligible.length === 0) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `device ${devices[0]!.id} is reserved for a worker in this run`);
-    if (names === undefined && isCi() && eligible.length > slots) this.refuseChoice(eligible, slots);
+    if (names === undefined && isCi() && eligible.length > slots) await this.refuseChoice(eligible, slots, info.signal);
     const others = new Set(devices);
     const held = await this.hold(eligible, slots, info, others);
     if (others.size > 0) info.log(`driving ${held.length} ${this.options.platform} device(s); not driving ${[...others].map(formatDevice).join(', ')}`);
@@ -205,14 +206,16 @@ export class DevicePool {
     throw new ConfigurationError('TEST_SETUP_FAILED', [problem, ...unchosen, ...warnings].join('. '));
   }
 
-  private refuseChoice(devices: readonly PoolDevice[], slots: number): void {
+  private async refuseChoice(devices: readonly PoolDevice[], slots: number, signal: AbortSignal): Promise<void> {
     const { driver } = this.access;
     const { platform } = this.options;
-    const free = devices.filter(({ id }) => {
-      const reserved = driver.reserveDevice(platform, id);
-      if (reserved.ok) driver.releaseDevice(platform, id);
-      return reserved.ok;
-    });
+    const looked = await Promise.all(devices.map(async (device) => {
+      const reserved = await driver.reserveDevice(platform, device.id, null, { signal, timeoutMs: RESERVE_MS });
+      if (reserved.ok) driver.releaseDevice(platform, device.id);
+      else if (reserved.error.code !== 'DEVICE_BUSY') await runCommand(`reserve ${formatDevice(device)}`, async () => answered(reserved), signal);
+      return { device, isFree: reserved.ok };
+    }));
+    const free = looked.filter(({ isFree }) => isFree).map(({ device }) => device);
     if (free.length <= slots) return;
     throw new ConfigurationError(
       'INVALID_CONFIG',
@@ -255,7 +258,7 @@ export class DevicePool {
     if (info.device !== undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', refusal.message, { cause: refusal });
     throw new EngineError(
       'ENGINE_FAILURE',
-      `${refusal.message.replace(/\.$/, '')}; no other ${platform} device in the pool is free: boot another one, close the session that holds it, or name a free one in the target's \`device\` option`,
+      `${refusal.message.replace(/\.$/, '')}; no other ${platform} device in the pool is free: boot another one, end the run or session that holds it, or name a free one in the target's \`device\` option`,
       { retryable: false, cause: refusal },
     );
   }
@@ -264,23 +267,22 @@ export class DevicePool {
     const { driver } = this.access;
     const { platform } = this.options;
     const label = formatDevice(device);
-    const reserved: string[] = [];
-    const reserve = (id: string): Promise<void> => runCommand(`reserve ${label}`, async () => {
-      answered(driver.reserveDevice(platform, id));
-      reserved.push(id);
-    }, signal);
+    let reserved: string | undefined;
+    const reserve = async (id: string, bootedFrom: string | null): Promise<void> => {
+      const answer = await driver.reserveDevice(platform, id, bootedFrom, { signal, timeoutMs: RESERVE_MS });
+      if (answer.ok) reserved = id;
+      await runCommand(`reserve ${label}`, async () => answered(answer), signal);
+    };
     const release = (): void => {
-      for (const id of reserved.splice(0)) driver.releaseDevice(platform, id);
+      if (reserved !== undefined) driver.releaseDevice(platform, reserved);
+      reserved = undefined;
     };
     try {
-      await reserve(device.id);
+      await reserve(device.id, null);
       if (!device.booted) log(`booting ${label}`);
       const booted = await driver.bootDevice(platform, device.id, { signal, timeoutMs: BOOT_MS });
       const ready = await runCommand(`boot ${label}`, async () => answered(booted), signal);
-      if (reservationId(platform, ready.id) !== reservationId(platform, device.id)) {
-        await reserve(ready.id);
-        driver.releaseDevice(platform, reserved.shift()!);
-      }
+      if (reservationId(platform, ready.id) !== reservationId(platform, device.id)) await reserve(ready.id, device.id);
       return { binding: { deviceId: ready.id, device: ready.name }, release };
     } catch (cause) {
       release();

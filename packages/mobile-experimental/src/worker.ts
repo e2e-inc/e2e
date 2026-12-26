@@ -125,7 +125,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
 
   private async openOn(options: EngineLaunchOptions, device: string | undefined): Promise<MobileHandle> {
     const primaryIsFree = (): boolean => !this.primaryTaken && (device === undefined || this.matchesPrimary(device));
-    if (!primaryIsFree() && this.releasing.size > 0) {
+    while (!primaryIsFree() && this.releasing.size > 0) {
       await raceAbort(Promise.allSettled(this.releasing), options.signal, 'waiting for a context to let go of its device');
       if (this.disposed) throw disposedWorker();
     }
@@ -226,7 +226,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     for (const surface of [this.primary, ...extra.map((held) => held.surface)]) this.runtime.open.delete(surface);
     const budget = options.timeoutMs === undefined ? options.signal : AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)]);
     const results = await Promise.allSettled([
-      raceAbort(Promise.allSettled(this.pending), budget, 'stopping an open under way').catch(() => undefined),
+      raceAbort(Promise.allSettled([...this.pending, ...this.releasing]), budget, 'stopping the opens and closes under way').catch(() => undefined),
       this.primary.dispose(options),
       ...extra.map((held) => disposeHeld(held, { signal: options.signal, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) })),
     ]);
