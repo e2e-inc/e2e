@@ -65,6 +65,35 @@ function isDataShaped(needle: string): boolean {
   return !/\s/u.test(needle) && /\p{N}/u.test(needle);
 }
 
+export function droppedStepValue(
+  before: string,
+  after: string,
+  instruction: string,
+  params: Readonly<Record<string, JsonValue>> | undefined,
+): string | undefined {
+  const named = spaced([instruction, ...paramStrings(params)].join(' '));
+  const kept = spaced(after);
+  return spaced(before)
+    .split(' ')
+    .flatMap((word) => {
+      const parts = [...word.matchAll(/[\p{L}\p{N}]+/gu)];
+      return parts.flatMap((from, start) => parts.slice(start).toReversed().map((to) => word.slice(from.index, to.index + to[0].length)));
+    })
+    .filter(isDataShaped)
+    .find((value) => !hasWord(kept, value) && hasWord(named, value));
+}
+
+export function sameWording(left: string, right: string): boolean {
+  const words = (text: string) => spaced(text).split(' ').filter((word) => !isDataShaped(word)).join(' ');
+  return words(left) !== '' && words(left) === words(right);
+}
+
+const UNSPACED_SCRIPT_RUN = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}]+/gu;
+
+function spaced(text: string): string {
+  return normalizeReading(text.replace(UNSPACED_SCRIPT_RUN, ' $& '));
+}
+
 const DATE_OR_TIME = new RegExp(
   [
     ISO_DATE.source,

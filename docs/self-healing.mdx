@@ -79,7 +79,9 @@ hand-off: the agent runs it from the beginning with no notice.
 A healed step saves a fresh recording in `read-write` mode when its
 [replay checks](/cache#replay-checks) pass and the test passes. Otherwise
 the stale entry is removed, for instance if the step failed or had no
-valid checks. A recording you
+valid checks. When the step names a number or an ID with digits and the
+recorded result showed it, the new checks must show it too, so a replay
+that reached another record can't save its result. A recording you
 [edited by hand](/cache#review-and-edit-recordings) is never overwritten or
 removed.
 
