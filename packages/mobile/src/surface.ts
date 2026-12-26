@@ -1570,14 +1570,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }
   }
 
-  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<Capture | undefined> {
-    const startedMs = Date.now();
-    try {
-      return await this.snapshotOrEmpty(operation, false, budget);
-    } catch (cause) {
-      const arriving = isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause));
-      if (operation.signal.aborted || !arriving || budget.remainingMs() < Date.now() - startedMs) throw cause;
-      return undefined;
+  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<Capture> {
+    const handle = this.handle;
+    let unreadable: Error | undefined;
+    for (;;) {
+      try {
+        return await this.snapshotOrEmpty(operation, false, budget);
+      } catch (cause) {
+        const { signal } = operation;
+        const spent = signal.aborted ? isTimeoutReason(signal.reason) : cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT';
+        if (unreadable !== undefined && spent) throw unreadable;
+        const arriving = cause instanceof Error && (isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause)));
+        if (signal.aborted || !arriving || budget.remainingMs() <= LAUNCH_READ_RETRY_MS) throw cause;
+        unreadable = cause;
+        await sleep(LAUNCH_READ_RETRY_MS, signal);
+        if (this.handle !== handle) throw invalidState('the handle has closed');
+      }
     }
   }
 
@@ -1698,7 +1706,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async locate(expression: LocatorExpression, operation: EngineCall, budget: InputBudget): Promise<readonly SemanticNode[]> {
     this.requireApp();
     const raw = await this.locateSnapshot(operation, budget);
-    if (raw === undefined) return [];
     const projected = this.project(raw);
     this.traceScreen(raw, projected);
     const matches = resolveExpression(expression, projected.index, this.options.platform);

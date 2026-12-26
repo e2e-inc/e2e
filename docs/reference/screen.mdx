@@ -1496,7 +1496,10 @@ list itself, not a row. The rest is as [`screen.scrollTo`](#screen-scrollto) des
 ### Locator reads
 
 Reads follow the [Match rules](#match-rules). `count`, `all`, and
-`allTextContents` take a snapshot and do not wait.
+`allTextContents` take a snapshot and do not wait. On a device they, and
+`isVisible` and `isHidden`, first wait up to `config.actionTimeout` for a
+screen that can be read, and throw `ENGINE_FAILURE` if it
+[stays unreadable](/mobile#troubleshooting).
 
 On a secure field, `textContent`, `inputValue`, `getAttribute`, and
 `allTextContents` throw `POLICY_DENIED`, as the matching
@@ -1776,10 +1779,11 @@ for (const row of await screen.getByRole('row').all()) {
 }
 ```
 
-- It neither waits nor enforces exactly-one: zero matches is an empty array,
-  the same snapshot rule as `count()`. A `frameLocator` whose frame is not in
-  the document counts as zero matches here, where an action or assertion
-  polls for it.
+- It does not wait for a match, and does not enforce exactly-one: zero matches
+  is an empty array, the same snapshot rule as `count()`. On a device it first
+  waits for a readable screen, as [Locator reads](#locator-reads) describes.
+  A `frameLocator` whose frame is not in the document counts as zero matches
+  here, where an action or assertion polls for it.
 - Each locator that `all()` returns re-resolves when used. A list that changes
   under the loop can make a later `nth(i)` point at a different row, or at
   nothing. Follow the loop with an assertion on the list.
@@ -1797,8 +1801,9 @@ const actual = await rows.allTextContents();
 ```
 
 - Text reads as in [`textContent`](#textcontent).
-- It neither waits nor enforces exactly-one: zero matches is an empty array,
-  as for [`all`](#all).
+- It does not wait for a match, and does not enforce exactly-one: zero matches
+  is an empty array, as for [`all`](#all). On a device it first waits for a
+  readable screen.
 - Scope the read to the list or table you are checking. A single read covers
   the whole list only if all rows are present at once.
 - Wait for the page to confirm that loading finished. In the example above,
