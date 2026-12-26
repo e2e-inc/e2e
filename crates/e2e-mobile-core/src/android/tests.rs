@@ -383,6 +383,36 @@ fn a_secret_is_bound_to_its_field_and_never_goes_out_key_by_key_unchecked() {
     assert!(operations(&sent).is_empty(), "no field was named for it");
 }
 
+#[test]
+fn a_text_is_typed_only_where_a_field_or_its_keyboard_takes_it() {
+    let text = TypeParams { text: "hello".into(), sensitive: false, key_delay_ms: None };
+    for (focused, keyboard, takes_keys) in [(false, false, false), (true, false, true), (false, true, true)] {
+        let typed = Arc::new(AtomicUsize::new(0));
+        let types = typed.clone();
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| match operation {
+                _ if operation == Operation::Keyboard as u8 => Wire::default().byte(keyboard.into()).0,
+                _ if operation == Operation::Tree as u8 => {
+                    if focused {
+                        form(0, "")
+                    } else {
+                        screen(420, &[])
+                    }
+                }
+                _ if operation == Operation::Type as u8 => {
+                    types.fetch_add(1, Ordering::SeqCst);
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+        );
+        let failure = session.type_text(&text, &call(5000)).err().map(|failure| (failure.code, failure.delivered));
+        assert_eq!(failure, (!takes_keys).then_some((DriverErrorCode::ElementNotActionable, false)), "focused {focused}, keyboard {keyboard}");
+        assert_eq!(typed.load(Ordering::SeqCst), usize::from(takes_keys));
+    }
+}
+
 /// A screen with one field in it, which has the focus.
 fn form(bits: u32, text: &str) -> Vec<u8> {
     let shown = protocol::bits::EDITABLE | protocol::bits::FOCUSED | bits;

@@ -46,6 +46,8 @@ const SHOWS: Duration = Duration::from_secs(1);
 /// The keys sent in one request, so a cancelled call stops inside a long text.
 const KEYS_AT_ONCE: usize = 32;
 
+/// How long an app that redraws may have no focus for.
+const FOCUS_MOVES: Duration = Duration::from_millis(300);
 const KEYBOARD_OPENS: Duration = Duration::from_secs(5);
 const KEYBOARD_CLOSES: Duration = Duration::from_secs(2);
 /// Android starts the app that asks for a permission first, which a busy device takes seconds for.
@@ -409,7 +411,25 @@ impl AndroidSession {
             ))
             .with_hint("fill the field instead of typing into it"));
         }
+        if params.text.is_empty() {
+            return Ok(());
+        }
+        self.need_focus(call)?;
         self.keys(&params.text, false, params.key_delay_ms, call)
+    }
+
+    /// Refuses to type when nothing would take the keys, which Android drops without a word. A field that hides from
+    /// accessibility shows by its keyboard alone.
+    fn need_focus(&mut self, call: &Call) -> Outcome<()> {
+        let takes_keys = call.until(FOCUS_MOVES, POLL, || {
+            let focused = |node: &Node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE);
+            let is_ready = self.keyboard_shown(call)? || self.read_tree(call)?.windows.iter().flat_map(|window| &window.nodes).any(focused);
+            Ok(is_ready.then_some(()))
+        })?;
+        takes_keys.ok_or_else(|| {
+            DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: no field has the focus", call.label()))
+                .with_hint("tap the field first, or fill it")
+        })
     }
 
     /// Types with keys, and pastes what no key types. A paste goes over the clipboard, which a secret must not.
