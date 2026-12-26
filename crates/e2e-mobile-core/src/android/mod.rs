@@ -168,8 +168,8 @@ impl MobileBackend for Android {
         }
     }
 
-    fn booted_from(&self, device_id: &str, call: &Call) -> Option<String> {
-        Server::new(None, None).is_local().then(|| emulator::avd_of(device_id, call)).flatten()
+    fn booted_from(&self, device_id: &str, call: &Call) -> Vec<String> {
+        if Server::new(None, None).is_local() { emulator::sources_of(device_id, &emulator::avds(), call) } else { Vec::new() }
     }
 
     fn open(&self, config: &DeviceSessionConfig, claim: &Claim, call: &Call) -> Outcome<OpenedSession> {

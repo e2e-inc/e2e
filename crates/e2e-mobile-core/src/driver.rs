@@ -25,9 +25,10 @@ pub trait MobileBackend: Send + Sync {
     /// Boots a device and returns once a session can open on it. A booted one is left as it is.
     fn boot(&self, device_id: &str, call: &Call) -> Outcome<DeviceInfo>;
 
-    /// The virtual device that a running emulator was booted from, by the id `boot` takes.
-    fn booted_from(&self, _device_id: &str, _call: &Call) -> Option<String> {
-        None
+    /// The virtual devices that a running emulator may have been booted from, by the ids `boot` takes. It is every one there
+    /// is when the emulator does not tell.
+    fn booted_from(&self, _device_id: &str, _call: &Call) -> Vec<String> {
+        Vec::new()
     }
 
     /// Connects to a booted device. The caller holds the device: no other session opens on it until this one is dropped. A
@@ -417,15 +418,18 @@ impl SessionManager {
         let name_of = |id: &str| claim_name(id, platform, adb_server(platform, id, None, None).as_ref());
         let name = name_of(device_id);
         // A run holds the virtual device it boots, and gets to the serial last, when others have long seen it.
-        let source = self.backends.get(backend_of(platform, device_id)).booted_from(device_id, &call.capped(LOOK)).map(|id| name_of(&id));
+        let sources = self.backends.get(backend_of(platform, device_id)).booted_from(device_id, &call.capped(LOOK));
+        let sources: Vec<_> = sources.iter().map(|id| name_of(id)).collect();
         // That look can take long. From here on no owner of this process takes, frees or loses a device.
         let mut reservations = lock(&self.reservations);
         if owner.is_gone() {
             return Err(caller_ended(call));
         }
         let own = booted_from.map(name_of).filter(|own| reservations.get(own).is_some_and(|(_, holder)| holder.is(&owner)));
-        if let Some(source) = source.filter(|source| own.as_ref() != Some(source)) {
-            drop(self.lock_run(&source, device_id)?);
+        if !own.as_ref().is_some_and(|own| sources.contains(own)) {
+            for source in &sources {
+                drop(self.lock_run(source, device_id)?);
+            }
         }
         let run = self.lock_run(&name, device_id)?;
         // The run before may be gone while a session of it still lets go.

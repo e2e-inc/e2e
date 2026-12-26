@@ -21,6 +21,15 @@ fn virtual_devices_are_the_ini_files_of_the_avd_directory() {
     assert!(avds_in(&home).is_empty(), "a machine without a directory has none");
 }
 
+#[test]
+fn an_emulator_whose_console_does_not_answer_may_run_any_virtual_device() {
+    let avds = ["Pixel_9", "Tablet"].map(|name| Avd { name: name.into(), directory: None });
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+    let sources = |serial: &str| sources_of(serial, &avds, &Call::new("reserve", Duration::from_secs(5), crate::call::CancelToken::default()));
+    assert_eq!(sources(&format!("emulator-{port}")), ["Pixel_9", "Tablet"]);
+    assert!(sources("R5CT10ABCDE").is_empty(), "a phone runs none");
+}
+
 #[cfg(unix)]
 #[test]
 fn an_emulator_runs_on_after_its_boot_and_is_waited_for_when_it_ends() {

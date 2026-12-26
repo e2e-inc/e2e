@@ -226,8 +226,8 @@ describe('lifecycle', () => {
     const finish = deferred();
     h.fake.respond('close', () => finish.promise);
     const leaving = second.dispose(cleanup());
-    const third = h.worker.launch({ signal: new AbortController().signal, overrides: { device: 'B' } });
     await vi.waitFor(() => expect(h.fake.of('close')).toHaveLength(1));
+    const third = h.worker.launch({ signal: new AbortController().signal, overrides: { device: 'B' } });
     expect(h.fake.reserved).toContain('B');
     finish.resolve();
     expect(surfaceOf(await third)!.boundDevice.deviceId).toBe('B');
@@ -240,7 +240,7 @@ describe('lifecycle', () => {
     expect(h.fake.reserved.size).toBe(0);
   });
 
-  it('waits for a context that starts to close while another one lets go of its device', async () => {
+  it('gives two waiting contexts the devices of one that closes and one that starts to meanwhile', async () => {
     const h = harness({ device: ['A', 'B', 'C'] });
     h.fake.list('A', 'B', 'C');
     await openHandle(h, { resource: { binding: { deviceId: 'A', device: 'A' }, session: 'e2e-run-1-0' } });
@@ -248,14 +248,29 @@ describe('lifecycle', () => {
     const closes = { B: deferred(), C: deferred() };
     h.fake.respond('close', (_args, _call, device) => closes[device as 'B' | 'C'].promise);
     const leaving = [second.dispose(cleanup())];
-    const fourth = h.worker.launch({ signal: new AbortController().signal, overrides: { device: 'C' } });
+    const waiting = Promise.all([launchOn(h), launchOn(h)]);
     leaving.push(third.dispose(cleanup()));
     closes.B.resolve();
     await leaving[0];
     await new Promise(setImmediate);
     closes.C.resolve();
-    expect(surfaceOf(await fourth)!.boundDevice.deviceId).toBe('C');
+    expect((await waiting).map((handle) => surfaceOf(handle)!.boundDevice.deviceId).toSorted()).toEqual(['B', 'C']);
     await Promise.all(leaving);
+  });
+
+  it('opens a named device that is free while another context still closes', async () => {
+    const h = harness({ device: ['A', 'B', 'C'] });
+    h.fake.list('A', 'B', 'C');
+    await openHandle(h, { resource: { binding: { deviceId: 'A', device: 'A' }, session: 'e2e-run-1-0' } });
+    const second = await launchOn(h);
+    const finish = deferred();
+    h.fake.respond('close', (_args, _call, device) => (device === 'B' ? finish.promise : undefined));
+    const leaving = second.dispose(cleanup());
+    const third = await h.worker.launch({ signal: new AbortController().signal, overrides: { device: 'C' } });
+    expect(surfaceOf(third)!.boundDevice.deviceId).toBe('C');
+    expect(h.fake.reserved).toContain('B');
+    finish.resolve();
+    await leaving;
   });
 
   it('is disposed once a context that was closing has let go of its device', async () => {

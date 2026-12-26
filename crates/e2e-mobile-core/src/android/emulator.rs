@@ -144,6 +144,14 @@ pub fn avd_of(serial: &str, call: &Call) -> Option<String> {
     Console::open(port_of(serial)?, call).and_then(|mut console| console.avd(call)).ok()
 }
 
+/// The AVDs that the emulator of a serial may run: any of them when its console does not tell, and none for a phone.
+pub fn sources_of(serial: &str, avds: &[Avd], call: &Call) -> Vec<String> {
+    if port_of(serial).is_none() {
+        return Vec::new();
+    }
+    avd_of(serial, call).map_or_else(|| avds.iter().map(|avd| avd.name.clone()).collect(), |avd| vec![avd])
+}
+
 /// A machine nobody watches has no screen to show a window on.
 fn is_headless() -> bool {
     let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());

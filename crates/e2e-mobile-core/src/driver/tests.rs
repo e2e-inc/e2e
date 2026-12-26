@@ -7,6 +7,8 @@ const LONG: Duration = Duration::from_secs(60);
 const SIM: &str = "8A1B2C3D-0000-4000-8000-00000000000F";
 const AVD: &str = "Pixel_9";
 const EMULATOR: &str = "emulator-5554";
+/// An emulator whose console does not answer.
+const MUTE: &str = "emulator-5584";
 
 type Hook = Box<dyn FnOnce() + Send>;
 
@@ -59,12 +61,16 @@ impl MobileBackend for Fake {
         Ok(device(device_id, self.backend))
     }
 
-    fn booted_from(&self, device_id: &str, _: &Call) -> Option<String> {
+    fn booted_from(&self, device_id: &str, _: &Call) -> Vec<String> {
         let meanwhile = lock(&self.journal.meanwhile).take();
         if let Some(meanwhile) = meanwhile {
             meanwhile();
         }
-        device_id.starts_with("emulator-").then(|| AVD.into())
+        match device_id {
+            MUTE => vec![AVD.into(), "Tablet".into()],
+            _ if device_id.starts_with("emulator-") => vec![AVD.into()],
+            _ => Vec::new(),
+        }
     }
 
     fn open(&self, config: &DeviceSessionConfig, _: &Claim, call: &Call) -> Outcome<OpenedSession> {
@@ -334,6 +340,23 @@ fn an_emulator_that_a_run_still_boots_is_no_other_runs_to_reserve() {
     reserve(&run, EMULATOR, Some(AVD), &main).unwrap();
     assert_eq!(reserve(&other, EMULATOR, None, &main), busy);
     assert_eq!(reserve(&other, "emulator-5556", None, &main), Ok(()), "an AVD can run more than once");
+}
+
+#[test]
+fn an_emulator_that_does_not_tell_its_virtual_device_waits_for_every_boot_of_another_run() {
+    let rig = rig();
+    let (run, other) = (rig.other_process(), rig.other_process());
+    let main = Owner::default();
+    let reserve = |manager: &SessionManager, id: &str, from| {
+        manager.reserve_device(Platform::Android, id, from, &owned(&rig, None, &main)).map_err(|failure| failure.code)
+    };
+    reserve(&run, AVD, None).unwrap();
+    reserve(&other, "Tablet", None).unwrap();
+    assert_eq!(reserve(&rig.other_process(), MUTE, None), Err(DriverErrorCode::DeviceBusy));
+    reserve(&run, MUTE, Some(AVD)).expect("the run that booted it knows what it is");
+    run.release_device(Platform::Android, MUTE, &main);
+    other.release_device(Platform::Android, "Tablet", &main);
+    assert_eq!(reserve(&other, MUTE, None), Ok(()), "nothing boots any more");
 }
 
 #[test]
