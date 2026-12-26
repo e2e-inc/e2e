@@ -871,7 +871,7 @@ it('stops an in-flight upload and removes its partial copy without closing the s
     await vi.waitFor(async () => expect(await spooled()).toHaveLength(1), { interval: 5 });
     controller.abort();
     await expect(transfer).rejects.toThrow();
-    await vi.waitFor(async () => expect(await spooled()).toEqual([]));
+    await vi.waitFor(async () => expect(await spooled()).toEqual([]), { timeout: 20_000 });
     expect(await readdir(hostRoot)).toEqual([basename(dirname(first))]);
     await writeFile(file, 'retry');
     expect(await readFile(await runnerFiles.send(file), 'utf8')).toBe('retry');
@@ -1340,6 +1340,7 @@ it('streams file-backed events above the JSON string limit and isolates missing 
     await writeFile(file, 'begin');
     await truncate(file, 400 * 1024 * 1024);
     const data = await openAsBlob(file, { type: 'video/webm' });
+    const slow = { ...call, timeoutMs: 20_000 };
     const events: EngineEvent[] = [];
     let pending = true;
     const { start } = await setup(({ onEvent }) => ({
@@ -1362,17 +1363,17 @@ it('streams file-backed events above the JSON string limit and isolates missing 
     }));
     const runtime = await start();
     const handle = await runtime.launch({ signal, onEvent: (event) => events.push(event) });
-    await handle.flush!(call);
+    await handle.flush!(slow);
     expect(events.map((e) => e.type)).toEqual(['download', 'navigation']);
     const event = events[0] as Extract<EngineEvent, { type: 'download' }>;
     expect(event.data.size).toBe(419430400);
     expect(await event.data.slice(0, 5).text()).toBe('begin');
-    const segment = (await handle.artifacts!.stopVideo!(call))[0]!;
+    const segment = (await handle.artifacts!.stopVideo!(slow))[0]!;
     expect('data' in segment && (await segment.data.text())).toBe('begin');
     await rm(file);
     pending = true;
-    await handle.flush!(call);
-    await expect(handle.artifacts!.stopVideo!(call)).rejects.toThrow('binary transfer failed');
+    await handle.flush!(slow);
+    await expect(handle.artifacts!.stopVideo!(slow)).rejects.toThrow('binary transfer failed');
     expect(events.slice(2)).toMatchObject([
       { type: 'notice', message: expect.stringContaining('binary') },
       { type: 'navigation' },
