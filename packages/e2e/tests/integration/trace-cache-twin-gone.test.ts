@@ -473,7 +473,7 @@ test(${JSON.stringify(title)}, async ({ app, agent, screen }) => {
     try {
       expect((await act(false)).status).toBe('passed');
       expect(await targets()).toEqual([
-        { role: 'button', name: 'Delete', within: 'Cards', position: { index: 0, of: 2 }, after: ['One'], before: ['Two'] },
+        { role: 'button', name: 'Delete', within: 'Cards', position: { index: 0, of: 2 }, after: ['Cards', 'One'], before: ['Two'] },
         { role: 'button', name: 'Delete', within: 'Cards', position: { index: 1, of: 2 }, countedOnEarlierLook: true },
       ]);
       expect((await act(true)).cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2 });

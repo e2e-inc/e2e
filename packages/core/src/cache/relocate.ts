@@ -391,7 +391,7 @@ function textsAround(ids: readonly string[], nodes: ReadonlyMap<string, Redacted
   }
   const [first = [], ...between] = gaps;
   const last = between.pop() ?? [];
-  const reach = Math.max(0, ...between.map((gap) => gap.length));
+  const reach = Math.max(MAX_TRACE_NEIGHBOR_TEXTS, ...between.map((gap) => gap.length));
   const reached = [first.slice(Math.max(0, first.length - reach)), ...between, last.slice(0, reach)];
   return new Map(order.map((id, twin) => [id, { after: reached[twin] ?? [], before: reached[twin + 1] ?? [] }]));
 }
@@ -418,7 +418,7 @@ export function describeNeighbors(
 ): Beside {
   const around = textsAround(twinsOf(node, within, nodes), nodes);
   const mine = around.get(node.ref.id);
-  if (mine === undefined) return {};
+  if (mine === undefined || around.size < 2) return {};
   const label = collapseText(ownLabel(node) ?? '');
   const toFarthestNamed = (nearestFirst: readonly string[]) => {
     const told = nearestFirst.map((text) => (text !== label && named(text) ? text : null));

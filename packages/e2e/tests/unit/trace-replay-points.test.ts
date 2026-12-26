@@ -240,7 +240,7 @@ describe('replayTrace: bare-point taps and hovers', () => {
     expect(await replayTrace(makeHost({ nodes: pair, viewport: { width: 390, height: 844 } }), trace([{ ...pin, within }]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
   });
 
-  it('pages scrollUntil on viewport, re-found list, or lost full-screen list, and hands off for a lost small list', async () => {
+  it('pages scrollUntil on viewport, re-found list, or lost full-screen list, and hands off for a lost small list or look-alike lists that changed places', async () => {
     const calls: unknown[] = [];
     const list: SemanticNode = { ref: { id: 'l', revision: 'r1' }, role: 'list', name: 'Ledger', rect: { x: 0, y: 0, width: 1280, height: 200 } };
     const host = makeHost({ nodes: [list], onAction: (name, detail) => { if (name === 'scrollUntil') calls.push(detail); } });
@@ -252,6 +252,11 @@ describe('replayTrace: bare-point taps and hovers', () => {
     ]);
     expect(await replayTrace(makeHost({ nodes: [] }), trace([{ name: 'scrollUntil', summary: 's', text: 'Row 333', direction: 'down', target: { role: 'list', name: 'Ledger' }, spans: 0.9 }]))).toMatchObject({ completed: true, executed: 1 });
     expect(await replayTrace(makeHost({ nodes: [] }), trace([{ name: 'scrollUntil', summary: 's', text: 'Row 333', direction: 'down', target: { role: 'list', name: 'Ledger' }, spans: 0.3 }]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-not-found' });
+    const ledgers = ['Two', 'One'].flatMap((title): SemanticNode[] => [{ ref: { id: `t-${title}`, revision: 'r1' }, text: title }, { ...list, ref: { id: title, revision: 'r1' } }]);
+    const swapped = makeHost({ nodes: ledgers });
+    const second = { role: 'list', name: 'Ledger', position: { index: 1, of: 2 }, after: ['Two'] };
+    expect(await replayTrace(swapped, trace([{ name: 'scrollUntil', summary: 's', text: 'Row 333', direction: 'down', target: second, spans: 0.9 }]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(swapped.calls).toEqual([]);
   });
 
   it('repeats folded viewport scrolls with settled looks between repeats, and falls back once for a lost full-screen list', async () => {
