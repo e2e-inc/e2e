@@ -469,13 +469,15 @@ export interface StepExecutorContext {
    * `verbs` is the subset of the action grammar the engine declared, so an
    * executor offers a model exactly the vocabulary the surface can honor.
    * `tapModifiers` is true when `tap`, `doubleTap`, and `secondaryTap` accept
-   * `modifiers`.
+   * `modifiers`. `screenshots` is false when the engine captures none, so an
+   * executor offers no tool that needs pixels.
    */
   readonly target: {
     readonly name: string;
     readonly platform: string;
     readonly verbs: ReadonlySet<ExecutorVerb>;
     readonly tapModifiers: boolean;
+    readonly screenshots?: boolean;
   };
   /**
    * Present when a cached replay ran part of this step before handing it

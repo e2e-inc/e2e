@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
 import { writeFileAtomic } from '@e2e-dev/core/lib/internal/atomic-write';
-import { InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { compareImages, decodePng, diffPng, encodePng, equalBytes, requireImageCodec, type ImageComparison, type ImageTolerance } from '@e2e-dev/core/lib/internal/image';
 import { pollReads, type Deadline, type ReadWindow } from '@e2e-dev/core/lib/internal/time';
 import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
@@ -67,6 +67,9 @@ export async function expectScreenshot(
     return;
   }
   await context.steps.run('assertion', api, label, async () => {
+    if (!context.engine.session.capturesPixels) {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api} requires a target that captures screenshots`);
+    }
     const deadline = context.engine.deadline(call.timeout ?? context.engine.assertionTimeout);
     const reads = context.engine.reads(deadline);
     const captureOnce = screenshotCapturer(context, { api, target: call.target, scale: call.scale, masks: call.masks, maskRegions: call.maskRegions, maskColor: call.maskColor }, reads);

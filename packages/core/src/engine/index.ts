@@ -259,6 +259,11 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
    * elements.
    */
   readonly domClasses?: boolean;
+  /**
+   * `false` when `observe` never returns `pixels`: the agent is then offered
+   * no screenshot or point tools. Omit it on an engine that captures them.
+   */
+  readonly pixels?: boolean;
 
   /** Screenshots and videos. */
   readonly artifacts?: EngineArtifacts;

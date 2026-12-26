@@ -767,6 +767,34 @@ test('page', async ({ screen }) => {
   );
 
   it(
+    'fails at once with UNSUPPORTED_CAPABILITY on an engine that captures no screenshots, before it looks for the match or a stored screenshot',
+    async () => {
+      const fake = createFakeEngine({ screenshots: false });
+      const test = `import { test, expect } from 'e2e';
+
+test('no match yet', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen.getByRole('button')).toHaveScreenshot();
+});
+
+test('nothing stored to differ from', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen).not.toHaveScreenshot('home.png');
+});
+`;
+      const { outcome, project } = await runProject({ 'tests/pixels.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
+      try {
+        for (const title of ['no match yet', 'nothing stored to differ from']) {
+          expect(attemptOf(outcome, title).error, title).toMatchObject({ category: 'configuration', code: 'UNSUPPORTED_CAPABILITY' });
+        }
+      } finally {
+        project.cleanup();
+      }
+    },
+    60_000,
+  );
+
+  it(
     'refuses fullPage on an engine that captures the viewport only and a clip on a locator before it reads the screen, and a clip outside the viewport at once',
     async () => {
       const { fake, asked } = screenEngine(() => screenPng(WHITE, BLUE));

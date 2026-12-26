@@ -7,16 +7,21 @@ export type AgentDeviceClient = ReturnType<typeof createAgentDeviceClient>;
 
 export type ClientFactory = (session: string, connection?: DeviceConnection) => AgentDeviceClient;
 
-export type MobileAppOptions = (
-  | { readonly bundleId: string; readonly appPath?: string | undefined }
-  | { readonly appPath: string; readonly bundleId?: string | undefined }
+type NotOnVega<Platform extends MobilePlatform, Value> = Platform extends 'vega' ? never : Value;
+
+export type MobileAppOptions<Platform extends MobilePlatform = MobilePlatform> = (
+  | { readonly bundleId: string; readonly appPath?: NotOnVega<Platform, string> | undefined }
+  | { readonly appPath: NotOnVega<Platform, string>; readonly bundleId?: string | undefined }
 ) & {
-  readonly launchArguments?: LaunchArguments | undefined;
-  readonly permissions?: LaunchPermissions | undefined;
-  readonly linkBase?: string | undefined;
+  readonly launchArguments?: NotOnVega<Platform, LaunchArguments> | undefined;
+  readonly permissions?: NotOnVega<Platform, LaunchPermissions> | undefined;
+  readonly linkBase?: NotOnVega<Platform, string> | undefined;
 };
 
-export type MobilePlatform = 'ios' | 'android';
+export type MobilePlatform = 'ios' | 'android' | 'vega';
+
+/** Platforms a `DeviceProvider` can lease. */
+export type LeasedPlatform = 'ios' | 'android';
 
 /** Every permission agent-device can grant, deny, or reset on an app: what an engine's `app.permissions` and `app.open` may name. */
 export const DEVICE_PERMISSIONS = [
@@ -50,7 +55,7 @@ export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, Permis
 
 /** Settings for the app, device and agent-device session. */
 export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform> {
-  readonly app: MobileAppOptions;
+  readonly app: MobileAppOptions<Platform>;
   /** Platform the target's device runs. */
   readonly platform: Platform;
   /**
@@ -81,9 +86,12 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * confirmed a recording stop, the engine resets the recording before the
    * next attempt. This reset also ends the session. The provider lease stays
    * held until run end. At run end, the engine closes its sessions and the
-   * provider releases its leases.
+   * provider releases its leases. On Vega OS the pool is every device
+   * `vega device list` shows: `VirtualDevice`, or a TV by its serial
+   * (`192.168.0.10:5555`). Start it first, since agent-device cannot, and
+   * a `DeviceProvider` is refused.
    */
-  readonly device?: string | readonly string[] | DeviceProvider | undefined;
+  readonly device?: string | readonly string[] | NotOnVega<Platform, DeviceProvider> | undefined;
   /**
    * agent-device session name prefix: worker `n` drives its device under
    * `<session>-h<host>-p<pid>-<run id>-t<target hash>-<n>` (`e2e-` by
@@ -109,8 +117,9 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * (default) uses density-independent pixels, like points on iOS. `px`
    * keeps the screen's physical pixels, for a device that reports no display
    * density, an agent-device daemon older than 0.21.47, or a suite written
-   * in physical pixels. Android only: iOS always uses points, and an iOS
-   * target that sets it fails with `INVALID_CONFIG`.
+   * in physical pixels. Android only: iOS always uses points and Vega OS its
+   * own screen units, and either target that sets it fails with
+   * `INVALID_CONFIG`.
    */
   readonly coordinates?: (Platform extends 'android' ? 'dp' | 'px' : never) | undefined;
   /**
