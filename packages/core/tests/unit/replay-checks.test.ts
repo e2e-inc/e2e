@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parentsOf } from '../../src/agent/actions.ts';
-import { resultLocator } from '../../src/cache/relocate.ts';
+import { locateResult, resultLocator } from '../../src/cache/relocate.ts';
 import { redactNode, type RedactedNode } from '../../src/agent/observation.ts';
 import { bindRowChecks, checkFailure, checksHold, readChecks } from '../../src/cache/checks.ts';
 import type { SemanticNode } from '../../src/engine/contract.ts';
@@ -122,6 +122,38 @@ describe('replay checks', () => {
     expect(checksHold(checks, reading('Download 0.00 Mbps'))).toBe(false);
     expect(checksHold(checks, reading('Download unavailable, 0 Mbps'))).toBe(false);
     expect(readChecks([{ ...checks[0], expected: 'Download {anything} Mbps' }])).toBeUndefined();
+  });
+
+  it('names a generated number picked by node only by the pattern its own name follows', () => {
+    const titles = [node('shop', { role: 'heading', name: 'Shop', text: 'SHOP' }), node('cart', { role: 'heading', name: 'Cart', text: 'Cart >' })];
+    const order = (number: string) => node(`order-${number}`, { role: 'heading', name: `Order #${number}`, text: `Order #${number}` });
+    const speed = (name: string, text: string) => node(name, { role: 'status', name, text });
+    const idle = [...titles, speed('Server 1', 'Idle')];
+    const labelled = speed('Download speed in Mbps', 'Download 3 Mbps');
+    const locate = (picked: RedactedNode, expected: string) => {
+      const nodes = new Map([...titles, picked].map((item) => [item.ref.id, item]));
+      const located = locateResult(picked, 'pattern', nodes, parentsOf(nodes), expected);
+      return { ...(typeof located === 'string' ? undefined : located), check: 'pattern' as const, expected };
+    };
+    const plain = { role: 'status', check: 'pattern', expected: 'Download {positive} Mbps' } as const;
+    const named = { ...plain, name: plain.expected };
+    const heading = locate(order('48213'), 'Order #{integer}');
+    expect([heading, locate(labelled, plain.expected)]).toEqual([{ role: 'heading', name: 'Order #{integer}', check: 'pattern', expected: 'Order #{integer}' }, plain]);
+    const busy = speed('Server 2', 'Download 20 Mbps');
+    const fresh = speed('Download 20 Mbps', 'Download 20 Mbps');
+    expect(checkFailure([heading], idle, [...titles, order('48214')])).toBeUndefined();
+    expect(checkFailure([named], idle, [speed('Download failed', 'Download failed'), fresh])).toBeUndefined();
+    expect(checkFailure([{ ...plain, name: 'Server 1' }], [...idle, busy], [speed('Server 1', 'Download 9 Mbps'), busy])).toBeUndefined();
+    expect(checkFailure([heading], idle, [...titles, order('48214'), order('draft')])).toBe('check 1 (pattern) failed');
+    expect(checkFailure([named], idle, [...titles, labelled])).toBe('check 1 (pattern) failed');
+    expect(checkFailure([named], [speed('Last run', 'Download 20 Mbps')], [fresh])).toBe('already-showing');
+    expect(checkFailure([named], [node('clipped', { role: 'status', childrenOutOfView: 1 })], [fresh])).toBe('ambiguous-baseline');
+    expect(checkFailure([{ ...heading, check: 'exact', expected: 'Order #48214' }], idle, [...titles, order('48214')])).toBe('check 1 (exact) failed');
+    const server = (reading: string, limit = 'Limit 100 Mbps') => node('server', { role: 'listitem', testId: 'server', children: [speed('Limit', limit), speed(reading, reading)] });
+    const inRow = { ...named, withinTestId: 'server', withinLabel: 'Limit 100 Mbps' };
+    expect(checkFailure([inRow], [server('Download 0 Mbps')], [server('Download 20 Mbps')])).toBeUndefined();
+    expect(checkFailure([inRow], [server('Download 0 Mbps', 'Limit 50 Mbps')], [server('Download 20 Mbps')])).toBe('ambiguous-baseline');
+    expect(checksHold([inRow], [server('Download 20 Mbps')])).toBe(true);
   });
 
   it('resolves a named control inside one visible parent and requires an explicit unchecked state', () => {

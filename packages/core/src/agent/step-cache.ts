@@ -275,7 +275,7 @@ export class StepTraceSession {
       problems.push(`[${String(index)}] ${reason}`);
       return undefined;
     };
-    const checks = readChecks(proposal.map((item: unknown, index) => {
+    const locate = (named = false) => readChecks(proposal.map((item: unknown, index) => {
       if (!isPlainObject(item) || !('node' in item)) return item;
       const { node: id, check, expected, ...extra } = item;
       if (typeof id !== 'string' || Object.keys(extra).length) return rejected(index, 'needs node as an observation id, with only check and expected beside it');
@@ -283,12 +283,19 @@ export class StepTraceSession {
       const node = nodes.get(id.replace(/^#/u, ''));
       if (!node || node.states?.hidden) return rejected(index, 'names a node that is not on the current screen');
       if (node.states?.secure || (node.inputPurpose && node.inputPurpose !== 'none')) return rejected(index, 'names a password or autofill field, which a recording cannot check');
-      const locator = locateResult(node, check, nodes, parents);
+      const pattern = named && check === 'pattern' && typeof expected === 'string' ? expected : undefined;
+      const locator = locateResult(node, check, nodes, parents, pattern);
       return typeof locator === 'string' ? rejected(index, locator) : { ...locator, check, ...(expected === undefined ? {} : { expected }) };
     }), { exempt: this.exempt, invalid: (problem) => { problems.push(problem); } });
+    let checks = locate();
     if (!checks) return `verify${problems[0] ?? ''}`;
-    const verified = this.resultChecks(checks, screen.path, nodes);
-    if (typeof verified === 'string') return verified;
+    let verified = this.resultChecks(checks, screen.path, nodes);
+    if (typeof verified === 'string') {
+      const named = locate(true);
+      const retried = named && this.resultChecks(named, screen.path, nodes);
+      if (!named || !retried || typeof retried === 'string') return verified;
+      [checks, verified] = [named, retried];
+    }
     if (!this.recorder?.canVerify(checks)) return 'The checks do not prove the final action';
     return verified;
   }
@@ -790,7 +797,7 @@ function destinationMatches(trace: Destination, live: string | undefined, nodes?
   return trace.verify.some((check) =>
     check.check === 'pattern' && check.expected?.includes('{integer}') &&
     matchesPattern(check.expected, recorded.slice(split + 3)) && matchesPattern(check.expected, title) &&
-    (!nodes || checksHold([{ ...check, check: 'exact', expected: title }], [...nodes.values()])));
+    (!nodes || checksHold([{ ...check, ...(matchesPattern(check.name ?? '', title) && { name: title }), check: 'exact', expected: title }], [...nodes.values()])));
 }
 
 function targetedAlert(screen: SemanticScreen, target?: TraceTargetDescriptor) {
