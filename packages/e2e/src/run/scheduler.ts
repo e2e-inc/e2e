@@ -1182,7 +1182,11 @@ class Scheduler {
     for (const worker of remaining) {
       if (worker.runner.alive) this.revokeReuse(worker);
     }
+    const onForce = (): void => this.broadcastForce();
+    this.options.forceSignal.addEventListener('abort', onForce, { once: true });
+    onForce();
     await Promise.all(remaining.map((worker) => worker.runner.exit));
+    this.options.forceSignal.removeEventListener('abort', onForce);
   }
 }
 

@@ -98,6 +98,7 @@ class InProcessRunner implements UnitRunner {
   private close(): void {
     if (this.exited) return;
     this.closing = true;
+    this.worker.cancelCleanup();
     this.worker.handle({ type: 'shutdown' });
   }
 

@@ -29,6 +29,7 @@ interface Hosting {
   restore?(session: string): Promise<RestoredState>;
   readonly recordings: ContextRecordings | undefined;
   readonly engine: EngineHost;
+  readonly cleanupSignal: AbortSignal;
   readonly failOnAppError: boolean;
   readonly servicesForTarget: ServicesForTarget;
   onLaunchCleanup(error: SerializedError): void;
@@ -118,12 +119,12 @@ async function openClient(
   const onCleanup = (error: SerializedError) => {
     if (guest.pending()) hosting.onLaunchCleanup(error);
   };
-  const interrupt = hosting.engine.interruptSignal;
+  const { cleanupSignal } = hosting;
   const phase = environment.budget.signal;
   const opening = new AbortController();
   const cancel = () => opening.abort();
   phase.addEventListener('abort', cancel, { once: true });
-  const signal = AbortSignal.any([guest.signal, opening.signal, interrupt, ...(options.signal ? [options.signal] : [])]);
+  const signal = AbortSignal.any([guest.signal, opening.signal, cleanupSignal, ...(options.signal ? [options.signal] : [])]);
   let dedicated: StandaloneHost | undefined;
   let opened: AutomationSession | undefined;
   let closing: Promise<readonly SerializedError[]> | undefined;
@@ -145,7 +146,7 @@ async function openClient(
     const state = storage === undefined ? saved : async () => restoredStorage('launch()', storage, target);
     if (destination) {
       dedicated = await startHost({
-        config, target, headed: hosting.headed, signal: interrupt, services,
+        config, target, headed: hosting.headed, signal: cleanupSignal, services,
         reserveHost: hosting.reserveHost, startupSignal: signal, overrides,
         notice: (_target, message) => notice(message), onStartupCleanup: onCleanup,
       });
@@ -153,7 +154,7 @@ async function openClient(
     const engine = dedicated?.engine ?? hosting.engine;
     opened = await launchSession({
       config, target, engine, runId,
-      signal: interrupt, services, holdSecrets: hosting.guests.holdSecrets, onLaunchCleanup: onCleanup,
+      signal: cleanupSignal, services, holdSecrets: hosting.guests.holdSecrets, onLaunchCleanup: onCleanup,
       onEvent: (event) => { if (event.type === 'notice') notice(event.message); },
     }, {
       signal, parentBudget: environment.budget, overrides, onSessionOpen, state,
@@ -176,7 +177,7 @@ async function openClient(
     const context = testContext(client.client, target.name, { name, dispose: () => explicit ??= close(true) });
     if (signal.aborted || !guest.take({
       busy: () => client.steps.busy, abandonRunning: () => client.steps.abandonRunning(),
-      settle: async () => { if (!closing && !interrupt.aborted) await client.settle(); },
+      settle: async () => { if (!closing && !hosting.engine.interruptSignal.aborted) await client.settle(); },
       close: () => close(false),
     })) throw new InfrastructureError('CANCELLED', `the test that made context "${name}" ended before it was open`);
     return context;

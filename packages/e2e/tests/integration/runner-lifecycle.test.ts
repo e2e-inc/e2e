@@ -1256,6 +1256,27 @@ test('selected', async () => {});
     }
   }, 120_000);
 
+  it('exits with the failure\'s own code when a worker fixture still waits on its teardown at --max-failures', async () => {
+    const { outcome, project } = await runProject({
+      'tests/limit.e2e.ts': `import { expect, test as base } from 'e2e';
+const test = base.extend({
+  tenant: [async ({}, use) => {
+    await use('tenant');
+    let polls = 0;
+    await expect.poll(() => ++polls, { intervals: [200] }).toBe(4);
+  }, { scope: 'worker' }],
+});
+test('fails', ({ tenant }) => { throw new Error('broken'); });
+`,
+    }, { runOptions: { maxFailures: 1 } });
+    try {
+      expect(outcome.report.run.errors).toEqual([]);
+      expect(outcome.exitCode).toBe(1);
+    } finally {
+      project.cleanup();
+    }
+  });
+
   it(
     'stops at --max-failures inside a serial group and reports each member once',
     async () => {

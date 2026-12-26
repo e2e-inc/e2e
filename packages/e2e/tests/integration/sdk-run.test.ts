@@ -160,6 +160,33 @@ test('waits', async ({ screen }) => {
     expect((await run({ cwd: next.dir, config: { targets: [webTarget('web', app.url)] } })).exitCode).toBe(0);
   });
 
+  it('keeps launch() contexts working in afterEach after an interrupt', async () => {
+    const fixture = project({ 'tests/contexts.e2e.ts': `import { writeFileSync } from 'node:fs';
+import { test, expect } from 'e2e';
+let opened;
+test.beforeEach(async ({ launch }) => { opened = await launch({ name: 'opened' }); });
+test.afterEach(async ({ launch }) => {
+  await opened.screen.navigate('/');
+  const late = await launch({ name: 'late' });
+  await late.screen.navigate('/');
+  writeFileSync(new URL('../cleanup.txt', import.meta.url), 'complete');
+});
+test('waits', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen.getByRole('heading', { name: 'never appears' })).toBeVisible();
+});` });
+    const controller = new AbortController();
+    const outcome = await run({
+      cwd: fixture.dir,
+      config: { targets: [webTarget('web', app.url)] },
+      interruptSignal: controller.signal,
+      onEvent: (event) => { if (event.type === 'step' && event.progress.api === 'screen.navigate' && event.progress.phase === 'end') controller.abort(); },
+    });
+    expect(outcome.exitCode).toBe(130);
+    expect(readFileSync(path.join(fixture.dir, 'cleanup.txt'), 'utf8')).toBe('complete');
+    expect(outcome.report.run.results[0]?.attempts[0]).toMatchObject({ status: 'interrupted', cleanup: 'complete', secondaryErrors: [] });
+  });
+
   it('loads an explicit file config and discovers it when config is omitted', async () => {
     const fixture = project({
       'e2e.config.ts': workerFakeConfigSource(2),

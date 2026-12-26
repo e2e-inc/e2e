@@ -916,6 +916,19 @@ describe('scheduler disposal', () => {
     await running;
   });
 
+  it('passes a force on to a worker already shutting down in the final drain', async () => {
+    const target = makeTarget('web', 0);
+    const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const force = new AbortController();
+    const fleet = new FakeFleet({
+      shutdownUntil: 'terminate',
+      onControl: (message) => { if (message.type === 'shutdown') queueMicrotask(() => force.abort()); },
+    });
+    await run(makeSelection([{ target, pairs: [pair] }]), makeCollection([pair.test.file], [pair]), fleet, { workers: 1, forceSignal: force.signal });
+    expect(fleet.killed).toEqual([]);
+    expect(fleet.controls.map(({ message }) => message.type)).toEqual(['shutdown', 'terminate']);
+  });
+
   it('kills a worker whose disposal outlasts its configured shutdown budget', async () => {
     const target = makeTarget('web', 0);
     const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);

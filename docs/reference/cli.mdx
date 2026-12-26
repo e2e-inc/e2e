@@ -1356,8 +1356,10 @@ Next: e2e run --step next to run it, e2e run --step rest to run the rest, or e2e
 Signals escalate.
 
 1. The first `SIGINT`, `SIGTERM`, or `SIGHUP` (a closed terminal) interrupts. The running test ends
-   `interrupted`; its `afterEach` hooks and session close run within the
-   cleanup budget. Tests not started
+   `interrupted`; its `afterEach` hooks, `afterAll` hooks, fixture teardown,
+   and session close still run. The e2e calls in them share one
+   [`cleanupTimeout`](/reference/config#cleanuptimeout), and any that outlast
+   it are cancelled. Tests not started
    are skipped with cause `infrastructure-unavailable` and the reason
    `run interrupted before execution`. So the report lists every planned
    test, and `--last-failed` reruns the interrupted and the unstarted ones.
@@ -1365,7 +1367,8 @@ Signals escalate.
    starts (during collection, an engine's `start`, or app startup) writes
    no report and leaves the previous one in place.
 2. A second `SIGINT` or `SIGTERM` forces. A repeated `SIGHUP` is ignored,
-   because shells send it twice when a terminal closes. Workers dispose their engines at once and are
+   because shells send it twice when a terminal closes. e2e calls still
+   running in cleanup are cancelled. Workers dispose their engines at once and are
    killed when the cleanup budget is spent. `server()` processes are killed
    without waiting out their `shutdownTimeout`. The report is still written,
    and so are `junit.xml`, `summary.md`, and `ctrf.json` when the `junit`,

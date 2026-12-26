@@ -191,7 +191,7 @@ export async function launchSession(
         await withTimeout(steps.settleAbandoned(), config.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'abandoned session steps did not settle'));
       } catch (cause) { recordFailure(cause, 'cleanup'); }
       try {
-        if (!host.signal.aborted) await settle();
+        if (!engine.interruptSignal.aborted) await settle();
       } catch (cause) { recordFailure(cause, 'body'); }
       try {
         await closeOpened();

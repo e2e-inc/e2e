@@ -89,6 +89,7 @@ type ExecutorHold = {
 };
 
 export interface TargetExecutorOptions extends Omit<EngineHostOptions, 'services'> {
+  readonly cleanupSignal: AbortSignal;
   readonly onTargetNotice?: (message: string) => void;
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
@@ -185,7 +186,7 @@ export class TargetExecutor implements SerialHost {
       options.events?.onRunAbort?.({ error: serializeError(error) });
     });
     const scopes = createTestScopes({
-      config: this.config, target: this.target, services: this.services, interruptSignal: this.interruptSignal,
+      config: this.config, target: this.target, services: this.services, interruptSignal: this.interruptSignal, cleanupSignal: options.cleanupSignal,
       debug: this.engine.debug, runErrors: this.runErrors,
     });
     this.realms = scopes.realms;
@@ -790,6 +791,7 @@ export class TargetExecutor implements SerialHost {
           restore: (name) => this.options.sessionStore.load(name, targetIdentity(this.target)),
           recordings: contextRecordings,
           engine,
+          cleanupSignal: this.options.cleanupSignal,
           failOnAppError: failsOnAppError(pair, this.target),
           servicesForTarget: this.options.servicesForTarget,
           ...(notice === undefined ? {} : { notice }),
@@ -970,7 +972,7 @@ export class TargetExecutor implements SerialHost {
       enter('afterEach');
       const teardowns = fixtures.cleanup();
       for (const teardown of teardowns) {
-        const hookAbort = budget.enter(this.interruptSignal, this.config.cleanupTimeout);
+        const hookAbort = budget.enter(this.options.cleanupSignal, this.config.cleanupTimeout);
         try {
           await runHook(teardown.label, teardown.run, new AttemptTimeout(budget, this.config.cleanupTimeout, steps), () =>
             hookAbort.abort(),

@@ -2,9 +2,9 @@ import inspector from 'node:inspector';
 import type { CollectedTest } from '../../collect/collect.ts';
 import type { ModuleRegistration } from '../../collect/registry.ts';
 import type { TestTargetPair } from '../../collect/select.ts';
-import { ConfigurationError, E2EError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, E2EError, TestTimeoutError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
-import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
+import { abortError, cancelledError, MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 import { TargetExecutor, type TargetExecutorOptions } from '../execute.ts';
 import { encodeResult } from '../records.ts';
 import type { HoldReads, StepHold } from '../step-hold.ts';
@@ -41,6 +41,7 @@ type WorkerHold = HoldReads & {
 
 export class TargetWorker {
   private readonly interruptController = new AbortController();
+  private readonly cleanupController = new AbortController();
   private readonly reuseController = new AbortController();
   private loadTests: LoadTests | undefined;
   private executor: TargetExecutor | undefined;
@@ -69,9 +70,11 @@ export class TargetWorker {
     this.enqueue(async () => {
       const { loadTests, workerSlot, holdSteps, ...options } = await this.bootstrap();
       this.loadTests = loadTests;
+      this.limitInterruptedCleanup(options.config.cleanupTimeout);
       this.executor = new TargetExecutor({
         ...options,
         interruptSignal: this.interruptController.signal,
+        cleanupSignal: this.cleanupController.signal,
         hold: {
           ask: (step, signal, reads, tools) => this.holdStep(step, signal, reads, tools),
           steps: holdSteps,
@@ -283,9 +286,25 @@ export class TargetWorker {
     });
   }
 
+  cancelCleanup(): void {
+    this.cleanupController.abort();
+  }
+
+  private limitInterruptedCleanup(timeoutMs: number): void {
+    const interrupt = this.interruptController.signal;
+    const start = (): void => {
+      setTimeout(() => {
+        this.cleanupController.abort(new TestTimeoutError(`cleanup after the interrupt ran past its ${timeoutMs} ms cleanupTimeout`));
+      }, Math.min(timeoutMs, MAX_TIMER_MS)).unref();
+    };
+    if (interrupt.aborted) start();
+    else interrupt.addEventListener('abort', start, { once: true });
+  }
+
   private terminate(): void {
     this.reuseController.abort();
     this.interruptController.abort();
+    this.cancelCleanup();
     this.shutdown().catch((cause: unknown) => {
       this.host.fatal(cause);
     });
