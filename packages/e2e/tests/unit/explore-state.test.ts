@@ -45,6 +45,32 @@ describe('ExploreState', () => {
     expect(state.steps[1]!.errorCode).toBe('ACTION_FAILED');
   });
 
+  it('redacts secrets from model-authored steps, findings, and the closing assessment', () => {
+    const redact = (text: string): string => text.replaceAll('hunter2', '<secret:password>');
+    const state = new ExploreState('goal', { maxSteps: 2, timeoutMs: 300_000 }, { redact });
+    const opened = state.beginStep('Log in with hunter2', 'Type hunter2 and submit');
+    expect(opened).toEqual({ index: 1, title: 'Log in with <secret:password>', instruction: 'Type <secret:password> and submit' });
+    expect(state.endStep('passed', 'Submitted hunter2')).toMatchObject({ summary: 'Submitted <secret:password>' });
+    const record = finding(state, {
+      title: 'hunter2 shown',
+      expected: 'Password hunter2 stays hidden',
+      actual: 'Value hunter2 is visible',
+      reproduction: ['Type hunter2', 'Check hunter2'],
+      path: '/reset?token=hunter2',
+    });
+    expect(record).toMatchObject({
+      title: '<secret:password> shown',
+      expected: 'Password <secret:password> stays hidden',
+      actual: 'Value <secret:password> is visible',
+      reproduction: ['Type <secret:password>', 'Check <secret:password>'],
+      path: '/reset?token=<secret:password>',
+    });
+    state.end('finished', 'Assessment mentions hunter2');
+    const snapshot = state.snapshot();
+    expect(snapshot.summary).toBe('Assessment mentions <secret:password>');
+    expect(JSON.stringify(snapshot)).not.toContain('hunter2');
+  });
+
   it('refuses to open a second step while one is open, and to close none', () => {
     const state = new ExploreState('goal', { maxSteps: 2, timeoutMs: 300_000 });
     expect(() => state.endStep('passed')).toThrow(/no exploration step is open/);
