@@ -92,6 +92,9 @@ const AROUND_POPOVER: &str = "PopoverDismissRegion";
 const MENU: &str = "_UIContextMenuContainerView";
 /// Draws how a button turns into its menu since iOS 26. While the menu is open it holds a copy of each item, beside the menu.
 const MORPH: &str = "_UIMagicMorphView";
+/// The strip above the keys that holds the suggestions. It takes every touch, also while an iPad has nothing to put in it.
+/// iOS gives it either name: its own, or the one of the property that holds it.
+const ASSISTANT: [&str; 2] = ["SystemInputAssistantView", "inputAssistantView"];
 
 /// A bar taller than this share of the screen is a container of floating ones, and hides nothing by itself.
 const TALLEST_BAR: f64 = 0.4;
@@ -469,7 +472,8 @@ fn keyboard(elements: &[Element], on_keyboard: &[bool], screen: &Rect) -> Keyboa
     let (mut top, mut bottom) = (board.frame.y, board.frame.y + board.frame.height);
     // The suggestions above the keys and the buttons below them are elements beside the keyboard's own.
     for (element, _) in elements.iter().zip(on_keyboard).filter(|(element, on)| **on && !element.frame.is_empty()) {
-        if element.frame.height < screen.height * TALLEST_BAR && element.kind != OTHER {
+        let bar = element.kind != OTHER || ASSISTANT.contains(&element.identifier.as_str());
+        if bar && element.frame.height < screen.height * TALLEST_BAR {
             top = top.min(element.frame.y);
             bottom = bottom.max(element.frame.y + element.frame.height);
         }
@@ -808,6 +812,24 @@ mod tests {
         assert_eq!(hides_keyboard(&floating, pad), None);
         let dismissed = docked.map(|key| Element { frame: Rect { y: key.frame.y + 400.0, ..key.frame }, ..key });
         assert_eq!(hides_keyboard(&dismissed, pad), None);
+    }
+
+    #[test]
+    fn the_strip_above_the_keys_of_an_ipad_covers_what_is_under_it_also_while_it_is_empty() {
+        let pad = ViewportSize { width: 1032.0, height: 1376.0 };
+        for name in ASSISTANT {
+            let shown = [
+                el(1, WINDOW, "", [0.0, 0.0, 1032.0, 1376.0]),
+                el(2, BUTTON, "Send", [68.0, 974.0, 896.0, 41.0]),
+                Element { class: KEYBOARD_WINDOW.into(), ..el(1, WINDOW, "", [0.0, 0.0, 1032.0, 1376.0]) },
+                el(2, OTHER, "", [0.0, 973.0, 1032.0, 403.0]),
+                Element { identifier: name.into(), ..el(3, OTHER, "", [0.0, 973.0, 1032.0, 55.0]) },
+                el(3, KEYBOARD, "", [0.0, 1028.0, 1032.0, 345.0]),
+            ];
+            let tree = read(&shown, pad, &ALL);
+            assert_eq!(tree.keyboard, KeyboardInfo::Visible { frame: Rect { x: 0.0, y: 973.0, width: 1032.0, height: 400.0 } });
+            assert!(!node(&tree, "Send").hittable, "{name}");
+        }
     }
 
     #[test]
