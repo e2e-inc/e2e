@@ -39,7 +39,7 @@ export function createModelAdapter(model: ResolvedModel | undefined, agentName =
     },
     async generate<Value>(call: ModelCall<Value>): Promise<ModelResult<Value>> {
       const ai = await loadAiSdk();
-      const { generateText, NoObjectGeneratedError } = ai;
+      const { generateText } = ai;
       requestModel ??= withStallGuard(ai, withMissingCredentialNamed(ai, languageModel));
       const hints = providerHints(languageModel);
       const images = call.images ?? [];
@@ -68,48 +68,27 @@ export function createModelAdapter(model: ResolvedModel | undefined, agentName =
                 output: structuredTextOutput(ai, schema, call.schemaName),
               });
         if (result.finishReason === 'error') throw errorFinish(result);
-        const reasoning = result.finalStep.reasoningText;
-        if (schema !== undefined) {
-          const hasParsedOutput =
-            result.finishReason === 'stop' || (result.finishReason !== 'tool-calls' && result.text !== '');
-          if (!hasParsedOutput) {
-            if (result.finishReason === 'content-filter') {
-              throw modelRefusalError(model, result.rawFinishReason);
-            }
-            return {
-              ok: false,
+        const hasParsedOutput =
+          schema === undefined ||
+          result.finishReason === 'stop' ||
+          (result.finishReason !== 'tool-calls' && result.text !== '');
+        const text = !hasParsedOutput || schema === undefined ? result.text : result.output;
+        const validated = hasParsedOutput
+          ? parseValidated(call, text)
+          : {
+              ok: false as const,
               issue: `model returned no structured output (finish reason: ${result.rawFinishReason ?? result.finishReason})`,
-              rawText: result.text === '' ? undefined : result.text,
-              usage: readUsage(result, inputBound),
-              reasoning,
             };
-          }
-        }
-        const text = schema === undefined ? result.text : result.output;
-        const validated = parseValidated(call, text);
         if (!validated.ok && result.finishReason === 'content-filter') {
           throw modelRefusalError(model, result.rawFinishReason);
         }
-        const usage = readUsage(result, inputBound, text);
+        const usage = readUsage(result, inputBound);
+        const reasoning = result.finalStep.reasoningText;
         return validated.ok
           ? { ok: true, value: validated.value, usage, reasoning }
           : { ok: false, issue: validated.issue, rawText: text === '' ? undefined : text, usage, reasoning };
       } catch (cause) {
-        const unwrapped = unwrapRetry(cause);
-        if (
-          !call.signal.aborted &&
-          !isModelRefusal(unwrapped) &&
-          NoObjectGeneratedError.isInstance(unwrapped)
-        ) {
-          return {
-            ok: false,
-            issue: 'provider response did not match the closed response grammar',
-            rawText: unwrapped.text === '' ? undefined : unwrapped.text,
-            usage: readUsage({ usage: unwrapped.usage, text: unwrapped.text }, inputBound),
-            reasoning: undefined,
-          };
-        }
-        throw translateModelError(unwrapped, call.signal, model);
+        throw translateModelError(cause, call.signal, model);
       }
     },
   };
@@ -169,7 +148,7 @@ export function cacheTokenFields(
   };
 }
 
-function readUsage(result: UsageCarrier, inputBound: number, fallbackText = result.text): ModelUsage {
+function readUsage(result: UsageCarrier, inputBound: number): ModelUsage {
   const inputTokens = result.usage?.inputTokens;
   const outputTokens = result.usage?.outputTokens;
   const estimatedCostUsd = readCost(result.providerMetadata);
@@ -179,7 +158,7 @@ function readUsage(result: UsageCarrier, inputBound: number, fallbackText = resu
   }
   return {
     inputTokens: inputBound,
-    outputTokens: tokenUpperBound(fallbackText ?? ''),
+    outputTokens: tokenUpperBound(result.text ?? ''),
     ...cache,
     accounting: 'adapter-upper-bound',
     estimatedCostUsd,
@@ -235,11 +214,12 @@ export function modelRefusalError(
 }
 
 function translateModelError(
-  cause: unknown,
+  rawCause: unknown,
   signal: AbortSignal,
   model: Pick<ResolvedModel, 'provider' | 'id'>,
 ): Error {
   const { APICallError } = aiSdk();
+  const cause = unwrapRetry(rawCause);
   if (cause instanceof AgentError) return cause;
   if (signal.aborted) {
     return new AgentError('CANCELLED', 'model call cancelled', { cause });

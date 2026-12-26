@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
-import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { judgment } from '../helpers/fake-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, resultByTitle, runExisting } from '../helpers/run-project.ts';
@@ -80,17 +79,6 @@ describe('reported model usage', () => {
       });
       test('terminal assert', async ({ agent }) => {
         await agent.assert('terminal');
-      });
-      test('terminal unstructured extract', async ({ agent }) => {
-        await agent.extract('counter', {
-          schema: {
-            '~standard': {
-              version: 1,
-              vendor: 'test',
-              validate: (value) => ({ value }),
-            },
-          },
-        });
       });`,
     });
     const responses = [
@@ -125,22 +113,6 @@ describe('reported model usage', () => {
         cacheRead: 0,
         cacheWrite: 0,
         cost: '0.004',
-      },
-      {
-        text: 'plain prose first',
-        input: 90,
-        output: 15,
-        cacheRead: 0,
-        cacheWrite: 0,
-        cost: '0.001',
-      },
-      {
-        text: 'plain prose second',
-        input: 110,
-        output: 20,
-        cacheRead: 0,
-        cacheWrite: 0,
-        cost: '0.002',
       },
     ];
     let index = 0;
@@ -204,84 +176,6 @@ describe('reported model usage', () => {
         estimatedCostUsd: 0.007,
       });
       expect(terminalStep.events.filter((event) => event.kind === 'schema')).toHaveLength(2);
-
-      const extract = resultByTitle(outcome, 'terminal unstructured extract');
-      expect(extract.status).toBe('failed');
-      expect(extract.attempts[0]!.error?.code).toBe('MODEL_OUTPUT_INVALID');
-      const extractStep = extract.attempts[0]!.steps[0]!;
-      expect(extractStep.model).toMatchObject({
-        calls: 2,
-        inputTokens: 200,
-        outputTokens: 35,
-        peakTokensPerCall: 130,
-        tokenAccounting: 'provider',
-        estimatedCostUsd: 0.003,
-      });
-    } finally {
-      project.cleanup();
-    }
-  });
-
-  it('retains billed tokens, cost, and provider accounting when an answering executor returns invalid judgments', async () => {
-    const project = createProject({
-      'tests/executor-judge-usage.e2e.ts': `import { test } from 'e2e';
-      test('repaired waitFor', async ({ agent }) => {
-        await agent.waitFor('ready');
-      });
-      test('terminal waitFor', async ({ agent }) => {
-        await agent.waitFor('never ready', { maxModelCalls: 2 });
-      });`,
-    });
-    const answers = [
-      { text: 'not json', provider: 'house', modelId: 'house-1', inputTokens: 80, outputTokens: 12, estimatedCostUsd: 0.002 },
-      { text: JSON.stringify(judgment(true, 'ready')), provider: 'house', modelId: 'house-1', inputTokens: 90, outputTokens: 18, estimatedCostUsd: 0.003 },
-      { text: 'still not json', provider: 'house', modelId: 'house-1', inputTokens: 70, outputTokens: 10, estimatedCostUsd: 0.001 },
-      { text: '{"wrong":true}', provider: 'house', modelId: 'house-1', inputTokens: 75, outputTokens: 15, estimatedCostUsd: 0.002 },
-    ];
-    let index = 0;
-    const executor: StepExecutor = {
-      name: 'house',
-      version: '1',
-      runStep: async () => ({ status: 'passed', summary: '' }),
-      answer: async () => answers[index++]!,
-    };
-    try {
-      const outcome = await runExisting(project, {
-        appUrl: 'http://127.0.0.1:4599',
-        config: {
-          targets: [{ name: 'fake', engine: fakeEngine() }],
-          agents: { default: { executor } },
-          cache: 'off',
-        },
-      });
-      assertValidReport(outcome.report);
-
-      const repaired = resultByTitle(outcome, 'repaired waitFor');
-      expect(repaired.status).toBe('passed');
-      expect(repaired.attempts[0]!.steps[0]!.model).toMatchObject({
-        provider: 'house',
-        model: 'house-1',
-        calls: 2,
-        inputTokens: 170,
-        outputTokens: 30,
-        peakTokensPerCall: 108,
-        tokenAccounting: 'provider',
-        estimatedCostUsd: 0.005,
-      });
-
-      const terminal = resultByTitle(outcome, 'terminal waitFor');
-      expect(terminal.status).toBe('failed');
-      expect(terminal.attempts[0]!.error?.code).toBe('MODEL_OUTPUT_INVALID');
-      expect(terminal.attempts[0]!.steps[0]!.model).toMatchObject({
-        provider: 'house',
-        model: 'house-1',
-        calls: 2,
-        inputTokens: 145,
-        outputTokens: 25,
-        peakTokensPerCall: 90,
-        tokenAccounting: 'provider',
-        estimatedCostUsd: 0.003,
-      });
     } finally {
       project.cleanup();
     }

@@ -1,4 +1,3 @@
-import { NoObjectGeneratedError } from 'ai';
 import { describe, expect, it } from 'vitest';
 import { isAgentError } from '@e2e-dev/core/lib/agent/error';
 import { createModelAdapter } from '@e2e-dev/core/lib/agent/model/sdk';
@@ -110,30 +109,6 @@ describe('empty and invalid model output', () => {
         accounting: 'provider',
         estimatedCostUsd: 0.004,
       },
-    });
-  });
-
-  it('structured call: a provider-thrown NoObjectGeneratedError returns an invalid result with its reported usage', async () => {
-    const model = createScriptedInstance('fake', 'scripted', async () => {
-      throw new NoObjectGeneratedError({
-        text: 'not-json',
-        response: { id: 'r1', timestamp: new Date(0), modelId: 'scripted' },
-        usage: {
-          inputTokens: 180,
-          inputTokenDetails: { noCacheTokens: 180, cacheReadTokens: 20, cacheWriteTokens: undefined },
-          outputTokens: 15,
-          outputTokenDetails: { textTokens: 15, reasoningTokens: undefined },
-          totalTokens: 195,
-        },
-        finishReason: 'stop',
-      });
-    });
-    const result = await adapter(model).generate(call(true));
-
-    expect(result).toMatchObject({
-      ok: false,
-      rawText: 'not-json',
-      usage: { inputTokens: 180, outputTokens: 15, cacheReadTokens: 20, accounting: 'provider' },
     });
   });
 
