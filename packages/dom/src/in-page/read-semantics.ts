@@ -1372,7 +1372,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       contributions.push(
         contentNameOf(target, styleOf(target), {
           inReference: true,
-          hiddenAllowed: isReferenceHidden(target),
+          hiddenAllowed: target === el ? walk.hiddenAllowed : isReferenceHidden(target),
           visited: walk.visited,
           accessible: walk.accessible,
           fromContent: false,
@@ -1472,11 +1472,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const contentNameOf = (el: Element, style: CSSStyleDeclaration | undefined, walk: NameWalk): string => {
     if (walk.visited.has(el)) return '';
-    walk.visited.add(el);
     const contentsRoot = style?.display === 'contents' && (getAttr(el, 'aria-hidden') ?? '').toLowerCase() !== 'true';
-    if (!walk.hiddenAllowed && (isFoldedAway(el) || (contentsRoot ? shadowRootOf(el) === null && isHiddenForAria(el) : isNameHidden(el, style)))) return '';
-    if (!walk.hiddenAllowed && !contentsRoot && isUndrawnOptionPart(el)) return plainTextOf(el);
+    if (!walk.hiddenAllowed && (isFoldedAway(el) || (contentsRoot ? shadowRootOf(el) === null && isHiddenForAria(el) : isNameHidden(el, style)))) {
+      walk.visited.add(el);
+      return '';
+    }
+    if (!walk.hiddenAllowed && !contentsRoot && isUndrawnOptionPart(el)) {
+      walk.visited.add(el);
+      return plainTextOf(el);
+    }
     const referenced = referencedNamesOf(el, walk);
+    walk.visited.add(el);
     if (referenced !== null) return referenced.join(' ');
     const embedded = walk.accessible ? embeddedControlNameOf(el, walk) : null;
     if (embedded !== null) return embedded;
