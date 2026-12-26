@@ -1,7 +1,7 @@
 //! Turns what the engine says of its windows and views into the tree a device sends, so all that follows is the same.
 
 use crate::android::protocol::{Bounds, Display, Node, Tree, Window, bits};
-use crate::android::tree::fold_roles;
+use crate::android::tree::{fold_roles, is_field};
 use crate::call::Call;
 use crate::types::{DriverFailure, Outcome};
 use serde::Deserialize;
@@ -269,7 +269,7 @@ impl Walk<'_> {
     fn enter(&mut self, view: &View, parent: Option<&View>, depth: u32, order: u16) {
         let class = view.class.as_deref().map(framework_class);
         let children: Vec<&View> = view.children.iter().filter(|child| child.virtual_id != Some(HOST)).collect();
-        let is_field = view.selection.is_some() || class.is_some_and(is_editable);
+        let editable = view.selection.is_some() || class.is_some_and(is_field);
         let empty_web = class == Some("android.webkit.WebView") && children.is_empty() && view.shown;
         self.empty_web |= empty_web;
         let kept = if self.limits.depth.is_some_and(|most| depth >= most) {
@@ -286,12 +286,12 @@ impl Walk<'_> {
             (view.selected, bits::SELECTED),
             (view.checked.is_some(), bits::CHECKABLE),
             (view.checked == Some(true.into()), bits::CHECKED),
-            (is_field, bits::EDITABLE),
+            (editable, bits::EDITABLE),
             (class.is_some_and(is_scroller), bits::SCROLLABLE),
             (kept < children.len() || empty_web || view.virtual_error.is_some(), bits::PARTIAL),
         ];
         let filled = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
-        if is_field {
+        if editable {
             let id = view.virtual_id.map(FieldId::Virtual).or_else(|| view.resource_id.clone().or_else(|| view.id.clone()).map(FieldId::Named));
             self.fields.push(Field { window: self.window, node: self.nodes.len(), key: id.map(|id| (self.name.to_owned(), id)) });
         }
@@ -313,10 +313,6 @@ impl Walk<'_> {
             self.enter(child, Some(view), depth + 1, order.min(usize::from(u16::MAX)) as u16);
         }
     }
-}
-
-fn is_editable(class: &str) -> bool {
-    class.ends_with("EditText") || class.ends_with("AutoCompleteTextView")
 }
 
 fn is_scroller(class: &str) -> bool {

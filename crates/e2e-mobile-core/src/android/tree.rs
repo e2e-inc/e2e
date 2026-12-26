@@ -165,6 +165,11 @@ fn back_to_front(tree: &Tree) -> Vec<&Window> {
     windows
 }
 
+/// Whether a class is one of a text field, which Android calls editable only while it takes text.
+pub fn is_field(class: &str) -> bool {
+    class.ends_with("EditText") || class.ends_with("AutoCompleteTextView")
+}
+
 fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &Geometry) -> RawNode {
     let secure = node.has(bits::PASSWORD);
     let editable = node.has(bits::EDITABLE);
@@ -172,7 +177,7 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
     let label = node.text.clone().or_else(|| node.description.clone());
     let value = match () {
         () if secure => None,
-        () if editable => node.text.clone().filter(|_| !hint_showing),
+        () if editable || node.class.as_deref().is_some_and(is_field) => node.text.clone().filter(|_| !hint_showing),
         () => node.state.clone(),
     };
     let checked = if node.has(bits::MIXED) { Checked::Mixed(Mixed::Mixed) } else { Checked::State(node.has(bits::CHECKED)) };

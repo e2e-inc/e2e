@@ -112,6 +112,12 @@ fn a_field_shows_its_value_unless_it_is_a_hint_or_a_secret() {
         (read.nodes[0].value.clone(), read.nodes[0].secure)
     });
     assert_eq!(values, [(Some("a@b.c".into()), false), (None, false), (None, true)]);
+
+    // Android calls a field that is disabled or read-only not editable.
+    let locked = |class: &str| Node { class: Some(class.into()), text: Some("Locked".into()), ..node(0, 0, [0, 0, 100, 100]) };
+    let locked = ["android.widget.EditText", "android.widget.AutoCompleteTextView", "android.widget.TextView"].map(locked);
+    let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, locked.into())]), false).nodes;
+    assert_eq!(nodes.iter().map(|node| node.value.as_deref()).collect::<Vec<_>>(), [Some("Locked"), Some("Locked"), None]);
 }
 
 #[test]
