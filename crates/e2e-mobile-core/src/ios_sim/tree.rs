@@ -87,6 +87,10 @@ const DIMMING: &str = "UIDimmingView";
 /// The identifier of the element, as large as the screen, that dismisses a popover. It stands for what is around the popover,
 /// though UIKit may list it after.
 const AROUND_POPOVER: &str = "PopoverDismissRegion";
+/// Holds the menu of a button or of a long press for as long as it is open, and is as large as the window.
+const MENU: &str = "_UIContextMenuContainerView";
+/// Draws how a button turns into its menu since iOS 26. While the menu is open it holds a copy of each item, beside the menu.
+const MORPH: &str = "_UIMagicMorphView";
 
 /// A bar taller than this share of the screen is a container of floating ones, and hides nothing by itself.
 const TALLEST_BAR: f64 = 0.4;
@@ -259,7 +263,8 @@ fn on_screen(elements: &[Element], screen: Rect) -> (Vec<bool>, Vec<(usize, Rect
         // UIKit lists the rows of a table that it has not laid out. Such a cell says where it will be, and what it holds says
         // where the table starts.
         let clips = !element.frame.is_empty() && (element.is_scroller() || (element.kind == CELL && seen.is_empty()));
-        open.push((at, if clips { seen } else { clip }));
+        let inner = if clips { seen } else { clip };
+        open.push((at, if element.class == MORPH { Rect::default() } else { inner }));
     }
     let mut parents: Vec<usize> = Vec::new();
     for (at, element) in elements.iter().enumerate() {
@@ -503,10 +508,11 @@ fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard
                 let holder = open.iter().rev().nth(1);
                 (holder.map(|_| CoverKind::Presented), holder.copied().unwrap_or(at)..at)
             }
-            // A tap around a popover only dismisses it.
-            _ if element.identifier == AROUND_POPOVER => {
+            // A tap around a popover or a menu only dismisses it.
+            _ if element.identifier == AROUND_POPOVER || element.class == MENU => {
                 let holder = |holds: fn(&Element) -> bool| open.iter().rev().copied().find(|holder| holds(&elements[*holder]));
-                let behind = holder(|holder| holder.kind == WINDOW).zip(holder(|holder| holder.class == PRESENTATION));
+                let front = if element.class == MENU { Some(at) } else { holder(|holder| holder.class == PRESENTATION) };
+                let behind = holder(|holder| holder.kind == WINDOW).zip(front);
                 (behind.map(|_| CoverKind::Presented), behind.map_or(0..0, |(window, front)| window..front))
             }
             // UIKit has what it presented at the end of its way out at once, and gives the screen behind no touch until this view
@@ -1045,6 +1051,24 @@ mod tests {
         assert!(hittable(&elements, "Pop action") && hittable(&elements, "dismiss popup"));
         assert!(!hittable(&elements, "Behind"));
         assert!(hittable(&elements[..3], "Behind"));
+    }
+
+    /// Frames and classes of a menu that a button opened, on iOS 26.5.
+    #[test]
+    fn a_menu_has_each_item_once_and_takes_the_taps_around_it() {
+        let of = |class: &str, element: Element| Element { class: class.into(), ..element };
+        let elements = [
+            el(2, BUTTON, "Behind", [139.0, 363.0, 125.0, 80.0]),
+            of("UIKit._UIMorphAnimationContainerView", el(2, OTHER, "", [0.0, 0.0, 390.0, 844.0])),
+            of(MORPH, el(3, OTHER, "", [76.0, 110.0, 250.0, 272.0])),
+            of("UIAccessibilityElement", el(4, OTHER, "Copy", [76.0, 120.0, 250.0, 42.0])),
+            of(MENU, el(2, OTHER, "", [0.0, 0.0, 390.0, 844.0])),
+            el(3, BUTTON, "Copy", [76.0, 120.0, 250.0, 42.0]),
+        ];
+        let tree = read(&[app(), elements.to_vec()].concat(), SCREEN, &ALL);
+        assert!(node(&tree, "Copy").hittable && !node(&tree, "Behind").hittable, "a tap around the menu dismisses it");
+        let items: Vec<_> = tree.nodes.iter().filter(|node| node.label.as_deref() == Some("Copy")).map(|node| node.role.as_str()).collect();
+        assert_eq!(items, ["Button"]);
     }
 
     /// Frames of the home screen of Bluesky on iOS 26.2, and of General in Settings.
