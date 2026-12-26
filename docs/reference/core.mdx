@@ -347,7 +347,8 @@ a browser, or app data on [supported mobile devices](/mobile#what-differs-from-t
 
 `set` closes the app if it's running and replaces the whole storage with what
 `get()` returned. `clear` clears browser storage or resets the mobile app.
-On iOS, it leaves keychain items in place, so the app may stay signed in.
+On iOS, it leaves keychain items in place and, on iOS 26 simulators, WebView
+cookies, so the app may stay signed in.
 Both leave the app closed. Open it again with `app.open()`.
 
 The blob holds credentials in the clear: keep it out of logs

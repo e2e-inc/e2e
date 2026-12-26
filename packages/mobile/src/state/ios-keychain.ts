@@ -6,10 +6,12 @@ import { EngineError } from '@e2e-dev/core/engine';
 import { MAX_STATE_UNCOMPRESSED_BYTES } from './codec.ts';
 import { commandFailure, type CommandExecOptions, type StateCommandRunner } from './runner.ts';
 
-function iosSimulatorDataRoot(containerPath: string, udid: string): string {
+export function iosSimulatorDataRoot(containerPath: string | undefined, udid: string): string {
   const marker = `${path.sep}Containers${path.sep}Data${path.sep}Application${path.sep}`;
-  const index = containerPath.indexOf(marker);
-  if (index > 0) return containerPath.slice(0, index);
+  if (containerPath !== undefined) {
+    const index = containerPath.indexOf(marker);
+    if (index > 0) return containerPath.slice(0, index);
+  }
   return path.join(homedir(), 'Library', 'Developer', 'CoreSimulator', 'Devices', udid, 'data');
 }
 

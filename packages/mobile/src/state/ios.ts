@@ -13,6 +13,12 @@ import {
 import { packDirectory, unpackDirectory, validateTarBuffer } from './archive.ts';
 import { captureIosKeychain, resetIosKeychain, restoreIosKeychain, simulatorKeychainPath } from './ios-keychain.ts';
 import {
+  captureIosWebViewCookies,
+  clearIosWebViewCookies,
+  isValidCookieFile,
+  restoreIosWebViewCookies,
+} from './ios-webview-cookies.ts';
+import {
   clearIosContainerPreferences,
   exportIosContainerPreferences,
   importIosContainerPreferences,
@@ -35,6 +41,7 @@ export interface IosAppStateData {
   readonly appGroups: ReadonlyMap<string, Buffer>;
   readonly appGroupPreferences: ReadonlyMap<string, ReadonlyMap<string, Buffer>>;
   readonly keychainDb?: Buffer | undefined;
+  readonly webViewCookies?: Buffer | undefined;
 }
 
 const IOS_DATA_EXCLUDES: ReadonlySet<string> = new Set([
@@ -168,6 +175,12 @@ export async function captureIosState(
     files.push({ path: 'keychain.db', data: keychainDb });
   }
 
+  const webViewCookies = captureIosWebViewCookies(context.deviceId, dataDir);
+  if (webViewCookies !== undefined) {
+    consumeUncompressed(webViewCookies.length);
+    files.push({ path: 'webview-cookies.binarycookies', data: webViewCookies });
+  }
+
   return packMobileStateBlob({ platform: 'ios', appId: context.appId }, files, limits);
 }
 
@@ -211,6 +224,12 @@ export async function restoreIosState(
     consumeRestore(data.keychainDb.length);
     if (!isValidSqliteDatabase(data.keychainDb)) {
       throw invalidState('iOS simulator keychain snapshot is not a valid SQLite database');
+    }
+  }
+  if (data.webViewCookies !== undefined) {
+    consumeRestore(data.webViewCookies.length);
+    if (!isValidCookieFile(data.webViewCookies)) {
+      throw invalidState('iOS simulator WebView cookie snapshot is not a valid cookie file');
     }
   }
 
@@ -257,6 +276,7 @@ export async function restoreIosState(
     if (preferences) await importIosContainerPreferences(context.deviceId, groupDir, preferences, runner, execOpts);
   }
 
+  restoreIosWebViewCookies(context.deviceId, dataDir, data.webViewCookies);
   await restoreIosKeychain(context.deviceId, dataDir, data.keychainDb, runner, execOpts);
 }
 
@@ -272,6 +292,7 @@ export async function clearIosState(
     dataDir = await resolveIosDataContainer(context.deviceId, context.appId, runner, execOpts, false);
   } catch (cause) {
     if (cause instanceof EngineError && cause.code === 'INVALID_STATE') {
+      clearIosWebViewCookies(context.deviceId, undefined);
       await resetIosKeychain(context.deviceId, runner, execOpts);
       throw new EngineError(
         'ENGINE_FAILURE',
@@ -294,6 +315,7 @@ export async function clearIosState(
 
   await emptyAppGroups(context.deviceId, destGroups, runner, execOpts);
 
+  clearIosWebViewCookies(context.deviceId, dataDir);
   if (existsSync(simulatorKeychainPath(dataDir, context.deviceId))) {
     await resetIosKeychain(context.deviceId, runner, execOpts);
   }
