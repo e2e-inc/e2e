@@ -1,5 +1,5 @@
 import { readChecks } from './checks.ts';
-import { routeLiterals } from './route.ts';
+import { sameRoute } from './route.ts';
 import { withinParts } from '../agent/container-label.ts';
 import { hasWord } from '../agent/reading.ts';
 import type { RedactedNode } from '../agent/observation.ts';
@@ -133,7 +133,7 @@ export function templatesCollide(params: Readonly<Record<string, JsonValue>> | u
   return literal.some((plain) => marked.some((slot) => plain.text.includes(slot.text)));
 }
 
-type Segment = { readonly literal: boolean; readonly text: string; readonly pointer?: string };
+type Segment = { readonly literal: boolean; readonly text: string; readonly pointer?: string; readonly raw?: string };
 
 function templateSegments(text: string, forms: readonly Spelling[]): Segment[] {
   let segments: Segment[] = [{ literal: true, text }];
@@ -147,7 +147,7 @@ function templateSegments(text: string, forms: readonly Spelling[]): Segment[] {
       const parts = segment.text.split(spelling.text);
       parts.forEach((part, index) => {
         if (part !== '') next.push({ literal: true, text: part });
-        if (index < parts.length - 1) next.push({ literal: false, text: spelling.placeholder, pointer: spelling.pointer });
+        if (index < parts.length - 1) next.push({ literal: false, text: spelling.placeholder, pointer: spelling.pointer, raw: spelling.text });
       });
     }
     segments = next;
@@ -233,7 +233,9 @@ function inputMatcher(templates: readonly ParamTemplate[]): (text: string | unde
 
 const MIN_SHOWN_DIGITS = 5;
 
-function cutShortMatcher({ templates, params, instruction }: StepInputs): (text: string, whole: ReadonlySet<string>) => boolean {
+type Compared = (literal: string, from: number, to: number) => boolean;
+
+function cutShortMatcher({ templates, params, instruction }: StepInputs): (text: string, whole: ReadonlySet<string>, compared?: Compared) => boolean {
   const fold = (text: string) => text.normalize('NFC').toLowerCase();
   const joinsBefore = (text: string, at: number) => /[\p{L}\p{N}]$/u.test(text.slice(Math.max(0, at - 2), at));
   const joinsAfter = (text: string, at: number) => /^[\p{L}\p{N}]/u.test(text.slice(at, at + 2));
@@ -245,7 +247,7 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
       return Array.from(form.matchAll(/\d{6,}\S*/gu), (number) => ({ word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS) }));
     }),
   }));
-  return (text, whole) => {
+  return (text, whole, compared = () => true) => {
     const literal = fold(text);
     return forms.some(({ pointer, spelled }) => {
       if (whole.has(pointer)) return false;
@@ -262,9 +264,16 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
       }
       return [...ends].some(([at, end]) => {
         const echo = literal.slice(at, at + end).replace(/[^\p{L}\p{N}]+$/u, '');
-        return !joinsBefore(literal, at) && !joinsAfter(literal, at + end) && !named.some((fixed) => hasWord(fixed, echo));
+        return !joinsBefore(literal, at) && !joinsAfter(literal, at + end) && !named.some((fixed) => hasWord(fixed, echo)) && compared(literal, at, at + end);
       });
     });
+  };
+}
+
+function comparedByRoute(shown: readonly string[], index: number): Compared {
+  return (literal, from, to) => {
+    const moved = literal.slice(from, to).replace(/%[\da-f]{2}|\d/gu, (unit) => (unit.length === 1 ? String(9 - Number(unit)) : unit));
+    return !sameRoute(shown.with(index, literal).join(''), shown.with(index, `${literal.slice(0, from)}${moved}${literal.slice(to)}`).join(''));
   };
 }
 
@@ -318,8 +327,8 @@ export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: Rea
     const literals = segments.filter((segment) => segment.literal);
     if (literals.some((segment) => mentionsInput(segment.text))) return undefined;
     const whole = new Set(segments.flatMap((segment) => segment.pointer ?? []));
-    const read = byRoute ? routeLiterals(text).flatMap((part) => templateSegments(part, allowed).filter((segment) => segment.literal)) : literals;
-    cutShort ||= read.some((segment) => cutsInputShort(segment.text, whole));
+    const shown = segments.map((segment) => segment.raw ?? segment.text);
+    cutShort ||= segments.some((segment, at) => segment.literal && cutsInputShort(segment.text, whole, byRoute ? comparedByRoute(shown, at) : undefined));
     return cutShort ? undefined : segments.map((segment) => segment.text).join('');
   }, true);
   if (result !== undefined) return { trace: result };
