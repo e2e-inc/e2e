@@ -1043,10 +1043,12 @@ describe('deterministic actions', () => {
   });
 
   it.each([
-    ['holds a tap in a dialog that came in after the transition until 650 ms after it was read', 'Sheet', SETTINGS_SNAPSHOT, 650],
-    ['holds a tap in a dialog that came in after the transition in a window that was there before', 'Sheet', staged(['a'], 'none'), 650],
-    ['taps at once on other content that came in after the transition', 'Other', SETTINGS_SNAPSHOT, 0],
-  ] as const)('%s', async (_name, container, before, expected) => {
+    ['holds a tap in a dialog that came in after the transition until 650 ms after it was read', 'Sheet', SETTINGS_SNAPSHOT, 'control', 650],
+    ['holds a tap in a dialog that came in after the transition in a window that was there before', 'Sheet', staged(['a'], 'none'), 'control', 650],
+    ['holds a swipe between points over a dialog that came in after the transition', 'Sheet', staged(['a'], 'none'), 'swipeTo', 650],
+    ['holds a tap at a point over a dialog that came in after the transition', 'Sheet', staged(['a'], 'none'), 'tap', 650],
+    ['taps at once on other content that came in after the transition', 'Other', SETTINGS_SNAPSHOT, 'control', 0],
+  ] as const)('%s', async (_name, container, before, act, expected) => {
     const h = harness({ transition: 120 });
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
@@ -1067,10 +1069,16 @@ describe('deterministic actions', () => {
     const readAt = Date.now();
     const notNow = await observed(h, 'Not Now');
 
-    await h.handle.perform!(notNow.ref, { kind: 'tap' }, test());
+    let actedAt = 0;
+    const noted = (): object => ((actedAt = Date.now()), {});
+    h.fake.respond('tap', noted);
+    h.fake.respond('swipe', noted);
+    const point = { x: 130, y: 544 };
 
-    expect(Date.now() - readAt).toBe(expected);
-    expect(h.fake.tapped().at(-1)).toBe('Not Now');
+    if (act === 'control') await h.handle.perform!(notNow.ref, { kind: 'tap' }, test());
+    else await h.handle.performAt!(point, act === 'tap' ? { kind: 'tap' } : { kind: 'swipeTo', target: { x: 130, y: 800 } }, test());
+
+    expect(actedAt - readAt).toBe(expected);
   });
 
   it('waits out the transition when a read right after the last action still listed the screen before it', async () => {

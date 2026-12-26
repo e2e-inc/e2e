@@ -227,6 +227,11 @@ covers them. These parts differ:
 - **Crashed apps on Android:** `app.open()` and `screen.navigate()` restart an app
   that shows its crash dialog, with the target's launch arguments and
   permissions.
+- **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to
+  stop moving, for up to `transition`, also when a step read the screen since the
+  last action. Within 650 ms of a sheet coming in on an iOS simulator, it and
+  `screen.tapAt()` wait for that time to pass, because iOS drops touches on a
+  sheet that is moving in.
 - **Keyboard on Android:** the device's own keyboard stays in use and covers the
   lower part of the screen after a fill. `@e2e-dev/mobile` types with one that
   shows nothing. Call `screen.keyboard.dismiss()` before you tap something under
