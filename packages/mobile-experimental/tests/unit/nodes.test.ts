@@ -1,11 +1,7 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { projectSnapshot, screenTitle, withEmptyState } from '../../src/nodes.ts';
-import type { RawNode, Rect } from '../../src/wire.ts';
+import type { Rect } from '../../src/wire.ts';
 import { PHONE, rawNodes, SETTINGS_NODES, type NodeFixture } from '../helpers/screens.ts';
-
-const REVYL = { width: 440, height: 956 };
 
 function project(nodes: readonly NodeFixture[], viewport = PHONE, keyboard?: Rect) {
   let counter = 0;
@@ -142,7 +138,7 @@ describe('snapshot projection', () => {
     ]);
     expect(projected.index[6]?.node.states).toEqual({ secure: true });
     expect(projected.index[6]?.node.value).toBeUndefined();
-    expect(screenTitle(projected, 'ios')).toBe('Settings');
+    expect(screenTitle(projected)).toBe('Settings');
   });
 
   it('maps tab bar and segmented control buttons (including inside Other wrappers) to tabs, and keeps other buttons as buttons', () => {
@@ -286,19 +282,19 @@ describe('snapshot projection', () => {
   it('reads the role and state React Native spells into an iOS accessibility value, and reports the rest as the value', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Benchmark' },
-      { depth: 1, role: 'Other', label: 'Newsletter', value: 'checkbox, unchecked', identifier: 'newsletter-checkbox' },
-      { depth: 1, role: 'Other', label: 'Newsletter', value: 'checkbox, checked' },
-      { depth: 1, role: 'Other', label: 'Small', value: 'radio button, checked', selected: true },
-      { depth: 1, role: 'Other', label: 'Medium', value: 'radio button, unchecked' },
-      { depth: 1, role: 'Other', label: 'Terms', value: 'checkbox, mixed' },
-      { depth: 1, role: 'Other', label: 'Filters', value: 'menu, expanded' },
-      { depth: 1, role: 'Other', label: 'More', value: 'menu, collapsed, busy' },
-      { depth: 1, role: 'Other', label: 'Volume', value: 'spin button, 40%' },
-      { depth: 1, role: 'Other', label: 'Home', value: 'tab', selected: true },
-      { depth: 1, role: 'Other', label: 'Upload', value: 'progress bar, 3 of 5, almost done' },
+      { depth: 1, role: 'Other', label: 'Newsletter', value: 'checkbox, unchecked', roleDescription: 'checkbox', checked: false, identifier: 'newsletter-checkbox' },
+      { depth: 1, role: 'Other', label: 'Newsletter', value: 'checkbox, checked', roleDescription: 'checkbox', checked: true },
+      { depth: 1, role: 'Other', label: 'Small', value: 'radio button, checked', roleDescription: 'radio button', checked: true, selected: true },
+      { depth: 1, role: 'Other', label: 'Medium', value: 'radio button, unchecked', roleDescription: 'radio button', checked: false },
+      { depth: 1, role: 'Other', label: 'Terms', value: 'checkbox, mixed', roleDescription: 'checkbox', checked: 'mixed' },
+      { depth: 1, role: 'Other', label: 'Filters', value: 'menu, expanded', roleDescription: 'menu' },
+      { depth: 1, role: 'Other', label: 'More', value: 'menu, collapsed, busy', roleDescription: 'menu' },
+      { depth: 1, role: 'Other', label: 'Volume', value: 'spin button, 40%', roleDescription: 'spin button' },
+      { depth: 1, role: 'Other', label: 'Home', value: 'tab', roleDescription: 'tab', selected: true },
+      { depth: 1, role: 'Other', label: 'Upload', value: 'progress bar, 3 of 5, almost done', roleDescription: 'progress bar' },
       { depth: 1, role: 'Other', label: 'Note', value: 'checkboxes are fun' },
       { depth: 1, role: 'Switch', label: 'Wi-Fi', value: '1' },
-      { depth: 1, role: 'Other', label: 'Tabs', value: 'tab list' },
+      { depth: 1, role: 'Other', label: 'Tabs', value: 'tab list', roleDescription: 'tab list' },
     ]);
     const nodes = projected.index.slice(1).map((entry) => entry.node);
     expect(nodes.map((node) => node.role)).toEqual([
@@ -353,7 +349,7 @@ describe('snapshot projection', () => {
     const field = project([{ role: 'TextField', label: 'Kind', value: 'checkbox, unchecked' }]);
     expect(field.index[0]?.node).toMatchObject({ role: 'textbox', value: 'checkbox, unchecked' });
     expect(field.index[0]?.node.states?.checked).toBeUndefined();
-    const empty = project([{ role: 'TextField', label: 'Name', value: 'Ada Lovelace', placeholder: 'Ada Lovelace', identifier: 'name', editable: true }]);
+    const empty = project([{ role: 'TextField', label: 'Name', value: 'Ada Lovelace', placeholder: 'Ada Lovelace', identifier: 'name', hintShowing: true, editable: true }]);
     expect(empty.index[0]?.node).toMatchObject({ role: 'textbox', name: 'Name', attributes: { placeholder: 'Ada Lovelace' } });
     expect(empty.index[0]?.node.value).toBeUndefined();
     const typed = project([{ role: 'TextField', label: 'Name', value: 'Ada', placeholder: 'Ada Lovelace', editable: true }]);
@@ -495,83 +491,40 @@ describe('snapshot projection', () => {
   });
 
   it('reads iOS navigation bar titles only when shown as child text, and Android toolbar titles from label or child text, never resource id', () => {
-    expect(screenTitle(project(SETTINGS_NODES), 'ios')).toBe('General');
+    expect(screenTitle(project(SETTINGS_NODES))).toBe('General');
     const pushed = project([
       { depth: 0, role: 'NavigationBar', label: 'Benchmark Examples', identifier: 'Today' },
       { depth: 1, role: 'Button', label: 'Benchmark Examples' },
       { depth: 1, role: 'StaticText', label: 'Today' },
     ]);
-    expect(screenTitle(pushed, 'ios')).toBe('Today');
+    expect(screenTitle(pushed)).toBe('Today');
     const headingTitle = project([
       { depth: 0, role: 'NavigationBar', identifier: 'Login Form' },
       { depth: 1, role: 'Button', label: 'Benchmark Examples' },
       { depth: 1, role: 'StaticText', label: 'Login Form', heading: true },
     ]);
-    expect(screenTitle(headingTitle, 'ios')).toBe('Login Form');
+    expect(screenTitle(headingTitle)).toBe('Login Form');
     expect(screenTitle(project([
       { depth: 0, role: 'NavigationBar', identifier: 'MyApp.InboxController' },
       { depth: 1, role: 'Button', label: 'Back' },
-    ]), 'ios')).toBeUndefined();
+    ]))).toBeUndefined();
     expect(screenTitle(project([
       { depth: 0, role: 'navigation-bar' },
       { depth: 1, role: 'static-text', label: 'About' },
-    ]), 'ios')).toBeUndefined();
-    expect(screenTitle(project([{ role: 'NavigationBar', label: 'Settings', identifier: ' ' }]), 'ios')).toBeUndefined();
-    expect(screenTitle(project([{ role: 'button', label: 'Go' }]), 'ios')).toBeUndefined();
+    ]))).toBeUndefined();
+    expect(screenTitle(project([{ role: 'NavigationBar', label: 'Settings', identifier: ' ' }]))).toBeUndefined();
+    expect(screenTitle(project([{ role: 'button', label: 'Go' }]))).toBeUndefined();
 
     expect(screenTitle(project([
       { role: 'android.widget.FrameLayout', label: 'Network & internet', identifier: 'com.android.settings:id/collapsing_toolbar' },
-    ]), 'android')).toBe('Network & internet');
+    ]))).toBe('Network & internet');
     expect(screenTitle(project([
       { depth: 0, role: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' },
       { depth: 1, role: 'android.widget.TextView', label: 'Details' },
-    ]), 'android')).toBe('Details');
-    expect(screenTitle(project([{ role: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' }]), 'android')).toBeUndefined();
+    ]))).toBe('Details');
+    expect(screenTitle(project([{ role: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' }]))).toBeUndefined();
   });
 
-  it('uses a bare Heading as a screen title only on iOS', () => {
-    const projected = project([
-      { role: 'Window', rect: { x: 0, y: 0, width: 390, height: 844 } },
-      { role: 'Heading', label: 'Today', rect: { x: 20, y: 80, width: 100, height: 30 } },
-    ]);
-    expect(screenTitle(projected, 'android')).toBeUndefined();
-    expect(screenTitle(projected, 'ios')).toBe('Today');
-  });
-
-  it("reads an iOS title from the top heading of a tree read through the accessibility service, which has no navigation bar", () => {
-    const nodes = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/revyl-ios-settings-general.json'), 'utf8')) as RawNode[];
-    expect(screenTitle(project(nodes, REVYL), 'ios')).toBe('General');
-    const scrolled = nodes.map((node) => (node.role === 'Heading' ? { ...node, rect: { ...node.rect, y: node.rect.y - 400 } } : node));
-    expect(screenTitle(project(scrolled, REVYL), 'ios')).toBeUndefined();
-    const lower = nodes.map((node) => (node.role === 'Heading' ? { ...node, rect: { ...node.rect, y: node.rect.y + 400 } } : node));
-    expect(screenTitle(project(lower, REVYL), 'ios')).toBeUndefined();
-    const barred = [...nodes, { depth: 1, role: 'NavigationBar', identifier: 'Keyboard' }, { depth: 2, role: 'StaticText', label: 'Keyboard' }];
-    expect(screenTitle(project(barred, REVYL), 'ios')).toBe('Keyboard');
-    expect(screenTitle(project([...nodes.filter((node) => node.role !== 'Heading'), { depth: 1, role: 'StaticText', label: 'General', heading: true, rect: { x: 40, y: 241, width: 80, height: 26 } }], REVYL), 'ios')).toBeUndefined();
-  });
-
-  it('reads no heading title once a scroll moves the title above the screen, even with the subtitle heading still in the top band', () => {
-    const nodes = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/revyl-ios-settings-general.json'), 'utf8')) as RawNode[];
-    const scrolledBy = (offset: number) => screenTitle(project(nodes.map((node) => (node.depth === 2 ? { ...node, rect: { ...node.rect, y: node.rect.y - offset } } : node)), REVYL), 'ios');
-
-    expect([0, 100, 200].map(scrolledBy)).toEqual(['General', 'General', 'General']);
-    expect([245, 250, 300].map(scrolledBy)).toEqual([undefined, undefined, undefined]);
-  });
-
-  it('takes no heading title from a heading that is not drawn on the screen, sits in a web page, or is an Android class', () => {
-    const nodes = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/revyl-ios-settings-general.json'), 'utf8')) as RawNode[];
-    const before = (heading: Partial<NodeFixture>) => [nodes[0]!, nodes[1]!, nodes[2]!, { depth: 2, role: 'Heading', ...heading }, ...nodes.slice(3)];
-    const titleWith = (heading: Partial<NodeFixture>) => screenTitle(project(before(heading), REVYL), 'ios');
-
-    expect(titleWith({ label: 'Hidden', invisible: true, rect: { x: 40, y: 120, width: 80, height: 26 } })).toBe('General');
-    expect(titleWith({ label: 'Zero', rect: { x: 40, y: 120, width: 0, height: 0 } })).toBe('General');
-    expect(titleWith({ label: 'Beside', rect: { x: 480, y: 120, width: 80, height: 26 } })).toBe('General');
-    expect(titleWith({ label: 'Behind', rect: { x: -120, y: 120, width: 80, height: 26 } })).toBe('General');
-    expect(titleWith({ label: '   ', rect: { x: 40, y: 120, width: 80, height: 26 } })).toBe('General');
-    expect(titleWith({ label: 'Android', role: 'com.example.widgets.Heading', rect: { x: 40, y: 120, width: 80, height: 26 } })).toBe('General');
-    const inPage = [...nodes.slice(0, 3), { depth: 2, role: 'WebView', rect: { x: 0, y: 100, width: 440, height: 800 } }, { depth: 3, role: 'Heading', label: 'Article H1', rect: { x: 20, y: 120, width: 300, height: 30 } }, ...nodes.slice(3)];
-    expect(screenTitle(project(inPage, REVYL), 'ios')).toBe('General');
-  });
 });
 
 describe('nodes under the soft keyboard', () => {

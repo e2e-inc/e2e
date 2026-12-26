@@ -375,16 +375,16 @@ describe('perform', () => {
 
   it('refuses to uncheck a checked radio without pressing it, and checks it as any toggle', async () => {
     const h = harness();
-    let medium = 'unchecked';
+    let medium = false;
     h.fake.respond('snapshot', () => ({
       nodes: [
         { depth: 0, role: 'Application' },
-        { depth: 1, role: 'Other', label: 'Small', value: 'radio button, checked', rect: { x: 0, y: 100, width: 100, height: 44 } },
-        { depth: 1, role: 'Other', label: 'Medium', value: `radio button, ${medium}`, rect: { x: 100, y: 100, width: 100, height: 44 } },
+        { depth: 1, role: 'Other', label: 'Small', value: 'radio button, checked', roleDescription: 'radio button', checked: true, rect: { x: 0, y: 100, width: 100, height: 44 } },
+        { depth: 1, role: 'Other', label: 'Medium', value: `radio button, ${medium ? 'checked' : 'unchecked'}`, roleDescription: 'radio button', checked: medium, rect: { x: 100, y: 100, width: 100, height: 44 } },
       ],
     }));
     h.fake.respond('tap', () => {
-      medium = 'checked';
+      medium = true;
     });
     await openHandle(h);
     const { root } = await h.handle.observe!({}, operation());

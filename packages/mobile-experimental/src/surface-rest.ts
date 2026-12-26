@@ -311,8 +311,7 @@ export class ScreenRest {
     const driver = this.link.requireDriver();
     try {
       await input.read((call) => driver.settle({ quietMs, timeoutMs }, call));
-    } catch (cause) {
-      if (driverFailure(cause)?.code === 'UNSUPPORTED_CAPABILITY') await sleep(Math.min(quietMs, timeoutMs), signal);
+    } catch {
     }
   }
 

@@ -40,9 +40,9 @@ describe('locator expressions over a device snapshot', () => {
   it('matches expanded: false on a collapsed node only, not on one that cannot expand', () => {
     const nodes: NodeFixture[] = [
       { depth: 0, role: 'application', label: 'Shop', rect: { x: 0, y: 0, width: 390, height: 844 } },
-      { depth: 1, role: 'Other', label: 'Size', value: 'combo box, collapsed', rect: { x: 0, y: 100, width: 390, height: 44 } },
-      { depth: 1, role: 'Other', label: 'Color', value: 'combo box, expanded', rect: { x: 0, y: 150, width: 390, height: 44 } },
-      { depth: 1, role: 'Other', label: 'Store', value: 'combo box', rect: { x: 0, y: 200, width: 390, height: 44 } },
+      { depth: 1, role: 'Other', label: 'Size', value: 'combo box, collapsed', roleDescription: 'combo box', rect: { x: 0, y: 100, width: 390, height: 44 } },
+      { depth: 1, role: 'Other', label: 'Color', value: 'combo box, expanded', roleDescription: 'combo box', rect: { x: 0, y: 150, width: 390, height: 44 } },
+      { depth: 1, role: 'Other', label: 'Store', value: 'combo box', roleDescription: 'combo box', rect: { x: 0, y: 200, width: 390, height: 44 } },
     ];
     const { index } = project(nodes);
     const combos = (states: SemanticQuery['states']): string[] =>
@@ -58,7 +58,7 @@ describe('locator expressions over a device snapshot', () => {
       { depth: 0, role: 'application', label: 'Shop', rect: { x: 0, y: 0, width: 390, height: 844 } },
       { depth: 1, role: 'checkbox', label: 'All', checked: 'mixed', rect: { x: 0, y: 100, width: 390, height: 44 } },
       { depth: 1, role: 'checkbox', label: 'Milk', checked: false, rect: { x: 0, y: 150, width: 390, height: 44 } },
-      { depth: 1, role: 'Other', label: 'Some', value: 'checkbox, mixed', rect: { x: 0, y: 200, width: 390, height: 44 } },
+      { depth: 1, role: 'Other', label: 'Some', value: 'checkbox, mixed', roleDescription: 'checkbox', checked: 'mixed', rect: { x: 0, y: 200, width: 390, height: 44 } },
     ];
     const { index } = project(nodes);
     const boxes = (states: SemanticQuery['states']): string[] =>

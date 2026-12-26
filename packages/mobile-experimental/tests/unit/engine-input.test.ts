@@ -1709,12 +1709,6 @@ describe('deterministic actions', () => {
       ]);
     });
 
-    it('leaves a node where it is when the soft keyboard is up with unknown bounds', async () => {
-      const h = await listHarness({ ...LIST_SNAPSHOT, keyboard: { state: 'visible' as const, frame: { x: 0, y: 844, width: 390, height: 0 } } });
-      await h.handle.perform!((await observed(h, 'Row 13')).ref, { kind: 'scrollIntoView' }, operation());
-      expect(pans(h)).toEqual([]);
-    });
-
     it('reads its scroll container from a full capture when snapshots keep interactive nodes only', async () => {
       const h = harness({ settle: false, transition: 0, snapshot: 'interactive' });
       const interactive = {
@@ -1812,10 +1806,8 @@ describe('deterministic actions', () => {
     expect(h.fake.lastArgs('swipe')).toEqual({ from: { x: 195, y: 517.25 }, to: { x: 195, y: 385.75 }, durationMs: 400 });
   });
 
-  it.each([
-    ['a keyboard that covers the whole node', { state: 'visible' as const, frame: { x: 0, y: 300, width: 390, height: 544 } }, /the soft keyboard covers node/],
-    ['a keyboard that is up with no bounds', { state: 'visible' as const, frame: { x: 0, y: 844, width: 390, height: 0 } }, /keyboard is up and its bounds are unknown/],
-  ])('refuses a node swipe with %s, and sends nothing', async (_name, keyboard, message) => {
+  it('refuses a node swipe under a keyboard that covers the whole node, and sends nothing', async () => {
+    const keyboard = { state: 'visible' as const, frame: { x: 0, y: 300, width: 390, height: 544 } };
     const h = harness({ settle: false, transition: 0 });
     await openHandle(h);
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 390, height: 844 }, keyboard }));
@@ -1823,7 +1815,7 @@ describe('deterministic actions', () => {
 
     await expect(h.handle.perform!(scroller.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, test())).rejects.toMatchObject({
       code: 'NOT_ACTIONABLE',
-      message: expect.stringMatching(message),
+      message: expect.stringContaining('the soft keyboard covers node'),
     });
     expect(h.fake.calls.filter((call) => call.method === 'swipe')).toHaveLength(0);
   });

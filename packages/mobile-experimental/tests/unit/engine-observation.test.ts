@@ -702,7 +702,7 @@ describe('Android coordinates', () => {
     passwordAt(sideBar, 2274, 1080, 2.625, { x: 600, y: 500, width: 800, height: 100 });
     await expect(sideBar.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
-      message: expect.stringMatching(/If the app window sits beside a side navigation bar, mobile\(\{ platform: 'android', coordinates: 'px' \}\) masks it$/),
+      message: expect.stringContaining('size doesn\'t match the screen'),
     });
     const sideBarObs = await sideBar.handle.observe!({ pixels: true }, operation());
     expect(sideBarObs.pixels).toBeUndefined();
@@ -754,24 +754,7 @@ describe('Android coordinates', () => {
     expect(snapshot.viewport).toEqual({ width: 411, height: 914 });
   });
 
-  it('fails an observation, a locate, and a screenshot as UNSUPPORTED_CAPABILITY that names coordinates: px when the device reports no display density', async () => {
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    h.fake.respond('snapshot', () => ({
-      nodes: [{ depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 } }],
-      viewport: { width: 1080, height: 2400 },
-      unit: 'px',
-      scale: 1,
-    }));
-    const refused = { code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining("mobile({ platform: 'android', coordinates: 'px' })") };
-
-    await expect(h.handle.observe!({}, operation())).rejects.toMatchObject(refused);
-    await expect(h.handle.locate!({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } }, operation())).rejects.toMatchObject(refused);
-    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject(refused);
-    await expect(h.handle.observe!({ pixels: true }, operation())).rejects.toMatchObject(refused);
-  });
-
-  it('keeps physical pixel bounds and viewport with coordinates: px, sends points as given, and masks secure fields across full and side-bar captures', async () => {
+  it('keeps physical pixel bounds and viewport with coordinates: px, sends points as given, and masks secure fields', async () => {
     const h = harness({ platform: 'android', coordinates: 'px' });
     screenshotOf(h, 1080, 2400);
     await openHandle(h);
@@ -803,26 +786,6 @@ describe('Android coordinates', () => {
     expect(h.fake.lastArgs('tap')).toEqual({ point: { x: 420, y: 1181 } });
     await h.handle.performAt!({ x: 420, y: 1181 }, { kind: 'swipeTo', target: { x: 105, y: 1050 } }, testCall());
     expect(h.fake.lastArgs('swipe')).toMatchObject({ from: { x: 420, y: 1181 }, to: { x: 105, y: 1050 } });
-
-    screenshotOf(h, 2400, 1080);
-    h.fake.respond('snapshot', () => ({
-      nodes: [
-        { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 126, y: 0, width: 2274, height: 1080 } },
-        { depth: 1, role: 'android.widget.EditText', label: 'Password', secure: true, rect: { x: 600, y: 500, width: 800, height: 100 } },
-      ],
-      viewport: { width: 2274, height: 1080 },
-      appBundleId: ANDROID_APP_PACKAGE,
-    }));
-    const sideBar = await h.handle.observe!({ pixels: true }, operation());
-    const sideBarShot = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
-    expect(sideBar.maskedRegionCount).toBe(1);
-    expect(sideBar.pixels!.scale).toBe(1);
-    for (const image of [decodePng(sideBar.pixels!.data), sideBarShot]) {
-      expect(pixelAt(image, 600, 500)).toEqual([0, 0, 0]);
-      expect(pixelAt(image, 1399, 599)).toEqual([0, 0, 0]);
-      expect(pixelAt(image, 1000, 490)).toEqual([255, 255, 255]);
-      expect(pixelAt(image, 1450, 550)).toEqual([255, 255, 255]);
-    }
   });
 
   it('leaves out an edge-to-edge navigation bar at a fractional density, and keeps a wide popup that ends a pixel above the edge', async () => {

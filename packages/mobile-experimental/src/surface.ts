@@ -23,7 +23,7 @@ import type { MobileAppDeclaration } from './app.ts';
 import { deviceLabel, isApksimId, type MobileResource, type SlotBinding } from './bindings.ts';
 import { closeDevice, OPEN_DEVICE_MS, openDevice, type DeviceAccess } from './connection.ts';
 import type { OpenMobileDriver } from './driver.ts';
-import { cancelled, densityUnknown, isAppNotOpen, isUnreadableScreen, message, runCommand } from './errors.ts';
+import { cancelled, isAppNotOpen, isUnreadableScreen, message, runCommand } from './errors.ts';
 import { keyboardShownIn } from './keyboard.ts';
 import { requireLocale } from './locale.ts';
 import { resolveExpression } from './locate.ts';
@@ -32,7 +32,7 @@ import type { MobileOptions } from './options.ts';
 import { bindNode, readScreen, type Capture, type NodeBinding, type Screen, wasOn } from './screen.ts';
 import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
 import { isValidAppId, MobileStateLifecycle, receiptDirectory, type StorageBackend } from './state/lifecycle.ts';
-import { invalidState, measuresInDp, screenLocation, shownViewport, sleep, unsupported, type InputBudget, type Operation } from './support.ts';
+import { invalidState, screenLocation, shownViewport, sleep, unsupported, type InputBudget, type Operation } from './support.ts';
 import { SurfaceActions } from './surface-actions.ts';
 import { SurfaceApps, type InstalledApp } from './surface-apps.ts';
 import { DriverLink, tellHarness, type Run } from './surface-link.ts';
@@ -381,7 +381,6 @@ export class NativeMobileSurface {
     const { action } = rest;
     const raw = await this.link.timed('snapshot', runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly }, call)), signal, this.link.where));
     sameHandle();
-    if (measuresInDp(this.options) && raw.unit === 'px') throw densityUnknown('snapshot');
     if (!(raw.viewport.width > 0) || !(raw.viewport.height > 0)) {
       throw new EngineError('ENGINE_FAILURE', 'the device reported no screen size, so nothing on it can be placed', { retryable: false });
     }
@@ -415,7 +414,7 @@ export class NativeMobileSurface {
 
   private describeScreen(screen: Screen): EngineSnapshot {
     const viewport = shownViewport(screen.viewport, this.options.platform);
-    const location = screenLocation(this.apps.location(screen.capture.raw), screenTitle({ ...screen, viewport }, this.options.platform));
+    const location = screenLocation(this.apps.location(screen.capture.raw), screenTitle(screen));
     return {
       root: screenRoot(screen.roots, viewport),
       viewport,

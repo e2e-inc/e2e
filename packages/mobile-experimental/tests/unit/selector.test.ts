@@ -170,7 +170,6 @@ describe('the selector grammar', () => {
     ['android', 'textview', 'android.widget.TextView'],
     ['ios', 'text', 'StaticText'],
     ['ios', 'securetextfield', 'SecureTextField'],
-    ['ios', 'switch', 'AXSwitch'],
     ['ios', 'element', ''],
   ] as const)('on %s, role=%s names %j', (platform, role, className) => {
     expect(found(`role=${role}`, [node(className)], platform)).toEqual([0]);
