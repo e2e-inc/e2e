@@ -10,8 +10,8 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
 
 export function arrayBufferEquality(actual: unknown, expected: unknown): boolean | undefined {
   try {
-    if (types.isArrayBuffer(actual) && types.isArrayBuffer(expected)) {
-      return sameBytes(new Uint8Array(actual), new Uint8Array(expected));
+    if ((types.isArrayBuffer(actual) && types.isArrayBuffer(expected)) || (types.isSharedArrayBuffer(actual) && types.isSharedArrayBuffer(expected))) {
+      return actual === expected || sameBytes(new Uint8Array(actual), new Uint8Array(expected));
     }
     if (types.isDataView(actual) && types.isDataView(expected)) {
       return sameBytes(
