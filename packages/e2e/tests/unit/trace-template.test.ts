@@ -279,7 +279,7 @@ describe('templateTrace and expandTrace', () => {
     expect(records('E2E 1766530000001 Company', status('E2E 1766530000001 created'))).toBeUndefined();
     expect(records(company, visited)).toBeUndefined();
     expect(records(company, status('Created E2E 2026 Co 1766…'))).toBeDefined();
-    for (const [value, sibling] of [['INV-20261226-0002', 'INV-20261226-0001'], ['INV-20261226-X7K2', 'INV-20261226-A1B2']] as const) {
+    for (const [value, sibling] of [['INV-20261226-0002', 'INV-20261226-0001'], ['INV-20261226-X7K2', 'INV-20261226-A1B2'], ['report-20261226.0002.csv', 'report-20261226.0001.csv']] as const) {
       expect(records(value, status(`Copied from ${sibling}`)), sibling).toBeDefined();
     }
     expect(records('1766530000001', status('Invoice 8817665'))).toBeDefined();

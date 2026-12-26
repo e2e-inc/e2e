@@ -236,22 +236,29 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
   const fold = (text: string) => text.normalize('NFC').toLowerCase();
   const joins = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
   const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...literalLeaves(params, templates).map(({ value }) => value)].map(fold);
-  const forms = spellings(templates).flatMap(({ pointer, text }) => {
-    const form = fold(text);
-    return Array.from(form.matchAll(/\d{6,}\S*/gu), (number) => ({ pointer, word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS) }));
-  });
+  const forms = templates.map((template) => ({
+    pointer: template.pointer,
+    spelled: spellings([template]).flatMap(({ text }) => {
+      const form = fold(text);
+      return Array.from(form.matchAll(/\d{6,}\S*/gu), (number) => ({ word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS) }));
+    }),
+  }));
   return (text, whole) => {
     const literal = fold(text);
-    return forms.some(({ pointer, word, shown }) => {
+    return forms.some(({ pointer, spelled }) => {
       if (whole.has(pointer)) return false;
-      for (let at = literal.indexOf(shown); at !== -1; at = literal.indexOf(shown, at + 1)) {
-        let end = shown.length;
-        while (end < word.length && literal[at + end] === word[end]) end += 1;
-        const echo = literal.slice(at, at + end).replace(/[^\p{L}\p{N}]+$/u, '');
-        const cut = !joins(literal[at - 1]) && !joins(literal[at + end]);
-        if (cut && !named.some((fixed) => hasWord(fixed, echo))) return true;
+      const ends = new Map<number, number>();
+      for (const { word, shown } of spelled) {
+        for (let at = literal.indexOf(shown); at !== -1; at = literal.indexOf(shown, at + 1)) {
+          let end = shown.length;
+          while (end < word.length && literal[at + end] === word[end]) end += 1;
+          ends.set(at, Math.max(ends.get(at) ?? 0, end));
+        }
       }
-      return false;
+      return [...ends].some(([at, end]) => {
+        const echo = literal.slice(at, at + end).replace(/[^\p{L}\p{N}]+$/u, '');
+        return !joins(literal[at - 1]) && !joins(literal[at + end]) && !named.some((fixed) => hasWord(fixed, echo));
+      });
     });
   };
 }
