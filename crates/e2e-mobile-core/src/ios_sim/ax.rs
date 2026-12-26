@@ -415,7 +415,7 @@ fn element(attributes: &Dict, depth: u32) -> Element {
     let class = read(attribute::BASE_TYPE);
     let frame = get(attribute::FRAME).map(|value| rect(&value)).unwrap_or_default();
     // One that has none, such as a menu's button, says that it is at zero.
-    let activation = get(attribute::ACTIVATION_POINT).and_then(|value| point(&value)).filter(|point| frame.contains(*point));
+    let activation = get(attribute::ACTIVATION_POINT).and_then(|value| point(&value)).filter(|point| *point != Point::default() && frame.contains(*point));
     Element {
         depth,
         kind: element_kind(get(attribute::AUTOMATION_TYPE).map_or(0, |value| whole(&value) as u16), traits, &class),
@@ -448,7 +448,7 @@ mod tests {
     use objc2::ClassType;
     use objc2::rc::{Weak, autoreleasepool};
     use objc2::runtime::AnyClass;
-    use objc2_foundation::NSObject;
+    use objc2_foundation::{NSDictionary, NSObject, NSSize};
 
     #[test]
     fn a_notification_of_the_simulator_is_not_kept_for_a_main_queue_that_never_runs() {
@@ -468,6 +468,19 @@ mod tests {
     fn only_the_service_of_the_dock_gives_way_to_the_home_screen() {
         assert!(serves_the_dock("DockFolderViewService"));
         assert!(!["SpringBoard", "Preferences", "SafariViewService"].into_iter().any(serves_the_dock));
+    }
+
+    #[test]
+    fn an_activation_point_at_zero_is_none_also_in_a_frame_that_starts_there() {
+        let read = |x: f64, y: f64| {
+            let frame = NSValue::new(NSRect { origin: NSPoint { x: 0.0, y: 0.0 }, size: NSSize { width: 100.0, height: 40.0 } });
+            let keys = [attribute::FRAME, attribute::ACTIVATION_POINT].map(NSNumber::new_i64);
+            let values = [frame, NSValue::new(NSPoint { x, y })];
+            let attributes = NSDictionary::from_retained_objects(&[&*keys[0], &*keys[1]], &values);
+            let attributes: Retained<Dict> = unsafe { Retained::cast_unchecked(attributes) };
+            element(&attributes, 0).activation
+        };
+        assert_eq!([read(0.0, 0.0), read(20.0, 0.0), read(200.0, 0.0)], [None, Some(Point { x: 20.0, y: 0.0 }), None]);
     }
 
     #[test]
