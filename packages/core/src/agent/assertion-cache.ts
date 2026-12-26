@@ -4,11 +4,13 @@ import { resultLocator } from '../cache/relocate.ts';
 import { lockNotice, readRecording } from '../cache/store.ts';
 import { sha256Hex } from '../internal/ids.ts';
 import type { JsonValue, VisionMode } from '../types.ts';
+import { bound } from '../internal/text.ts';
 import { withAbort, withTimeout } from '../internal/time.ts';
 import { AgentError } from './error.ts';
 import type { AgentContext, Invocation } from './invocation.ts';
 import type { AgentObservation, SemanticAgentObservation } from './observation.ts';
 import type { JudgmentResponse } from './protocol.ts';
+import { MAX_CACHE_DETAIL_CHARS } from './step-cache.ts';
 
 function evidenceDigest(screen: SemanticAgentObservation): string {
   const text = screen.text.replace(/^( *)#\S+/gmu, '$1#');
@@ -62,32 +64,41 @@ export async function judgeAssertion(
     runtime.steps.attachAgentDetails({ cache: { ...details, mode: 'self-finalized' } });
     return { protocolVersion: 'agent-judgment-2', verdict: 'holds', explanation: 'Verified the recorded assertion on the current screen.' };
   }
-  if (read && read.status !== 'miss' && read.edited) {
-    runtime.steps.attachAgentDetails({ cache: {
-      ...details, mode: 'missed', reason: saved ? 'end-mismatch' : 'invalid-entry',
-      detail: 'The edited assertion recording no longer matches. Fix or delete it to record again.',
-    } });
+  const missed = (reason: 'retry' | 'end-mismatch' | 'invalid-entry' | 'no-entry', detail?: string): void => {
+    runtime.steps.attachAgentDetails({ cache: { ...details, mode: 'missed', reason, ...(detail === undefined ? {} : { detail }) } });
+  };
+  const noticed = (detail: string) => (read?.locked ? `${lockNotice(keyHash)} ${detail}` : detail);
+  if (read?.status === 'invalid') {
+    const fix = read.edited ? 'Fix or delete the edited assertion recording to record again. ' : '';
+    missed('invalid-entry', bound(runtime.redact(noticed(`${fix}${read.reason}`)), MAX_CACHE_DETAIL_CHARS));
+    if (read.edited) return judge(false);
+  }
+  if (saved) {
+    const edited = read?.status === 'hit' && read.edited === true;
+    const differs = saved.assertionDigest !== assertionDigest;
+    if (!cache.replayEligible) missed('retry');
+    else if (edited) missed('end-mismatch', 'The edited assertion recording no longer matches. Fix or delete it to record again.');
+    else if (differs) missed('end-mismatch', noticed('The screen differs from the recorded one, so the assertion ran live. Delete the recording to record it again.'));
+    else missed('end-mismatch');
+    if (edited || differs) return judge(false);
+  }
+  if (cache.mode !== 'read-write') {
+    if (!shouldRead) missed('retry');
     return judge(false);
   }
-  if (saved && saved.assertionDigest !== assertionDigest) {
-    const kept = 'The screen differs from the recorded one, so the assertion ran live. Delete the recording to record it again.';
-    runtime.steps.attachAgentDetails({ cache: {
-      ...details, mode: 'missed', reason: 'end-mismatch',
-      detail: read?.locked ? `${lockNotice(keyHash)} ${kept}` : kept,
-    } });
-    return judge(false);
-  }
-  if (saved) runtime.steps.attachAgentDetails({ cache: { ...details, mode: 'missed', reason: 'end-mismatch' } });
-  if (cache.mode !== 'read-write') return judge(false);
 
   const judgment = await judge(true);
-  if (judgment.verdict !== 'holds' || !judgment.verify?.length) return judgment;
-  const verify = resolveChecks(screen, judgment.verify);
-  if (!verify || !assertionHolds(verify, nodes)) return judgment;
-  if (verify.some((check) => Object.values({ ...check }).some((value) => runtime.redact(value) !== value))) return judgment;
+  if (judgment.verdict !== 'holds') return judgment;
   const step = runtime.steps.trackCompletion();
   if (!step) return judgment;
-  if (!saved) runtime.steps.attachAgentDetails({ cache: { ...details, mode: 'missed', reason: 'no-entry' } });
+  const verify = judgment.verify?.length ? resolveChecks(screen, judgment.verify) : undefined;
+  const usable = verify !== undefined && assertionHolds(verify, nodes)
+    && !verify.some((check) => Object.values({ ...check }).some((value) => runtime.redact(value) !== value));
+  if (read?.status === 'miss') missed(cache.replayEligible ? 'no-entry' : 'retry', usable ? undefined : noticed('The judge returned no valid replay checks.'));
+  if (!usable) {
+    cache.staged.push({ kind: 'decided', outcome: 'no-change', keyHash, step });
+    return judgment;
+  }
   cache.staged.push({
     kind: 'write', step, keyHash, prompt: () => runtime.redact(instruction), redact: runtime.redact,
     trace: {
