@@ -607,7 +607,7 @@ export class StepTraceSession {
       const after = [...screen.nodes.values()];
       if (unexpectedAlert(trace.verify, opening, after)) {
         mismatch = 'unexpected-alert';
-        return 'reject' as const;
+        return unexpectedAlert(trace.verify, prior, after) ? 'reject' as const : false;
       }
       if (!destinationMatches(trace, screen.path)) {
         if (!unexpectedAlert(trace.verify, prior, after)) return false;

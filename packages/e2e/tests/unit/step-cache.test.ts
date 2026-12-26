@@ -942,6 +942,18 @@ describe('StepTraceSession', () => {
       expect(pressKey).toHaveBeenCalledTimes(alert === added ? 2 : 1);
       expect(verdict?.status).toBe(alert === added ? 'passed' : undefined);
     }
+
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    for (const last of [[savedMarker], [added, savedMarker]]) {
+      const fading = makeSession(entryContext(trace), {
+        ...makeHost(['/cart', '/cart', '/receipt', '/receipt'], [[], [added], [added, savedMarker], last]),
+        remainingMs: () => 30_000,
+        actions: { pressKey: vi.fn() } as unknown as ExecutorActions,
+      });
+      expect((await fading.begin())?.status).toBe(last.includes(added) ? undefined : 'passed');
+      expect(fading.cacheInfo?.detail ?? '').toContain(last.includes(added) ? 'unexpected-alert' : '');
+    }
   });
 
   it('stages nothing when a step changes nothing, and keeps a recording preflight did not exercise', async () => {
