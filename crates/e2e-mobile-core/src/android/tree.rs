@@ -21,6 +21,9 @@ pub const PROMPTS: [&str; 6] = [
     "com.android.systemui",
 ];
 
+/// The class of a view that is nothing in particular.
+const PLAIN_VIEW: &str = "android.view.View";
+
 /// The classes Jetpack Compose names a role with.
 const COMPOSE_ROLES: [&str; 5] =
     ["android.widget.Button", "android.widget.CheckBox", "android.widget.RadioButton", "android.widget.Spinner", "android.widget.NumberPicker"];
@@ -102,8 +105,8 @@ fn package(window: &Window) -> Option<&str> {
     window.nodes.first()?.package.as_deref()
 }
 
-/// Gives each control of Jetpack Compose the class of its role. Compose leaves the control an `android.view.View`, and names
-/// the role on a child it makes up, which has nothing else to it.
+/// Gives each control of Jetpack Compose its role. Compose leaves the control an `android.view.View`, and names the role on a
+/// child it makes up, which has nothing else to it.
 pub fn fold_roles(mut tree: Tree) -> Tree {
     for window in &mut tree.windows {
         let nodes = &mut window.nodes;
@@ -113,6 +116,7 @@ pub fn fold_roles(mut tree: Tree) -> Tree {
         let named: Vec<(usize, usize)> = named.iter().filter(|(_, parent)| named.iter().filter(|(_, other)| other == parent).count() == 1).copied().collect();
         for (at, parent) in &named {
             nodes[*parent].class = nodes[*at].class.take();
+            nodes[*parent].role_description = nodes[*at].role_description.take();
         }
         let mut at = 0..;
         nodes.retain(|_| at.next().is_some_and(|at| named.binary_search_by_key(&at, |(named, _)| *named).is_err()));
@@ -120,19 +124,23 @@ pub fn fold_roles(mut tree: Tree) -> Tree {
     tree
 }
 
-/// Whether a node is there only to name the role of its parent.
+/// Whether a node is there only to name the role of its parent, by a class or, as for a switch and a tab, in words. A scroll
+/// container or a neighbour cuts the box of the control and not the one of the child.
 fn names_role(nodes: &[Node], at: usize, parent: usize) -> bool {
     let (node, control) = (&nodes[at], &nodes[parent]);
     let (inner, outer) = (node.bounds, control.bounds);
     let acts = bits::CLICKABLE | bits::CHECKABLE;
-    control.class.as_deref() == Some("android.view.View")
+    let class = node.class.as_deref();
+    control.class.as_deref() == Some(PLAIN_VIEW)
+        && control.role_description.is_none()
         && control.has(acts)
-        && node.class.as_deref().is_some_and(|class| COMPOSE_ROLES.contains(&class))
+        && (class.is_some_and(|class| COMPOSE_ROLES.contains(&class)) || class == Some(PLAIN_VIEW) && node.role_description.is_some())
         && nodes.get(at + 1).is_none_or(|next| next.depth <= node.depth)
         && node.has(bits::VISIBLE)
         && !node.has(acts | bits::PARTIAL)
         && [&node.text, &node.description, &node.resource_id].iter().all(|text| text.as_deref().unwrap_or_default().is_empty())
-        && (inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right && inner.bottom <= outer.bottom)
+        && inner.left.max(outer.left) < inner.right.min(outer.right)
+        && inner.top.max(outer.top) < inner.bottom.min(outer.bottom)
 }
 
 /// The nodes of every window, the app's first and the ones in front of it after it, and which of them a tap reaches.

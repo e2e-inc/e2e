@@ -218,6 +218,20 @@ fn a_compose_control_takes_the_class_of_its_role() {
         ]
     );
 
+    // A segment whose neighbour covers its edge, and a switch and a tab, whose role is in words.
+    let words = |words: &str| Node { class: Some("android.view.View".into()), role_description: Some(words.into()), ..role(2, ROW) };
+    let nodes = folded(vec![
+        view(0, 0, [0, 0, 1080, 2400]),
+        view(1, bits::CHECKABLE, [97, 0, 180, 100]),
+        Node { class: Some("android.widget.RadioButton".into()), ..role(2, [96, 10, 181, 90]) },
+        row.clone(),
+        words("Switch"),
+        view(1, bits::CLICKABLE | bits::SELECTED, ROW),
+        words("Tab"),
+    ]);
+    let read: Vec<_> = nodes[1..].iter().map(|node| (node.role.as_str(), node.role_description.as_deref())).collect();
+    assert_eq!(read, [("android.widget.RadioButton", None), ("android.view.View", Some("Switch")), ("android.view.View", Some("Tab"))]);
+
     // A control of its own, in a container that is one too or only looks like it.
     for (why, container, children) in [
         ("the container takes no input", view(1, 0, ROW), vec![role(2, BOX)]),
@@ -229,7 +243,7 @@ fn a_compose_control_takes_the_class_of_its_role() {
         ("it has a description", row.clone(), vec![Node { description: Some("On".into()), ..role(2, BOX) }]),
         ("it has an id", row.clone(), vec![Node { resource_id: Some("box".into()), ..role(2, BOX) }]),
         ("it has a child", row.clone(), vec![role(2, BOX), text(3)]),
-        ("it reaches out of the container", row.clone(), vec![role(2, [0, 50, 100, 150])]),
+        ("it is beside the container", row.clone(), vec![role(2, [0, 100, 100, 200])]),
         ("there are two", row.clone(), vec![role(2, BOX), role(2, BOX)]),
         ("it is no direct child", row.clone(), vec![view(2, 0, ROW), role(3, BOX)]),
     ] {
