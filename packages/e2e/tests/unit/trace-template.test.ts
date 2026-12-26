@@ -276,19 +276,24 @@ describe('templateTrace and expandTrace', () => {
     const company = 'E2E 2026 Co 1766530000001';
     const visited = { actions: trace(company).actions.map((action) => ({ ...action, onPath: '/drafts/e2e-2026-co-1766530' })) };
     expect(records(company, status('Created E2E 2026 Co 17665…'))).toBeUndefined();
-    expect(records('E2E 1766530000001 Company', status('E2E 1766530000001 was created'))).toBeUndefined();
+    expect(records('E2E 1766530000001 Company', status('E2E 1766530000001 created'))).toBeUndefined();
     expect(records(company, visited)).toBeUndefined();
     expect(records(company, status('Created E2E 2026 Co 1766…'))).toBeDefined();
     for (const [value, sibling] of [['INV-20261226-0002', 'INV-20261226-0001'], ['INV-20261226-X7K2', 'INV-20261226-A1B2']] as const) {
       expect(records(value, status(`Copied from ${sibling}`)), sibling).toBeDefined();
     }
     expect(records('1766530000001', status('Invoice 8817665'))).toBeDefined();
-    const copy = 'INV-20261226-0001-copy-x7k2';
-    expect(records(copy, status(`Copied INV-20261226-0001 to ${copy}`))).toBeDefined();
-    for (const named of [{ params: { name: copy, source: 'INV-20261226-0001' } }, { instruction: 'Copy INV-20261226-0001 as {name}' }]) {
-      const sourced = templateTrace({ ...trace(copy), ...status('Copied from INV-20261226-0001') }, { ...inputs(copy), ...named }, new Map());
+    const backup = 'report-20261226.csv.1766530000001.bak';
+    expect(records(backup, status(`Saved report-20261226.csv as ${backup}`))).toBeDefined();
+    for (const named of [{ params: { name: backup, source: 'report-20261226.csv' } }, { instruction: 'Back up report-20261226.csv as {name}' }]) {
+      const sourced = templateTrace({ ...trace(backup), ...status('Created backup of report-20261226.csv.') }, { ...inputs(backup), ...named }, new Map());
       expect(sourced.trace, JSON.stringify(named)).toBeDefined();
     }
+    const email = 'user1766530000001@example.com';
+    const owned = { ...trace(company), ...status(`Created E2E 2026 Co 17665… for ${email}`) };
+    const fills = [...owned.actions, { name: 'type', summary: 'type param "/email"', target: { role: 'textbox', name: 'Email' }, value: { param: '/email' } }] satisfies ActionTrace['actions'];
+    const both = { templates: [...name(company), { pointer: '/email', value: email }], params: { name: company, email }, instruction: 'Create {name} for {email}' };
+    expect(templateTrace({ ...owned, actions: fills }, both, new Map()).trace).toBeUndefined();
     expect(records(company, { endPath: '/companies/e2e-2026-co-1766530' })).toBeDefined();
   });
 
