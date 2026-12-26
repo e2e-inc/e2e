@@ -37,6 +37,8 @@ const DENSITY_UNKNOWN_REASON = 'coordinate_unit_density_unknown';
 
 const DP_UNSUPPORTED_REASON = 'dp_coordinates_unsupported';
 
+const INNER_CONTROL_REASON = 'covered_by_interactive_descendants';
+
 const STALE_REF_REASONS: ReadonlySet<string> = new Set([
   'ref_not_found',
   'ref_frame_expired',
@@ -64,6 +66,13 @@ const NOT_ACTIONABLE_REASONS: ReadonlyMap<string, string | undefined> = new Map(
 export function isCoveredRefusal(cause: unknown): boolean {
   const { reason, dispatched } = details(cause);
   return typeof reason === 'string' && COVER_REASONS.has(reason) && dispatched === 'no';
+}
+
+export function onlyInnerControl(cause: unknown): string | undefined {
+  const { reason, dispatched, competitorRefs, competitorCount } = details(cause);
+  if (reason !== INNER_CONTROL_REASON || dispatched !== 'no' || competitorCount !== 1 || !Array.isArray(competitorRefs)) return undefined;
+  const [ref] = competitorRefs as readonly unknown[];
+  return typeof ref === 'string' ? ref : undefined;
 }
 
 const RUNNER_STATE: ReadonlyMap<string, { readonly headline: string; readonly firstMove: string }> = new Map([

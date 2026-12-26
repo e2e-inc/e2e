@@ -37,7 +37,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isNoActiveRecording, isNoSession, isProviderRefusal, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
+import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isNoActiveRecording, isNoSession, isProviderRefusal, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, onlyInnerControl, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -398,6 +398,10 @@ function isTransientLaunchRead(error: unknown): error is Error {
 const SPARSE_RETRY_BACKOFF_MS = [0, 1_200, 3_000] as const;
 
 const KEYBOARD_SETTLE_BACKOFF_MS = [0, 250, 500, 1_000] as const;
+
+function refTarget(ref: string, generation: number | undefined): { ref: string } {
+  return { ref: generation === undefined ? `@${ref}` : formatPinnedRef(ref, generation) };
+}
 
 function depthBelow(entry: ProjectedNode, ancestor: ProjectedNode): number {
   let hops = 0;
@@ -1771,7 +1775,23 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private actionTarget(entry: NodeBinding, control = false): { ref: string } {
     const ref = control ? entry.controlRef : entry.ref;
     if (ref === '') throw notActionable(`node ${entry.id} has no agent-device ref to act on`);
-    return { ref: entry.refsGeneration === undefined ? `@${ref}` : formatPinnedRef(ref, entry.refsGeneration) };
+    return refTarget(ref, entry.refsGeneration);
+  }
+
+  private async pressing(entry: NodeBinding, control: boolean, signal: AbortSignal, press: (at: { ref: string }) => Promise<unknown>): Promise<unknown> {
+    try {
+      return await press(this.actionTarget(entry, control));
+    } catch (cause) {
+      const title = this.ownTitle(entry, onlyInnerControl(cause));
+      if (title === undefined || signal.aborted) throw cause;
+      return press(refTarget(title.ref, entry.refsGeneration));
+    }
+  }
+
+  private ownTitle(entry: NodeBinding, inner: string | undefined): ProjectedNode | undefined {
+    const latest = this.latestScreen;
+    if (inner === undefined || latest === undefined || latest.refsGeneration !== entry.refsGeneration) return undefined;
+    return latest.index.find(({ ref, kind, parent }) => `@${ref}` === inner && kind === 'static-text' && parent?.kind === 'button' && parent.ref === entry.ref);
   }
 
   private controlOf(entry: ProjectedNode, snapshot: readonly ProjectedNode[]): ProjectedNode {
@@ -2140,18 +2160,18 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       sendingFrom = Date.now();
       switch (action.kind) {
         case 'tap':
-          return input.press(client, { ...this.actionTarget(target, true), ...settle });
+          return this.pressing(target, true, operation.signal, (at) => input.press(client, { ...at, ...settle }));
         case 'focus':
           return this.focusField(client, target, operation, input);
         case 'doubleTap':
-          return input.press(client, { ...this.actionTarget(target), count: 2, ...settle });
+          return this.pressing(target, false, operation.signal, (at) => input.press(client, { ...at, count: 2, ...settle }));
         case 'multiTap':
-          return input.press(client, { ...this.actionTarget(target), count: action.count, ...settle });
+          return this.pressing(target, false, operation.signal, (at) => input.press(client, { ...at, count: action.count, ...settle }));
         case 'longPress':
-          return input.send(
-            () => client.interactions.longPress({ ...this.actionTarget(target), ...settle, durationMs: action.durationMs ?? DEFAULT_LONG_PRESS_MS }),
+          return this.pressing(target, false, operation.signal, (at) => input.send(
+            () => client.interactions.longPress({ ...at, ...settle, durationMs: action.durationMs ?? DEFAULT_LONG_PRESS_MS }),
             action.durationMs ?? DEFAULT_LONG_PRESS_MS,
-          );
+          ));
         case 'hover':
           return input.send(() => client.interactions.hover(this.actionTarget(target)));
         case 'fill':
