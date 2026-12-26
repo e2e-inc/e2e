@@ -126,6 +126,7 @@ pub fn fold_roles(mut tree: Tree) -> Tree {
 
 /// Whether a node is there only to name the role of its parent, by a class or, as for a switch and a tab, in words. A scroll
 /// container or a neighbour cuts the box of the control and not the one of the child.
+/// A tab that is selected takes no click.
 fn names_role(nodes: &[Node], at: usize, parent: usize) -> bool {
     let (node, control) = (&nodes[at], &nodes[parent]);
     let (inner, outer) = (node.bounds, control.bounds);
@@ -133,7 +134,7 @@ fn names_role(nodes: &[Node], at: usize, parent: usize) -> bool {
     let class = node.class.as_deref();
     control.class.as_deref() == Some(PLAIN_VIEW)
         && control.role_description.is_none()
-        && control.has(acts)
+        && control.has(acts | bits::SELECTED)
         && (class.is_some_and(|class| COMPOSE_ROLES.contains(&class)) || class == Some(PLAIN_VIEW) && node.role_description.is_some())
         && nodes.get(at + 1).is_none_or(|next| next.depth <= node.depth)
         && node.has(bits::VISIBLE)

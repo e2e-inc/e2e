@@ -226,11 +226,14 @@ fn a_compose_control_takes_the_class_of_its_role() {
         Node { class: Some("android.widget.RadioButton".into()), ..role(2, [96, 10, 181, 90]) },
         row.clone(),
         words("Switch"),
-        view(1, bits::CLICKABLE | bits::SELECTED, ROW),
+        view(1, bits::CLICKABLE, ROW),
+        words("Tab"),
+        view(1, bits::SELECTED, ROW),
         words("Tab"),
     ]);
     let read: Vec<_> = nodes[1..].iter().map(|node| (node.role.as_str(), node.role_description.as_deref())).collect();
-    assert_eq!(read, [("android.widget.RadioButton", None), ("android.view.View", Some("Switch")), ("android.view.View", Some("Tab"))]);
+    let tab = ("android.view.View", Some("Tab"));
+    assert_eq!(read, [("android.widget.RadioButton", None), ("android.view.View", Some("Switch")), tab, tab]);
 
     // A control of its own, in a container that is one too or only looks like it.
     for (why, container, children) in [
