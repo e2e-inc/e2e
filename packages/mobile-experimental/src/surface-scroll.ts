@@ -4,7 +4,7 @@ import { scrollBoxAt, scrollBoxOf, type ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
 import { bindNode, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature, showsEdge } from './scroll-to.ts';
-import { centringDrags, dragWithin, measuresInDp, notActionable, sameRect, sleep, swipeDrags, type Drag, type InputBudget } from './support.ts';
+import { centringDrags, dragWithin, measuresInDp, notActionable, sameRect, sleep, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
 import type { Rect } from './wire.ts';
 
@@ -96,7 +96,10 @@ export class SurfaceScroll {
     if (found === undefined) throw goneFromScreen(target);
     const entry = bindNode(found, screen);
     let centring = this.centring(found, screen);
-    if (centring === undefined) return;
+    if (centring === undefined) {
+      if (found.node.states?.hidden === true && entry.aim?.blocked === 'under the keyboard') throw notActionable(underKeyboard(`node ${target.id}`));
+      return;
+    }
     if (centring.drags.length === 0 && isInView(found, centring.region)) return;
     for (;;) {
       const { region, drags } = centring;

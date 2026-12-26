@@ -4,7 +4,7 @@ import type { OpenMobileDriver } from './driver.ts';
 import { staleOr } from './errors.ts';
 import { sendSoftKey, softKey } from './keyboard.ts';
 import type { NodeBinding, Screen } from './screen.ts';
-import { contains, notActionable, shownViewport, unsupported, type InputBudget } from './support.ts';
+import { contains, notActionable, shownViewport, underKeyboard, unsupported, type InputBudget } from './support.ts';
 import { NodeAction, refuseFill } from './surface-node-action.ts';
 import type { SurfaceHost } from './surface-rest.ts';
 import { SurfaceScroll, type SwipeAction } from './surface-scroll.ts';
@@ -75,7 +75,7 @@ export class SurfaceActions {
   async atPoint(point: ViewportPoint, action: PointerAction, operation: EngineCall, input: InputBudget): Promise<void> {
     const { options, rest } = this.host;
     if (operation.origin === 'test' && !rest.wasReadSinceAction) await rest.waitOutTransition(operation, input);
-    const before = rest.latest;
+    let before = rest.latest;
     const label = `${action.kind} at point`;
     if (before !== undefined && rest.wasReadSinceAction) {
       const { width, height } = shownViewport(before.viewport, options.platform);
@@ -83,6 +83,11 @@ export class SurfaceActions {
       if (outside !== undefined) {
         throw notActionable(`${label} failed: point (${outside.x}, ${outside.y}) is outside the ${width}x${height} screen. Nothing was sent.`);
       }
+    }
+    if (options.platform === 'ios' && action.kind !== 'swipeTo') {
+      before = await this.scroll.fullScreen(operation, input);
+      const { keyboard } = before.capture.raw;
+      if (keyboard.state === 'visible' && contains(keyboard.frame, point)) throw notActionable(underKeyboard(`${label} failed: point (${point.x}, ${point.y})`));
     }
     await this.send(label, before, operation, input, async (driver) => {
       await pointerInteraction(driver, point, action, input);

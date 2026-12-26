@@ -331,6 +331,11 @@ function isSystemBar(node: RawNode, screen: ViewportSize, displayOnly: () => boo
   return y <= 0 || y + height >= screen.height - 1e-6;
 }
 
+function isBehind(keyboard: Rect | undefined, rect: Rect | undefined, screen: ViewportSize, android: boolean): boolean {
+  if (keyboard === undefined || rect === undefined || !contains(keyboard, centreOf(rect))) return false;
+  return android || (Math.max(rect.y, 0) >= keyboard.y && Math.min(rect.y + rect.height, screen.height) <= keyboard.y + keyboard.height);
+}
+
 type MutableNode = { -readonly [Key in keyof SemanticNode]: SemanticNode[Key] };
 type NodeStates = NonNullable<SemanticNode['states']>;
 type MutableStates = { -readonly [Key in keyof NodeStates]: NodeStates[Key] };
@@ -395,7 +400,7 @@ export function projectSnapshot(
     };
     index.push(entry);
     const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard));
-    const covered = !onKeyboard && !source.focused && rect !== undefined && options.keyboard !== undefined && contains(options.keyboard, centreOf(rect)) && childNodes.every((child) => child.states?.hidden === true);
+    const covered = !onKeyboard && !source.focused && isBehind(options.keyboard, rect, viewport, android) && childNodes.every((child) => child.states?.hidden === true);
     const echoedText = echoes.get(position);
     const disabled = !source.enabled || (echoedText !== undefined && !(raw[echoedText] as RawNode).enabled);
     const states: MutableStates = {};
