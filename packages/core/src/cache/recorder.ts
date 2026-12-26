@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { canVerify, readChecks, resemblesCredential, type ReplayCheck } from './checks.ts';
 import { describeAction, type DescribedAction, type PlacedPoint, type RecordableAction } from '../agent/actions.ts';
 import type { RedactedNode } from '../agent/observation.ts';
@@ -300,6 +301,8 @@ function sameTarget(a: TraceTargetDescriptor | undefined, b: TraceTargetDescript
     DESCRIPTOR_FIELDS.every((field) => a[field] === b[field]) &&
     a.position?.index === b.position?.index &&
     a.position?.of === b.position?.of &&
+    isDeepStrictEqual(a.after, b.after) &&
+    isDeepStrictEqual(a.before, b.before) &&
     a.twinsWithoutTestId === b.twinsWithoutTestId &&
     a.countedOnEarlierLook === b.countedOnEarlierLook
   );

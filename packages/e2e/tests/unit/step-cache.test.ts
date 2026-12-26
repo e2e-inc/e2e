@@ -181,6 +181,11 @@ describe('failedStepOutcome', () => {
 });
 
 describe('StepTraceSession', () => {
+  it('counts a text as named by the step only when the instruction or a parameter spells it out whole', () => {
+    const session = makeSession(noEntry, makeHost(['/cards']), { instruction: 'delete a card called Two', params: { owner: 'Ada Lovelace' } });
+    expect(['Two', 'two', 'Ada Lovelace', 'Twos', 'a', 'Ada'].filter((text) => session.names(text))).toEqual(['Two', 'two', 'Ada Lovelace']);
+  });
+
   it('does not replay, stage or evict after an observation loses semantic evidence', async () => {
     const cache = entryContext({});
     const evict = vi.fn(async () => undefined);

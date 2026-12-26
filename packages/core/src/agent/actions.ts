@@ -64,6 +64,8 @@ export interface Placement {
   readonly idScope?: Pick<TraceTargetDescriptor, 'within' | 'withinTestId'> | 'ambiguous';
   readonly within?: string;
   readonly position?: TracePosition;
+  readonly after?: readonly (string | null)[];
+  readonly before?: readonly (string | null)[];
   readonly twinsWithoutTestId?: true;
   readonly countedOnEarlierLook?: true;
 }
@@ -303,10 +305,14 @@ function describePlaced(placement: ActionEnd | undefined, redaction: NodeRedacti
   const { children: _children, ...fields } = node;
   const described = describeTarget(redactNode(fields, redaction));
   if (described === undefined) return undefined;
+  const { after, before } = placement;
+  const beside = [after, before].every((texts) => texts === undefined || texts.every((text) => text === null || redaction.redact(text) === text));
   return {
     ...described,
     ...(placement.within === undefined ? {} : { within: redaction.redact(placement.within) }),
     ...(placement.position === undefined ? {} : { position: placement.position }),
+    ...(beside && after !== undefined ? { after } : {}),
+    ...(beside && before !== undefined ? { before } : {}),
     ...(placement.twinsWithoutTestId === undefined ? {} : { twinsWithoutTestId: placement.twinsWithoutTestId }),
     ...(placement.countedOnEarlierLook === undefined ? {} : { countedOnEarlierLook: placement.countedOnEarlierLook }),
   };

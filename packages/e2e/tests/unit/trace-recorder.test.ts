@@ -215,6 +215,14 @@ describe('TraceRecorder', () => {
     earlier.record({ name: 'scroll', direction: 'down', node: list, position: { index: 0, of: 2 }, countedOnEarlierLook: true });
     expect(earlier.finalize(conclusion)?.actions).toHaveLength(2);
 
+    for (const side of ['after', 'before'] as const) {
+      const beside = makeRecorder();
+      for (const text of ['Comments', 'Comments', 'Reviews']) {
+        beside.record({ name: 'scroll', direction: 'down', node: list, position: { index: 0, of: 2 }, [side]: [text] });
+      }
+      expect(beside.finalize(conclusion)?.actions.map((action) => (action.name === 'scroll' ? action.times : undefined))).toEqual([2, undefined]);
+    }
+
     const viewportScroll = makeRecorder({ maxActions: 3 });
     for (let i = 0; i < 5; i += 1) viewportScroll.record({ name: 'scroll', direction: 'down' });
     viewportScroll.record({ name: 'scroll', direction: 'up' });

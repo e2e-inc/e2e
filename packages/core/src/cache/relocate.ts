@@ -1,7 +1,8 @@
-import { enclosingRow, resultScopeLabel, sectionHeading } from '../agent/container-label.ts';
+import { enclosingRow, ownLabel, resultScopeLabel, sectionHeading } from '../agent/container-label.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import { containerKey, describeTarget, parentsOf, type Placement } from '../agent/actions.ts';
-import type { TracePosition, TraceTargetDescriptor } from './trace.ts';
+import { collapseText } from '../internal/text.ts';
+import { MAX_TRACE_DESCRIPTOR_CHARS, MAX_TRACE_NEIGHBOR_TEXTS, type TracePosition, type TraceTargetDescriptor } from './trace.ts';
 
 export const REPLAY_POLICY_VERSION = 'conservative/6';
 
@@ -253,7 +254,8 @@ export function relocateDescriptor(
   const alone = matchesByPlace(tier) ? position?.of === 1 : !twinned;
   const positioned = position !== undefined && position.of === matches.length ? matches[position.index] : undefined;
   const id = matches.length === 1 && alone ? matches[0] : positioned;
-  if (id !== undefined) {
+  const guarded = descriptor.after !== undefined || descriptor.before !== undefined;
+  if (id !== undefined && (matches.length === 1 || !guarded || tellsApart(textsAround(matches, nodes), id, descriptor))) {
     if (descriptor.alertText !== undefined && !enclosingAlert(id, nodes, descriptor.alertText)) {
       return { kind: 'failed', failure: 'target-not-found' };
     }
@@ -267,7 +269,7 @@ export function relocateDescriptor(
     }
     return { kind: 'found', id };
   }
-  return { kind: 'failed', failure: 'target-ambiguous', candidates: matches, ...(matches.length === 1 && twinned ? { twinLeft: true } : {}) };
+  return { kind: 'failed', failure: 'target-ambiguous', candidates: matches, ...(guarded || (matches.length === 1 && twinned) ? { twinLeft: true } : {}) };
 }
 
 function matchingIds(
@@ -346,20 +348,92 @@ export function hasTwinsWithoutTestId(
 
 const MAX_POSITIONED_TWINS = 1000;
 
+function twinsOf(node: RedactedNode, within: string | undefined, nodes: ReadonlyMap<string, RedactedNode>): readonly string[] {
+  const described = describeTarget(node);
+  if (described === undefined || (described.role === undefined && isAnonymous(described))) return [];
+  const probe = { ...described, ...(within === undefined ? {} : { within }), position: { index: 0, of: 1 } };
+  const tiers = descriptorTiers(probe);
+  const loosest = tiers[tiers.length - 1];
+  if (loosest === undefined) return [];
+  const byPlace = matchesByPlace(loosest);
+  const ids = byPlace ? tierMatches(loosest, nodes, within) : matchingIds(probe, nodes).ids;
+  const fewest = byPlace ? 1 : 2;
+  return ids.length < fewest || ids.length > MAX_POSITIONED_TWINS ? [] : ids;
+}
+
 export function describePosition(
   node: RedactedNode,
   within: string | undefined,
   nodes: ReadonlyMap<string, RedactedNode>,
 ): TracePosition | undefined {
-  const described = describeTarget(node);
-  if (described === undefined || (described.role === undefined && isAnonymous(described))) return undefined;
-  const probe = { ...described, ...(within === undefined ? {} : { within }), position: { index: 0, of: 1 } };
-  const tiers = descriptorTiers(probe);
-  const loosest = tiers[tiers.length - 1];
-  if (loosest === undefined) return undefined;
-  const byPlace = matchesByPlace(loosest);
-  const ids = byPlace ? tierMatches(loosest, nodes, within) : matchingIds(probe, nodes).ids;
-  if (ids.length < (byPlace ? 1 : 2) || ids.length > MAX_POSITIONED_TWINS) return undefined;
+  const ids = twinsOf(node, within, nodes);
   const index = ids.indexOf(node.ref.id);
   return index === -1 ? undefined : { index, of: ids.length };
+}
+
+interface Sides {
+  readonly after: readonly string[];
+  readonly before: readonly string[];
+}
+
+function textsAround(ids: readonly string[], nodes: ReadonlyMap<string, RedactedNode>): ReadonlyMap<string, Sides> {
+  const twins = new Set(ids);
+  const order: string[] = [];
+  const own: string[][] = [];
+  const gaps: string[][] = [[]];
+  for (const [id, node] of nodes) {
+    const shown = new Set(node.states?.hidden ? [] : [node.name, node.text].map((text) => collapseText(text ?? '')));
+    shown.delete('');
+    if (!twins.has(id)) {
+      gaps.at(-1)?.push(...shown);
+      continue;
+    }
+    shown.delete(collapseText(ownLabel(node) ?? ''));
+    order.push(id);
+    own.push([...shown]);
+    gaps.push([]);
+  }
+  const [first = [], ...between] = gaps;
+  const last = between.pop() ?? [];
+  const reach = Math.max(MAX_TRACE_NEIGHBOR_TEXTS, ...between.map((gap) => gap.length));
+  const reached = [first.slice(Math.max(0, first.length - reach)), ...between, last.slice(0, reach)];
+  return new Map(order.map((id, twin) => [id, { after: [...(reached[twin] ?? []), ...(own[twin] ?? [])], before: reached[twin + 1] ?? [] }]));
+}
+
+type Beside = Pick<Placement, 'after' | 'before'>;
+
+function tellsApart(around: ReadonlyMap<string, Sides>, id: string, beside: Beside): boolean {
+  const windows = (sides: Sides) => [
+    { recorded: beside.after?.toReversed() ?? [], labels: sides.after.toReversed() },
+    { recorded: beside.before ?? [], labels: sides.before },
+  ];
+  const differs = (sides: Sides) =>
+    windows(sides).some(({ recorded, labels }) => recorded.some((text, at) => text !== null && labels[at] !== undefined && labels[at] !== text));
+  const mine = around.get(id);
+  if (mine === undefined || differs(mine) || windows(mine).some(({ recorded, labels }) => labels.length < recorded.length)) return false;
+  return [...around].every(([twin, sides]) => twin === id || differs(sides));
+}
+
+export function describeNeighbors(
+  node: RedactedNode,
+  within: string | undefined,
+  nodes: ReadonlyMap<string, RedactedNode>,
+  named: (text: string) => boolean,
+): Beside {
+  const twins = twinsOf(node, within, nodes);
+  if (twins.length < 2) return {};
+  const around = textsAround(twins, nodes);
+  const mine = around.get(node.ref.id);
+  if (mine === undefined) return {};
+  const label = collapseText(ownLabel(node) ?? '');
+  const toFarthestNamed = (nearestFirst: readonly string[]) => {
+    const told = nearestFirst.map((text) => (text !== label && named(text) ? text : null));
+    return told.slice(0, told.findLastIndex((text) => text !== null) + 1);
+  };
+  const after = toFarthestNamed(mine.after.toReversed()).toReversed();
+  const before = toFarthestNamed(mine.before);
+  const fits = [after, before].every((side) => side.length <= MAX_TRACE_NEIGHBOR_TEXTS && side.every((text) => text === null || text.length <= MAX_TRACE_DESCRIPTOR_CHARS));
+  if (!fits) return {};
+  const beside = { ...(after.length === 0 ? {} : { after }), ...(before.length === 0 ? {} : { before }) };
+  return tellsApart(around, node.ref.id, beside) ? beside : {};
 }
