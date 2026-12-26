@@ -5,6 +5,7 @@ import type { RedactedNode } from '../agent/observation.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
 import { normalizeText } from '../internal/text.ts';
 import type { JsonValue } from '../types.ts';
+import { routeLiterals } from './route.ts';
 import { each, MAX_TRACE_INPUT_CHARS, type ActionTrace } from './trace.ts';
 
 export interface ParamTemplate {
@@ -317,7 +318,8 @@ export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: Rea
     const literals = segments.filter((segment) => segment.literal);
     if (literals.some((segment) => mentionsInput(segment.text))) return undefined;
     const whole = new Set(segments.flatMap((segment) => segment.pointer ?? []));
-    cutShort ||= !byRoute && literals.some((segment) => cutsInputShort(segment.text, whole));
+    const read = byRoute ? routeLiterals(text) : literals.map((segment) => segment.text);
+    cutShort ||= read.some((literal) => cutsInputShort(literal, whole));
     return cutShort ? undefined : segments.map((segment) => segment.text).join('');
   }, true);
   if (result !== undefined) return { trace: result };

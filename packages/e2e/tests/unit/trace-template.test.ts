@@ -300,6 +300,9 @@ describe('templateTrace and expandTrace', () => {
     const both = { templates: [...name(company), { pointer: '/email', value: email }], params: { name: company, email }, instruction: 'Create {name} for {email}' };
     expect(templateTrace({ ...owned, actions: fills }, both, new Map()).trace).toBeUndefined();
     expect(records(company, { endPath: '/companies/e2e-2026-co-1766530' })).toBeDefined();
+    for (const [value, endPath] of [[company, 'com.example.app / E2E 2026 Co 17665…'], ['report-20261226.0002.csv', '/files/report-20261226.00'], ['x1766530000001', '/drafts?ref=x17665']] as const) {
+      expect(records(value, { endPath }), endPath).toBeUndefined();
+    }
   });
 
   it('refuses to template a recording whose text already spells a placeholder', () => {

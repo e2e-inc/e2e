@@ -105,6 +105,11 @@ export function sameRoute(recorded: string, live: string): boolean {
   return routeIdentity(routeOf(recorded)) === routeIdentity(routeOf(live));
 }
 
+export function routeLiterals(location: string): readonly string[] {
+  const route = routeOf(location);
+  return route.kind === 'opaque' ? [route.location] : [...route.segments, ...route.query];
+}
+
 function routeIdentity(route: Route): string {
   return JSON.stringify(route.kind === 'opaque' ? [route.location] : [route.origin ?? null, route.segments, route.query]);
 }
