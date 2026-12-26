@@ -2265,6 +2265,96 @@ describe('deterministic actions', () => {
   });
 });
 
+describe('an iOS button its own title fills', () => {
+  const BUTTON: RawNode = { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'Button', role: 'UIButton', label: 'Sign in', rect: { x: 40, y: 200, width: 51, height: 30 } };
+  const TITLE: RawNode = { ref: '@e3', index: 2, parentIndex: 1, depth: 2, type: 'StaticText', role: 'UIButtonLabel', label: 'Title', rect: { x: 40, y: 206, width: 51, height: 18 } };
+
+  function refusal(changes: Record<string, unknown> = {}): AppError {
+    return new AppError('COMMAND_FAILED', 'Ref @e2 has no parent-owned touch point outside its interactive descendants', {
+      reason: 'covered_by_interactive_descendants', dispatched: 'no', competitorRefs: ['@e3'], competitorCount: 1, ...changes,
+    });
+  }
+
+  async function signIn(nodes: readonly RawNode[], method: string, refuse: () => unknown): Promise<{ h: Harness; button: SemanticNode; sent: () => unknown[] }> {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: [SETTINGS_NODES[0]!, ...nodes], refsGeneration: 7 }));
+    const button = await observed(h, 'Sign in');
+    let presses = 0;
+    h.fake.respond(method, () => {
+      presses += 1;
+      return presses === 1 ? refuse() : {};
+    });
+    return { h, button, sent: () => h.fake.calls.filter((call) => call.method === method).map((call) => call.args) };
+  }
+
+  const throwing = (changes?: Record<string, unknown>) => (): never => {
+    throw refusal(changes);
+  };
+
+  it.each([
+    ['tap', { kind: 'tap' }, 'interactions.press', {}],
+    ['doubleTap', { kind: 'doubleTap' }, 'interactions.press', { count: 2 }],
+    ['multiTap', { kind: 'multiTap', count: 3 }, 'interactions.press', { count: 3 }],
+    ['longPress', { kind: 'longPress', durationMs: 700 }, 'interactions.longPress', { durationMs: 700 }],
+  ] as const)('presses the title when %s on the button is refused', async (_name, action, method, options) => {
+    const { h, button, sent } = await signIn([BUTTON, TITLE], method, throwing());
+
+    await h.handle.perform!(button.ref, action, { ...operation(), origin: 'test' });
+
+    expect(sent()).toEqual([
+      expect.objectContaining({ ref: formatPinnedRef('e2', 7), ...options }),
+      expect.objectContaining({ ref: formatPinnedRef('e3', 7), ...options }),
+    ]);
+  });
+
+  const INNER: RawNode = { ...BUTTON, ref: '@e4', index: 3, parentIndex: 1, depth: 2, label: 'Inner' };
+
+  it.each([
+    ['another control is in the way', [BUTTON, TITLE, INNER], { competitorRefs: ['@e4'] }],
+    ['the title is not the only thing in the way', [BUTTON, TITLE, INNER], { competitorCount: 2, competitorRefs: ['@e3', '@e4'] }],
+    ['the title belongs to a button inside it', [BUTTON, INNER, { ...TITLE, index: 4, parentIndex: 3, depth: 3 }], {}],
+    ['the refused element is not a button', [{ ...BUTTON, type: 'Cell' }, TITLE], {}],
+    ['the press may have reached the device', [BUTTON, TITLE], { dispatched: 'unknown' }],
+    ['the refusal has another reason', [BUTTON, TITLE], { reason: 'target_bounds_invalid' }],
+  ] as const)('keeps the refusal when %s', async (_case, nodes, changes) => {
+    const { h, button, sent } = await signIn(nodes, 'interactions.press', throwing(changes));
+
+    await expect(h.handle.perform!(button.ref, { kind: 'tap' }, { ...operation(), origin: 'test' })).rejects.toMatchObject({
+      message: expect.stringContaining('no parent-owned touch point'),
+    });
+
+    expect(sent()).toHaveLength(1);
+  });
+
+  it('keeps the refusal when a newer read replaced the screen the button was found on', async () => {
+    const { h, button, sent } = await signIn([BUTTON, TITLE], 'interactions.press', async () => {
+      h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: [SETTINGS_NODES[0]!, BUTTON, TITLE], refsGeneration: 8 }));
+      await h.handle.observe!({}, operation());
+      throw refusal();
+    });
+
+    await expect(h.handle.perform!(button.ref, { kind: 'tap' }, { ...operation(), origin: 'test' })).rejects.toMatchObject({
+      message: expect.stringContaining('no parent-owned touch point'),
+    });
+
+    expect(sent()).toHaveLength(1);
+  });
+
+  it('does not press the title once the action is cancelled', async () => {
+    const controller = new AbortController();
+    const { h, button, sent } = await signIn([BUTTON, TITLE], 'interactions.longPress', () => {
+      controller.abort(new EngineError('CANCELLED', 'stopped', { retryable: false }));
+      throw refusal();
+    });
+
+    await expect(h.handle.perform!(button.ref, { kind: 'longPress' }, { ...operation(), signal: controller.signal })).rejects.toThrow();
+    await sleep(0);
+
+    expect(sent()).toHaveLength(1);
+  });
+});
+
 describe('a covered target', () => {
   const test = (timeoutMs = 1_000): EngineCall => ({ ...operation(), origin: 'test', timeoutMs });
 
