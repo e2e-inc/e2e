@@ -135,7 +135,7 @@ export function locateResult(
   check: unknown,
   nodes: ReadonlyMap<string, RedactedNode>,
   parents: ReadonlyMap<string, string>,
-  pattern?: string,
+  slot?: { readonly pattern: string; readonly named: boolean },
 ) {
   const scope = recordingIdScope(node, undefined, nodes, parents);
   if (scope === 'ambiguous') return 'names a node that shares its test ID with another node on the screen, so a replay cannot tell them apart';
@@ -155,9 +155,12 @@ export function locateResult(
   if (testId && scope && !needsLabel) return { ...scoped, testId };
   if (node.role && node.name && check !== 'pattern') return { ...scoped, role: node.role, name: node.name };
   if (node.text && check !== 'pattern') return { ...scoped, text: node.text };
-  if (!node.role) return 'names a node with no stable test ID, role or fixed text to find it by';
+  if (!node.role) {
+    if (slot === undefined) return 'names a node with no stable test ID, role or fixed text to find it by';
+    return matchesPattern(slot.pattern, node.text ?? '') ? { ...scoped, text: slot.pattern } : 'names a node with no stable test ID or role, whose text does not follow the pattern';
+  }
   const byRole = { ...scoped, role: node.role };
-  return pattern !== undefined && matchesPattern(pattern, node.name ?? '') ? { ...byRole, name: pattern } : byRole;
+  return slot?.named && matchesPattern(slot.pattern, node.name ?? '') ? { ...byRole, name: slot.pattern } : byRole;
 }
 
 function showsMessage(node: RedactedNode, message: string): boolean {

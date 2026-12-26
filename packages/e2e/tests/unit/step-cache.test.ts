@@ -581,7 +581,7 @@ describe('StepTraceSession', () => {
       { node: 'password', check: 'visible' },
       { node: 't1', check: 'visible' },
       { node: 'cell', check: 'exact', expected: 'Paid' },
-      { node: 'order', check: 'pattern', expected: 'Order #{integer} confirmed' },
+      { node: 'order', check: 'pattern', expected: 'Invoice #{integer} paid' },
       { role: 'status', name: 'Marker', check: 'exact' },
     ].map((bad) => session.recordChecks([saved, bad]));
     for (const rejection of rejections.slice(0, -1)) expect(rejection).toMatch(/^verify\[1\] /u);
@@ -589,12 +589,13 @@ describe('StepTraceSession', () => {
     expect(new Set(rejections).size).toBe(rejections.length);
   });
 
-  it('saves a pattern picked by node with a name only when its role alone is refused', async () => {
+  it('saves a pattern picked by node by role, by name when the role alone is refused, and by text when it has no role', async () => {
     const shown = (role: string, id: string, text: string): SemanticNode => ({ ref: { id, revision: 'r1' }, role, name: text, text });
+    const plain = (text: string): SemanticNode => ({ ref: { id: 'note', revision: 'r1' }, text });
     const run: SemanticNode = { ref: { id: 'run', revision: 'r1' }, role: 'button', name: 'Run' };
     const limit = shown('status', 'limit', 'Limit 100 Mbps');
-    const idle = [run, limit, shown('status', 'down', 'Download 0 Mbps'), shown('heading', 'title', 'Speed test')];
-    const done = [run, limit, shown('status', 'down', 'Download 20 Mbps'), shown('heading', 'title', 'Test #8')];
+    const idle = [run, limit, shown('status', 'down', 'Download 0 Mbps'), shown('heading', 'title', 'Speed test'), plain('Not run yet')];
+    const done = [run, limit, shown('status', 'down', 'Download 20 Mbps'), shown('heading', 'title', 'Test #8'), plain('Run 8 finished')];
     const host = makeHost(['/speed', '/speed'], [idle, done]);
     let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
     const session = makeSession(fakeContext(noEntry.store.read), { ...host, latest: () => latest });
@@ -603,8 +604,9 @@ describe('StepTraceSession', () => {
     session.record({ name: 'tap', node: redacted(run) });
     latest = await host.observe('raw');
     const pattern = (expected: string) => ({ check: 'pattern', expected });
-    const [test, speed, cap] = [pattern('Test #{integer}'), pattern('Download {positive} Mbps'), pattern('Limit {positive} Mbps')];
+    const [test, speed, cap, ran] = [pattern('Test #{integer}'), pattern('Download {positive} Mbps'), pattern('Limit {positive} Mbps'), pattern('Run {integer} finished')];
     expect(session.recordChecks([{ node: 'title', ...test }])).toEqual([{ role: 'heading', ...test }]);
+    expect(session.recordChecks([{ node: 'note', ...ran }])).toEqual([{ text: ran.expected, ...ran }]);
     expect(session.recordChecks([{ node: 'down', ...speed }])).toEqual([{ role: 'status', name: speed.expected, ...speed }]);
     expect(session.recordChecks([{ node: 'limit', ...cap }])).toBe('check 1 (pattern) failed');
   });
@@ -1440,16 +1442,21 @@ describe('destination path settling', () => {
   it('allows an issued number in a verified mobile title only on the recorded app', async () => {
     const endPath = 'com.example / Order #4821';
     const details: SemanticNode = { ref: { id: 'details', revision: 'r1' }, role: 'heading', name: 'Details', text: 'Details' };
-    const replay = (path: string, text: string, startPath = 'com.example / Cart', named = false) => makeSession(
+    const replay = (path: string, text: string, startPath = 'com.example / Cart', slot?: 'name' | 'text') => makeSession(
       entryContext({
         startPath,
         endPath,
-        verify: [{ role: 'heading', ...(named && { name: 'Order #{integer}' }), check: 'pattern', expected: 'Order #{integer}' }],
+        verify: [{
+          ...(slot === 'text' ? { text: 'Order #{integer}' } : { role: 'heading', ...(slot && { name: 'Order #{integer}' }) }),
+          check: 'pattern',
+          expected: 'Order #{integer}',
+        }],
       }),
-      makeHost([startPath, path], [[], named ? [{ ...savedMarker, role: 'heading', name: text, text }, details] : [{ ...savedMarker, role: 'heading', text }]]),
+      makeHost([startPath, path], [[], slot ? [{ ...savedMarker, role: 'heading', name: text, text }, details] : [{ ...savedMarker, role: 'heading', text }]]),
     ).begin();
     expect(await replay('com.example / Order #4822', 'Order #4822')).toMatchObject({ status: 'passed' });
-    expect(await replay('com.example / Order #4822', 'Order #4822', undefined, true)).toMatchObject({ status: 'passed' });
+    expect(await replay('com.example / Order #4822', 'Order #4822', undefined, 'name')).toMatchObject({ status: 'passed' });
+    expect(await replay('com.example / Order #4822', 'Order #4822', undefined, 'text')).toMatchObject({ status: 'passed' });
     expect(await replay('com.other / Order #4822', 'Order #4822')).toBeUndefined();
     expect(await replay('com.example / Order #4822', 'Order #4822', endPath)).toBeUndefined();
     expect(await replay('com.example / Order #4822', 'Order #4823')).toBeUndefined();

@@ -401,7 +401,7 @@ verify:
 
 | Field | Meaning |
 | --- | --- |
-| `testId`, `role`, or `text` | How to find the element. Use exactly one. |
+| `testId`, `role`, or `text` | How to find the element. Use exactly one. In a `pattern` check `text` can hold the slot too, such as `Order #{integer} confirmed`, to find the one element that reads that way. |
 | `name` | Accessible name, only together with `role`. Required for a `visible` role check. In a `pattern` check it can hold the slot too, such as `Order #{integer}`, to find the one element named that way. |
 | `withinTestId` | Test ID of a parent to search inside. |
 | `withinLabel` | Identifying text of that parent (requires `withinTestId`). This protects results in rows whose IDs get reused. |
