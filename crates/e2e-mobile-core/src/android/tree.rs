@@ -138,7 +138,7 @@ fn names_role(nodes: &[Node], at: usize, parent: usize) -> bool {
         && (class.is_some_and(|class| COMPOSE_ROLES.contains(&class)) || class == Some(PLAIN_VIEW) && node.role_description.is_some())
         && nodes.get(at + 1).is_none_or(|next| next.depth <= node.depth)
         && node.has(bits::VISIBLE)
-        && !node.has(acts | bits::PARTIAL)
+        && !node.has(acts | bits::EDITABLE | bits::PARTIAL)
         && [&node.text, &node.description, &node.resource_id].iter().all(|text| text.as_deref().unwrap_or_default().is_empty())
         && inner.left.max(outer.left) < inner.right.min(outer.right)
         && inner.top.max(outer.top) < inner.bottom.min(outer.bottom)

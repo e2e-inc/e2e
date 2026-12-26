@@ -250,6 +250,7 @@ fn a_compose_control_takes_the_class_of_its_role() {
         ("the container is a native one", Node { class: Some("android.widget.LinearLayout".into()), ..row.clone() }, vec![role(2, BOX)]),
         ("another class", row.clone(), vec![Node { class: Some("android.widget.ImageView".into()), ..role(2, BOX) }]),
         ("it takes input", row.clone(), vec![Node { bits: SHOWN | bits::CHECKABLE, ..role(2, BOX) }]),
+        ("it takes text", row.clone(), vec![Node { bits: SHOWN | bits::EDITABLE, ..role(2, BOX) }]),
         ("it is hidden", row.clone(), vec![Node { bits: bits::ENABLED, ..role(2, BOX) }]),
         ("it has a text", row.clone(), vec![Node { text: Some("On".into()), ..role(2, BOX) }]),
         ("it has a description", row.clone(), vec![Node { description: Some("On".into()), ..role(2, BOX) }]),
