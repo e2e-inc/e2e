@@ -253,7 +253,10 @@ fn on_screen(elements: &[Element], screen: Rect) -> (Vec<bool>, Vec<(usize, Rect
                 controls.push((at, seen));
             }
         }
-        open.push((at, if element.is_scroller() && !element.frame.is_empty() { seen } else { clip }));
+        // UIKit lists the rows of a table that it has not laid out. Such a cell says where it will be, and what it holds says
+        // where the table starts.
+        let clips = !element.frame.is_empty() && (element.is_scroller() || (element.kind == CELL && seen.is_empty()));
+        open.push((at, if clips { seen } else { clip }));
     }
     let mut parents: Vec<usize> = Vec::new();
     for (at, element) in elements.iter().enumerate() {
@@ -866,6 +869,21 @@ mod tests {
     fn tap(tree: &Tree, label: &str) -> Option<Point> {
         let at = tree.nodes.iter().position(|node| node.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
         tree.nodes[at].hittable.then_some(tree.taps[at])
+    }
+
+    #[test]
+    fn a_row_that_is_not_laid_out_yet_is_not_where_its_table_starts() {
+        let mut elements = app();
+        elements.push(el(2, TABLE, "table", [0.0, 150.0, 390.0, 694.0]));
+        for (cell, label, text) in
+            [([20.0, 200.0, 350.0, 70.0], "shown", [36.0, 216.0, 58.0, 20.0]), ([20.0, 1012.0, 350.0, 70.0], "below", [0.0, 150.0, 65.0, 20.0])]
+        {
+            elements.push(el(3, CELL, "", cell));
+            elements.push(el(4, STATIC_TEXT, label, text));
+            elements.push(el(4, BUTTON, &format!("{label} button"), text));
+        }
+        let labels: Vec<_> = read(&elements, SCREEN, &ALL).nodes.into_iter().filter_map(|node| node.label).collect();
+        assert_eq!(labels, ["App", "table", "shown", "shown button"]);
     }
 
     #[test]
