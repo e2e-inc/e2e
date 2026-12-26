@@ -416,9 +416,14 @@ impl SessionManager {
         let owner = ticket.owner.clone().unwrap_or_default();
         let name_of = |id: &str| claim_name(id, platform, adb_server(platform, id, None, None).as_ref());
         let name = name_of(device_id);
-        let own = booted_from.map(name_of).filter(|own| lock(&self.reservations).get(own).is_some_and(|(_, holder)| holder.is(&owner)));
         // A run holds the virtual device it boots, and gets to the serial last, when others have long seen it.
         let source = self.backends.get(backend_of(platform, device_id)).booted_from(device_id, &call.capped(LOOK)).map(|id| name_of(&id));
+        // That look can take long. From here on no owner of this process takes, frees or loses a device.
+        let mut reservations = lock(&self.reservations);
+        if owner.is_gone() {
+            return Err(caller_ended(call));
+        }
+        let own = booted_from.map(name_of).filter(|own| reservations.get(own).is_some_and(|(_, holder)| holder.is(&owner)));
         if let Some(source) = source.filter(|source| own.as_ref() != Some(source)) {
             drop(self.lock_run(&source, device_id)?);
         }
@@ -427,16 +432,9 @@ impl SessionManager {
         drop(self.lock_session(&name, device_id)?);
         // Nobody would release what a cancelled call reserved.
         call.check()?;
-        {
-            let mut reservations = lock(&self.reservations);
-            reservations.insert(name, (run, owner.clone()));
-            if let Some(own) = own {
-                reservations.remove(&own);
-            }
-        }
-        if owner.is_gone() {
-            self.retire(&owner);
-            return Err(caller_ended(call));
+        reservations.insert(name, (run, owner));
+        if let Some(own) = own {
+            reservations.remove(&own);
         }
         Ok(())
     }

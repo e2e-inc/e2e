@@ -8,17 +8,23 @@ const SIM: &str = "8A1B2C3D-0000-4000-8000-00000000000F";
 const AVD: &str = "Pixel_9";
 const EMULATOR: &str = "emulator-5554";
 
+type Hook = Box<dyn FnOnce() + Send>;
+
 /// What the fake devices saw, in order.
 #[derive(Clone, Default)]
-struct Journal(Arc<Mutex<Vec<String>>>);
+struct Journal {
+    entries: Arc<Mutex<Vec<String>>>,
+    /// Runs once, while a call asks what an emulator was booted from.
+    meanwhile: Arc<Mutex<Option<Hook>>>,
+}
 
 impl Journal {
     fn add(&self, entry: impl Into<String>) {
-        lock(&self.0).push(entry.into());
+        lock(&self.entries).push(entry.into());
     }
 
     fn read(&self) -> Vec<String> {
-        lock(&self.0).clone()
+        lock(&self.entries).clone()
     }
 }
 
@@ -54,6 +60,10 @@ impl MobileBackend for Fake {
     }
 
     fn booted_from(&self, device_id: &str, _: &Call) -> Option<String> {
+        let meanwhile = lock(&self.journal.meanwhile).take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
         device_id.starts_with("emulator-").then(|| AVD.into())
     }
 
@@ -324,6 +334,29 @@ fn an_emulator_that_a_run_still_boots_is_no_other_runs_to_reserve() {
     reserve(&run, EMULATOR, Some(AVD), &main).unwrap();
     assert_eq!(reserve(&other, EMULATOR, None, &main), busy);
     assert_eq!(reserve(&other, "emulator-5556", None, &main), Ok(()), "an AVD can run more than once");
+}
+
+#[test]
+fn a_hold_lost_during_a_reservation_stays_with_whoever_took_it() {
+    type Lose = fn(&SessionManager, &Owner);
+    let ways: [(Lose, DriverErrorCode); 2] = [
+        (|manager, main| manager.retire(main), DriverErrorCode::Cancelled),
+        (|manager, main| manager.release_device(Platform::Android, AVD, main), DriverErrorCode::DeviceBusy),
+    ];
+    for (lose, refusal) in ways {
+        let rig = rig();
+        let (main, thread) = (Owner::default(), Owner::default());
+        let reserve = |manager: &SessionManager, id: &str, from, owner: &Owner| manager.reserve_device(Platform::Android, id, from, &owned(&rig, None, owner));
+        reserve(&rig.manager, AVD, None, &main).unwrap();
+        let (manager, before, ticket) = (Arc::clone(&rig.manager), main.clone(), owned(&rig, None, &thread));
+        *lock(&rig.journal.meanwhile) = Some(Box::new(move || {
+            lose(&manager, &before);
+            manager.reserve_device(Platform::Android, AVD, None, &ticket).unwrap();
+        }));
+        assert_eq!(code(reserve(&rig.manager, EMULATOR, Some(AVD), &main)), refusal);
+        assert_eq!(code(reserve(&rig.other_process(), AVD, None, &thread)), DriverErrorCode::DeviceBusy, "its new owner lost it");
+        reserve(&rig.manager, EMULATOR, Some(AVD), &thread).unwrap();
+    }
 }
 
 #[test]
