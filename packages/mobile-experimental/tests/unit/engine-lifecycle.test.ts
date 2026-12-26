@@ -779,6 +779,29 @@ describe('lifecycle', () => {
     }
   });
 
+  it('app.open() fails when the iOS app left the front as it started, and starts it again on the next open', async () => {
+    vi.useFakeTimers();
+    const h = harness({ launchArguments: ['-Mode', 'audit'] });
+    let front: { bundleId: string } | null = null;
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: ' ', appBundleId: 'com.apple.springboard' }));
+    h.fake.respond('foregroundApp', () => front);
+    await h.start();
+    await h.open();
+    const rejected = expect(h.handle.openApp!(undefined, operation())).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+      message: expect.stringContaining('the home screen is in front now'),
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await rejected;
+
+    const reopened = h.handle.openApp!(undefined, operation());
+    await vi.advanceTimersByTimeAsync(500);
+    front = { bundleId: SETTINGS_ID };
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(reopened, 'a system alert covers the app that still runs').resolves.toBeUndefined();
+    expect(h.fake.lastArgs('openApp')).toMatchObject({ arguments: ['-Mode', 'audit'] });
+  });
+
   it('app.open() caps transient startup retries at 10 s instead of burning a 60 s test timeout', async () => {
     vi.useFakeTimers();
     const h = harness();
