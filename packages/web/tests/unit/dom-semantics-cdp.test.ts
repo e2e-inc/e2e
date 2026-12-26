@@ -239,6 +239,70 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
     }
   });
 
+  it.each([
+    {
+      field: 'isContentEditable',
+      html: '<form id="t" aria-label="Sign up"><input name="isContentEditable"><button>Go</button></form>',
+      expected: { role: 'form', name: 'Sign up' },
+    },
+    {
+      field: 'ariaLabelledByElements',
+      html: '<form id="t" aria-label="Sign up"><input name="ariaLabelledByElements"><input name="ariaLabelledByElements"><button>Go</button></form>',
+      expected: { role: 'form', name: 'Sign up' },
+    },
+    {
+      field: 'children',
+      html: '<form id="t" style="width:100px;height:100px;border:1px solid red"><input name="children"></form>',
+      expected: { role: null },
+    },
+    {
+      field: 'querySelectorAll',
+      html: '<div id="t" role="checkbox" aria-checked="false" aria-labelledby="size"></div><span id="size">Size <form role="listbox"><input name="querySelectorAll"><div role="option" aria-selected="true">Large</div></form></span>',
+      expected: { role: 'checkbox', name: 'Size Large' },
+    },
+    {
+      field: 'getAttributeNS',
+      html: '<div id="host"><form id="t" aria-label="Sign up"><input name="getAttributeNS"><button>Go</button></form></div>',
+      script: `document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML = '<slot></slot>'`,
+      expected: { role: 'form', name: 'Sign up' },
+    },
+    {
+      field: 'contains',
+      html: '<form id="t" contenteditable><input name="contains"><p id="words">typed words</p></form>',
+      script: `getSelection().setBaseAndExtent(document.getElementById('words').firstChild, 0, document.getElementById('words').firstChild, 5)`,
+      expected: { selection: 'typed' },
+    },
+  ])('reads a form with a field named $field', async ({ html, script = '', expected }) => {
+    const own = await tab();
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = ${JSON.stringify(html)}; ${script}`);
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
+      const { nodes } = await locate(own, selectorNode('#t'), { registry: new CdpRefRegistry(), settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
+      expect(nodes).toHaveLength(1);
+      expect({ ...nodes[0], role: nodes[0]?.role ?? null }).toMatchObject(expected);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('finds text that runs through a form with a field named nodeType', async () => {
+    const own = await tab();
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<div data-testid="greeting">Hello <form><input name="nodeType">world</form></div>'`);
+      const read = await own.evaluateMainWorld<{ nodes: { testId: string | null }[] }>(
+        own.mainFrame,
+        `(${readSemanticsFunction.toString()})(document.documentElement, {
+          testIdAttribute: 'data-testid',
+          secureFieldSelector: 'input[type="password"]',
+          mode: { kind: 'all', maxNodes: 50, idSeed: 1, filter: { kind: 'text', pattern: { kind: 'string', value: 'Hello world', exact: true } } },
+        })`,
+      );
+      expect(read.nodes.map((node) => node.testId)).toContain('greeting');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('reads control values and checked state through native accessors, not ones the page defines on the element', async () => {
     const own = await tab();
     try {
