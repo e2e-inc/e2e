@@ -119,11 +119,14 @@ fn changed(shown: &str, text: &str) -> Kept<'static> {
     if has_other_keys(shown, text) {
         return Kept::Part;
     }
-    // The spaces and signs are the app's own, and it leaves out no letter or digit of the text.
+    // The spaces and signs are the app's own, and it leaves out no letter or digit of the text. One with fewer of them than the
+    // text may have lost a key.
+    let marks = |text: &str| text.chars().filter(|char| !char.is_alphanumeric()).count();
+    let lacks_marks = marks(shown) < marks(text);
     let (shown, text) = (letters_and_digits(shown), letters_and_digits(text));
     let folded = |shown: char, typed: char| shown.to_lowercase().eq(typed.to_lowercase());
     match picked(shown.iter().copied(), text.iter().copied(), folded) {
-        Some(changed) if shown.len() < text.len() || changed.iter().any(|(_, typed)| typed.is_uppercase()) => Kept::Unsure,
+        Some(changed) if lacks_marks || shown.len() < text.len() || changed.iter().any(|(_, typed)| typed.is_uppercase()) => Kept::Unsure,
         Some(_) => Kept::Whole,
         // A number or a date has more than one way to write it. Other text the app only adds to.
         None if !text.iter().any(|char| char.is_alphabetic()) || picked(text.into_iter(), shown.into_iter(), folded).is_some() => Kept::Whole,
@@ -178,7 +181,9 @@ mod tests {
 
     #[test]
     fn the_only_digit_space_or_sign_of_a_text_does_not_go_missing_unseen() {
-        for (shown, text) in [("user@example.com", "user1@example.com"), ("JohnSmith", "John Smith"), ("Hello", "Hello!"), ("123", "abc 1-2-3")] {
+        let unseen =
+            [("user@example.com", "user1@example.com"), ("JohnSmith", "John Smith"), ("SHOUTIT", "shout it"), ("Hello", "Hello!"), ("123", "abc 1-2-3")];
+        for (shown, text) in unseen {
             assert_eq!(kept(shown, "", text), Kept::Unsure, "{shown} of {text}");
         }
     }
