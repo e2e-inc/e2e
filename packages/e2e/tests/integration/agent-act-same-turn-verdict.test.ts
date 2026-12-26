@@ -109,7 +109,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     try {
       const result = resultByTitle(outcome, 'increments the counter');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
-      expect(loopCalls[2]?.lastToolResult).toContain('Rejected: check 1 (exact) failed');
+      expect(loopCalls[2]?.lastToolResult).toContain('Rejected: check 1 (exact) failed: the element shows "1", not "2"');
       expect(loopCalls[2]?.toolNames).toEqual(['complete_step', 'observe', 'screenshot']);
       expect(loopCalls).toHaveLength(3);
       const [recording] = await readEntries(project);
