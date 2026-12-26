@@ -661,7 +661,8 @@ export class LocatorEngine {
     action: LocatorAction | ActionBuilder,
     deadline: Deadline,
     performFailure?: (cause: unknown) => (Error & { readonly code: string }) | undefined,
-  ): Promise<void> {
+    proceed?: (node: SemanticNode) => Promise<boolean | NodeRef>,
+  ): Promise<boolean> {
     if (typeof action !== 'function') this.checkAction(action);
     const startedAt = timestamp();
     const startedMs = Date.now();
@@ -669,7 +670,9 @@ export class LocatorEngine {
     const reads = this.reads(deadline);
     for (;;) {
       const { node, waitedMs } = await this.resolveCounted(expression, reads);
-      const { ref } = node;
+      const gate = proceed === undefined || waitedMs === 0 ? true : await proceed(node);
+      if (gate === false) return false;
+      const ref = gate !== true && gate.id === node.ref.id ? gate : node.ref;
       const resolved = typeof action === 'function' ? await action(deadline, node) : action;
       const record = (status: StepEvent['status'], code?: string): void =>
         this.recordAction({ node, kind: resolved.kind, startedAt, startedMs, waitedMs, stale, status, code });
@@ -695,7 +698,7 @@ export class LocatorEngine {
         throw failure;
       }
       record('passed');
-      return;
+      return true;
     }
   }
 

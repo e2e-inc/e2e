@@ -1,7 +1,7 @@
 import nodePath from 'node:path';
 import { describeValue } from '../config/validate.ts';
 import { isKeyModifier, KEY_MODIFIERS, SCROLL_EDGES, SCROLL_STEP, type KeyModifier, type ScrollEdge } from '../engine/contract.ts';
-import type { LocatorAction, LocatorExpression, Observation, SemanticNode } from '../engine/surface.ts';
+import type { LocatorAction, LocatorExpression, NodeRef, Observation, SemanticNode } from '../engine/surface.ts';
 import { locatorBrand } from '../internal/brands.ts';
 import { isSecret } from '../secrets.ts';
 import { asEngineError, MAX_STALE_RELOCATIONS, TestError, withHint } from '../internal/errors.ts';
@@ -308,10 +308,20 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
   rejectUnknownOptions('scrollUntilVisible', options, ['direction', 'distance', 'duration', 'timeout']);
   const step = swipeAction('scrollUntilVisible', options?.direction === undefined ? 'down' : options.direction, options, SCROLL_STEP);
   const { engine } = context;
-  const swipeStep = (deadline: Deadline, continuation: boolean) =>
-    scope === undefined
-      ? engine.session.swipe(continuation ? { ...step, continuation: true } : step, engine.operationWithin(deadline))
-      : engine.performUntil(scope, step, deadline);
+  const swipeStep = async (
+    deadline: Deadline,
+    continuation: boolean,
+    proceed: (container?: SemanticNode) => Promise<boolean | NodeRef>,
+  ): Promise<boolean> => {
+    if (scope !== undefined) return engine.performUntil(scope, step, deadline, undefined, proceed);
+    const swipe = continuation ? { ...step, continuation: true as const } : step;
+    if (!continuation && engine.supports('swipe')) {
+      await engine.session.rootRef(engine.operationWithin(deadline));
+      if (!(await proceed())) return false;
+    }
+    await engine.session.swipe(swipe, engine.operationWithin(deadline));
+    return true;
+  };
   const label = describeExpression(internals.expression);
   await context.steps.run('screen', 'screen.scrollUntilVisible', label, async () => {
     const deadline = engine.deadline(options?.timeout ?? 30_000);
@@ -325,18 +335,38 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
     let swiped = false;
     let stale = 0;
     let gaveUp: { readonly cause: unknown } | undefined;
+    let foundWhileWaiting: SemanticNode | undefined;
+    let readFailure: { readonly cause: unknown } | undefined;
+    const readTarget = async (window = reads): Promise<SemanticNode | null> => {
+      try {
+        const { node } = await engine.tryRead(internals.expression, window);
+        sampled = true;
+        return node;
+      } catch (cause) {
+        const confirmationTimedOut = gaveUp !== undefined && deadline.expired() && isOperationTimeout(cause);
+        const failure = sampled && (window.cutOff(cause) || confirmationTimedOut) ? notVisible(gaveUp?.cause ?? cause) : cause;
+        readFailure = { cause: failure };
+        throw failure;
+      }
+    };
+    const stillHidden = async (container?: SemanticNode): Promise<boolean | NodeRef> => {
+      const node = await readTarget();
+      const ref = node?.ref;
+      if (isNodeVisible(node)) {
+        foundWhileWaiting = node;
+        return false;
+      }
+      if (deadline.expired()) {
+        const failure = notVisible();
+        readFailure = { cause: failure };
+        throw failure;
+      }
+      return ref !== undefined && ref.id === container?.ref.id ? ref : true;
+    };
     for (;;) {
       const window = gaveUp === undefined ? reads : reads.confirming(POLL_INTERVAL_MS);
-      let node: SemanticNode | null;
-      try {
-        ({ node } = await engine.tryRead(internals.expression, window));
-        sampled = true;
-      } catch (cause) {
-        if (!sampled) throw cause;
-        const confirmationTimedOut = gaveUp !== undefined && deadline.expired() && isOperationTimeout(cause);
-        if (window.cutOff(cause) || confirmationTimedOut) throw notVisible(gaveUp?.cause ?? cause);
-        throw cause;
-      }
+      const node = foundWhileWaiting ?? await readTarget(window);
+      foundWhileWaiting = undefined;
       if (isNodeVisible(node)) {
         if (!engine.supports('scrollIntoView') || deadline.expired() || gaveUp !== undefined) return;
         try {
@@ -358,9 +388,9 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
       if (deadline.expired()) throw notVisible(gaveUp?.cause);
       gaveUp = undefined;
       try {
-        await swipeStep(deadline, swiped);
-        swiped = true;
+        if (await swipeStep(deadline, swiped, stillHidden)) swiped = true;
       } catch (cause) {
+        if (readFailure !== undefined && cause === readFailure.cause) throw cause;
         if (deadline.expired() || (isOperationTimeout(cause) && deadline.remaining() < POLL_INTERVAL_MS) || isInputBudgetTimeout(cause)) {
           throw notVisible(cause);
         }
