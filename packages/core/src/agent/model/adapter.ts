@@ -50,10 +50,12 @@ export interface ModelAdapter {
 
 export class ModelOutputInvalidError extends AgentError {
   readonly rawText: string | undefined;
+  readonly usage: ModelUsage | undefined;
 
-  constructor(issue: string, options: { rawText?: string; cause?: unknown } = {}) {
+  constructor(issue: string, options: { rawText?: string; usage?: ModelUsage; cause?: unknown } = {}) {
     super('MODEL_OUTPUT_INVALID', issue, options.cause === undefined ? {} : { cause: options.cause });
     this.rawText = options.rawText;
+    this.usage = options.usage;
   }
 }
 
@@ -66,7 +68,7 @@ function fenceTagLength(inner: string): number {
   return 0;
 }
 
-function parseJsonObject(text: string): unknown {
+function parseJsonObject(text: string, usage: ModelUsage | undefined): unknown {
   const trimmed = text.trim();
   const fenced = trimmed.length >= 6 && trimmed.startsWith('```') && trimmed.endsWith('```');
   const inner = fenced ? trimmed.slice(3, -3) : trimmed;
@@ -76,14 +78,15 @@ function parseJsonObject(text: string): unknown {
   } catch (cause) {
     throw new ModelOutputInvalidError('response text is not a single JSON value', {
       rawText: text,
+      ...(usage === undefined ? {} : { usage }),
       cause,
     });
   }
 }
 
-export function parseValidated<Value>(call: Pick<ModelCall<Value>, 'validate'>, text: string): Value {
-  const validation = call.validate(parseJsonObject(text));
-  if (!validation.ok) throw new ModelOutputInvalidError(validation.issue, { rawText: text });
+export function parseValidated<Value>(call: Pick<ModelCall<Value>, 'validate'>, text: string, usage?: ModelUsage): Value {
+  const validation = call.validate(parseJsonObject(text, usage));
+  if (!validation.ok) throw new ModelOutputInvalidError(validation.issue, { rawText: text, ...(usage === undefined ? {} : { usage }) });
   return validation.value;
 }
 
