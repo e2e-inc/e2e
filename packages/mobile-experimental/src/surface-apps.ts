@@ -195,10 +195,10 @@ export class SurfaceApps {
     const permissions = options.permissions ?? (running === 'no' ? declared.permissions : undefined);
     const preset = permissions !== undefined && await this.presetPermissions(app, permissions, operation);
     await this.link.timed('launch', this.launchApp(app, relaunch, launchArguments, operation)).catch((cause: unknown) => {
-      if (!preset || this.platform !== 'android' || !(cause instanceof EngineError) || !isAppNotOpen(cause)) throw cause;
+      if (!preset || this.platform !== 'android' || !(cause instanceof EngineError)) throw cause;
       throw new EngineError(cause.code, `${cause.message}\nAndroid permission presets ran before launch and may have changed app permissions.`, {
         retryable: cause.retryable,
-        cause: cause.cause,
+        cause: cause.cause ?? cause,
       });
     });
   }

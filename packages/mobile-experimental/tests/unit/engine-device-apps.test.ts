@@ -549,6 +549,14 @@ describe('context apps and settings', () => {
       code: 'INVALID_STATE',
       message: expect.not.stringContaining('permission presets ran'),
     });
+
+    h.fake.respond('openApp', () => {
+      throw new Refusal('TIMEOUT', 'checking the Android screen lock timed out');
+    });
+    await expect(handle.openApp!({ permissions: { camera: 'grant' } }, operation())).rejects.toMatchObject({
+      code: 'OPERATION_TIMEOUT',
+      message: expect.stringMatching(/screen lock timed out[\s\S]*permission presets ran/),
+    });
   });
 
   it('clears storage on an iOS simulator runtime that refuses the permission reset', async () => {
