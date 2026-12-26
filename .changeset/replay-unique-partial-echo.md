@@ -5,4 +5,4 @@
 
 Fix `agent.act` recording a `unique()` step whose confirmation shows only part of the fresh value, such as `Created Acme 176653…`.
 
-That recording replayed until the shown digits changed and then failed as stale. The step now reports `param-collision` and is not recorded.
+That recording replayed until the shown digits changed and then failed as stale, so the step now reports `param-collision` and is not recorded.
