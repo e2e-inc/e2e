@@ -150,8 +150,17 @@ or `DROIDSIM_`.
 What to expect:
 
 - Jetpack Compose and classic views work, with test tags and resource ids.
-  React Native has no `testID` here and can crash as it starts. A WebView shows
-  up as one element with nothing in it.
+  React Native has no `testID` here. A WebView shows up as one element with
+  nothing in it.
+- An app whose activity extends `AppCompatActivity`, as a React Native one does,
+  often crashes as it starts. Start it again, or use an Android emulator. An
+  activity that extends `ComponentActivity` starts every time.
+- apksim says less of a screen than Android does. It leaves out headings, the
+  `tab` role, hints, and the value of a slider. For classic views it also leaves
+  out what is checked or selected, so `check()` is refused and `toBeChecked()`
+  fails. **`isChecked()` is `false` and `toBeChecked({ checked: false })` passes
+  even when the box is checked.** Tap the control, and assert on what the app
+  shows after it.
 - A field's text is held back, as a password's is, until the field had the
   focus. apksim does not say which fields are passwords before that.
 - `sensitive` input is refused with `UNSUPPORTED_CAPABILITY`. If an app crashes,
