@@ -303,6 +303,11 @@ describe('templateTrace and expandTrace', () => {
     for (const shown of [picked, { ...kept, endPath: `com.example.app / ${notes}` }]) {
       expect(templateTrace(shown, { ...inputs(`${notes}.1766530000001.bak`), params: { name: `${notes}.1766530000001.bak`, source: notes } }, new Map()).trace, JSON.stringify(shown)).toBeDefined();
     }
+    const invoice = 'Facture n°\u00a020261226';
+    const archive = `${invoice}.1766530000001.bak`;
+    for (const shown of [invoice, 'Facture n° 20261226']) {
+      expect(templateTrace({ ...trace(archive), ...status(`Backed up ${shown}.`) }, { ...inputs(archive), params: { name: archive, source: invoice } }, new Map()).trace, shown).toBeDefined();
+    }
     const report = 'Report 20261226 1766530000001';
     const dated = { ...inputs(report), params: { name: report, source: 'Report 20261226' } };
     expect(templateTrace({ ...trace(report), ...status('Created Report 20261226 176653…') }, dated, new Map()).trace).toBeUndefined();
