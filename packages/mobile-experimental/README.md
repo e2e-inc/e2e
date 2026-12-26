@@ -204,6 +204,10 @@ covers them. These parts differ:
   lower part of the screen after a fill. `@e2e-dev/mobile` types with one that
   shows nothing. Call `screen.keyboard.dismiss()` before you tap something under
   the keyboard.
+- **Off-screen elements on Android:** the tree also lists elements that are
+  scrolled out of view, as hidden ones. An action on a locator that matches one
+  of them and one on the screen fails with `LOCATOR_AMBIGUOUS`. Add
+  `{ visible: true }` to the locator to take the one on the screen.
 - **Replay cache:** recordings carry over. Re-record an Android step that taps
   something the keyboard now covers.
 - **`context.foregroundApp()` on iOS** reads the device, so after
