@@ -282,7 +282,9 @@ when the executor's own history or memory is the source of truth.
 
 When a replay stops partway, e2e calls `runStep` with `ctx.replayedPrefix`,
 listing the replayed actions and why replay stopped. Continue from the current
-screen without repeating them. When replay ran read-only tools from
+screen without repeating them. When every action ran and a recorded check
+failed, `ctx.replayedPrefix.mismatch` says which check and what the screen
+shows. When replay ran read-only tools from
 `ctx.step.tools`, each call's entry in `ctx.replayedPrefix.replayedActions`
 includes the tool's trimmed JSON output when it holds no secret.
 
