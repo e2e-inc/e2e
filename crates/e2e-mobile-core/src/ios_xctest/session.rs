@@ -8,7 +8,7 @@ use crate::call::Call;
 use crate::driver::MobileSession;
 use crate::frames::{Thumbnail, wait_until_still};
 use crate::ios_tree::{alert_button, subtree_ends};
-use crate::settle::{BOUNDS_GAP, Seen, wait_until_in_place};
+use crate::settle::{BOUNDS_GAP, BoundsTracker, Seen, wait_until_in_place};
 use crate::types::*;
 use crate::typing::{Kept, incomplete, kept};
 use serde::Deserialize;
@@ -242,7 +242,7 @@ impl Session {
     fn place(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Point> {
         let mut screen = self.look(&WHOLE, call)?;
         let mut read = true;
-        let rect = wait_until_in_place(screen.viewport, call, || {
+        let rect = wait_until_in_place(BoundsTracker::new(screen.viewport), call, || {
             if !std::mem::take(&mut read) {
                 screen = self.look(&WHOLE, call)?;
             }

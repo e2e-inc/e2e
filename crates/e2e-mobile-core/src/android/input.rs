@@ -188,7 +188,7 @@ pub(super) trait Screen {
         }
         let mut missing: Option<Instant> = seen.is_none().then(Instant::now);
         loop {
-            let held = wait_until_in_place(viewport, call, || {
+            let held = wait_until_in_place(BoundsTracker::new(viewport), call, || {
                 let seen = self.place_of(target, call)?.0;
                 if seen.is_some() {
                     missing = None;

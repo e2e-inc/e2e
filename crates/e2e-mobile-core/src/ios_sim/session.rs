@@ -152,7 +152,14 @@ struct State {
     /// When the simulator last answered after it was held up.
     resumed: Cell<Option<Instant>>,
     /// Until when what the last swipe set in motion may go on, until a touch waited for that.
-    in_motion: Option<Instant>,
+    in_motion: Option<Motion>,
+}
+
+/// What a swipe set in motion, which may go on until `end`.
+#[derive(Clone, Copy)]
+struct Motion {
+    end: Instant,
+    flung: bool,
 }
 
 /// What the last snapshot read, when it began, and how many frames had been drawn before it.
@@ -598,16 +605,19 @@ impl State {
             Ok(seen)
         };
         let still = rests || {
-            let moves = in_motion.map_or(Duration::ZERO, |end| end.saturating_duration_since(Instant::now()));
+            let moves = in_motion.map_or(Duration::ZERO, |motion| motion.end.saturating_duration_since(Instant::now()));
             let quiet = if moves.is_zero() { AT_REST / 2 } else { AT_REST };
             let params = SettleParams { quiet_ms: quiet.as_millis() as u32, timeout_ms: moves.max(MOTION_LIMIT).as_millis() as u32 };
             self.come_to_rest(&params, Duration::ZERO, call)?.settled
         };
+        // What still slides can be too small a part of the screen for that to show, such as a row of cards on an iPad.
+        let coasts_until = in_motion.filter(|motion| motion.flung && self.quiet_for() < AT_REST).map(|motion| motion.end);
+        let mut tracker = coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end));
+        let began = Instant::now();
         let first = if still { read(self) } else { Ok(None) };
-        let now = Instant::now();
-        let rect = first.and_then(|first| match BoundsTracker::new(viewport).observe(first, now, now, true) {
+        let rect = first.and_then(|first| match tracker.observe(first, began, Instant::now(), coasts_until.is_none()) {
             Placement::Still(rect) => Ok(rect),
-            _ => settle::wait_until_in_place(viewport, call, || read(self)),
+            _ => settle::wait_until_in_place(tracker, call, || read(self)),
         });
         if turned {
             return Ok(None);
@@ -627,7 +637,7 @@ impl State {
             let over = if over == STEP { STEP_PACE } else { over };
             self.hid.step(from.upright, to, over, &self.screen, || self.keeps_up(call), call)?
         };
-        self.in_motion = Some(Instant::now() + if stays { SPRINGS_BACK } else { COAST });
+        self.in_motion = Some(Motion { end: Instant::now() + if stays { SPRINGS_BACK } else { COAST }, flung: !stays });
         Ok(())
     }
 
