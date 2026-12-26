@@ -56,6 +56,12 @@ describe('texts the step names beside a twin', () => {
     ]);
   const badged = (...files: (readonly [team: string, title: string])[]) =>
     files.flatMap(([team, title], at) => [shown(`m-${team}`, team), shown(`f-${team}`, title), ...(at === 0 ? [shown('s', 'Selected')] : []), button(team, 'Delete')]);
+  const linked = (...people: (readonly [person: string, team: string])[]) =>
+    people.flatMap(([person, team]): SemanticNode[] => [
+      { ref: { id: `l-${person}`, revision: 'r' }, role: 'link', name: `View ${person}`, text: person },
+      { ref: { id: `m-${person}`, revision: 'r' }, role: 'heading', name: team, text: team },
+      button(person, 'Delete'),
+    ]);
   const tailed = (...files: (readonly [team: string, title: string])[]) =>
     files.flatMap(([team, title]) => [
       shown(`m-${team}`, team),
@@ -65,7 +71,7 @@ describe('texts the step names beside a twin', () => {
     ]);
   const refused = (candidates: string[]) => ({ kind: 'failed', failure: 'target-ambiguous', candidates, twinLeft: true });
 
-  it('are recorded with the labels between them and the control, when they sit as close as one twin is to the next and tell it from the others', () => {
+  it('are recorded with the labels between them and the control, when they sit within sixteen labels of it and tell it from the others', () => {
     const cards = screen(shown('h', 'Cards'), ...titled('One', 'Two'), { ...shown('m', 'Two'), states: { hidden: true } });
     expect(describeNeighbors(cards.get('Two')!, undefined, cards, (text) => text === 'Two')).toEqual({ after: ['Two'] });
     const tracks = screen(...captioned('One', 'Two'), shown('f', 'Footer'));
@@ -151,6 +157,12 @@ describe('texts the step names beside a twin', () => {
         names: ['Engineering', 'Roadmap'],
         beside: { after: ['Engineering', 'Roadmap', null], before: [null, 'Roadmap'] },
         later: badged(['Sales', 'Roadmap'], ['Engineering', 'Roadmap']),
+      },
+      {
+        cards: linked(['Alice', 'Engineering'], ['Bob', 'Engineering'], ['Carla', 'Sales']),
+        names: ['Alice', 'Engineering'],
+        beside: { after: ['Alice', 'Engineering'], before: [null, null, 'Engineering'] },
+        later: linked(['Bob', 'Engineering'], ['Alice', 'Engineering'], ['Carla', 'Sales']),
       },
     ]) {
       const recording = screen(...cards);

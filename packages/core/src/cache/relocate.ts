@@ -386,8 +386,10 @@ function textsAround(ids: readonly string[], nodes: ReadonlyMap<string, Redacted
       gaps.push([]);
       continue;
     }
-    const text = node.states?.hidden ? '' : collapseText(ownLabel(node) ?? '');
-    if (text !== '') gaps.at(-1)?.push(text);
+    if (node.states?.hidden) continue;
+    const shown = new Set([node.name, node.text].map((text) => collapseText(text ?? '')));
+    shown.delete('');
+    gaps.at(-1)?.push(...shown);
   }
   const [first = [], ...between] = gaps;
   const last = between.pop() ?? [];
