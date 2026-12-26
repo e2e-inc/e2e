@@ -28,21 +28,20 @@ export interface ScreenRead {
 export interface Screen extends ProjectedSnapshot {
   readonly capture: Capture;
   readonly read: ScreenRead;
-}
-
-export function keyboardRect({ keyboard, nodes, viewport }: RawSnapshot): Rect | undefined {
-  if (keyboard.state === 'visible') return keyboard.frame;
-  return keyboard.state === 'unknown' ? keyboardBand(nodes, viewport) : undefined;
+  readonly keyboard: Rect | undefined;
 }
 
 export function readScreen(capture: Capture, mintId: () => string): Screen {
   const { raw, startedAt, durationMs, action } = capture;
   const { viewport } = raw;
-  const keyboard = keyboardRect(raw);
+  const shown = raw.keyboard.state === 'visible' ? raw.keyboard.frame : undefined;
+  const drawn = shown ?? keyboardBand(raw.nodes, viewport);
+  const keyboard = raw.keyboard.state === 'unknown' ? drawn : shown;
   const projection = projectSnapshot(raw.nodes, { mintId, viewport, keyboard });
   return {
     ...projection,
     capture,
+    keyboard,
     read: {
       startedAt,
       durationMs,
@@ -51,7 +50,7 @@ export function readScreen(capture: Capture, mintId: () => string): Screen {
       layout: layoutOf(projection.index),
       stage: stageOf(raw),
       keyboardVisible: keyboardShownIn(raw) === true,
-      keyboardTop: keyboard?.y,
+      keyboardTop: drawn?.y,
     },
   };
 }
@@ -211,13 +210,13 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
   };
 }
 
-function aimAt(entry: ProjectedNode, { index, viewport, capture }: Screen): Aim | undefined {
+function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen): Aim | undefined {
   const { raw } = entry;
   const rect = rectOf(raw);
   if (rect === undefined) return undefined;
   const point = centreOf(rect);
   const { role, identifier, label } = raw;
-  return { point, target: obj({ role, identifier, label, rect: { ...rect } }), blocked: blockedAt(point, entry, index, viewport, keyboardRect(capture.raw)) };
+  return { point, target: obj({ role, identifier, label, rect: { ...rect } }), blocked: blockedAt(point, entry, index, viewport, keyboard) };
 }
 
 function blockedAt(point: Point, entry: ProjectedNode, index: readonly ProjectedNode[], viewport: ViewportSize, keyboard: Rect | undefined): Aim['blocked'] {

@@ -1699,6 +1699,16 @@ describe('deterministic actions', () => {
       expect(pans(h)).toEqual([{ from: { x: 195, y: 400 }, to: { x: 195, y: 200 }, durationMs: 400 }]);
     });
 
+    it('swipes above keyboard views still drawn while the keyboard reads as absent', async () => {
+      const h = await listHarness({
+        ...LIST_SNAPSHOT,
+        nodes: [...LIST_SNAPSHOT.nodes, { depth: 1, role: 'Other', label: 'Suggestions', onKeyboard: true, rect: { x: 0, y: 500, width: 390, height: 44 } }],
+        keyboard: { state: 'absent' },
+      });
+      await h.handle.perform!((await screenRootOf(h)).ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
+      expect(pans(h)).toEqual([{ from: { x: 195, y: 400 }, to: { x: 195, y: 200 }, durationMs: 400 }]);
+    });
+
     it('reads the screen again for a screen swipe after waiting out a transition', async () => {
       const h = harness({ settle: false, transition: 120 });
       h.fake.respond('snapshot', () => LIST_SNAPSHOT);

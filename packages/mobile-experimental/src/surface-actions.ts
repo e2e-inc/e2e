@@ -3,7 +3,7 @@ import { MAX_TAP_COUNT, pointerInteraction } from './actions.ts';
 import type { OpenMobileDriver } from './driver.ts';
 import { staleOr } from './errors.ts';
 import { sendSoftKey, softKey } from './keyboard.ts';
-import { keyboardRect, type NodeBinding, type Screen } from './screen.ts';
+import type { NodeBinding, Screen } from './screen.ts';
 import { contains, notActionable, shownViewport, underKeyboard, unsupported, type InputBudget } from './support.ts';
 import { NodeAction, refuseFill } from './surface-node-action.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -14,8 +14,7 @@ const KEYBOARD_GUARDED: ReadonlySet<PointerAction['kind']> = new Set(['tap', 'do
 
 type ScreenAction = SwipeAction | Extract<LocatorAction, { kind: 'scrollTo' }>;
 
-function refuseKeyboard(what: string, point: ViewportPoint, { capture: { raw } }: Screen): void {
-  const keyboard = keyboardRect(raw);
+function refuseKeyboard(what: string, point: ViewportPoint, { capture: { raw }, keyboard }: Screen): void {
   if (keyboard !== undefined && contains(keyboard, point)) throw notActionable(underKeyboard(what));
   if (raw.keyboard.state === 'unknown') {
     throw notActionable(`${what} may be under the soft keyboard: the screen was read with nodes left out (the tree was cut), so the keyboard cannot be placed. Act on a listed node instead. Nothing was sent.`);
