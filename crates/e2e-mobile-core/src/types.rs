@@ -488,15 +488,16 @@ impl NodeTarget {
         let Some(parent) = &self.parent else {
             return nodes.iter().filter(matches).min_by(nearest);
         };
+        let mut scopes = Vec::new();
         nodes
             .iter()
-            .enumerate()
-            .filter(|(_, node)| node.role == parent.role && node.identifier == parent.identifier && node.label == parent.label)
-            .flat_map(|(at, node)| {
-                nodes[at + 1..]
-                    .iter()
-                    .take_while(move |child| child.depth > node.depth)
-                    .filter(move |child| child.depth == node.depth + 1 && !child.invisible && !child.rect.is_empty())
+            .filter(|node| {
+                while scopes.pop_if(|(depth, _)| *depth >= node.depth).is_some() {}
+                let scoped = scopes.last().is_some_and(|(_, matched)| *matched);
+                if node.role == parent.role {
+                    scopes.push((node.depth, node.identifier == parent.identifier && node.label == parent.label));
+                }
+                scoped && !node.invisible && !node.rect.is_empty()
             })
             .filter(matches)
             .min_by(nearest)

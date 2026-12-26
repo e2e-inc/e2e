@@ -515,11 +515,16 @@ describe('deterministic actions', () => {
       point: { x: 75.5, y: 154 },
       target: { role: 'Button', rect: trigger, parent: { role: 'PopUpButton', ...first } },
     });
-    await h.handle.perform!(buttons[1]!.ref, { kind: 'tap' }, test());
-    expect(h.fake.lastArgs('tap')).toMatchObject({
+    const secondAim = {
       point: { x: 75.5, y: 214 },
       target: { role: 'Button', rect: otherTrigger, parent: { role: 'PopUpButton', ...second } },
-    });
+    };
+    await h.handle.perform!(buttons[1]!.ref, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('tap')).toMatchObject(secondAim);
+    await h.handle.perform!(buttons[1]!.ref, { kind: 'multiTap', count: 2 }, test());
+    expect(h.fake.lastArgs('multiTap')).toMatchObject({ ...secondAim, count: 2 });
+    await h.handle.perform!(buttons[1]!.ref, { kind: 'longPress', durationMs: 700 }, test());
+    expect(h.fake.lastArgs('longPress')).toMatchObject({ ...secondAim, durationMs: 700 });
   });
 
   it.each([

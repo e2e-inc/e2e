@@ -90,7 +90,13 @@ fn an_anonymous_trigger_follows_its_menu_when_rows_move() {
     let menu = |index, id: &str| RawNode { identifier: Some(id.into()), ..RawNode::new(index, 1, "PopUpButton") };
     let trigger = |index, y| RawNode { rect: Rect { x: 20.0, y, width: 80.0, height: 20.0 }, ..RawNode::new(index, 2, "Button") };
     let wrong = [menu(0, "other"), trigger(1, 100.0)];
-    let right = [menu(2, "actions"), trigger(3, 200.0)];
+    let right = [
+        menu(2, "actions"),
+        RawNode::new(3, 2, "Group"),
+        RawNode { depth: 3, ..trigger(4, 200.0) },
+        RawNode { depth: 2, ..menu(5, "nested") },
+        RawNode { depth: 3, ..trigger(6, 101.0) },
+    ];
     let target = NodeTarget {
         role: "Button".into(),
         identifier: None,
@@ -99,7 +105,7 @@ fn an_anonymous_trigger_follows_its_menu_when_rows_move() {
         parent: Some(NodeTargetParent { role: "PopUpButton".into(), identifier: Some("actions".into()), label: None }),
     };
     assert!(target.find(&wrong).is_none());
-    assert_eq!(target.find(&[wrong, right].concat()).map(|node| node.index), Some(3));
+    assert_eq!(target.find(&[wrong.as_slice(), right.as_slice()].concat()).map(|node| node.index), Some(4));
 }
 
 #[test]
