@@ -3,21 +3,21 @@
 //! It is the framework `simctl` calls, so every method here does what the `simctl` command of its name does, without the
 //! 100 ms and more that a new process costs.
 
-use super::hid::SendRight;
+use super::hid::{Hid, SendRight};
 use super::objc::*;
 use crate::call::Call;
 use crate::ios_xctest::developer_dir;
 use crate::types::*;
 use block2::RcBlock;
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{class, msg_send, sel};
+use objc2::{msg_send, sel};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSSize, NSString, NSURL};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 const CORE_SIMULATOR: &str = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator";
@@ -103,13 +103,8 @@ pub struct App {
     pub groups: Vec<PathBuf>,
 }
 
+#[derive(Clone)]
 pub struct Device(Shared<Id>);
-
-impl Clone for Device {
-    fn clone(&self) -> Self {
-        Self::new(self.0.0.clone())
-    }
-}
 
 impl Device {
     fn new(object: Id) -> Self {
@@ -219,9 +214,8 @@ impl Device {
         }
     }
 
-    /// Boots the device, or waits out a boot that runs. `early` runs as soon as the device takes connections, long before
-    /// the system finished starting, and not for a device that was up already, which another session may drive.
-    pub fn boot(&self, call: &Call, early: impl FnOnce(&Self)) -> Outcome<()> {
+    /// Boots the device, or waits out a boot that runs.
+    pub fn boot(&self, call: &Call) -> Outcome<()> {
         let was_up = self.is_booted();
         // A device that is shutting down boots only once it is down.
         while !matches!(self.state(), SHUTDOWN | 2 | BOOTED) {
@@ -240,8 +234,10 @@ impl Device {
         while !self.is_booted() {
             call.wait(TICK)?;
         }
+        // Input has to be claimed before another tool does, and works as soon as the device takes connections, long before the
+        // system finished starting. A device that was up already may be driven by another session.
         if !was_up {
-            early(self);
+            drop(Hid::connect(self, Arc::default(), call));
         }
         while !self.finished_boot() {
             call.wait(TICK * 4)?;
@@ -597,9 +593,7 @@ impl Device {
         guarded(|| {
             let name = language.split('-').next()?;
             let file = self.runtime_root()?.join(format!("System/Library/TextInput/TextInput_{name}.bundle/InputMode_{name}.plist"));
-            let url = file_url(&file.to_string_lossy());
-            let modes: Option<Id> = unsafe { msg_send![class!(NSDictionary), dictionaryWithContentsOfURL: &*url] };
-            let defaults = entry(as_dict(modes.as_deref()?)?, "UIKeyboardDefaultLanguageInputModes")?;
+            let defaults = entry(as_dict(&*read_plist(&file)?)?, "UIKeyboardDefaultLanguageInputModes")?;
             let modes = broader(&language.replace('-', "_")).find_map(|language| entry(as_dict(&defaults)?, language))?;
             Some(modes.downcast_ref::<NSArray>()?.iter().filter_map(|mode| mode.downcast_ref::<NSString>().map(ToString::to_string)).collect())
         })
@@ -644,8 +638,8 @@ impl Device {
     /// The switches of a domain as its file has them, or `None` for one that was never set. Empty when the read failed.
     fn switches(&self, domain: &str, keys: &[&str]) -> Vec<Option<bool>> {
         guarded(|| {
-            let url = file_url(&format!("{}/Library/Preferences/{domain}.plist", string_of(self.object(), sel!(dataPath)).unwrap_or_default()));
-            let set: Option<Id> = unsafe { msg_send![class!(NSDictionary), dictionaryWithContentsOfURL: &*url] };
+            let data = string_of(self.object(), sel!(dataPath)).unwrap_or_default();
+            let set = read_plist(&Path::new(&data).join(format!("Library/Preferences/{domain}.plist")));
             let is_on = |key: &&str| Some(as_dict(set.as_deref()?).and_then(|set| entry(set, key))?.downcast_ref::<NSNumber>()?.as_bool());
             keys.iter().map(is_on).collect()
         })
@@ -836,7 +830,7 @@ fn with_us_keys(modes: &[String]) -> String {
 
 /// The names CoreSimulator knows a permission by. `simctl`'s short ones are refused.
 pub fn privacy_services(permission: Permission) -> Outcome<&'static [&'static str]> {
-    const ALL: [&str; 12] = [
+    const ALL: [&str; 11] = [
         "kTCCServiceCamera",
         "kTCCServiceMicrophone",
         "kTCCServicePhotos",
@@ -847,12 +841,11 @@ pub fn privacy_services(permission: Permission) -> Outcome<&'static [&'static st
         "kTCCServiceMotion",
         "kTCCServiceSiri",
         "kTCCServiceMediaLibrary",
-        "__CoreLocationWhenInUse",
+        // Without `WhenInUse`: CoreLocation keeps one answer, and the last one set is it.
         "__CoreLocationAlways",
     ];
     Ok(match permission {
-        // `Always` alone: CoreLocation keeps one answer, and the last one set is it.
-        Permission::All => const { &[ALL[0], ALL[1], ALL[2], ALL[3], ALL[4], ALL[5], ALL[6], ALL[7], ALL[8], ALL[9], ALL[11]] },
+        Permission::All => &ALL,
         Permission::Camera => &["kTCCServiceCamera"],
         Permission::Microphone => &["kTCCServiceMicrophone"],
         Permission::Photos => &["kTCCServicePhotos", "kTCCServicePhotosAdd"],
@@ -943,9 +936,7 @@ pub struct BundleInfo {
 /// What an `.app` says about itself.
 pub fn bundle_info(bundle: &Path) -> Option<BundleInfo> {
     guarded(|| {
-        let url = file_url(&bundle.join("Info.plist").to_string_lossy());
-        let info: Option<Id> = unsafe { msg_send![class!(NSDictionary), dictionaryWithContentsOfURL: &*url] };
-        let info = info?;
+        let info = read_plist(&bundle.join("Info.plist"))?;
         let info = as_dict(&info)?;
         let platforms = entry(info, "CFBundleSupportedPlatforms");
         let platforms = platforms.as_deref().and_then(|list| list.downcast_ref::<NSArray>());
@@ -988,12 +979,6 @@ pub fn is_running(pid: i32) -> bool {
 /// Gives a process `limit` to end by itself, and answers whether it did.
 pub fn ends_within(pid: i32, limit: Duration, call: &Call) -> Outcome<bool> {
     Ok(call.until(limit, TICK, || Ok((!is_running(pid)).then_some(())))?.is_some())
-}
-
-/// A new `NSUUID`, which names a callback of this process.
-pub fn new_uuid() -> Id {
-    let allocated: Allocated<AnyObject> = unsafe { msg_send![class!(NSUUID), alloc] };
-    unsafe { msg_send![allocated, init] }
 }
 
 #[cfg(test)]

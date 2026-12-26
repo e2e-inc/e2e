@@ -527,7 +527,7 @@ fn guarded<T>(call: &Call, work: impl FnOnce() -> Outcome<T>) -> Result<Outcome<
         .map_err(|panic| DriverFailure::engine(format!("{}: the driver crashed: {}", call.label(), panic_text(&*panic))).delivered())
 }
 
-fn panic_text(panic: &(dyn Any + Send)) -> &str {
+pub(crate) fn panic_text(panic: &(dyn Any + Send)) -> &str {
     panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("no message")
 }
 

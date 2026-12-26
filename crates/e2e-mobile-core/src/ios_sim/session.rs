@@ -85,8 +85,7 @@ const DEFAULT_QUALITY: u8 = 80;
 
 pub fn boot(udid: &str, call: &Call) -> Outcome<DeviceInfo> {
     let device = Simulators::connect()?.find(udid)?;
-    // Input has to be claimed before another tool does, and works as soon as the simulator takes connections.
-    device.boot(call, |device| drop(Hid::connect(device, Arc::default(), call)))?;
+    device.boot(call)?;
     Ok(device.info())
 }
 
@@ -209,7 +208,7 @@ impl Drop for FirstKeyboards {
 impl State {
     fn connect(device: Device, touched: Arc<AtomicBool>, call: &Call) -> Outcome<Self> {
         // A boot that still runs, started by someone else.
-        device.boot(call, |device| drop(Hid::connect(device, Arc::default(), call)))?;
+        device.boot(call)?;
         let (size, scale) = device.screen()?;
         let tv = device.family() == Some(Family::Tv);
         let hid = Hid::connect(&device, touched.clone(), call)?;
@@ -637,11 +636,11 @@ impl State {
             let field = self.aim_at_field(params, call)?;
             focused = self.focus(&field, params.sensitive, TAKES_FOCUS, call)?;
         }
-        let Some(Focused { field, target, newly }) = focused else {
+        let Some(focused) = focused else {
             return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, "a tap on the element did not focus a text field")
                 .with_hint("check that the element is an enabled text field"));
         };
-        self.fill_field(&text, params, field.as_ref(), &target, newly, call)
+        self.fill_field(&text, params, &focused, call)
     }
 
     fn aim_at_field(&mut self, params: &FillParams, call: &Call) -> Outcome<(Look, Point, Point)> {
@@ -1269,10 +1268,7 @@ macro_rules! act {
 /// Runs a setting that is one call to the device.
 macro_rules! set {
     ($session:expr, $call:expr, |$state:ident| $work:expr) => {
-        act!($session, $call, |$state, call| {
-            let touched = $state.touched.clone();
-            change(&touched, call, || $work)
-        })
+        act!($session, $call, |$state, call| change(&$state.touched, call, || $work))
     };
 }
 
@@ -1452,10 +1448,7 @@ impl MobileSession for Session {
     }
 
     fn clear_location(&mut self, call: &Call) -> Outcome<()> {
-        act!(self, call, |state, call| {
-            let touched = state.touched.clone();
-            change(&touched, call, || state.device.clear_location(call))
-        })
+        act!(self, call, |state, call| change(&state.touched, call, || state.device.clear_location(call)))
     }
 
     fn set_appearance(&mut self, appearance: Appearance, call: &Call) -> Outcome<()> {
