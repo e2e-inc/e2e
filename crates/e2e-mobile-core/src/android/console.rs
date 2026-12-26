@@ -102,8 +102,13 @@ impl Console {
     }
 
     pub fn touch_fingerprint(&mut self, known: bool, call: &Call) -> Outcome<()> {
-        self.run(&format!("finger touch {}", if known { 1 } else { STRANGER }), call)?;
-        self.run("finger remove", call).map(drop).map_err(DriverFailure::delivered)
+        call.check()?;
+        let touched = self.run(&format!("finger touch {}", if known { 1 } else { STRANGER }), call).map(drop);
+        // Only the console itself says that it did not touch. Any other end leaves that open.
+        let touched = touched.map_err(|failure| if failure.code == DriverErrorCode::EngineFailure { failure } else { failure.delivered() });
+        // Even a call that gave up must not leave the finger on the sensor.
+        let lifted = self.run("finger remove", &call.cleanup(ANSWER)).map(drop).map_err(DriverFailure::delivered);
+        touched.and(lifted)
     }
 
     /// Swings the accelerometer, and puts back what it read before.

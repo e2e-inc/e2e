@@ -72,6 +72,24 @@ fn a_shake_that_is_cancelled_still_puts_the_sensor_back() {
 }
 
 #[test]
+fn a_fingerprint_that_is_cancelled_still_lifts_the_finger() {
+    let token = CancelToken::default();
+    let cancel = token.clone();
+    let (port, heard) = console("OK", move |line| {
+        // The touch is out, and no answer to it comes.
+        if line.starts_with("finger touch") {
+            cancel.cancel();
+            return None;
+        }
+        Some("OK")
+    });
+    let touching = Call::new("fingerprint", Duration::from_secs(5), token);
+    let failure = Console::open_with(port, None, &touching).unwrap().touch_fingerprint(true, &touching).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Cancelled, true));
+    assert_eq!(*heard.lock().unwrap(), ["finger touch 1", "finger remove"]);
+}
+
+#[test]
 fn only_an_enabled_hinge_folds() {
     let hinge = |status: &'static str| Console::open_with(console("OK", move |_| Some(status)).0, None, &call(5000)).unwrap().has_hinge(&call(5000)).unwrap();
     assert!(hinge("acceleration: enabled.\r\nhinge-angle0: enabled.\r\nOK"));

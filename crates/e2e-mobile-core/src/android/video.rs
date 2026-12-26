@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const PID: &str = "e2e-pid=";
+/// One name for all, so a recording takes the place of one that a crash left behind.
+const REMOTE: &str = "/data/local/tmp/e2e-video.mp4";
 const POLL: Duration = Duration::from_millis(20);
 /// The encoder starts in well under a second, and a busy emulator takes a few.
 const FIRST_FRAME: Duration = Duration::from_secs(10);
@@ -24,7 +26,6 @@ pub struct Recording {
     pid: u32,
     /// Whether the recorder stops after three minutes, whatever it is told.
     limited: bool,
-    remote: String,
     path: PathBuf,
     signalled: bool,
 }
@@ -67,15 +68,14 @@ impl Recording {
         if params.show_touches {
             touches.show(device, call)?;
         }
-        let remote = format!("/data/local/tmp/e2e-video-{}.mp4", std::process::id());
         let command = format!(
-            "limit=180; screenrecord --help 2>&1 | grep -q 'remove the time limit' && limit=0; rm -f {remote}; echo {PID}$$:$limit; exec screenrecord --time-limit $limit {remote} 2>&1"
+            "limit=180; screenrecord --help 2>&1 | grep -q 'remove the time limit' && limit=0; rm -f {REMOTE}; echo {PID}$$:$limit; exec screenrecord --time-limit $limit {REMOTE} 2>&1"
         );
         let mut recorder = device.start(&command, call)?;
         let line = recorder.line_after(PID, call)?;
         let (pid, limit) = line.split_once(':').unwrap_or((&line, ""));
         let pid = pid.parse().map_err(|_| DriverFailure::engine(format!("{}: the recorder has no process id: {line}", call.label())))?;
-        let mut recording = Self { device: device.clone(), recorder, pid, limited: limit != "0", remote, path, signalled: false };
+        let mut recording = Self { device: device.clone(), recorder, pid, limited: limit != "0", path, signalled: false };
         match recording.wait_for_frames(call) {
             Ok(()) => Ok(recording),
             Err(failure) => {
@@ -89,7 +89,7 @@ impl Recording {
         let started = std::time::Instant::now();
         let mut files = self.device.sync(call)?;
         // The file has a header once the encoder has a frame.
-        while files.size(&self.remote, call)?.is_none_or(|size| size == 0) {
+        while files.size(REMOTE, call)?.is_none_or(|size| size == 0) {
             if self.recorder.has_ended() {
                 let output = self.recorder.wait_end(call)?.text();
                 return Err(said(
@@ -110,16 +110,14 @@ impl Recording {
     /// retryable leaves the file on the device for the next stop.
     pub fn stop(&mut self, call: &Call) -> Outcome<VideoStopResult> {
         if !self.signalled {
-            let is_cut_off = self.limited && self.recorder.has_ended() && self.recorder.has_exited();
-            if is_cut_off {
+            if self.is_over() && self.limited {
                 return Err(DriverFailure::engine(format!(
                     "{}: the recording ended before it was stopped, since screenrecord on this Android stops after 3 minutes",
                     call.label()
                 ))
                 .with_hint("record less than 3 minutes at a time"));
             }
-            // It may have ended by itself.
-            self.device.shell(&format!("kill -INT {} 2>/dev/null", self.pid), call)?;
+            self.interrupt(call)?;
             self.signalled = true;
         }
         // Its stream cannot be opened again, so once that is lost another stop would find nothing new.
@@ -127,7 +125,7 @@ impl Recording {
             DriverErrorCode::Timeout | DriverErrorCode::Cancelled => failure,
             _ => DriverFailure { message: format!("{}, so the recording may not be whole", failure.message), retryable: false, ..failure },
         })?;
-        self.device.sync(call).and_then(|mut files| files.pull(&self.remote, &self.path, call))?;
+        self.device.sync(call).and_then(|mut files| files.pull(REMOTE, &self.path, call))?;
         let duration = File::open(&self.path).and_then(|mut file| duration_ms(&mut file));
         let duration_ms = match duration {
             Ok(Some(duration)) => duration,
@@ -138,16 +136,25 @@ impl Recording {
         Ok(VideoStopResult { path: self.path.to_string_lossy().into_owned(), duration_ms })
     }
 
+    fn is_over(&mut self) -> bool {
+        self.recorder.has_ended() && self.recorder.has_exited()
+    }
+
+    /// One that is over is left alone, since its process id may be another's by now.
+    fn interrupt(&mut self, call: &Call) -> Outcome<()> {
+        if self.is_over() { Ok(()) } else { self.device.shell(&format!("kill -INT {} 2>/dev/null", self.pid), call).map(drop) }
+    }
+
     /// Ends the recording and drops what it recorded.
     pub fn discard(&mut self, call: &Call) {
         let ending = call.cleanup(CLEANUP);
-        let _ = self.device.shell(&format!("kill -INT {} 2>/dev/null", self.pid), &ending);
+        let _ = self.interrupt(&ending);
         let _ = self.recorder.wait_end(&ending);
         self.clean(call);
     }
 
     fn clean(&self, call: &Call) {
-        let _ = self.device.shell(&format!("rm -f {}", self.remote), &call.cleanup(CLEANUP));
+        let _ = self.device.shell(&format!("rm -f {REMOTE}"), &call.cleanup(CLEANUP));
     }
 }
 

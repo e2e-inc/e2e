@@ -124,6 +124,7 @@ fn boot_on(server: &Server, avd: &str, port: u16, options: &[&str], call: &Call)
         command.process_group(0);
     }
     let mut child = command.spawn().map_err(|error| {
+        let _ = std::fs::remove_file(&log);
         DriverFailure::engine(format!("{}: could not run {}: {error}", call.label(), emulator.to_string_lossy()))
             .with_hint("install the Android emulator, and set ANDROID_HOME to the SDK that has it")
     })?;
