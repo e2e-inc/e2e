@@ -288,28 +288,59 @@ fn keyboard(tree: &Tree, geometry: &Geometry) -> KeyboardInfo {
 
 /// Whether a tap at each node's center reaches it, in the order of `nodes`.
 fn hittable(tree: &Tree) -> Vec<bool> {
-    let contains = |bounds: &Bounds, (x, y): (i32, i32)| (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y);
     let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
     let mut answers = Vec::new();
     for window in back_to_front(tree) {
-        let above: Vec<&Window> = tree.windows.iter().filter(|other| other.layer > window.layer).collect();
-        let parents = parents(&window.nodes);
-        let takes_touches = bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE;
-        let covers: Vec<usize> = (0..window.nodes.len()).filter(|at| window.nodes[*at].has(takes_touches) && window.nodes[*at].has(bits::VISIBLE)).collect();
+        let front = Front::of(tree, window, |_| true);
         for (at, node) in window.nodes.iter().enumerate() {
-            let Bounds { left, top, right, bottom } = node.bounds;
-            let center = (left + (right - left) / 2, top + (bottom - top) / 2);
-            answers.push(
-                node.has(bits::VISIBLE)
-                    && node.has(bits::ENABLED)
-                    && contains(&node.bounds, center)
-                    && contains(&screen, center)
-                    && !above.iter().any(|other| contains(&other.touchable, center))
-                    && !covers.iter().any(|other| contains(&window.nodes[*other].bounds, center) && is_drawn_over(*other, at, &window.nodes, &parents)),
-            );
+            let center = center(&node.bounds);
+            let is_shown = node.has(bits::VISIBLE) && node.has(bits::ENABLED) && contains(&node.bounds, center) && contains(&screen, center);
+            answers.push(is_shown && !front.covers(at));
         }
     }
     answers
+}
+
+/// Whether the app has something over the center of a view, also where the keyboard is over both.
+pub fn is_covered_by_app(tree: &Tree, view: u32) -> bool {
+    let place = |window: &Window| window.nodes.iter().position(|node| node.view == view);
+    tree.windows.iter().find_map(|window| Some((window, place(window)?))).is_some_and(|(window, at)| Front::of(tree, window, holds_content).covers(at))
+}
+
+fn contains(bounds: &Bounds, (x, y): (i32, i32)) -> bool {
+    (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y)
+}
+
+fn center(Bounds { left, top, right, bottom }: &Bounds) -> (i32, i32) {
+    (left + (right - left) / 2, top + (bottom - top) / 2)
+}
+
+/// What takes the touches meant for the views of a window: other windows, and views of its own.
+struct Front<'a> {
+    nodes: &'a [Node],
+    parents: Vec<Option<usize>>,
+    touched: Vec<usize>,
+    above: Vec<&'a Window>,
+}
+
+impl<'a> Front<'a> {
+    fn of(tree: &'a Tree, window: &'a Window, counts: fn(&Window) -> bool) -> Self {
+        let nodes = &window.nodes;
+        let takes_touches = |node: &Node| node.has(bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE) && node.has(bits::VISIBLE);
+        Self {
+            nodes,
+            parents: parents(nodes),
+            touched: (0..nodes.len()).filter(|at| takes_touches(&nodes[*at])).collect(),
+            above: tree.windows.iter().filter(|other| other.layer > window.layer && counts(other)).collect(),
+        }
+    }
+
+    fn covers(&self, at: usize) -> bool {
+        let Self { nodes, parents, touched, above } = self;
+        let center = center(&nodes[at].bounds);
+        above.iter().any(|other| contains(&other.touchable, center))
+            || touched.iter().any(|other| contains(&nodes[*other].bounds, center) && is_drawn_over(*other, at, nodes, parents))
+    }
 }
 
 fn parents(nodes: &[Node]) -> Vec<Option<usize>> {

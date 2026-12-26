@@ -1,10 +1,10 @@
 //! Touches, keys, and text.
 
 use super::protocol::{Arguments, Node, Operation, Reader, Refusal, Tree, bits};
-use super::tree::{Geometry, alert_button, nodes};
+use super::tree::{Geometry, alert_button, is_covered_by_app, nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
-use crate::settle::{BoundsTracker, Placement, Reach, Seen, in_place, wait_until_in_place};
+use crate::settle::{BoundsTracker, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
 use crate::types::*;
 use crate::typing::{Kept, is_form_of, kept};
 use std::time::{Duration, Instant};
@@ -232,6 +232,13 @@ pub(super) trait Screen {
     }
 }
 
+/// The view and the center of the target, if it is a field that has the focus and nothing else looks the same.
+fn focused_target(target: &NodeTarget, nodes: &[RawNode]) -> Option<(u32, Point)> {
+    let is_only = nodes.iter().filter(|node| target.is_like(node)).count() == 1;
+    let field = target.find(nodes).filter(|field| is_only && field.focused && field.enabled && field.editable == Some(true))?;
+    Some((field.view_id?, field.rect.center()))
+}
+
 /// The field that has the focus, unless it hides its text.
 fn focused_field(tree: &Tree) -> Option<&Node> {
     let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
@@ -376,15 +383,18 @@ impl AndroidSession {
     }
 
     /// Whether the target has the focus already. It then takes the text without a tap, which something over it, such as the
-    /// keyboard, may be in the way of. Of several that look the same, none is known to be the target.
+    /// keyboard, may be in the way of. What the app itself has over it has to go first. Of several that look the same, none is
+    /// known to be the target.
     fn bind_focused(&mut self, target: &NodeTarget, sensitive: bool, call: &Call) -> Outcome<bool> {
-        let tree = self.read_tree(call)?;
-        let nodes = nodes(&tree, &self.geometry);
-        let mut alike = nodes.iter().filter(|node| target.is_like(node));
-        let (Some(field), None) = (alike.next(), alike.next()) else { return Ok(false) };
-        let takes_text = field.focused && field.enabled && field.editable == Some(true);
-        let Some(view) = field.view_id.filter(|_| takes_text) else { return Ok(false) };
-        let at = self.geometry.pixels(field.rect.center());
+        let mut is_covered = false;
+        let found = call.until(Duration::MAX, POLL, || {
+            let tree = self.read_tree(call)?;
+            let Some((view, at)) = focused_target(target, &nodes(&tree, &self.geometry)) else { return Ok(Some(None)) };
+            is_covered = is_covered_by_app(&tree, view);
+            Ok((!is_covered).then_some(Some((view, self.geometry.pixels(at)))))
+        });
+        let found = found.map_err(|failure| if is_covered && failure.code == DriverErrorCode::Timeout { covered(call) } else { failure })?;
+        let Some((view, at)) = found.flatten() else { return Ok(false) };
         let arguments = Arguments::default().int(view as i32).float(at.x).float(at.y).flag(sensitive);
         match self.agent.attempt(Operation::Bind, &arguments, call)? {
             Ok(_) => Ok(true),

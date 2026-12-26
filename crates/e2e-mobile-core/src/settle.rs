@@ -141,14 +141,15 @@ fn gave_up(failure: DriverFailure, seen: Option<Seen>, placement: Placement, cal
         Placement::OutOfReach => "the element is off the screen",
         Placement::Blocked(Reach::Disabled) => "the element is disabled",
         Placement::Blocked(Reach::Dropped) => "the app takes no touches while its screen changes",
-        Placement::Blocked(_) => "something covers the element",
+        Placement::Blocked(_) => return covered(call),
         Placement::Moving | Placement::Still(_) => "the element never stopped moving",
     };
-    let failure = DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: {why}", call.label()));
-    if matches!(placement, Placement::Blocked(Reach::Covered)) {
-        return failure.with_hint("answer the alert or close what is over it first");
-    }
-    failure
+    DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: {why}", call.label()))
+}
+
+pub fn covered(call: &Call) -> DriverFailure {
+    DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: something covers the element", call.label()))
+        .with_hint("answer the alert or close what is over it first")
 }
 
 #[cfg(test)]

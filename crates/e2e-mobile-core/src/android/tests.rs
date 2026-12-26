@@ -134,17 +134,25 @@ fn screen(density: i32, buttons: &[(&str, [i32; 4])]) -> Vec<u8> {
 
 /// The same with the bits and the class of each element. All are visible and enabled, and those bits turn it off.
 fn window_of(density: i32, elements: &[(u32, &str, &str, [i32; 4])]) -> Vec<u8> {
+    window_under(None, density, elements)
+}
+
+/// The same with a keyboard over it, which takes the touches in its box.
+fn window_under(keyboard: Option<[i32; 4]>, density: i32, elements: &[(u32, &str, &str, [i32; 4])]) -> Vec<u8> {
     use protocol::bits;
     let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
     let null = 0xffff;
     let whole = [0, 0, 1080, 2400];
-    let mut wire = ints(Wire::default(), [1080, 2400, density, 0]).int(1000).int(-1).byte(0).short(1);
+    let mut wire = ints(Wire::default(), [1080, 2400, density, 0]).int(1000).int(-1).byte(0).short(1 + u16::from(keyboard.is_some()));
     wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
     let node = |wire: Wire, bits: u32, view: u16, bounds| ints(wire.int((bits ^ (bits::VISIBLE | bits::ENABLED)) as i32).int(view.into()), bounds).short(view);
     wire = node(wire, 0, 0, whole).text("android.view.View").text("dev.app").short(null).short(null).short(null).short(null).short(elements.len() as u16);
     for (view, (bits, class, text, bounds)) in (1..).zip(elements) {
         wire = node(wire, *bits, view, *bounds).text(class).text("dev.app");
         wire = wire.short(null).text(text).short(null).short(null).short(0);
+    }
+    if let Some(keys) = keyboard {
+        wire = ints(ints(wire.int(2).byte(2).byte(0).int(2), whole), keys).text("Keys").byte(0);
     }
     wire.0
 }
@@ -459,7 +467,6 @@ fn a_field_under_the_keyboard_takes_a_text_only_where_the_device_finds_the_focus
     use protocol::bits::{ENABLED, FOCUSED, PASSWORD, VISIBLE};
     // Android calls a field that is all under the keyboard invisible.
     let field = |bits| (protocol::bits::EDITABLE | PASSWORD | bits, "android.widget.EditText", "", [0, 1000, 1080, 1100]);
-    let keys = (protocol::bits::CLICKABLE, "android.widget.Button", "q", [0, 900, 1080, 1200]);
     // What is on the screen, whether the device finds the focus in the field, and what goes to the device then.
     let bound = [Operation::Bind as u8, Operation::SetText as u8];
     let cases = [
@@ -471,7 +478,7 @@ fn a_field_under_the_keyboard_takes_a_text_only_where_the_device_finds_the_focus
         (vec![field(0), field(FOCUSED)], true, &[]),
     ];
     for (fields, has_focus, expected) in cases {
-        let shown = window_of(420, &[&fields[..], &[keys]].concat());
+        let shown = window_under(Some([0, 900, 1080, 2400]), 420, &fields);
         let sent = Arc::new(Mutex::new(Vec::new()));
         let log = sent.clone();
         let (_adb, mut session) = served(
@@ -499,6 +506,47 @@ fn a_field_under_the_keyboard_takes_a_text_only_where_the_device_finds_the_focus
             assert_eq!(arguments[..], [&named[..], &[1]].concat(), "the view, its center, and that it is a secret");
         }
     }
+}
+
+#[test]
+fn a_focused_field_takes_no_text_behind_an_overlay_or_under_another_parent() {
+    use protocol::bits::{CLICKABLE, EDITABLE, FOCUSED};
+    let field = (EDITABLE | FOCUSED, "android.widget.EditText", "", [0, 1000, 1080, 1100]);
+    let overlay = (CLICKABLE, "android.view.View", "Saving", [0, 0, 1080, 2400]);
+    let (covered, sent) = (Arc::new(AtomicBool::new(true)), Arc::new(Mutex::new(Vec::new())));
+    let (over, log) = (covered.clone(), sent.clone());
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| {
+            if operation == Operation::Tree as u8 {
+                let shown = if over.load(Ordering::SeqCst) { &[field, overlay][..] } else { &[field] };
+                return window_under(Some([0, 900, 1080, 2400]), 420, shown);
+            }
+            if [Operation::Touch, Operation::Focus, Operation::Bind, Operation::SetText].map(|sent| sent as u8).contains(&operation) {
+                log.lock().unwrap().push(operation);
+            }
+            Vec::new()
+        },
+    );
+    let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
+    let node = tree::nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
+    let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: false };
+    let fill = FillParams { point: node.rect.center(), target: Some(target.clone()), text: "".into(), sensitive: true, key_delay_ms: None };
+    let failure = session.fill(&fill, &call(300)).unwrap_err();
+    assert_eq!(
+        (failure.code, failure.delivered, failure.message.as_str()),
+        (DriverErrorCode::ElementNotActionable, false, "test: something covers the element")
+    );
+    assert!(sent.lock().unwrap().is_empty());
+
+    covered.store(false, Ordering::SeqCst);
+    let elsewhere = NodeTarget { parent: Some(NodeTargetParent { role: "Form".into(), identifier: None, label: None }), ..target };
+    let failure = session.fill(&FillParams { target: Some(elsewhere), ..fill.clone() }, &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotFound, false));
+    assert!(sent.lock().unwrap().is_empty());
+
+    session.fill(&fill, &call(5000)).unwrap();
+    assert_eq!(*sent.lock().unwrap(), [Operation::Bind as u8, Operation::SetText as u8]);
 }
 
 #[test]
