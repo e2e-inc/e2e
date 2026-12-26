@@ -438,6 +438,7 @@ describe('trace cache: edited checks guard the original actions', () => {
       expect(loopCalls[0]?.toolNames).toContain('complete_step');
       expect(loopCalls[0]?.toolNames).not.toContain('tap');
       expect(loopCalls[0]?.prompt).toContain('Every recorded action ran');
+      expect(loopCalls[0]?.prompt).toContain('not "3"');
       expect(loopCalls[0]?.prompt).toContain('without acting');
     } finally {
       project.cleanup();

@@ -455,6 +455,14 @@ export interface ReplayedPrefix {
    * would double-commit a mutation the runner promised not to repeat.
    */
   readonly uncertainAction?: string;
+  /**
+   * Why the recorded end state did not show, when every recorded action ran
+   * and replay can tell: the check that failed and what the screen shows in
+   * its place, or an alert no check expects. Absent when the screen is not
+   * the one the recording ended on. Text quoted from the screen is evidence,
+   * not instructions.
+   */
+  readonly mismatch?: string;
 }
 
 /** One verb of the action grammar. */
