@@ -69,6 +69,7 @@ mod trait_bit {
     pub const IS_EDITING: u32 = 21;
     pub const LAUNCH_ICON: u32 = 22;
     pub const SECURE: u32 = 24;
+    pub const TAB_BUTTON: u32 = 28;
     pub const WEB_CONTENT_MAP: u32 = 36;
     pub const TEXT_AREA: u32 = 47;
     pub const TOGGLE_BUTTON: u32 = 53;
@@ -207,7 +208,7 @@ impl Nested for Element {
 /// leaves without a type, such as the fields of a web page.
 pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
     use trait_bit::*;
-    const BY_TRAIT: [(u32, u16); 11] = [
+    const BY_TRAIT: [(u32, u16); 12] = [
         (ALERT, kind::ALERT),
         (TEXT_AREA, TEXT_VIEW),
         (KEYBOARD_KEY, KEY),
@@ -216,6 +217,8 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
         (WEB_CONTENT_MAP, MAP),
         (TEXT_ENTRY, TEXT_FIELD),
         (BUTTON, kind::BUTTON),
+        // A tab of the bar that floats at the top of an iPad.
+        (TAB_BUTTON, kind::BUTTON),
         (LINK, kind::LINK),
         (IMAGE, kind::IMAGE),
         (STATIC_TEXT, kind::STATIC_TEXT),
@@ -788,6 +791,7 @@ mod tests {
         assert_eq!(name(element_kind(0, 1 << 6, "")), "StaticText");
         assert_eq!(name(element_kind(9, 1 | 1 << 53, "NSObject")), "Switch");
         assert_eq!(name(element_kind(9, 1 | 1 << 53, "UIButton")), "Button");
+        assert_eq!(name(element_kind(0, 1 << 28, "_UIFloatingTabBarItemView")), "Button");
         assert_eq!(name(element_kind(0, 0, "")), "Other");
         assert_eq!(name(element_kind(8, 0, "")), "Other", "content of another process has no name of its own");
         // `kAXLaunchIconTrait`, for which XCTest answers Icon as well.
