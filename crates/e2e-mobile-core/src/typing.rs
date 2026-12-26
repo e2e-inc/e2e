@@ -73,7 +73,10 @@ pub fn kept<'a>(shown: &str, old: &str, text: &'a str) -> Kept<'a> {
     if !old.is_empty() && shown == old {
         return Kept::Old;
     }
-    if keeps_old(shown, old, text) {
+    // Keys that came late were taken for lost and typed again, so the end of the text is there twice. An app can also write
+    // `1.0` as `1.00`.
+    let is_doubled = shown.strip_prefix(text).is_some_and(|rest| text.ends_with(rest));
+    if is_doubled || keeps_old(shown, old, text) {
         return Kept::Unsure;
     }
     let mut rest: Vec<char> = text.chars().collect();
@@ -178,6 +181,14 @@ mod tests {
         for (shown, text) in [("user@example.com", "user1@example.com"), ("JohnSmith", "John Smith"), ("Hello", "Hello!"), ("123", "abc 1-2-3")] {
             assert_eq!(kept(shown, "", text), Kept::Unsure, "{shown} of {text}");
         }
+    }
+
+    #[test]
+    fn keys_that_were_typed_twice_are_not_taken_for_what_an_app_adds() {
+        for (shown, text) in [("say \"hi\" nowhi\" now", "say \"hi\" now"), ("abcc", "abc"), ("1.00", "1.0")] {
+            assert_eq!(kept(shown, "", text), Kept::Unsure, "{shown} of {text}");
+        }
+        assert_eq!(kept("12 kg", "", "12"), Kept::Whole);
     }
 
     #[test]
