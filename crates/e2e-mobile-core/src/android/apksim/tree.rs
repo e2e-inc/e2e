@@ -1,6 +1,7 @@
 //! Turns what the engine says of its windows and views into the tree a device sends, so all that follows is the same.
 
 use crate::android::protocol::{Bounds, Display, Node, Tree, Window, bits};
+use crate::android::tree::fold_roles;
 use crate::call::Call;
 use crate::types::{DriverFailure, Outcome};
 use serde::Deserialize;
@@ -194,7 +195,7 @@ fn convert(dump: Dump, limits: Limits) -> Views {
         let mut walk =
             Walk { package: package.as_deref(), limits, window: at, name: &window.name, nodes: &mut nodes, fields: &mut views.fields, empty_web: false };
         if let Some(root) = &window.root {
-            walk.enter(root, 0, 0);
+            walk.enter(root, None, 0, 0);
         }
         if walk.empty_web {
             views.warnings.push("apksim says nothing of what a WebView shows, so its elements are missing here".to_owned());
@@ -211,6 +212,10 @@ fn convert(dump: Dump, limits: Limits) -> Views {
         });
     }
     unname_twins(&mut views.fields);
+    views.tree = fold_roles(views.tree);
+    // The nodes that only name a role are gone, and the fields are still in the same order.
+    let editable = views.tree.windows.iter().flat_map(|window| (0..window.nodes.len()).filter(|at| window.nodes[*at].has(bits::EDITABLE)));
+    views.fields.iter_mut().zip(editable).for_each(|(field, node)| field.node = node);
     views
 }
 
@@ -249,8 +254,19 @@ struct Walk<'a> {
 /// Compose lists the element that stands for the whole view again under itself, and that one the next, and so on.
 const HOST: i64 = -1;
 
+/// How far Compose numbers the child that names the role of an element from the element.
+const ROLE_CHILD: i64 = 1_000_000_000;
+
+/// The one role of an element with a checked state that has no class of its own. A device gives it in words, which the engine
+/// leaves out.
+fn names_a_switch(view: &View, parent: Option<&View>) -> bool {
+    let Some(parent) = parent.filter(|parent| parent.checked.is_some()) else { return false };
+    let is_role = parent.virtual_id.is_some_and(|id| view.virtual_id == Some(id + ROLE_CHILD));
+    is_role && view.class.as_deref() == Some("android.view.View")
+}
+
 impl Walk<'_> {
-    fn enter(&mut self, view: &View, depth: u32, order: u16) {
+    fn enter(&mut self, view: &View, parent: Option<&View>, depth: u32, order: u16) {
         let class = view.class.as_deref().map(framework_class);
         let children: Vec<&View> = view.children.iter().filter(|child| child.virtual_id != Some(HOST)).collect();
         let is_field = view.selection.is_some() || class.is_some_and(is_editable);
@@ -290,10 +306,11 @@ impl Walk<'_> {
             resource_id: [&view.resource_id, &view.id].into_iter().find_map(|id| filled(id).filter(|id| !id.starts_with("#0x"))),
             text: filled(&view.text),
             description: filled(&view.desc),
+            role_description: names_a_switch(view, parent).then(|| "Switch".to_owned()),
             ..Node::default()
         });
         for (order, child) in children.into_iter().take(kept).enumerate() {
-            self.enter(child, depth + 1, order.min(usize::from(u16::MAX)) as u16);
+            self.enter(child, Some(view), depth + 1, order.min(usize::from(u16::MAX)) as u16);
         }
     }
 }
