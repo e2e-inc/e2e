@@ -238,9 +238,16 @@ type Compared = (literal: string, numbers: readonly number[]) => boolean;
 
 function cutShortMatcher({ templates, params, instruction }: StepInputs): (text: string, whole: ReadonlySet<string>, compared?: Compared) => boolean {
   const fold = (text: string) => text.normalize('NFC').toLowerCase();
-  const joinsBefore = (text: string, at: number) => /^[\p{L}\p{N}]/u.test(Array.from(text.slice(Math.max(0, at - 2), at)).at(-1) ?? '');
-  const joinsAfter = (text: string, at: number) => /^[\p{L}\p{N}]/u.test(text.slice(at, at + 2));
-  const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...spellings(literalLeaves(params, templates)).map(({ text }) => text)].map(fold);
+  const joinsBefore = (before: string) => /^[\p{L}\p{N}]/u.test(Array.from(before.slice(-2)).at(-1) ?? '');
+  const joinsAfter = (after: string) => /^[\p{L}\p{N}]/u.test(after.slice(0, 2));
+  const typed = (text: string) => {
+    try {
+      return fold(decodeURIComponent(text));
+    } catch {
+      return text;
+    }
+  };
+  const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...literalLeaves(params, templates).map(({ value }) => value)].flatMap((text) => [text, ENCODERS.slug(text)]).map(fold);
   const forms = templates.map((template) => ({
     pointer: template.pointer,
     spelled: spellings([template]).flatMap(({ text, encoding }) => {
@@ -266,8 +273,8 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
         }
       }
       return [...cuts].some(([at, { end, numbers }]) => {
-        const echo = literal.slice(at, at + end).replace(/[^\p{L}\p{N}]+$/u, '');
-        return !joinsBefore(literal, at) && !joinsAfter(literal, at + end) && !named.some((fixed) => hasWord(fixed, echo)) && compared(literal, numbers);
+        const echo = typed(literal.slice(at, at + end)).replace(/[^\p{L}\p{N}]+$/u, '');
+        return !joinsBefore(typed(literal.slice(0, at))) && !joinsAfter(typed(literal.slice(at + end))) && !named.some((fixed) => hasWord(fixed, echo)) && compared(literal, numbers);
       });
     });
   };
