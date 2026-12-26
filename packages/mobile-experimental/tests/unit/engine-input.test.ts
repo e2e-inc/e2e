@@ -485,7 +485,10 @@ describe('deterministic actions', () => {
     expect(h.fake.calls.filter((call) => call.method === 'tap')).toHaveLength(2);
   });
 
-  it('finds a SwiftUI list menu as one button and taps the narrower trigger inside it', async () => {
+  it.each([
+    { names: 'distinct labels', first: { label: 'List actions', identifier: 'list-actions' }, second: { label: 'More actions', identifier: 'more-actions' } },
+    { names: 'the same label', first: { label: 'More' }, second: { label: 'More' } },
+  ])('taps the inner triggers of SwiftUI list menus with $names', async ({ first, second }) => {
     const h = harness({ transition: 0 });
     await openHandle(h);
     const trigger = { x: 32, y: 144, width: 87, height: 20 };
@@ -495,26 +498,27 @@ describe('deterministic actions', () => {
       nodes: [
         SETTINGS_NODES[0]!,
         { depth: 1, role: 'Cell', rect: { x: 16, y: 128, width: 370, height: 52 } },
-        { depth: 2, role: 'PopUpButton', label: 'List actions', identifier: 'list-actions', rect: { x: 16, y: 128, width: 370, height: 52 } },
+        { depth: 2, role: 'PopUpButton', ...first, rect: { x: 16, y: 128, width: 370, height: 52 } },
         { depth: 3, role: 'Button', rect: trigger },
-        { depth: 4, role: 'StaticText', label: 'List actions', rect: trigger },
+        { depth: 4, role: 'StaticText', label: first.label, rect: trigger },
         { depth: 1, role: 'Cell', rect: { x: 16, y: 188, width: 370, height: 52 } },
-        { depth: 2, role: 'PopUpButton', label: 'More actions', identifier: 'more-actions', rect: { x: 16, y: 188, width: 370, height: 52 } },
+        { depth: 2, role: 'PopUpButton', ...second, rect: { x: 16, y: 188, width: 370, height: 52 } },
         { depth: 3, role: 'Button', rect: otherTrigger },
+        { depth: 4, role: 'StaticText', label: second.label, rect: otherTrigger },
       ],
     }));
     const buttons = await h.handle.locate!({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } }, test());
-    expect(buttons.map(({ name }) => name)).toEqual(['List actions', 'More actions']);
+    expect(buttons.map(({ name }) => name)).toEqual([first.label, second.label]);
 
     await h.handle.perform!(buttons[0]!.ref, { kind: 'tap' }, test());
     expect(h.fake.lastArgs('tap')).toMatchObject({
       point: { x: 75.5, y: 154 },
-      target: { role: 'Button', rect: trigger, parent: { role: 'PopUpButton', identifier: 'list-actions', label: 'List actions' } },
+      target: { role: 'Button', rect: trigger, parent: { role: 'PopUpButton', ...first } },
     });
     await h.handle.perform!(buttons[1]!.ref, { kind: 'tap' }, test());
     expect(h.fake.lastArgs('tap')).toMatchObject({
       point: { x: 75.5, y: 214 },
-      target: { role: 'Button', rect: otherTrigger, parent: { role: 'PopUpButton', identifier: 'more-actions', label: 'More actions' } },
+      target: { role: 'Button', rect: otherTrigger, parent: { role: 'PopUpButton', ...second } },
     });
   });
 

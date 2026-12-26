@@ -481,26 +481,25 @@ impl NodeTarget {
     /// The node that is this element in a newer snapshot: the same role, identifier, and label, and the nearest one when
     /// several match, as the rows of a list do.
     pub fn find<'a>(&self, nodes: &'a [RawNode]) -> Option<&'a RawNode> {
-        let (nodes, child_depth) = if let Some(parent) = &self.parent {
-            let mut matches =
-                nodes.iter().enumerate().filter(|(_, node)| node.role == parent.role && node.identifier == parent.identifier && node.label == parent.label);
-            let (at, node) = matches.next()?;
-            if matches.next().is_some() {
-                return None;
-            }
-            let descendants = &nodes[at + 1..];
-            let end = descendants.iter().position(|child| child.depth <= node.depth).unwrap_or(descendants.len());
-            (&descendants[..end], Some(node.depth + 1))
-        } else {
-            (nodes, None)
-        };
         let from = self.rect.center();
         let distance = |node: &RawNode| (node.rect.center().x - from.x).hypot(node.rect.center().y - from.y);
+        let nearest = |a: &&RawNode, b: &&RawNode| distance(a).total_cmp(&distance(b));
+        let matches = |node: &&RawNode| node.role == self.role && node.identifier == self.identifier && node.label == self.label;
+        let Some(parent) = &self.parent else {
+            return nodes.iter().filter(matches).min_by(nearest);
+        };
         nodes
             .iter()
-            .filter(|node| child_depth.is_none_or(|depth| node.depth == depth && !node.invisible && !node.rect.is_empty()))
-            .filter(|node| node.role == self.role && node.identifier == self.identifier && node.label == self.label)
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .enumerate()
+            .filter(|(_, node)| node.role == parent.role && node.identifier == parent.identifier && node.label == parent.label)
+            .flat_map(|(at, node)| {
+                nodes[at + 1..]
+                    .iter()
+                    .take_while(move |child| child.depth > node.depth)
+                    .filter(move |child| child.depth == node.depth + 1 && !child.invisible && !child.rect.is_empty())
+            })
+            .filter(matches)
+            .min_by(nearest)
     }
 }
 

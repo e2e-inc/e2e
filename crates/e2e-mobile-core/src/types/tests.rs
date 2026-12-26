@@ -98,9 +98,26 @@ fn an_anonymous_trigger_follows_its_menu_when_rows_move() {
         rect: trigger(3, 100.0).rect,
         parent: Some(NodeTargetParent { role: "PopUpButton".into(), identifier: Some("actions".into()), label: None }),
     };
-    assert_eq!(target.find(&[wrong.clone(), right.clone()].concat()).map(|node| node.index), Some(3));
     assert!(target.find(&wrong).is_none());
-    assert!(target.find(&[right.clone(), right].concat()).is_none());
+    assert_eq!(target.find(&[wrong, right].concat()).map(|node| node.index), Some(3));
+}
+
+#[test]
+fn a_more_menu_trigger_is_found_in_the_nearest_matching_row() {
+    let row = |index| RawNode::new(index, 1, "Cell");
+    let menu = |index| RawNode { label: Some("More".into()), ..RawNode::new(index, 2, "PopUpButton") };
+    let trigger = |index, y| RawNode { rect: Rect { x: 20.0, y, width: 80.0, height: 20.0 }, ..RawNode::new(index, 3, "Button") };
+    let nodes = [row(0), menu(1), trigger(2, 100.0), row(3), menu(4), RawNode { invisible: true, ..trigger(5, 170.0) }, trigger(6, 175.0)];
+    let target = NodeTarget {
+        role: "Button".into(),
+        identifier: None,
+        label: None,
+        rect: trigger(6, 170.0).rect,
+        parent: Some(NodeTargetParent { role: "PopUpButton".into(), identifier: None, label: Some("More".into()) }),
+    };
+    assert_eq!(target.find(&nodes).map(|node| node.index), Some(6));
+    let first = NodeTarget { rect: trigger(2, 104.0).rect, ..target };
+    assert_eq!(first.find(&nodes).map(|node| node.index), Some(2));
 }
 
 #[test]
