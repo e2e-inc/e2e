@@ -141,6 +141,7 @@ struct State {
     /// The locale the device had before the first change, and the tag that change answered for it.
     first_locale: Option<(Option<String>, LocaleSetting)>,
     first_keyboards: FirstKeyboards,
+    status_bar: StatusBar,
     /// The app that was last seen in front.
     app: Option<(i32, ForegroundAppInfo)>,
     link_prompts: Option<Vec<LinkPrompt>>,
@@ -224,6 +225,50 @@ impl Drop for FirstKeyboards {
     }
 }
 
+/// Sets the status bar of a device to a fixed look, or frees it again.
+type SetStatusBar = Box<dyn Fn(bool) -> Outcome<()>>;
+
+/// The fixed status bar of screenshots that are compared. It takes most of a second to be drawn, so it stays for the next
+/// one, until something acts on the device or this goes away.
+struct StatusBar {
+    fixed: bool,
+    set: SetStatusBar,
+}
+
+impl StatusBar {
+    fn of(device: Device) -> Self {
+        let set = move |fixed| match fixed {
+            true => device.set_status_bar(),
+            false if device.is_booted() => device.clear_status_bar(),
+            false => Ok(()),
+        };
+        Self { fixed: false, set: Box::new(set) }
+    }
+
+    /// Answers whether it was not fixed yet, and so still has to be drawn.
+    fn fix(&mut self) -> Outcome<bool> {
+        if self.fixed {
+            return Ok(false);
+        }
+        self.fixed = true;
+        (self.set)(true).map(|()| true)
+    }
+
+    fn free(&mut self) -> Outcome<()> {
+        if self.fixed {
+            (self.set)(false)?;
+            self.fixed = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StatusBar {
+    fn drop(&mut self) {
+        let _ = self.free();
+    }
+}
+
 impl State {
     fn connect(device: Device, touched: Arc<AtomicBool>, call: &Call) -> Outcome<Self> {
         // A boot that still runs, started by someone else.
@@ -237,6 +282,7 @@ impl State {
         let boot = device.boot_id();
         let drops_shift = !tv && device.os_version().is_some_and(|version| drops_shift(&version));
         let first_keyboards = FirstKeyboards::of(device.clone());
+        let status_bar = StatusBar::of(device.clone());
         let mut state = Self {
             device,
             boot,
@@ -256,6 +302,7 @@ impl State {
             detached: None,
             first_locale: None,
             first_keyboards,
+            status_bar,
             app: None,
             link_prompts: None,
             acted: Instant::now(),
@@ -310,6 +357,7 @@ impl State {
     /// Runs an operation that acts on the device, after which nothing that was read before holds. Before the first one the
     /// device keeps its own settings, since a session may open only to see whether the device is free.
     fn acting<T>(&mut self, call: &Call, work: impl FnOnce(&mut Self) -> Outcome<T>) -> Outcome<T> {
+        self.status_bar.free()?;
         if !self.types {
             self.device.set_hardware_keyboard(false)?;
             self.device.set_literal_typing(call)?;
@@ -533,18 +581,18 @@ impl State {
     }
 
     fn screenshot(&mut self, params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
-        let frame = if params.normalize_status_bar && !self.tv {
+        if params.normalize_status_bar && !self.tv {
             let before = self.screen.frames();
-            let shown = self
-                .device
-                .set_status_bar()
-                .and_then(|()| self.until(STATUS_BAR_LIMIT, call, |state, _| Ok(shows_status_bar(state.screen.frames() - before, state.screen.quiet_for()))));
-            let frame = shown.and_then(|_| self.screen.frame());
-            self.device.clear_status_bar()?;
-            frame?
+            let drawn = |state: &mut Self, _: &Call| Ok(shows_status_bar(state.screen.frames() - before, state.screen.quiet_for()));
+            let shown = self.status_bar.fix().and_then(|new| if new { self.until(STATUS_BAR_LIMIT, call, drawn).map(drop) } else { Ok(()) });
+            if let Err(failure) = shown {
+                self.status_bar.free()?;
+                return Err(failure);
+            }
         } else {
-            self.screen.frame()?
-        };
+            self.status_bar.free()?;
+        }
+        let frame = self.screen.frame()?;
         call.check()?;
         let frame = frame.turned(self.screen.orientation());
         let data = match params.format {
@@ -1335,7 +1383,7 @@ impl MobileSession for Session {
         // The recording needs a moment to finish its file.
         let closed = self.0.read(call, |state, call| {
             let stopped = if state.video.is_some() { state.stop_video(call).map(drop) } else { Ok(()) };
-            let restored = state.first_keyboards.restore(&call.cleanup(RESTORE_LIMIT));
+            let restored = state.first_keyboards.restore(&call.cleanup(RESTORE_LIMIT)).and(state.status_bar.free());
             match stopped {
                 Ok(()) => restored,
                 Err(failure) => Err(also(failure, restored.err())),
@@ -1594,6 +1642,18 @@ mod tests {
             shows_status_bar(before.len() as u64, ms(now - before.last().unwrap_or(&0)))
         });
         assert!(shown.is_some_and(|shown| shown > 762 && ms(shown) < STATUS_BAR_LIMIT), "{shown:?}");
+    }
+
+    #[test]
+    fn a_fixed_status_bar_is_set_once_for_all_screenshots_and_freed_once() {
+        let (sent, asked) = mpsc::channel();
+        let set = move |fixed| sent.send(fixed).map_err(|_| DriverFailure::engine("nobody listens"));
+        let mut bar = StatusBar { fixed: false, set: Box::new(set) };
+        assert_eq!([bar.fix(), bar.fix()], [Ok(true), Ok(false)]);
+        assert_eq!([bar.free(), bar.free()], [Ok(()), Ok(())]);
+        assert_eq!(bar.fix(), Ok(true));
+        drop(bar);
+        assert_eq!(asked.iter().collect::<Vec<_>>(), [true, false, true, false]);
     }
 
     #[test]
