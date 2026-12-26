@@ -44,6 +44,10 @@ const COAST: Duration = Duration::from_millis(3000);
 /// 650 ms.
 const SPRINGS_BACK: Duration = Duration::from_millis(1000);
 
+/// How long after the last action a focused field may still bring the keyboard. On a screen that is pushed, one that takes the
+/// focus by itself has it about 400 ms before the keyboard, which is there 1.2 s after the tap.
+const CALLS_KEYBOARD: Duration = Duration::from_millis(1500);
+
 /// How long a status bar that was set has to draw nothing to be done. It moves its icons in for up to 820 ms, with pauses of
 /// up to 96 ms.
 const STATUS_BAR_QUIET: Duration = Duration::from_millis(200);
@@ -803,8 +807,15 @@ impl State {
         if let Some(detached) = self.detached.take() {
             call.wait(RESTORES_KEYBOARD.saturating_sub(detached.elapsed()))?;
         }
-        if self.tv || !self.look(None, call)?.shows_keyboard() {
+        if self.tv {
             return Ok(());
+        }
+        let look = self.look(None, call)?;
+        if !look.shows_keyboard() {
+            let on_its_way = CALLS_KEYBOARD.saturating_sub(self.acted.elapsed());
+            if focused(&look.list).is_none() || !self.until(on_its_way, call, |state, call| Ok(state.look(None, call)?.shows_keyboard()))? {
+                return Ok(());
+            }
         }
         if self.device.family() == Some(Family::Pad) && self.press_to_hide_keyboard(call)? {
             return Ok(());
