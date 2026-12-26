@@ -1758,6 +1758,19 @@ describe('deterministic actions', () => {
       ]);
     });
 
+    it('scrolls above the keys of an Android keyboard whose window is as tall as the screen', async () => {
+      const keyboard = { state: 'visible' as const, frame: { x: 0, y: 500, width: 390, height: 344 } };
+      const nodes: NodeFixture[] = [
+        { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, ...PHONE } },
+        { depth: 1, role: 'android.widget.ScrollView', scrollable: true, rect: { x: 0, y: 0, width: 390, height: 500 } },
+        { depth: 0, role: 'android.widget.FrameLayout', onKeyboard: true, rect: { x: 0, y: 0, ...PHONE } },
+        { depth: 1, role: 'android.inputmethodservice.SoftInputWindow', onKeyboard: true, rect: keyboard.frame },
+      ];
+      const h = await listHarness({ ...LIST_SNAPSHOT, keyboard, nodes });
+      await h.handle.perform!((await screenRootOf(h)).ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
+      expect(pans(h)).toEqual([{ from: { x: 195, y: 375 }, to: { x: 195, y: 125 }, durationMs: 400 }]);
+    });
+
     const SUBMIT_BEHIND_KEYBOARD = {
       nodes: [{ depth: 0, role: 'Application' }, { depth: 1, role: 'Button', label: 'Submit', hittable: false, rect: { x: 0, y: 700, width: 390, height: 44 } }],
       keyboard: { state: 'visible' as const, frame: { x: 0, y: 500, width: 390, height: 344 } },
