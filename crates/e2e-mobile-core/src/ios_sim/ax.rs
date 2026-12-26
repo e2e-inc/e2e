@@ -13,7 +13,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Imp, Method, Sel};
 use objc2::{msg_send, sel};
-use objc2_foundation::{NSArray, NSNumber, NSRect, NSString, NSValue};
+use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSString, NSValue};
 use std::sync::Once;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -35,6 +35,7 @@ mod attribute {
     pub const FRAME: i64 = 2003;
     pub const TRAITS: i64 = 2004;
     pub const VALUE: i64 = 2006;
+    pub const ACTIVATION_POINT: i64 = 2007;
     pub const CHILDREN: i64 = 5001;
     pub const BASE_TYPE: i64 = 5004;
     pub const IDENTIFIER: i64 = 5019;
@@ -42,7 +43,7 @@ mod attribute {
     /// Where the element is in the app's memory, which tells it from another that looks the same.
     pub const ADDRESS: i64 = 5046;
     pub const AUTOMATION_TYPE: i64 = 5058;
-    pub const ALL: [i64; 9] = [ADDRESS, AUTOMATION_TYPE, BASE_TYPE, LABEL, VALUE, IDENTIFIER, FRAME, TRAITS, PLACEHOLDER];
+    pub const ALL: [i64; 10] = [ADDRESS, AUTOMATION_TYPE, BASE_TYPE, LABEL, VALUE, IDENTIFIER, FRAME, ACTIVATION_POINT, TRAITS, PLACEHOLDER];
 }
 
 /// UIKit builds an element for every row of a table, on screen or not, so a very long list needs an end.
@@ -391,16 +392,28 @@ fn rect(value: &AnyObject) -> Rect {
     }
 }
 
+fn point(value: &AnyObject) -> Option<Point> {
+    if value.downcast_ref::<NSValue>().is_none() || !responds(value, sel!(pointValue)) {
+        return None;
+    }
+    let NSPoint { x, y } = unsafe { msg_send![value, pointValue] };
+    Some(Point { x, y })
+}
+
 fn element(attributes: &Dict, depth: u32) -> Element {
     let get = |attribute: i64| attributes.objectForKey(&NSNumber::new_i64(attribute));
     let read = |attribute| get(attribute).map(|value| text(&value)).unwrap_or_default();
     let traits = get(attribute::TRAITS).map_or(0, |value| whole(&value) as u64);
     let class = read(attribute::BASE_TYPE);
+    let frame = get(attribute::FRAME).map(|value| rect(&value)).unwrap_or_default();
+    // One that has none, such as a menu's button, says that it is at zero.
+    let activation = get(attribute::ACTIVATION_POINT).and_then(|value| point(&value)).filter(|point| frame.contains(*point));
     Element {
         depth,
         kind: element_kind(get(attribute::AUTOMATION_TYPE).map_or(0, |value| whole(&value) as u16), traits, &class),
         traits,
-        frame: get(attribute::FRAME).map(|value| rect(&value)).unwrap_or_default(),
+        frame,
+        activation: activation.map(|point| Point { x: point.x - frame.x, y: point.y - frame.y }),
         class,
         label: read(attribute::LABEL),
         identifier: read(attribute::IDENTIFIER),

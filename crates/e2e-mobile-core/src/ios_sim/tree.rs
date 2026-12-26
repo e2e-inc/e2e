@@ -34,6 +34,7 @@ pub mod kind {
     pub const PROGRESS_INDICATOR: u16 = ElementType::ProgressIndicator as u16;
     pub const ACTIVITY_INDICATOR: u16 = ElementType::ActivityIndicator as u16;
     pub const PICKER_WHEEL: u16 = ElementType::PickerWheel as u16;
+    pub const SLIDER: u16 = ElementType::Slider as u16;
     pub const SWITCH: u16 = ElementType::Switch as u16;
     pub const TOGGLE: u16 = ElementType::Toggle as u16;
     pub const LINK: u16 = ElementType::Link as u16;
@@ -109,6 +110,9 @@ pub struct Element {
     pub kind: u16,
     pub traits: u64,
     pub frame: Rect,
+    /// Where in the frame the app says that a tap is for the element. That is on the control of a form's row, which may take
+    /// no tap beside it.
+    pub activation: Option<Point>,
     /// The nearest public UIKit class.
     pub class: String,
     pub label: String,
@@ -306,7 +310,7 @@ enum CoverKind {
 
 pub struct Tree {
     pub nodes: Vec<RawNode>,
-    /// Where a tap on each node goes: its center, unless only another part of it is clear.
+    /// Where a tap on each node goes: its activation point or its center, unless only another part of it is clear.
     pub taps: Vec<Point>,
     pub keyboard: KeyboardInfo,
     pub truncated: bool,
@@ -563,12 +567,17 @@ struct Front<'a> {
 }
 
 impl Front<'_> {
-    /// Where a tap reaches an element: its center, or the middle of a part that is clear when something takes the touch at the
-    /// center. `clip` is what its scrollers show, and `in_front` which elements stay in front of it while it scrolls.
+    /// Where a tap reaches an element: its activation point or its center, or the middle of a part that is clear when something
+    /// takes the touch there. `clip` is what its scrollers show, and `in_front` which elements stay in front of it while it scrolls.
     fn tap_point(&self, at: usize, on_keyboard: bool, clip: &Rect, in_front: &Range<usize>) -> Option<Point> {
         let frame = self.elements[at].frame;
         let center = frame.center();
-        if frame.is_empty() || !clip.contains(center) || self.is_covered(at, on_keyboard, center) {
+        let is_clear = |point: &Point| clip.contains(*point) && !self.is_covered(at, on_keyboard, *point);
+        // A slider says where its thumb is, and a tap there does not move it.
+        let activation =
+            self.elements[at].activation.filter(|_| self.elements[at].kind != SLIDER).map(|Point { x, y }| Point { x: frame.x + x, y: frame.y + y });
+        let points: Vec<Point> = activation.into_iter().chain([center]).filter(is_clear).collect();
+        if frame.is_empty() || points.is_empty() {
             return None;
         }
         let controls =
@@ -576,8 +585,8 @@ impl Front<'_> {
         let mut taken: Vec<Rect> = controls.map(|(_, rect)| *rect).collect();
         let bars = self.covers.iter().filter(|cover| cover.kind == CoverKind::SearchBar && self.is_in_front(cover, at, on_keyboard));
         taken.extend(bars.map(|bar| bar.rect));
-        if !taken.iter().any(|rect| rect.contains(center)) {
-            return Some(center);
+        if let Some(point) = points.into_iter().find(|point| !taken.iter().any(|rect| rect.contains(*point))) {
+            return Some(point);
         }
         // A tap beside the center must not land on a control of the element's own either.
         let own = self.controls.iter().filter(|(control, rect)| (at + 1..self.ends[at]).contains(control) && !rect.contains(center));
@@ -656,6 +665,9 @@ fn hidden(elements: &[Element], at: usize, end: usize) -> (bool, bool) {
 
 /// Turns the frames of the home screen's process into the interface's, as an app's are.
 pub fn face_user(elements: &mut [Element], orientation: Orientation, upright: ViewportSize) {
+    if orientation != Orientation::Portrait {
+        elements.iter_mut().for_each(|element| element.activation = None);
+    }
     crate::facing::face_user(elements.iter_mut().map(|element| (element.depth, &mut element.frame)), orientation, upright);
 }
 
@@ -851,7 +863,6 @@ mod tests {
         }
         assert_eq!((read("1", SWITCH).1, read("0", SWITCH).1, read("1", SLIDER).1), (Some(Checked::State(true)), Some(Checked::State(false)), None));
     }
-    const SLIDER: u16 = 33;
 
     #[test]
     fn a_password_is_never_in_the_tree() {
@@ -888,6 +899,17 @@ mod tests {
     fn tap(tree: &Tree, label: &str) -> Option<Point> {
         let at = tree.nodes.iter().position(|node| node.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
         tree.nodes[at].hittable.then_some(tree.taps[at])
+    }
+
+    /// Frames of a menu picker in a SwiftUI form on iOS 26.5, which opens only by its value on the right.
+    #[test]
+    fn a_tap_goes_where_the_app_says_the_element_takes_it_unless_that_is_covered() {
+        let picker = |kind| Element { activation: Some(Point { x: 310.0, y: 17.0 }), ..el(2, kind, "Fruit", [20.0, 185.0, 350.0, 34.0]) };
+        let at = |over: &[Element], kind| tap(&read(&[app().as_slice(), &[picker(kind)], over].concat(), SCREEN, &ALL), "Fruit");
+        let (value, center) = (Some(Point { x: 330.0, y: 202.0 }), Some(Point { x: 195.0, y: 202.0 }));
+        assert_eq!(at(&[], BUTTON), value);
+        assert_eq!(at(&[el(2, POPOVER, "", [300.0, 150.0, 90.0, 100.0])], BUTTON), center);
+        assert_eq!(at(&[], SLIDER), center, "the thumb of a slider");
     }
 
     #[test]
