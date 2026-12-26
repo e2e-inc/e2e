@@ -202,6 +202,68 @@ describe('the app log', () => {
     await expect.poll(async () => (await context.app.errors.snapshot()).map(({ name }) => name)).toEqual(['Crash']);
   });
 
+  it('keeps outside local-file and opaque child-frame logs and errors out while keeping same-site frames', async () => {
+    const outside = path.join(tempFolder(), 'outside.html');
+    writeFileSync(outside, `<title>Outside</title><script>console.error('outside-child-line'); setTimeout(() => { parent.postMessage('done:outside', '*'); throw new Error('outside-child-error'); }, 0);</script>`);
+    const dataChild = `data:text/html,${encodeURIComponent("<script>console.error('data-child-line'); setTimeout(() => { parent.postMessage('done:data', '*'); throw new Error('data-child-error'); }, 0);</script>")}`;
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadFile(require('node:path').join(__dirname, 'index.html')));`, {}, {
+      files: {
+        'index.html': `<title>App</title>
+          <script>window.addEventListener('message', (event) => { if (typeof event.data === 'string' && event.data.startsWith('done:')) console.log(event.data); });</script>
+          <iframe src="inside.html"></iframe>
+          <iframe src="file://${outside}"></iframe>
+          <iframe src="${dataChild}"></iframe>
+          <script>console.error('app-line'); setTimeout(() => { throw new Error('app-error'); }, 20);</script>`,
+        'inside.html': `<title>Inside</title><script>console.error('inside-child-line'); setTimeout(() => { parent.postMessage('done:inside', '*'); throw new Error('inside-child-error'); }, 10);</script>`,
+      },
+    });
+    await context.app.open();
+
+    await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toEqual(expect.arrayContaining(['app-line', 'inside-child-line', 'done:inside', 'done:outside', 'done:data']));
+    await expect.poll(async () => (await context.app.errors.snapshot()).map(({ message }) => message)).toEqual(expect.arrayContaining(['app-error', 'inside-child-error']));
+    const logs = (await context.app.logs.snapshot()).map(({ text }) => text);
+    expect(logs).not.toContain('outside-child-line');
+    expect(logs).not.toContain('data-child-line');
+    const messages = (await context.app.errors.snapshot()).map(({ message }) => message);
+    expect(messages).not.toContain('outside-child-error');
+    expect(messages).not.toContain('data-child-error');
+  });
+
+  it('keeps console logs and errors from a same-origin custom-protocol child frame and drops another host', async () => {
+    await using context = await launchApp(`const { protocol } = require('electron');
+  protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }]);
+  app.whenReady().then(async () => {
+    const pages = {
+      '/index.html': \`<title>App</title><script>window.addEventListener('message', (event) => { if (typeof event.data === 'string' && event.data.startsWith('done:')) console.log(event.data); });</script><iframe src="app://bundle/child.html"></iframe><iframe src="app://other/other.html"></iframe><script>console.error('app-line'); setTimeout(() => { throw new Error('app-error'); }, 20);</script>\`,
+      '/child.html': \`<title>Child</title><script>console.error('custom-child-line'); setTimeout(() => { parent.postMessage('done:custom-child', '*'); throw new Error('custom-child-error'); }, 0);</script>\`,
+      '/other.html': \`<title>Other</title><script>console.error('other-host-line'); setTimeout(() => { parent.postMessage('done:other-host', '*'); throw new Error('other-host-error'); }, 0);</script>\`,
+    };
+    protocol.handle('app', (request) => {
+      const page = pages[new URL(request.url).pathname];
+      return page === undefined ? new Response('', { status: 404 }) : new Response(page, { headers: { 'content-type': 'text/html' } });
+    });
+    await new BrowserWindow({ show: false }).loadURL('app://bundle/index.html');
+  });`, {}, {});
+    await context.app.open();
+
+    await expect.poll(async () => (await context.screen.logs.snapshot()).map(({ text }) => text)).toEqual(expect.arrayContaining(['app-line', 'custom-child-line', 'done:custom-child', 'done:other-host']));
+    await expect.poll(async () => (await context.screen.errors.snapshot()).map(({ message }) => message)).toEqual(expect.arrayContaining(['app-error', 'custom-child-error']));
+    expect((await context.screen.logs.snapshot()).map(({ text }) => text)).not.toContain('other-host-line');
+    expect((await context.screen.errors.snapshot()).map(({ message }) => message)).not.toContain('other-host-error');
+  });
+
+  it('keeps startup file logs and errors when the app directory is discovered after the first window loads', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadFile(require('node:path').join(__dirname, 'index.html')));`, { app: { launchArguments: ['.'] } }, {
+      files: {
+        'index.html': `<title>App</title><script>console.error('startup-line'); setTimeout(() => { throw new Error('startup-error'); }, 0);</script>`,
+      },
+    });
+    await context.app.open();
+
+    await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toContain('startup-line');
+    await expect.poll(async () => (await context.app.errors.snapshot()).map(({ message }) => message)).toContain('startup-error');
+  });
+
   it('reports a crashed window as an error in app.errors', async () => {
     await using context = await launchApp(LOADED);
     await context.app.open();

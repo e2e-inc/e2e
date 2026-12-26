@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
-import { Deadline, EngineError, OperationQueue, raceAbort, TestError, type EngineCall, type EngineEvent, type LogLocation } from '@e2e-dev/core/engine';
+import { Deadline, EngineError, OperationQueue, raceAbort, sameSite, siteOf, TestError, type EngineCall, type EngineEvent, type LogLocation } from '@e2e-dev/core/engine';
 import { emulateTouch, followOtherRenderers, holdFirstWindows, holdNewWindows, startWindow, touchEmulationError } from './devtools.ts';
 import { answerWithin, Budget } from './budget.ts';
 import type { Connection, Session } from './cdp/connection.ts';
@@ -82,7 +82,7 @@ interface RunningApp {
 }
 
 interface AppReport {
-  readonly log: (page: PageTarget | undefined, event: AppLogEvent, fromPage?: boolean) => void;
+  readonly log: (page: PageTarget | undefined, event: AppLogEvent, fromPage?: boolean, source?: string) => void;
   navigated(url: string): void;
   current(): boolean;
 }
@@ -258,7 +258,7 @@ export class AppProcess {
     const current = (): boolean => this.app === app;
     const replaced = (): boolean => this.app !== undefined && this.app !== app;
     const windowOf = new WeakMap<PageTarget, AppWindow | undefined>();
-    const held: { readonly page: PageTarget | undefined; readonly loggedAt: string | undefined; readonly event: AppLogEvent; readonly kind: HeldKind; readonly chars: number }[] = [];
+    const held: { readonly page: PageTarget | undefined; readonly loggedAt: string | undefined; readonly source: string | undefined; readonly event: AppLogEvent; readonly kind: HeldKind; readonly chars: number }[] = [];
     let launching = true;
     const release = (): void => {
       if (launching || replaced()) return;
@@ -273,6 +273,7 @@ export class AppProcess {
           const documents = new Set([next.loggedAt, next.page?.url() ?? next.loggedAt]);
           if ([...documents].some((url) => outsideApp(url, app.directory) !== undefined)) continue;
         }
+        if (next.source !== undefined && !logSourceAllowed(next.source, next.loggedAt ?? '', app.directory)) continue;
 
         const window = next.page === undefined ? undefined : windowOf.get(next.page);
         const { event } = next;
@@ -282,10 +283,10 @@ export class AppProcess {
       held.push(...waiting);
     };
     const report: AppReport = {
-      log: (page, event, fromPage = event.type !== 'system') => {
+      log: (page, event, fromPage = event.type !== 'system', source) => {
         if (replaced()) return;
         const kind = heldKind(event);
-        held.push({ page, loggedAt: fromPage ? page?.url() : undefined, event, kind, chars: heldChars(event) });
+        held.push({ page, loggedAt: fromPage ? page?.url() : undefined, source, event, kind, chars: heldChars(event) });
 
         const same = held.filter((each) => each.kind === kind);
         let count = same.length;
@@ -358,6 +359,45 @@ export class AppProcess {
     const { session } = page;
     const { log } = report;
     let mainFrame: string | undefined;
+    const frames = new Map<string, { readonly url?: string; readonly parentId?: string }>();
+    const contexts = new Map<number, string>();
+    const rememberFrame = (frame: Protocol.Page.Frame): void => {
+      const parentId = frame.parentId ?? frames.get(frame.id)?.parentId;
+      frames.set(frame.id, {
+        url: frame.url + (frame.urlFragment ?? ''),
+        ...(parentId === undefined ? {} : { parentId }),
+      });
+    };
+    const sourceUrlOf = (frameId: string): string | undefined => {
+      let current: string | undefined = frameId;
+      const seen = new Set<string>();
+      while (current !== undefined && !seen.has(current)) {
+        seen.add(current);
+        const frame = frames.get(current);
+        if (frame === undefined) return undefined;
+        if (frame.url !== undefined && frame.url !== '' && frame.url !== 'about:blank' && frame.url !== 'about:srcdoc') return frame.url;
+        current = frame.parentId;
+      }
+      return undefined;
+    };
+    const frameUrlOfContext = (contextId: number | undefined): string | undefined => {
+      const frameId = contextId === undefined ? undefined : contexts.get(contextId);
+      if (frameId === undefined) return undefined;
+      const source = sourceUrlOf(frameId);
+      if (source !== undefined) return source;
+      return frameId === mainFrame ? page.url() : undefined;
+    };
+    session.on('Runtime.executionContextCreated', ({ context }) => {
+      const frameId = (context.auxData as { readonly frameId?: unknown } | undefined)?.frameId;
+      if (typeof frameId === 'string') contexts.set(context.id, frameId);
+    });
+    session.on('Runtime.executionContextDestroyed', ({ executionContextId }) => {
+      contexts.delete(executionContextId);
+    });
+    session.on('Page.frameAttached', ({ frameId, parentFrameId }) => {
+      const previous = frames.get(frameId);
+      frames.set(frameId, { ...(previous?.url === undefined ? {} : { url: previous.url }), parentId: parentFrameId });
+    });
     const navigatedTo = (url: string): void => {
       page.navigated(url);
       if (this.windows.isShownPage(page)) report.navigated(url);
@@ -365,14 +405,21 @@ export class AppProcess {
     session.on('Runtime.consoleAPICalled', (event) => {
       releaseArguments(session, event.args);
       const text = consoleText(event.args);
+      if (text.trim() === '') return;
       const location = locationOf(event.stackTrace);
-      if (text.trim() !== '') log(page, { type: 'console', level: levelOf(event.type), text, ...(location === undefined ? {} : { location }) });
+      const source = frameUrlOfContext(event.executionContextId) ?? location?.url;
+      log(page, { type: 'console', level: levelOf(event.type), text, ...(location === undefined ? {} : { location }) }, true, source);
     });
     session.on('Log.entryAdded', ({ entry }) => {
       releaseArguments(session, entry.args);
       if (entry.text.trim() !== '') log(page, { type: 'console', level: entry.level === 'verbose' ? 'debug' : levelOf(entry.level), text: entry.text, traceOnly: true });
     });
-    session.on('Runtime.exceptionThrown', ({ exceptionDetails }) => log(page, exceptionEvent(exceptionDetails)));
+    session.on('Runtime.exceptionThrown', ({ exceptionDetails }) => {
+      const source = frameUrlOfContext(exceptionDetails.executionContextId)
+        ?? exceptionDetails.url
+        ?? exceptionDetails.stackTrace?.callFrames.find((frame) => frame.url !== '')?.url;
+      log(page, exceptionEvent(exceptionDetails), true, source);
+    });
     session.on('Page.javascriptDialogOpening', ({ type, message }) => {
       const answer = async (accept: boolean): Promise<void> => {
         await retryWhileCommitting(() => session.send('Page.handleJavaScriptDialog', { accept }), new Deadline(ANSWER_MS));
@@ -394,8 +441,12 @@ export class AppProcess {
       this.windows.markLoaded(page);
       page.markLoaded();
     });
-    session.on('Runtime.executionContextsCleared', () => page.documentChanged());
+    session.on('Runtime.executionContextsCleared', () => {
+      contexts.clear();
+      page.documentChanged();
+    });
     session.on('Page.frameNavigated', ({ frame }) => {
+      rememberFrame(frame);
       if (frame.parentId !== undefined) {
         page.navigatedInChildFrame();
         return;
@@ -406,6 +457,7 @@ export class AppProcess {
       navigatedTo(frame.url + (frame.urlFragment ?? ''));
     });
     session.on('Page.navigatedWithinDocument', ({ frameId, url }) => {
+      frames.set(frameId, { ...frames.get(frameId), url });
       if (frameId !== mainFrame) {
         if (mainFrame !== undefined) page.navigatedInChildFrame();
         return;
@@ -426,6 +478,11 @@ export class AppProcess {
     for (const start of [
       session.send('Page.getFrameTree').then(({ frameTree }) => {
         mainFrame ??= frameTree.frame.id;
+        const remember = (tree: Protocol.Page.FrameTree): void => {
+          rememberFrame(tree.frame);
+          for (const child of tree.childFrames ?? []) remember(child);
+        };
+        remember(frameTree);
       }),
       session.send('Emulation.setFocusEmulationEnabled', { enabled: true }),
     ]) {
@@ -550,6 +607,25 @@ async function quitGracefully(app: RunningApp, graceMs: number): Promise<boolean
     void main.evaluate(({ app: electronApp }) => electronApp.quit(), undefined).catch(() => undefined);
   }
   return (await answerWithin(process.exited, graceMs)) !== undefined;
+}
+
+function logSourceAllowed(source: string | undefined, main: string, directory: string | undefined): boolean {
+  if (main !== '' && outsideApp(main, directory) !== undefined) return false;
+  if (source === undefined) return true;
+  if (source === main) return true;
+  if (source === '' || source === 'about:blank' || source === 'about:srcdoc') return true;
+  if (outsideApp(source, directory) !== undefined) return false;
+  const sourceUrl = URL.parse(source);
+  if (sourceUrl === null) return false;
+  const mainUrl = URL.parse(main);
+  if (sourceUrl.protocol === 'file:') return mainUrl?.protocol === 'file:';
+  if (sourceUrl.protocol === 'http:' || sourceUrl.protocol === 'https:') {
+    if (mainUrl === null || (mainUrl.protocol !== 'http:' && mainUrl.protocol !== 'https:')) return false;
+    return sameSite(sourceUrl, siteOf(mainUrl.hostname));
+  }
+  if (mainUrl === null || sourceUrl.protocol !== mainUrl.protocol) return false;
+  if (sourceUrl.host === '' || mainUrl.host === '') return false;
+  return sourceUrl.host.toLowerCase() === mainUrl.host.toLowerCase();
 }
 
 async function loaded(app: RunningApp, pages: () => PageTarget[], deadline: Deadline, signal: AbortSignal): Promise<PageTarget> {
