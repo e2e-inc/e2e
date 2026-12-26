@@ -547,7 +547,12 @@ type MutableNode = { -readonly [Key in keyof SemanticNode]: SemanticNode[Key] };
 type NodeStates = NonNullable<SemanticNode['states']>;
 type MutableStates = { -readonly [Key in keyof NodeStates]: NodeStates[Key] };
 
-const ARK_INPUT_KINDS = new Set(['text-input', 'text-area', 'search']);
+const ARK_INPUT_ROLES = new Map([
+  ['text-input', 'textbox'],
+  ['text-area', 'textbox'],
+  ['search', 'searchbox'],
+]);
+const ARK_SCROLL_KINDS = new Set(['scroll', 'list', 'grid', 'water-flow']);
 const ARK_TEXT_KEYS = ['value', 'text', 'label', 'contentDescription', 'placeholder'] as const;
 
 function isArkInput(source: RawNode, kind: string): boolean {
@@ -555,7 +560,7 @@ function isArkInput(source: RawNode, kind: string): boolean {
   const spelled = !android && kind === 'other' ? reactNativeValue(source.value)?.role : undefined;
   const role = spelled ?? describedRole(source, false) ?? roleOf(kind, android, undefined);
   return source.password === true || source.editable === true || SECURE_KINDS.has(kind) ||
-    ARK_INPUT_KINDS.has(kind) || (role !== undefined && TEXT_INPUT_ROLES.has(role));
+    ARK_INPUT_ROLES.has(kind) || (role !== undefined && TEXT_INPUT_ROLES.has(role));
 }
 
 function redactArkInputText(raw: readonly RawNode[], parents: readonly (number | undefined)[], inputs: readonly boolean[]): readonly RawNode[] {
@@ -681,6 +686,18 @@ export function projectSnapshot(
   const body = options.keyboard?.body;
   const keyboard = body === undefined ? undefined : keyboardSide(raw, parents, roots, children, body, kinds);
   const index: ProjectedNode[] = [];
+  const projectedRole = (
+    position: number,
+    parent: ProjectedNode | undefined,
+    android: boolean,
+    spelled: ReactNativeValue | undefined,
+  ): string | undefined => {
+    const source = raw[position]!;
+    const kind = kinds[position]!;
+    const typeRole = isMenuTrigger(source, parent, kind, android) ? 'group' : roleOf(kind, android, containerKind(parent));
+    const arkRole = options.arkUI ? ARK_INPUT_ROLES.get(kind) : undefined;
+    return editableRole(arkRole ?? spelled?.role ?? describedRole(source, echoedTexts?.has(position) === true) ?? typeRole, source.editable);
+  };
   const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean): SemanticNode => {
     const source = raw[position] as RawNode;
     const id = options.mintId();
@@ -688,12 +705,12 @@ export function projectSnapshot(
     const onKeyboard = parentOnKeyboard || keyboard?.has(position) === true || belongsToKeyboard(source, kind);
     const android = isAndroidClass(source.type);
     const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source.value);
-    const typeRole = isMenuTrigger(source, parent, kind, android) ? 'group' : roleOf(kind, android, containerKind(parent));
-    const role = editableRole(spelled?.role ?? describedRole(source, echoedTexts?.has(position) === true) ?? typeRole, source.editable);
+    const role = projectedRole(position, parent, android, spelled);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
     const fieldValue = spelled === undefined ? source.value : spelled.value;
     const arkInput = arkInputs?.[position] === true;
-    const secure = SECURE_KINDS.has(kind) || source.password === true || arkInput;
+    const password = SECURE_KINDS.has(kind) || source.password === true;
+    const secure = password || arkInput;
     const value = arkInput || showsHint(source, android, editable) ? '' : fieldValue;
     const checked = spelled?.states.checked ?? (source.checked === 'mixed' ? undefined : source.checked ?? checkedOf(role, value));
     const identifier = nonEmpty(source.identifier);
@@ -712,7 +729,7 @@ export function projectSnapshot(
       id,
       ref: stripRef(source.ref),
       kind,
-      raw: source,
+      raw: options.arkUI && ARK_SCROLL_KINDS.has(kind) && source.scrollable === undefined ? { ...source, scrollable: true } : source,
       keyboardCovered: coverage !== undefined,
       parent,
       onKeyboard,
@@ -750,7 +767,7 @@ export function projectSnapshot(
     if (label !== undefined) node.text = label;
     const echoesLabel = android && !editable && value === source.label;
     if (!secure && value !== undefined && value !== '' && !echoesLabel) node.value = value;
-    if (secure) node.inputPurpose = 'password';
+    if (password) node.inputPurpose = 'password';
     if (states !== undefined) node.states = states;
     if (attributes !== undefined) node.attributes = attributes;
     if (identifier !== undefined) node.testId = identifier;
