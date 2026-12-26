@@ -101,18 +101,10 @@ export async function* archive(file: string, name: string, signal: AbortSignal):
   yield* entries(await realpath(file), name, signal);
 }
 
-const digests = new Map<string, { size: number; mtimeMs: number; digest: string }>();
-
 export async function archiveDigest(file: string, name: string, signal: AbortSignal) {
-  const info = await stat(file);
-  const key = file + '\0' + name;
-  const known = digests.get(key);
-  if (info.isFile() && known?.size === info.size && known.mtimeMs === info.mtimeMs) return known.digest;
   const hash = createHash('sha256');
   for await (const chunk of archive(file, name, signal)) hash.update(chunk);
-  const digest = hash.digest('hex');
-  if (info.isFile()) digests.set(key, { size: info.size, mtimeMs: info.mtimeMs, digest });
-  return digest;
+  return hash.digest('hex');
 }
 
 async function* entries(file: string, name: string, signal: AbortSignal): AsyncGenerator<string | Buffer> {

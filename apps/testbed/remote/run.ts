@@ -105,12 +105,6 @@ async function freePort(): Promise<number> {
 }
 
 async function stage(): Promise<void> {
-  const playwright = (JSON.parse(readFileSync(path.join(repo, 'packages/web/package.json'), 'utf8')) as { dependencies: Record<string, string> })
-    .dependencies['playwright-core'];
-  const dockerfile = readFileSync(path.join(import.meta.dirname, 'Dockerfile'), 'utf8');
-  if (!dockerfile.includes(`playwright:v${playwright}-`)) {
-    throw new Error(`remote/Dockerfile must start from the Playwright ${playwright} image that @e2e-dev/web pins; update its tag and digest`);
-  }
   rmSync(context, { recursive: true, force: true });
   const tarballs = path.join(context, 'pkgs');
   mkdirSync(tarballs, { recursive: true });
@@ -293,6 +287,7 @@ function tail(text: string, lines = 25): string {
 interface Report {
   run: {
     summary: { executed: number; passed: number; failed: number; skipped: number };
+    errors?: unknown[];
     results: { file: string; titlePath: string[]; status: string }[];
   };
 }
@@ -319,6 +314,8 @@ function verdict(run: Runner, result: Output, floor = 1, known: readonly KnownFa
   }
   const { executed, passed, failed, skipped } = report.run.summary;
   if (executed < floor) problems.push(`only ${executed} tests ran, expected at least ${floor}`);
+  if (report.run.errors?.length) problems.push(`the run reported ${report.run.errors.length} errors outside its tests`);
+  if ((result.code === 0) !== (failed === 0)) problems.push(`the runner exited ${result.code} with ${failed} failed tests`);
   must(problems.length === 0, `${problems.join('\n')}\n${tail(result.text, 40)}`);
   return [`${passed} passed, ${failed} known failures, ${skipped} skipped`, ...flaky.map((name) => `flaky, passed on its retry: ${name}`)].join('\n');
 }

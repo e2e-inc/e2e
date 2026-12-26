@@ -259,7 +259,7 @@ Files a test passes by path, such as
 [`setInputFiles`](/reference/screen#setinputfiles), are copied to the host.
 Downloads come back the other way, to the runner. For members an engine adds, a file crosses only when the
 engine lists the member in its [`files`](/reference/engine#engine) field.
-The web and Electron engines list theirs.
+The web, Electron and mobile engines list theirs.
 
 `app.appPath` in the engine's `options` names an app on the host: an
 absolute path such as `/Applications/Notes.app`, or one relative to the
@@ -394,6 +394,16 @@ instead.
   assertion.
 - `context.unstable_raw` and `unstable_deviceSession()` on the mobile engine
   aren't available.
+- An object a member returns is copied when the call returns. A value it
+  keeps up to date, such as the `count` of a
+  [`context.trackRequests`](/reference/web#trackrequests) tracker, stays as
+  it was, `await using` does not dispose it, and a filter the engine calls
+  synchronously is refused.
+- `surfaceOf(context)` from `@e2e-dev/web` returns `undefined`: the browser
+  connection is on the host.
+- When a step times out, the message can name only the step and its
+  timeout, without the detail the engine adds locally, such as the URL
+  `waitForURL` waited for.
 - A secret can't be passed to a member the engine adds, such as Electron's
   `app.evaluate`: it fails with `POLICY_DENIED`, as it does locally.
 

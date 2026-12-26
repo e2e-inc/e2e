@@ -12,6 +12,12 @@ const readsRunnerPlatform =
 const appNotReachable =
   'The test requests app.url from the runner process, not from the browser. The app listens on the loopback of the host container, which the runner cannot reach.';
 
+const liveTracker =
+  'context.trackRequests returns a tracker that lives in the engine: its count is read live, it is disposed with await using, and its filter is called synchronously. Through remote() the runner gets a copy of the tracker taken when the call returned, so none of the three holds (docs/remote-engines.mdx, Limits).';
+
+const timeoutMessage =
+  'The test reads the URL pattern from the timeout message. The engine words that message on the host, and the runner\'s own timer for the step runs beside it. Whichever ends first words the error, and the runner\'s names only the step.';
+
 export const knownFailures: readonly KnownFailure[] = [
   {
     file: 'tests/keyboard.e2e.ts',
@@ -59,6 +65,38 @@ export const knownFailures: readonly KnownFailure[] = [
     title: 'the unit-style value matchers run in a test, awaited forms included',
     reason: appNotReachable,
   },
+  {
+    file: 'tests/context.e2e.ts',
+    title: 'context screens > applies a viewport override only to the named client',
+    reason: 'The test reads surfaceOf(context), the live CDP surface of a local browser. It is on the host, so the runner gets undefined (docs/remote-engines.mdx, Limits).',
+  },
+  {
+    file: 'tests/track-requests.e2e.ts',
+    title: 'trackRequests > tracks requests after the action and retains bodies across navigation',
+    reason: liveTracker,
+  },
+  {
+    file: 'tests/track-requests.e2e.ts',
+    title: 'trackRequests > stops recording on await using disposal and pairs with route({ times })',
+    reason: liveTracker,
+  },
+  {
+    file: 'tests/track-requests.e2e.ts',
+    title: 'trackRequests > interrupts an in-flight waitFor immediately when a registration filter throws',
+    reason: liveTracker,
+  },
+  {
+    file: 'tests/wait-for-navigation.e2e.ts',
+    title: 'page wait for navigation > should respect timeout',
+    reason: timeoutMessage,
+    racy: true,
+  },
+  {
+    file: 'tests/wait-for-url.e2e.ts',
+    title: 'page wait for url > should respect timeout',
+    reason: timeoutMessage,
+    racy: true,
+  },
 ];
 
 const menuNeedsMac =
@@ -76,7 +114,7 @@ export const electronKnownFailures: readonly KnownFailure[] = [
   { file: 'tests/menu.e2e.ts', title: 'screen.keyboard.press({ native: true }) > refuses a view inside a window because the view has no OS window of its own', reason: menuNeedsMac, crossPlatform: true },
   { file: 'tests/fixture.e2e.ts', title: 'app.open > gives the test its data directory before the app runs, and launches on what it put there', reason: readsHostFiles },
   { file: 'tests/controls.e2e.ts', title: 'controls page > saves a download in the attempt\'s own directory, never the user\'s', reason: readsHostFiles },
-  { file: 'tests/controls.e2e.ts', title: 'controls page > restarts promptly through a beforeunload guard, and the app runs its quit handlers', reason: readsHostFiles },
+  { file: 'tests/controls.e2e.ts', title: 'controls page > quits promptly through a beforeunload guard, runs its quit handlers, and reopens in a new process', reason: readsHostFiles },
   {
     file: 'tests/controls.e2e.ts',
     title: 'controls page > withholds a window that left the app for a local file from screenshots and observations',

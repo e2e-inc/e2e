@@ -165,7 +165,12 @@ constant time, and answers 401 without it. The one exception is
 versions of e2e and of the engine it runs. Whoever holds the token can drive
 the hosted engine with everything it can do on that machine: open any URL
 the browser can reach, read the app's screens and storage, and, on the web
-engine, run script in its pages.
+engine, run script in its pages. The engine is created from the options the
+runner sends, and some engines take a program to start (Electron's
+`executablePath`, `env` and `cwd`) or run the runner's code in the app
+(`app.evaluate`), so treat the token as code execution as the host's OS
+user and run the host in a container or VM. `allowUploads` only decides
+whether a runner may bring a build of its own.
 
 The host speaks plain HTTP and listens on `127.0.0.1` unless `host` says
 otherwise. The token and all traffic cross a non-loopback bind in the

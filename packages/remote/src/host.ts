@@ -412,13 +412,12 @@ export async function serveEngine({
       closed = true;
       const stopped = once(server, 'close');
       server.close();
-      try {
-        await Promise.all([...connections.values()].filter((run) => !run.owner).map((run) => release(run)));
-      } finally {
-        server.closeAllConnections();
-        await stopped;
-        await cache.clear();
-      }
+      const released = await Promise.allSettled([...connections.values()].filter((run) => !run.owner).map((run) => release(run)));
+      server.closeAllConnections();
+      await stopped;
+      await cache.clear();
+      const failed = released.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
     },
   };
 }

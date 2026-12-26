@@ -59,10 +59,10 @@ jobs:
 
   # The runner needs no browser, Electron, or display of its own: the
   # container brings them. Docker comes with the runner image. No layer cache:
-  # the image is the Playwright base image, which an Actions cache would store
-  # slower than the registry serves it, plus an npm install of five tarballs
-  # and Electron's binary. The suite takes about 5 minutes on a laptop, of
-  # which the Electron, upload, and proxy scenarios are under one.
+  # the image is a Node base image, which an Actions cache would store slower
+  # than the registry serves it, plus an npm install of five tarballs,
+  # Electron's binary, and Chromium with its system libraries. The suite takes
+  # about 5 minutes on a laptop after the image is built.
   docker:
     needs: changes
     if: ${{ needs.changes.outputs.remote == 'true' }}
