@@ -645,29 +645,31 @@ fn clear_part(mut rect: Rect, taken: &[Rect]) -> Option<Rect> {
 }
 
 /// Whether a vertical scroller has content above and below what it shows. Its indicator says how far it is scrolled and
-/// over how many pages; without one, the elements outside its frame tell.
+/// over how many pages; without one, the elements outside its frame tell. They also tell of a list that is turned over, as
+/// React Native turns a chat, so that it starts at its bottom: its indicator does not say so.
 fn hidden(elements: &[Element], at: usize, end: usize) -> (bool, bool) {
     let frame = elements[at].frame;
     let parts = &elements[at + 1..end];
     let indicator = parts.iter().find(|part| part.class == SCROLL_INDICATOR && part.depth == elements[at].depth + 1 && part.frame.height > part.frame.width);
+    let mut outside = (false, false);
+    for part in parts.iter().filter(|part| part.class != SCROLL_INDICATOR && !part.frame.is_empty()) {
+        // One that is beside the scroller belongs to a row that scrolls sideways.
+        if part.frame.x < frame.x + frame.width && part.frame.x + part.frame.width > frame.x {
+            outside.0 |= part.frame.y + part.frame.height <= frame.y + 1.0;
+            outside.1 |= part.frame.y >= frame.y + frame.height - 1.0;
+        }
+    }
     if let Some(indicator) = indicator {
         let digits =
             |text: &str| text.chars().skip_while(|char| !char.is_ascii_digit()).take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().ok();
         if let (Some(pages), Some(percent)) = (digits(&indicator.label), digits(&indicator.value))
             && pages > 1
         {
-            return (percent > 0, percent < 100);
+            let (above, below) = (percent > 0, percent < 100);
+            return if outside == (below, above) { outside } else { (above, below) };
         }
     }
-    let mut hidden = (false, false);
-    for part in parts.iter().filter(|part| part.class != SCROLL_INDICATOR && !part.frame.is_empty()) {
-        // One that is beside the scroller belongs to a row that scrolls sideways.
-        if part.frame.x < frame.x + frame.width && part.frame.x + part.frame.width > frame.x {
-            hidden.0 |= part.frame.y + part.frame.height <= frame.y + 1.0;
-            hidden.1 |= part.frame.y >= frame.y + frame.height - 1.0;
-        }
-    }
-    hidden
+    outside
 }
 
 /// Turns the frames of the home screen's process into the interface's, as an app's are.
@@ -1372,6 +1374,11 @@ mod tests {
         assert_eq!(read(indicator("Vertical scroll bar, 3 pages", "100%")), (true, false));
         assert_eq!(read(indicator("Vertical scroll bar, 1 page", "0%")), (false, false));
         assert_eq!(read(vec![el(3, BUTTON, "above", [0.0, 40.0, 390.0, 50.0]), el(3, BUTTON, "shown", [0.0, 200.0, 390.0, 50.0])]), (true, false));
+        // A list that is turned over says 0% at its bottom.
+        let row = |y: f64| vec![el(3, BUTTON, "row", [0.0, y, 390.0, 50.0])];
+        let turned = |value: &str, y: f64| read([row(300.0), row(y), indicator("Vertical scroll bar, 3 pages", value)].concat());
+        assert_eq!([turned("0%", 20.0), turned("40%", 20.0), turned("100%", 700.0)], [(true, false), (true, true), (false, true)]);
+        assert_eq!([turned("0%", 700.0), turned("100%", 20.0)], [(false, true), (true, false)]);
         // The next card of a carousel is beside the screen, not below it.
         assert_eq!(read(vec![el(3, BUTTON, "card", [400.0, 700.0, 300.0, 50.0])]), (false, false));
     }
