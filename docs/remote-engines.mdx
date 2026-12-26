@@ -193,7 +193,9 @@ host is free again as soon as the run ends.
 
 A run is one runner process and the processes it starts. The runner names
 its run in the `E2E_REMOTE_RUN` environment variable, which its workers
-inherit, so a script that calls `launch()` several times is one run too.
+inherit, so a script that calls `launch()` several times is one run too. A
+worker also learns the run from the device it is given, so a run started
+with its own `env` stays one run. An empty value counts as unset.
 
 When a worker is killed and another takes over its device, the host ends
 what the first one left running there before the second starts.

@@ -243,6 +243,7 @@ export interface Ticket {
   owner: string;
   index: number;
   route: string;
+  run?: string;
 }
 
 export interface Command {

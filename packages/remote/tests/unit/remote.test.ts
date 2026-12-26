@@ -47,13 +47,15 @@ const provision = { ...input, runId: 'suite', targetName: 'test', demand: 1 };
 const hosts: EngineHost[] = [];
 const hostOptions: unknown[] = [];
 const hostAppPath = () => (hostOptions.at(-1) as { app?: { appPath?: string } } | undefined)?.app?.appPath;
-function stranger<O, E extends Engine>(options: Parameters<typeof remote<O, E>>[0]) {
+async function stranger<T>(act: () => Promise<T>, named?: string): Promise<T> {
   const own = process.env['E2E_REMOTE_RUN'];
-  delete process.env['E2E_REMOTE_RUN'];
+  if (named === undefined) delete process.env['E2E_REMOTE_RUN'];
+  else process.env['E2E_REMOTE_RUN'] = named;
   try {
-    return remote(options);
+    return await act();
   } finally {
-    process.env['E2E_REMOTE_RUN'] = own;
+    if (own === undefined) delete process.env['E2E_REMOTE_RUN'];
+    else process.env['E2E_REMOTE_RUN'] = own;
   }
 }
 
@@ -166,10 +168,13 @@ it('authenticates before negotiation and refuses doctor and other runs during a 
   const runtime = await start();
   expect(await health('localhost:4310')).toEqual({ status: 200, body: { busy: true, protocol: 9, ...versions } });
   expect(await client.doctor!(input)).toMatchObject([{ id: 'remote', status: 'fail', message: expect.stringContaining('busy') }]);
-  await expect(stranger(options).start!(input)).rejects.toThrow('busy');
+  await expect(stranger(async () => remote(options).start!(input))).rejects.toThrow('busy');
   await (await remote(options).start!(input)).dispose({ signal });
   await runtime.dispose({ signal });
   await (await start()).dispose({ signal });
+  const unnamed = await stranger(async () => remote(options).start!(input), '');
+  await expect(stranger(async () => remote(options).start!(input), '')).rejects.toThrow('busy');
+  await unnamed.dispose({ signal });
 });
 
 it('preserves partial capabilities, ordered binary events, timing and retryable failures', async () => {
@@ -1232,14 +1237,14 @@ it('routes tickets across processes and reclaims only the vanished worker', asyn
     import {remote} from './dist/index.js';
     const engine = remote({...${JSON.stringify(options)}, engine: () => ({...${JSON.stringify(options.engine())}, appIdentity: () => 'scripted'})});
     const signal = new AbortController().signal;
+    const runtime = await engine.start({projectRoot:'.',headed:false,signal,onEvent(){},resource:${JSON.stringify(first.resources![0])}});
     const dedicated = await engine.provision({projectRoot:'.',headed:false,signal,onEvent(){},runId:'launch',targetName:'dedicated',demand:1});
     await dedicated.dispose({signal});
-    const runtime = await engine.start({projectRoot:'.',headed:false,signal,onEvent(){},resource:${JSON.stringify(first.resources![0])}});
     await runtime.launch({signal});
     console.log('launched');
   `,
     ],
-    { stdio: ['ignore', 'pipe', 'inherit'] },
+    { stdio: ['ignore', 'pipe', 'inherit'], env: Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'E2E_REMOTE_RUN')) },
   );
   try {
     await Promise.race([
@@ -1253,7 +1258,7 @@ it('routes tickets across processes and reclaims only the vanished worker', asyn
   }
   await vi.waitFor(() => expect(disposed).toEqual(['dedicated', 'session test', 'runtime test']), 4000);
   await first.dispose!({ signal });
-  await expect(stranger(options).provision!(provision)).rejects.toThrow('busy');
+  await expect(stranger(async () => remote(options).provision!(provision))).rejects.toThrow('busy');
   const runtime = await remote(options).start!({ ...input, resource: second.resources![0] });
   await runtime.dispose({ signal });
   await second.dispose!({ signal });

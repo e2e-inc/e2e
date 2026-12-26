@@ -248,7 +248,7 @@ function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downl
           get baseUrl() {
             return 'http://app.test';
           },
-          install: step({ name: 'app.install' }, async (_call, build: string) => (await readdir(path.resolve(disk.root, build))).toSorted()),
+          install: step({ name: 'app.install' }, async (_call, build?: string) => (build === undefined ? 'configured' : (await readdir(path.resolve(disk.root, build))).toSorted())),
         },
         metadata: {
           get version() {
@@ -593,8 +593,22 @@ describe('the extension proxy', () => {
     }
 
     const closed = await connect(scriptedHandle(newLog(), { root: hostDisk, downloads: hostDisk }), undefined, ends);
-    const refused = (closed.extend(recorder().factory, runnerScreen).app as Members)['install']!('Demo.app' as never);
-    await expect(refused).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('allowUploads: true') });
+    const install = (closed.extend(recorder().factory, runnerScreen).app as Members)['install']!;
+    expect(await install()).toBe('configured');
+    await expect(install('Demo.app' as never)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('allowUploads: true') });
+
+    let sent = 0;
+    const counted: SessionFiles = {
+      builds: false,
+      send: async (file, options) => {
+        sent += 1;
+        return ends.runner.send(file, options);
+      },
+    };
+    const told = await connect(scriptedHandle(newLog(), { root: hostDisk, downloads: hostDisk }), undefined, { ...ends, runner: counted });
+    const early = (told.extend(recorder().factory, runnerScreen).app as Members)['install']!('Demo.app' as never);
+    await expect(early).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('allowUploads: true') });
+    expect(sent).toBe(0);
   });
 
   it('disposes an object a member returned on the host, and refuses to read what only the host keeps current', async () => {

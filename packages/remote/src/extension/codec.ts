@@ -69,7 +69,7 @@ interface PeerOptions {
   readonly prepareInvoke?: (place: string, args: readonly unknown[], signal: AbortSignal | undefined) => Promise<SentArgs> | undefined;
   readonly sendsSource?: boolean;
   readonly readsSource?: boolean;
-  readonly admit?: (target: object, ref: Wire) => void;
+  readonly admit?: (target: object, args: readonly unknown[]) => void;
   readonly linesCallbacks?: boolean;
   readonly ticket?: () => Ticket | undefined;
   readonly order?: Order;
@@ -173,8 +173,9 @@ export class Peer {
           this.reply(`${name} result`, () => {
             const target = this.resolve(ref);
             if (typeof target !== 'function') throw new EngineError('ENGINE_FAILURE', `${name} is not a function`, { retryable: false });
-            this.options.admit?.(target, ref);
-            return Reflect.apply(target, undefined, incoming.take({ binding, owner }, place));
+            const taken = incoming.take({ binding, owner }, place);
+            this.options.admit?.(target, taken);
+            return Reflect.apply(target, undefined, taken);
           }, { binding, signal: context.signal, started, owner }));
       } finally {
         incoming.drop();

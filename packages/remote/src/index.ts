@@ -9,6 +9,16 @@ import { check, hello, type Ticket } from './wire.ts';
 export { serveEngine, type ServeEngineOptions, type EngineHost } from './host.ts';
 
 const runVariable = 'E2E_REMOTE_RUN';
+const runShape = /^[\w-]{8,128}$/;
+
+function sharedRun(adopted?: string): string {
+  if (adopted !== undefined && runShape.test(adopted)) process.env[runVariable] = adopted;
+  const current = process.env[runVariable];
+  if (current !== undefined && runShape.test(current)) return current;
+  const made = randomUUID();
+  process.env[runVariable] = made;
+  return made;
+}
 
 export interface RemoteOptions<O, E extends Engine> {
   endpoint: string;
@@ -41,7 +51,6 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
   const build = uploadApp ? appPathOf(options) : undefined;
   const http = new Transport(endpoint, token);
   const link = new Link();
-  const run = (process.env[runVariable] ??= randomUUID());
   const result = defineEngine<Ticket>({
     name: engine.name,
     version: engine.version,
@@ -74,11 +83,13 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
     },
     async provision(input) {
       const client = new Client(http, engine, build, link);
+      const run = sharedRun();
       await client.open(input.signal, { runId: run, options: sent });
       try {
         const resources = await client.provision(input);
         return {
           ...resources,
+          resources: resources.resources.map((ticket) => ({ ...ticket, run })),
           async dispose(cleanup) {
             await client.release(cleanup);
           },
@@ -91,7 +102,7 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
     async start(input) {
       const client = new Client(http, engine, build, link);
       const ticket = input.resource;
-      await client.open(input.signal, { runId: run, owner: ticket?.owner, route: ticket?.route, options: sent });
+      await client.open(input.signal, { runId: sharedRun(ticket?.run), owner: ticket?.owner, route: ticket?.route, options: sent });
       try {
         return await client.start(input, ticket?.index);
       } catch (error) {

@@ -1046,11 +1046,14 @@ export class Client {
         this.transfers.delete(task);
       }
     });
-    const files = sessionFiles(channel.closed, async (source, transferSignal, digest) => {
-      const path = await this.sendOnce('/files/' + session, source, await digest(), transferSignal);
-      if (!path) throw new Error('Missing staged path');
-      return path;
-    });
+    const files = {
+      ...sessionFiles(channel.closed, async (source, transferSignal, digest) => {
+        const path = await this.sendOnce('/files/' + session, source, await digest(), transferSignal);
+        if (!path) throw new Error('Missing staged path');
+        return path;
+      }),
+      builds: this.uploads,
+    };
     this.events.set(session, input);
     const path = '/session/' + session;
     const dispose = async (cleanup: EngineDisposeOptions) => {

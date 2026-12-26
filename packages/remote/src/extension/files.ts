@@ -2,7 +2,7 @@
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Engine } from '@e2e-dev/core/engine';
+import { ConfigurationError, type Engine } from '@e2e-dev/core/engine';
 import type { SessionFiles } from '../channel.ts';
 import { isPlainObject } from './codec.ts';
 
@@ -37,8 +37,9 @@ export function sendArgs(files: SessionFiles, projectRoot: string, reads: Readon
   if (read === undefined) return undefined;
   const [first, ...rest] = args;
   const holder = read.path === 'property' && isPlainObject(first) ? first : undefined;
-  const named = read.path === 'property' ? holder?.['path'] : first;
-  if (typeof named !== 'string' || named === '') return undefined;
+  const named = namedPath(read, args);
+  if (named === undefined) return undefined;
+  if (read.build && files.builds === false) return Promise.reject(refusedBuild(place));
   const local = path.resolve(projectRoot, named);
   return stage(files, local, signal).then((remote) => ({
     args: [holder === undefined ? remote : { ...holder, path: remote }, ...rest],
@@ -58,6 +59,17 @@ export function sendResult(files: SessionFiles, listed: boolean, result: Promise
     for (const item of value) sent.push(await one(item));
     return sent;
   });
+}
+
+export function namedPath(read: FileRead, args: readonly unknown[]): string | undefined {
+  const [first] = args;
+  const holder = read.path === 'property' && isPlainObject(first) ? first : undefined;
+  const named = read.path === 'property' ? holder?.['path'] : first;
+  return typeof named === 'string' && named !== '' ? named : undefined;
+}
+
+export function refusedBuild(place: string): ConfigurationError {
+  return new ConfigurationError('POLICY_DENIED', `${place} installs a build the runner sends, which this host does not take; start the host with allowUploads: true`);
 }
 
 async function stage(files: SessionFiles, local: string, signal: AbortSignal | undefined): Promise<string> {
