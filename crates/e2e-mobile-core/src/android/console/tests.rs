@@ -90,6 +90,24 @@ fn a_fingerprint_that_is_cancelled_still_lifts_the_finger() {
 }
 
 #[test]
+fn a_fingerprint_is_out_unless_the_console_itself_refused_it() {
+    let (port, heard) = console("OK", |_| Some("KO: no fingerprint sensor"));
+    let refused = Console::open_with(port, None, &call(5000)).unwrap().touch_fingerprint(true, &call(5000)).unwrap_err();
+    assert!(!refused.delivered && refused.message.contains("no fingerprint sensor"), "{refused:?}");
+    assert_eq!(*heard.lock().unwrap(), ["finger touch 1"]);
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let mut stream = listener.accept().unwrap().0;
+        stream.write_all(b"OK\r\n").unwrap();
+        BufReader::new(stream).read_line(&mut String::new()).unwrap();
+    });
+    let lost = Console::open_with(port, None, &call(5000)).unwrap().touch_fingerprint(true, &call(5000)).unwrap_err();
+    assert_eq!((lost.code, lost.delivered), (DriverErrorCode::EngineFailure, true));
+}
+
+#[test]
 fn only_an_enabled_hinge_folds() {
     let hinge = |status: &'static str| Console::open_with(console("OK", move |_| Some(status)).0, None, &call(5000)).unwrap().has_hinge(&call(5000)).unwrap();
     assert!(hinge("acceleration: enabled.\r\nhinge-angle0: enabled.\r\nOK"));

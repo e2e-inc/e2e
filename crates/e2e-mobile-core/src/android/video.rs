@@ -140,9 +140,11 @@ impl Recording {
         self.recorder.has_ended() && self.recorder.has_exited()
     }
 
-    /// One that is over is left alone, since its process id may be another's by now.
+    /// The process id may be another's by now, as after a reboot, which only a lost connection tells of.
     fn interrupt(&mut self, call: &Call) -> Outcome<()> {
-        if self.is_over() { Ok(()) } else { self.device.shell(&format!("kill -INT {} 2>/dev/null", self.pid), call).map(drop) }
+        let pid = self.pid;
+        let command = format!("grep -q {REMOTE} /proc/{pid}/cmdline 2>/dev/null && kill -INT {pid} 2>/dev/null");
+        if self.is_over() { Ok(()) } else { self.device.shell(&command, call).map(drop) }
     }
 
     /// Ends the recording and drops what it recorded.

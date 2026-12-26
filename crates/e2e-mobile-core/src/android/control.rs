@@ -746,10 +746,9 @@ impl AndroidSession {
             self.wait_still(&SettleParams { quiet_ms: 100, timeout_ms: 1000 }, call)?;
             capture(self)
         });
-        // The device gets its own status bar back even when the call gave up.
-        let restoring = call.cleanup(TAKES_EFFECT);
-        let left = self.demo(&["exit"], &restoring);
-        let restored = self.put_setting("global", ALLOWED, Some(before.as_str()).filter(|before| *before != "null"), &restoring);
+        // The device gets its own status bar back even when the call gave up, and the setting even when the exit hangs.
+        let left = self.demo(&["exit"], &call.cleanup(TAKES_EFFECT));
+        let restored = self.put_setting("global", ALLOWED, Some(before.as_str()).filter(|before| *before != "null"), &call.cleanup(TAKES_EFFECT));
         let captured = captured?;
         left.and(restored).map(|()| captured)
     }
