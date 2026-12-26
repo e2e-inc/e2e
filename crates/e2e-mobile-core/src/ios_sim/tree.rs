@@ -84,6 +84,9 @@ const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";
 /// What a presentation draws and takes touches on, without the dimmed rest of the screen.
 const PRESENTED: &str = "UIDropShadowView";
 const DIMMING: &str = "UIDimmingView";
+/// The identifier of the element, as large as the screen, that dismisses a popover. It stands for what is around the popover,
+/// though UIKit may list it after.
+const AROUND_POPOVER: &str = "PopoverDismissRegion";
 
 /// A bar taller than this share of the screen is a container of floating ones, and hides nothing by itself.
 const TALLEST_BAR: f64 = 0.4;
@@ -173,7 +176,7 @@ impl Element {
 
     /// Whether it takes a tap itself, unlike a view that only holds others.
     fn takes_tap(&self) -> bool {
-        matches!(self.kind, BUTTON | LINK) || self.is_field() || self.toggles()
+        self.identifier != AROUND_POPOVER && (matches!(self.kind, BUTTON | LINK) || self.is_field() || self.toggles())
     }
 
     /// Whether UIKit itself says that it is on or off.
@@ -499,6 +502,12 @@ fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard
                 // A page may embed another app's screen, as a contact does its poster. That one covers nothing outside it.
                 let holder = open.iter().rev().nth(1);
                 (holder.map(|_| CoverKind::Presented), holder.copied().unwrap_or(at)..at)
+            }
+            // A tap around a popover only dismisses it.
+            _ if element.identifier == AROUND_POPOVER => {
+                let holder = |holds: fn(&Element) -> bool| open.iter().rev().copied().find(|holder| holds(&elements[*holder]));
+                let behind = holder(|holder| holder.kind == WINDOW).zip(holder(|holder| holder.class == PRESENTATION));
+                (behind.map(|_| CoverKind::Presented), behind.map_or(0..0, |(window, front)| window..front))
             }
             // UIKit has what it presented at the end of its way out at once, and gives the screen behind no touch until this view
             // is gone as well, about half a second later. By then little moves on the screen.
@@ -914,6 +923,8 @@ mod tests {
         assert_eq!(seen(&[&cell]), center, "a control of the same cell");
         let inside = [list.clone(), row([0.0, 672.0, 390.0, 36.0]), el(4, BUTTON, "Edit", [150.0, 675.0, 90.0, 30.0])];
         assert_eq!(seen(&[&inside]), center, "a control inside it");
+        let around = Element { identifier: "PopoverDismissRegion".into(), ..el(2, BUTTON, "dismiss popup", [0.0, 0.0, 390.0, 844.0]) };
+        assert_eq!(seen(&[&half_covered, &[around]]), center, "what dismisses the popover that the list is in");
         let above = el(2, SCROLL_VIEW, "", [0.0, 0.0, 390.0, 600.0]);
         assert_eq!(seen(&[&half_covered, &[above, el(3, BUTTON, "scrolled out", [0.0, 680.0, 390.0, 40.0])]]), center, "a row that another list hides");
     }
@@ -1013,6 +1024,27 @@ mod tests {
         // A tab bar controller holds the screen of its tab in a view of the same class, after the bar.
         let tabs = [el(2, OTHER, "", full), el(3, BUTTON, "Sign out", [0.0, 791.0, 402.0, 83.0]), of(PRESENTATION, el(3, OTHER, "", full))];
         assert!(hittable(&[app().as_slice(), &tabs].concat()));
+    }
+
+    /// Frames and classes of a popover on an iPad, on iOS 26.5.
+    #[test]
+    fn a_popover_takes_the_taps_around_it() {
+        let pad = ViewportSize { width: 1032.0, height: 1376.0 };
+        let full = [0.0, 0.0, 1032.0, 1376.0];
+        let of = |class: &str, element: Element| Element { class: class.into(), ..element };
+        let elements = [
+            el(1, WINDOW, "", full),
+            of(PRESENTATION, el(2, OTHER, "", full)),
+            el(3, BUTTON, "Behind", [490.0, 268.0, 53.0, 21.0]),
+            of(PRESENTATION, el(2, OTHER, "", full)),
+            Element { identifier: AROUND_POPOVER.into(), ..el(3, OTHER, "dismiss popup", full) },
+            el(3, POPOVER, "", [423.0, 88.0, 186.0, 136.0]),
+            el(4, BUTTON, "Pop action", [476.0, 151.0, 81.0, 21.0]),
+        ];
+        let hittable = |elements: &[Element], label: &str| node(&read(elements, pad, &ALL), label).hittable;
+        assert!(hittable(&elements, "Pop action") && hittable(&elements, "dismiss popup"));
+        assert!(!hittable(&elements, "Behind"));
+        assert!(hittable(&elements[..3], "Behind"));
     }
 
     /// Frames of the home screen of Bluesky on iOS 26.2, and of General in Settings.
