@@ -318,8 +318,8 @@ export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: Rea
     const literals = segments.filter((segment) => segment.literal);
     if (literals.some((segment) => mentionsInput(segment.text))) return undefined;
     const whole = new Set(segments.flatMap((segment) => segment.pointer ?? []));
-    const read = byRoute ? routeLiterals(text) : literals.map((segment) => segment.text);
-    cutShort ||= read.some((literal) => cutsInputShort(literal, whole));
+    const read = byRoute ? routeLiterals(text).flatMap((part) => templateSegments(part, allowed).filter((segment) => segment.literal)) : literals;
+    cutShort ||= read.some((segment) => cutsInputShort(segment.text, whole));
     return cutShort ? undefined : segments.map((segment) => segment.text).join('');
   }, true);
   if (result !== undefined) return { trace: result };

@@ -297,12 +297,14 @@ describe('templateTrace and expandTrace', () => {
     const email = 'user1766530000001@example.com';
     const owned = { ...trace(company), ...status(`Created E2E 2026 Co 17665… for ${email}`) };
     const fills = [...owned.actions, { name: 'type', summary: 'type param "/email"', target: { role: 'textbox', name: 'Email' }, value: { param: '/email' } }] satisfies ActionTrace['actions'];
-    const both = { templates: [...name(company), { pointer: '/email', value: email }], params: { name: company, email }, instruction: 'Create {name} for {email}' };
-    expect(templateTrace({ ...owned, actions: fills }, both, new Map()).trace).toBeUndefined();
+    const both = (first: string, second: string) => ({ templates: [...name(first), { pointer: '/email', value: second }], params: { name: first, email: second }, instruction: 'Create {name} for {email}' });
+    expect(templateTrace({ ...owned, actions: fills }, both(company, email), new Map()).trace).toBeUndefined();
     expect(records(company, { endPath: '/companies/e2e-2026-co-1766530' })).toBeDefined();
     for (const [value, endPath] of [[company, 'com.example.app / E2E 2026 Co 17665…'], ['report-20261226.0002.csv', '/files/report-20261226.00'], ['x1766530000001', '/drafts?ref=x17665']] as const) {
       expect(records(value, { endPath }), endPath).toBeUndefined();
     }
+    const login = 'qa.1766530000001';
+    expect(templateTrace({ ...trace(login), actions: fills, endPath: `/users/${login}` }, both(login, `${login}@example.com`), new Map()).trace).toBeDefined();
   });
 
   it('refuses to template a recording whose text already spells a placeholder', () => {
