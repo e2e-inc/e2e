@@ -2,6 +2,7 @@ import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { ConfigurationError, InfrastructureError, isE2EError } from '@e2e-dev/core/lib/internal/errors';
 import { onBun } from '../internal/runtime.ts';
+import { shellArgument } from '../internal/shell.ts';
 import { withConfigSecretReferences } from '@e2e-dev/core/lib/secrets';
 import type { E2EConfig } from '../run-types.ts';
 import { recordConfigSource } from './config-identity.ts';
@@ -98,13 +99,11 @@ function findChildConfig(root: string): string | undefined {
   return undefined;
 }
 
-function shellArg(value: string): string {
-  return /\s/.test(value) ? JSON.stringify(value) : value;
-}
-
-const DEFAULT_MISSING_CONFIG_ALTERNATIVE = 'pass --config <path>';
-
-export function missingConfigError(cwd: string, alternative = DEFAULT_MISSING_CONFIG_ALTERNATIVE): ConfigurationError {
+export function missingConfigError(
+  cwd: string,
+  alternative = 'pass --config <path>',
+  nestedHint?: (file: string) => string,
+): ConfigurationError {
   const root = path.resolve(cwd);
   const lookalike = CONFIG_LOOKALIKES.find((name) => existsSync(path.join(root, name)));
   const names = `${CONFIG_NAMES.slice(0, -1).join(', ')}, or ${CONFIG_NAMES.at(-1)}`;
@@ -118,9 +117,8 @@ export function missingConfigError(cwd: string, alternative = DEFAULT_MISSING_CO
   const nested = findChildConfig(root);
   if (nested !== undefined) {
     const how =
-      alternative === DEFAULT_MISSING_CONFIG_ALTERNATIVE
-        ? `run from ${shellArg(path.posix.dirname(nested))}, or pass --config ${shellArg(nested)}`
-        : alternative;
+      nestedHint?.(nested) ??
+      `run from ${shellArgument(path.posix.dirname(nested))}, or pass --config ${shellArgument(nested)}`;
     return new ConfigurationError('CONFIG_NOT_FOUND', `${searched}; found ${nested}: ${how}`);
   }
   return new ConfigurationError('CONFIG_NOT_FOUND', `${searched}; run e2e init to create one, or ${alternative}`);

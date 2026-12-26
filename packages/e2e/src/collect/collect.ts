@@ -123,8 +123,10 @@ const E2E_SUFFIXES = [
   '*.e2e.tsx',
 ];
 
-function findNearMissTestFiles(projectRoot: string, patterns: readonly string[]): string[] {
-  const { include, exclude } = compileGlobList(patterns);
+function findNearMissTestFiles(projectRoot: string, patternLists: readonly (readonly string[])[]): string[] {
+  const compiled = patternLists.map((patterns) => compileGlobList(patterns));
+  const include = compiled.flatMap((entry) => entry.include);
+  const exclude = compiled.flatMap((entry) => entry.exclude);
   const prefixes = new Set(
     include.map((glob) => {
       const literal = literalPrefix(glob);
@@ -137,9 +139,9 @@ function findNearMissTestFiles(projectRoot: string, patterns: readonly string[])
   );
   const elsewhere = E2E_SUFFIXES.map((suffix) => `**/${suffix}`);
   const candidates = [...new Set([...scoped, ...elsewhere])];
-  return discoverFiles(projectRoot, [...candidates, '!**/dist/**', '!**/build/**']).filter(
-    (file) => ![...include, ...exclude].some((glob) => matchesGlob(glob, file)),
-  );
+  return discoverFiles(projectRoot, [...candidates, '!**/dist/**', '!**/build/**'])
+    .filter((file) => ![...include, ...exclude].some((glob) => matchesGlob(glob, file)))
+    .toSorted(compareCodePoints);
 }
 
 interface TargetScope {
@@ -513,7 +515,7 @@ export async function collect(
     tests: files.flatMap((file) => file.tests),
     nearMisses:
       discovered.length === 0
-        ? [...new Set(targetGlobLists(config.targets).flatMap((list) => findNearMissTestFiles(config.projectRoot, list.tests)))].toSorted(compareCodePoints)
+        ? findNearMissTestFiles(config.projectRoot, targetGlobLists(config.targets).map((list) => list.tests))
         : [],
     unmatchedPositionals: unmatched,
     uncollected,

@@ -307,14 +307,9 @@ async function loginCredential(provider: ProviderId, env: NodeJS.ProcessEnv): Pr
     if ((await defaultCredentialStore(env).get(provider)) !== undefined) return { ok: true, message: `the stored ${provider} login is present` };
     return { ok: false, message: `no stored ${provider} login: ${loginHint(provider)}` };
   } catch (cause) {
-    const fromEnv = env['E2E_OAUTH_CREDENTIALS'];
-    const remedy =
-      fromEnv !== undefined && fromEnv !== ''
-        ? 'fix or unset E2E_OAUTH_CREDENTIALS, then sign in again'
-        : `repair or remove the credentials file, then ${loginHint(provider)}`;
     return {
       ok: false,
-      message: `the ${provider} login could not be read: ${cause instanceof Error ? cause.message : String(cause)}; ${remedy}`,
+      message: `the ${provider} login could not be read: ${cause instanceof Error ? cause.message : String(cause)}; repair or remove the credentials file, then ${loginHint(provider)}`,
     };
   }
 }

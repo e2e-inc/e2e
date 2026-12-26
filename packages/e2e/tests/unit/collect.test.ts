@@ -340,4 +340,23 @@ describe('near-miss and unmatched positional diagnostics', () => {
       project.cleanup();
     }
   });
+
+  it('keeps files excluded by one target out of near-miss discovery across other targets', async () => {
+    const project = createProject({ 'a/wip/checkout.e2e.ts': '' });
+    try {
+      const resolved = resolveConfig(
+        {
+          targets: [
+            { name: 'a', engine: stubEngine('web'), tests: ['a/**/*.e2e.ts', '!a/wip/**'] },
+            { name: 'b', engine: stubEngine('web'), tests: ['b/**/*.e2e.ts'] },
+          ],
+        },
+        { projectRoot: project.dir },
+      );
+      const empty = await collect(resolved);
+      expect(empty.nearMisses).toEqual([]);
+    } finally {
+      project.cleanup();
+    }
+  });
 });

@@ -87,7 +87,7 @@ function moduleErrorHint(message: string, cause: unknown, importer: string): str
     const missing = /Cannot find (?:package|module) '([^']+)'/.exec(message)?.[1];
     if (missing?.startsWith('#') === true) return packageImportHint(typeof specifier === 'string' ? specifier : missing, importer);
     if (missing !== undefined && /^[@~](?:\/|$)/.test(missing)) {
-      return `${missing} looks like a path alias: map it under "compilerOptions.paths" in tsconfig.json, or use a relative import`;
+      return `${missing} looks like a tsconfig path alias: e2e applies "compilerOptions.paths" to TypeScript/JSX files only; check the mapping and that the target file exists, or use a relative import`;
     }
     if (missing !== undefined && !missing.startsWith('.') && !path.isAbsolute(missing)) {
       return missingPackageHint(packageNameOf(missing), importer);
@@ -98,14 +98,11 @@ function moduleErrorHint(message: string, cause: unknown, importer: string): str
     const match = /Package subpath '([^']+)' is not defined by "exports" in (.+?package\.json)/.exec(message);
     return match === null ? '' : subpathHint(match[1]!, match[2]!);
   }
-  if (code === 'ERR_IMPORT_ATTRIBUTE_MISSING') {
-    return 'add `with { type: \'json\' }` to the JSON import, e.g. `import data from \'./file.json\' with { type: \'json\' }`';
-  }
   if (code === 'ERR_UNSUPPORTED_DIR_IMPORT') {
     return 'import a file directly (such as `./dir/index.ts`) instead of the directory';
   }
   if (code === 'ERR_UNSUPPORTED_ESM_URL_SCHEME') {
-    if (process.platform === 'win32' || /Received protocol '[a-z]:'/i.test(message)) {
+    if (/Received protocol '[a-z]:'/i.test(message)) {
       return 'on Windows, convert file paths with `pathToFileURL(filePath).href` from `node:url` before calling `import()`';
     }
     return '';

@@ -47,7 +47,7 @@ describe('explainModuleError', () => {
     for (const alias of ['~', '@/lib']) {
       const missing = nodeError('ERR_MODULE_NOT_FOUND', `Cannot find package '${alias}' imported from ${importer}`);
       const explained = explainModuleError(missing, importer);
-      expect(explained).toContain('"compilerOptions.paths" in tsconfig.json');
+      expect(explained).toContain('"compilerOptions.paths" to TypeScript/JSX files only');
       expect(explained).not.toContain('npm install');
     }
   });
@@ -57,15 +57,13 @@ describe('explainModuleError', () => {
     [new ReferenceError('require is not defined in ES module scope'), 'import ... from'],
     [new ReferenceError('__dirname is not defined in ES module scope'), 'import.meta.dirname'],
     [new SyntaxError('Cannot use import statement outside a module'), '"type": "module"'],
-    [nodeError('ERR_IMPORT_ATTRIBUTE_MISSING', 'Module "./data.json" needs an import attribute of "type: json"'), "with { type: 'json' }"],
     [nodeError('ERR_UNSUPPORTED_DIR_IMPORT', "Directory import './helpers' is not supported"), './dir/index.ts'],
     [nodeError('ERR_UNSUPPORTED_ESM_URL_SCHEME', "Only URLs with a scheme in: file, data, and node are supported. Received protocol 'c:'"), 'pathToFileURL'],
   ])('adds an actionable ESM fix for %s', (cause, expected) => {
     expect(explainModuleError(cause, importer)).toContain(expected);
   });
 
-  it('omits Windows pathToFileURL advice for non-drive URL schemes on POSIX', () => {
-    if (process.platform === 'win32') return;
+  it('omits Windows pathToFileURL advice for non-drive URL schemes', () => {
     const httpsImport = nodeError('ERR_UNSUPPORTED_ESM_URL_SCHEME', "Only URLs with a scheme in: file, data, and node are supported. Received protocol 'https:'");
     expect(explainModuleError(httpsImport, importer)).toBe(httpsImport.message);
   });

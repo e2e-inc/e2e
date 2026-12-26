@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { discoverConfig, missingConfigError } from '../../src/config/load.ts';
+import { sessionHints } from '../../src/session-tools/surface.ts';
 import { digestTargets } from '../../src/config/targets.ts';
 import { isCiMode, resolveProjectConfig, type CliOverrides } from '../../src/config/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
@@ -1248,15 +1249,24 @@ describe('discoverConfig', () => {
         code: 'CONFIG_NOT_FOUND',
         message: expect.stringContaining('found apps/web/e2e.config.ts: run from apps/web, or pass --config apps/web/e2e.config.ts'),
       });
-      expect(missingConfigError(root, 'pass config in open_session')).toMatchObject({
+      const mcp = sessionHints('mcp');
+      expect(missingConfigError(root, mcp.missingConfigHint, mcp.nestedConfigHint)).toMatchObject({
         code: 'CONFIG_NOT_FOUND',
-        message: expect.stringContaining('found apps/web/e2e.config.ts: pass config in open_session'),
+        message: expect.stringContaining('found apps/web/e2e.config.ts: pass config: "apps/web/e2e.config.ts" to open_session'),
+      });
+      const cliSession = sessionHints('cli');
+      expect(missingConfigError(root, cliSession.missingConfigHint, cliSession.nestedConfigHint)).toMatchObject({
+        code: 'CONFIG_NOT_FOUND',
+        message: expect.stringContaining('found apps/web/e2e.config.ts: run from apps/web, or pass --config apps/web/e2e.config.ts to e2e session open'),
       });
     });
-    inTree(['.git/', 'apps/my app/e2e.config.ts'], (root) => {
+    inTree(['.git/', 'apps/client(web)/e2e.config.ts'], (root) => {
+      const quoted = (value: string) => (os.platform() === 'win32' ? `"${value}"` : `'${value}'`);
       expect(missingConfigError(root)).toMatchObject({
         code: 'CONFIG_NOT_FOUND',
-        message: expect.stringContaining('found apps/my app/e2e.config.ts: run from "apps/my app", or pass --config "apps/my app/e2e.config.ts"'),
+        message: expect.stringContaining(
+          `found apps/client(web)/e2e.config.ts: run from ${quoted('apps/client(web)')}, or pass --config ${quoted('apps/client(web)/e2e.config.ts')}`,
+        ),
       });
     });
   });

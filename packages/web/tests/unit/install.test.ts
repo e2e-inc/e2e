@@ -212,9 +212,21 @@ describe('installBrowsers', () => {
     ['locked cache', Object.assign(new Error('operation not permitted'), { code: 'EPERM' }), 'check write permissions'],
     ['network error without proxy', new Error('getaddrinfo ENOTFOUND'), 'E2E_DOWNLOAD_HOST'],
   ])('adds a targeted fix for %s failures', async (_label, cause, expected) => {
-    retryAtOnce();
-    serve(() => { throw new TypeError('fetch failed', { cause }); });
-    await expect(installBrowsers(['chromium'], context())).rejects.toMatchObject({
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let onAttempt: (() => void) | undefined;
+    const nextAttempt = () => new Promise<void>((resolve) => { onAttempt = resolve; });
+    serve(() => {
+      onAttempt?.();
+      throw new TypeError('fetch failed', { cause });
+    });
+    const first = nextAttempt();
+    const result = installBrowsers(['chromium'], context()).catch((error: unknown) => error);
+    await first;
+    const second = nextAttempt();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await second;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await result).toMatchObject({
       code: 'BROWSER_INSTALL_FAILED',
       message: expect.stringContaining(expected),
     });
