@@ -237,8 +237,10 @@ impl Launcher {
         if let Some(keeper) = self.saved(udid).and_then(|saved| saved.keeper).filter(|keeper| is_xcodebuild(*keeper, call)) {
             tool::end_group(keeper);
         }
+        // The probes above answer without what they could not ask in time.
+        call.check()?;
         let mut keeper = self.keep(udid, artifact, &environment(port, &link.token, !cabled))?;
-        let log = || std::fs::read_to_string(self.file(udid, "log")).unwrap_or_default();
+        let log = || String::from_utf8_lossy(&std::fs::read(self.file(udid, "log")).unwrap_or_default()).into_owned();
         let ready = wait_until_ready(&link, Duration::from_secs(120), call, || {
             keeper.try_wait().ok().flatten().map(|_| DriverFailure::engine(format!("{}: xcodebuild could not start the XCTest runner", call.label())))
         });
