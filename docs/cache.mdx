@@ -498,8 +498,9 @@ This catches a control that keeps its ID when a different document opens.
 Without a stable ID, e2e can use the control's role and name or visible text.
 When every card has a `Delete` button, the target also records its
 `position` among them. If the step names a text next to the button, as in
-`delete card Two`, the target lists the labels from that text to the button
-under `after` or `before`, with `null` for a label the step doesn't name.
+`delete card Two`, the target lists the labels from that text to the button,
+with `null` for a label the step doesn't name. Labels the button comes after
+go under `after`, labels it comes before go under `before`.
 Replay then stops when the cards change order instead of deleting another one.
 
 For later actions in a step, `onPath` records where the agent saw the

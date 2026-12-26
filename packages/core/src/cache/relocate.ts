@@ -420,9 +420,11 @@ export function describeNeighbors(
   nodes: ReadonlyMap<string, RedactedNode>,
   named: (text: string) => boolean,
 ): Beside {
-  const around = textsAround(twinsOf(node, within, nodes), nodes);
+  const twins = twinsOf(node, within, nodes);
+  if (twins.length < 2) return {};
+  const around = textsAround(twins, nodes);
   const mine = around.get(node.ref.id);
-  if (mine === undefined || around.size < 2) return {};
+  if (mine === undefined) return {};
   const label = collapseText(ownLabel(node) ?? '');
   const toFarthestNamed = (nearestFirst: readonly string[]) => {
     const told = nearestFirst.map((text) => (text !== label && named(text) ? text : null));
