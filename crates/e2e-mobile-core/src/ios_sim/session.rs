@@ -16,7 +16,7 @@ use super::worker::{Worker, change};
 use crate::call::{Call, CancelToken};
 use crate::driver::{Claim, MobileSession, OpenedSession};
 use crate::frames::Thumbnail;
-use crate::settle::{self, BoundsTracker, Placement, Seen};
+use crate::settle::{self, BoundsTracker, Placement, Reach, Seen};
 use crate::types::*;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -646,14 +646,15 @@ impl State {
             if turned {
                 return Err(DriverFailure::engine("the device turned"));
             }
-            if tree::drops_touches(&look.list) && started.elapsed() < TRANSITION {
-                return Ok(None);
-            }
+            let dropped = tree::drops_touches(&look.list) && started.elapsed() < TRANSITION;
             let tree = tree::read(&look.list, viewport, &ALL);
             let found = target.find(&tree.nodes);
             tap = found.map(|node| tree.taps[node.index as usize]);
             let seen = found.map(Seen::from);
             last = Some(look);
+            if dropped {
+                return Ok(seen.map(|seen| Seen { reach: Reach::Dropped, ..seen }));
+            }
             if seen.is_some() {
                 missing = None;
             } else if missing.get_or_insert_with(Instant::now).elapsed() >= GONE {

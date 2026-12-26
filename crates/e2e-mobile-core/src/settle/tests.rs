@@ -83,7 +83,11 @@ fn an_element_that_never_gets_in_place_fails_with_the_reason() {
 fn an_element_that_is_disabled_or_covered_is_waited_for_and_never_tapped() {
     let start = Instant::now();
     let shut = |reach| Some(Seen { rect: button(10.0), reach });
-    for (reach, why) in [(Reach::Disabled, "the element is disabled"), (Reach::Covered, "something covers the element")] {
+    for (reach, why) in [
+        (Reach::Disabled, "the element is disabled"),
+        (Reach::Covered, "something covers the element"),
+        (Reach::Dropped, "the app takes no touches while its screen changes"),
+    ] {
         assert_eq!(BoundsTracker::new(VIEWPORT).observe(shut(reach), start, start, true), Placement::Blocked(reach));
         let failure =
             wait_until_in_place(BoundsTracker::new(VIEWPORT), &call(Duration::from_millis(120)), || Ok(shut(reach))).expect_err("a tap would miss it");

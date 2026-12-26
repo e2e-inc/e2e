@@ -30,6 +30,8 @@ pub enum Reach {
     Open,
     Disabled,
     Covered,
+    /// The app drops every touch for now, as while a screen comes in.
+    Dropped,
 }
 
 /// One read of an element: where it is, and whether a tap there is one on it.
@@ -73,9 +75,9 @@ impl BoundsTracker {
     /// Takes the next read, which took from `began` to `ended`. Bounds are still once two reads `BOUNDS_GAP` apart agree, or after
     /// one read of a screen that `screen_still` says has settled. Pass `None` when the element was not there.
     pub fn observe(&mut self, seen: Option<Seen>, began: Instant, ended: Instant, screen_still: bool) -> Placement {
-        let Some(Seen { rect, reach }) = seen else {
+        let Some(Seen { rect, reach }) = seen.filter(|seen| seen.reach != Reach::Dropped) else {
             self.first = None;
-            return Placement::Moving;
+            return seen.map_or(Placement::Moving, |seen| Placement::Blocked(seen.reach));
         };
         let coasts = self.coasts_until.is_some_and(|end| began < end);
         let since = match self.first {
@@ -137,6 +139,7 @@ fn gave_up(failure: DriverFailure, seen: Option<Seen>, placement: Placement, cal
     let why = match placement {
         Placement::OutOfReach => "the element is off the screen",
         Placement::Blocked(Reach::Disabled) => "the element is disabled",
+        Placement::Blocked(Reach::Dropped) => "the app takes no touches while its screen changes",
         Placement::Blocked(_) => "something covers the element",
         Placement::Moving | Placement::Still(_) => "the element never stopped moving",
     };
