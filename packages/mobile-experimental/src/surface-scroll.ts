@@ -1,6 +1,6 @@
 import { EngineError, SCROLL_STEP, type EngineCall, type LocatorAction, type ScrollEdge, type ViewportSize } from '@e2e-dev/core/engine';
 import { cancelled } from './errors.ts';
-import { scrollBoxAt, scrollBoxBeside, scrollBoxOf, type ProjectedNode } from './nodes.ts';
+import { scrollBoxAt, scrollBoxOf, scrollerBeside, type ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
 import { bindNode, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature, showsEdge } from './scroll-to.ts';
@@ -104,7 +104,9 @@ export class SurfaceScroll {
       const [found] = scrolledTo(target, screen.index);
       if (found?.node.rect === undefined) return;
       const point = centreOf(found.node.rect);
-      const box = scrollBoxBeside(point, found);
+      const scroller = scrollerBeside(point, found);
+      if (scroller !== undefined && bindNode(scroller, screen).aim?.blocked === 'covered') return;
+      const box = scroller?.node.rect;
       const region = box === undefined ? undefined : above(clipTo(box, screen.viewport), screen.read.keyboardTop);
       if (region === undefined || region.width < 1 || region.height < 1) return;
       const offset = point.x - (region.x + region.width / 2);

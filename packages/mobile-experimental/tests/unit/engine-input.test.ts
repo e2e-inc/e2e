@@ -1746,6 +1746,11 @@ describe('deterministic actions', () => {
       await last.handle.perform!((await observed(last, 'Card')).ref, { kind: 'scrollIntoView' }, operation());
       expect(pans(last)).toEqual([drag]);
 
+      const covered = cardAt(340);
+      const behindSheet = await listHarness({ ...covered, nodes: covered.nodes.map((node) => (node.depth === 0 ? node : { ...node, hittable: false })) });
+      await behindSheet.handle.perform!((await observed(behindSheet, 'Card')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(behindSheet)).toEqual([]);
+
       for (const role of ['Table', 'android.widget.ScrollView', 'androidx.recyclerview.widget.RecyclerView']) {
         const vertical = await listHarness(cardAt(340, role));
         await vertical.handle.perform!((await observed(vertical, 'Card')).ref, { kind: 'scrollIntoView' }, operation());

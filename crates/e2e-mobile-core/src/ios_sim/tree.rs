@@ -672,7 +672,16 @@ fn hidden(elements: &[Element], at: usize, end: usize) -> (bool, bool) {
     let parts = &elements[at + 1..end];
     let indicator = parts.iter().find(|part| part.class == SCROLL_INDICATOR && part.depth == elements[at].depth + 1 && part.frame.height > part.frame.width);
     let mut outside = (false, false);
-    for part in parts.iter().filter(|part| part.class != SCROLL_INDICATOR && !part.frame.is_empty()) {
+    // What a scroller in this one has scrolled away says nothing against the indicator of this one.
+    let mut inner: Option<u32> = None;
+    let own = parts.iter().filter(|part| {
+        let is_own = indicator.is_none() || inner.is_none_or(|depth| part.depth <= depth);
+        if is_own {
+            inner = part.is_scroller().then_some(part.depth);
+        }
+        is_own
+    });
+    for part in own.filter(|part| part.class != SCROLL_INDICATOR && !part.frame.is_empty()) {
         // One that is beside the scroller belongs to a row that scrolls sideways.
         if part.frame.x < frame.x + frame.width && part.frame.x + part.frame.width > frame.x {
             outside.0 |= part.frame.y + part.frame.height <= frame.y + 1.0;
@@ -1413,6 +1422,9 @@ mod tests {
         let turned = |value: &str, y: f64| read([row(300.0), row(y), indicator("Vertical scroll bar, 3 pages", value)].concat());
         assert_eq!([turned("0%", 20.0), turned("40%", 20.0), turned("100%", 700.0)], [(true, false), (true, true), (false, true)]);
         assert_eq!([turned("0%", 700.0), turned("100%", 20.0)], [(false, true), (true, false)]);
+        // A list in the scroller keeps its own rows above both.
+        let inner = [el(3, SCROLL_VIEW, "inner", [0.0, 100.0, 390.0, 200.0]), el(4, BUTTON, "row", [0.0, 20.0, 390.0, 50.0])];
+        assert_eq!(read([inner.to_vec(), indicator("Vertical scroll bar, 3 pages", "0%")].concat()), (false, true));
         // The next card of a carousel is beside the screen, not below it.
         assert_eq!(read(vec![el(3, BUTTON, "card", [400.0, 700.0, 300.0, 50.0])]), (false, false));
     }

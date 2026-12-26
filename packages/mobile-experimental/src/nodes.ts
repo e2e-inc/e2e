@@ -508,10 +508,10 @@ export function scrollBoxOf(entry: ProjectedNode | undefined): (ScrollBox & { re
   return undefined;
 }
 
-export function scrollBoxBeside(point: Point, { parent }: ProjectedNode): Rect | undefined {
+export function scrollerBeside(point: Point, { parent }: ProjectedNode): ProjectedNode | undefined {
   for (let current = parent; current !== undefined; current = current.parent) {
     const box = scrollsSideways(current) ? scrollBox(current) : undefined;
-    if (box !== undefined && !contains(box, point) && contains(box, { ...point, x: box.x })) return box;
+    if (box !== undefined && !contains(box, point) && contains(box, { ...point, x: box.x })) return current;
   }
   return undefined;
 }
