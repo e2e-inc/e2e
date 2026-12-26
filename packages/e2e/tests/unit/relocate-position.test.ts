@@ -62,6 +62,8 @@ describe('texts the step names beside a twin', () => {
       { ref: { id: `m-${person}`, revision: 'r' }, role: 'heading', name: team, text: team },
       button(person, 'Delete'),
     ]);
+  const worded = (...people: (readonly [person: string, team: string])[]) =>
+    people.flatMap(([person, team]): SemanticNode[] => [shown(`m-${person}`, team), { ...button(person, 'Delete'), text: `Delete ${person}` }]);
   const tailed = (...files: (readonly [team: string, title: string])[]) =>
     files.flatMap(([team, title]) => [
       shown(`m-${team}`, team),
@@ -86,6 +88,8 @@ describe('texts the step names beside a twin', () => {
     expect(describeNeighbors(files.get('Engineering')!, undefined, files, (text) => text === 'Roadmap')).toEqual({});
     const labelled = screen(shown('t1', 'One'), button('p1', 'Pay'), shown('c1', 'Pay'), shown('t2', 'Two'), button('p2', 'Pay'));
     expect(describeNeighbors(labelled.get('p1')!, undefined, labelled, () => true)).toEqual({ after: ['One'], before: [null, 'Two'] });
+    const paid = screen(...['One', 'Two'].flatMap((title) => [shown(`t-${title}`, title), { ...button(title, 'Pay invoice'), text: 'Pay' }]));
+    expect(describeNeighbors(paid.get('One')!, undefined, paid, (text) => text !== 'Two')).toEqual({ after: ['One', 'Pay'] });
     const rows = screen(...[0, 1, 2].flatMap((row) => [shown(`s${row}`, 'Unpaid'), button(`p${row}`, 'Pay')]));
     expect(describeNeighbors(rows.get('p0')!, undefined, rows, () => true)).toEqual({});
     const long = 'x'.repeat(MAX_TRACE_DESCRIPTOR_CHARS + 1);
@@ -163,6 +167,12 @@ describe('texts the step names beside a twin', () => {
         names: ['Alice', 'Engineering'],
         beside: { after: ['Alice', 'Engineering'], before: [null, null, 'Engineering'] },
         later: linked(['Bob', 'Engineering'], ['Alice', 'Engineering'], ['Carla', 'Sales']),
+      },
+      {
+        cards: worded(['Alice', 'Engineering'], ['Bob', 'Engineering'], ['Carla', 'Sales']),
+        names: ['Delete Alice', 'Engineering'],
+        beside: { after: ['Engineering', 'Delete Alice'], before: ['Engineering'] },
+        later: worded(['Bob', 'Engineering'], ['Alice', 'Engineering'], ['Carla', 'Sales']),
       },
     ]) {
       const recording = screen(...cards);

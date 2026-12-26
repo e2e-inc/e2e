@@ -379,23 +379,25 @@ interface Sides {
 function textsAround(ids: readonly string[], nodes: ReadonlyMap<string, RedactedNode>): ReadonlyMap<string, Sides> {
   const twins = new Set(ids);
   const order: string[] = [];
+  const own: string[][] = [];
   const gaps: string[][] = [[]];
   for (const [id, node] of nodes) {
-    if (twins.has(id)) {
-      order.push(id);
-      gaps.push([]);
+    const shown = new Set(node.states?.hidden ? [] : [node.name, node.text].map((text) => collapseText(text ?? '')));
+    shown.delete('');
+    if (!twins.has(id)) {
+      gaps.at(-1)?.push(...shown);
       continue;
     }
-    if (node.states?.hidden) continue;
-    const shown = new Set([node.name, node.text].map((text) => collapseText(text ?? '')));
-    shown.delete('');
-    gaps.at(-1)?.push(...shown);
+    shown.delete(collapseText(ownLabel(node) ?? ''));
+    order.push(id);
+    own.push([...shown]);
+    gaps.push([]);
   }
   const [first = [], ...between] = gaps;
   const last = between.pop() ?? [];
   const reach = Math.max(MAX_TRACE_NEIGHBOR_TEXTS, ...between.map((gap) => gap.length));
   const reached = [first.slice(Math.max(0, first.length - reach)), ...between, last.slice(0, reach)];
-  return new Map(order.map((id, twin) => [id, { after: reached[twin] ?? [], before: reached[twin + 1] ?? [] }]));
+  return new Map(order.map((id, twin) => [id, { after: [...(reached[twin] ?? []), ...(own[twin] ?? [])], before: reached[twin + 1] ?? [] }]));
 }
 
 type Beside = Pick<Placement, 'after' | 'before'>;
