@@ -312,8 +312,8 @@ bunx e2e run --no-cache
 A recording is marked `truncated` if a step took more than 50 actions, typed
 a string longer than 4,096 characters (or a registered secret directly),
 interacted with a control that had no usable description, or acted inside a
-container whose identifying label exceeds 300 characters or includes a
-secret the run learned after reading the screen.
+container whose identifying label includes a secret the run learned after
+reading the screen.
 
 If the engine cuts off the accessibility tree, e2e skips recording the
 step. The missing part could hide a duplicate target or an error alert.
@@ -495,6 +495,8 @@ A button in the same row can carry the title, so a change to a sibling
 button's label can also cause a miss. For a region or group, replay checks
 the heading or, for a named container without a heading, its first text label.
 This catches a control that keeps its ID when a different document opens.
+A label longer than 300 characters is stored cut, with a short hash of the
+whole label, so a change anywhere in it is still a miss.
 Without a stable ID, e2e can use the control's role and name or visible text.
 
 For later actions in a step, `onPath` records where the agent saw the

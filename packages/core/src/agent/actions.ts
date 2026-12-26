@@ -1,6 +1,6 @@
 import type { ParamTemplate } from '../cache/template.ts';
 import type { ViewportPoint, ViewportSize } from '../engine/surface.ts';
-import { enclosingRow, firstLeafText, ownLabel, rowLabel, rowTitle, sectionHeading } from './container-label.ts';
+import { boundKey, enclosingRow, firstLeafText, ownLabel, rowLabel, rowTitle, sectionHeading, withinParts } from './container-label.ts';
 import { redactNode, type NodeRedaction, type RedactedNode } from './observation.ts';
 import { normalizeReading } from './reading.ts';
 import {
@@ -204,7 +204,7 @@ export function describeAction(action: RecordableAction, redaction: NodeRedactio
     const parent = place?.idScope?.withinTestId;
     if (parent !== undefined && redaction.redact(parent) !== parent) return true;
     return place?.within !== undefined && redaction.redact(place.within) !== place.within;
-  }) || [recorded, drop].some((end) => end?.within !== undefined && end.within.length > MAX_TRACE_DESCRIPTOR_CHARS);
+  });
   const where = describeForSummary(target);
   const safe = (value: string) => quote(redaction.redact(sanitizeText(value)));
   const prose = (() => {
@@ -305,7 +305,7 @@ function describePlaced(placement: ActionEnd | undefined, redaction: NodeRedacti
   if (described === undefined) return undefined;
   return {
     ...described,
-    ...(placement.within === undefined ? {} : { within: redaction.redact(placement.within) }),
+    ...(placement.within === undefined ? {} : { within: boundKey(redaction.redact(placement.within)) }),
     ...(placement.position === undefined ? {} : { position: placement.position }),
     ...(placement.twinsWithoutTestId === undefined ? {} : { twinsWithoutTestId: placement.twinsWithoutTestId }),
     ...(placement.countedOnEarlierLook === undefined ? {} : { countedOnEarlierLook: placement.countedOnEarlierLook }),
@@ -340,7 +340,7 @@ export function describeTarget(node: RedactedNode): TraceTargetDescriptor | unde
 
 function describeForSummary(target: TraceTargetDescriptor | undefined): string {
   const where = target === undefined ? 'the screen' : targetLabel(target);
-  const placed = target?.within === undefined ? where : `${where} in ${JSON.stringify(bound(target.within, 40))}`;
+  const placed = target?.within === undefined ? where : `${where} in ${quote(withinParts(target.within).at(-1) ?? target.within)}`;
   return target?.position === undefined
     ? placed
     : `${placed} (${target.position.index + 1} of ${target.position.of})`;

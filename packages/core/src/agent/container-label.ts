@@ -1,7 +1,13 @@
-import { collapseText } from '../internal/text.ts';
+import { MAX_TRACE_DESCRIPTOR_CHARS } from '../cache/trace.ts';
+import { sha256Hex } from '../internal/ids.ts';
+import { bound, collapseText } from '../internal/text.ts';
 import type { RedactedNode } from './observation.ts';
 
 const MAX_ROW_BUTTONS = 6;
+
+const LABEL_DIGEST_CHARS = 16;
+
+const READABLE_LABEL_CHARS = 40;
 
 const COUNTER =
   /(?<![\p{L}\p{N}])\d+(?:[.,]\d+)?[KMB](?![\p{L}\p{N}])|[([][+-]?\d+(?:[.,]\d+)?[KMB]?[)\]]|^[+-]?\d+(?:[.,]\d+)?[KMB]?\+?$|^\d+(?:[.,]\d+)?[KMB]?\+?\s+\p{L}|\b(?:likes?|unlike|loves?|hearts?|upvotes?|downvotes?|votes?|stars?|unstar|bookmarks?|saves?|shares?|reposts?|retweets?|comments?|replies|views?|watch(?:ers?)?|follow(?:ers?)?|claps?|react(?:ions?)?|show|hide|load|more|unread|notifications?|items?)\s+\d+(?:[.,]\d+)?[KMB]?\+?\b/iu;
@@ -14,6 +20,32 @@ export function withinParts(within: string): readonly string[] {
   } catch {
     return [within];
   }
+}
+
+function cutLabel(label: string, cap: number): string {
+  if (label.length <= cap) return label;
+  return `${bound(label, cap - LABEL_DIGEST_CHARS)}${sha256Hex(label).slice(0, LABEL_DIGEST_CHARS)}`;
+}
+
+function cutParts(parts: readonly string[], kept: number): string {
+  const floor = kept + LABEL_DIGEST_CHARS;
+  let cap = MAX_TRACE_DESCRIPTOR_CHARS;
+  for (;;) {
+    const joined = JSON.stringify(parts.map((part) => cutLabel(part, cap)));
+    const excess = joined.length - MAX_TRACE_DESCRIPTOR_CHARS;
+    if (excess <= 0 || cap === floor) return joined;
+    cap = Math.max(floor, cap - Math.ceil(excess / parts.length));
+  }
+}
+
+export function boundKey(key: string): string {
+  if (key.length <= MAX_TRACE_DESCRIPTOR_CHARS) return key;
+  const parts = withinParts(key);
+  const last = parts.at(-1);
+  if (parts.length === 1 || last === undefined) return cutLabel(key, MAX_TRACE_DESCRIPTOR_CHARS);
+  const each = cutParts(parts, READABLE_LABEL_CHARS);
+  if (each.length <= MAX_TRACE_DESCRIPTOR_CHARS) return each;
+  return cutParts([cutLabel(key, 1 + LABEL_DIGEST_CHARS), last], 1);
 }
 
 function firstLeaf(node: RedactedNode, skipButtons: boolean, except?: string): RedactedNode | undefined {

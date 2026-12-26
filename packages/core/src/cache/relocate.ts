@@ -1,4 +1,4 @@
-import { enclosingRow, resultScopeLabel, sectionHeading } from '../agent/container-label.ts';
+import { boundKey, enclosingRow, resultScopeLabel, sectionHeading } from '../agent/container-label.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import { containerKey, describeTarget, parentsOf, type Placement } from '../agent/actions.ts';
 import type { TracePosition, TraceTargetDescriptor } from './trace.ts';
@@ -282,16 +282,22 @@ function matchingIds(
   return { ids: [] };
 }
 
+function boundContainerKey(id: string, nodes: ReadonlyMap<string, RedactedNode>, parents: ReadonlyMap<string, string>): string | undefined {
+  const key = containerKey(id, nodes, parents);
+  return key === undefined ? undefined : boundKey(key);
+}
+
 function tierMatches(tier: DescriptorTier, nodes: ReadonlyMap<string, RedactedNode>, within: string | undefined): string[] {
   const candidates = describeNodes(nodes);
   let parents: ReadonlyMap<string, string> | undefined;
   const recorded = tier.descriptor;
+  const key = within === undefined ? undefined : boundKey(within);
   if (isWrappedButton(recorded)) {
     const wrappers = [...nodes.values()].filter((node) => node.testId === recorded.withinTestId);
     const child = wrappers.length === 1 ? wrappers[0]?.children?.[0] : undefined;
     parents = parentsOf(nodes);
     if (!child || wrapperId(child, nodes, parents) !== recorded.withinTestId) return [];
-    if (within !== undefined && containerKey(child.ref.id, nodes, parents) !== within) return [];
+    if (key !== undefined && boundContainerKey(child.ref.id, nodes, parents) !== key) return [];
     return [child.ref.id];
   }
   const equal = isAnonymous(recorded) ? fieldsIdentical : fieldsEqual;
@@ -311,9 +317,9 @@ function tierMatches(tier: DescriptorTier, nodes: ReadonlyMap<string, RedactedNo
       while (id !== undefined && id !== parent) id = parents.get(id);
       if (id === undefined) return false;
     }
-    if (within === undefined) return true;
+    if (key === undefined) return true;
     parents ??= parentsOf(nodes);
-    return containerKey(candidate.id, nodes, parents) === within;
+    return boundContainerKey(candidate.id, nodes, parents) === key;
   });
   if (byId && matches.length === 1 && !fieldsEqual(recorded, matches[0]!.descriptor, fields)) return [];
   return matches.map((candidate) => candidate.id);
