@@ -57,6 +57,12 @@ fn picked(shown: impl Iterator<Item = char>, text: impl Iterator<Item = char>, s
     Some(changed)
 }
 
+/// Whether both are one number with a fraction, which an app may write with more zeros: `1.00` for `1.0`.
+fn is_padded(shown: &str, text: &str) -> bool {
+    let number = |text: &str| text.trim_start_matches(|char: char| !char.is_ascii_digit()).parse::<f64>().ok();
+    text.contains('.') && number(text).is_some_and(|text| number(shown) == Some(text))
+}
+
 /// Whether a field still has its old text next to the new one or around it, so that nothing was selected.
 fn keeps_old(shown: &str, old: &str, text: &str) -> bool {
     let is_typed = |rest: &str| picked(rest.chars(), text.chars(), |shown, typed| shown == typed || shown == without_shift(typed)).is_some();
@@ -73,9 +79,8 @@ pub fn kept<'a>(shown: &str, old: &str, text: &'a str) -> Kept<'a> {
     if !old.is_empty() && shown == old {
         return Kept::Old;
     }
-    // Keys that came late were taken for lost and typed again, so the end of the text is there twice. An app can also write
-    // `1.0` as `1.00`.
-    let is_doubled = shown.strip_prefix(text).is_some_and(|rest| text.ends_with(rest));
+    // Keys that came late were taken for lost and typed again, so the end of the text is there twice.
+    let is_doubled = shown.strip_prefix(text).is_some_and(|rest| text.ends_with(rest)) && !is_padded(shown, text);
     if is_doubled || keeps_old(shown, old, text) {
         return Kept::Unsure;
     }
@@ -190,10 +195,12 @@ mod tests {
 
     #[test]
     fn keys_that_were_typed_twice_are_not_taken_for_what_an_app_adds() {
-        for (shown, text) in [("say \"hi\" nowhi\" now", "say \"hi\" now"), ("abcc", "abc"), ("1.00", "1.0")] {
+        for (shown, text) in [("say \"hi\" nowhi\" now", "say \"hi\" now"), ("abcc", "abc"), ("100", "10"), ("1.2.00", "1.2.0")] {
             assert_eq!(kept(shown, "", text), Kept::Unsure, "{shown} of {text}");
         }
-        assert_eq!(kept("12 kg", "", "12"), Kept::Whole);
+        for (shown, text) in [("12 kg", "12"), ("1.00", "1.0"), ("$1.50", "$1.5")] {
+            assert_eq!(kept(shown, "", text), Kept::Whole, "{shown} of {text}");
+        }
     }
 
     #[test]
