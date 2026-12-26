@@ -49,6 +49,7 @@ describe('snapshot projection', () => {
     const { index } = project(SETTINGS_NODES);
     const byName = (name: string) => index.find((entry) => entry.node.name === name)!.node;
     expect(byName('Airplane Mode').states).toEqual({ checked: false });
+    expect(project([{ role: 'Switch', label: 'Brightness', value: '50%' }]).index[0]?.node.states?.checked).toBeUndefined();
     expect(byName('About').text).toBe('About');
     expect(byName('Search').value).toBe('wifi');
     const secure = byName('Password');

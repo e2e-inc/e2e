@@ -1092,6 +1092,33 @@ describe('deterministic actions', () => {
     expect(h.fake.of('tap')).toHaveLength(presses);
   });
 
+  it('does not tap when a native button becomes a tab during relocation', async () => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [...SETTINGS_NODES, { depth: 1, role: 'button', label: 'Chat' }],
+    }));
+    const chat = await observed(h, 'Chat');
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        ...SETTINGS_NODES,
+        { depth: 1, role: 'tab-bar' },
+        { depth: 2, role: 'button', label: 'Chat' },
+        { depth: 2, role: 'button', label: 'Orders' },
+      ],
+    }));
+    const presses = h.fake.of('tap').length;
+    await expect(h.handle.perform!(chat.ref, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    expect(h.fake.of('tap')).toHaveLength(presses);
+
+    await h.handle.perform!((await observed(h, 'Chat')).ref, { kind: 'tap' }, test());
+    expect(h.fake.tapped().at(-1)).toBe('Chat');
+  });
+
   it.each(
     [['tap', 'measured'], ['fill', 'measured'], ['type', 'measured'], ['focused character', 'measured'], ['tap', 'tree']] as const,
   )('reobserves after %s when %s keyboard state changes before the control moves', async (action, signal) => {
