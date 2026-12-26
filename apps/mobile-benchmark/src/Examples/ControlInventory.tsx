@@ -20,6 +20,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import { shakeLab } from "../../modules/shake-lab";
 
 const SECTIONS = ["Fields", "Toggles", "Gestures", "Device", "Chat"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -437,7 +438,13 @@ function DeviceSection() {
   const [location, setLocation] = useState("location: not read");
   const [biometrics, setBiometrics] = useState("biometrics: idle");
   const [token, setToken] = useState(() => SecureStore.getItem(TOKEN_KEY));
+  const [shakes, setShakes] = useState(0);
   const readRef = useRef(0);
+
+  useEffect(() => {
+    const subscription = shakeLab?.addListener("onShake", () => setShakes((count) => count + 1));
+    return () => subscription?.remove();
+  }, []);
 
   const saveToken = () => {
     SecureStore.setItem(TOKEN_KEY, "saved");
@@ -509,6 +516,11 @@ function DeviceSection() {
       <Text testID="token-status" style={styles.status}>
         token: {token ?? "none"}
       </Text>
+      {Platform.OS === "ios" ? (
+        <Text testID="shake-count" style={styles.status}>
+          shakes: {shakeLab ? shakes : "rebuild the app to include ShakeLab"}
+        </Text>
+      ) : null}
     </View>
   );
 }

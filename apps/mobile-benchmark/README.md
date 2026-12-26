@@ -28,6 +28,8 @@ from the directory it runs in.
   (`e2e-benchmark://login-form`) opens a scenario directly.
 - `modules/apple-pay-lab`: the local Expo module (PassKit, iOS only) behind
   the two Apple Pay scenarios.
+- `modules/shake-lab`: the local Expo module (UIKit, iOS only) behind Control
+  Inventory's shake count.
 - `e2e.config.ts` + `tests/`: the deterministic suite, locators only.
 - `e2e.agent.config.ts` + `tests-agent/`: the agentic suite, derived from the
   deterministic config. One `agent.act` per scenario (Control Inventory,
