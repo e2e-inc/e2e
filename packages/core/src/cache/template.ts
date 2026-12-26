@@ -1,11 +1,11 @@
 import { readChecks } from './checks.ts';
+import { routeLiterals } from './route.ts';
 import { withinParts } from '../agent/container-label.ts';
 import { hasWord } from '../agent/reading.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
 import { normalizeText } from '../internal/text.ts';
 import type { JsonValue } from '../types.ts';
-import { routeLiterals } from './route.ts';
 import { each, MAX_TRACE_INPUT_CHARS, type ActionTrace } from './trace.ts';
 
 export interface ParamTemplate {
