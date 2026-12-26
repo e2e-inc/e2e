@@ -40,6 +40,13 @@ const COAST: Duration = Duration::from_millis(3000);
 /// 650 ms.
 const SPRINGS_BACK: Duration = Duration::from_millis(1000);
 
+/// How long a status bar that was set has to draw nothing to be done. It moves its icons in for up to 820 ms, with pauses of
+/// up to 96 ms.
+const STATUS_BAR_QUIET: Duration = Duration::from_millis(200);
+
+/// How long a screenshot waits for that. A spinner in the app never lets the screen go quiet.
+const STATUS_BAR_LIMIT: Duration = Duration::from_millis(1500);
+
 /// How long an app may take to answer when nothing holds it up.
 const AT_ONCE: Duration = Duration::from_millis(50);
 
@@ -508,7 +515,7 @@ impl State {
             let shown = self
                 .device
                 .set_status_bar()
-                .and_then(|()| self.until(Duration::from_millis(500), call, |state, _| Ok(state.screen.frames() > before && state.screen.quiet_for() > POLL)));
+                .and_then(|()| self.until(STATUS_BAR_LIMIT, call, |state, _| Ok(shows_status_bar(state.screen.frames() - before, state.screen.quiet_for()))));
             let frame = shown.and_then(|_| self.screen.frame());
             self.device.clear_status_bar()?;
             frame?
@@ -1525,10 +1532,26 @@ fn shares_network() -> DriverFailure {
     DriverFailure::unsupported("an iOS simulator shares this Mac's network, which it cannot turn off")
 }
 
+/// Whether a status bar is on the screen as it was set, `frames` after that and when nothing was drawn for `quiet`.
+fn shows_status_bar(frames: u64, quiet: Duration) -> bool {
+    frames > 0 && quiet >= STATUS_BAR_QUIET
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_status_bar_is_shown_once_its_icons_are_in_place() {
+        // The last frames an iPad drew after its status bar was set, in ms. One taken at the first pause was not yet the final one.
+        let drawn = [583u32, 596, 627, 645, 666, 762];
+        let shown = (0..).find(|now| {
+            let before: Vec<u32> = drawn.into_iter().filter(|at| at <= now).collect();
+            shows_status_bar(before.len() as u64, ms(now - before.last().unwrap_or(&0)))
+        });
+        assert!(shown.is_some_and(|shown| shown > 762 && ms(shown) < STATUS_BAR_LIMIT), "{shown:?}");
+    }
 
     #[test]
     fn shift_needs_a_hardware_keyboard_before_ios_27() {
