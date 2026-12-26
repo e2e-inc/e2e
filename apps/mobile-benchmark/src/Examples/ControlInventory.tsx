@@ -435,6 +435,7 @@ function connectionLabel(connected: boolean | undefined): string {
 function DeviceSection() {
   const network = useNetworkState();
   const [location, setLocation] = useState("location: not read");
+  const [fixTime, setFixTime] = useState("fix time: none");
   const [biometrics, setBiometrics] = useState("biometrics: idle");
   const [token, setToken] = useState(() => SecureStore.getItem(TOKEN_KEY));
   const readRef = useRef(0);
@@ -450,6 +451,7 @@ function DeviceSection() {
     const report = (text: string) => {
       if (readRef.current === read) setLocation(text);
     };
+    setFixTime("fix time: none");
     report("location: reading");
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
@@ -458,6 +460,7 @@ function DeviceSection() {
         return;
       }
       const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest, mayShowUserSettingsDialog: false });
+      if (readRef.current === read) setFixTime(`fix time: ${Math.round(position.timestamp)} (read ${read})`);
       report(`location: ${position.coords.latitude.toFixed(4)}, ${position.coords.longitude.toFixed(4)}`);
     } catch (error) {
       report(`location: unavailable (${error instanceof Error ? error.message : String(error)})`);
@@ -499,6 +502,9 @@ function DeviceSection() {
       </View>
       <Text testID="location-status" style={styles.status}>
         {location}
+      </Text>
+      <Text testID="location-fix-time" style={styles.status}>
+        {fixTime}
       </Text>
       <Text testID="biometrics-status" style={styles.status}>
         {biometrics}

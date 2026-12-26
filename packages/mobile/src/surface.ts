@@ -72,6 +72,8 @@ import { recordLease, travelledLease, type DeviceLease, type RecordingDeviceProv
 import { createLeaseStorageBackend, isValidAppId, MobileStateLifecycle, receiptDirectory } from './state/lifecycle.ts';
 import { clearIosAppGroups } from './state/ios.ts';
 import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
+import { listSessions, matchSession, type OpenSession } from './attach.ts';
+import { clearSimulatedLocation } from './simulator-location.ts';
 import {
   cancelled,
   contains,
@@ -832,9 +834,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       leaseId: binding.leaseId,
     };
     const deviceKind = typeof booted.kind === 'string' ? booted.kind : undefined;
-    const isRemoteDaemon = binding.client?.stateDir === undefined && !ambientDaemonIsLocal();
-    const hostPlatform = this.stateRunner?.hostPlatform ?? process.platform;
-    const unsupportedLocalIos = this.options.platform === 'ios' && (hostPlatform !== 'darwin' || deviceKind === 'device');
+    const unsupportedLocalIos = this.options.platform === 'ios' && (this.hostPlatform !== 'darwin' || deviceKind === 'device');
     if (storageProvider !== undefined && lease !== undefined) {
       this.stateLifecycle.attach(
         createLeaseStorageBackend({
@@ -847,7 +847,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         }),
         { slot },
       );
-    } else if (binding.daemon !== undefined || binding.leaseId !== undefined || isRemoteDaemon || unsupportedLocalIos) {
+    } else if (!this.isOnThisHost(binding) || unsupportedLocalIos) {
       this.stateLifecycle.attach(undefined, { slot });
     } else {
       this.stateLifecycle.attach(
@@ -962,6 +962,39 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       },
       signal,
     );
+  }
+
+  private get hostPlatform(): NodeJS.Platform {
+    return this.stateRunner?.hostPlatform ?? process.platform;
+  }
+
+  private isOnThisHost(binding: SlotBinding): boolean {
+    const isRemoteDaemon = binding.client?.stateDir === undefined && !ambientDaemonIsLocal();
+    return binding.daemon === undefined && binding.leaseId === undefined && !isRemoteDaemon;
+  }
+
+  async clearLocation(signal: AbortSignal): Promise<void> {
+    await this.track(this.stopLocation(signal));
+  }
+
+  private async stopLocation(signal: AbortSignal): Promise<void> {
+    const simulator = await this.localSimulator(signal);
+    if (simulator !== undefined) {
+      await raceAbort(() => this.track(clearSimulatedLocation(simulator.deviceId, simulator.simulatorSet, signal, this.stateRunner)), signal, 'context.clearLocation');
+      return;
+    }
+    await this.deviceCommand('context.clearLocation', (client) => client.settings.update({ ...this.selection(), setting: 'location', state: 'off' }), signal);
+  }
+
+  private async localSimulator(signal: AbortSignal): Promise<OpenSession | undefined> {
+    const session = this.driving?.session;
+    if (session === undefined || this.device === undefined) return undefined;
+    if (this.options.platform !== 'ios' || this.hostPlatform !== 'darwin' || !this.isOnThisHost(this.device)) return undefined;
+    const client = this.requireClient();
+    const open = await listSessions(client, signal).catch(() => []);
+    if (this.client !== client) throw invalidState('the handle has closed');
+    const found = matchSession(session, open);
+    return found?.kind === 'simulator' ? found : undefined;
   }
 
   private async restoreLocale(signal: AbortSignal): Promise<void> {

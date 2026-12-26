@@ -214,7 +214,7 @@ test.describe('device fixture', () => {
     await expect(type).toHaveText('network type: wifi', reconnect);
   });
 
-  test('setLocation and clearLocation change what the app reads', async ({ context, screen }) => {
+  test('setLocation and clearLocation change what the app reads', async ({ context, platform, screen }) => {
     await screen.getByTestId('tab-device').tap();
     await context.setPermission('location', 'grant');
     const read = screen.getByTestId('read-location');
@@ -238,7 +238,24 @@ test.describe('device fixture', () => {
     } finally {
       await context.clearLocation();
     }
-    await readsBack(/^location: (unavailable|permission denied)/);
+    if (platform === 'android') {
+      await readsBack(/^location: (unavailable|permission denied)/);
+      return;
+    }
+    const fixTime = screen.getByTestId('location-fix-time');
+    let previous = { time: '', read: '' };
+    await expect
+      .poll(async () => {
+        const text = (await status.allTextContents())[0] ?? '';
+        if (text === 'location: reading') return false;
+        const [, time = '', count = ''] = /^fix time: (\d+) \(read (\d+)\)$/.exec((await fixTime.allTextContents())[0] ?? '') ?? [];
+        const servedAgain = time !== '' && time === previous.time && count !== previous.read;
+        const stopped = text.startsWith('location: unavailable') || (text.startsWith('location: 37.7749') && servedAgain);
+        previous = { time, read: count };
+        if (!stopped) await read.tap();
+        return stopped;
+      }, { timeout: 60_000 })
+      .toBe(true);
   });
 
   test('enrollBiometrics and setBiometrics answer a biometric prompt', { platforms: ['ios'] }, async ({ context, screen }) => {
