@@ -46,6 +46,7 @@ pub mod kind {
     pub const TEXT_FIELD: u16 = ElementType::TextField as u16;
     pub const SECURE_TEXT_FIELD: u16 = ElementType::SecureTextField as u16;
     pub const TEXT_VIEW: u16 = ElementType::TextView as u16;
+    pub const DISCLOSURE_TRIANGLE: u16 = ElementType::DisclosureTriangle as u16;
     pub const CELL: u16 = ElementType::Cell as u16;
     pub const MAP: u16 = ElementType::Map as u16;
     pub const WEB_VIEW: u16 = ElementType::WebView as u16;
@@ -131,6 +132,8 @@ pub struct Element {
     pub address: String,
     /// The app is on the way from one view controller to another.
     pub in_transition: bool,
+    /// Whether the content it opens is open. Absent on one that opens none.
+    pub expanded: Option<bool>,
 }
 
 impl Element {
@@ -235,6 +238,8 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
         3..=8 if has(ALERT) => kind::ALERT,
         // A checkbox of a web page, which has no UIKit class. A toggle button of UIKit stays a button.
         kind::BUTTON if has(TOGGLE_BUTTON) && class == "NSObject" => SWITCH,
+        // The title in the header of a SwiftUI group takes the type of the group.
+        DISCLOSURE_TRIANGLE if has(STATIC_TEXT) && !has(BUTTON) => kind::STATIC_TEXT,
         0 if has(TEXT_ENTRY) && has(SECURE) => SECURE_TEXT_FIELD,
         0 => BY_TRAIT.iter().find(|(bit, _)| has(*bit)).map_or(OTHER, |(_, kind)| *kind),
         1..=8 => [APPLICATION, WINDOW, SHEET, DRAWER, GROUP, kind::ALERT, DIALOG, REMOTE][usize::from(automation) - 1],
@@ -396,6 +401,7 @@ pub fn read(elements: &[Element], viewport: ViewportSize, params: &SnapshotParam
             enabled,
             selected: element.has(trait_bit::SELECTED),
             checked: if element.toggles() { toggled(&element.value) } else { checked },
+            expanded: element.expanded.filter(|_| element.kind != STATIC_TEXT),
             focused: element.is_focused(),
             secure,
             hint_showing: element.shows_hint(),
@@ -828,6 +834,8 @@ mod tests {
         // `kAXLaunchIconTrait`, for which XCTest answers Icon as well.
         assert_eq!(name(element_kind(0, 1 << 22, "")), "Icon");
         assert_eq!(name(element_kind(22, 0, "")), "TabBar");
+        let group = |traits| name(element_kind(DISCLOSURE_TRIANGLE, traits, "UIResponder"));
+        assert_eq!([group(1), group(1 << 6)], ["DisclosureTriangle", "StaticText"], "a group, and the title in its header");
     }
 
     #[test]

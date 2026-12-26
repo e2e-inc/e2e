@@ -36,6 +36,8 @@ mod attribute {
     pub const TRAITS: i64 = 2004;
     pub const VALUE: i64 = 2006;
     pub const ACTIVATION_POINT: i64 = 2007;
+    /// A `UIAccessibilityExpandedStatus`, since iOS 18.
+    pub const EXPANDED: i64 = 2114;
     pub const CHILDREN: i64 = 5001;
     pub const BASE_TYPE: i64 = 5004;
     pub const IDENTIFIER: i64 = 5019;
@@ -45,7 +47,8 @@ mod attribute {
     /// Where the element is in the app's memory, which tells it from another that looks the same.
     pub const ADDRESS: i64 = 5046;
     pub const AUTOMATION_TYPE: i64 = 5058;
-    pub const ALL: [i64; 11] = [ADDRESS, AUTOMATION_TYPE, BASE_TYPE, LABEL, VALUE, IDENTIFIER, FRAME, ACTIVATION_POINT, TRAITS, PLACEHOLDER, IN_TRANSITION];
+    pub const ALL: [i64; 12] =
+        [ADDRESS, AUTOMATION_TYPE, BASE_TYPE, LABEL, VALUE, IDENTIFIER, FRAME, ACTIVATION_POINT, TRAITS, PLACEHOLDER, IN_TRANSITION, EXPANDED];
 }
 
 /// UIKit builds an element for every row of a table, on screen or not, so a very long list needs an end.
@@ -429,6 +432,11 @@ fn element(attributes: &Dict, depth: u32) -> Element {
         placeholder: read(attribute::PLACEHOLDER),
         address: read(attribute::ADDRESS),
         in_transition: get(attribute::IN_TRANSITION).is_some_and(|value| whole(&value) == 1),
+        expanded: match get(attribute::EXPANDED).map_or(0, |value| whole(&value)) {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        },
     }
 }
 

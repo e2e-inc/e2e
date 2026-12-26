@@ -126,7 +126,11 @@ rect: Rect, enabled: boolean, selected: boolean,
 /**
  * Absent on a control that cannot be checked.
  */
-checked?: Checked, focused: boolean,
+checked?: Checked,
+/**
+ * Whether what the control opens is open. Absent on one that opens nothing, or does not say.
+ */
+expanded?: boolean, focused: boolean,
 /**
  * A password field: its `value` is never read.
  */

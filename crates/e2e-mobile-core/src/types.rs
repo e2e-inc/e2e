@@ -284,6 +284,9 @@ pub struct RawNode {
     /// Absent on a control that cannot be checked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<Checked>,
+    /// Whether what the control opens is open. Absent on one that opens nothing, or does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expanded: Option<bool>,
     pub focused: bool,
     /// A password field: its `value` is never read.
     pub secure: bool,
