@@ -39,12 +39,11 @@ import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
 import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isNoActiveRecording, isNoSession, isProviderRefusal, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
-import { resolveExpression } from './locate.ts';
+import { readsKeyboard, resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
 import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
 import {
   isWithin,
-  keyboardElementsTop,
   keyboardBand,
   mayTakeText,
   projectSnapshot,
@@ -57,6 +56,7 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
+import { keyboardBoundsIn, keyboardForBounds, keyboardTop, locatorKeyboardTop, requireKeyboardTop, requireKeyboardVisibility, type LocatorKeyboard } from './keyboard-bounds.ts';
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
@@ -138,13 +138,6 @@ function listsApp(entry: string, app: string): boolean {
   return named !== null && (named[2] === app || named[1] === app);
 }
 
-function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefined {
-  const elements = keyboardElementsTop(raw.nodes ?? [], raw.viewport ?? viewport);
-  const frame = raw.keyboard?.kind === 'visible' || raw.keyboard?.kind === 'derived' ? raw.keyboard.frame.y : undefined;
-  const tops = [frame, elements].filter((top) => top !== undefined);
-  return tops.length === 0 ? undefined : Math.min(viewport.height, ...tops);
-}
-
 function aboveKeyboard(rect: Rect, raw: RawSnapshot, viewport: ViewportSize | undefined): Rect | undefined {
   const keyboard = viewport === undefined ? undefined : keyboardTop(raw, viewport);
   if (keyboard === undefined && keyboardShowing(raw)) return undefined;
@@ -167,6 +160,8 @@ type ProjectedScreen = ProjectedSnapshot & {
   readonly screenReported: boolean;
   readonly density: number | undefined;
   readonly read: ScreenRead;
+  readonly keyboardTop: () => LocatorKeyboard;
+  readonly capture: number;
 };
 
 function layoutOf(index: readonly ProjectedNode[]): string {
@@ -217,6 +212,8 @@ interface NodeBinding {
   readonly ordinal: number;
   readonly lookalikes: number;
   readonly read: ScreenRead;
+  readonly keyboardLocator: LocatorExpression | undefined;
+  readonly capture: number;
   readonly locatedBy: LocatorExpression | undefined;
 }
 
@@ -399,6 +396,8 @@ const SPARSE_RETRY_BACKOFF_MS = [0, 1_200, 3_000] as const;
 
 const KEYBOARD_SETTLE_BACKOFF_MS = [0, 250, 500, 1_000] as const;
 
+const KEYBOARD_SETTLE_MS = KEYBOARD_SETTLE_BACKOFF_MS.reduce<number>((total, backoffMs) => total + backoffMs, 0);
+
 function depthBelow(entry: ProjectedNode, ancestor: ProjectedNode): number {
   let hops = 0;
   for (let current = entry.parent; current !== undefined; current = current.parent) {
@@ -531,6 +530,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private generation = new Map<string, NodeBinding>();
   private readonly located = new Map<string, NodeBinding>();
   private idCounter = 0;
+  private captureCounter = 0;
   private appIdentity: string | undefined;
   private launching = false;
   private launchRestUntil: number | undefined;
@@ -560,6 +560,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   readonly settleOptions: SettleOptions;
   private lastActionAt = 0;
   private actions = 0;
+  private keyboardMissing: { readonly since: number; readonly seen: number } | undefined;
   private skippedStabilizationAt = 0;
   private screenBeforeAction: ProjectedScreen | undefined;
   private latestScreen: ProjectedScreen | undefined;
@@ -1611,6 +1612,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
       screen,
       screenReported: reported,
+      keyboardTop: locatorKeyboardTop(raw, isTruncated(raw)),
+      capture: (this.captureCounter += 1),
       density: raw.coordinates?.unit === 'dp' ? raw.coordinates.pixelDensity : undefined,
       read: {
         startedAt: raw.startedAt,
@@ -1697,17 +1700,40 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   async locate(expression: LocatorExpression, operation: EngineCall, budget: InputBudget): Promise<readonly SemanticNode[]> {
     this.requireApp();
+    const startedAt = Date.now();
     const raw = await this.locateSnapshot(operation, budget);
-    if (raw === undefined) return [];
+    if (raw === undefined) {
+      if (readsKeyboard(expression, this.options.platform)) {
+        throw new EngineError('NODE_STALE', 'cannot tell whether the soft keyboard is shown until the screen can be read', { retryable: true });
+      }
+      return [];
+    }
     const projected = this.project(raw);
     this.traceScreen(raw, projected);
-    const matches = resolveExpression(expression, projected.index, this.options.platform);
-    for (const entry of matches) this.located.set(entry.id, { ...this.bind(entry, projected), locatedBy: expression });
+    let keyboardLocator: LocatorExpression | undefined;
+    const matches = resolveExpression(expression, projected.index, this.options.platform, () => {
+      keyboardLocator = expression;
+      return this.keyboardEdge(projected.keyboardTop(), startedAt);
+    });
+    for (const entry of matches) this.located.set(entry.id, { ...this.bind(entry, projected, keyboardLocator), locatedBy: expression });
     for (const oldest of this.located.keys()) {
       if (this.located.size <= MAX_LOCATED_REFS) break;
       this.located.delete(oldest);
     }
     return matches.map((entry) => withEmptyState(entry.node));
+  }
+
+  private keyboardEdge(reading: LocatorKeyboard, at: number): number {
+    if (typeof reading === 'number') {
+      this.keyboardMissing = undefined;
+      return reading;
+    }
+    if (reading !== null && reading.settling !== true) return requireKeyboardTop(reading, true);
+    const now = Date.now();
+    const missing = this.keyboardMissing;
+    const since = missing !== undefined && at - missing.seen <= KEYBOARD_SETTLE_MS ? missing.since : now;
+    this.keyboardMissing = { since, seen: now };
+    return requireKeyboardTop(reading, at - since < KEYBOARD_SETTLE_MS);
   }
 
   private locationApp(raw: RawSnapshot): string | undefined {
@@ -1790,7 +1816,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return control;
   }
 
-  private bind(entry: ProjectedNode, snapshot: ProjectedScreen): NodeBinding {
+  private bind(entry: ProjectedNode, snapshot: ProjectedScreen, keyboardLocator?: LocatorExpression): NodeBinding {
     const { children: _children, ...node } = entry.node;
     const control = this.controlOf(entry, snapshot.index);
     const place = lookalikesIn(snapshot.index).places.get(entry);
@@ -1806,18 +1832,23 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       lookalikes: place?.group.length ?? 0,
       refsGeneration: snapshot.refsGeneration,
       read: snapshot.read,
+      keyboardLocator,
+      capture: snapshot.capture,
       locatedBy: undefined,
     };
   }
 
   private current(entry: NodeBinding): NodeBinding {
     const latest = this.latestScreen;
-    if (latest === undefined || entry.refsGeneration === latest.refsGeneration) return entry;
+    if (latest === undefined) return entry;
+    const unnumbered = entry.refsGeneration === undefined && entry.keyboardLocator !== undefined;
+    const sameCapture = unnumbered ? entry.capture === latest.capture : entry.refsGeneration === latest.refsGeneration;
+    if (sameCapture) return entry;
     const found = this.samePlace(entry, latest.index);
     if (found === undefined) {
       throw new EngineError('NODE_STALE', `node ${entry.id} changed since it was located; re-resolve`, { retryable: true });
     }
-    return this.bind(found, latest);
+    return this.rebind(entry, found, latest);
   }
 
   private samePlace(entry: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode | undefined {
@@ -1844,8 +1875,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return best;
   }
 
-  private onlyMatch(locatedBy: LocatorExpression, original: NodeBinding, index: readonly ProjectedNode[], keyed: boolean): ProjectedNode {
-    const matches = resolveExpression(locatedBy, index, this.options.platform);
+  private onlyMatch(locatedBy: LocatorExpression, original: NodeBinding, screen: ProjectedScreen, keyed: boolean): ProjectedNode {
+    const matches = this.matchesOn(locatedBy, screen);
     const [found] = matches;
     if (matches.length !== 1 || found === undefined) throw coverMoved(original);
     if (keyed && !typesIntoNode({ node: found.node, takesText: mayTakeText(found.node) })) {
@@ -1860,7 +1891,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (!retrying) return this.current(entry);
     const latest = this.latestScreen;
     if (latest === undefined || entry.locatedBy === undefined) throw coverMoved(entry);
-    return this.bind(this.onlyMatch(entry.locatedBy, entry, latest.index, false), latest);
+    return this.bind(this.onlyMatch(entry.locatedBy, entry, latest, false), latest);
   }
 
   private retriesCover(cause: unknown, operation: EngineCall, input: InputBudget, nextTryMs: number): boolean {
@@ -1923,7 +1954,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     budget: InputBudget,
     input: boolean,
     read: boolean,
-    pick?: (index: readonly ProjectedNode[]) => ProjectedNode | undefined,
+    pick?: (screen: ProjectedScreen) => ProjectedNode | undefined,
   ): Promise<NodeBinding> {
     let current = entry;
     let fresh = !read;
@@ -1942,7 +1973,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     budget: InputBudget,
     input: boolean,
     deadline: number,
-    pick?: (index: readonly ProjectedNode[]) => ProjectedNode | undefined,
+    pick?: (screen: ProjectedScreen) => ProjectedNode | undefined,
   ): Promise<NodeBinding> {
     let current = entry;
     for (;;) {
@@ -1969,7 +2000,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     operation: EngineCall,
     budget: InputBudget,
     input = false,
-    pick: (index: readonly ProjectedNode[]) => ProjectedNode | undefined = (index) => this.refind(entry, index),
+    pick: (screen: ProjectedScreen) => ProjectedNode | undefined = ({ index }) => this.refind(entry, index),
   ): Promise<NodeBinding> {
     return this.timed('relocate', this.refreshBinding(entry, operation, budget, input, pick));
   }
@@ -1979,24 +2010,40 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     operation: EngineCall,
     budget: InputBudget,
     input: boolean,
-    pick: (index: readonly ProjectedNode[]) => ProjectedNode | undefined,
+    pick: (screen: ProjectedScreen) => ProjectedNode | undefined,
   ): Promise<NodeBinding> {
     const raw = await this.snapshotOrEmpty(operation, false, budget);
     const projected = this.project(raw);
-    const found = pick(projected.index);
+    const found = pick(projected);
     if (input && (isTruncated(raw) || found === undefined || !sameInputPolicy(entry.node, found.node))) {
       throw new EngineError('NODE_STALE', `input node ${entry.id} changed before mutation; observe and authorize it again`, { retryable: true });
     }
     if (found === undefined) {
       throw new EngineError('NODE_STALE', `node ${entry.id} changed during transition; re-resolve`, { retryable: true });
     }
-    return this.bind(found, projected);
+    return this.rebind(entry, found, projected);
+  }
+
+  private matchesOn(expression: LocatorExpression, screen: ProjectedScreen): ProjectedNode[] {
+    return resolveExpression(expression, screen.index, this.options.platform, () => requireKeyboardTop(screen.keyboardTop(), true));
+  }
+
+  private rebind(entry: NodeBinding, found: ProjectedNode, screen: ProjectedScreen): NodeBinding {
+    const { keyboardLocator } = entry;
+    if (keyboardLocator !== undefined) {
+      const matches = this.matchesOn(keyboardLocator, screen);
+      if (matches.length !== 1 || matches[0] !== found) {
+        throw new EngineError('NODE_STALE', `node ${entry.id} no longer matches its keyboard locator; re-resolve`, { retryable: true });
+      }
+    }
+    return this.bind(found, screen, keyboardLocator);
   }
 
   private markAction(before: ProjectedScreen | undefined): void {
     this.screenBeforeAction = before !== undefined && this.readsLastAction(before.read) ? before : undefined;
     this.actions += 1;
     this.lastActionAt = Date.now();
+    this.keyboardMissing = undefined;
     this.unchangedCapture = undefined;
     this.launchRestUntil = undefined;
   }
@@ -2123,7 +2170,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         tryStartedAt = Date.now() - target.read.durationMs;
       } else {
         const { locatedBy } = covered;
-        const pick = (index: readonly ProjectedNode[]): ProjectedNode => this.onlyMatch(locatedBy, entry, index, action.kind === 'press');
+        const pick = (screen: ProjectedScreen): ProjectedNode => this.onlyMatch(locatedBy, entry, screen, action.kind === 'press');
         target = await this.relocated(entry, operation, input, filling, pick);
         const waitingFrom = Date.now();
         try {
@@ -2195,6 +2242,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           const { raw, projected } = await this.fullCapture(operation, input);
           const found = this.refind(target, projected.index);
           if (found === undefined) throw new EngineError('NODE_STALE', `node ${target.id} is gone from the screen; re-resolve`, { retryable: true });
+          this.rebind(target, found, projected);
           const container = scrollBoxOf(found.parent);
           const rect = found.node.rect;
           if (container === undefined || rect === undefined || projected.originUnknown) return undefined;
@@ -2330,6 +2378,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } else {
       const found = this.refind(entry, first.projected.index);
       if (found === undefined) throw new EngineError('NODE_STALE', `node ${entry.id} is gone from the screen; re-resolve`, { retryable: true });
+      this.rebind(entry, found, first.projected);
       const { read } = first.projected;
       const unchanged = read.complete && read.layout === entry.read.layout && read.keyboardVisible === entry.read.keyboardVisible && sameRect(found.node.rect, entry.node.rect);
       if (recheck && !unchanged) {
@@ -2436,12 +2485,16 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   async keyboardShown(signal: AbortSignal, input: InputBudget): Promise<boolean> {
     this.requireApp();
-    const { shown } = await this.keyboardReading(signal, input);
-    if (typeof shown === 'boolean') return shown;
-    throw new EngineError(shown.code, shown.message, { retryable: false });
+    return requireKeyboardVisibility((await this.keyboardReading(signal, input)).shown);
   }
 
-  private async keyboardReading(signal: AbortSignal, input: InputBudget): Promise<{ readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown }> {
+  async keyboardBounds(signal: AbortSignal, input: InputBudget): Promise<Rect | null> {
+    this.requireApp();
+    const { raw, shown } = await this.keyboardReading(signal, input, keyboardForBounds);
+    return keyboardBoundsIn(raw, shown);
+  }
+
+  private async keyboardReading(signal: AbortSignal, input: InputBudget, read = keyboardShownIn): Promise<{ readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown }> {
     let reading: { readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown } | undefined;
     let captureMs = 0;
     for (const backoffMs of KEYBOARD_SETTLE_BACKOFF_MS) {
@@ -2454,7 +2507,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       this.project(raw, true);
       this.unchangedCapture = undefined;
       captureMs = Date.now() - startedAt;
-      reading = { raw, shown: keyboardShownIn(raw, isTruncated(raw)) };
+      reading = { raw, shown: read(raw, isTruncated(raw)) };
       if (typeof reading.shown === 'boolean' || reading.shown.settling !== true) return reading;
     }
     return reading!;

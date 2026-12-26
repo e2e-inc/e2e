@@ -75,6 +75,26 @@ test('isKeyboardShown follows the keyboard up and through a dismissal', { platfo
   await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 });
 
+test('keyboard.bounds and aboveKeyboard follow the keyboard up and through a dismissal', { platforms: ['ios'] }, async ({ context, screen }) => {
+  await openScenario(context, 'Sequential Onboarding');
+  const email = screen.getByTestId('email-input');
+  await email.fill('jane@example.com');
+  const viewport = await screen.viewport();
+  const frame = async () => {
+    const keyboard = await screen.keyboard.bounds();
+    if (keyboard === null) return null;
+    return { x: keyboard.x, width: keyboard.width, onScreen: keyboard.y > 0 && keyboard.height > 0 && keyboard.y + keyboard.height <= viewport.height };
+  };
+  await expect.poll(frame).toEqual({ x: 0, width: viewport.width, onScreen: true });
+  await expect(screen.aboveKeyboard(email)).toBeVisible();
+  await expect(screen.aboveKeyboard(screen.getByTestId('continue-button'))).toHaveCount(0);
+
+  await screen.keyboard.dismiss();
+  await expect.poll(() => screen.keyboard.bounds()).toBe(null);
+  const error = await screen.aboveKeyboard(email).tap({ timeout: 20_000 }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('screen.aboveKeyboard needs an open soft keyboard') });
+});
+
 test('a control under the keyboard reads hidden and refuses a tap until the keyboard is dismissed', { platforms: ['ios'] }, async ({ context, screen }) => {
   await openScenario(context, 'Sequential Onboarding');
   await screen.getByTestId('email-input').fill('jane@example.com');

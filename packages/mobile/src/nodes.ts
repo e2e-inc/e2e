@@ -111,9 +111,15 @@ export function keyboardOnScreen(nodes: readonly RawNode[], viewport: ViewportSi
   return screen !== undefined && onScreenRects(drawnKeyboardRects(nodes, (node) => KEYBOARD_KINDS.has(kindOf(node))), screen).length > 0;
 }
 
-export function keyboardElementsTop(nodes: readonly RawNode[], viewport: ViewportSize): number | undefined {
-  const onScreen = onScreenRects(drawnKeyboardRects(nodes), viewport);
-  return onScreen.length === 0 ? undefined : Math.min(...onScreen.map((rect) => rect.y));
+const SUGGESTION_ROLES: ReadonlySet<string> = new Set([
+  'TUISystemInputAssistantView', 'TUISystemInputAssistantPageView', 'TUIPredictionView', 'TUIPredictionViewCell',
+]);
+
+export function keyboardElements(nodes: readonly RawNode[], viewport: ViewportSize, measured: boolean): Rect[] {
+  const rects = drawnKeyboardRects(nodes, (node) =>
+    isKeyboardElement(node) || (measured && node.role !== undefined && SUGGESTION_ROLES.has(node.role)),
+  );
+  return onScreenRects(rects, viewport);
 }
 
 function onScreenRects(rects: readonly Rect[], screen: ViewportSize): Rect[] {
@@ -591,7 +597,7 @@ export function viewportOf(raw: readonly RawNode[]): ViewportSize | undefined {
   return width > 0 && height > 0 ? { width, height } : undefined;
 }
 
-function screenOf(raw: readonly RawNode[]): ViewportSize | undefined {
+export function screenOf(raw: readonly RawNode[]): ViewportSize | undefined {
   let screen: ViewportSize | undefined;
   for (const node of raw) {
     if (!SCREEN_KINDS.has(kindOf(node)) || node.rect === undefined) continue;

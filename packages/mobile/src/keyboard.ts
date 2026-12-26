@@ -94,7 +94,7 @@ function grow(rect: Rect, margin: number): Rect {
   return { x: rect.x - margin, y: rect.y - margin, width: rect.width + margin * 2, height: rect.height + margin * 2 };
 }
 
-export type KeyboardCapture = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'keyboard' | 'viewport'>>;
+export type KeyboardCapture = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'keyboard' | 'viewport' | 'warnings'>>;
 
 export type KeyboardUnknown = {
   readonly code: 'ENGINE_FAILURE' | 'UNSUPPORTED_CAPABILITY';

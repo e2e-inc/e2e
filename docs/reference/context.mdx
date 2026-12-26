@@ -580,7 +580,7 @@ await agent.act('Pay with the saved card');
 | `keyboard.insertText` on a screen | web | yes | - | - |
 | `forward` on a screen | yes | - | - | - |
 | `logs`, `errors` on a screen | yes | yes | - | - |
-| [`keyboard.dismiss`, `keyboard.isShown`](/reference/mobile#screen) on a screen | - | - | - | yes |
+| [`keyboard.dismiss`, `keyboard.isShown`, `keyboard.bounds`, `aboveKeyboard`](/reference/mobile#screen) on a screen | - | - | - | yes |
 | `context.storage.get`, `context.storage.set` | yes | - | - | [yes, on supported devices](/reference/mobile#session-storage) |
 | [`launch({ name })`](#launch) on the same target | yes | yes | - | yes |
 | `launch({ name, session })` | yes | - | - | [yes, on supported local devices](/reference/mobile#session-storage) |
