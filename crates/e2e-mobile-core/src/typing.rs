@@ -59,8 +59,11 @@ fn picked(shown: impl Iterator<Item = char>, text: impl Iterator<Item = char>, s
 
 /// Whether both are one number with a fraction, which an app may write with more zeros: `1.00` for `1.0`.
 fn is_padded(shown: &str, text: &str) -> bool {
-    let number = |text: &str| text.trim_start_matches(|char: char| !char.is_ascii_digit()).parse::<f64>().ok();
-    text.contains('.') && number(text).is_some_and(|text| number(shown) == Some(text))
+    let number = |text: &str| {
+        let (whole, fraction) = text.trim_start_matches(|char: char| !char.is_ascii_digit()).split_once('.')?;
+        format!("{}.{fraction}", whole.replace(',', "")).parse::<f64>().ok()
+    };
+    number(text).is_some_and(|text| number(shown) == Some(text))
 }
 
 /// Whether a field still has its old text next to the new one or around it, so that nothing was selected.
@@ -195,10 +198,10 @@ mod tests {
 
     #[test]
     fn keys_that_were_typed_twice_are_not_taken_for_what_an_app_adds() {
-        for (shown, text) in [("say \"hi\" nowhi\" now", "say \"hi\" now"), ("abcc", "abc"), ("100", "10"), ("1.2.00", "1.2.0")] {
+        for (shown, text) in [("say \"hi\" nowhi\" now", "say \"hi\" now"), ("abcc", "abc"), ("100", "10"), ("1.2.00", "1.2.0"), ("1,000.55", "1,000.5")] {
             assert_eq!(kept(shown, "", text), Kept::Unsure, "{shown} of {text}");
         }
-        for (shown, text) in [("12 kg", "12"), ("1.00", "1.0"), ("$1.50", "$1.5")] {
+        for (shown, text) in [("12 kg", "12"), ("1.00", "1.0"), ("$1.50", "$1.5"), ("$1,000.00", "$1,000.0")] {
             assert_eq!(kept(shown, "", text), Kept::Whole, "{shown} of {text}");
         }
     }
