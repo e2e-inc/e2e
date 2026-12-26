@@ -293,10 +293,13 @@ describe('templateTrace and expandTrace', () => {
       const sourced = templateTrace({ ...trace(backup), verify: shown }, { ...inputs(backup), ...named }, new Map());
       expect(sourced.trace, JSON.stringify(named)).toBeDefined();
     }
-    const source = 'École-20261226.pdf';
-    const copy = `${source}.1766530000001.bak`;
-    const listed = { ...trace(copy), endPath: `/files/${encodeURIComponent(source)}/backups` };
-    expect(templateTrace(listed, { ...inputs(copy), params: { name: copy, source } }, new Map()).trace).toBeDefined();
+    const escaped = '/files/r%C3%A9sum%C3%A9-20261226.pdf';
+    const decoded = '/files/résumé-20261226.pdf';
+    for (const [source, entered, folder] of [['École-20261226.pdf', 'École-20261226.pdf', `/files/${encodeURIComponent('École-20261226.pdf')}`], [escaped, escaped, escaped], [decoded, escaped, escaped], [escaped, decoded, decoded], [escaped, escaped, `/of/${encodeURIComponent(escaped)}`]] as const) {
+      const copy = `${entered}.1766530000001.bak`;
+      const listed = { ...trace(copy), endPath: `${folder}/backups` };
+      expect(templateTrace(listed, { ...inputs(copy), params: { name: copy, source } }, new Map()).trace, `${source} ${entered}`).toBeDefined();
+    }
     const notes = 'C++ 20261226.csv';
     const kept = trace(`${notes}.1766530000001.bak`);
     const picked = { ...kept, actions: kept.actions.map((action) => ({ ...action, onPath: '/backups?source=C%2B%2B+20261226.csv' })) };
@@ -304,9 +307,10 @@ describe('templateTrace and expandTrace', () => {
       expect(templateTrace(shown, { ...inputs(`${notes}.1766530000001.bak`), params: { name: `${notes}.1766530000001.bak`, source: notes } }, new Map()).trace, JSON.stringify(shown)).toBeDefined();
     }
     const invoice = 'Facture n°\u00a020261226';
+    const spaced = 'Facture n° 20261226';
     const archive = `${invoice}.1766530000001.bak`;
-    for (const shown of [invoice, 'Facture n° 20261226']) {
-      expect(templateTrace({ ...trace(archive), ...status(`Backed up ${shown}.`) }, { ...inputs(archive), params: { name: archive, source: invoice } }, new Map()).trace, shown).toBeDefined();
+    for (const [source, shown] of [[invoice, invoice], [invoice, spaced], [spaced, invoice]] as const) {
+      expect(templateTrace({ ...trace(archive), ...status(`Backed up ${shown}.`) }, { ...inputs(archive), params: { name: archive, source } }, new Map()).trace, JSON.stringify([source, shown])).toBeDefined();
     }
     const report = 'Report 20261226 1766530000001';
     const dated = { ...inputs(report), params: { name: report, source: 'Report 20261226' } };

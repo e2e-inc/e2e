@@ -247,7 +247,8 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
       return text;
     }
   };
-  const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...literalLeaves(params, templates).map(({ value }) => value)].flatMap((text) => [text, ENCODERS.slug(text), ENCODERS.flat(text)]).map(fold);
+  const plain = (text: string) => ENCODERS.flat(typed(text));
+  const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...literalLeaves(params, templates).map(({ value }) => value)].flatMap((text) => [ENCODERS.slug(text), ENCODERS.flat(text), plain(text)]).map(fold);
   const forms = templates.map((template) => ({
     pointer: template.pointer,
     spelled: spellings([template]).flatMap(({ text, encoding }) => {
@@ -274,7 +275,7 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
       }
       return [...cuts].some(([at, { end, numbers, plus }]) => {
         const part = literal.slice(at, at + end);
-        const echo = typed(plus ? part.replaceAll('+', ' ') : part).replace(/[^\p{L}\p{N}]+$/u, '');
+        const echo = plain(plus ? part.replaceAll('+', ' ') : part).replace(/[^\p{L}\p{N}]+$/u, '');
         return !joinsBefore(typed(literal.slice(0, at))) && !joinsAfter(typed(literal.slice(at + end))) && !named.some((fixed) => hasWord(fixed, echo)) && compared(literal, numbers);
       });
     });
