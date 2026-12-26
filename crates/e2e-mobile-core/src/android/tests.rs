@@ -79,18 +79,26 @@ fn device(
     service: impl Fn(&str, &mut TcpStream) -> bool + Send + Sync + 'static,
     serve: impl Fn(u8, &[u8]) -> Vec<u8> + Send + Sync + 'static,
 ) -> (FakeAdb, AndroidSession) {
+    served(serial, service, move |operation, arguments| Ok(serve(operation, arguments)))
+}
+
+/// The same with a server that answers, or refuses with a status.
+fn served(
+    serial: &str,
+    service: impl Fn(&str, &mut TcpStream) -> bool + Send + Sync + 'static,
+    serve: impl Fn(u8, &[u8]) -> Result<Vec<u8>, u8> + Send + Sync + 'static,
+) -> (FakeAdb, AndroidSession) {
     let adb = FakeAdb::new(move |asked, stream| {
         if asked.contains("app_process") {
             server::host_until_closed(stream);
         } else if asked.starts_with("localabstract:") {
             while let Some((id, operation, arguments)) = server::request(stream) {
-                let answer = if operation == Operation::Hello as u8 {
-                    server::hello()
-                } else {
-                    let answer = serve(operation, &arguments);
-                    if operation == Operation::LockState as u8 && answer.is_empty() { vec![0, 1, 0] } else { answer }
-                };
-                server::answer(stream, id, 0, false, &answer);
+                let answer = if operation == Operation::Hello as u8 { Ok(server::hello()) } else { serve(operation, &arguments) };
+                let (status, mut answer) = answer.map_or_else(|refused| (refused, Vec::new()), |answer| (0, answer));
+                if status == 0 && operation == Operation::LockState as u8 && answer.is_empty() {
+                    answer = vec![0, 1, 0];
+                }
+                server::answer(stream, id, status, false, &answer);
             }
         } else if service(asked, stream) {
         } else if asked == "sync:" {
@@ -124,7 +132,7 @@ fn screen(density: i32, buttons: &[(&str, [i32; 4])]) -> Vec<u8> {
     window_of(density, &buttons)
 }
 
-/// The same with the bits and the class of each element.
+/// The same with the bits and the class of each element. All are visible and enabled, and those bits turn it off.
 fn window_of(density: i32, elements: &[(u32, &str, &str, [i32; 4])]) -> Vec<u8> {
     use protocol::bits;
     let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
@@ -132,7 +140,7 @@ fn window_of(density: i32, elements: &[(u32, &str, &str, [i32; 4])]) -> Vec<u8> 
     let whole = [0, 0, 1080, 2400];
     let mut wire = ints(Wire::default(), [1080, 2400, density, 0]).int(1000).int(-1).byte(0).short(1);
     wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
-    let node = |wire: Wire, bits: u32, view: u16, bounds| ints(wire.int((bits | bits::VISIBLE | bits::ENABLED) as i32).int(view.into()), bounds).short(view);
+    let node = |wire: Wire, bits: u32, view: u16, bounds| ints(wire.int((bits ^ (bits::VISIBLE | bits::ENABLED)) as i32).int(view.into()), bounds).short(view);
     wire = node(wire, 0, 0, whole).text("android.view.View").text("dev.app").short(null).short(null).short(null).short(null).short(elements.len() as u16);
     for (view, (bits, class, text, bounds)) in (1..).zip(elements) {
         wire = node(wire, *bits, view, *bounds).text(class).text("dev.app");
@@ -439,6 +447,54 @@ fn a_text_is_typed_only_where_a_field_or_its_keyboard_takes_it() {
 fn form(bits: u32, text: &str) -> Vec<u8> {
     let shown = protocol::bits::EDITABLE | protocol::bits::FOCUSED | bits;
     window_of(420, &[(shown, "android.widget.EditText", text, [0, 200, 1080, 300])])
+}
+
+/// The device decides, since the focus may have moved on after the tree was read. Without it, only a tap says where a text goes.
+#[test]
+fn a_field_under_the_keyboard_takes_a_text_only_where_the_device_finds_the_focus_in_it() {
+    use protocol::bits::{ENABLED, FOCUSED, PASSWORD, VISIBLE};
+    // Android calls a field that is all under the keyboard invisible.
+    let field = |bits| (protocol::bits::EDITABLE | PASSWORD | bits, "android.widget.EditText", "", [0, 1000, 1080, 1100]);
+    let keys = (protocol::bits::CLICKABLE, "android.widget.Button", "q", [0, 900, 1080, 1200]);
+    // What is on the screen, whether the device finds the focus in the field, and what goes to the device then.
+    let bound = [Operation::Bind as u8, Operation::SetText as u8];
+    let cases = [
+        (vec![field(FOCUSED)], true, &bound[..]),
+        (vec![field(FOCUSED | VISIBLE)], true, &bound[..]),
+        (vec![field(FOCUSED | VISIBLE)], false, &bound[..1]),
+        (vec![field(FOCUSED | ENABLED)], true, &[]),
+        (vec![field(0)], true, &[]),
+        (vec![field(0), field(FOCUSED)], true, &[]),
+    ];
+    for (fields, has_focus, expected) in cases {
+        let shown = window_of(420, &[&fields[..], &[keys]].concat());
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        let (_adb, mut session) = served(
+            "R58M123",
+            |_, _| false,
+            move |operation, arguments| {
+                let answer = if operation == Operation::Tree as u8 { shown.clone() } else { Vec::new() };
+                if [Operation::Touch, Operation::Focus, Operation::Bind, Operation::SetText].map(|sent| sent as u8).contains(&operation) {
+                    log.lock().unwrap().push((operation, arguments.to_vec()));
+                }
+                // `Refusal.NO_FIELD`
+                if operation == Operation::Bind as u8 && !has_focus { Err(3) } else { Ok(answer) }
+            },
+        );
+        let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
+        let node = tree::nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
+        let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect };
+        let fill = FillParams { point: node.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
+        let outcome = session.fill(&fill, &call(if expected.len() == 2 { 5000 } else { 1000 }));
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.iter().map(|(operation, _)| *operation).collect::<Vec<_>>(), expected);
+        assert_eq!(outcome.is_ok(), expected.len() == 2);
+        if let Some((_, arguments)) = sent.first() {
+            let named = [1i32.to_be_bytes(), 540f32.to_be_bytes(), 1050f32.to_be_bytes()].concat();
+            assert_eq!(arguments[..], [&named[..], &[1]].concat(), "the view, its center, and that it is a secret");
+        }
+    }
 }
 
 #[test]

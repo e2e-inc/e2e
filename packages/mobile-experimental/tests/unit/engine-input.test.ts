@@ -2427,6 +2427,25 @@ describe('a covered target', () => {
     });
   });
 
+  it.each([
+    ['fills an Android field that is under the keyboard once it has the focus', 'fill', true, ['fill']],
+    ['does not fill an Android field that is under the keyboard without the focus', 'fill', false, []],
+    ['does not tap an Android field that is under the keyboard with the focus', 'tap', true, []],
+  ] as const)('%s', async (_name, kind, focused, sent) => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: covering('Search').map((node) => (node.label === 'Search' ? { ...node, focused } : node)),
+      keyboard: { state: 'visible', frame: { x: 0, y: 0, width: 5_000, height: 5_000 } },
+    }));
+    const search = await located(h, SEARCH);
+    const outcome = await h.handle.perform!(search.ref, kind === 'fill' ? { kind, value: 'blue', sensitive: false } : { kind }, test()).then(() => 'done', (error: EngineError) => error.code);
+
+    expect(outcome).toBe(sent.length > 0 ? 'done' : 'NOT_ACTIONABLE');
+    expect(h.fake.methods().filter((method) => method === 'fill' || method === 'tap')).toEqual(sent);
+  });
+
   it('fails with the cover when the budget runs out during a retry\'s capture', async () => {
     const h = harness({ transition: 0 });
     await openHandle(h);

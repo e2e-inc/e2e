@@ -362,11 +362,34 @@ impl AndroidSession {
     }
 
     pub(super) fn fill_field(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
+        if let Some(target) = &params.target
+            && self.bind_focused(target, params.sensitive, call)?
+        {
+            return self.replace_text(params, call).map_err(DriverFailure::delivered);
+        }
         let at = self.aim(params.point, params.target.as_ref(), call)?;
         let timeout = millis(FOCUS, call);
         self.agent.request(Operation::Focus, &Arguments::default().float(at.x).float(at.y).count(timeout).flag(params.sensitive), call)?;
         // The tap that gave the field its focus may already have gone out.
         self.replace_text(params, call).map_err(DriverFailure::delivered)
+    }
+
+    /// Whether the target has the focus already. It then takes the text without a tap, which something over it, such as the
+    /// keyboard, may be in the way of. Of several that look the same, none is known to be the target.
+    fn bind_focused(&mut self, target: &NodeTarget, sensitive: bool, call: &Call) -> Outcome<bool> {
+        let tree = self.read_tree(call)?;
+        let nodes = nodes(&tree, &self.geometry);
+        let mut alike = nodes.iter().filter(|node| target.is_like(node));
+        let (Some(field), None) = (alike.next(), alike.next()) else { return Ok(false) };
+        let takes_text = field.focused && field.enabled && field.editable == Some(true);
+        let Some(view) = field.view_id.filter(|_| takes_text) else { return Ok(false) };
+        let at = self.geometry.pixels(field.rect.center());
+        let arguments = Arguments::default().int(view as i32).float(at.x).float(at.y).flag(sensitive);
+        match self.agent.attempt(Operation::Bind, &arguments, call)? {
+            Ok(_) => Ok(true),
+            Err((Refusal::NoField, _)) => Ok(false),
+            Err((_, failure)) => Err(failure),
+        }
     }
 
     fn replace_text(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
