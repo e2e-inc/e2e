@@ -150,7 +150,7 @@ fn push_until_taken<L>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CancelToken;
+    use crate::call::CancelToken;
     use std::cell::{Cell, RefCell};
     use std::sync::atomic::Ordering::SeqCst;
 

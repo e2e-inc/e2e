@@ -5,7 +5,7 @@
 use super::device::Device;
 use super::objc::*;
 use crate::call::Call;
-use crate::settle::{FrameTracker, PixelOrder, Pixels, Thumbnail};
+use crate::frames::{FrameTracker, PixelOrder, Pixels, Thumbnail};
 use crate::types::*;
 use block2::{ManualBlockEncoding, RcBlock};
 use objc2::rc::Retained;

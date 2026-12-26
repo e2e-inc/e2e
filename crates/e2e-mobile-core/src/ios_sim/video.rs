@@ -346,7 +346,7 @@ fn draw_mark(pixels: &mut [u8], stride: usize, at: Point, radius: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CancelToken;
+    use crate::call::CancelToken;
 
     #[test]
     fn a_recording_that_ends_after_its_call_is_there_for_the_next_one() {

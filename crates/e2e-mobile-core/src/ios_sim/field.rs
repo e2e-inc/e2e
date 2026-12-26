@@ -600,7 +600,7 @@ pub trait Keyboard: Sized {
 mod tests {
     use super::super::tree::kind;
     use super::*;
-    use crate::CancelToken;
+    use crate::call::CancelToken;
 
     const EDITING: u64 = 1 << 21;
 

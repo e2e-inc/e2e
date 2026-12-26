@@ -298,7 +298,7 @@ impl AndroidSession {
 impl Drop for AndroidSession {
     /// The server on the device ends by itself when its connection closes.
     fn drop(&mut self) {
-        self.release(&Call::new("closeSession", CLEANUP, crate::CancelToken::default()));
+        self.release(&Call::new("closeSession", CLEANUP, crate::call::CancelToken::default()));
     }
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::CancelToken;
+use crate::call::CancelToken;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};

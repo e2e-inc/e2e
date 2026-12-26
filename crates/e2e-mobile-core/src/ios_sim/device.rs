@@ -999,7 +999,7 @@ pub fn new_uuid() -> Id {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CancelToken;
+    use crate::call::CancelToken;
 
     #[test]
     fn a_process_that_ends_a_moment_later_is_waited_for_and_one_that_stays_is_not() {
