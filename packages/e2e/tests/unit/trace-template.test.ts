@@ -283,12 +283,16 @@ describe('templateTrace and expandTrace', () => {
       expect(records(value, status(`Copied from ${sibling}`)), sibling).toBeDefined();
     }
     expect(records('1766530000001', status('Invoice 8817665'))).toBeDefined();
+    expect(records('Room 12345 Sync', status('Room 12345 booked'))).toBeDefined();
     const backup = 'report-20261226.csv.1766530000001.bak';
     expect(records(backup, status(`Saved report-20261226.csv as ${backup}`))).toBeDefined();
     for (const named of [{ params: { name: backup, source: 'report-20261226.csv' } }, { instruction: 'Back up report-20261226.csv as {name}' }]) {
       const sourced = templateTrace({ ...trace(backup), ...status('Created backup of report-20261226.csv.') }, { ...inputs(backup), ...named }, new Map());
       expect(sourced.trace, JSON.stringify(named)).toBeDefined();
     }
+    const report = 'Report 20261226 1766530000001';
+    const dated = { ...inputs(report), params: { name: report, source: 'Report 20261226' } };
+    expect(templateTrace({ ...trace(report), ...status('Created Report 20261226 176653…') }, dated, new Map()).trace).toBeUndefined();
     const email = 'user1766530000001@example.com';
     const owned = { ...trace(company), ...status(`Created E2E 2026 Co 17665… for ${email}`) };
     const fills = [...owned.actions, { name: 'type', summary: 'type param "/email"', target: { role: 'textbox', name: 'Email' }, value: { param: '/email' } }] satisfies ActionTrace['actions'];

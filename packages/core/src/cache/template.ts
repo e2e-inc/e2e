@@ -238,9 +238,7 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
   const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...literalLeaves(params, templates).map(({ value }) => value)].map(fold);
   const forms = spellings(templates).flatMap(({ pointer, text }) => {
     const form = fold(text);
-    const number = /\d{6,}\S*/u.exec(form);
-    if (number === null) return [];
-    return [{ pointer, word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS) }];
+    return Array.from(form.matchAll(/\d{6,}\S*/gu), (number) => ({ pointer, word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS) }));
   });
   return (text, whole) => {
     const literal = fold(text);
