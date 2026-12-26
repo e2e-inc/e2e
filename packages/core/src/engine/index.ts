@@ -138,6 +138,28 @@ export interface EngineDefinition<Resource, Platform extends string, Options ext
   provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
   /** Prepare one runtime. Its owner closes it after the last launched handle closes. */
   start?(options: EngineStartOptions<Resource>): Promise<Started>;
+  /**
+   * The members `extend().screen` adds that build a locator from their
+   * arguments and `screen` alone, with no handle, such as a selector
+   * `locator()`: the same functions the handle's `screen` hook spreads in.
+   * Code that drives this engine's handle from another process (a remote
+   * runner) builds them where the test runs, since a sync member cannot
+   * wait for the handle.
+   */
+  screenQueries?(screen: ScreenScope): object;
+  /**
+   * The `extend()` members that take or hand back a file by its path, for
+   * code that drives this engine's handle from another machine (a remote
+   * runner), where the file has to cross too. `reads` take a path in their
+   * first argument, a string or the `path` of an object, and read that file;
+   * `writes` are steps that resolve to an object with the `path` of a file
+   * they wrote, or to a list of them. A member is named as a test reaches
+   * it, such as `context.addInitScript`. One on a value handed to a callback
+   * the test passed is named through the call:
+   * `context.route(argument 2)(argument 1).fulfill` is `fulfill` on the
+   * first argument of the function passed second to `context.route`.
+   */
+  readonly files?: { readonly reads?: readonly string[]; readonly writes?: readonly string[] };
 }
 
 /**
@@ -356,6 +378,11 @@ export interface EngineProvisionOptions {
   readonly projectRoot: string;
   /** The run asked for a visible surface (`--headed`). */
   readonly headed: boolean;
+  /**
+   * The device the run was asked for (`e2e run --device`), as typed. Absent
+   * when the run named none; an engine with no devices to choose from ignores it.
+   */
+  readonly device?: string | undefined;
   /** Maximum number of runtimes requested. */
   readonly demand: number;
   /** Aborts on interruption or cancellation of a dedicated client. */
@@ -387,6 +414,8 @@ export interface EngineStartOptions<Resource> {
   readonly resource?: Resource;
   /** The run asked for a visible surface (`--headed`). */
   readonly headed: boolean;
+  /** The device the run was asked for (`e2e run --device`), as in `provision`. */
+  readonly device?: string | undefined;
   /** Aborts on interrupt and when preparing exceeds the launch timeout. */
   readonly signal: AbortSignal;
   /** One `notice`: a line of progress, streamed to the reporter. Keep secrets out of it. */

@@ -17,6 +17,7 @@ export interface EngineHostOptions {
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
   readonly headed: boolean;
+  readonly device?: string | undefined;
   readonly resource?: unknown;
   readonly overrides?: object | undefined;
   readonly reserveHost: ReserveHost;
@@ -114,6 +115,7 @@ export class EngineHost {
       },
       ...(this.options.resource === undefined ? {} : { resource: this.options.resource }),
       headed: this.options.headed,
+      ...(this.options.device === undefined ? {} : { device: this.options.device }),
       signal,
       onEvent: (event) => this.options.onEvent?.(event),
     });

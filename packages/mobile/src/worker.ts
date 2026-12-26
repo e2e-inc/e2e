@@ -5,7 +5,7 @@ import { attachedResource, attachTarget, claimAttached } from './attach.ts';
 import { deviceKey, reservationId, type MobileResource } from './bindings.ts';
 import type { MobileExtension } from './engine.ts';
 import { deviceHolder } from './errors.ts';
-import { sessionHandle, type MobileHandle } from './handle.ts';
+import { sessionHandle, type HandleTools, type MobileHandle } from './handle.ts';
 import type { ClientFactory, MobileOptions, MobilePlatform } from './options.ts';
 import { isLocal, type DevicePool } from './pool.ts';
 import type { StateCommandRunner } from './state/index.ts';
@@ -34,6 +34,7 @@ interface FreeDeviceStart extends WorkerSettings {
   readonly receiptDir?: string | undefined;
   readonly primary: boolean;
   readonly device?: string | undefined;
+  readonly runDevice?: string | undefined;
 }
 
 async function startOnFreeDevice(
@@ -49,7 +50,7 @@ async function startOnFreeDevice(
   for (;;) {
     const reserved = runtime.pool.reservations(await start.getReservedResources?.(signal));
     const skip = new Set([...excluded, ...reserved]);
-    const binding = await runtime.pool.acquire(start.session, skip, signal, notice, { primary: start.primary, device: start.device, ...(reserve === undefined ? {} : { reserve }) });
+    const binding = await runtime.pool.acquire(start.session, skip, signal, notice, { primary: start.primary, device: start.device, runDevice: start.runDevice, ...(reserve === undefined ? {} : { reserve }) });
     if (binding === undefined) return undefined;
     const surface = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings, runtime.stateRunner);
     try {
@@ -67,6 +68,13 @@ async function startOnFreeDevice(
   }
 }
 
+async function handleTools(runtime: MobileRuntime): Promise<HandleTools | undefined> {
+  const { toolPacks } = runtime.settings;
+  if (toolPacks.length === 0) return undefined;
+  const { agentTools } = await import('./agent-tools.ts');
+  return (active) => agentTools(toolPacks, active);
+}
+
 export async function startWorker(runtime: MobileRuntime, options: EngineStartOptions<MobileResource>): Promise<EngineRuntime<MobileExtension>> {
   const { signal, projectRoot, getReservedResources } = options;
   const settings = { projectRoot, ...(getReservedResources === undefined ? {} : { getReservedResources }) };
@@ -76,7 +84,7 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
   if (resource === undefined) {
     if (runtime.pool.drivesLocalDevices) {
       const reservedDevices = runtime.pool.reservations(await getReservedResources?.(signal));
-      const attached = await attachTarget(runtime, signal, { reservedDevices });
+      const attached = await attachTarget(runtime, signal, { reservedDevices, runDevice: options.device });
       if (attached !== undefined) {
         const runId = randomUUID();
         notice(`running inside agent-device session "${attached.requested}" on ${attached.deviceName}, which stays open when this worker ends`);
@@ -91,7 +99,7 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
         await runtime.ensureDaemon(signal);
       }
     }
-    if (resource === undefined) return startUnprepared(runtime, settings, signal, notice);
+    if (resource === undefined) return startUnprepared(runtime, settings, signal, notice, options.device);
   } else if (resource.binding.attached === true) {
     releaseWorker = claimAttached(resource.session, `${resource.runId}\0${resource.targetName}`, 'worker', resource.session);
   } else if (isLocal(resource.binding)) {
@@ -108,10 +116,10 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
   return new MobileWorkerScope(runtime, primary, resource, settings, notice, releaseWorker);
 }
 
-async function startUnprepared(runtime: MobileRuntime, settings: WorkerSettings, signal: AbortSignal, notice: (line: string) => void): Promise<MobileWorkerScope> {
+async function startUnprepared(runtime: MobileRuntime, settings: WorkerSettings, signal: AbortSignal, notice: (line: string) => void, runDevice: string | undefined): Promise<MobileWorkerScope> {
   const runId = randomUUID();
   const own = { session: runtime.pool.sessionFor(runId, 0, 'unprepared'), runId, targetName: 'unprepared', receiptDir: receiptDirectory() };
-  const primary = await startOnFreeDevice(runtime, { ...own, ...settings, primary: true }, new Set(), signal, notice);
+  const primary = await startOnFreeDevice(runtime, { ...own, ...settings, primary: true, runDevice }, new Set(), signal, notice);
   if (primary === undefined) {
     const attach = runtime.pool.drivesLocalDevices ? '; to drive a device a session you opened holds, run inside it with `AGENT_DEVICE_SESSION=<name>`' : '';
     throw new EngineError(
@@ -166,7 +174,9 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
 
   private async openPrimary(options: EngineLaunchOptions): Promise<MobileHandle> {
     this.primaryTaken = true;
+    let tools: HandleTools | undefined;
     try {
+      tools = await handleTools(this.runtime);
       await this.primary.open(options);
       if (this.disposed) {
         await this.primary.close({ signal: AbortSignal.timeout(CLEANUP_MS), timeoutMs: CLEANUP_MS }).catch(() => undefined);
@@ -186,6 +196,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
           this.primaryTaken = false;
         }
       }, 'mobile handle'),
+      tools,
     );
   }
 
@@ -208,7 +219,9 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
       return true;
     };
     let surface: AgentDeviceSurface | undefined;
+    let tools: HandleTools | undefined;
     try {
+      tools = await handleTools(this.runtime);
       const { onEvent } = options;
       const notice = onEvent ? (message: string) => onEvent({ type: 'notice', message }) : this.notice;
       surface = await startOnFreeDevice(this.runtime, start, this.driven(), options.signal, notice, reserve);
@@ -242,6 +255,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
           await surface.dispose(closeOptions);
         }
       }, 'mobile handle'),
+      tools,
     );
   }
 

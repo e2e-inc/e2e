@@ -15,7 +15,7 @@ export const test = base.extend<{ build: undefined }>({
   build: [
     async ({ context, platform }, use) => {
       const build = BUILDS[platform];
-      const { deviceId } = context.unstable_raw;
+      const { deviceId } = context.metadata;
       if (build !== undefined && !installed.has(deviceId)) {
         await context.app.install(build);
         installed.add(deviceId);

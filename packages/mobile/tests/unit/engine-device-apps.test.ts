@@ -265,7 +265,7 @@ describe('context apps and settings', () => {
     { platform: 'ios' as const, device: '73329AAC-8EB6-4AAD-B33C-8A8E911CD2A6', selection: { platform: 'ios', udid: '73329AAC-8EB6-4AAD-B33C-8A8E911CD2A6' } },
     { platform: 'android' as const, device: 'emulator-5554', selection: { platform: 'android', serial: 'emulator-5554' } },
   ])('keeps device commands on the selected $platform device before open and after closeApp, while leaving app commands to the session', async ({ platform, device, selection }) => {
-    const h = harness({ platform, device, bundleId: 'com.example.app' });
+    const h = harness({ platform, device, bundleId: 'com.example.app', tools: ['tv'] });
     h.fake.respond('recording.record', () => ({ recording: 'started' }));
     h.fake.respond('command.appState', () => ({ platform, appName: 'Example', appBundleId: 'com.example.app' }));
     h.fake.respond('command.clipboard', (args) =>

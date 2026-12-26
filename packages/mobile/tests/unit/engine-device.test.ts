@@ -818,7 +818,7 @@ describe('context device members', () => {
 
   it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, rotation, fold, or locale change as an action, so a control that arrives with it waits out the transition budget', async () => {
     autoAdvanceTimers();
-    const h = harness({ transition: 120 });
+    const h = harness({ transition: 120, tools: ['tv'] });
     await openHandle(h);
     await observed(h, 'Back');
     const device = contextFor(h);

@@ -1,0 +1,388 @@
+---
+title: Remote engines
+description: "Run tests on one machine and drive the app on another: host any e2e engine with serveEngine() and point a target at it with remote() from @e2e-dev/remote."
+---
+
+Sometimes the machine that runs your tests can't drive the app: the
+browser lives in a container, the simulator on a Mac in a rack, the desktop
+app on a Windows box. `@e2e-dev/remote` splits the two. `serveEngine()` hosts
+an engine on the machine that can drive the app, and `remote()` is the
+engine your config uses to reach it. Tests, assertions, the agent, and
+reports stay on the runner.
+
+The host runs the real engine, so an action is one request to the host
+instead of a chain of protocol calls. That means fewer network round trips
+per action than driving a remote browser over CDP.
+
+## Setup
+
+Install the package on both machines, next to the engine you host:
+
+<CodeGroup>
+```bash npm
+npm install --save-dev @e2e-dev/remote
+```
+
+```bash pnpm
+pnpm add -D @e2e-dev/remote
+```
+
+```bash bun
+bun add -d @e2e-dev/remote
+```
+</CodeGroup>
+
+<Steps>
+  <Step title="Host the engine">
+    On the machine that can drive the app, start a host and keep it running:
+
+    ```ts title="host.ts"
+    import { serveEngine } from '@e2e-dev/remote';
+    import { web } from '@e2e-dev/web';
+
+    const host = await serveEngine({
+      engine: web,
+      port: 4310,
+      token: process.env.E2E_REMOTE_TOKEN!,
+    });
+    console.log(`serving ${host.endpoint}`);
+    ```
+  </Step>
+  <Step title="Point a target at it">
+    On the runner, give `remote()` the same engine:
+
+    ```ts title="e2e.config.ts"
+    import type { E2EConfig } from 'e2e';
+    import { remote } from '@e2e-dev/remote';
+    import { web } from '@e2e-dev/web';
+
+    export default {
+      targets: [
+        {
+          name: 'web',
+          engine: remote({
+            endpoint: 'http://127.0.0.1:4310',
+            token: process.env.E2E_REMOTE_TOKEN!,
+            engine: web,
+          }),
+          app: { url: 'http://localhost:3000' },
+        },
+      ],
+    } satisfies E2EConfig;
+    ```
+  </Step>
+</Steps>
+
+Tests don't change. `remote()` has the types of the engine you pass it, so
+`screen`, `context`, and the engine's own members work as they do locally.
+`e2e run --headed` and `--device` reach the host's engine too. `e2e doctor`
+checks that the host answers and runs the hosted engine's own checks there;
+while the host serves a run, it reports the host as busy instead.
+
+<Note>
+  The host opens `app.url`, not the runner. `http://localhost:3000` is port
+  3000 on the host machine, so serve the app where the host can reach it.
+</Note>
+
+## Options
+
+`serveEngine(options)` resolves to `{ endpoint, close() }`.
+
+| Option         | Default       | Meaning |
+| -------------- | ------------- | ------- |
+| `engine`       | required      | The engine to host, uncalled: `web`, `mobile`. See [Engine options](#engine-options). |
+| `token`        | required      | The bearer token a runner must send. At least 16 characters of printable ASCII, no spaces. |
+| `host`         | `'127.0.0.1'` | The address to listen on. |
+| `port`         | `0`           | The port to listen on. `0` picks a free one; read it from `endpoint`. |
+| `allowUploads` | `false`       | Accept an app build from a runner that sets `uploadApp`. See [Files and builds](#files-and-builds). |
+| `projectRoot`  | working directory | The host's project: where the engine finds what it installs, such as the `electron` package, and what relative paths resolve against. |
+| `leaseMs`      | `30000`       | How long a runner can stay silent before the host frees its run, in milliseconds. At least `1000`. See [One run at a time](#one-run-at-a-time). |
+
+`remote(options)` returns an engine for a target.
+
+| Option     | Meaning |
+| ---------- | ------- |
+| `endpoint` | The host's `http:` or `https:` URL. A path prefix is kept, so a proxy can mount the host under one. |
+| `token`    | The token the host was started with. |
+| `engine`   | The same engine the host serves, uncalled: `web`, `mobile`. |
+| `options`  | What you would pass the engine locally. See [Engine options](#engine-options). |
+| `uploadApp` | Send the build at `app.appPath` to the host. Default `false`: the path names an app on the host. See [Files and builds](#files-and-builds). |
+
+## Engine options
+
+Both sides take the engine uncalled. The runner's `options` are what you
+would pass the engine locally, and the host creates its engine from them
+for your run. This works the same for every engine:
+
+```ts title="e2e.config.ts"
+engine: remote({
+  endpoint,
+  token,
+  engine: web,
+  options: { browser: 'firefox', viewport: { width: 900, height: 600 }, locale: 'de-DE' },
+}),
+```
+
+The host has no options of its own, so a run never depends on how the host
+was started. [Launch overrides](/reference/context#launch) cross the same
+way options do.
+
+Options cross as data: plain values, dates, and regular expressions. A
+function is sent as its source, which is enough for one the engine runs in
+the app, such as a web init script, and fails with `INVALID_CONFIG` if the
+engine calls it on the host. A class instance, such as a browser provider,
+can't cross and fails when the config loads. A file path in an option is
+read on the host, relative to the host's `projectRoot`.
+
+Agent tools the hosted engine offers cross too. Set `tools` on `mobile()`,
+for example `options: { platform: 'ios', tools: ['device'] }`, and the agent
+gets `open_app` and `alert`, run on the host's device.
+
+An engine that takes its platform from the machine it runs on, as
+`desktop()` does, needs it named when the two machines differ:
+`options: { platform: 'windows' }`. A run whose host drives another platform
+than the config says fails before any test:
+
+```text
+Remote platform mismatch (host windows, runner macos). Set the platform in the options of remote(), so both sides are given the same one
+```
+
+To fix an option on the host, or to use one that can't cross, give
+`serveEngine()` a function that calls the engine:
+
+```ts title="host.ts"
+await serveEngine({
+  engine: (options: WebOptions) => web({ ...options, chromiumSandbox: true }),
+  token,
+});
+```
+
+## Same engine on both sides
+
+A remote target keeps the hosted engine's name and version, so cached
+steps and saved sessions are shared with local runs of the same engine.
+Both machines must have the same version of the engine, and releases of
+`@e2e-dev/remote` that speak the same protocol. A mismatch fails the run
+before any test and names both values:
+
+```text
+Remote version mismatch (host 0.31.0, runner 0.32.0)
+```
+
+## One run at a time
+
+A host serves one `e2e run` at a time, with all of its workers. A second
+runner that connects during a run fails with
+`Remote host busy with another run`. The host is free again as soon as the
+run ends.
+
+A runner that goes away without ending its run, as when it is killed or
+loses its network, keeps the host until it has been silent for `leaseMs`, 30
+seconds by default. Then the host frees its run. A runner that reconnects in
+time carries on where it was.
+
+The runner keeps asking a host that doesn't answer until just before the
+lease would run out: `leaseMs` minus 5 seconds, so 25 seconds by default.
+Then every remaining test fails at once with the same error, instead of each
+one waiting in turn.
+
+## Network and TLS
+
+The host listens on `127.0.0.1` unless you set `host`, and every request
+but `GET /health` needs the token. `serveEngine()` speaks plain HTTP. To
+reach it from another machine, bind it to a private network you trust or put
+a TLS proxy in front and use its `https:` URL as the `endpoint`.
+
+While it listens on a loopback address, the host answers `403` to a request
+whose `Host` header isn't a loopback name: `localhost`, `127.0.0.1`, or
+`::1`. A proxy on the same machine that forwards the original `Host`, as
+Caddy does by default, needs to send a loopback name instead, or the host
+needs `host` set.
+
+A `5xx`, `408`, `425`, or `429` from a proxy is retried the way a broken
+connection is.
+
+The runner makes only short requests, and the host answers each within 5
+seconds, so a reverse proxy or load balancer needs no long timeouts. A
+request whose connection breaks is sent again, and the host still runs it
+once.
+
+A proxy needs no request body limit setting either. The runner puts at most
+512 KiB in one request and sends anything larger, such as a file a test
+passes by path or a build sent with `uploadApp`, in parts, so every request
+fits the 1 MB that nginx allows by default. A part whose connection breaks
+is sent again on its own. A proxy with a lower limit fails the step with
+`HTTP 413`.
+
+Every request of one run carries the same `x-e2e-lease` header. To put
+several hosts behind a load balancer, route on that header so a run stays on
+one host.
+
+Anyone with the token can drive the engine, so treat it like a password.
+See [Security](/security).
+
+## Engine members
+
+Members an engine adds to `screen`, `context`, and `app` run on the host.
+Every method returns a promise, even one that is synchronous locally, so
+`await` each call. Members that build a locator from their arguments, such as
+web's `screen.locator()`, stay synchronous.
+
+Arguments and results cross as follows. A refused value fails the call with
+an error that names the member and what the value is.
+
+| Crosses | Values |
+| ------- | ------ |
+| By value | JSON, `undefined`, `bigint`, `RegExp`, `Uint8Array` and `Buffer`, `Date`, `URL`, `Map`, `Set`, and errors. An e2e error keeps its class, code, details, and cause; a subclass arrives as its base class. |
+| By reference | Functions and locators. Calling a function you passed, such as a `context.route` handler, runs it on the runner. |
+| Refused | Class instances, symbols, promises, `Blob`, `ArrayBuffer` and typed arrays other than `Uint8Array`, `WeakMap`, `WeakSet`, and objects that contain themselves. |
+
+An agent tool crosses with its description, input schema, and `execute`. Its
+other function fields, such as `toModelOutput`, are left out, and the runner
+prints a warning that names them.
+
+## Files and builds
+
+Files a test passes by path, such as
+[`setInputFiles`](/reference/screen#setinputfiles), are copied to the host.
+Downloads come back the other way, to the runner. For members an engine adds, a file crosses only when the
+engine lists the member in its [`files`](/reference/engine#engine) field.
+The web and Electron engines list theirs.
+
+A target's `app.appPath` names an app on the host: an absolute path such as
+`/Applications/Notes.app`, or one relative to the host's `projectRoot`. An
+Electron target with `appPath: '.'` starts the project the host runs in.
+
+To test a build that is on the runner instead, set `uploadApp` there and
+`allowUploads` on the host. The runner sends the build when the run starts:
+
+```ts title="e2e.config.ts"
+engine: remote({ endpoint, token, engine: mobile, options: { platform: 'ios' }, uploadApp: true }),
+```
+
+```ts title="host.ts"
+await serveEngine({ engine: mobile, token, allowUploads: true });
+```
+
+The host installs and runs what it is sent, so turn `allowUploads` on only
+for runners you'd let run code on the host. A host accepts up to 8 GiB of
+builds and files per run.
+
+The host keeps the builds and files it has received for as long as it runs,
+and the runner skips sending one the host already has. A build that did not
+change crosses once, however many runs and workers use it. Past 8 GiB the
+host drops the ones it used least recently, and it deletes all of them when
+it stops.
+
+## Run the host in Docker
+
+A container is a quick way to give CI a machine that can drive a browser.
+The image needs the engine, its browser, and a script that serves it:
+
+```dockerfile title="Dockerfile"
+FROM node:24-bookworm-slim
+WORKDIR /host
+COPY package.json package-lock.json ./
+RUN npm ci && npx e2e-web install chromium --with-deps
+COPY host.mjs ./
+EXPOSE 4310
+CMD ["node", "host.mjs"]
+```
+
+```js title="host.mjs"
+import { serveEngine } from '@e2e-dev/remote';
+import { web } from '@e2e-dev/web';
+
+const host = await serveEngine({
+  engine: web,
+  // Reachable from outside the container.
+  host: '0.0.0.0',
+  port: 4310,
+  token: process.env.E2E_REMOTE_TOKEN,
+});
+
+process.once('SIGTERM', () => {
+  void host.close().finally(() => process.exit(0));
+});
+```
+
+Start it under an init process (`--init`), so the browsers it starts are
+reaped, and publish the port only where the runner is:
+
+```bash
+docker build --tag e2e-host .
+docker run --init --rm --env E2E_REMOTE_TOKEN --publish 127.0.0.1:4310:4310 e2e-host
+```
+
+`GET /health` needs no token and answers `200` once the host listens, with
+`busy` (`true` while it serves a run) and what a runner must match: the
+`protocol` number, `remoteVersion` and `coreVersion` (the host's
+`@e2e-dev/remote` and `@e2e-dev/core`), and `engine` with the engine's `name`
+and `version`. A host given a function of your own that wraps a factory
+reports `engine` only once a first runner has reached it: pass `web`,
+`mobile`, `desktop` or `electron` itself to have it from the start.
+The factory of an engine of your own says it the same way:
+
+```ts
+tv.identity = { name: 'tv', version: '1.0.0' };
+```
+
+### GitHub Actions
+
+Start the container in the job, wait for `/health`, and run the tests. With
+`--network host` the container shares the job's loopback, so the host's
+browser opens the same `http://localhost:3000` the job serves the app on.
+
+```yaml title=".github/workflows/e2e.yml"
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    env:
+      E2E_REMOTE_TOKEN: ${{ secrets.E2E_REMOTE_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+
+      - name: Start the host
+        run: |
+          docker build --tag e2e-host host
+          docker run --detach --init --network host --env E2E_REMOTE_TOKEN e2e-host
+          curl --fail --silent --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:4310/health
+
+      - name: Run e2e
+        run: npx e2e run
+```
+
+The `host` directory holds the Dockerfile, `host.mjs`, and a `package.json`
+with `@e2e-dev/remote` and the engine at the versions your project uses. An
+image you've already pushed to a registry can run as a
+[service container](https://docs.github.com/actions/using-containerized-services/about-service-containers)
+instead.
+
+## Limits
+
+- A test that checks `process.platform` sees the runner, not the host. A
+  browser on Linux driven from a Mac still uses Linux shortcuts.
+- A callback, such as a `context.route` handler, runs on the runner. Code
+  after an awaited call inside it can run after the action that triggered
+  it has returned, so assert on what a handler collected with a polling
+  assertion.
+- `context.unstable_raw` and `unstable_deviceSession()` on the mobile engine
+  aren't available.
+- A secret can't be passed to a member the engine adds, such as Electron's
+  `app.evaluate`: it fails with `POLICY_DENIED`, as it does locally.
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Engines" icon="gears" href="/engines">
+    What an engine is, and how to write one.
+  </Card>
+  <Card title="Security" icon="shield" href="/security">
+    What e2e trusts, and what a host exposes.
+  </Card>
+</CardGroup>

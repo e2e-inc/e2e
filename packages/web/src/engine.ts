@@ -1,7 +1,7 @@
 import { ConfigurationError, EngineError, rejectUnknownKeys, type Engine, type EngineService } from '@e2e-dev/core/engine';
 import type { Session } from './chromium/cdp/connection.ts';
 import { ChromiumSurface, WEB_SURFACE } from './chromium/surface.ts';
-import { defineWebEngine, MISSING_APP_MESSAGE } from './definition.ts';
+import { defineWebEngine, MISSING_APP_MESSAGE, webIdentity } from './definition.ts';
 import type { WebExtension } from './fixtures.ts';
 import { isPlainObject, validateContextOptions, validatePixelSize, type WebAppBaseOptions, type WebAppOptions, type WebLaunchOptions, type WebOptions } from './options.ts';
 import { asBrowserProvider, type BrowserProvider, type WebResource } from './provider.ts';
@@ -162,6 +162,7 @@ export function web<const App extends WebAppOptions>(options: Omit<WebOptions, '
 export function web(options: WebOptions): WebEngine {
   return defineWebEngine(resolveWebSettings(options), options);
 }
+web.identity = webIdentity;
 
 function resolveWebSettings(options: WebOptions): WebSettings {
   if (!isRecord(options)) throw new ConfigurationError('INVALID_CONFIG', MISSING_APP_MESSAGE);

@@ -8,6 +8,7 @@ import {
   deviceSelection,
   readsAsDeviceId,
   reservationId,
+  runDevice,
   type MobileResource,
   type PoolPrepareInfo,
   type SlotBinding,
@@ -17,7 +18,6 @@ import type { AgentDeviceClient, MobileOptions, MobilePlatform, ClientFactory } 
 import { asDeviceProvider, type DeviceProvider, type RecordingDeviceProvider, type StorageDeviceProvider } from './provider.ts';
 import { bootRequest, rollback, unclosedSessions, warmSession, WarmedSessions } from './warm.ts';
 
-const DEVICE_VARIABLE = 'E2E_DEVICE';
 const ATTACH_HINT = 'run inside a holding session with `AGENT_DEVICE_SESSION=<name>`';
 
 interface ListedDevice {
@@ -103,6 +103,7 @@ type SessionNamer = (runId: string, slot: number, targetName: string) => string;
 interface AcquireOptions {
   readonly primary?: boolean;
   readonly device?: string | undefined;
+  readonly runDevice?: string | undefined;
   readonly reserve?: (device: string) => boolean;
 }
 
@@ -274,7 +275,8 @@ export class DevicePool {
     return new ConfiguredDevices(device.map(namedDevice), platform, this.inventory);
   }
 
-  private runSource(named = process.env[DEVICE_VARIABLE]): LocalSource | undefined {
+  private runSource(launch: string | undefined, asked: string | undefined): LocalSource | undefined {
+    const named = launch ?? runDevice(asked);
     if (named === undefined || named.trim() === '' || this.local === undefined) return this.local;
     return new ConfiguredDevices([named], this.options.platform, this.inventory);
   }
@@ -324,7 +326,7 @@ export class DevicePool {
   }
 
   async prepareLocal(info: PoolPrepareInfo): Promise<EngineProvisionResult<MobileResource>> {
-    const source = this.runSource(info.device);
+    const source = this.runSource(info.device, info.runDevice);
     if (source === undefined) throw new EngineError('ENGINE_FAILURE', 'a device provider\'s target prepares through its leases, not the local pool', { retryable: false });
     const slots = Math.min(info.slots, source.size ?? info.slots);
     if (slots <= 0) return {};
@@ -452,9 +454,9 @@ export class DevicePool {
     }
   }
 
-  async acquire(session: string, skip: ReadonlySet<string>, signal: AbortSignal, log: (line: string) => void, { primary = false, device, reserve }: AcquireOptions = {}): Promise<SlotBinding | undefined> {
+  async acquire(session: string, skip: ReadonlySet<string>, signal: AbortSignal, log: (line: string) => void, { primary = false, device, runDevice: asked, reserve }: AcquireOptions = {}): Promise<SlotBinding | undefined> {
     if (device !== undefined && skip.has(reservationId(this.options.platform, device))) return undefined;
-    const source = primary || device !== undefined ? this.runSource(device) : this.local;
+    const source = primary || device !== undefined ? this.runSource(device, asked) : this.local;
     if (source === undefined) return undefined;
     const held = await this.heldDevices(signal, new Set([session]));
     const reserved = (id: string | undefined): boolean => id === undefined || reserve === undefined || reserve(id);

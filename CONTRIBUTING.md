@@ -209,6 +209,36 @@ Integration tests need Chromium:
 node packages/web/dist/bin.js install chromium
 ```
 
+### Remote engines over Docker
+
+`pnpm test:remote` runs `@e2e-dev/remote` across a real machine boundary. It
+needs Docker running, and takes about four minutes:
+
+```sh
+pnpm test:remote                                                   # build, then every scenario
+pnpm --filter @e2e-dev/testbed test:remote --only cut,dead-runner  # some of them, without the build
+```
+
+The driver, [`apps/testbed/remote/run.ts`](./apps/testbed/remote/run.ts),
+packs `@e2e-dev/core`, `dom`, `web`, `electron`, and `remote`, builds a host
+image from the tarballs, and starts it: the testbed app and `serveEngine()`
+with the web engine in one container. Then it runs the testbed's default suite
+from your machine through `apps/testbed/e2e.remote.config.ts`, once plainly
+and again with a wrong token, a second runner, a 5 second connection cut, a
+killed runner, a version mismatch, 100 ms of latency, a stock nginx in front,
+and a host that goes away. The same image hosts the Electron engine under
+Xvfb for the Electron testbed's suite
+(`apps/electron-testbed/e2e.remote.config.ts`) and for a build the runner
+uploads.
+
+Tests that cannot pass through a remote host are listed with their reason in
+[`apps/testbed/remote/known-failures.ts`](./apps/testbed/remote/known-failures.ts).
+A failure that is not listed fails the run, and so does a listed test that
+passes, so remove its entry in the change that fixes it. Runner output and
+container logs land in `apps/testbed/.e2e-remote/logs/`. Local ports come
+from 4500-4549, and the containers are named `e2e-remote-<pid>-...` and
+removed when the run ends. In CI it is the `remote` workflow.
+
 Docs are part of the change, not a follow-up. A user-facing behavior change
 updates its page under `docs/` in the same review (user-relevant edge cases
 go in `docs/reference/`; skip docs for implementation details or unimportant
@@ -459,7 +489,7 @@ so an engine and a runner from the same release always match. `e2e` and `@e2e-de
 `fixed` group: they always share a version, and `e2e` depends on that exact
 `@e2e-dev/core`. Engines declare a peer range on `@e2e-dev/core` that points one way
 only (engine to core, `>=x <1`), plus an optional one on `e2e` for the main
-entry that adds the engine's fixture to `test`, and each integration (`@e2e-dev/kernel`, `@e2e-dev/notte`, `@e2e-dev/lightpanda`, `@e2e-dev/eas`, `@e2e-dev/smol`, `@e2e-dev/testmu`, `@e2e-dev/browserstack`, `@e2e-dev/e2b`, `@e2e-dev/revyl`) does
+entry that adds the engine's fixture to `test`, and each integration (`@e2e-dev/kernel`, `@e2e-dev/notte`, `@e2e-dev/lightpanda`, `@e2e-dev/eas`, `@e2e-dev/smol`, `@e2e-dev/testmu`, `@e2e-dev/browserstack`, `@e2e-dev/e2b`, `@e2e-dev/revyl`, `@e2e-dev/remote`) does
 the same on the engines it plugs into; do not make it mutual or narrow it.
 
 ### Driver nightly compatibility

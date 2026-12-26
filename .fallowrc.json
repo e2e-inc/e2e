@@ -7,6 +7,8 @@
     "apps/testbed/e2e.*.config.ts",
     "apps/testbed/tests*/**/*.ts",
     "apps/testbed/dogfood/server.mjs",
+    "apps/testbed/remote/run.ts",
+    "apps/testbed/remote/host.mjs",
     "apps/testbed/app/bug-garden.mjs",
     "apps/testbed/app/resend-signup.mjs",
     "apps/web-benchmark/e2e.config.ts",

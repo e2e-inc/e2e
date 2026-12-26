@@ -444,15 +444,13 @@ test('the list and the detail split across the fold', async ({ app, agent, conte
 });
 ```
 
-An agent folds the device with the `fold` tool from `foldTools`. Add it to
-the agent's tools so `agent.act`, `e2e explore`, and the MCP server can fold
+An agent folds the device with the `fold` tool. Add the `'fold'` pack to the
+engine's `tools` so `agent.act`, `e2e explore`, and the MCP server can fold
 and unfold the device. A pose the agent leaves carries over too, so keep the
 `afterEach` fold-back:
 
 ```ts
-import { foldTools, mobileTools } from '@e2e-dev/mobile/tools';
-
-tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
+const iphoneDuo = mobile({ platform: 'ios', device: 'iPhone Duo', app: { bundleId: 'com.example.app' }, tools: ['device', 'fold'] });
 ```
 </Accordion>
 
@@ -580,29 +578,29 @@ fresh process. You can also name an open session in
 ## Agent tools
 
 The agent already has basic actions such as `tap`, `type`, and `scroll`.
-Add `mobileTools` for app switching and system alerts.
-Pass every device engine in the config to one call:
+Add the `'device'` pack to an engine's `tools` for app switching and system
+alerts:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
-import { mobileTools } from '@e2e-dev/mobile/tools';
 import { gateway } from 'ai';
 
 const app = { bundleId: 'com.example.app' };
-const iphone = mobile({ platform: 'ios', app });
-const pixel = mobile({ platform: 'android', app });
+const iphone = mobile({ platform: 'ios', app, tools: ['device'] });
+const pixel = mobile({ platform: 'android', app, tools: ['device'] });
 
 export default {
   targets: [
     { name: 'iphone', engine: iphone },
     { name: 'pixel', engine: pixel },
   ],
-  agents: { default: { model: gateway('openai/gpt-6-luna-fast'), tools: mobileTools(iphone, pixel) } },
+  agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
 } satisfies E2EConfig;
 ```
 
-Calls go to the engine that runs the current attempt. `open_app` and
+Every agent that runs on the target gets the tools, and each call goes to
+the device of the context the agent runs in. `open_app` and
 `alert` change device state, so the agent runs them live during a cache
 replay. The [mobile engine reference](/reference/mobile#agent-tools)
 describes each tool. To add your own beside them, see

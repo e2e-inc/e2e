@@ -5,6 +5,7 @@ import { localHost } from './local-host.ts';
 import { obj } from './objects.ts';
 import { validateApp } from './app.ts';
 import { attachTarget, prepareAttached } from './attach.ts';
+import { selectorQueries } from './handle.ts';
 import type { MobileResource } from './bindings.ts';
 import type { MobileContext } from './fixtures.ts';
 import { mobileDoctor } from './doctor.ts';
@@ -35,8 +36,7 @@ const runtimes = new WeakMap<Engine, MobileRuntime>();
 export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform> {
   const { app, options: { platform } } = runtime;
   const engine = defineEngine<MobileResource, Platform, MobileExtension, MobileLaunchOptions>({
-    name: 'mobile',
-    version: ownVersion(),
+    ...identity,
     replayProfile: () => undefined,
     platform,
     appIdentity: ({ projectRoot }) => app.bundleId === undefined ? portableAppPath(app.appPath, projectRoot) : app.bundleId,
@@ -55,6 +55,7 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
         projectRoot: options.projectRoot,
         slots: options.demand,
         device: runtime.pool.launchDevice(options.overrides),
+        runDevice: options.device,
         reservedDevices: runtime.pool.reservations(options.reservedResources),
         env: process.env,
         signal: options.signal,
@@ -88,6 +89,8 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       };
     },
     start: (options) => startWorker(runtime, options),
+    screenQueries: selectorQueries,
+    files: { reads: ['app.install'] },
   });
   runtimes.set(engine, runtime);
   return engine;
@@ -114,6 +117,9 @@ export function mobile<Platform extends MobilePlatform>(options: MobileOptions<P
   };
   return buildEngine(mobileRuntime(options, factory, ensureLocalDaemon));
 }
+
+const identity = { name: 'mobile', version: ownVersion() };
+mobile.identity = identity;
 
 async function ensureLocalDaemon(): Promise<void> {
   if (ambientDaemonIsLocal()) await ensureDaemon();

@@ -72,10 +72,17 @@ export interface PoolPrepareInfo {
   readonly projectRoot: string;
   readonly slots: number;
   readonly device?: string | undefined;
+  readonly runDevice?: string | undefined;
   readonly reservedDevices?: ReadonlySet<string> | undefined;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly signal: AbortSignal;
   readonly log: (line: string) => void;
+}
+
+const DEVICE_VARIABLE = 'E2E_DEVICE';
+
+export function runDevice(asked: string | undefined): string | undefined {
+  return asked ?? process.env[DEVICE_VARIABLE];
 }
 
 export function deviceKey(binding: Pick<SlotBinding, 'device' | 'deviceId'>): string | undefined {

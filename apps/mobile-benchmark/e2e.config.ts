@@ -17,6 +17,7 @@ export const ios = mobile({
   session: 'e2e-mobile-benchmark-ios',
   app: { bundleId: APP_ID, appPath: process.env.E2E_MOBILE_BENCHMARK_IOS_APP },
   transition: 1_500,
+  tools: ['device'],
 });
 
 export const android = mobile({
@@ -24,6 +25,7 @@ export const android = mobile({
   session: 'e2e-mobile-benchmark-android',
   app: { bundleId: APP_ID, appPath: process.env.E2E_MOBILE_BENCHMARK_ANDROID_APP },
   transition: 1_500,
+  tools: ['device'],
 });
 
 export default {

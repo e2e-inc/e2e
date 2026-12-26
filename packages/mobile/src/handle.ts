@@ -1,15 +1,21 @@
-import { customLocator, type EngineCall, type EngineSessionHandle, type EngineStorageData, type RevocableHandle } from '@e2e-dev/core/engine';
+import { customLocator, type EngineCall, type EngineSessionHandle, type EngineStorageData, type RevocableHandle, type ScreenScope } from '@e2e-dev/core/engine';
 import { DEVICE_ACTIONS, DEVICE_POINTER_ACTIONS } from './actions.ts';
 import { contextMembers, deviceMetadata } from './device.ts';
 import type { MobileExtension } from './engine.ts';
 import { appLabel, navigationLink, screenLink } from './links.ts';
-import type { MobileNavigateOptions } from './fixtures.ts';
+import type { MobileNavigateOptions, MobileScreenMembers } from './fixtures.ts';
 import { navigateOptions, openOptions } from './launch-options.ts';
 import type { AgentDeviceSurface, InstallAppOptions } from './surface.ts';
 import type { InputBudget } from './support.ts';
 
 /** One open handle on a mobile target: an app on one device, as `runtime.launch()` returns it. */
 export type MobileHandle = EngineSessionHandle<MobileExtension>;
+
+export function selectorQueries(screen: ScreenScope): Pick<MobileScreenMembers, 'locator'> {
+  return {
+    locator: (selector: string) => customLocator(screen, { kind: 'custom', type: 'selector', value: selector }),
+  };
+}
 
 const surfaces = new WeakMap<MobileHandle, RevocableHandle<AgentDeviceSurface>>();
 
@@ -33,7 +39,10 @@ async function operate<T>(
   }
 }
 
-export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): MobileHandle {
+export type HandleTools = (active: () => AgentDeviceSurface) => NonNullable<MobileExtension['agentTools']>;
+
+export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>, tools?: HandleTools): MobileHandle {
+  const agentTools = tools?.(() => held.value);
   const handle: MobileHandle = {
     observe: (options, call) => operate(held, 'observe', call, (surface, budget) => surface.observe(call, options, budget)),
     locate: (expression, call) => operate(held, 'locate', call, (surface, budget) => surface.locate(expression, call, budget)),
@@ -80,6 +89,7 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
       return {
         context: contextMembers(held, step),
         metadata: deviceMetadata(held),
+        ...(agentTools === undefined ? {} : { agentTools }),
         app: {
           install: step(
             { name: 'app.install', label: (appPath?: string) => appPath ?? held.current?.appPath ?? 'appPath' },
@@ -90,7 +100,7 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
         },
         screen: (own, screenStep) => ({
           viewport: screenStep({ name: 'screen.viewport' }, (call) => held.value.viewport(call, held.value.inputBudget('screen.viewport', call))),
-          locator: (selector: string) => customLocator(own, { kind: 'custom', type: 'selector', value: selector }),
+          ...selectorQueries(own),
         }),
         keyboard: (core, screenStep) => {
           if (core.dismiss === undefined) throw new Error('Mobile handles require keyboard.dismiss');

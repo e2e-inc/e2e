@@ -1,0 +1,192 @@
+---
+title: リモートエンジン
+description: "テストを 1 台のマシンで実行し、アプリは別のマシンで操作します。@e2e-dev/remote の serveEngine() で任意の e2e エンジンをホストし、remote() でターゲットをそこへ向けます。"
+---
+
+テストを実行するマシンからアプリを操作できないことがあります。ブラウザがコンテナの中にある、シミュレーターがラックの Mac にある、デスクトップアプリが Windows マシンにある、といった場合です。`@e2e-dev/remote` はこの 2 つを分けます。`serveEngine()` はアプリを操作できるマシンでエンジンをホストし、`remote()` は設定からそこへ接続するためのエンジンです。テスト、アサーション、エージェント、レポートはランナー側に残ります。
+
+ホストは本物のエンジンを動かすので、1 つのアクションはプロトコル呼び出しの連鎖ではなく、ホストへの 1 回のリクエストになります。リモートのブラウザを CDP で操作する場合より、アクションあたりのネットワーク往復が少なくなります。
+
+## セットアップ
+
+ホストするエンジンと並べて、両方のマシンにパッケージをインストールします。
+
+<CodeGroup>
+```bash npm
+npm install --save-dev @e2e-dev/remote
+```
+
+```bash pnpm
+pnpm add -D @e2e-dev/remote
+```
+
+```bash bun
+bun add -d @e2e-dev/remote
+```
+</CodeGroup>
+
+<Steps>
+  <Step title="エンジンをホストする">
+    アプリを操作できるマシンでホストを起動し、動かしたままにします。
+
+    ```ts title="host.ts"
+    import { serveEngine } from '@e2e-dev/remote';
+    import { web } from '@e2e-dev/web';
+
+    const host = await serveEngine({
+      engine: web,
+      port: 4310,
+      token: process.env.E2E_REMOTE_TOKEN!,
+    });
+    console.log(`serving ${host.endpoint}`);
+    ```
+  </Step>
+  <Step title="ターゲットをホストへ向ける">
+    ランナー側で、同じエンジンを `remote()` に渡します。
+
+    ```ts title="e2e.config.ts"
+    import type { E2EConfig } from 'e2e';
+    import { remote } from '@e2e-dev/remote';
+    import { web } from '@e2e-dev/web';
+
+    export default {
+      targets: [
+        {
+          name: 'web',
+          engine: remote({
+            endpoint: 'http://127.0.0.1:4310',
+            token: process.env.E2E_REMOTE_TOKEN!,
+            engine: web,
+          }),
+          app: { url: 'http://localhost:3000' },
+        },
+      ],
+    } satisfies E2EConfig;
+    ```
+  </Step>
+</Steps>
+
+テストは変わりません。`remote()` は渡したエンジンの型を持つので、`screen`、`context`、エンジン独自のメンバーはローカルと同じように使えます。`e2e doctor` はホストが応答するかを確認し、ホストされたエンジン自身のチェックをホスト上で実行します。
+
+<Note>
+  `app.url` を開くのはランナーではなくホストです。`http://localhost:3000` はホストマシンのポート 3000 を指すので、ホストから届く場所でアプリを配信してください。
+</Note>
+
+## オプション
+
+`serveEngine(options)` は `{ endpoint, close() }` に解決します。
+
+| オプション | デフォルト | 意味 |
+| --- | --- | --- |
+| `engine` | 必須 | ホストするエンジン。`web` や `mobile` のように、呼び出さずに渡します。[エンジンのオプション](#engine-options)を参照してください。 |
+| `token` | 必須 | ランナーが送る必要のあるベアラートークン。空白を含まない印字可能な ASCII です。 |
+| `host` | `'127.0.0.1'` | 待ち受けるアドレス。 |
+| `port` | `0` | 待ち受けるポート。`0` は空いているポートを選びます。`endpoint` から読み取ってください。 |
+| `allowUploads` | `false` | `uploadApp` を設定したランナーからのアプリビルドを受け付けます。[ファイルとビルド](#files-and-builds)を参照してください。 |
+| `projectRoot` | 作業ディレクトリ | ホスト側のプロジェクト。エンジンは `electron` パッケージのようにインストールされたものをここから探し、相対パスもここを基準に解決します。 |
+| `leaseMs` | `30000` | ランナーが無言のままでいられる時間。これを過ぎるとホストはその実行を解放します。[一度に 1 つの実行](#one-run-at-a-time)を参照してください。 |
+
+`remote(options)` はターゲット用のエンジンを返します。
+
+| オプション | 意味 |
+| --- | --- |
+| `endpoint` | ホストの `http:` または `https:` の URL。パスのプレフィックスは保たれるので、プロキシはホストをその下にマウントできます。 |
+| `token` | ホストの起動時に指定したトークン。 |
+| `engine` | ホストが配信するのと同じエンジン。`web` や `mobile` のように、呼び出さずに渡します。 |
+| `options` | ローカルでエンジンに渡すのと同じオプション。[エンジンのオプション](#engine-options)を参照してください。 |
+| `uploadApp` | `app.appPath` のビルドをホストへ送ります。既定は `false` で、そのパスはホスト上のアプリを指します。[ファイルとビルド](#files-and-builds)を参照してください。 |
+
+## エンジンのオプション
+
+どちらの側でも、エンジンは呼び出さずに渡します。ランナーの `options` はローカルでエンジンに渡すのと同じもので、ホストはその実行のために、そこからエンジンを作ります。これはどのエンジンでも同じように動きます。
+
+```ts title="e2e.config.ts"
+engine: remote({
+  endpoint,
+  token,
+  engine: web,
+  options: { browser: 'firefox', viewport: { width: 900, height: 600 }, locale: 'de-DE' },
+}),
+```
+
+ホストは自分のオプションを持たないので、実行がホストの起動方法に左右されることはありません。[起動時のオーバーライド](/reference/context#launch)も、オプションと同じ方法で送られます。
+
+オプションはデータとして送られます。プレーンな値、日付、正規表現が送れます。関数はソースとして送られます。web の init スクリプトのように、エンジンがアプリの中で実行する関数にはそれで十分です。エンジンがホスト上で関数を呼び出すと、`INVALID_CONFIG` で失敗します。ブラウザプロバイダーのようなクラスのインスタンスは送れず、設定の読み込み時に失敗します。オプションの中のファイルパスは、ホストの `projectRoot` を基準にホスト上で読み込まれます。
+
+ホストしたエンジンが提供するエージェントツールも送られます。`mobile()` に `tools` を設定すると (例: `options: { platform: 'ios', tools: ['device'] }`)、エージェントは `open_app` と `alert` を使え、それらはホストのデバイス上で実行されます。
+
+`desktop()` のように、動作しているマシンからプラットフォームを決めるエンジンでは、2 台のマシンが異なるときにプラットフォームを指定する必要があります: `options: { platform: 'windows' }`。ホストが操作するプラットフォームが設定と違う実行は、テストの前に失敗します。
+
+```text
+Remote platform mismatch (host windows, runner macos). Set the platform in the options of remote(), so both sides are given the same one
+```
+
+ホスト側でオプションを固定したいとき、または送れないオプションを使いたいときは、エンジンを呼び出す関数を `serveEngine()` に渡します。
+
+```ts title="host.ts"
+await serveEngine({
+  engine: (options: WebOptions) => web({ ...options, chromiumSandbox: true }),
+  token,
+});
+```
+
+## 両側で同じエンジン
+
+リモートターゲットはホストされたエンジンの名前とバージョンを保つので、キャッシュされたステップと保存したセッションは、同じエンジンのローカル実行と共有されます。両方のマシンでエンジンのバージョンが同じで、`@e2e-dev/remote` は同じプロトコルを話すリリースである必要があります。一致しない場合は、どのテストよりも前に実行が失敗し、両方の値が示されます。
+
+```text
+Remote version mismatch (host 0.31.0, runner 0.32.0)
+```
+
+## 一度に 1 つの実行
+
+ホストは一度に 1 つの `e2e run` を、そのすべてのワーカーとともに受け持ちます。実行中に接続した 2 つ目のランナーは `Remote host busy with another run` で失敗します。実行が終わるとすぐに、ホストは再び空きます。
+
+強制終了されたランナーは `leaseMs` の 3 分の 1（既定では 10 秒）後にホストを解放します。ネットワークが落ちた場合のように、ホストからまったく見えなくなったランナーは `leaseMs` いっぱいまで実行を保持します。その間にネットワークが戻れば、実行は中断したところから続きます。
+
+## ネットワークと TLS
+
+ホストは `host` を設定しない限り `127.0.0.1` で待ち受け、すべてのリクエストにトークンが必要です。`serveEngine()` は平文の HTTP を話します。別のマシンから接続するには、信頼できるプライベートネットワークにバインドするか、TLS プロキシを前段に置いてその `https:` URL を `endpoint` に使います。
+
+ランナーは短いリクエストだけを送り、ホストはそれぞれに 5 秒以内に応答するので、リバースプロキシやロードバランサーに特別な設定は要りません。接続が切れたリクエストは再送され、ホストはそれを 1 回だけ実行します。
+
+1 つの実行のすべてのリクエストは同じ `x-e2e-lease` ヘッダーを持ちます。複数のホストをロードバランサーの後ろに置くときは、このヘッダーで振り分けて、1 つの実行が 1 つのホストに留まるようにします。
+
+トークンを持つ人は誰でもエンジンを操作できるので、パスワードと同じように扱ってください。[セキュリティ](/security)を参照してください。
+
+## ファイルとビルド
+
+[`setInputFiles`](/reference/screen#setinputfiles) のようにテストがパスで渡すファイルは、実行のあいだホストへコピーされ、実行が終わると削除されます。ダウンロードは逆向きに、ランナーへ戻ります。
+
+ターゲットの `app.appPath` はホスト上のアプリを指します。`/Applications/Notes.app` のような絶対パスか、ホストの `projectRoot` からの相対パスです。`appPath: '.'` の Electron ターゲットは、ホストが動いているプロジェクトを起動します。
+
+ランナー側にあるビルドをテストするには、ランナーで `uploadApp` を、ホストで `allowUploads` を設定します。ランナーは実行の開始時にビルドを送り、ホストは実行が終わるとそれを削除します。
+
+```ts title="e2e.config.ts"
+engine: remote({ endpoint, token, engine: mobile, options: { platform: 'ios' }, uploadApp: true }),
+```
+
+```ts title="host.ts"
+await serveEngine({ engine: mobile, token, allowUploads: true });
+```
+
+ホストは送られたものをインストールして実行するので、`allowUploads` はホスト上でコードを実行させてもよいランナーに対してだけ有効にしてください。
+
+## 制限
+
+- `process.platform` を調べるテストが見るのはホストではなくランナーです。Mac から操作していても、Linux 上のブラウザは Linux のショートカットを使います。
+- `context.route` のハンドラーなどのコールバックはランナーで実行されます。その中で await した呼び出しの後のコードは、きっかけになったアクションが戻った後に実行されることがあるので、ハンドラーが集めた値はポーリングするアサーションで検証してください。
+- モバイルエンジンの `context.unstable_raw` と `unstable_deviceSession()` は使えません。
+- Electron の `app.evaluate` のようにエンジンが追加するメンバーには、シークレットを渡せません。ローカルと同じく `POLICY_DENIED` で失敗します。
+- コンテナでは、ホストを init プロセスの下で実行してください (`docker run --init`)。ホストが起動したブラウザが回収されます。
+
+## 次のステップ
+
+<CardGroup cols={2}>
+  <Card title="エンジン" icon="gears" href="/engines">
+    エンジンとは何か、どう書くか。
+  </Card>
+  <Card title="セキュリティ" icon="shield" href="/security">
+    e2e が何を信頼し、ホストが何を公開するか。
+  </Card>
+</CardGroup>

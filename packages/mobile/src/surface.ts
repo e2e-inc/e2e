@@ -58,7 +58,7 @@ import {
   type ProjectedSnapshot,
 } from './nodes.ts';
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
-import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
+import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, MobileToolPack, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
 import { maskPng, type PointScale } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
@@ -440,6 +440,7 @@ const MOBILE_OPTION_KEYS: readonly string[] = Object.keys({
   settle: true,
   transition: true,
   videoTouches: true,
+  tools: true,
 } satisfies Record<keyof MobileOptions, true>);
 
 const SNAPSHOT_MODES: readonly string[] = Object.keys({ full: true, interactive: true } satisfies Record<NonNullable<MobileOptions['snapshot']>, true>);
@@ -484,6 +485,22 @@ function checkCoordinates({ coordinates, platform }: MobileOptions): void {
   }
 }
 
+const TOOL_PACKS: readonly string[] = Object.keys({ device: true, tv: true, fold: true } satisfies Record<MobileToolPack, true>);
+
+function toolPacks(tools: MobileOptions['tools']): readonly MobileToolPack[] {
+  if (tools === undefined) return [];
+  const expected = TOOL_PACKS.map((pack) => `'${pack}'`).join(', ');
+  if (!Array.isArray(tools)) {
+    throw new ConfigurationError('INVALID_CONFIG', `mobile: \`tools\` must be a list of tool packs (${expected}), got ${JSON.stringify(tools)}`);
+  }
+  for (const pack of tools as readonly unknown[]) {
+    if (typeof pack !== 'string' || !TOOL_PACKS.includes(pack)) {
+      throw new ConfigurationError('INVALID_CONFIG', `mobile: \`tools\` has no pack ${JSON.stringify(pack)}; the packs are ${expected}`);
+    }
+  }
+  return [...new Set(tools as readonly MobileToolPack[])];
+}
+
 function hideTouches(videoTouches: MobileOptions['videoTouches']): boolean {
   if (videoTouches !== undefined && typeof videoTouches !== 'boolean') {
     throw new ConfigurationError('INVALID_CONFIG', `mobile: \`videoTouches\` must be true or false, got ${JSON.stringify(videoTouches)}`);
@@ -502,6 +519,7 @@ export interface SurfaceSettings {
   readonly transitionMs: number;
   readonly interactiveSnapshots: boolean;
   readonly hideTouches: boolean;
+  readonly toolPacks: readonly MobileToolPack[];
 }
 
 export function surfaceSettings(options: MobileOptions): SurfaceSettings {
@@ -512,6 +530,7 @@ export function surfaceSettings(options: MobileOptions): SurfaceSettings {
     transitionMs: transitionMs(options.transition),
     interactiveSnapshots: interactiveSnapshots(options.snapshot),
     hideTouches: hideTouches(options.videoTouches),
+    toolPacks: toolPacks(options.tools),
   };
 }
 
