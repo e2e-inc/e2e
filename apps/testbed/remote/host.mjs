@@ -1,10 +1,3 @@
-// Runs inside the host image (remote/Dockerfile) and serves one engine to
-// runners outside the container, picked by E2E_REMOTE_ENGINE:
-//   web (default)  the testbed app on the container's loopback, where the
-//                  hosted browser opens it
-//   electron       the Electron testbed app in ./electron-testbed, which is
-//                  the host's project and not its working directory, so a
-//                  run passes only if paths resolve against projectRoot
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { electron } from '@e2e-dev/electron';
@@ -16,7 +9,6 @@ const token = process.env.E2E_REMOTE_TOKEN;
 if (!token) throw new Error('E2E_REMOTE_TOKEN is required');
 const kind = process.env.E2E_REMOTE_ENGINE ?? 'web';
 
-/** Start the testbed app and wait until it answers. */
 async function startApp() {
   const app = spawn('node', ['app/server.mjs'], { env: { ...process.env, PORT: APP_PORT }, stdio: 'inherit' });
   app.once('exit', (code) => {

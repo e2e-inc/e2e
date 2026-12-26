@@ -36,8 +36,13 @@ import { web } from '@e2e-dev/web';
 export default {
   targets: [
     {
-      engine: remote({ endpoint: 'http://127.0.0.1:4310', token: process.env.E2E_REMOTE_TOKEN!, engine: web }),
-      app: { url: 'http://localhost:3000' },
+      name: 'web',
+      engine: remote({
+        endpoint: 'http://127.0.0.1:4310',
+        token: process.env.E2E_REMOTE_TOKEN!,
+        engine: web,
+        options: { app: { url: 'http://localhost:3000' } },
+      }),
     },
   ],
 } satisfies E2EConfig;
@@ -49,16 +54,16 @@ don't change and cached steps and saved sessions are shared with local
 runs. The host opens `app.url`, so the app must be reachable from there.
 
 Both sides take the engine uncalled. Pass `remote()` the `options` you would
-give the engine locally, such as `options: { browser: 'firefox' }`, and the
-host creates its engine from them for your run.
+give the engine locally, its `app` included, and the host creates its engine
+from them for your run.
 
 The host listens on `127.0.0.1` by default, requires the token on every
 request, and speaks plain HTTP: set `host` to reach it from another machine,
 and put a TLS proxy in front on a network you don't trust. It serves one run
 at a time. `GET /health` needs no token and answers `200` with
 `busy`, the host's `protocol` number, its `remoteVersion` and `coreVersion`,
-and the `engine` name and version, for an orchestrator to probe. A
-target's `app.appPath` names an app on the host. To send a build
+and the `engine` name and version, for an orchestrator to probe.
+`app.appPath` in `options` names an app on the host. To send a build
 from the runner instead, set `uploadApp: true` in `remote()` and
 `allowUploads: true` on the host, which installs and runs what it is sent.
 The host keeps the builds and files it has received for as long as it runs,

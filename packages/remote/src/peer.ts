@@ -9,7 +9,6 @@ export type Message =
   | { kind: 'reply'; id: string; value?: JsonValue; error?: Error }
   | { kind: 'abort'; id: string; reason: Error };
 
-/** A session owns both outstanding callbacks and inbound handler lifetimes. */
 export class Peer implements SessionChannel {
   private readonly lifetime = new AbortController();
   readonly closed: AbortSignal = this.lifetime.signal;
@@ -24,18 +23,14 @@ export class Peer implements SessionChannel {
   >();
   private readonly active = new Map<string, AbortController>();
 
-  /** Aborts that overtook their request. Bounded like the transport's own. */
   private readonly early = new Set<string>();
 
-  /** `signal` ends the delivery of a request its caller gave up on. */
   constructor(private readonly send: (message: Message, signal?: AbortSignal) => Promise<void>) {}
 
-  /** Whether no request is waiting for its reply, in either direction. */
   get idle() {
     return this.pending.size === 0 && this.active.size === 0;
   }
 
-  /** Stop both directions before releasing the handle. `reason` is what requests fail with when the session did not just close. */
   close(reason: Error = new EngineError('INVALID_STATE', 'Remote session closed', { retryable: false })) {
     if (this.closed.aborted) return;
     this.lifetime.abort(reason);
@@ -43,14 +38,12 @@ export class Peer implements SessionChannel {
     this.pending.clear();
   }
 
-  /** Bind each method once. */
   handle(method: string, handler: ChannelHandler) {
     this.closed.throwIfAborted();
     if (this.handlers.has(method)) throw new Error('Channel method already registered');
     this.handlers.set(method, handler);
   }
 
-  /** An abort may overtake its request; the other peer then refuses the request when it arrives. */
   async request(method: string, payload: JsonValue, { signal }: ChannelRequestOptions = {}) {
     this.closed.throwIfAborted();
     signal?.throwIfAborted();
@@ -73,12 +66,10 @@ export class Peer implements SessionChannel {
     }
   }
 
-  /** Recover the step that initiated an extension operation. */
   context(id: string) {
     return this.pending.get(id)?.context;
   }
 
-  /** Dispatch without blocking the stream that carries nested calls and aborts. */
   receive(message: Message) {
     if (this.closed.aborted) return;
     if (message.kind === 'abort') {
@@ -95,7 +86,6 @@ export class Peer implements SessionChannel {
     }
   }
 
-  /** Deliver exactly one reply while the session is live. */
   private async invoke({ id, method, payload }: Extract<Message, { kind: 'request' }>) {
     const controller = new AbortController();
     this.active.set(id, controller);

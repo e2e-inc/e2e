@@ -4,38 +4,26 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { partBytes } from './wire.ts';
 
-/** How many transfers one lease may have unfinished at once. Each is a file, and at least one byte of the run's cap. */
 const maxOpen = 64;
-/** The highest part number plus one: 8 GiB of parts, which is all a run may send. */
 const maxParts = 16_384;
 
 interface Spool {
-  /** One file for the whole body, written at each part's offset. */
   file: Promise<string>;
   got: Set<number>;
-  /** The highest part number that arrived. */
   top: number;
-  /** The one part shorter than the rest, which can only be the last. */
   short?: number;
   bytes: number;
   writes: Set<Promise<void>>;
 }
 
-/** A body that arrived in parts and is whole. */
 export interface Assembled {
   id: string;
   bytes: number;
   read(): AsyncIterable<Buffer>;
 }
 
-/**
- * The bodies one lease is sending in parts, each in a file under the run's
- * private root. `charge` counts what is on disk against the run's cap and
- * throws past it, so a runner cannot leave more here than a run may send.
- */
 export class Parts {
   private readonly spools = new Map<string, Spool>();
-  /** Recent transfers that ended, so a part a proxy delivers late does not start one again. */
   private readonly ended = new Set<string>();
 
   constructor(
@@ -43,7 +31,6 @@ export class Parts {
     private readonly charge: (bytes: number) => void,
   ) {}
 
-  /** Keep one part. A copy of a part that arrived changes nothing. */
   async write(id: string, index: number, bytes: Buffer) {
     if (!/^[\w-]{16,64}$/.test(id) || !Number.isSafeInteger(index) || index < 0 || index >= maxParts) {
       throw new Error('Invalid remote part');
@@ -60,7 +47,6 @@ export class Parts {
     }
     if (spool.got.has(index)) return;
     if (bytes.length < partBytes) {
-      // Every part but the last is full, which bounds what the host remembers by what it stores.
       if (spool.short !== undefined) {
         await this.drop(id);
         throw new Error('Invalid remote part');
@@ -91,7 +77,6 @@ export class Parts {
     }
   }
 
-  /** The body named by a parts header, `id:count`, once every part of it is on disk. It stays until dropped. */
   async open(header: string): Promise<Assembled> {
     const [id = '', number] = header.split(':');
     const count = Number(number);
@@ -108,7 +93,6 @@ export class Parts {
     return { id, bytes: spool.bytes, read: () => createReadStream(file, { end: spool.bytes - 1 }) };
   }
 
-  /** Remove a transfer's file. `refund` gives its bytes back to the run, unless they were moved to where they stay. */
   async drop(id: string, refund = true) {
     const spool = this.spools.get(id);
     this.ended.add(id);
@@ -120,7 +104,6 @@ export class Parts {
     await rm(await spool.file, { force: true }).catch(() => {});
   }
 
-  /** Remove every unfinished transfer, as the lease is over. */
   async clear() {
     await Promise.all([...this.spools.keys()].map((id) => this.drop(id)));
   }

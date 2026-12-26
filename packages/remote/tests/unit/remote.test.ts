@@ -41,15 +41,17 @@ vi.mock('../../src/extension/index.ts', async (original) => ({
 
 const token = 'loopback-test-credential';
 const signal = new AbortController().signal;
-const input = { app: { declared: { bundleId: 'sample' } }, projectRoot: '.', headed: false, signal, onEvent: () => {} };
+const input = { projectRoot: '.', headed: false, signal, onEvent: () => {} };
 const call = { signal, origin: 'agent', screenId: 'popup', timeoutMs: 1234 } as const;
 const provision = { ...input, runId: 'suite', targetName: 'test', demand: 1 };
 const hosts: EngineHost[] = [];
+const hostOptions: unknown[] = [];
+const hostAppPath = () => (hostOptions.at(-1) as { app?: { appPath?: string } } | undefined)?.app?.appPath;
 afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.close()));
+  hostOptions.length = 0;
 });
 
-/** Drive the public client against a scripted host on an ephemeral port. */
 async function setup(
   launch: (options: EngineLaunchOptions) => EngineSessionHandle = () => ({ dispose: async () => {} }),
   extra: Partial<Engine> = {},
@@ -61,6 +63,7 @@ async function setup(
     name: 'scripted',
     version: '1.2.3',
     platform: 'test',
+    appIdentity: () => 'scripted',
     async start() {
       return {
         async launch(options) {
@@ -71,7 +74,11 @@ async function setup(
     },
     ...extra,
   });
-  const host = await serveEngine({ engine: factory ?? (() => engine), token, allowUploads, ...(leaseMs && { leaseMs }) });
+  const hosted = (options: unknown) => {
+    hostOptions.push(options);
+    return factory ? factory(options) : engine;
+  };
+  const host = await serveEngine({ engine: hosted, token, allowUploads, ...(leaseMs && { leaseMs }) });
   hosts.push(host);
   const options = { engine: () => engine, token, endpoint: host.endpoint, uploadApp: allowUploads };
   const client = remote(options);
@@ -86,7 +93,7 @@ async function setup(
 }
 
 it('reports the engine a factory names before any runner arrives', async () => {
-  const factory = Object.assign(() => defineEngine({ name: 'scripted', version: '1.2.3', platform: 'test' }), {
+  const factory = Object.assign(() => defineEngine({ name: 'scripted', version: '1.2.3', platform: 'test', appIdentity: () => 'scripted' }), {
     identity: { name: 'scripted', version: '1.2.3' },
   });
   const engineOf = async (engine: Parameters<typeof serveEngine>[0]['engine']) => {
@@ -134,7 +141,6 @@ it('authenticates before negotiation and refuses doctor and other runs during a 
     { status: 'pass' },
     { id: 'toolchain', status: 'fail', message: 'Missing SDK' },
   ]);
-  /** A probe has no token. A page that rebinds its own name to loopback sends that name as Host. */
   const health = (host?: string) =>
     new Promise<{ status: number; body: unknown }>((resolve, reject) => {
       const req = request(options.endpoint + '/health', { ...(host && { headers: { host } }) }, (res) => {
@@ -228,25 +234,21 @@ it('answers a read of the facts from what the host read ahead, unless anything e
       made.flush += 1;
     },
     async perform() {
-      // Outlasts the flush it overlaps and the read the host makes after that flush.
       await new Promise<void>((resolve) => (moved = resolve));
       screen = 'second';
     },
     async dispose() {},
   }));
   const handle = await (await start()).launch({ signal });
-  // Read as the session opened, and once only.
   expect(await handle.info!(call)).toEqual({ screen: 'first' });
   expect(made).toEqual({ info: 1, flush: 0 });
   await handle.info!(call);
   expect(made).toEqual({ info: 2, flush: 0 });
-  // A flush brings the facts with it. Every flush reaches the host.
   await handle.flush!(call);
   expect(made).toEqual({ info: 3, flush: 1 });
   await handle.info!(call);
   await handle.flush!(call);
   expect(made).toEqual({ info: 4, flush: 2 });
-  // The host read the facts while the action ran, so they are not the ones to answer with after it.
   const acting = handle.perform!({ id: 'i', revision: 'r' }, { kind: 'tap' }, call);
   await handle.flush!(call);
   moved();
@@ -274,7 +276,6 @@ it.each(['OPERATION_TIMEOUT', 'CANCELLED'] as const)('propagates %s to a live en
   await vi.waitFor(() => expect(received).toBe(code === 'OPERATION_TIMEOUT'));
 });
 
-/** Model a proxy that can buffer requests or the response stream. */
 async function listen(handler: RequestListener) {
   const server = createServer(handler);
   server.listen(0, '127.0.0.1');
@@ -319,7 +320,6 @@ it('delivers a traced worker snapshot inside the initiating step before it resol
   expect(screens).toEqual(['login/Logged']);
 });
 
-/** A TCP hop that can cut every connection and refuse new ones. */
 async function relay(target: string) {
   const sockets = new Set<Socket>();
   let down = false;
@@ -360,6 +360,7 @@ async function relay(target: string) {
     async outage(ms: number) {
       down = true;
       cut();
+      // oxlint-disable-next-line e2e/no-test-sleep -- this fake models a network that is down for a set time
       await new Promise((resolve) => setTimeout(resolve, ms));
       down = false;
     },
@@ -490,22 +491,15 @@ it('ends only the session when its launch is aborted or its disposal times out',
   });
   const runtime = await start();
   await expect(runtime.launch({ signal: leaving.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
-  // The host opened the session the runner gave up on, and is told to end it.
   await vi.waitFor(() => expect(disposed).toEqual([1]));
   const slow = await runtime.launch({ signal });
   await expect(slow.dispose({ signal: AbortSignal.timeout(100) })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
-  // The worker's lease outlives both.
   const next = await runtime.launch({ signal });
   expect(await next.info!(call)).toEqual({ launch: '3' });
   release();
   await runtime.dispose({ signal });
 });
 
-/**
- * A reverse proxy that answers the requests `fault` gives a status for by
- * itself. The requests `lose` picks reach the host, and only their answer is
- * replaced by a 502.
- */
 async function proxied(
   target: string,
   fault: (path: string, size: number, headers: IncomingHttpHeaders) => number | undefined,
@@ -554,7 +548,6 @@ it('sends a request again after a proxy error and names the size a proxy refused
   const refused = handle.keyboard!.type({ text: 'b' }, call);
   await expect(refused).rejects.toThrow(/a request of [\d.]+ MiB as too large \(HTTP 413\)/);
   await expect(refused).rejects.toThrow('body limit of the proxy');
-  // Neither answer ends the lease.
   await handle.keyboard!.type({ text: 'c' }, call);
   expect(typed).toBe('ac');
 });
@@ -565,8 +558,8 @@ it('sends what a proxy would refuse in parts, and applies a part or a request it
   const { options } = await setup(
     undefined,
     {
-      async start({ app }) {
-        build = await readFile(join(String(app.declared.appPath), 'main'));
+      async start() {
+        build = await readFile(join(String(hostAppPath()), 'main'));
         const keyboard = {
           async type({ text }: { text: string }) {
             typed += text;
@@ -578,12 +571,10 @@ it('sends what a proxy would refuse in parts, and applies a part or a request it
     },
     true,
   );
-  // The first answer to each of these is lost, so the runner sends the request again though the host has it.
   const losing = [/^\/part\/[^/]+\/1$/, /^\/upload$/, /^\/files\//, /keyboard\.type$/];
   const lost: string[] = [];
   const endpoint = await proxied(
     options.endpoint,
-    // What a stock nginx does to a body over its 1 MB default.
     (_, size) => (size > 1_000_000 ? 413 : undefined),
     (path) => {
       const index = losing.findIndex((each) => each.test(path));
@@ -597,8 +588,8 @@ it('sends what a proxy would refuse in parts, and applies a part or a request it
     const main = randomBytes(2 * 1024 * 1024 + 7);
     await mkdir(join(root, 'build/Test.app'), { recursive: true });
     await writeFile(join(root, 'build/Test.app/main'), main);
-    const app = { declared: { appPath: 'build/Test.app' } };
-    const runtime = await remote({ ...options, endpoint }).start!({ ...input, projectRoot: root, app });
+    const app = { appPath: 'build/Test.app' };
+    const runtime = await remote({ ...options, endpoint, options: { app } }).start!({ ...input, projectRoot: root });
     expect(build?.equals(main)).toBe(true);
     const handle = await runtime.launch({ signal });
     const text = 'x'.repeat(2 * 1024 * 1024);
@@ -610,7 +601,6 @@ it('sends what a proxy would refuse in parts, and applies a part or a request it
     const staged = await runnerFiles.send(file);
     expect((await readFile(staged)).equals(content)).toBe(true);
     expect(lost).toHaveLength(4);
-    // One copy of the build and one of the file, though the host was sent each twice.
     expect(await readdir(dirname(dirname(staged)))).toHaveLength(2);
     await handle.dispose({ signal });
     await runtime.dispose({ signal });
@@ -633,7 +623,6 @@ it.each([
   if (how === 'closes') await host.close();
   else await hosts.find((each) => each.endpoint === link.endpoint)!.close();
   await expect(handle.flush!({ ...call, timeoutMs: 5000 })).rejects.toThrow(reason);
-  // Not after a wait of their own for the host: the run is known to be lost.
   await expect(runtime.launch({ signal })).rejects.toThrow(reason);
   await expect(client.start!(worker)).rejects.toThrow(reason);
   await runtime.dispose({ signal });
@@ -667,6 +656,34 @@ it.each([
   expect(checks[0]?.message).toContain(endpoint);
   expect(checks[0]?.message).toContain(cause);
   expect(checks[0]?.message).not.toContain(token);
+});
+
+it('checks a host without the build the runner sends later, and says so when the engine cannot be made without it', async () => {
+  let strict = false;
+  const hosted = defineEngine({
+    name: 'scripted',
+    version: '1.2.3',
+    platform: 'test',
+    appIdentity: () => 'scripted',
+    doctor: async () => [{ id: 'toolchain', status: 'pass' }],
+  });
+  const { options } = await setup(undefined, {}, true, undefined, (given) => {
+    if (strict && (given as { app: { appPath?: string } }).app.appPath === undefined) throw new Error('needs a build');
+    return hosted;
+  });
+  const notices: string[] = [];
+  const doctor = () =>
+    remote({ ...options, options: { app: { appPath: 'missing.app', bundleId: 'sample' } } }).doctor!({
+      ...input,
+      onEvent: (event) => notices.push(event.message),
+    });
+  const here = { id: 'remote-app', status: 'fail', message: expect.stringContaining('missing.app') };
+  expect(await doctor()).toEqual([{ id: 'remote', status: 'pass' }, here, { id: 'toolchain', status: 'pass' }]);
+  expect(hostOptions.at(-1)).toEqual({ app: { bundleId: 'sample' } });
+  expect(notices).toEqual([]);
+  strict = true;
+  expect(await doctor()).toEqual([{ id: 'remote', status: 'pass' }, here]);
+  expect(notices).toEqual([expect.stringContaining('skipped')]);
 });
 
 it('reports a refused endpoint to doctor and quietly releases a lost host', async () => {
@@ -760,11 +777,9 @@ it('streams session files both ways and keeps same-name inputs separate until th
       expect(await readFile(path, 'utf8')).toBe('inside');
       expect((await stat(path)).mtime).toEqual(time);
     }
-    // A bundle links upward within itself, as a signed macOS app does.
     await mkdir(join(folder, 'sub'));
     await symlink('../same.txt', join(folder, 'sub/back'));
     expect(await readFile(join(await runnerFiles.send(folder), 'sub/back'), 'utf8')).toBe('inside');
-    // Through a linked directory, a link that reads as inside the bundle lands outside it.
     await symlink('.', join(folder, 'sub/here'));
     await symlink('sub/here/../../same.txt', join(folder, 'climb'));
     await expect(runnerFiles.send(folder)).rejects.toThrow('Unsafe upload');
@@ -775,7 +790,6 @@ it('streams session files both ways and keeps same-name inputs separate until th
     expect(existsSync(back)).toBe(true);
     await runtime.dispose({ signal });
     expect(existsSync(dirname(dirname(back)))).toBe(false);
-    // What the host received outlives the run, for the next one, and goes with the host.
     expect(existsSync(received[0]!)).toBe(true);
     await host.close();
     expect(existsSync(hostRoot)).toBe(false);
@@ -809,7 +823,6 @@ it('stops an in-flight upload and removes its partial copy without closing the s
     hostRoot = dirname(dirname(first));
     const controller = new AbortController();
     const transfer = runnerFiles.send(file, { signal: controller.signal });
-    // The parts land in the run's own directory, beside the host's cache.
     const home = dirname(hostRoot);
     const spooled = async () =>
       (await Promise.all((await readdir(home)).filter((name) => name.startsWith('run-')).map((name) => readdir(join(home, name))))).flat();
@@ -829,8 +842,8 @@ it('stops an in-flight upload and removes its partial copy without closing the s
 
 it('keeps opaque reservations until provision disposal and an uploaded app bundle for later runs', async () => {
   const root = await mkdtemp(join(tmpdir(), 'remote-test-'));
-  const app = { declared: { appPath: 'build/Test.app' } };
-  const settings = { ...input, projectRoot: root, app };
+  const app = { appPath: 'build/Test.app' };
+  const settings = { ...input, projectRoot: root };
   const resource = Symbol('host-only');
   let scratch = '';
   const notices: string[] = [];
@@ -840,19 +853,19 @@ it('keeps opaque reservations until provision disposal and an uploaded app bundl
     await writeFile(join(root, 'build/Test.app/main'), 'original'.repeat(20000));
     let named: unknown;
     const closedHost = await setup(undefined, {
-      async start(options) {
-        named = options.app.declared.appPath;
+      async start() {
+        named = hostAppPath();
         return { launch: async () => ({ dispose: async () => {} }), dispose: async () => {} };
       },
     });
-    await expect(remote({ ...closedHost.options, uploadApp: true }).start!(settings)).rejects.toThrow('allowUploads');
-    await (await closedHost.start(settings)).dispose({ signal });
+    await expect(remote({ ...closedHost.options, uploadApp: true, options: { app } }).start!(settings)).rejects.toThrow('allowUploads');
+    await (await remote({ ...closedHost.options, options: { app } }).start!(settings)).dispose({ signal });
     expect(named).toBe('build/Test.app');
-    const { client, start, host } = await setup(
+    const { options: uploading, host } = await setup(
       undefined,
       {
         async provision(options) {
-          scratch = String(options.app.declared.appPath);
+          scratch = String(hostAppPath());
           expect(isAbsolute(scratch)).toBe(true);
           expect(basename(scratch)).toBe('Test.app');
           expect(options.projectRoot).toBe(process.cwd());
@@ -861,7 +874,7 @@ it('keeps opaque reservations until provision disposal and an uploaded app bundl
         },
         async start(options) {
           expect(options.resource).toBe(resource);
-          expect(await readFile(join(String(options.app.declared.appPath), 'main'), 'utf8')).toBe(
+          expect(await readFile(join(String(hostAppPath()), 'main'), 'utf8')).toBe(
             'original'.repeat(20000),
           );
           options.onEvent({ type: 'notice', message: 'started' });
@@ -878,9 +891,10 @@ it('keeps opaque reservations until provision disposal and an uploaded app bundl
     const onEvent = (event: { message: string }) => {
       notices.push(event.message);
     };
+    const client = remote({ ...uploading, options: { app } });
     const lease = await client.provision!({ ...provision, ...settings, onEvent });
     await rm(root, { recursive: true });
-    const runtime = await start({ ...settings, onEvent, resource: lease.resources![0] });
+    const runtime = await client.start!({ ...settings, onEvent, resource: lease.resources![0] });
     await runtime.dispose({ signal });
     expect(notices).toEqual(['reserved', 'started']);
     expect(existsSync(scratch)).toBe(true);
@@ -898,14 +912,13 @@ it('sends a build or a file the host has received only once, and again when its 
   const { options } = await setup(
     undefined,
     {
-      async start({ app }) {
-        builds.push(String(app.declared.appPath));
+      async start() {
+        builds.push(String(hostAppPath()));
         return { launch: async () => ({ dispose: async () => {} }), dispose: async () => {} };
       },
     },
     true,
   );
-  /** The bodies of builds and files that crossed, by route. Asking whether the host has one carries none. */
   const sent: string[] = [];
   const endpoint = await proxied(options.endpoint, (path, size) => {
     if (/^\/(upload|files\/|part\/)/.test(path) && size > 0) sent.push(path.split('/')[1]!);
@@ -913,10 +926,9 @@ it('sends a build or a file the host has received only once, and again when its 
   });
   const root = await mkdtemp(join(tmpdir(), 'runner-'));
   const file = join(root, 'build/app.apk');
-  const app = { declared: { appPath: 'build/app.apk' } };
-  /** One run: the build goes up at start, then a test installs the same file by path. */
+  const app = { appPath: 'build/app.apk' };
   const run = async () => {
-    const runtime = await remote({ ...options, endpoint }).start!({ ...input, projectRoot: root, app });
+    const runtime = await remote({ ...options, endpoint, options: { app } }).start!({ ...input, projectRoot: root });
     const handle = await runtime.launch({ signal });
     const installed = await runnerFiles.send(file);
     await handle.dispose({ signal });
@@ -960,11 +972,9 @@ it('keeps one copy of a file two sessions send at once, and refuses a cached bui
     const file = join(root, 'shared.bin');
     await writeFile(file, randomBytes(2 * 1024 * 1024));
     const [first, second] = await Promise.all(sessions.map((files) => files.send(file)));
-    // Neither found it there, so both sent it.
     expect(bodies).toBe(2);
     expect(second).toBe(first);
     expect(await readdir(dirname(dirname(first!)))).toEqual([basename(dirname(first!))]);
-    // The host has the bytes, but takes a build from no runner: having them changes nothing about that.
     const refused = await fetch(options.endpoint + '/have/upload', {
       method: 'POST',
       headers: {
@@ -989,8 +999,9 @@ it('reclaims a vanished runner and rejects archive traversal', async () => {
   const { host, start } = await setup(
     undefined,
     {
-      async start(options) {
-        if (options.app.declared.appPath !== undefined) root = dirname(String(options.app.declared.appPath));
+      async start() {
+        const build = hostAppPath();
+        if (build !== undefined && isAbsolute(build)) root = dirname(build);
         return {
           async launch() {
             return { async dispose() {} };
@@ -1009,11 +1020,11 @@ it('reclaims a vanished runner and rejects archive traversal', async () => {
   await fetch(host.endpoint + '/run', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ protocol: 7, name: 'scripted', version: '1.2.3', platform: 'test', id: run }),
+    body: JSON.stringify({ protocol: 7, name: 'scripted', version: '1.2.3', platform: 'test', id: run, options: { o: { app: { o: { appPath: 'build' } } } } }),
   });
   const post = (path: string, body: unknown) =>
     fetch(host.endpoint + path, { method: 'POST', headers: { ...headers, 'x-run': run }, body: JSON.stringify(body) });
-  expect((await post('/start', { id: 'r', options: { app: input.app, headed: false } })).status).toBe(200);
+  expect((await post('/start', { id: 'r', options: { headed: false } })).status).toBe(200);
   const upload = (body: string, digest = createHash('sha256').update(body).digest('hex')) =>
     fetch(host.endpoint + '/upload', {
       method: 'POST',
@@ -1028,7 +1039,6 @@ it('reclaims a vanished runner and rejects archive traversal', async () => {
   expect(await escape.text()).toContain('Unsafe upload');
   expect((await upload('{"name":"build"}\n{"name":"build/file","mode":384,"size":4}\nabc')).status).toBe(400);
   const whole = '{"name":"build"}\n{"name":"build/file","mode":384,"size":4}\na\nbc';
-  // The digest is the runner's claim. Bytes that do not hash to it are not kept under it, or at all.
   const claimed = 'a'.repeat(64);
   const forged = await upload(whole, claimed);
   expect(forged.status).toBe(400);
@@ -1040,13 +1050,13 @@ it('reclaims a vanished runner and rejects archive traversal', async () => {
   });
   expect(await asked.text()).toBe('{"path":{"$":"undefined"}}\n');
   expect((await upload(whole)).status).toBe(200);
-  const app = { declared: { appPath: 'build' } };
   const allocation = await post('/provision', {
     id: 'lease',
-    options: { app, headed: false, demand: 1, runId: 'upload', targetName: 'test' },
+    options: { headed: false, demand: 1, runId: 'upload', targetName: 'test' },
   });
   expect(JSON.parse((await allocation.text()).trimEnd().split('\n').at(-1)!)).toMatchObject({ kind: 'done', id: 'lease', result: {} });
-  const survivor = await start({ ...input, app, resource: { owner: run, index: 0, route: run } });
+  const survivor = await start({ ...input, resource: { owner: run, index: 0, route: run } });
+  // oxlint-disable-next-line e2e/no-test-sleep -- timer contract: the vanished runner's 1000 ms lease must run out, and the host shows no sign of that to a worker it keeps
   await new Promise((resolve) => setTimeout(resolve, 1300));
   const live = await survivor.launch({ signal });
   expect(await readFile(join(root, 'build/file'), 'utf8')).toBe('a\nbc');
@@ -1077,7 +1087,6 @@ it('keeps the lease of a runner whose poll was cut for the whole term', async ()
   );
   const run = 'killed-runner-lease';
   const headers = { authorization: 'Bearer ' + token, 'x-run': run };
-  // Acknowledging every message leaves a poll nothing to answer with, so the host holds it.
   const post = (path: string, body: unknown, abort?: AbortSignal) =>
     fetch(host.endpoint + path, {
       method: 'POST',
@@ -1086,13 +1095,14 @@ it('keeps the lease of a runner whose poll was cut for the whole term', async ()
       ...(abort && { signal: abort }),
     });
   await post('/run', { protocol: 7, name: 'scripted', version: '1.2.3', platform: 'test', id: run });
-  expect((await post('/start', { id: 'r', options: { app: input.app, headed: false } })).status).toBe(200);
-  // A connection reset closes the poll of a runner that is still there and still retrying.
+  expect((await post('/start', { id: 'r', options: { headed: false } })).status).toBe(200);
   const cut = new AbortController();
   const poll = post('/poll', {}, cut.signal).catch(() => {});
+  // oxlint-disable-next-line e2e/no-test-sleep -- the poll must be held by the host before it is cut, and the host shows no sign of holding one
   await new Promise((resolve) => setTimeout(resolve, 100));
   cut.abort();
   await poll;
+  // oxlint-disable-next-line e2e/no-test-sleep -- deliberate negative wait: the engine must not be disposed while the lease has term left
   await new Promise((resolve) => setTimeout(resolve, 2000));
   expect(disposed).toBe(false);
   expect((await post('/poll?now', {})).status).toBe(200);
@@ -1164,9 +1174,9 @@ it('routes tickets across processes and reclaims only the vanished worker', asyn
       '-e',
       `
     import {remote} from './dist/index.js';
-    const engine = remote({...${JSON.stringify(options)}, engine: () => (${JSON.stringify(options.engine())})});
+    const engine = remote({...${JSON.stringify(options)}, engine: () => ({...${JSON.stringify(options.engine())}, appIdentity: () => 'scripted'})});
     const signal = new AbortController().signal;
-    const runtime = await engine.start({app:{declared:{}},projectRoot:'.',headed:false,signal,onEvent(){},resource:${JSON.stringify(first.resources![0])}});
+    const runtime = await engine.start({projectRoot:'.',headed:false,signal,onEvent(){},resource:${JSON.stringify(first.resources![0])}});
     await runtime.launch({signal});
     console.log('launched');
   `,
@@ -1315,6 +1325,7 @@ it('creates the hosted engine from the options the runner config gave the factor
       name: 'scripted',
       version: '1.2.3',
       platform: 'test',
+      appIdentity: () => 'scripted',
       async start() {
         created.push(options);
         return {
@@ -1345,7 +1356,6 @@ it('creates the hosted engine from the options the runner config gave the factor
       headers: { authorization: 'Bearer ' + token },
       body: JSON.stringify({ protocol: 7, name: 'scripted', version: '1.2.3', platform: 'test', id, options: { o: { locale: { x: 1 } } } }),
     });
-  // A runner the busy host turns away has no engine created for it.
   const before = engines;
   expect((await open('second-runner-lease')).status).toBe(409);
   expect(engines).toBe(before);

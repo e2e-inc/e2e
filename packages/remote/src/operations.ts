@@ -23,7 +23,7 @@ const groups = {
   storage: ['get', 'set'],
   artifacts: ['screenshot', 'startVideo', 'stopVideo'],
 } as const;
-const facts = ['actions', 'pointerActions', 'logs', 'errors', 'domClasses'] as const;
+const facts = ['baseUrl', 'actions', 'pointerActions', 'logs', 'errors', 'domClasses'] as const;
 const reads = new Set([
   'observe',
   'locate',
@@ -41,21 +41,12 @@ export interface Manifest {
   operations: string[];
 }
 
-/** What the host read before the runner asked, which saves the runner the request. */
 export interface Ahead {
   info?: Readonly<Record<string, string>>;
 }
 
-/** How long a reply waits for what it reads ahead. Past it the runner asks as it always did. */
 const aheadMs = 1000;
 
-/**
- * Makes the read the harness makes next: the handle's facts, once a session
- * opens and once a flush ends. It is a read, so making it early changes
- * nothing in the app, and the runner drops it when anything else ran on the
- * session meanwhile. A read slower than the reply waits for is aborted, so
- * none runs beside the operation the runner sends next.
- */
 export async function readAhead(
   calls: ReturnType<typeof expose>['calls'],
   closed: AbortSignal,
@@ -68,7 +59,6 @@ export async function readAhead(
   const timer = setTimeout(() => late.abort(new EngineError('OPERATION_TIMEOUT', 'Timed out', { retryable: false })), wait).unref();
   const signal = AbortSignal.any([closed, late.signal]);
   try {
-    // An engine that does not watch its signal is not waited for either.
     const read = await raceAbort(async () => info({ signal, timeoutMs: wait, origin: 'test' }), signal, 'reading handle facts');
     return { info: read as NonNullable<Ahead['info']> };
   } catch {
@@ -78,14 +68,12 @@ export async function readAhead(
   }
 }
 
-/** Bind only contract methods, never arbitrary properties named by a request. */
 export function expose(handle: EngineSessionHandle) {
   const calls = new Map<string, (...args: unknown[]) => unknown>();
-  /** Keep the original receiver for engines implemented as classes. */
   function bind(owner: object, names: readonly string[], prefix = '') {
     for (const name of names) {
-      const member = Reflect.get(owner, name);
-      if (typeof member === 'function') calls.set(prefix + name, member.bind(owner));
+      const member: unknown = Reflect.get(owner, name);
+      if (typeof member === 'function') calls.set(prefix + name, (...args: unknown[]): unknown => Reflect.apply(member, owner, args));
     }
   }
   bind(handle, methods);
@@ -100,7 +88,6 @@ export function expose(handle: EngineSessionHandle) {
   return { manifest, calls };
 }
 
-/** Omit absent members so core grades the same surface on both machines. */
 export function proxy(
   manifest: Manifest,
   files: SessionFiles,

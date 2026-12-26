@@ -9,9 +9,9 @@ Add `@e2e-dev/remote`: run tests on one machine and drive the app on another. `s
 await serveEngine({ engine: web, port: 4310, token: process.env.E2E_REMOTE_TOKEN! });
 
 // e2e.config.ts on the runner
-engine: remote({ endpoint: 'http://127.0.0.1:4310', token: process.env.E2E_REMOTE_TOKEN!, engine: web, options: { browser: 'firefox' } }),
+engine: remote({ endpoint: 'http://127.0.0.1:4310', token: process.env.E2E_REMOTE_TOKEN!, engine: web, options: { app: { url: 'http://localhost:3000' } } }),
 ```
 
-A target's `app.appPath` names an app on the host. Set `uploadApp: true` in `remote()` and `allowUploads: true` on the host to send a build from the runner instead.
+`app.appPath` in `options` names an app on the host. Set `uploadApp: true` in `remote()` and `allowUploads: true` on the host to send a build from the runner instead.
 
 See [Remote engines](https://e2e.com/docs/remote-engines).

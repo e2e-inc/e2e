@@ -49,7 +49,8 @@ bun add -d @e2e-dev/remote
     ```
   </Step>
   <Step title="Point a target at it">
-    On the runner, give `remote()` the same engine:
+    On the runner, give `remote()` the same engine and the options you
+    would pass it locally, with its `app`:
 
     ```ts title="e2e.config.ts"
     import type { E2EConfig } from 'e2e';
@@ -64,8 +65,8 @@ bun add -d @e2e-dev/remote
             endpoint: 'http://127.0.0.1:4310',
             token: process.env.E2E_REMOTE_TOKEN!,
             engine: web,
+            options: { app: { url: 'http://localhost:3000' } },
           }),
-          app: { url: 'http://localhost:3000' },
         },
       ],
     } satisfies E2EConfig;
@@ -83,6 +84,11 @@ while the host serves a run, it reports the host as busy instead.
   The host opens `app.url`, not the runner. `http://localhost:3000` is port
   3000 on the host machine, so serve the app where the host can reach it.
 </Note>
+
+The same goes for [services](/services). A service starts on the runner and
+its value crosses to the host as data, so an app served by `server()` on the
+runner's `localhost` is out of the host's reach. Start the app on the host's
+side, or at an address both machines can open, and name it with `app.url`.
 
 ## Options
 
@@ -105,8 +111,8 @@ while the host serves a run, it reports the host as busy instead.
 | `endpoint` | The host's `http:` or `https:` URL. A path prefix is kept, so a proxy can mount the host under one. |
 | `token`    | The token the host was started with. |
 | `engine`   | The same engine the host serves, uncalled: `web`, `mobile`. |
-| `options`  | What you would pass the engine locally. See [Engine options](#engine-options). |
-| `uploadApp` | Send the build at `app.appPath` to the host. Default `false`: the path names an app on the host. See [Files and builds](#files-and-builds). |
+| `options`  | What you would pass the engine locally, `app` included. See [Engine options](#engine-options). |
+| `uploadApp` | Send the build at `app.appPath` in `options` to the host. Default `false`: the path names an app on the host. See [Files and builds](#files-and-builds). |
 
 ## Engine options
 
@@ -119,7 +125,12 @@ engine: remote({
   endpoint,
   token,
   engine: web,
-  options: { browser: 'firefox', viewport: { width: 900, height: 600 }, locale: 'de-DE' },
+  options: {
+    app: { url: 'http://localhost:3000' },
+    browser: 'firefox',
+    viewport: { width: 900, height: 600 },
+    locale: 'de-DE',
+  },
 }),
 ```
 
@@ -135,12 +146,13 @@ can't cross and fails when the config loads. A file path in an option is
 read on the host, relative to the host's `projectRoot`.
 
 Agent tools the hosted engine offers cross too. Set `tools` on `mobile()`,
-for example `options: { platform: 'ios', tools: ['device'] }`, and the agent
-gets `open_app` and `alert`, run on the host's device.
+for example
+`options: { platform: 'ios', app: { bundleId: 'com.example.app' }, tools: ['device'] }`,
+and the agent gets `open_app` and `alert`, run on the host's device.
 
 An engine that takes its platform from the machine it runs on, as
-`desktop()` does, needs it named when the two machines differ:
-`options: { platform: 'windows' }`. A run whose host drives another platform
+`desktop()` does, needs it named when the two machines differ: add
+`platform: 'windows'` to its `options`. A run whose host drives another platform
 than the config says fails before any test:
 
 ```text
@@ -249,15 +261,23 @@ Downloads come back the other way, to the runner. For members an engine adds, a 
 engine lists the member in its [`files`](/reference/engine#engine) field.
 The web and Electron engines list theirs.
 
-A target's `app.appPath` names an app on the host: an absolute path such as
-`/Applications/Notes.app`, or one relative to the host's `projectRoot`. An
-Electron target with `appPath: '.'` starts the project the host runs in.
+`app.appPath` in the engine's `options` names an app on the host: an
+absolute path such as `/Applications/Notes.app`, or one relative to the
+host's `projectRoot`. An Electron target with `app: { appPath: '.' }` starts
+the project the host runs in.
 
 To test a build that is on the runner instead, set `uploadApp` there and
-`allowUploads` on the host. The runner sends the build when the run starts:
+`allowUploads` on the host. The runner sends the build at `app.appPath` when
+the run starts, and the host's engine is given the path of its copy:
 
 ```ts title="e2e.config.ts"
-engine: remote({ endpoint, token, engine: mobile, options: { platform: 'ios' }, uploadApp: true }),
+engine: remote({
+  endpoint,
+  token,
+  engine: mobile,
+  options: { platform: 'ios', app: { appPath: 'build/Example.app' } },
+  uploadApp: true,
+}),
 ```
 
 ```ts title="host.ts"
@@ -266,7 +286,8 @@ await serveEngine({ engine: mobile, token, allowUploads: true });
 
 The host installs and runs what it is sent, so turn `allowUploads` on only
 for runners you'd let run code on the host. A host accepts up to 8 GiB of
-builds and files per run.
+builds and files per run. With `uploadApp`, `e2e doctor` checks that the
+build is on the runner, and the host checks its engine without the build.
 
 The host keeps the builds and files it has received for as long as it runs,
 and the runner skips sending one the host already has. A build that did not

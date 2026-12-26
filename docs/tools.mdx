@@ -303,7 +303,7 @@ and `alert`. The engine offers them, so they sit beside your own tools with
 nothing to spread:
 
 ```ts
-engine: mobile({ platform: 'ios', tools: ['device'] }),
+engine: mobile({ platform: 'ios', app: { bundleId: 'com.example.app' }, tools: ['device'] }),
 ```
 
 A tool of your own can't reuse a pack's tool name (`INVALID_CONFIG`).

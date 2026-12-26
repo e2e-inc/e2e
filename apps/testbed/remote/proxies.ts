@@ -2,14 +2,11 @@ import http from 'node:http';
 import net from 'node:net';
 import { once } from 'node:events';
 
-/** A TCP relay in front of the host that can drop the network between runner and host. */
 export interface Relay {
-  /** Reset every open connection and every new one for `ms`. Resolves to how many were open. */
   cut(ms: number): number;
   close(): void;
 }
 
-/** Relay `port` to `target` on loopback, byte for byte. */
 export async function relay(port: number, target: number): Promise<Relay> {
   const sockets = new Set<net.Socket>();
   let down = false;
@@ -51,18 +48,14 @@ export async function relay(port: number, target: number): Promise<Relay> {
   };
 }
 
-/** An HTTP proxy in front of the host that adds latency and counts what crosses it. */
 export interface SlowProxy {
-  /** Requests the runner has sent so far. */
   requests(): number;
   close(): void;
 }
 
-/** Proxy `port` to `target` on loopback, holding every request and response chunk for half of `roundTripMs`. */
 export async function slowProxy(port: number, target: number, roundTripMs: number): Promise<SlowProxy> {
   const half = roundTripMs / 2;
   let count = 0;
-  // Timers of one duration fire in the order they were set, so delayed chunks keep their order.
   const later = (send: () => void) => setTimeout(send, half);
   const server = http.createServer((req, res) => {
     count += 1;

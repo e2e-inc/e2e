@@ -11,6 +11,7 @@ defineEngine({
   name: 'tv',
   version: '1.0.0',
   platform: 'tv',
+  appIdentity: () => 'com.example.tv',
   provision: async ({ device }) => ({ resources: [await reserve(device)] }),
   start,
 });

@@ -9,6 +9,7 @@ defineEngine({
   name: 'tv',
   version: '1.0.0',
   platform: 'tv',
+  appIdentity: () => 'com.example.tv',
   start,
   screenQueries: (screen) => ({ locator: (selector: string) => select(screen, selector) }),
 });

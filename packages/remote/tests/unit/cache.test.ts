@@ -5,7 +5,6 @@ import { Cache } from '../../src/cache.ts';
 
 it('evicts the least recently used entry no live run holds, and never one a run was handed', async () => {
   const signal = new AbortController().signal;
-  // Smaller than any one entry, so the cache is over its limit from the first.
   const cache = new Cache(16);
   const put = async (name: string, holder: object) => {
     const body = Buffer.from(JSON.stringify({ name, mtime: 0, size: 5, mode: 0o644 }) + '\nbytes');

@@ -161,7 +161,8 @@ runner fails closed on an entry it cannot register.
 another machine, and the bearer token is the whole boundary. Every route,
 callback and upload routes included, checks it before reading a body, in
 constant time, and answers 401 without it. The one exception is
-`GET /health`, which says only whether the host is serving a run. Whoever holds the token can drive
+`GET /health`, which says whether the host is serving a run and which
+versions of e2e and of the engine it runs. Whoever holds the token can drive
 the hosted engine with everything it can do on that machine: open any URL
 the browser can reach, read the app's screens and storage, and, on the web
 engine, run script in its pages.
@@ -174,8 +175,8 @@ itself. A host on a loopback address answers 403 to a request whose `Host`
 header is not a loopback name, so a page in a browser on the same machine
 cannot reach it under a name of its own.
 
-A target's `app.appPath` names an app on the host unless the runner sets
-`uploadApp`, so a token holder can have the engine start any app the host
+`app.appPath` in the options a runner sends names an app on the host unless
+the runner sets `uploadApp`, so a token holder can have the engine start any app the host
 machine has. A build the runner sends is code the host installs and runs,
 so the host refuses one unless it was started with `allowUploads: true`. An accepted
 build is unpacked into a directory of its own, and an entry or link that

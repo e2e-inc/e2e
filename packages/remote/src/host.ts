@@ -2,9 +2,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { once } from 'node:events';
-import { ConfigurationError, type Engine, type EngineApp } from '@e2e-dev/core/engine';
+import { ConfigurationError, type Engine } from '@e2e-dev/core/engine';
 import { requestBytes, Run } from './run.ts';
-import { unpackOptions } from './options.ts';
+import { appPathOf, unpackOptions, withAppPath } from './options.ts';
 import { sweep } from './uploads.ts';
 import { Cache } from './cache.ts';
 import {
@@ -56,20 +56,15 @@ export interface ServeEngineOptions {
   leaseMs?: number;
 }
 
-/** Short enough to guess is no credential for a port that runs what it is sent. */
 const minTokenLength = 16;
-/** Below this a single reconnect, which backs off up to 500 ms, can outlast the lease. */
 const minLeaseMs = 1000;
-/** The longest delay a timer takes. */
 const maxLeaseMs = 2147483647;
 
-/** Whether `name`, a bound address or the host of a `Host` header, can only mean this machine. */
 function loopback(name: string) {
   const bare = name.toLowerCase().replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '');
   return bare === 'localhost' || bare === '::1' || /^(::ffff:)?127(\.\d{1,3}){3}$/.test(bare);
 }
 
-/** An answer with a status of its own, which a runner tells apart from an engine failure. */
 class Refusal extends Error {
   constructor(
     readonly status: number,
@@ -79,18 +74,17 @@ class Refusal extends Error {
   }
 }
 
-/** Read a command from a request's bytes: a line of JSON, then the attachments it refers to by offset. */
 function parse(bytes: Buffer<ArrayBuffer>) {
   const boundary = bytes.indexOf(10);
   const body = bytes.subarray(0, boundary < 0 ? bytes.length : boundary).toString();
-  return decode<Command>(body, (id, type, size) => {
+  return decode(body, (id, type, size) => {
     const start = boundary + 1 + Number(id);
     const invalidOffset = boundary < 0 || !Number.isSafeInteger(start) || start <= boundary;
     if (invalidOffset || !Number.isSafeInteger(size) || size < 0 || start + size > bytes.length) {
       throw new Error('Invalid binary request');
     }
     return new Blob([bytes.subarray(start, start + size)], { type });
-  });
+  }) as Command;
 }
 
 export interface EngineHost {
@@ -98,7 +92,6 @@ export interface EngineHost {
   close(): Promise<void>;
 }
 
-/** Compare fixed-size digests even when the supplied credential has a different length. */
 function digest(value: string) {
   return createHash('sha256').update(value).digest();
 }
@@ -124,31 +117,21 @@ export async function serveEngine({
   }
   const credential = digest(bearer(token));
   const versions = packages();
-  /**
-   * The name and version of the engine this host serves. A factory that says
-   * its own is believed before any runner arrives; one that says none, as a
-   * function wrapped around a factory, is known by the first engine it makes.
-   */
   let served = factory.identity && { name: factory.identity.name, version: factory.identity.version };
-  /** The engine one runner is served with, created from the options its config gave. */
   const create = (options: unknown) => {
-    const engine = (factory as (options?: unknown) => Engine)(options === undefined ? undefined : unpackOptions(options));
+    const engine = (factory as (options?: unknown) => Engine)(options);
     served = { name: engine.name, version: engine.version };
     return engine;
   };
   await sweep();
-  // A third of the lease at most, so a runner can lose two polls in a row and still be heard in time.
   const holdMs = Math.floor(Math.min(maxHoldMs, leaseMs / 3));
-  /** Set once the address is known. A host on loopback serves no other name. */
   let local = false;
   const connections = new Map<string, Run>();
   const leases = new Map<Run, NodeJS.Timeout>();
-  /** What runners sent this host, kept for as long as it serves so no run sends it again. */
   const cache = new Cache();
   let active: string | undefined;
   let closed = false;
 
-  /** Keep the lease until every resource has been released. */
   async function release(run: Run, timeoutMs?: number) {
     const budget =
       timeoutMs !== undefined && Number.isFinite(timeoutMs)
@@ -176,26 +159,22 @@ export async function serveEngine({
     }
   }
 
-  /** Start the lease's term again. */
   function renew(run: Run) {
     clearTimeout(leases.get(run));
     leases.set(run, setTimeout(() => expire(run), leaseMs).unref());
   }
 
-  /** Nobody asked about this lease for its whole term. Workers outlive their coordinator. */
   function expire(run: Run) {
     run.gone = true;
     if (run.releasing || [...connections.values()].some((worker) => worker.owner === run)) return;
     void release(run).catch(() => {});
   }
 
-  /** Answer with everything the runner is missing. */
   function answer(run: Run, res: ServerResponse) {
     res.setHeader('content-type', 'application/x-ndjson');
     res.end(run.batch());
   }
 
-  /** Send one attachment of `run`. */
   async function binary(run: Run, id: string, req: IncomingMessage, res: ServerResponse) {
     if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] ?? 0) !== 0) {
       res.writeHead(413, { connection: 'close' }).end();
@@ -204,7 +183,6 @@ export async function serveEngine({
     req.resume();
     const { size, source } = run.take(id);
     const chunks = source[Symbol.asyncIterator]();
-    // A source that cannot be read fails here, while there is still a status to say so with.
     const first = await chunks.next();
     if (size !== undefined) res.setHeader('content-length', size);
     await pipeline(async function* () {
@@ -216,21 +194,40 @@ export async function serveEngine({
     }, res);
   }
 
-  /** Check an engine's setup, or open a lease on it, for the runner that said hello in `body`. */
   async function open(path: string, body: string, res: ServerResponse, left: AbortSignal) {
-    const client = decode<
-      Hello & { id: string; runId?: string; owner?: string; parent?: string; options?: unknown; app: EngineApp; headed: boolean }
-    >(body);
+    const client = decode(body) as Hello & {
+      id: string;
+      runId?: string;
+      owner?: string;
+      parent?: string;
+      options?: unknown;
+      headed: boolean;
+      sendsBuild?: boolean;
+    };
+    const unpack = () => (client.options === undefined ? undefined : unpackOptions(client.options));
     const busy = () => new Refusal(409, 'Remote host busy with another run');
     if (path === '/doctor') {
-      // A check may start what the engine drives, which the run in progress was promised alone.
       if (active !== undefined) throw busy();
-      const engine = create(client.options);
-      check(engine, client);
+      const options = unpack();
       const notices: string[] = [];
+      const withoutBuild = () => {
+        try {
+          return create(withAppPath(options, undefined));
+        } catch {
+          notices.push("The host skipped the engine's own checks: its app is the build this runner sends when a run starts");
+          return undefined;
+        }
+      };
+      const engine = client.sendsBuild ? withoutBuild() : create(options);
+      if (!engine) {
+        const named = create(options);
+        check(named, client);
+        res.end(encode({ value: { host: hello(named), checks: [], notices } }, token));
+        return;
+      }
+      check(engine, client);
       const checks =
         (await engine.doctor?.({
-          app: client.app,
           headed: client.headed,
           projectRoot,
           signal: left,
@@ -243,7 +240,6 @@ export async function serveEngine({
     const parent = client.parent && connections.get(client.parent);
     const known = typeof client.id === 'string' ? connections.get(client.id) : undefined;
     const ready = (engine: Engine): Ready => ({ at: Date.now(), uploads: allowUploads, host: hello(engine), leaseMs, holdMs });
-    // The runner names its lease, so one whose answer was lost just asks again.
     if (known && !known.releasing) {
       check(known.engine, client);
       res.end(encode({ value: ready(known.engine) }, token));
@@ -255,21 +251,18 @@ export async function serveEngine({
     }
     const dedicated = parent && !parent.releasing;
     if (active !== undefined && !owner && !dedicated && client.runId !== active) throw busy();
-    // Only a runner the host will serve has the factory called for it.
-    // One engine per run: its workers and dedicated launches share what the factory closed over.
-    const engine = (owner || parent || known || undefined)?.engine ?? create(client.options);
+    const options = unpack();
+    const engine = (owner || parent || known || undefined)?.engine ?? create(options);
     check(engine, client);
     if (typeof client.id !== 'string' || !/^[\w-]{16,64}$/.test(client.id)) throw new Error('Invalid lease id');
-    const run = new Run(client.id, engine, owner || undefined, token, allowUploads, projectRoot, () => expire(run), cache);
+    const run = new Run(client.id, engine, owner || undefined, token, allowUploads, projectRoot, () => expire(run), cache, appPathOf(options), (built) => create(withAppPath(options, built)));
     active ??= client.runId ?? run.id;
     connections.set(run.id, run);
     renew(run);
     res.end(encode({ value: ready(engine) }, token));
   }
 
-  /** Authenticate before reading any body, including on callback routes. */
   async function route(req: IncomingMessage, res: ServerResponse) {
-    // A page in a browser on this machine can reach a loopback port under a name of its own (DNS rebinding).
     if (local && !loopback((req.headers.host ?? '').replace(/:\d+$/, ''))) {
       throw new Refusal(
         403,
@@ -295,7 +288,6 @@ export async function serveEngine({
     const left = new AbortController();
     res.once('close', () => left.abort());
     const upload = connection && req.method === 'POST' && (req.url === '/upload' || req.url?.startsWith('/files/'));
-    // Node's server-wide requestTimeout cannot exempt a streaming upload.
     const deadline = upload ? undefined : setTimeout(() => req.destroy(), 300_000).unref();
     req.once('close', () => clearTimeout(deadline));
     req.setTimeout(60_000, () => req.destroy());
@@ -307,10 +299,8 @@ export async function serveEngine({
       await binary(connection, req.url.slice(8), req, res);
       return;
     }
-    // Names a body the runner sent ahead in parts, as a proxy in front may refuse a large one.
     const sent = typeof req.headers[partsHeader] === 'string' ? req.headers[partsHeader] : undefined;
     const claimed = String(req.headers[digestHeader] ?? '');
-    /** The name the runner's build has in its project. */
     const build = () => decodeURIComponent(String(req.headers[buildHeader] ?? ''));
     if (upload) {
       if (!connection) throw new Error('Unknown remote run');
@@ -327,7 +317,9 @@ export async function serveEngine({
     const limit = part ? partBytes : requestBytes;
     const chunks: Buffer[] = [];
     let bodySize = 0;
-    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    for await (const piece of req.iterator({ destroyOnReturn: false })) {
+      const chunk: unknown = piece;
+      if (!Buffer.isBuffer(chunk)) throw new Error('Invalid remote request');
       bodySize += chunk.length;
       if (bodySize > limit) {
         res
@@ -361,7 +353,6 @@ export async function serveEngine({
       answer(run, res);
       return;
     }
-    // Whether the host has what the runner is about to send. A yes hands it to the run, and no body follows.
     const have = /^\/have\/(?:upload|files\/([^/]+))$/.exec(path);
     if (have) {
       if (req.method !== 'POST') throw new Error('Invalid remote method');
@@ -381,7 +372,6 @@ export async function serveEngine({
       res.end(encode({ value: run.abort(command) }, token));
       return;
     }
-    // A runner that hung up either sends this again or gave up on it. Neither wants this copy to run.
     if (left.signal.aborted) return;
     const answered = run.submit(path, command);
     if (sent !== undefined) await run.consume(sent, command);
@@ -394,13 +384,12 @@ export async function serveEngine({
       requestTimeout: 0,
       headersTimeout: 5000,
       connectionsCheckingInterval: 1000,
-      // Longer than a load balancer keeps an idle connection (60 s is common), so it never reuses one closed here.
       keepAliveTimeout: 80_000,
       keepAlive: true,
       keepAliveInitialDelay: 15_000,
     },
     (req, res) => {
-      void route(req, res).catch((error) => {
+      void route(req, res).catch((error: unknown) => {
         if (res.headersSent || res.destroyed) {
           res.destroy();
           return;
@@ -424,7 +413,6 @@ export async function serveEngine({
       const stopped = once(server, 'close');
       server.close();
       try {
-        // Ending the leases answers every held request, which tells the runners at once.
         await Promise.all([...connections.values()].filter((run) => !run.owner).map((run) => release(run)));
       } finally {
         server.closeAllConnections();

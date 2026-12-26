@@ -1,18 +1,8 @@
-/**
- * The tests that fail through `remote()` against the host container, and
- * why: `knownFailures` for the default suite, and `electronKnownFailures`
- * for the Electron testbed's suite. `run.ts` fails a run on any failure not listed
- * here, and on any listed test that passes (unless it is `racy`), so an
- * entry leaves this file in the change that fixes it.
- */
 export interface KnownFailure {
   file: string;
-  /** The describe titles and the test title, joined with ' > '. */
   title: string;
   reason: string;
-  /** Fails only when the runner's OS is not the host's (Linux), as on a Mac with Docker Desktop. */
   crossPlatform?: true;
-  /** Passes on some runs and fails on others, so neither result fails the suite. */
   racy?: true;
 }
 

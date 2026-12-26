@@ -57,12 +57,10 @@ class ConnectionError extends EngineError {
   }
 }
 
-/** `options` with a launch's overrides packed the way engine options are, so no value is lost on the way. */
 function sendable<T extends { overrides?: object | undefined }>(options: T): T {
   return options.overrides === undefined ? options : { ...options, overrides: packOptions(options.overrides, 'overrides') };
 }
 
-/** Keep one budget across all phases of an operation. */
 function bounded(signal: AbortSignal, timeoutMs?: number) {
   if (timeoutMs === undefined) return signal;
   const ms = Math.max(0, Math.min(2147483647, Math.ceil(timeoutMs)));
@@ -72,20 +70,14 @@ function bounded(signal: AbortSignal, timeoutMs?: number) {
 
 class TransferError extends Error {}
 
-/** No complete answer of the host's own came back. The host may or may not have the request. */
 class Interrupted extends Error {}
 
-/** The largest answer the runner reads into memory. The host fills one with 8 MiB, or with a single larger message. */
 const maxAnswerBytes = 64 * 1024 * 1024;
-/** The largest attachment the runner holds in memory rather than in a file, which is saved storage. */
 const maxMemoryBlobBytes = 64 * 1024 * 1024;
-/** Host messages received and not yet handed on. Past it the runner takes no more, and the host keeps them. */
 const maxBacklogBytes = 32 * 1024 * 1024;
 
-/** How many parts of one body are on their way at once. */
 const partsAtOnce = 4;
 
-/** Cut a stream into parts of `partBytes`. Only the last is shorter. */
 async function* cut(source: AsyncIterable<string | Buffer>): AsyncGenerator<Buffer<ArrayBuffer>> {
   let held: Buffer[] = [];
   let size = 0;
@@ -106,18 +98,15 @@ async function* cut(source: AsyncIterable<string | Buffer>): AsyncGenerator<Buff
   if (size) yield Buffer.concat(held, size);
 }
 
-/** The parts of a request body that is already in memory. */
 async function* slices({ text, attachments }: Body): AsyncGenerator<Buffer<ArrayBuffer>> {
   const body = new Blob([text, ...attachments]);
   for (let at = 0; at < body.size; at += partBytes) yield Buffer.from(await body.slice(at, at + partBytes).arrayBuffer());
 }
 
-/** A size for a message, in the unit a proxy's limit is set in. */
 function mebibytes(bytes: number) {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MiB';
 }
 
-/** Read an answer whole. One the runner will not hold ends as `tooLarge` says. */
 async function whole(res: IncomingMessage, tooLarge: () => Error) {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -132,51 +121,34 @@ async function whole(res: IncomingMessage, tooLarge: () => Error) {
   return Buffer.concat(chunks).toString();
 }
 
-/** The error in a refusal the host wrote itself. An answer a proxy made up has none. */
 function refusal(answer: string) {
   try {
-    const { error } = decode<{ error?: unknown }>(answer);
+    const { error } = (decode(answer) as { error?: unknown });
     return error instanceof Error ? error : undefined;
   } catch {
     return undefined;
   }
 }
 
-/**
- * Statuses that say a request may work a moment later. The host answers with
- * none of them, so one comes from a proxy in front of it. Sending the request
- * again is safe, as the host runs one copy of a numbered request.
- */
 function transient(status: number | undefined) {
   return status !== undefined && (status >= 500 || status === 408 || status === 425 || status === 429);
 }
 
-/**
- * What the connections one `remote()` engine makes have in common: the host
- * behind its endpoint, and for the workers of one provision, its lease there.
- * Once the host is lost to a run, each of the run's connections ends and its
- * later ones fail at once with the same error.
- */
 export class Link {
-  /** Why each lost run can no longer use the host, by the id of its provision. */
   private readonly lost = new Map<string, EngineError>();
-  /** How long to keep asking a host that does not answer. A new connection takes it from the last one opened. */
   retryMs = defaultLeaseMs - maxHoldMs;
   private readonly clients = new Map<Client, string>();
 
-  /** Count `client` among the connections of `run`. Throws what the run was lost to. */
   join(client: Client, run: string) {
     const lost = this.lost.get(run);
     if (lost) throw lost;
     this.clients.set(client, run);
   }
 
-  /** Forget a connection that ended. */
   leave(client: Client) {
     this.clients.delete(client);
   }
 
-  /** End every connection of the run `client` belongs to. The first reason stands. */
   lose(client: Client, run: string, error: EngineError) {
     const reason = this.lost.get(run) ?? error;
     this.lost.set(run, reason);
@@ -188,7 +160,6 @@ export class Link {
   }
 }
 
-/** The host answered that the lease is over. */
 class LeaseLost extends Error {}
 
 class Busy extends Error {}
@@ -204,22 +175,18 @@ interface Listener {
 
 type Download = (id: string, type: string, size: number) => Promise<Blob>;
 
-/** What identifies one connection of a run on every request it makes. */
 export interface Lease {
   id: string;
   route: string;
 }
 
-/** A request body, encoded once so that a copy is the same request. */
 interface Body {
   text: string | Buffer<ArrayBuffer>;
   attachments: Blob[];
   size: number;
-  /** Names the parts this body was sent ahead in, as `id:count`. The request itself is then empty. */
   parts?: string;
 }
 
-/** Never follow redirects. */
 export class Transport {
   private readonly request: typeof request;
   private readonly authorization: string;
@@ -235,14 +202,12 @@ export class Transport {
     }
   }
 
-  /** Preserve reverse proxy mounts on every route. */
   private url(path: string) {
     const url = new URL(this.endpoint);
     url.pathname = url.pathname.replace(/\/$/, '') + path;
     return url;
   }
 
-  /** Keep response bodies and credentials out of diagnostics. */
   issue(detail: string, cause?: Error) {
     const url = new URL(this.endpoint);
     return new ConnectionError(
@@ -255,12 +220,10 @@ export class Transport {
     return { authorization: this.authorization, [connectionHeader]: lease.id, [leaseHeader]: lease.route, ...extra };
   }
 
-  /** An answer no host sends: a batch is far smaller. */
   private oversized() {
     return this.issue(`answered with more than ${mebibytes(maxAnswerBytes)}, which the runner does not hold in memory`);
   }
 
-  /** Open an attachment the host keeps until the runner frees it. */
   async binary(lease: Lease, id: string, signal?: AbortSignal) {
     const res = await new Promise<IncomingMessage>((resolve, reject) => {
       this.request(this.url('/binary/' + encodeURIComponent(id)), { signal, headers: this.headers(lease) }, resolve)
@@ -276,7 +239,6 @@ export class Transport {
     return res;
   }
 
-  /** Stream directly into a private file, rejecting truncated responses. */
   async download(lease: Lease, id: string, file: string | undefined, type: string, size: number, signal?: AbortSignal) {
     if (!file && !(size <= maxMemoryBlobBytes)) {
       throw this.issue(
@@ -289,10 +251,13 @@ export class Transport {
       throw new Error('Invalid binary response');
     }
     try {
-      // Storage is a credential and must never be staged on disk.
       if (!file) {
         const chunks: Buffer[] = [];
-        for await (const chunk of res) chunks.push(chunk);
+        for await (const piece of res) {
+          const chunk: unknown = piece;
+          if (!Buffer.isBuffer(chunk)) throw new Error('Invalid binary response');
+          chunks.push(chunk);
+        }
         return new Blob([Buffer.concat(chunks)], { type });
       }
       await pipeline(res, createWriteStream(file, { flags: 'wx' }), { signal });
@@ -303,7 +268,6 @@ export class Transport {
     return openAsBlob(file, { type });
   }
 
-  /** Encode a request once, whatever number of times it is sent. */
   body(data: unknown): Body {
     const attachments: Blob[] = [];
     let offset = 0;
@@ -314,12 +278,10 @@ export class Transport {
       return String(start);
     });
     const size = Buffer.byteLength(text) + offset;
-    // The host would hang up halfway, which reads as a cut connection and not as a refusal.
     if (size > 16 * 1024 * 1024) throw new Error('Remote request exceeds 16 MiB');
     return { text, attachments, size };
   }
 
-  /** One short exchange. Resolves to a complete answer the host meant, or throws. */
   async exchange(
     path: string,
     { text, attachments, size, parts }: Body,
@@ -362,14 +324,12 @@ export class Transport {
       return answer;
     }
     if (status === 401) throw new Error('Remote authentication failed');
-    // Read before the status, which only says something about an answer that is not the host's.
     const error = refusal(answer);
     if (error) {
       if (status === 410) throw new LeaseLost(error.message);
       if (status === 409) throw new Busy(error.message);
       throw error;
     }
-    // No retry gets past a proxy that refuses a request for its size.
     if (status === 413) {
       throw this.issue(
         `refused a request of ${mebibytes(size)} as too large (HTTP 413). Raise the request body limit of the proxy in front of the host to at least 1 MiB: the runner sends no more than ${partBytes / 1024} KiB in one request`,
@@ -379,7 +339,6 @@ export class Transport {
     throw this.issue('returned HTTP ' + status);
   }
 
-  /** Ask one question outside the message log. */
   async ask<T>(path: string, data: unknown, lease: Lease, options?: ExchangeOptions): Promise<T> {
     let answer: string;
     try {
@@ -389,7 +348,7 @@ export class Transport {
       throw error;
     }
     try {
-      return decode<{ value: T }>(answer).value;
+      return (decode(answer) as { value: T }).value;
     } catch {
       throw this.issue('returned an invalid remote response');
     }
@@ -399,7 +358,6 @@ export class Transport {
 interface ExchangeOptions {
   method?: string;
   signal?: AbortSignal | undefined;
-  /** Give up on a connection that moves no bytes for this long. */
   idleMs?: number;
   headers?: Record<string, string>;
 }
@@ -408,7 +366,6 @@ function interrupted(cause: unknown) {
   return new Interrupted((cause as Error).message, { cause });
 }
 
-/** Check the first line of an answer: a proxy can put anything there. */
 function head(line: string | undefined): Batch {
   const value: unknown = JSON.parse(line ?? '');
   const { at, from, gone } = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
@@ -416,7 +373,6 @@ function head(line: string | undefined): Batch {
   return { at, from, ...(gone === true && { gone }) };
 }
 
-/** One lease on the host. Every request names it, and none of them has to stay open. */
 export class Client {
   private readonly id = randomUUID();
   private route: string = this.id;
@@ -424,40 +380,28 @@ export class Client {
   private readonly peers = new Map<string, Peer>();
   private readonly calls = new Map<string, Listener>();
   private readonly events = new Map<string, Pick<EngineLaunchOptions, 'onEvent' | 'onTiming'>>();
-  /** The facts the host read ahead for each session. Anything else on the session voids them: the app may have moved on. */
   private readonly ahead = new Map<string, NonNullable<Ahead['info']>>();
-  /** Per session, the operations in flight and a count of all that started or arrived, so a flush can tell whether it ran alone. */
   private readonly activity = new Map<string, { open: number; seen: number }>();
   private readonly callbacks = this.channel('');
   private uploads = false;
   private leaseMs = defaultLeaseMs;
   private holdMs = maxHoldMs;
-  /** The number of the last host message processed. */
   private after = 0;
   private readonly freed: string[] = [];
-  /** When the host last answered anything. */
   private heard = 0;
   private opened = false;
-  /** The provision this lease belongs to, or the lease itself: what is lost together. */
   private run: string = this.id;
-  /** The runner asked for the lease to end, so its end says nothing about the host. */
   private releasing = false;
-  /** Why the lease ended, when the host was lost rather than released. */
   private reason: EngineError | undefined;
   private queue = Promise.resolve();
-  /** The size of the host messages in `queue`. */
   private backlog = 0;
-  /** Wakes the poll that waits for `queue` to shrink. */
   private drained: (() => void) | undefined;
-  /** Snapshots still on their way to the step that caused them. */
   private readonly snapshots = new Map<string, Promise<void>>();
-  /** Recent `host clock - runner clock` readings, each low by that answer's travel time. */
   private readonly leads: number[] = [];
   private directory?: Promise<string>;
   private cleanup?: Promise<void>;
   private readonly transfers = new Set<Promise<string>>();
 
-  /** Sweep abandoned runner files before allocating this lease's first directory. */
   private root() {
     return (this.directory ??= sweep().then(() => scratch()));
   }
@@ -468,7 +412,6 @@ export class Client {
   };
   readonly closed: AbortSignal = this.lifetime.signal;
 
-  /** Identifies a live worker for a dedicated provision. */
   get lease(): Lease {
     return { id: this.id, route: this.route };
   }
@@ -476,22 +419,18 @@ export class Client {
   constructor(
     private readonly http: Transport,
     private readonly engine: Engine,
-    /** Whether `app.appPath` names a build on this machine to send, rather than an app on the host. */
-    private readonly uploadApp: boolean,
+    private readonly build: string | undefined,
     private readonly link: Link,
   ) {}
 
-  /** End the lease, and the run's other connections, because the host is lost to them. */
   private lose(error: EngineError) {
     return this.link.lose(this, this.run, error);
   }
 
-  /** How long a request is sent again after the host last answered: until the host would free the lease. */
   private get retryMs() {
     return this.leaseMs - this.holdMs;
   }
 
-  /** Create the session channel before launch so early callbacks have an owner. */
   private channel(session: string) {
     const peer = new Peer((message, signal) => {
       this.touch(session);
@@ -505,19 +444,12 @@ export class Client {
     return peer;
   }
 
-  /** Note that something started or arrived on `session`: what the host read ahead no longer stands. */
   private touch(session: string) {
     this.ahead.delete(session);
     const activity = this.activity.get(session);
     if (activity) activity.seen += 1;
   }
 
-  /**
-   * Acquire the exclusive lease before reading a local build. A load
-   * balancer picks the host by the lease header alone, so a busy host is
-   * answered with another value of it. The values follow from the run, which
-   * brings every target of one run to the same host.
-   */
   async open(
     signal: AbortSignal,
     { route, ...membership }: { runId?: string; parent?: string | undefined; owner?: string | undefined; route?: string | undefined; options: unknown },
@@ -529,7 +461,6 @@ export class Client {
       this.stop();
       throw error;
     }
-    // A worker knows the host is there, so it can wait out an outage.
     const opening = bounded(signal, route === undefined ? openMs : this.link.retryMs);
     const base = membership.runId ?? this.id;
     try {
@@ -544,7 +475,6 @@ export class Client {
       }
     } catch (error) {
       if (route !== undefined && !signal.aborted) {
-        // The host this worker's run is on: without it no later worker of the run opens either.
         if (opening.aborted) throw this.lose(this.silent(this.link.retryMs));
         if (error instanceof LeaseLost) throw this.lose(this.ended(error.message));
       }
@@ -555,7 +485,6 @@ export class Client {
     void this.listen();
   }
 
-  /** The host did not answer for as long as it keeps a lease nobody asks about. */
   private silent(ms: number, cause?: Error) {
     const detail = cause ? ' (' + cause.message + ')' : '';
     return this.http.issue(
@@ -564,14 +493,12 @@ export class Client {
     );
   }
 
-  /** The host answered that it no longer has the lease. */
   private ended(detail: string) {
     return this.http.issue(
       `no longer holds this run (${detail}). A host frees a run when it closes, when the runner is silent for ${Math.round(this.leaseMs / 1000)} s, or when the runner falls too far behind`,
     );
   }
 
-  /** Whether to send a failed request again. A host that is lost ends every connection of the run instead. */
   private again(error: unknown) {
     if (error instanceof LeaseLost) {
       this.opened = false;
@@ -585,7 +512,6 @@ export class Client {
     return false;
   }
 
-  /** What an operation fails with once the lease has ended. */
   private gone(acted: boolean) {
     const { reason } = this;
     if (!reason) return disconnected(acted);
@@ -596,7 +522,6 @@ export class Client {
     });
   }
 
-  /** Opening names the lease, so a cut connection is no reason not to ask again. */
   private async handshake(signal: AbortSignal, membership: object, known: boolean) {
     const data = { ...hello(this.engine), ...membership, id: this.id };
     this.opened = true;
@@ -621,19 +546,16 @@ export class Client {
     this.link.retryMs = this.retryMs;
   }
 
-  /** Ask for host messages, one request after another, for as long as the lease lives. */
   private async listen() {
     const nothing = this.http.body({});
     for (let failures = 0; !this.closed.aborted; ) {
       try {
         await this.room();
-        // The first one after a cut is answered at once, which shows the host is still there.
         await this.exchange(failures ? '/poll?now' : '/poll', nothing, this.closed);
         failures = 0;
       } catch (error) {
         if (this.closed.aborted) return;
         if (!this.again(error)) {
-          // Neither a cut nor the end of the lease, when it is still open: an answer that a retry does not change.
           if (!this.closed.aborted) {
             this.lose(error instanceof EngineError ? error : this.http.issue('failed: ' + (error as Error).message));
           }
@@ -644,29 +566,21 @@ export class Client {
     }
   }
 
-  /**
-   * Wait while the runner holds all the host messages it is willing to. The
-   * poll still goes out within the time the host would hold it, so the lease
-   * stays alive, and takes nothing until there is room.
-   */
   private async room() {
     if (this.backlog <= maxBacklogBytes) return;
     const waiting = new AbortController();
     await new Promise<void>((resolve) => {
       this.drained = resolve;
-      // The lease ending wakes it too, through the timer at the latest.
       sleep(this.holdMs, undefined, { signal: AbortSignal.any([waiting.signal, this.closed]) }).then(resolve, resolve);
     });
     waiting.abort();
     this.drained = undefined;
   }
 
-  /** Reconnect at once, then ever slower, but fast enough to matter to an action with a few seconds left. */
   private async backoff(failures: number, signal: AbortSignal) {
     if (failures) await sleep(Math.min(500, 25 * 2 ** failures), undefined, { signal }).catch(() => {});
   }
 
-  /** One exchange with the host, whose answer carries every message the runner has not processed. */
   private async exchange(path: string, body: Body, signal: AbortSignal, method = 'POST') {
     const freed = this.freed.splice(0, 100);
     let answer: string;
@@ -692,9 +606,7 @@ export class Client {
     this.sync(batch.at);
     if (this.closed.aborted) return;
     try {
-      // Answers overlap, as each carries all that was unacknowledged when it left the host.
       for (const line of lines.slice(this.after - batch.from)) {
-        // Unacknowledged, the rest stays with the host, which sheds events and then the lease of a runner this far behind.
         if (this.backlog > maxBacklogBytes) break;
         this.after += 1;
         this.receive(line);
@@ -704,7 +616,6 @@ export class Client {
     }
     if (batch.gone) {
       this.opened = false;
-      // The answers that came with it still count.
       void this.queue.then(() => {
         if (this.releasing) this.stop();
         else this.lose(this.ended('the lease is over'));
@@ -712,7 +623,6 @@ export class Client {
     }
   }
 
-  /** Get a request to the host however often the connection breaks. The host runs one copy. */
   private async deliver(path: string, command: Command, signal: AbortSignal, method?: string) {
     const body = this.http.body(command);
     if (body.size <= partBytes) return this.resend(path, body, signal, method);
@@ -726,7 +636,6 @@ export class Client {
     }
   }
 
-  /** Send one request again for as long as the connection breaks and the host is not lost. */
   private async resend(path: string, body: Body, signal: AbortSignal, method?: string) {
     for (let failures = 0; ; ) {
       try {
@@ -739,12 +648,6 @@ export class Client {
     }
   }
 
-  /**
-   * Send a body ahead of its request in parts, a few at a time, as a proxy
-   * in front of the host may refuse a large one. Each part is sent again on
-   * its own when the connection breaks, and the host keeps one copy of it.
-   * Resolves to how many there were.
-   */
   private async sendParts(id: string, parts: AsyncIterable<Buffer<ArrayBuffer>>, signal: AbortSignal) {
     const stop = new AbortController();
     const each = AbortSignal.any([signal, stop.signal]);
@@ -771,19 +674,12 @@ export class Client {
     }
   }
 
-  /** Tell the host to let go of the parts of a body that will not follow. It frees them with the lease at the latest. */
   private forgetParts(id: string) {
     if (this.closed.aborted) return;
     const signal = bounded(this.closed, 2000);
     void this.http.exchange('/part/' + id, this.http.body({}), this.lease, { method: 'DELETE', signal }).catch(() => {});
   }
 
-  /**
-   * Send a build or a file: in one request when it fits one, and ahead in
-   * parts when it does not. The host takes a body sent in parts once, however
-   * often its request arrives. `repeat` says a second copy of a body sent in
-   * one request is safe too. `headers` go on the request the host answers.
-   */
   private async stream(
     path: string,
     source: AsyncIterable<string | Buffer>,
@@ -811,7 +707,7 @@ export class Client {
       for (let failures = 0; ; ) {
         try {
           const answer = await this.http.exchange(path, body, this.lease, { signal, headers });
-          return decode<{ path?: string }>(answer).path;
+          return (decode(answer) as { path?: string }).path;
         } catch (error) {
           signal.throwIfAborted();
           if (!(repeat || body.parts) || !this.again(error)) throw error;
@@ -826,12 +722,6 @@ export class Client {
     }
   }
 
-  /**
-   * Send a build or a file unless the host has received the same bytes
-   * before: it is asked first, by the sha256 of what would be sent, and a host
-   * that has them answers with its copy. `build` is the name a build has in
-   * the project. Resolves to the path on the host.
-   */
   private async sendOnce(
     path: string,
     source: () => AsyncIterable<string | Buffer>,
@@ -844,8 +734,7 @@ export class Client {
     const nothing = this.http.body({});
     for (let failures = 0; ; ) {
       try {
-        // Asking changes nothing a second copy would not, so it is repeated however it failed to answer.
-        const held = decode<{ path?: string }>(await this.http.exchange('/have' + path, nothing, this.lease, { signal, headers })).path;
+        const held = (decode(await this.http.exchange('/have' + path, nothing, this.lease, { signal, headers })) as { path?: string }).path;
         if (held !== undefined) return held;
         break;
       } catch (error) {
@@ -857,7 +746,6 @@ export class Client {
     return this.stream(path, source(), signal, repeat, headers);
   }
 
-  /** Read an attachment, again from the start when the connection breaks. */
   private async fetch<T>(id: string, read: (signal: AbortSignal) => Promise<T>, signal = this.closed) {
     const started = performance.now();
     for (let failures = 0; ; ) {
@@ -867,7 +755,6 @@ export class Client {
         return value;
       } catch (cause) {
         if (cause instanceof ConnectionError) throw cause;
-        // A file the host cannot read to its end looks like a cut connection every time.
         if (!(cause instanceof Interrupted) || signal.aborted || performance.now() - started > this.retryMs) {
           throw new TransferError('Remote binary transfer failed', { cause });
         }
@@ -876,13 +763,12 @@ export class Client {
     }
   }
 
-  /** Process one host message. Callbacks and answers never wait for an earlier event's download. */
   private receive(line: string) {
     let binary = false;
-    const frame = decode<Frame>(line, () => {
+    const frame = decode(line, () => {
       binary = true;
       return new Blob();
-    });
+    }) as Frame;
     if (frame.kind === 'channel') {
       const peer = this.peers.get(frame.session);
       const { message } = frame;
@@ -915,7 +801,6 @@ export class Client {
             }
           }
           const emit = this.events.get(frame.id)?.onEvent;
-          // Host messages arrive outside the async scope of the step that caused the snapshot.
           if (emit && context) context(emit, event);
           else emit?.(event);
         }
@@ -935,14 +820,13 @@ export class Client {
     }
   }
 
-  /** Withdraw a call. Resolves to whether it can have run, which no answer leaves open. */
   private async withdraw(id: string, reason: Error): Promise<boolean> {
     const signal = bounded(this.closed, this.retryMs);
     const body = this.http.body({ id, reason });
     for (let failures = 0; !signal.aborted; ) {
       try {
         const answer = await this.http.exchange('/abort', body, this.lease, { signal, idleMs: this.holdMs });
-        return decode<{ value: { result: boolean } }>(answer).value.result;
+        return (decode(answer) as { value: { result: boolean } }).value.result;
       } catch (error) {
         if (!(error instanceof Interrupted)) return true;
         await this.backoff(failures++, signal);
@@ -964,14 +848,12 @@ export class Client {
     }
   }
 
-  /** Drop all waiters when the lease ends. `reason` says the host was lost, and is what they then fail with. */
   stop(reason?: EngineError) {
     if (this.lifetime.signal.aborted) return;
     this.reason = reason;
     this.link.leave(this);
     this.lifetime.abort();
     if (this.opened) {
-      // Frees the host at once when it can hear this. When it cannot, the lease runs out on its own.
       void this.abandon(AbortSignal.timeout(2000));
     }
     for (const peer of this.peers.values()) peer.close(reason);
@@ -983,14 +865,12 @@ export class Client {
     void this.cleanup.catch(() => {});
   }
 
-  /** Keep few readings so a clock that is stepped mid-run is forgotten within seconds. */
   private sync(at: number) {
     this.heard = performance.now();
     this.leads.push(at - Date.now());
     if (this.leads.length > 5) this.leads.shift();
   }
 
-  /** The answer is a numbered message, so it waits for the events before it and survives a lost response. */
   private async call<T>(
     path: string,
     command: Command,
@@ -1004,12 +884,10 @@ export class Client {
     if (this.closed.aborted) throw this.gone(false);
     const { id } = command;
     const ends = budget === undefined ? undefined : performance.now() + Math.ceil(budget);
-    // The largest reading is the closest and still never ahead of the host, so the host expires a call no later than here.
     if (budget !== undefined) command.deadline = Date.now() + Math.ceil(budget) + Math.max(...this.leads);
     let expired = false;
     let arrived: Promise<boolean> | undefined;
     const abort = () => {
-      // An answer the host cannot give in time counts as arrived: the action may still run there.
       arrived = Promise.race([
         this.withdraw(id, callAborted(signal, path)),
         new Promise<boolean>((done) => setTimeout(done, 500, true).unref()),
@@ -1035,7 +913,7 @@ export class Client {
     try {
       const method = /^\/(session|runtime)\/[^/]+$/.test(path) ? 'DELETE' : 'POST';
       const refused = new Promise<never>((_, reject) => {
-        this.deliver(path, command, AbortSignal.any([signal, this.closed]), method).catch((error) => {
+        this.deliver(path, command, AbortSignal.any([signal, this.closed]), method).catch((error: unknown) => {
           if (!this.closed.aborted) reject(error);
         });
       });
@@ -1067,23 +945,17 @@ export class Client {
     }
   }
 
-  /**
-   * Sends the runner's build of the app when the config asked for that. Only
-   * the provision owner or an unprovisioned standalone runtime does.
-   */
-  private async upload({ app, projectRoot, signal }: EngineProvisionOptions | EngineStartOptions<unknown>) {
-    if (!this.uploadApp || app.declared.appPath === undefined) return;
+  private async upload({ projectRoot, signal }: EngineProvisionOptions | EngineStartOptions<unknown>) {
+    if (this.build === undefined) return;
     if (!this.uploads) {
       throw new ConfigurationError('INVALID_CONFIG', 'remote({ uploadApp: true }) needs allowUploads: true on the host');
     }
-    const name = buildPath(app) as string;
-    const file = resolvePath(projectRoot, app.declared.appPath as string);
-    // The archive is named as a test's own `install(path)` of this build names it, so that is the same bytes to the host.
+    const name = buildPath(this.build) as string;
+    const file = resolvePath(projectRoot, this.build);
     const leaf = name.split('/').at(-1) as string;
     const transfer = AbortSignal.any([signal, this.closed]);
     try {
       const digest = await archiveDigest(file, leaf, transfer);
-      // A build that fits one request is not repeated when cut: the host takes one build, and may have this one.
       await this.sendOnce('/upload', () => archive(file, leaf, transfer), digest, transfer, false, name);
     } catch (error) {
       if (signal.aborted) throw callAborted(signal, 'Uploading remote build');
@@ -1092,7 +964,6 @@ export class Client {
     }
   }
 
-  /** Keep the host's opaque resources there and send their indices back at start. */
   async provision(input: EngineProvisionOptions) {
     const { onEvent, signal, projectRoot: _projectRoot, ...options } = input;
     await this.upload(input);
@@ -1108,7 +979,6 @@ export class Client {
     return { ...result, resources };
   }
 
-  /** Keep reservation callbacks live until the runtime releases them. */
   async start(input: EngineStartOptions<unknown>, index?: number): Promise<EngineRuntime> {
     const { onEvent, signal, projectRoot: _projectRoot, getReservedResources, ...options } = input;
     if (index === undefined) await this.upload(input);
@@ -1141,7 +1011,6 @@ export class Client {
     };
   }
 
-  /** Install only the operations advertised by this particular handle. */
   private async launch(runtime: string, projectRoot: string, input: EngineLaunchOptions) {
     const { onEvent: _onEvent, onTiming, signal, ...options } = input;
     const session = randomUUID();
@@ -1172,7 +1041,6 @@ export class Client {
       }
     });
     const files = sessionFiles(channel.closed, async (source, transferSignal, digest) => {
-      // The host keeps one copy of the same bytes, so a second one is safe.
       const path = await this.sendOnce('/files/' + session, source, await digest(), transferSignal, true);
       if (!path) throw new Error('Missing staged path');
       return path;
@@ -1205,12 +1073,10 @@ export class Client {
         signal,
         'Opening remote session',
       );
-      // After the import, whose own traffic says nothing about the app.
       if (ahead?.info) this.ahead.set(session, ahead.info);
       return {
         ...proxy(manifest, files, projectRoot, async (method, args, { signal: callSignal, ...call }, mutation) => {
           const read = this.ahead.get(session);
-          // Nothing else in flight: the facts the host reads after this flush are of an app nothing else touched.
           const alone = activity.open === 0 && channel.idle;
           this.touch(session);
           if (method === 'info' && read) return read;
@@ -1227,7 +1093,6 @@ export class Client {
             );
             if (method !== 'flush') return result;
             const facts = (result as { ahead?: Ahead } | undefined)?.ahead?.info;
-            // Whatever started or arrived meanwhile may have changed them after the host read them.
             if (facts && alone && activity.seen === seen) this.ahead.set(session, facts);
             return;
           } finally {
@@ -1239,7 +1104,6 @@ export class Client {
       };
     } catch (error) {
       if (opened && !signal.aborted) await dispose({ signal: AbortSignal.timeout(5000) }).catch(() => {});
-      // Only this session ends: the lease and its other sessions are the worker's.
       else if (signal.aborted) void this.discard(session, path, callAborted(signal, path));
       channel.close();
       this.peers.delete(session);
@@ -1249,14 +1113,11 @@ export class Client {
     }
   }
 
-  /** End a session whose launch the caller gave up on, as the host may have opened it all the same. */
   private async discard(session: string, path: string, reason: Error) {
-    // Asked first, so the host has aborted the launch, or knows to refuse it, before it is told to dispose.
     if (!(await this.withdraw(session, reason))) return;
     await this.dispose(path, { id: randomUUID(), session }, { signal: AbortSignal.timeout(5000) }).catch(() => {});
   }
 
-  /** Forward cleanup budgets and revocable reuse permission. */
   private async dispose(path: string, command: Command, { signal, reuseSignal, ...options }: EngineDisposeOptions) {
     if (this.closed.aborted) return;
     try {
@@ -1272,7 +1133,6 @@ export class Client {
     }
   }
 
-  /** End the lease even if the remote disposer rejects. */
   async release({ signal, timeoutMs }: EngineDisposeOptions) {
     if (this.closed.aborted) return;
     this.releasing = true;

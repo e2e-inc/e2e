@@ -13,10 +13,10 @@ Name the packs on each engine (`'device'`, `'tv'`, `'fold'`) and drop them from 
 ```diff
 - import { mobileTools, tvTools } from '@e2e-dev/mobile/tools';
 -
-- const iphone = mobile({ platform: 'ios' });
-- const tv = mobile({ platform: 'android', device: 'Television_1080p' });
-+ const iphone = mobile({ platform: 'ios', tools: ['device'] });
-+ const tv = mobile({ platform: 'android', device: 'Television_1080p', tools: ['device', 'tv'] });
+- const iphone = mobile({ platform: 'ios', app });
+- const tv = mobile({ platform: 'android', device: 'Television_1080p', app });
++ const iphone = mobile({ platform: 'ios', app, tools: ['device'] });
++ const tv = mobile({ platform: 'android', device: 'Television_1080p', app, tools: ['device', 'tv'] });
 
   agents: {
     default: {

@@ -9,21 +9,21 @@ import { serveEngine, type EngineHost } from '../../src/index.ts';
 
 const token = 'loopback-test-credential';
 const hello = { protocol: 7, name: 'scripted', version: '1.2.3', platform: 'test' };
+const scripted = { name: 'scripted', version: '1.2.3', platform: 'test', appIdentity: () => 'scripted' };
 const hosts: EngineHost[] = [];
 afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.close()));
 });
 
-/** Host a scripted engine on an ephemeral port. */
 async function serve(extra: Partial<Engine> = {}, leaseMs?: number) {
-  const engine = defineEngine({ ...hello, ...extra });
+  const engine = defineEngine({ ...scripted, ...extra });
   const host = await serveEngine({ engine: () => engine, token, ...(leaseMs && { leaseMs }) });
   hosts.push(host);
   return host;
 }
 
 it('refuses a token or a lease too short to work', async () => {
-  const engine = () => defineEngine(hello);
+  const engine = () => defineEngine(scripted);
   await expect(serveEngine({ engine, token: 'fifteen-chars-0' })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
   await expect(serveEngine({ engine, token, leaseMs: 500 })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
 });
@@ -57,14 +57,12 @@ it('gives disposers a budget that a call ignoring its abort cannot use up', asyn
       headers: { authorization: 'Bearer ' + token, 'x-run': run },
       body: JSON.stringify(body),
     });
-  /** The result of the call a request made, from the answer that carries it. */
   const result = async (response: Response) => {
     const lines = (await response.text()).trimEnd().split('\n');
     return (JSON.parse(lines.at(-1)!) as { result?: unknown }).result;
   };
   await send('POST', '/run', { ...hello, id: run });
-  const app = { declared: {} };
-  const runtime = await result(await send('POST', '/start', { id: 'r', options: { app, headed: false } }));
+  const runtime = await result(await send('POST', '/start', { id: 'r', options: { headed: false } }));
   await send('POST', '/session', { id: 's', runtime, options: {} });
   await send('POST', '/session/s/e2e/keyboard.type', { id: 't', session: 's', args: [{ text: 'x' }], options: { timeoutMs: 60_000 } });
   const released = await send('DELETE', '/run', { id: 'd', options: { timeoutMs: 300 } });
@@ -74,7 +72,6 @@ it('gives disposers a budget that a call ignoring its abort cannot use up', asyn
 
 it.skipIf(process.platform === 'win32')('sweeps the files of a host that died, whatever its pid, and no live one', async () => {
   const dir = join(tmpdir(), `e2e-remote-${process.getuid!()}-crashed`);
-  // Another process claims the directory the way a host does: by listening in it.
   const owner = spawn(
     process.execPath,
     [
