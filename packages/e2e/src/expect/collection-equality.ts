@@ -78,6 +78,7 @@ export function collectionEquality(actual: unknown, expected: unknown, testers: 
   const { equals, typeEquality } = vitestExpect();
   const compareConstructors = testers.includes(typeEquality);
   const active = new Map<object, object>();
+  const activeRight = new Set<object>();
   const drained = new WeakMap<object, unknown[]>();
   function itemsOf(source: Iterator<unknown> & object): unknown[] {
     let items = drained.get(source);
@@ -108,7 +109,9 @@ export function collectionEquality(actual: unknown, expected: unknown, testers: 
     if (!(types.isSet(left) && types.isSet(right)) && !(types.isMap(left) && types.isMap(right))) return undefined;
     if (left.size !== right.size || (compareConstructors && left.constructor !== right.constructor)) return false;
     if (active.has(left)) return active.get(left) === right;
+    if (activeRight.has(right)) return false;
     active.set(left, right);
+    activeRight.add(right);
     try {
       const same = (a: unknown, b: unknown) => Object.is(a, b) || equals(a, b, nested);
       const entries: [key: unknown, value?: unknown][] = types.isMap(left) ? [...left] : Array.from(left, (entry) => [entry]);
@@ -126,6 +129,7 @@ export function collectionEquality(actual: unknown, expected: unknown, testers: 
       return matchEntries(size, exact, equal);
     } finally {
       active.delete(left);
+      activeRight.delete(right);
     }
   }
   return compare(actual, expected, [replayIterators, ...testers.map((tester) => (tester === collectionEquality ? compare : tester))]);

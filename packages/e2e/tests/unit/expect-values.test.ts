@@ -51,6 +51,25 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect(1, 'count').not.toBe(1), /^count: expected 1 not to be 1$/);
   });
 
+  it('distinguishes a self-loop from a two-node cycle in either direction', () => {
+    for (const make of [() => new Map<string, unknown>(), () => new Set<unknown>()]) {
+      const self = make();
+      const first = make();
+      const second = make();
+      const link = (from: Map<string, unknown> | Set<unknown>, to: unknown) => {
+        if (from instanceof Map) from.set('next', to);
+        else from.add(to);
+      };
+      link(self, self);
+      link(first, second);
+      link(second, first);
+
+      e2eExpect(first).toEqual(second);
+      e2eExpect(self).not.toEqual(first);
+      e2eExpect(first).not.toEqual(self);
+    }
+  });
+
   it('toEqual compares Map and Set entries, not only own keys', () => {
     e2eExpect({ a: [1, { b: 2 }] }).toEqual({ a: [1, { b: 2 }] });
     failsWith(() => e2eExpect({ a: 1 }).toEqual({ a: 2 }), /to equal/);
