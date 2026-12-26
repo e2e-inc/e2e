@@ -4,7 +4,7 @@
 //! `AXPAttributeUserTestingSnapshot`, makes the bridge take XCTest's own snapshot, so one request answers the whole tree
 //! and nothing has to be installed or started on the simulator.
 
-use super::device::{Device, SERVICE_STARTS, TICK};
+use super::device::{Device, SERVICE_STARTS, TICK, process_name};
 use super::objc::*;
 use super::tree::{Element, KEYBOARD_WINDOW, element_kind, kind};
 use crate::call::Call;
@@ -135,7 +135,11 @@ impl Accessibility {
     pub fn frontmost(&self, call: &Call) -> Outcome<Option<App>> {
         let display = NSNumber::new_u32(0);
         let element = self.request(request::FRONTMOST, 0, None, &dict(&[("displayId", &display)]), call)?;
-        element.map(app).transpose()
+        let front = element.map(app).transpose()?;
+        if front.as_ref().and_then(|app| process_name(app.pid)).is_some_and(|name| serves_the_dock(&name)) {
+            return self.device.home_screen()?.map_or(Ok(None), |springboard| self.application(springboard, call));
+        }
+        Ok(front)
     }
 
     /// The app in front, waited for.
@@ -423,6 +427,11 @@ fn element(attributes: &Dict, depth: u32) -> Element {
     }
 }
 
+/// Whether a process draws a part of the Dock. iPadOS names it as the app in front of the home screen, and its tree is empty.
+fn serves_the_dock(process: &str) -> bool {
+    process == "DockFolderViewService"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +452,12 @@ mod tests {
         });
         drop(data);
         assert!(kept.load().is_none(), "a block on the main queue still holds it");
+    }
+
+    #[test]
+    fn only_the_service_of_the_dock_gives_way_to_the_home_screen() {
+        assert!(serves_the_dock("DockFolderViewService"));
+        assert!(!["SpringBoard", "Preferences", "SafariViewService"].into_iter().any(serves_the_dock));
     }
 
     #[test]
