@@ -202,7 +202,7 @@ function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downl
                 return count;
               },
               step: 1,
-              async bump() {
+              async bump(this: { step: number }) {
                 count += this.step;
                 return count;
               },
