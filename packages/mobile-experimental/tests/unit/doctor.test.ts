@@ -313,6 +313,7 @@ function infoPlist(bundleId: string, platforms: readonly string[]): InfoPlist {
 
 const plutil: StateCommandRunner = {
   ...defaultStateCommandRunner,
+  hostPlatform: 'darwin',
   execText: async (_file, args) => {
     const [, key, format] = args as [string, string, string];
     try {

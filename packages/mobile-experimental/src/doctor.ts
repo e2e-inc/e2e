@@ -96,10 +96,24 @@ interface AppInfo {
   readonly platforms: readonly string[] | undefined;
 }
 
+const PLIST_MS = 5_000;
+
+function platformsIn(json: string | undefined): readonly string[] | undefined {
+  if (json === undefined) return undefined;
+  try {
+    const listed: unknown = JSON.parse(json);
+    return Array.isArray(listed) ? listed.filter((entry) => typeof entry === 'string') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function readAppInfo(app: string, runner: StateCommandRunner, signal: AbortSignal): Promise<AppInfo> {
+  if (runner.hostPlatform !== 'darwin') return { bundleId: undefined, displayName: undefined, bundleName: undefined, platforms: undefined };
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(PLIST_MS)]);
   const read = async (key: string, format: 'raw' | 'json'): Promise<string | undefined> => {
     try {
-      const { exitCode, stdout } = await runner.execText('plutil', ['-extract', key, format, '-o', '-', path.join(app, 'Info.plist')], { env: process.env, signal });
+      const { exitCode, stdout } = await runner.execText('/usr/bin/plutil', ['-extract', key, format, ...(format === 'raw' ? ['-expect', 'string'] : []), '-o', '-', '--', path.join(app, 'Info.plist')], { env: process.env, signal: bounded });
       const text = stdout.replace(/\n$/, '');
       return exitCode === 0 && text !== '' ? text : undefined;
     } catch (cause) {
@@ -113,8 +127,7 @@ async function readAppInfo(app: string, runner: StateCommandRunner, signal: Abor
     read('CFBundleName', 'raw'),
     read('CFBundleSupportedPlatforms', 'json'),
   ]);
-  const listed: unknown = platforms === undefined ? undefined : JSON.parse(platforms);
-  return { bundleId, displayName, bundleName, platforms: Array.isArray(listed) ? listed.filter((entry) => typeof entry === 'string') : undefined };
+  return { bundleId, displayName, bundleName, platforms: platformsIn(platforms) };
 }
 
 async function buildCheck(
