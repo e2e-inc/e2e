@@ -421,6 +421,32 @@ describe('deterministic actions', () => {
     expect(h.fake.calls.filter((call) => call.method === 'tap')).toHaveLength(1);
   });
 
+  it('refuses iOS point gestures on the keyboard and its dock while leaving adjacent content tappable', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    await observed(h, 'About');
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      keyboard: { state: 'visible', frame: { x: 48, y: 525, width: 294, height: 250 } },
+      nodes: [
+        ...SETTINGS_NODES,
+        { role: 'Button', label: 'Dictation', onKeyboard: true, rect: { x: 338, y: 787, width: 44, height: 42 } },
+      ],
+    }));
+
+    await expect(h.handle.performAt!({ x: 100, y: 600 }, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(h.handle.performAt!({ x: 360, y: 808 }, { kind: 'doubleTap' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(h.handle.performAt!({ x: 360, y: 808 }, { kind: 'longPress', durationMs: 700 }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(h.fake.methods().filter((method) => method === 'tap' || method === 'multiTap' || method === 'longPress')).toEqual([]);
+
+    await h.handle.performAt!({ x: 28, y: 620 }, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('tap')).toEqual({ point: { x: 28, y: 620 } });
+
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { state: 'unknown' }, truncated: true }));
+    await expect(h.handle.performAt!({ x: 28, y: 620 }, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(h.fake.of('tap')).toHaveLength(1);
+  });
+
   it('sends a point at once when the screen was read after the last action', async () => {
     const h = harness({ transition: 120 });
     await openHandle(h);

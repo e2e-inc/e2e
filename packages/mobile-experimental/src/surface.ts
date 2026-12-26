@@ -332,7 +332,8 @@ export class NativeMobileSurface {
     this.forgetNodes();
     this.apps.forgetDevice();
     this.localeToRestore = undefined;
-    await untilAborted(Promise.all([videos?.discard(), driver === undefined ? undefined : closeDevice(driver).catch(() => undefined)]), whole);
+    const closed = driver === undefined ? undefined : closeDevice(driver).then(() => this.videos.forget(), () => undefined);
+    await untilAborted(Promise.all([videos?.discard(), closed]), whole);
     if (failures.length > 0) throw failures[0];
   }
 

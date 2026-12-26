@@ -258,6 +258,25 @@ describe('video', () => {
     expect(existsSync(path.dirname(requested(h)))).toBe(false);
   });
 
+  it('keeps the destination for the next handle when the recorder times out during close', async () => {
+    const h = harness({ platform: 'android' });
+    h.fake.respond('stopVideo', () => {
+      if (stops(h) < 3) throw new Refusal('TIMEOUT', 'the recorder is still finishing');
+      return finish(h);
+    });
+    await openHandle(h);
+    await h.handle.artifacts!.startVideo!(operation());
+    const directory = path.dirname(requested(h));
+    await expect(h.handle.artifacts!.stopVideo!(operation())).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    await h.handle.dispose(cleanup());
+
+    await h.open();
+    expect(h.fake.methods()).not.toContain('close');
+    expect(existsSync(directory)).toBe(false);
+    await expect(h.handle.artifacts!.startVideo!(operation())).resolves.toBeUndefined();
+    await expect(h.handle.artifacts!.stopVideo!(operation())).resolves.toEqual([fileSegment]);
+  });
+
   it('records again after a stop that lost the recording for good', async () => {
     const h = harness();
     h.fake.respond('stopVideo', () => {
@@ -324,8 +343,10 @@ describe('video', () => {
     h.fake.respond('stopVideo', () => new Promise(() => undefined));
     await openHandle(h);
     await h.handle.artifacts!.startVideo!(operation());
+    const directory = path.dirname(requested(h));
     const before = h.fake.calls.length;
     await h.worker.dispose({ ...cleanup(), timeoutMs: 20 });
     expect(h.fake.methods(before)).toEqual(['stopVideo', 'close']);
+    expect(existsSync(directory)).toBe(false);
   });
 });

@@ -15,7 +15,9 @@ const KEYBOARD_GUARDED: ReadonlySet<PointerAction['kind']> = new Set(['tap', 'do
 type ScreenAction = SwipeAction | Extract<LocatorAction, { kind: 'scrollTo' }>;
 
 function refuseKeyboard(what: string, point: ViewportPoint, { capture: { raw }, keyboard }: Screen): void {
-  if (keyboard !== undefined && contains(keyboard, point)) throw notActionable(underKeyboard(what));
+  const onAccessory = raw.keyboard.state === 'visible' && raw.nodes.some(({ onKeyboard, invisible, rect }) =>
+    onKeyboard && !invisible && rect.width > 0 && rect.height > 0 && contains(rect, point));
+  if ((keyboard !== undefined && contains(keyboard, point)) || onAccessory) throw notActionable(underKeyboard(what));
   if (raw.keyboard.state === 'unknown') {
     throw notActionable(`${what} may be under the soft keyboard: the screen was read with nodes left out (the tree was cut), so the keyboard cannot be placed. Act on a listed node instead. Nothing was sent.`);
   }

@@ -96,6 +96,16 @@ the layout, so a session shows the English one instead.
 Closing the session puts the keyboards back. A run that was killed leaves the US
 layout on.
 
+On iOS, a coordinate tap, double tap, or long press is refused if the software
+keyboard or its dock covers the point, or if the engine cannot place the
+keyboard. Call `screen.keyboard.dismiss()`, then read the screen again before
+tapping the underlying control.
+
+### Android app launch
+
+Unlock the Android device before opening an app or deep link. The engine
+reports a locked screen before launching or restarting the app.
+
 ### Swipes on a simulator and on Android
 
 A swipe of 800 ms, the default for scrolling, takes 400 ms there. It ends just
