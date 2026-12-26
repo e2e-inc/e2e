@@ -257,6 +257,7 @@ impl State {
         if self.device.boot_id() != self.boot {
             let mut next = Self::connect(self.device.clone(), self.touched.clone(), call)?;
             next.first_locale = self.first_locale.take();
+            next.video = self.video.take();
             std::mem::swap(&mut next.first_keyboards, &mut self.first_keyboards);
             *self = next;
         }
@@ -1171,11 +1172,13 @@ impl Keyboard for State {
                 state.hid.paste(call)?;
                 let read_by = Instant::now() + Duration::from_millis(400);
                 // The app reads the clipboard when it handles the keys, so it has to hold the text until then.
+                let mut now = None;
                 let landed = state.until(Duration::from_secs(2), call, |state, call| {
-                    let now = value(state.look(None, call)?);
+                    now = value(state.look(None, call)?);
                     Ok(if now.is_some() { now != before } else { Instant::now() > read_by })
                 })?;
-                if landed { Ok(()) } else { Err(DriverFailure::engine("the field did not take the text")) }
+                // An empty field shows its placeholder, which can be the same words.
+                if landed || now.as_deref() == Some(text) { Ok(()) } else { Err(DriverFailure::engine("the field did not take the text")) }
             })
         });
         // Also after a cancel, for which the call has no time left.

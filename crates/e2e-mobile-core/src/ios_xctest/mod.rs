@@ -21,7 +21,7 @@ use crate::call::Call;
 use crate::driver::{Claim, MobileBackend, OpenedSession};
 use crate::types::*;
 use std::sync::Arc;
-pub(crate) use tool::developer_dir;
+pub(crate) use tool::{developer_dir, run};
 
 #[derive(Default)]
 pub struct IosXctest {

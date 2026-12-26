@@ -6,7 +6,7 @@
 use super::hid::{Hid, SendRight};
 use super::objc::*;
 use crate::call::Call;
-use crate::ios_xctest::developer_dir;
+use crate::ios_xctest::{developer_dir, run};
 use crate::types::*;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -908,20 +908,11 @@ impl Drop for Build {
 }
 
 fn unpack(archive: &Path, into: &Path, call: &Call) -> Outcome<PathBuf> {
-    let failed = |error: std::io::Error| DriverFailure::engine(format!("could not unpack {}: {error}", archive.display()));
-    let mut ditto = std::process::Command::new("/usr/bin/ditto").arg("-xk").arg(archive).arg(into).spawn().map_err(failed)?;
-    let status = loop {
-        if let Some(status) = ditto.try_wait().map_err(failed)? {
-            break status;
-        }
-        if let Err(failure) = call.wait(TICK) {
-            let _ = ditto.kill();
-            let _ = ditto.wait();
-            return Err(failure);
-        }
-    };
-    let unpacked = if status.success() { children(&into.join("Payload"))? } else { Vec::new() };
-    unpacked
+    let ditto = run(std::process::Command::new("/usr/bin/ditto").arg("-xk").arg(archive).arg(into), call)?;
+    if !ditto.ok {
+        return Err(DriverFailure::invalid_argument(format!("could not unpack {}: {}", archive.display(), ditto.complaint())));
+    }
+    children(&into.join("Payload"))?
         .into_iter()
         .find(|path| path.extension().is_some_and(|extension| extension == "app"))
         .ok_or_else(|| DriverFailure::invalid_argument(format!("{} holds no app", archive.display())))
@@ -1112,6 +1103,17 @@ mod tests {
         std::fs::remove_dir_all(&directory).expect("removed");
         assert_eq!(failure.code, DriverErrorCode::InvalidArgument);
         assert!(failure.message.contains("built for iPhoneOS"), "{}", failure.message);
+    }
+
+    #[test]
+    fn an_archive_that_cannot_be_unpacked_says_why() {
+        let archive = std::env::temp_dir().join(format!("e2e-cut-off-{}.ipa", uptime_ns()));
+        std::fs::write(&archive, "PK, and then nothing").expect("a file");
+        let failure = Build::open(&archive.to_string_lossy(), &Call::new("installApp", Duration::from_secs(60), Default::default())).err();
+        std::fs::remove_file(&archive).expect("removed");
+        let failure = failure.expect("it is no archive");
+        assert_eq!(failure.code, DriverErrorCode::InvalidArgument);
+        assert!(failure.message.contains("could not unpack") && failure.message.contains("ditto"), "{}", failure.message);
     }
 
     #[test]
