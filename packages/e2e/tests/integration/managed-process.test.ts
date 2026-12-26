@@ -2,7 +2,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { ManagedProcess } from '../../src/run/managed-process.ts';
 import { freePort } from '../helpers/free-port.ts';
@@ -129,6 +129,42 @@ describe('ManagedProcess', () => {
       await app.stop();
       try {
         const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+        if (pid > 0) process.kill(pid, 'SIGKILL');
+      } catch { }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== 'linux')('waits for a running child but not for exited ones that nothing reaps', async () => {
+    const port = await freePort();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-process-unreaped-'));
+    const pidFile = path.join(dir, 'parent.pid');
+    const finished = path.join(dir, 'finished');
+    const server = `
+      require('node:http').createServer((req, res) => res.end('ok')).listen(${port}, '127.0.0.1');
+      process.on('SIGTERM', () => setTimeout(() => {
+        require('node:fs').writeFileSync(${JSON.stringify(finished)}, 'finished');
+        process.exit(0);
+      }, 300));
+    `;
+    const parent = `sleep 60 & "$1" -e "$2" & echo $$ > "$3"; exec setsid sleep 60`;
+    const app = new ManagedProcess('app.command', {
+      executable: 'sh',
+      args: ['-c', `sh -c '${parent}' parent "$@" & wait`, 'leader', process.execPath, server, pidFile],
+      shutdownTimeout: 20_000,
+    }, dir, `http://127.0.0.1:${port}/`);
+    const parentPid = () => Number(fs.readFileSync(pidFile, 'utf8'));
+    try {
+      await app.start();
+      await vi.waitFor(() => expect(fs.readFileSync(`/proc/${parentPid()}/comm`, 'utf8')).toBe('sleep\n'));
+      const stoppedAt = Date.now();
+      await app.stop();
+      expect(Date.now() - stoppedAt).toBeLessThan(10_000);
+      expect(fs.readFileSync(finished, 'utf8')).toBe('finished');
+    } finally {
+      await app.stop();
+      try {
+        const pid = parentPid();
         if (pid > 0) process.kill(pid, 'SIGKILL');
       } catch { }
       fs.rmSync(dir, { recursive: true, force: true });
