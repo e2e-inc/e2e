@@ -30,7 +30,7 @@ describe('agent tool pack', () => {
     for (const defined of Object.values(mobileTools(ios, android))) {
       expect(defined.annotations.platforms).toEqual(['ios', 'android']);
     }
-    expect(() => mobileTools(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => mobileTools(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE', message: expect.stringContaining('import both from @e2e-dev/mobile') }));
   });
 
   it('dispatches to the engine with a handle open, and refuses with none', async () => {
