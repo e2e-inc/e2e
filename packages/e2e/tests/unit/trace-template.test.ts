@@ -304,11 +304,11 @@ describe('templateTrace and expandTrace', () => {
     const both = (first: string, second: string) => ({ templates: [...name(first), { pointer: '/email', value: second }], params: { name: first, email: second }, instruction: 'Create {name} for {email}' });
     expect(templateTrace({ ...owned, actions: fills }, both(company, email), new Map()).trace).toBeUndefined();
     const shot = 'run-20261226/shot.1766530000001.png';
-    for (const [value, endPath] of [['zip90210/report-1766530000001/page-2.html', '/v1/Pages/zip90210/report-1766530000001/page-2'], ['Co 1766530000001', '/c/Co%2017665'], [shot, '/f/run-20261226/shot.1766']] as const) {
+    for (const [value, endPath] of [['zip90210/report-1766530000001/page-2.html', '/v1/Pages/zip90210/report-1766530000001/page-2'], ['Co 1766530000001', '/c/Co%2017665'], [shot, '/f/run-20261226/shot.1766'], ['Issue#1234-mjj6cnlt', '/files/Issue%231234/copies']] as const) {
       expect(records(value, { endPath }), endPath).toBeDefined();
     }
     const title = 'com.example.app / E2E 2026 Co 17665…';
-    for (const [value, endPath] of [[company, title], ['report-20261226.0002.csv', '/files/report-20261226.00'], [shot, '/f/run-20261226/shot.17665']] as const) {
+    for (const [value, endPath] of [[company, title], ['report-20261226.0002.csv', '/files/report-20261226.00'], [shot, '/f/run-20261226/shot.17665'], ['Order#1766530000001', '/o/Order%2317665']] as const) {
       expect(records(value, { endPath }), endPath).toBeUndefined();
     }
     const heading = redacted({ ref: { id: 'h', revision: 'r' }, role: 'heading', text: 'E2E 2026 Co 17665…' });

@@ -64,6 +64,7 @@ interface Spelling {
   readonly text: string;
   readonly placeholder: string;
   readonly pointer: string;
+  readonly encoding?: Encoding;
 }
 
 function spellings(templates: readonly ParamTemplate[]): readonly Spelling[] {
@@ -75,7 +76,7 @@ function spellings(templates: readonly ParamTemplate[]): readonly Spelling[] {
       const text = encode(encoding, template.value);
       if (text === undefined || text === '' || seen.has(text)) continue;
       seen.add(text);
-      out.push({ text, placeholder: placeholder(template.pointer, encoding), pointer: template.pointer });
+      out.push({ text, placeholder: placeholder(template.pointer, encoding), pointer: template.pointer, encoding });
     }
   }
   return out.toSorted((a, b) => b.text.length - a.text.length || a.pointer.localeCompare(b.pointer) || a.placeholder.localeCompare(b.placeholder));
@@ -242,10 +243,11 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
   const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...spellings(literalLeaves(params, templates)).map(({ text }) => text)].map(fold);
   const forms = templates.map((template) => ({
     pointer: template.pointer,
-    spelled: spellings([template]).flatMap(({ text }) => {
+    spelled: spellings([template]).flatMap(({ text, encoding }) => {
       const form = fold(text);
-      const numbers = Array.from(form.matchAll(/\d{6,}/gu), (number) => number.index);
-      return Array.from(form.matchAll(/\d{6,}\S*/gu), (number) => ({ word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS), numbers }));
+      const digits = encoding === 'uri' || encoding === 'form' ? form.replaceAll(/%[\da-f]{2}/gu, '%__') : form;
+      const numbers = Array.from(digits.matchAll(/\d{6,}/gu), (number) => number.index);
+      return Array.from(digits.matchAll(/\d{6,}\S*/gu), (number) => ({ word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS), numbers }));
     }),
   }));
   return (text, whole, compared = () => true) => {
