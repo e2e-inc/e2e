@@ -297,6 +297,12 @@ describe('templateTrace and expandTrace', () => {
     const copy = `${source}.1766530000001.bak`;
     const listed = { ...trace(copy), endPath: `/files/${encodeURIComponent(source)}/backups` };
     expect(templateTrace(listed, { ...inputs(copy), params: { name: copy, source } }, new Map()).trace).toBeDefined();
+    const notes = 'C++ 20261226.csv';
+    const kept = trace(`${notes}.1766530000001.bak`);
+    const picked = { ...kept, actions: kept.actions.map((action) => ({ ...action, onPath: '/backups?source=C%2B%2B+20261226.csv' })) };
+    for (const shown of [picked, { ...kept, endPath: `com.example.app / ${notes}` }]) {
+      expect(templateTrace(shown, { ...inputs(`${notes}.1766530000001.bak`), params: { name: `${notes}.1766530000001.bak`, source: notes } }, new Map()).trace, JSON.stringify(shown)).toBeDefined();
+    }
     const report = 'Report 20261226 1766530000001';
     const dated = { ...inputs(report), params: { name: report, source: 'Report 20261226' } };
     expect(templateTrace({ ...trace(report), ...status('Created Report 20261226 176653…') }, dated, new Map()).trace).toBeUndefined();

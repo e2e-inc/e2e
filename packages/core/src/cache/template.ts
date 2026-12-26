@@ -254,26 +254,27 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
       const form = fold(text);
       const digits = encoding === 'uri' || encoding === 'form' ? form.replaceAll(/%[\da-f]{2}/gu, '%__') : form;
       const numbers = Array.from(digits.matchAll(/\d{6,}/gu), (number) => number.index);
-      return Array.from(digits.matchAll(/\d{6,}\S*/gu), (number) => ({ word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS), numbers }));
+      return Array.from(digits.matchAll(/\d{6,}\S*/gu), (number) => ({ word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS), numbers, plus: encoding === 'form' }));
     }),
   }));
   return (text, whole, compared = () => true) => {
     const literal = fold(text);
     return forms.some(({ pointer, spelled }) => {
       if (whole.has(pointer)) return false;
-      const cuts = new Map<number, { readonly end: number; readonly numbers: readonly number[] }>();
-      for (const { word, shown, numbers } of spelled) {
+      const cuts = new Map<number, { readonly end: number; readonly numbers: readonly number[]; readonly plus: boolean }>();
+      for (const { word, shown, numbers, plus } of spelled) {
         for (let at = literal.indexOf(shown); at !== -1; at = literal.indexOf(shown, at + 1)) {
           let end = shown.length;
           for (const char of word.slice(end)) {
             if (!literal.startsWith(char, at + end)) break;
             end += char.length;
           }
-          if (end > (cuts.get(at)?.end ?? 0)) cuts.set(at, { end, numbers: numbers.filter((from) => from + MIN_SHOWN_DIGITS <= end).map((from) => at + from) });
+          if (end > (cuts.get(at)?.end ?? 0)) cuts.set(at, { end, numbers: numbers.filter((from) => from + MIN_SHOWN_DIGITS <= end).map((from) => at + from), plus });
         }
       }
-      return [...cuts].some(([at, { end, numbers }]) => {
-        const echo = typed(literal.slice(at, at + end)).replace(/[^\p{L}\p{N}]+$/u, '');
+      return [...cuts].some(([at, { end, numbers, plus }]) => {
+        const part = literal.slice(at, at + end);
+        const echo = typed(plus ? part.replaceAll('+', ' ') : part).replace(/[^\p{L}\p{N}]+$/u, '');
         return !joinsBefore(typed(literal.slice(0, at))) && !joinsAfter(typed(literal.slice(at + end))) && !named.some((fixed) => hasWord(fixed, echo)) && compared(literal, numbers);
       });
     });
