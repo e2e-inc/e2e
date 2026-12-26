@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const PID: &str = "e2e-pid=";
-/// One name for all, so a recording takes the place of one that a crash left behind.
-const REMOTE: &str = "/data/local/tmp/e2e-video.mp4";
+/// Followed by the recorder's process id: two machines may record one device, and neither may touch the other's file.
+const REMOTE: &str = "/data/local/tmp/e2e-video-";
 const POLL: Duration = Duration::from_millis(20);
 /// The encoder starts in well under a second, and a busy emulator takes a few.
 const FIRST_FRAME: Duration = Duration::from_secs(10);
@@ -26,6 +26,7 @@ pub struct Recording {
     pid: u32,
     /// Whether the recorder stops after three minutes, whatever it is told.
     limited: bool,
+    remote: String,
     path: PathBuf,
     signalled: bool,
 }
@@ -68,14 +69,15 @@ impl Recording {
         if params.show_touches {
             touches.show(device, call)?;
         }
+        // What a crash left behind goes once it is a day old, when no one can still want it.
         let command = format!(
-            "limit=180; screenrecord --help 2>&1 | grep -q 'remove the time limit' && limit=0; rm -f {REMOTE}; echo {PID}$$:$limit; exec screenrecord --time-limit $limit {REMOTE} 2>&1"
+            "limit=180; screenrecord --help 2>&1 | grep -q 'remove the time limit' && limit=0; find {REMOTE}*.mp4 -mtime +0 -exec rm -f {{}} \\; 2>/dev/null; rm -f {REMOTE}$$.mp4; echo {PID}$$:$limit; exec screenrecord --time-limit $limit {REMOTE}$$.mp4 2>&1"
         );
         let mut recorder = device.start(&command, call)?;
         let line = recorder.line_after(PID, call)?;
         let (pid, limit) = line.split_once(':').unwrap_or((&line, ""));
-        let pid = pid.parse().map_err(|_| DriverFailure::engine(format!("{}: the recorder has no process id: {line}", call.label())))?;
-        let mut recording = Self { device: device.clone(), recorder, pid, limited: limit != "0", path, signalled: false };
+        let pid: u32 = pid.parse().map_err(|_| DriverFailure::engine(format!("{}: the recorder has no process id: {line}", call.label())))?;
+        let mut recording = Self { device: device.clone(), recorder, pid, limited: limit != "0", remote: format!("{REMOTE}{pid}.mp4"), path, signalled: false };
         match recording.wait_for_frames(call) {
             Ok(()) => Ok(recording),
             Err(failure) => {
@@ -89,7 +91,7 @@ impl Recording {
         let started = std::time::Instant::now();
         let mut files = self.device.sync(call)?;
         // The file has a header once the encoder has a frame.
-        while files.size(REMOTE, call)?.is_none_or(|size| size == 0) {
+        while files.size(&self.remote, call)?.is_none_or(|size| size == 0) {
             if self.recorder.has_ended() {
                 let output = self.recorder.wait_end(call)?.text();
                 return Err(said(
@@ -125,7 +127,7 @@ impl Recording {
             DriverErrorCode::Timeout | DriverErrorCode::Cancelled => failure,
             _ => DriverFailure { message: format!("{}, so the recording may not be whole", failure.message), retryable: false, ..failure },
         })?;
-        self.device.sync(call).and_then(|mut files| files.pull(REMOTE, &self.path, call))?;
+        self.device.sync(call).and_then(|mut files| files.pull(&self.remote, &self.path, call))?;
         let duration = File::open(&self.path).and_then(|mut file| duration_ms(&mut file));
         let duration_ms = match duration {
             Ok(Some(duration)) => duration,
@@ -142,8 +144,8 @@ impl Recording {
 
     /// The process id may be another's by now, as after a reboot, which only a lost connection tells of.
     fn interrupt(&mut self, call: &Call) -> Outcome<()> {
-        let pid = self.pid;
-        let command = format!("grep -q {REMOTE} /proc/{pid}/cmdline 2>/dev/null && kill -INT {pid} 2>/dev/null");
+        let Self { pid, remote, .. } = &*self;
+        let command = format!("grep -q {remote} /proc/{pid}/cmdline 2>/dev/null && kill -INT {pid} 2>/dev/null");
         if self.is_over() { Ok(()) } else { self.device.shell(&command, call).map(drop) }
     }
 
@@ -156,7 +158,7 @@ impl Recording {
     }
 
     fn clean(&self, call: &Call) {
-        let _ = self.device.shell(&format!("rm -f {REMOTE}"), &call.cleanup(CLEANUP));
+        let _ = self.device.shell(&format!("rm -f {}", self.remote), &call.cleanup(CLEANUP));
     }
 }
 

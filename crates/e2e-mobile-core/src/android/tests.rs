@@ -956,7 +956,8 @@ fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool, last_
     }
     let mut header = [0; 8];
     while stream.read_exact(&mut header).is_ok() {
-        read_exact(stream, u32::from_le_bytes(header[4..].try_into().unwrap()) as usize);
+        let path = read_exact(stream, u32::from_le_bytes(header[4..].try_into().unwrap()) as usize);
+        assert_eq!(String::from_utf8_lossy(&path), "/data/local/tmp/e2e-video-42.mp4", "another machine's recording is not this one's");
         let answer = match &header[..4] {
             b"STAT" => [&b"STAT"[..], &0o100_644u32.to_le_bytes(), &5u32.to_le_bytes(), &[0; 4]].concat(),
             _ => sends(),
@@ -1025,12 +1026,13 @@ fn a_recording_whose_transfer_failed_is_brought_here_by_the_next_stop() {
     let index = [&36u32.to_be_bytes()[..], b"moov", &28u32.to_be_bytes(), b"mvhd", &[0; 12], &1000u32.to_be_bytes(), &2500u32.to_be_bytes()].concat();
     let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
     let sends = move || if transfers.fetch_add(1, Ordering::SeqCst) == 0 { Vec::new() } else { whole.clone() };
-    let (_adb, mut session) = phone(move |asked, stream| recorder(asked, stream, &interrupted, &packet(3, &[0]), &sends), |_, _| Vec::new());
+    let (adb, mut session) = phone(move |asked, stream| recorder(asked, stream, &interrupted, &packet(3, &[0]), &sends), |_, _| Vec::new());
     let params = video("transfer", false);
     session.start_video(&params, &call(5000)).unwrap();
     let failure = session.stop_video(&call(5000)).unwrap_err();
     assert_eq!((failure.delivered, failure.retryable), (false, true), "{}", failure.message);
     assert_eq!(session.stop_video(&call(5000)).unwrap().duration_ms, 2500.0);
+    assert!(adb.services().last().unwrap().ends_with("rm -f /data/local/tmp/e2e-video-42.mp4"));
     let _ = std::fs::remove_file(&params.path);
 }
 
