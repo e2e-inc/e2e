@@ -9,6 +9,8 @@ import { assertValidReport } from '../helpers/report-schema.ts';
 import { contentsUnder, createProject, resultByTitle, runExisting, runProject, type FixtureProject } from '../helpers/run-project.ts';
 
 const SIBLING = 'sibling-value-9154';
+const LATE = 'late-value-4471';
+const CUT = 'cut-off-value-2206';
 
 const SUITE = `import { secrets, test } from 'e2e';
 
@@ -43,17 +45,17 @@ test('fails under retain-on-failure', { trace: 'retain-on-failure' }, async ({ s
 });
 
 test('logs a value before a context learns it', async ({ screen, launch }) => {
-  await screen.navigate('/echo');
+  await screen.navigate('/late-echo');
   const made = await launch({ name: 'learner' });
-  await made.screen.navigate('/sibling');
-  await made.screen.getByLabel('Field').fill(secrets.get('sibling'));
+  await made.screen.navigate('/form');
+  await made.screen.getByLabel('Field').fill(secrets.get('late'));
 });
 
 test('logs a value cut at the field limit before a context learns it', async ({ screen, launch }) => {
   await screen.navigate('/long-echo');
   const made = await launch({ name: 'learner' });
-  await made.screen.navigate('/sibling');
-  await made.screen.getByLabel('Field').fill(secrets.get('sibling'));
+  await made.screen.navigate('/form');
+  await made.screen.getByLabel('Field').fill(secrets.get('cut'));
 });
 `;
 
@@ -121,7 +123,12 @@ function loggingEngine(): FakeEngineHandle['engine'] {
       }
 
       if (pathname === '/long-echo') {
-        emit({ type: 'console', level: 'warning', text: `${'x'.repeat(65_496)}${SIBLING}${'z'.repeat(134_486)}` });
+        emit({ type: 'console', level: 'warning', text: `${'x'.repeat(65_496)}${CUT}${'z'.repeat(134_486)}` });
+        return;
+      }
+
+      if (pathname === '/late-echo') {
+        emit({ type: 'console', level: 'warning', text: `echo ${LATE}` });
         return;
       }
 
@@ -163,7 +170,7 @@ describe('app log files', { timeout: 120_000 }, () => {
         targets: [{ name: 'logging', engine: loggingEngine() }],
         cache: 'off',
         trace: 'on',
-        secrets: { sibling: () => SIBLING },
+        secrets: { sibling: () => SIBLING, late: () => LATE, cut: () => CUT },
       },
     });
   }, 120_000);
@@ -217,9 +224,9 @@ describe('app log files', { timeout: 120_000 }, () => {
     expect(result.status).toBe('passed');
     const attempt = result.attempts[0]!;
     const own = attempt.artifacts.find((artifact) => artifact.kind === 'log' && artifact.actor === undefined);
-    expect(readLines(project, own?.path)).toEqual([{ kind: 'log', at: expect.any(String), level: 'warning', text: 'echo <secret:sibling>' }]);
-    expect(attempt.appLog?.map((record) => record.text)).toEqual(['echo <secret:sibling>']);
-    expect(tracePage(result.test.title)).toContain('echo <secret:sibling>');
+    expect(readLines(project, own?.path)).toEqual([{ kind: 'log', at: expect.any(String), level: 'warning', text: 'echo <secret:late>' }]);
+    expect(attempt.appLog?.map((record) => record.text)).toEqual(['echo <secret:late>']);
+    expect(tracePage(result.test.title)).toContain('echo <secret:late>');
   });
 
   it('redacts the part of a value a field\'s cut kept, when a context learned the value after the entry arrived', () => {
@@ -227,8 +234,8 @@ describe('app log files', { timeout: 120_000 }, () => {
     const own = attempt.artifacts.find((artifact) => artifact.kind === 'log' && artifact.actor === undefined);
     expect(own).toMatchObject({ redaction: 'complete' });
     const [line] = readLines(project, own?.path);
-    expect(line).toMatchObject({ text: expect.stringMatching(/x<secret:sibling>…\[cut: 134494 more characters\]$/) });
-    expect(JSON.stringify(line)).not.toContain(SIBLING.slice(0, 8));
+    expect(line).toMatchObject({ text: expect.stringMatching(/x<secret:cut>…\[cut: 134494 more characters\]$/) });
+    expect(JSON.stringify(line)).not.toContain(CUT.slice(0, 8));
   });
 
   it('writes no file for an attempt that keeps no trace, and one for an attempt that does', () => {
@@ -241,8 +248,10 @@ describe('app log files', { timeout: 120_000 }, () => {
   });
 
   it('leaves no secret value in any file the run wrote, nor in the report', () => {
-    for (const [file, text] of contentsUnder(path.join(project.dir, '.e2e'))) expect(text, file).not.toContain(SIBLING);
-    expect(JSON.stringify(outcome.report)).not.toContain(SIBLING);
+    for (const value of [SIBLING, LATE, CUT]) {
+      for (const [file, text] of contentsUnder(path.join(project.dir, '.e2e'))) expect(text, file).not.toContain(value);
+      expect(JSON.stringify(outcome.report)).not.toContain(value);
+    }
   });
 });
 

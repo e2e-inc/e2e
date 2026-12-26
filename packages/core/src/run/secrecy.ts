@@ -271,8 +271,35 @@ function seedProcess(secrets: ResolvedConfig['allSecrets']): SecretList {
   return entries;
 }
 
+interface RunSecrets {
+  readonly beside: SecretsBeside;
+  readonly keep: (name: string, value: string) => void;
+}
+
+function runSecrets(): RunSecrets {
+  const latest = new Map<string, string>();
+  let changes = 0;
+  return {
+    beside: {
+      get revision() {
+        return processSecretsBeside.revision + changes;
+      },
+      values: () => [...processSecretsBeside.values(), ...latest],
+      providerKeys: () => processSecretsBeside.providerKeys(),
+    },
+    keep: (name, value) => {
+      if (latest.get(name) === value) return;
+      latest.set(name, value);
+      changes += 1;
+    },
+  };
+}
+
+const runSecretsByConfig = new WeakMap<ResolvedConfig['allSecrets'], RunSecrets>();
+
 export function registerStaticSecrets(secrets: ResolvedConfig['allSecrets']): void {
   share(seedProcess(secrets));
+  if (!runSecretsByConfig.has(secrets)) runSecretsByConfig.set(secrets, runSecrets());
 }
 
 const launchSharing = new WeakMap<ResolvedConfig['allSecrets'], Sharing>();
@@ -305,6 +332,7 @@ export async function resolveSecretValue(
     );
   }
   learn(ledger, secret.name, plaintext);
+  runSecretsByConfig.get(store.allSecrets)?.keep(secret.name, plaintext);
   return plaintext;
 }
 
@@ -317,7 +345,7 @@ export function sessionLedger(
   let ledger = ledgerBySession.get(session);
   if (ledger === undefined) {
     const own = seedProcess(secrets);
-    ledger = new SecretLedger(own, processSecretsBeside);
+    ledger = new SecretLedger(own, runSecretsByConfig.get(secrets)?.beside ?? processSecretsBeside);
     sharingByLedger.set(ledger, launchSharing.get(secrets) ?? share(own));
     ledgerBySession.set(session, ledger);
   }

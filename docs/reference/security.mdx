@@ -341,6 +341,11 @@ Redaction matches strings. These pass through:
 - a value a secret provider returns, in titles, in what a test filter sees
   or sends, and in an `e2e explore --changed-since` brief, since all three
   are redacted before any provider runs,
+- a value a secret provider returns, on a screen the app shows before the
+  worker first fills it, or in another worker. The runner learns the value
+  at the fill, and the worker's later tests keep redacting the last value
+  each provider returned, not the earlier values of a provider that returns
+  a new one on each fill,
 - console output of tests that run in the runner's own process, when an
   embedding host passes the config or tests in memory,
 - on [Moli](/integrations/moli) and Electron, a password field
