@@ -141,14 +141,16 @@ export async function serveEngine({
         : undefined;
     run.releasing = true;
     try {
-      if (!run.owner) {
-        await Promise.allSettled(
-          [...connections.values()]
-            .filter((worker) => worker.owner === run)
-            .map((worker) => release(worker, timeoutMs)),
-        );
-      }
+      const workers = run.owner
+        ? []
+        : await Promise.allSettled(
+            [...connections.values()]
+              .filter((worker) => worker.owner === run)
+              .map((worker) => release(worker, timeoutMs)),
+          );
       await run.close(budget);
+      const failed = workers.find((worker) => worker.status === 'rejected');
+      if (failed) throw failed.reason;
     } finally {
       connections.delete(run.id);
       clearTimeout(leases.get(run));

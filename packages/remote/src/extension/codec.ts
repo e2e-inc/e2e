@@ -150,6 +150,7 @@ export class Peer {
   private readonly importIds = new WeakMap<object, number>();
   private readonly proxies = new WeakMap<object, ProxyTarget>();
   private readonly sources = new WeakMap<object, string>();
+  private readonly receivers = new WeakMap<object, object>();
   private readonly pendingReleases = new Map<number, number>();
   private encoding: Encoding | undefined;
   private releaseScheduled = false;
@@ -175,7 +176,7 @@ export class Peer {
             if (typeof target !== 'function') throw new EngineError('ENGINE_FAILURE', `${name} is not a function`, { retryable: false });
             const taken = incoming.take({ binding, owner }, place);
             this.options.admit?.(target, taken);
-            return Reflect.apply(target, undefined, taken);
+            return Reflect.apply(target, this.receivers.get(target), taken);
           }, { binding, signal: context.signal, started, owner }));
       } finally {
         incoming.drop();
@@ -206,6 +207,10 @@ export class Peer {
     if (typeof ref === 'number') return this.exported(ref);
     if (this.options.resolveRef === undefined) throw new EngineError('ENGINE_FAILURE', 'the remote extension named a member this side does not know', { retryable: false });
     return this.options.resolveRef(ref);
+  }
+
+  own(member: unknown, receiver: object): void {
+    if (typeof member === 'function' && !this.receivers.has(member)) this.receivers.set(member, receiver);
   }
 
   nameOf(id: number): string {
@@ -635,7 +640,9 @@ export class Peer {
     const keys = Object.keys(object);
     const acts = keys.some((key) => typeof Object.getOwnPropertyDescriptor(object, key)?.value === 'function');
     for (const key of keys) {
-      if (acts && Object.getOwnPropertyDescriptor(object, key)?.get !== undefined) live.push(key);
+      const descriptor = Object.getOwnPropertyDescriptor(object, key);
+      this.own(descriptor?.value, object);
+      if (acts && descriptor?.get !== undefined) live.push(key);
       else defineField(fields, key, this.encodeValue(object[key], `${name}.${key}`, path));
     }
     const dispose = disposerOf(object);

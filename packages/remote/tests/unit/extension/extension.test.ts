@@ -201,7 +201,11 @@ function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downl
               get count() {
                 return count;
               },
-              bump: async () => ++count,
+              step: 1,
+              async bump() {
+                count += this.step;
+                return count;
+              },
               [Symbol.asyncDispose]: async () => void log.ran.push(`stopped at ${String(count)}`),
             };
           }),

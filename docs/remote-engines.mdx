@@ -228,7 +228,9 @@ connection is. A request that keeps failing this way while the host answers
 others fails its step after `leaseMs` minus 5 seconds.
 
 The runner makes only short requests, and the host answers each within 5
-seconds, so a reverse proxy or load balancer needs no long timeouts. A
+seconds, so a reverse proxy or load balancer needs no long timeouts for a
+run. The one exception is `e2e doctor`, whose request stays open while the
+engine's checks run. A
 request whose connection breaks is sent again, and the host still runs it
 once.
 

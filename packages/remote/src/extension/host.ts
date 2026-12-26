@@ -269,7 +269,11 @@ export class HostExtension {
       instances.set(ref.key, members);
     }
     let member: unknown = members;
-    for (const key of ref.path) member = isPlainObject(member) && Object.hasOwn(member, key) ? member[key] : undefined;
+    for (const key of ref.path) {
+      const parent = member;
+      member = isPlainObject(parent) && Object.hasOwn(parent, key) ? parent[key] : undefined;
+      if (isPlainObject(parent)) this.peer.own(member, parent);
+    }
     if (typeof member !== 'function') throw new EngineError('ENGINE_FAILURE', `${ref.root}.${ref.path.join('.')} is not a member of this screen`, { retryable: false });
     this.place(member, [ref.root === 'keyboard' ? 'screen.keyboard' : ref.root, ...ref.path].join('.'));
     return member;
@@ -282,6 +286,7 @@ export class HostExtension {
     const members: Record<string, Wire> = {};
     for (const key of Object.keys(object)) {
       const descriptor = Object.getOwnPropertyDescriptor(object, key)!;
+      this.peer.own(descriptor.value, object);
       defineField(members, key, this.shapeMember(descriptor, `${name}.${key}`, path));
     }
     path.delete(object);

@@ -62,8 +62,8 @@ export class Cache {
       await rm(dir, { recursive: true, force: true });
       throw error;
     }
-    if (!first) await rm(dir, { recursive: true, force: true });
     const kept = this.acquire(digest, holder) as string;
+    if (!first) await rm(dir, { recursive: true, force: true });
     await this.evict();
     return kept;
   }

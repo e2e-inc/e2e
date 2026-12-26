@@ -1316,6 +1316,28 @@ it('starts no replacement on a ticket whose last runtime could not be released',
   await lease.dispose!({ signal });
 });
 
+it('starts no replacement on a ticket whose runtime failed its own disposal', async () => {
+  const { client, options } = await setup(undefined, {
+    async provision() {
+      return { resources: ['device'] };
+    },
+    async start() {
+      return {
+        launch: async () => ({ dispose: async () => {} }),
+        async dispose() {
+          throw new Error('device still in use');
+        },
+      };
+    },
+  });
+  const lease = await client.provision!(provision);
+  const worker = { ...input, resource: lease.resources![0] };
+  const first = await remote(options).start!(worker);
+  await expect(first.dispose({ signal })).rejects.toThrow('device still in use');
+  await expect(client.start!(worker)).rejects.toThrow('could not release the resource');
+  await lease.dispose!({ signal });
+});
+
 it('keeps unreserved worker capacity and the hosted limit', async () => {
   const { client } = await setup(undefined, {
     async provision() {

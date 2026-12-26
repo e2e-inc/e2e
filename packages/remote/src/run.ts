@@ -81,6 +81,7 @@ export class Run {
   private readonly runtimes = new Map<string, EngineRuntime>();
   private readonly sessions = new Map<string, Session>();
   private readonly work = new Set<Promise<unknown>>();
+  private readonly broken: unknown[] = [];
   private readonly callbacks: Peer;
   capacity = 0;
   private provisioned?: EngineProvisionResult<unknown>;
@@ -553,7 +554,7 @@ export class Run {
       const key = required(runtime);
       const instance = required(this.runtimes.get(key));
       this.runtimes.delete(key);
-      await instance.dispose(disposal);
+      await this.tearDown(async () => instance.dispose(disposal));
       return;
     }
     const key = required(session);
@@ -561,7 +562,7 @@ export class Run {
     if (path === '/session/' + key) {
       this.sessions.delete(key);
       current.peer.close();
-      await current.handle.dispose(disposal);
+      await this.tearDown(async () => current.handle.dispose(disposal));
       return;
     }
     const prefix = '/session/' + key + '/e2e/';
@@ -574,6 +575,15 @@ export class Run {
     });
   }
 
+  private async tearDown(dispose: () => Promise<void>) {
+    try {
+      await dispose();
+    } catch (error) {
+      this.broken.push(error);
+      throw error;
+    }
+  }
+
   close(timeoutMs = disposeMs) {
     return (this.closing ??= this.release(timeoutMs));
   }
@@ -583,7 +593,7 @@ export class Run {
     this.lifetime.abort();
     this.callbacks.close();
     for (const { peer } of this.sessions.values()) peer.close();
-    const errors: unknown[] = [];
+    const errors: unknown[] = [...this.broken];
     const alive = setInterval(() => {}, 60_000);
     try {
       const settled = AbortSignal.timeout(Math.min(settleMs, timeoutMs));

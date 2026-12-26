@@ -231,10 +231,17 @@ export class Transport {
   }
 
   async binary(lease: Lease, id: string, signal?: AbortSignal) {
+    const waited = AbortSignal.timeout(60_000);
     const res = await new Promise<IncomingMessage>((resolve, reject) => {
-      this.request(this.url('/binary/' + encodeURIComponent(id)), { signal, headers: this.headers(lease) }, resolve)
-        .on('error', (cause) => reject(interrupted(cause)))
-        .end();
+      let answered = false;
+      const asked = this.request(this.url('/binary/' + encodeURIComponent(id)), { signal, headers: this.headers(lease) }, (answer) => {
+        answered = true;
+        resolve(answer);
+      }).on('error', (cause) => reject(interrupted(cause)));
+      waited.addEventListener('abort', () => {
+        if (!answered) asked.destroy(new Error('Remote endpoint sent no answer to a binary transfer in 60 s'));
+      });
+      asked.end();
     });
     res.setTimeout(60_000, () => res.destroy());
     if (res.statusCode !== 200) {

@@ -61,7 +61,11 @@ export class Parts {
       this.charge(bytes.length);
       const handle = await open(await file, constants.O_RDWR | constants.O_CREAT, 0o600);
       try {
-        await handle.write(bytes, 0, bytes.length, index * partBytes);
+        for (let done = 0; done < bytes.length; ) {
+          const { bytesWritten } = await handle.write(bytes, done, bytes.length - done, index * partBytes + done);
+          if (bytesWritten === 0) throw new Error('Remote part could not be stored');
+          done += bytesWritten;
+        }
       } finally {
         await handle.close();
       }
