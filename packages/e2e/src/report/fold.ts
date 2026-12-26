@@ -1,7 +1,9 @@
 import { BLOCKABLE_CODES } from '@e2e-dev/core/lib/agent/executor';
 import type { AgentErrorCode } from '@e2e-dev/core/lib/types';
 import { E2EError, serializeError } from '@e2e-dev/core/lib/internal/errors';
+import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
 import { isUnreached } from '../run/last-run.ts';
+import { isCutSerialRetry } from '../run/retry.ts';
 import type { Report1Document as Report, ReportError } from './build.ts';
 import { outcome } from './outcome.ts';
 import { summarizeResults } from './summary.ts';
@@ -16,7 +18,7 @@ export function testKey(result: ReportResult): string {
   return JSON.stringify([result.testId, result.targetId, result.agent]);
 }
 
-function foldedStatus(current: ReportResult, before: readonly ReportResult[], unreached: boolean): ReportResult['status'] {
+function foldedStatus(current: ReportResult, before: readonly Pick<ReportResult, 'status'>[], unreached: boolean): ReportResult['status'] {
   if (current.status !== 'passed' && !unreached) return current.status;
 
   const priorFailure = before.findLast((result) => FAILED_STATUSES.has(result.status));
@@ -56,10 +58,60 @@ function foldRerun(current: ReportResult, history: readonly ReportResult[]): Rep
   };
 }
 
-function foldGroup(current: ReportSerialGroup, before: readonly ReportSerialGroup[]): ReportSerialGroup {
+function withRestoredStatus(row: ReportResult, currentAttempts: number, groups: ReadonlyMap<string, ReportSerialGroup>): ReportResult {
+  const restored = outcome(row, groups).attempts.slice(0, -currentAttempts);
+  const verdicts = restored.flatMap(({ ran, cut, status }) =>
+    ran && !cut && (status === 'passed' || FAILED_STATUSES.has(status)) ? [status] : [],
+  );
+  const last = verdicts.at(-1);
+  if (last === undefined) return row;
+  const recovered = last === 'passed' && verdicts.some((status) => FAILED_STATUSES.has(status));
+  const { skip: _skip, ...linked } = row;
+  return { ...linked, status: foldedStatus(row, [{ status: recovered ? 'flaky' : last }], isUnreached(row)) };
+}
+
+function foldGroup(current: ReportSerialGroup, before: readonly ReportSerialGroup[], restored?: ReadonlySet<string>): ReportSerialGroup {
   if (before.length === 0) return current;
-  const attempts = [...before.flatMap((group) => group.attempts), ...current.attempts].map((attempt, index) => ({ ...attempt, index }));
+  const prior = before.flatMap((group) => group.attempts).filter((attempt) => !restored?.has(attempt.id));
+  const unique = before.length === 1 ? prior : [...new Map(prior.map((attempt) => [attempt.id, attempt])).values()];
+  const mayInterleave = unique.length < prior.length || new Set(before.map((group) => group.repeat)).size < before.length;
+  const ordered = mayInterleave ? unique.toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt)) : prior;
+  const attempts = [...ordered, ...current.attempts].map((attempt, index) => ({
+    ...attempt,
+    cutRetry: attempt.cutRetry ?? isCutSerialRetry(attempt.status, attempt.index, true),
+    index,
+  }));
   return { ...current, attempts };
+}
+
+function foldGroups(
+  current: readonly ReportSerialGroup[],
+  previous: ReadonlyMap<string, ReportSerialGroup>,
+  absorbed: ReadonlyMap<string, Set<ReportSerialGroup>>,
+): Map<string, ReportSerialGroup> {
+  const histories = current.map((group) => {
+    const same = previous.get(group.id);
+    const before = [...(absorbed.get(group.id) ?? [])].toSorted((a, b) => a.repeat - b.repeat);
+    if (same !== undefined) before.unshift(same);
+    return { group, before, key: JSON.stringify([group.serialId, group.targetId, group.agent]) };
+  });
+  const restored = new Map<string, Set<string>>();
+  for (const { group, before, key } of histories) {
+    if (group.repeat === 0 || group.status === 'skipped' || before.length === 0) continue;
+    const ids = restored.get(key) ?? new Set<string>();
+    for (const prior of before) {
+      for (const attempt of prior.attempts) ids.add(attempt.id);
+    }
+    restored.set(key, ids);
+  }
+  const groups = new Map<string, ReportSerialGroup>();
+  for (const { group, before, key } of histories) {
+    const folded = group.status === 'skipped'
+      ? previous.get(group.id) ?? group
+      : foldGroup(group, before, group.repeat === 0 ? restored.get(key) : undefined);
+    groups.set(group.id, folded);
+  }
+  return groups;
 }
 
 export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'], discoveredResults: number): ReportRun['usage'] {
@@ -97,15 +149,17 @@ export function runDuration(run: ReportRun): number {
  * under the same id is folded with it; a test the rerun left out keeps what
  * the run before said, or what the rerun carries for it when an earlier run
  * left it owed (`run.carried`), and so do the serial groups those results'
- * attempts live on. Results the rerun has no id for at all, the further
- * repeats of a `--repeat-each` first pass a plain rerun ran once, fold into
- * the rerun's first result of that test, or stay as carried rows when the
- * rerun left the test out. A run before of another project leaves the rerun
- * as it is. The outcome is the rerun's unless a carried result failed, as a
- * test another filter kept out of the rerun can have, or the rerun carries
- * a test it owed and never ran, a failure limit's skip among them, or a
- * suite hook failure whose scope it did not run again (`run.carried`). Then
- * the fold fails, except that a blocked rerun stays blocked if every failure
+ * attempts live on. If the rerun reuses a group's id to combine repeats,
+ * a test it left out keeps a separate link to its original group. Extra
+ * repeats from a `--repeat-each` first pass fold into the rerun's first
+ * result for that test. They stay separate when the rerun left the test
+ * out or stopped before its serial group started. When later repeats run
+ * again, attempts linked to those repeats stay out of the first repeat.
+ * A previous run from another project leaves the rerun unchanged. The
+ * outcome is the rerun's unless it carries a failed result, a test it owed
+ * but never ran (such as one skipped at the failure limit), or a suite hook
+ * failure whose scope it did not run again (`run.carried`). Then the fold
+ * fails, except that a blocked rerun stays blocked if every failure
  * is blockable and there are no run errors or carried skips for tests the
  * run still owes. A test interrupted on the first pass reached no verdict,
  * so carrying it leaves the outcome alone, and
@@ -138,13 +192,13 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
   }
   const carried = current.run.carried;
   const carriedById = new Map((carried?.results ?? []).map((result) => [result.id, result]));
-  const currentIds = new Set(current.run.results.map((result) => result.id));
+  const currentById = new Map(current.run.results.map((result) => [result.id, result]));
   const otherShardKeys = new Set(lastRun.run.results.filter((row) => row.skip?.otherShard === true).map(testKey));
   const belongsToOtherShard = (row: ReportResult) => otherShardKeys.has(testKey(row));
   const beforeById = rowsById(lastRun.run.results, (lastRun.run.carried?.results ?? []).filter((row) => !belongsToOtherShard(row)));
   const leftovers = new Map<string, ReportResult[]>();
   for (const result of beforeById.values()) {
-    if (currentIds.has(result.id)) continue;
+    if (currentById.has(result.id)) continue;
     const key = testKey(result);
     leftovers.set(key, [...(leftovers.get(key) ?? []), result]);
   }
@@ -153,7 +207,7 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
     if (!firstOfKey.has(testKey(result))) firstOfKey.set(testKey(result), result.id);
   }
 
-  const results: ReportResult[] = [];
+  const rows: ReportResult[] = [];
   const otherShardFailures: ReportError[] = [];
   const otherShardGroupIds = new Set(
     [...(lastRun.run.carried?.results ?? []), ...carriedById.values()]
@@ -161,12 +215,23 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
       .map((row) => row.serialGroupId),
   );
   const currentGroups = new Map(current.run.serialGroups.map((group) => [group.id, group]));
-  const absorbed = new Map<string, Set<string>>();
+  const beforeGroups = rowsById(lastRun.run.serialGroups, lastRun.run.carried?.serialGroups ?? []);
+  const absorbed = new Map<string, Set<ReportSerialGroup>>();
+  const absorbGroups = (id: string, history: readonly ReportResult[]) => {
+    const groups = absorbed.get(id) ?? new Set<ReportSerialGroup>();
+    for (const row of history) {
+      if (row.serialGroupId === undefined || row.serialGroupId === id) continue;
+      const group = beforeGroups.get(row.serialGroupId);
+      if (group !== undefined) groups.add(group);
+    }
+    if (groups.size > 0) absorbed.set(id, groups);
+  };
+
   for (const result of current.run.results) {
     const previous = beforeById.get(result.id);
     if (belongsToOtherShard(result)) {
       if (result.serialGroupId !== undefined) otherShardGroupIds.add(result.serialGroupId);
-      if (previous?.skip?.otherShard === true) results.push(previous);
+      if (previous?.skip?.otherShard === true) rows.push(previous);
       if (result.selected !== false && FAILED_STATUSES.has(result.status)) {
         otherShardFailures.push(otherShardFailure(result, currentGroups));
       }
@@ -174,34 +239,54 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
     }
     if (result.selected === false) {
       const held = previous !== undefined && previous.selected !== false ? previous : undefined;
-      results.push(held ?? carriedById.get(result.id) ?? previous ?? result);
+      rows.push(held ?? carriedById.get(result.id) ?? previous ?? result);
+      continue;
+    }
+    const group = result.serialGroupId === undefined ? undefined : currentGroups.get(result.serialGroupId);
+    if (group?.status === 'skipped') {
+      rows.push(previous !== undefined && previous.selected !== false ? previous : result);
       continue;
     }
     const key = testKey(result);
     const extra = firstOfKey.get(key) === result.id ? (leftovers.get(key) ?? []) : [];
-    if (extra.length > 0) leftovers.delete(key);
-    if (result.serialGroupId !== undefined) {
-      const groups = absorbed.get(result.serialGroupId) ?? new Set<string>();
-      for (const repeat of extra) if (repeat.serialGroupId !== undefined && repeat.serialGroupId !== result.serialGroupId) groups.add(repeat.serialGroupId);
-      if (groups.size > 0) absorbed.set(result.serialGroupId, groups);
+    if (result.serialGroupId === undefined && isUnreached(result) && extra.some((row) => row.serialGroupId !== undefined)) {
+      rows.push(foldRerun(result, previous === undefined ? [] : [previous]));
+      continue;
     }
-    results.push(foldRerun(result, previous === undefined ? extra : [previous, ...extra]));
+    if (extra.length > 0) leftovers.delete(key);
+    const history = previous === undefined ? extra : [previous, ...extra];
+    if (group !== undefined) absorbGroups(group.id, history);
+    rows.push(foldRerun(result, history));
   }
-  for (const extra of leftovers.values()) results.push(...extra);
+  for (const extra of leftovers.values()) rows.push(...extra);
 
+  const foldedGroups = foldGroups(current.run.serialGroups, beforeGroups, absorbed);
+  const retainedGroups = new Map<string, ReportSerialGroup>();
+  const results = rows.map((row): ReportResult => {
+    const id = row.serialGroupId;
+    if (id === undefined) return row;
+    const ran = currentById.get(row.id);
+    if (ran?.serialGroupId === id) {
+      const gainedHistory = row.repeat > 0 && beforeById.get(row.id)?.serialGroupId === undefined;
+      const reconcile = gainedHistory && ran.selected !== false && (row.status === 'passed' || isUnreached(row));
+      const currentAttempts = currentGroups.get(id)?.attempts.length ?? 0;
+      return reconcile ? withRestoredStatus(row, currentAttempts, foldedGroups) : row;
+    }
+    if (!absorbed.has(id)) return row;
+    const previous = beforeGroups.get(id);
+    if (previous === undefined) return row;
+    const retained = retainedGroups.get(id) ?? { ...previous, id: canonicalDigest({ runId: lastRun.run.id, groupId: id }) };
+    retainedGroups.set(id, retained);
+    return { ...row, serialGroupId: retained.id };
+  });
   const referencedGroups = new Set(results.map((result) => result.serialGroupId));
-  const beforeGroups = rowsById(lastRun.run.serialGroups, lastRun.run.carried?.serialGroups ?? []);
-  const absorbedIds = new Set([...absorbed.values()].flatMap((ids) => [...ids]));
+  const absorbedGroups = new Set([...absorbed.values()].flatMap((groups) => [...groups]));
   const carriedGroups = (carried?.serialGroups ?? []).filter((group) => !currentGroups.has(group.id) && !beforeGroups.has(group.id));
   const serialGroups = [
-    ...[...beforeGroups.values()].filter((group) => !currentGroups.has(group.id) && !absorbedIds.has(group.id)),
+    ...[...beforeGroups.values()].filter((group) => !currentGroups.has(group.id) && (!absorbedGroups.has(group) || referencedGroups.has(group.id))),
     ...carriedGroups,
-    ...current.run.serialGroups.map((group) =>
-      foldGroup(group, [
-        ...(beforeGroups.has(group.id) ? [beforeGroups.get(group.id)!] : []),
-        ...[...(absorbed.get(group.id) ?? [])].flatMap((id) => (beforeGroups.has(id) ? [beforeGroups.get(id)!] : [])).toSorted((a, b) => a.repeat - b.repeat),
-      ]),
-    ),
+    ...retainedGroups.values(),
+    ...[...foldedGroups.values()].filter((group) => currentGroups.get(group.id)?.status !== 'skipped' || referencedGroups.has(group.id)),
   ].filter((group) => !otherShardGroupIds.has(group.id) || referencedGroups.has(group.id));
 
   const carriedGroupMap = new Map((carried?.serialGroups ?? []).map((group) => [group.id, group]));

@@ -431,6 +431,9 @@ describe('renderMarkdownReport', () => {
     const both = page({ results: [result, member], serialGroups: [group] });
     both.run.usage = { ...both.run.usage, modelTokens: 40_000, modelCachedTokens: 10_000 };
     expect(renderMarkdownReport(both)).toContain('· 40.0k tokens (50% cached)\n');
+    const folded = page({ results: [result, member], serialGroups: [group, { ...group, id: 'g0' }] });
+    folded.run.usage = both.run.usage;
+    expect(renderMarkdownReport(folded)).toContain('· 40.0k tokens (50% cached)\n');
   });
 
   it('escapes a pipe in a code span only inside a table, where GFM drops the backslash; elsewhere it would show', () => {
