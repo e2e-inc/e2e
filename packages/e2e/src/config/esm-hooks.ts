@@ -25,6 +25,8 @@ interface FreshnessState {
   readonly atWork: AsyncLocalStorage<string>;
   readonly keys: Set<string>;
   readonly graphs: Set<string>;
+  fragmentHook?: ReturnType<typeof nodeModule.registerHooks>;
+  resolvingFragment?: FragmentResolution | undefined;
   sequence: number;
 }
 
@@ -96,15 +98,15 @@ function inFreshLoad(parentURL: string | undefined, resolution: Resolution, key:
   if (key === undefined) return resolution;
   if (!firstLoads.has(childFile)) firstLoads.set(childFile, key);
   if (!registrars.has(childFile) || firstLoads.get(childFile) === key || writtenIn(resolution.url)?.key !== undefined) return resolution;
-  return { ...resolution, url: appendQuery(child, FRESH_PARAM, key) };
+  return { ...resolution, url: appendQuery(resolution.url, FRESH_PARAM, key) };
 }
 
-function appendQuery(url: URL, name: string, value: string): string {
-  const fragment = url.href.indexOf('#');
-  const end = fragment === -1 ? url.href.length : fragment;
-  const beforeHash = url.href.slice(0, end);
+function appendQuery(url: string, name: string, value: string): string {
+  const fragment = url.indexOf('#');
+  const end = fragment === -1 ? url.length : fragment;
+  const beforeHash = url.slice(0, end);
   const separator = beforeHash.includes('?') ? '&' : '?';
-  return `${beforeHash}${separator}${new URLSearchParams([[name, value]])}${url.href.slice(end)}`;
+  return `${beforeHash}${separator}${new URLSearchParams([[name, value]])}${url.slice(end)}`;
 }
 
 type Reach = 'path' | 'own-imports' | 'package';
@@ -121,6 +123,10 @@ export function importFreshModule(absolutePath: string, key: string, graph: stri
   if (graph !== undefined) {
     url.searchParams.set(GRAPH_PARAM, graph);
     graphs.add(graph);
+  }
+  if (graph === undefined && !onBun) {
+    freshness.fragmentHook?.deregister();
+    freshness.fragmentHook = nodeModule.registerHooks({ resolve: finishFragment, load: loadFragment });
   }
   return atWork.run(key, () => import(url.href));
 }
@@ -249,7 +255,7 @@ function inGraph(how: Reach, graph: string | null, resolution: Resolution): Reso
   if (graph === null || how === 'package' || !resolution.url.startsWith('file:')) return resolution;
   const file = new URL(resolution.url);
   if (!isProjectFile(file) || writtenIn(resolution.url)?.graph !== undefined) return resolution;
-  return { ...resolution, url: appendQuery(file, GRAPH_PARAM, graph) };
+  return { ...resolution, url: appendQuery(resolution.url, GRAPH_PARAM, graph) };
 }
 
 function typeScriptFileFor(missing: URL, view: ProjectView): string | undefined {
@@ -322,6 +328,35 @@ function writtenIn(url: string | undefined): Written | undefined {
   return { key, graph, original: `${url.slice(0, queryAt)}${query}${url.slice(end)}` };
 }
 
+interface FragmentResolution {
+  inFreshLoad?: typeof inFreshLoad;
+}
+
+const fragmentLoads = new Map<string, string>();
+
+const loadFragment: LoadHookSync = (url, context, next) => {
+  return next(fragmentLoads.get(url) ?? url, context);
+};
+
+const finishFragment: ResolveHookSync = (specifier, context, next) => {
+  const previous = freshness.resolvingFragment;
+  const current: FragmentResolution = {};
+  freshness.resolvingFragment = current;
+  try {
+    const { parentURL } = context;
+    const result = next(specifier, context);
+    if (!current.inFreshLoad || writtenIn(result.url)) return result;
+    const key = writtenIn(parentURL)?.key ?? atWork.getStore();
+    const fresh = current.inFreshLoad(parentURL, result, key);
+    if (fresh !== result) {
+      fragmentLoads.set(fresh.url, result.url);
+    }
+    return fresh;
+  } finally {
+    freshness.resolvingFragment = previous;
+  }
+};
+
 export const resolve: ResolveHookSync = (specifier, context, nextResolve) => {
   const importer = compiledSource(context.parentURL);
   const parent = writtenIn(context.parentURL);
@@ -336,7 +371,15 @@ export const resolve: ResolveHookSync = (specifier, context, nextResolve) => {
   if (requires(context)) return resolution;
   const reused = reuseLoadedConfig(specifier, context.parentURL, graph, resolution);
   if (reused !== resolution) return reused;
-  return inFreshLoad(context.parentURL, inGraph(how, graph, resolution), parent?.key ?? atWork.getStore());
+  const key = parent?.key ?? atWork.getStore();
+  if (graph === null && freshness.resolvingFragment && resolution.url.startsWith('file:')) {
+    const hashAt = resolution.url.indexOf('#');
+    if (hashAt !== -1 && !resolution.url.slice(0, hashAt).includes('?')) {
+      freshness.resolvingFragment.inFreshLoad = inFreshLoad;
+      return resolution;
+    }
+  }
+  return inFreshLoad(context.parentURL, inGraph(how, graph, resolution), key);
 };
 
 export const load: LoadHookSync = (url, context, nextLoad) => {
