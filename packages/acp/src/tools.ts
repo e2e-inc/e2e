@@ -20,23 +20,25 @@ export type ExtraTools = NonNullable<ExecutorExtension['tools']>;
 export interface ActiveStep {
   readonly ctx: StepExecutorContext;
   readonly conclusion: VerdictTool;
+  readonly pending: Map<Promise<ToolResult>, string>;
   halted: AgentError | undefined;
   denied: string | undefined;
   readonly transcript: string[];
+  readonly actions: SdkTools;
   readonly tools: SdkTools;
 }
 
 export function activeStep(ctx: StepExecutorContext, extra: ExtraTools): ActiveStep {
+  const actions = createGrammarTools(ctx, { guard }) as SdkTools;
   const active: ActiveStep = {
     ctx,
     conclusion: createVerdictTool(ctx.step.kind, { checks: ctx.recordChecks ?? false }),
+    pending: new Map(),
     halted: undefined,
     denied: undefined,
     transcript: [],
-    tools: {
-      ...(createProjectTools(ctx, guardedExtra(extra, guard)) as SdkTools),
-      ...(createGrammarTools(ctx, { guard }) as SdkTools),
-    },
+    actions,
+    tools: { ...(createProjectTools(ctx, guardedExtra(extra, guard)) as SdkTools), ...actions },
   };
   function guard<T>(body: () => Promise<T>): Promise<T | string> {
     return stopped(active) ? Promise.resolve(STEP_ENDED) : body();
@@ -72,6 +74,28 @@ function stopped(active: ActiveStep): boolean {
 }
 
 const STEP_ENDED = 'The step has ended. Wait for the next instruction.';
+
+const FAILED_ACTION = /^[a-z_]+(?: [^\n]*)? failed: /;
+
+function inArrivalOrder(slot: StepSlot, active: ActiveStep, name: string, body: () => Promise<ToolResult>): Promise<ToolResult> {
+  const concludes = name === 'complete_step';
+  const earlier = [...active.pending].filter(([, tool]) => concludes || tool === 'complete_step');
+  const call = Promise.allSettled(earlier.map(([sent]) => sent)).then((outcomes) => {
+    if (slot.active !== active || stopped(active)) return { text: STEP_ENDED };
+    const failed = concludes ? earlier.find(([, tool], index) => hasFailed(active, tool, outcomes[index]!))?.[1] : undefined;
+    if (failed === undefined) return body();
+    return { text: `Rejected: ${failed} failed, so the verdict sent with it was not taken. Read its result, then act again or call complete_step.` };
+  });
+  active.pending.set(call, name);
+  const answered = (): void => void active.pending.delete(call);
+  call.then(answered, answered);
+  return call;
+}
+
+function hasFailed(active: ActiveStep, name: string, outcome: PromiseSettledResult<ToolResult>): boolean {
+  if (outcome.status === 'rejected' || outcome.value.isError === true) return true;
+  return Object.hasOwn(active.actions, name) && FAILED_ACTION.test(outcome.value.text);
+}
 
 async function run(tools: SdkTools, name: string, input: unknown): Promise<unknown> {
   const tool = tools[name];
@@ -113,11 +137,12 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     let active: ActiveStep | undefined;
     try {
       active = current();
-      return await body(active);
+      const step = active;
+      return await inArrivalOrder(slot, step, name, () => body(step));
     } catch (error) {
       if (active !== undefined && isRuntimeHardStop(error)) {
         active.halted = error;
-        slot.halt();
+        if (slot.active === active) slot.halt();
         return { text: `The step has ended (${error.code}). Stop and wait for the next instruction.`, isError: true };
       }
       const said = active === undefined ? redactSecrets(message(error)) : redactStepText(active.ctx, message(error));
