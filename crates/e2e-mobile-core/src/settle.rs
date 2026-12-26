@@ -68,6 +68,7 @@ impl BoundsTracker {
 
     /// For an element that a fling may have set in motion, until `end` at the latest. A list slows down until it moves less
     /// than `BOUNDS_DRIFT` between two reads, and a touch then still only stops it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only `ios_sim` asks"))]
     pub fn after_fling(viewport: ViewportSize, end: Instant) -> Self {
         Self { coasts_until: Some(end), ..Self::new(viewport) }
     }
