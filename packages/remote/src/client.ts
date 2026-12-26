@@ -636,31 +636,34 @@ export class Client {
     }
   }
 
-  private patience(path: string) {
+  private async persist<T>(path: string, signal: AbortSignal, attempt: (signal: AbortSignal) => Promise<T>): Promise<T> {
     let since: number | undefined;
-    return (error: unknown) => {
-      if (!this.again(error)) return false;
-      since ??= performance.now();
-      const failing = performance.now() - since;
-      if (failing <= this.retryMs) return true;
-      throw this.http.issue(
-        `kept failing ${path.split('/', 2).join('/')} for ${Math.round(failing / 100) / 10} s (${(error as Error).message}) while it answered other requests`,
-        error as Error,
-      );
-    };
-  }
-
-  private async resend(path: string, body: Body, signal: AbortSignal, method?: string) {
-    const again = this.patience(path);
+    let last: Error | undefined;
     for (let failures = 0; ; ) {
+      const limit = since === undefined ? undefined : AbortSignal.timeout(Math.max(0, Math.ceil(since + this.retryMs - performance.now())));
       try {
-        return await this.exchange(path, body, signal, method);
+        return await attempt(limit ? AbortSignal.any([signal, limit]) : signal);
       } catch (error) {
         signal.throwIfAborted();
-        if (!again(error)) throw error;
+        const stalled = limit?.aborted === true;
+        if (!stalled && !this.again(error)) throw error;
+        const reason = stalled && last ? last : (error as Error);
+        since ??= performance.now();
+        const failing = performance.now() - since;
+        if (stalled || failing > this.retryMs) {
+          throw this.http.issue(
+            `kept failing ${path.split('/', 2).join('/')} for ${Math.round(failing / 100) / 10} s (${reason.message}) while it answered other requests`,
+            reason,
+          );
+        }
+        last = reason;
         await this.backoff(failures++, signal);
       }
     }
+  }
+
+  private resend(path: string, body: Body, signal: AbortSignal, method?: string) {
+    return this.persist(path, signal, (each) => this.exchange(path, body, each, method));
   }
 
   private async sendParts(id: string, parts: AsyncIterable<Buffer<ArrayBuffer>>, signal: AbortSignal) {
@@ -718,17 +721,11 @@ export class Client {
         })();
         body = { text: '', attachments: [], size: 0, parts: id + ':' + (await this.sendParts(id, all, signal)) };
       }
-      const again = this.patience(path);
-      for (let failures = 0; ; ) {
-        try {
-          const answer = await this.http.exchange(path, body, this.lease, { signal, headers });
-          return (decode(answer) as { path?: string }).path;
-        } catch (error) {
-          signal.throwIfAborted();
-          if (!again(error)) throw error;
-          await this.backoff(failures++, signal);
-        }
-      }
+      return await this.persist(
+        path,
+        signal,
+        async (each) => (decode(await this.http.exchange(path, body, this.lease, { signal: each, headers })) as { path?: string }).path,
+      );
     } catch (error) {
       if (!second.done) this.forgetParts(id);
       throw error;
@@ -746,18 +743,12 @@ export class Client {
   ) {
     const headers = { [digestHeader]: digest, ...(build !== undefined && { [buildHeader]: encodeURIComponent(build) }) };
     const nothing = this.http.body({});
-    const again = this.patience('/have' + path);
-    for (let failures = 0; ; ) {
-      try {
-        const held = (decode(await this.http.exchange('/have' + path, nothing, this.lease, { signal, headers })) as { path?: string }).path;
-        if (held !== undefined) return held;
-        break;
-      } catch (error) {
-        signal.throwIfAborted();
-        if (!again(error)) throw error;
-        await this.backoff(failures++, signal);
-      }
-    }
+    const held = await this.persist(
+      '/have' + path,
+      signal,
+      async (each) => (decode(await this.http.exchange('/have' + path, nothing, this.lease, { signal: each, headers })) as { path?: string }).path,
+    );
+    if (held !== undefined) return held;
     return this.stream(path, source(), signal, headers);
   }
 

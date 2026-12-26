@@ -193,7 +193,7 @@ function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downl
             { name: 'context.addInitScript', label: (script: string | { path: string }) => (typeof script === 'string' ? 'source' : script.path) },
             async (_call, script: string | { path: string }) => void log.decided.push(typeof script === 'string' ? { content: script } : await readNamed('context.addInitScript', disk.root, script.path)),
           ),
-          waitForDownload: step({ name: 'context.waitForDownload' }, async (_call, name: string) => (await download(disk, [name]))[0]),
+          ...((one) => ({ waitForDownload: one, saveDownload: one }))(step({ name: 'context.waitForDownload' }, async (_call, name: string) => (await download(disk, [name]))[0])),
           waitForDownloads: step({ name: 'context.downloads' }, async (_call, names: string[]) => download(disk, names)),
           track: step({ name: 'context.track' }, async () => {
             let count = 0;
@@ -614,7 +614,7 @@ describe('the extension proxy', () => {
     const log = newLog();
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
-    const { extend, pair } = await connect(scriptedHandle(log));
+    const { extend, pair, channels } = await connect(scriptedHandle(log));
     pair.host.handle('core', (payload, context) => startInOrder(pair.host, (payload as { seq?: number }).seq, context.signal, async () => {
       log.upgrade!('5.0');
       return null;
@@ -622,7 +622,7 @@ describe('the extension proxy', () => {
     const extension = extend(recorder({ beforeRun: () => held }).factory, runnerScreen);
 
     const step = (extension.context as Members)['poke']!('late' as never);
-    await sendInOrder(pair.runner, (seq) => pair.runner.request('core', seq === undefined ? {} : { seq }));
+    await sendInOrder(channels.runner, (seq) => channels.runner.request('core', seq === undefined ? {} : { seq }));
     expect((extension.metadata as { version: string }).version).toBe('5.0');
     expect(log.ran).toEqual([]);
     release();

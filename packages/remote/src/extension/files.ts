@@ -46,8 +46,8 @@ export function sendArgs(files: SessionFiles, projectRoot: string, reads: Readon
   }));
 }
 
-export function sendResult(files: SessionFiles, writes: ReadonlySet<string>, member: string | undefined, result: Promise<unknown>, signal: AbortSignal): Promise<unknown> {
-  if (member === undefined || !writes.has(member)) return result;
+export function sendResult(files: SessionFiles, listed: boolean, result: Promise<unknown>, signal: AbortSignal): Promise<unknown> {
+  if (!listed) return result;
   const one = async (value: unknown): Promise<unknown> => {
     if (!isPlainObject(value) || typeof value['path'] !== 'string') return value;
     return { ...value, path: await files.send(value['path'], { signal }) };

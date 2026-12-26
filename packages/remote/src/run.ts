@@ -91,6 +91,7 @@ export class Run {
   private readonly consumed = new Map<string, Command>();
   private readonly commits = new Map<string, Promise<unknown>>();
   private readonly holders = new Map<number, Run>();
+  private readonly unclean = new Map<number, unknown>();
 
   constructor(
     readonly id: string,
@@ -424,8 +425,14 @@ export class Run {
       throw new Error('Invalid remote resource ticket');
     }
     const holder = owner.holders.get(index);
-    owner.holders.set(index, this);
     if (holder && holder !== this) await this.evict(holder).catch(() => {});
+    if (owner.unclean.has(index)) {
+      throw new EngineError('ENGINE_FAILURE', 'Remote host could not release the resource its last worker held, so it does not start another on it', {
+        retryable: false,
+        cause: owner.unclean.get(index),
+      });
+    }
+    owner.holders.set(index, this);
     const resources = required(owner.provisioned).resources;
     return resources ? { resource: resources[index] } : {};
   }
@@ -599,7 +606,11 @@ export class Run {
         for (const outcome of outcomes) if (outcome.status === 'rejected') errors.push(outcome.reason);
       }
       await this.extraction?.catch(() => {});
-      for (const [index, holder] of this.owner?.holders ?? []) if (holder === this) this.owner?.holders.delete(index);
+      for (const [index, holder] of this.owner?.holders ?? []) {
+        if (holder !== this) continue;
+        this.owner?.holders.delete(index);
+        if (errors.length) this.owner?.unclean.set(index, errors[0]);
+      }
       await this.parts.clear();
       await this.cache.release(this);
       if (!this.owner) await rm(await this.root, { recursive: true, force: true });

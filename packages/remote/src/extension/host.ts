@@ -85,7 +85,7 @@ export class HostExtension {
   private revision = 0;
   private readonly writes: ReadonlySet<string>;
   private readonly builds: ReadonlySet<string>;
-  private readonly places = new WeakMap<object, string>();
+  private readonly places = new WeakMap<object, Set<string>>();
 
   constructor(
     private readonly engine: Engine,
@@ -159,9 +159,10 @@ export class HostExtension {
           const { record, target } = this.stepRecord(ref);
           const { name } = record.options;
           const patience = waitDeadline(call.timeoutMs);
+          const places = this.placesOf(target);
           const run = (): Promise<unknown> => {
             this.admit(target);
-            return sendResult(this.files, this.writes, this.places.get(target), record.run(engineCall, ...incoming.take({ owner })), controller.signal);
+            return sendResult(this.files, places.some((place) => this.writes.has(place)), record.run(engineCall, ...incoming.take({ owner })), controller.signal);
           };
           return this.peer.reply(`${name} result`, run, { binding, signal: controller.signal, started, owner, patience });
         });
@@ -201,9 +202,19 @@ export class HostExtension {
   }
 
   private admit(target: object): void {
-    const place = this.places.get(target);
-    if (place === undefined || this.allowUploads || !this.builds.has(place)) return;
+    const place = this.allowUploads ? undefined : this.placesOf(target).find((name) => this.builds.has(name));
+    if (place === undefined) return;
     throw new ConfigurationError('POLICY_DENIED', `${place} installs a build the runner sends, which this host does not take; start the host with allowUploads: true`);
+  }
+
+  private place(target: object, name: string): void {
+    const names = this.places.get(target);
+    if (names === undefined) this.places.set(target, new Set([name]));
+    else names.add(name);
+  }
+
+  private placesOf(target: object): readonly string[] {
+    return [...(this.places.get(target) ?? [])];
   }
 
   private arrive(invocation: number): void {
@@ -257,7 +268,7 @@ export class HostExtension {
     let member: unknown = members;
     for (const key of ref.path) member = isPlainObject(member) && Object.hasOwn(member, key) ? member[key] : undefined;
     if (typeof member !== 'function') throw new EngineError('ENGINE_FAILURE', `${ref.root}.${ref.path.join('.')} is not a member of this screen`, { retryable: false });
-    this.places.set(member, [ref.root === 'keyboard' ? 'screen.keyboard' : ref.root, ...ref.path].join('.'));
+    this.place(member, [ref.root === 'keyboard' ? 'screen.keyboard' : ref.root, ...ref.path].join('.'));
     return member;
   }
 
@@ -279,7 +290,7 @@ export class HostExtension {
     if (descriptor.get !== undefined || descriptor.set !== undefined) return { $t: 'data' };
     const value: unknown = descriptor.value;
     if (typeof value === 'function') {
-      this.places.set(value, member);
+      this.place(value, member);
       return this.peer.encode(value, member);
     }
     if (isPlainObject(descriptor.value)) return this.shape(descriptor.value, member, path);
@@ -338,6 +349,7 @@ export class HostExtension {
     if (surface !== undefined) return { $t: 'surface', surface: surface.surface, path: surface.path, ...bindingOf(surface.holder) };
     const record = this.steps.get(value);
     if (record === undefined) return undefined;
+    this.place(value, name);
     const fixed = staticDescriptor(record.options);
     const { name: stepName, kind, verifies } = record.options;
     return {

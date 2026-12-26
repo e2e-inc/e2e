@@ -133,6 +133,7 @@ export async function serveEngine({
   let active: string | undefined;
   let closed = false;
 
+  const doctors = new Map<string, Promise<unknown>>();
   async function release(run: Run, timeoutMs?: number) {
     const budget =
       timeoutMs !== undefined && Number.isFinite(timeoutMs)
@@ -210,33 +211,48 @@ export async function serveEngine({
     const unpack = () => (client.options === undefined ? undefined : unpackOptions(client.options));
     const busy = () => new Refusal(409, 'Remote host busy with another run');
     if (path === '/doctor') {
-      if (active !== undefined) throw busy();
-      const options = unpack();
-      const notices: string[] = [];
-      const withoutBuild = () => {
-        try {
-          return create(withAppPath(options, undefined));
-        } catch {
-          notices.push("The host skipped the engine's own checks: its app is the build this runner sends when a run starts");
-          return undefined;
+      const key = typeof client.id === 'string' ? client.id : undefined;
+      const examine = async () => {
+        if (active !== undefined) throw busy();
+        const options = unpack();
+        const notices: string[] = [];
+        const withoutBuild = () => {
+          try {
+            return create(withAppPath(options, undefined));
+          } catch {
+            notices.push("The host skipped the engine's own checks: its app is the build this runner sends when a run starts");
+            return undefined;
+          }
+        };
+        const engine = client.sendsBuild ? withoutBuild() : create(options);
+        if (!engine) {
+          const named = create(options);
+          check(named, client);
+          return { host: hello(named), checks: [], notices };
         }
+        check(engine, client);
+        const checks =
+          (await engine.doctor?.({
+            headed: client.headed,
+            projectRoot,
+            signal: left,
+            onEvent: (event) => notices.push(event.message),
+          })) ?? [];
+        return { host: hello(engine), checks, notices };
       };
-      const engine = client.sendsBuild ? withoutBuild() : create(options);
-      if (!engine) {
-        const named = create(options);
-        check(named, client);
-        res.end(encode({ value: { host: hello(named), checks: [], notices } }, token));
-        return;
+      let value = key === undefined ? undefined : doctors.get(key);
+      if (!value) {
+        value = examine();
+        if (key !== undefined) {
+          doctors.set(key, value);
+          value.catch(() => doctors.delete(key));
+          for (const old of doctors.keys()) {
+            if (doctors.size <= 16) break;
+            doctors.delete(old);
+          }
+        }
       }
-      check(engine, client);
-      const checks =
-        (await engine.doctor?.({
-          headed: client.headed,
-          projectRoot,
-          signal: left,
-          onEvent: (event) => notices.push(event.message),
-        })) ?? [];
-      res.end(encode({ value: { host: hello(engine), checks, notices } }, token));
+      res.end(encode({ value: await value }, token));
       return;
     }
     const owner = client.owner && connections.get(client.owner);

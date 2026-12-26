@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { defineEngine, type Engine, type EngineDoctorCheck, type EngineExtension } from '@e2e-dev/core/engine';
+import { defineEngine, type Engine, type EngineDoctorCheck, type EngineExtension, type EngineService } from '@e2e-dev/core/engine';
 import { Client, Link, Transport, Unavailable } from './client.ts';
 import { appPathOf, packOptions } from './options.ts';
 import { check, hello, type Ticket } from './wire.ts';
@@ -27,7 +27,7 @@ export interface RemoteOptions<O, E extends Engine> {
 
 export type RemoteEngine<E extends Engine> =
   E extends Engine<unknown, infer P, infer X extends EngineExtension, infer O>
-    ? Engine<unknown, P, X, O> & Pick<E, Exclude<keyof E, Exclude<keyof Engine, 'service'>>>
+    ? Engine<unknown, P, X, O> & Pick<E, Extract<keyof E, keyof EngineService<string>>>
     : never;
 
 /**
@@ -64,7 +64,7 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
           host: ReturnType<typeof hello>;
           checks: EngineDoctorCheck[];
           notices: string[];
-        }>('/doctor', { ...hello(engine), headed, options: sent, sendsBuild: build !== undefined }, { id, route: id }, { signal, again: (cause, failures) => cause instanceof Unavailable && failures < 5 });
+        }>('/doctor', { ...hello(engine), id, headed, options: sent, sendsBuild: build !== undefined }, { id, route: id }, { signal, again: (cause, failures) => cause instanceof Unavailable && failures < 5 });
         check(engine, reply.host, true);
         for (const message of reply.notices) onEvent({ type: 'notice', message });
         return [{ id: 'remote', status: 'pass' }, ...here, ...reply.checks];

@@ -1,7 +1,7 @@
 import { ConfigurationError } from '@e2e-dev/core/engine';
-import { isUnsafeKey } from './wire.ts';
+import { errorFields, errorFrom, isUnsafeKey } from './wire.ts';
 
-type Packed = null | boolean | number | string | { u: true } | { f: string } | { x: true } | { d: number } | { r: [string, string] } | { a: Packed[] } | { o: Record<string, Packed> };
+type Packed = null | boolean | number | string | { u: true } | { f: string } | { x: true } | { d: number } | { r: [string, string] } | { b: string } | { e: ReturnType<typeof errorFields> } | { a: Packed[] } | { o: Record<string, Packed> };
 
 export function packOptions(value: unknown, path = 'options', lenient = false): Packed {
   if (value === undefined) return { u: true };
@@ -9,13 +9,15 @@ export function packOptions(value: unknown, path = 'options', lenient = false): 
   if (typeof value === 'function') return lenient ? { x: true } : { f: String(value) };
   if (value instanceof Date) return { d: value.getTime() };
   if (value instanceof RegExp) return { r: [value.source, value.flags] };
+  if (value instanceof Uint8Array) return { b: Buffer.from(value).toString('base64') };
+  if (value instanceof Error) return { e: errorFields(value) };
   if (Array.isArray(value)) return { a: value.map((item, index) => packOptions(item, `${path}[${index}]`, lenient)) };
   const prototype: unknown = typeof value === 'object' ? Object.getPrototypeOf(value) : undefined;
   if (typeof value !== 'object' || (!lenient && prototype !== Object.prototype && prototype !== null)) {
     const kind = typeof value === 'object' ? ((prototype as { constructor?: { name?: string } }).constructor?.name ?? 'object') : typeof value;
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `remote() cannot send ${path} to the host: it is a ${kind}, and only plain data, dates, regular expressions and functions cross. To use one, give serveEngine() a factory that creates it on the host`,
+      `remote() cannot send ${path} to the host: it is a ${kind}, and only plain data, dates, regular expressions, bytes, errors and functions cross. To use one, give serveEngine() a factory that creates it on the host`,
     );
   }
   return { o: Object.fromEntries(Object.entries(value).map(([key, item]) => [key, packOptions(item, `${path}.${key}`, lenient)])) };
@@ -36,6 +38,8 @@ export function unpackOptions(packed: unknown, path = 'options'): unknown {
       throw new ConfigurationError('INVALID_CONFIG', `Invalid remote engine ${path}`);
     }
   }
+  if (kind === 'b' && typeof body === 'string') return new Uint8Array(Buffer.from(body, 'base64'));
+  if (kind === 'e') return errorFrom(body);
   if (kind === 'a' && Array.isArray(body)) return body.map((item, index) => unpackOptions(item, `${path}[${index}]`));
   if (kind === 'o' && typeof body === 'object' && body !== null && !Array.isArray(body)) {
     return Object.fromEntries(Object.entries(body).filter(([key]) => !isUnsafeKey(key)).map(([key, item]) => [key, unpackOptions(item, `${path}.${key}`)]));
