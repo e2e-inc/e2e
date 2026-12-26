@@ -2,14 +2,13 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { ConfigurationError, EngineError, type EngineProvisionResult } from '@e2e-dev/core/engine';
-import { reservationId, type MobileResource, type PoolPrepareInfo } from './bindings.ts';
+import { reservationId, runDevice, type MobileResource, type PoolPrepareInfo } from './bindings.ts';
 import { isDaemonUnavailable, runCommand } from './errors.ts';
 import { obj } from './objects.ts';
 import type { AgentDeviceClient } from './options.ts';
 import { isOwnedShape } from './pool.ts';
 import type { MobileRuntime } from './worker.ts';
 
-const DEVICE_VARIABLE = 'E2E_DEVICE';
 const SESSION_VARIABLE = 'AGENT_DEVICE_SESSION';
 const ATTACHED_CLAIMS = Symbol.for('e2e.mobile.attachedSessions');
 
@@ -58,6 +57,7 @@ export interface AttachedSession extends OpenSession {
 
 interface AttachContext {
   readonly device?: string | undefined;
+  readonly runDevice?: string | undefined;
   readonly reservedDevices?: ReadonlySet<string> | undefined;
   readonly targetName?: string | undefined;
 }
@@ -136,7 +136,7 @@ export async function attachTarget(runtime: MobileRuntime, signal: AbortSignal, 
       `agent-device session "${requested}" runs on ${matched.deviceName}, an ${matched.platform} device, but ${target} drives ${platform}; pick an ${matched.platform} target with --target, or attach an ${platform} session`,
     );
   }
-  const pinned = context.device ?? nonBlank(process.env[DEVICE_VARIABLE]);
+  const pinned = context.device ?? nonBlank(runDevice(context.runDevice));
   if (pinned !== undefined && pinned.toLowerCase() !== matched.deviceId.toLowerCase() && pinned.toLowerCase() !== matched.deviceName.toLowerCase()) {
     const source = context.device === undefined ? 'E2E_DEVICE (e2e run --device) names' : 'the launch names';
     throw new ConfigurationError(

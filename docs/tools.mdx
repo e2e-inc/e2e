@@ -298,13 +298,15 @@ const captureEvidence = defineTool(
 
 ## Device toolkits
 
-`@e2e-dev/mobile` has a ready tool pack, `mobileTools`, with `open_app`
-and `alert`. Spread it to add your own tools beside it:
+`@e2e-dev/mobile` has ready tool packs, such as `'device'` with `open_app`
+and `alert`. The engine offers them, so they sit beside your own tools with
+nothing to spread:
 
 ```ts
-tools: { ...mobileTools(iphone, pixel), seedCart },
+engine: mobile({ platform: 'ios', app: { bundleId: 'com.example.app' }, tools: ['device'] }),
 ```
 
+A tool of your own can't reuse a pack's tool name (`INVALID_CONFIG`).
 See [Agent tools](/mobile#agent-tools) for the setup. A tool of your own
 that needs a raw driver session gets the running device's client from
 [`unstable_deviceSession`](/reference/mobile#unstable_devicesession).

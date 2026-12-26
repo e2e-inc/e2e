@@ -1,12 +1,18 @@
-import { customLocator, type EngineCall, type EngineSessionHandle, type EngineStorageData, type RevocableHandle } from '@e2e-dev/core/engine';
+import { customLocator, type EngineCall, type EngineSessionHandle, type EngineStorageData, type RevocableHandle, type ScreenScope } from '@e2e-dev/core/engine';
 import { DEVICE_ACTIONS, DEVICE_POINTER_ACTIONS } from './actions.ts';
 import { contextMembers, deviceMetadata } from './device.ts';
 import type { MobileExtension } from './engine.ts';
 import { appLabel, navigationLink, screenLink } from './links.ts';
-import type { MobileNavigateOptions } from './fixtures.ts';
+import type { MobileNavigateOptions, MobileScreenMembers } from './fixtures.ts';
 import { navigateOptions, openOptions } from './launch-options.ts';
 import type { NativeMobileSurface, InstallAppOptions } from './surface.ts';
 import type { InputBudget } from './support.ts';
+
+export function selectorQueries(screen: ScreenScope): Pick<MobileScreenMembers, 'locator'> {
+  return {
+    locator: (selector: string) => customLocator(screen, { kind: 'custom', type: 'selector', value: selector }),
+  };
+}
 
 /** One open handle on a mobile target: an app on one device, as `runtime.launch()` returns it. */
 export type MobileHandle = EngineSessionHandle<MobileExtension>;
@@ -90,7 +96,7 @@ export function sessionHandle(held: RevocableHandle<NativeMobileSurface>): Mobil
         },
         screen: (own, screenStep) => ({
           viewport: screenStep({ name: 'screen.viewport' }, (call) => held.value.viewport(call, held.value.inputBudget('screen.viewport', call))),
-          locator: (selector: string) => customLocator(own, { kind: 'custom', type: 'selector', value: selector }),
+          ...selectorQueries(own),
         }),
         keyboard: (core, screenStep) => {
           if (core.dismiss === undefined) throw new Error('Mobile handles require keyboard.dismiss');

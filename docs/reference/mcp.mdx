@@ -545,9 +545,9 @@ recording is readable in the video.
 #### Project tools
 
 Project tools in `agents.default.tools` follow in the catalog under their
-own names, scoped to the target's platform. A mobile project that passes
-`mobileTools(...)` also gets `open_app` and `alert`, and one that
-passes `foldTools(...)` gets `fold` for a foldable device.
+own names, scoped to the target's platform. Tools the target's engine
+offers follow too: a mobile engine with `tools: ['device']` adds `open_app`
+and `alert`, and one with `'fold'` adds `fold` for a foldable device.
 
 | Throws | When |
 | --- | --- |

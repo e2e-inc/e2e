@@ -4,6 +4,7 @@ import { validateApp } from './app.ts';
 import type { MobileResource } from './bindings.ts';
 import type { MobileContext } from './fixtures.ts';
 import { mobileDoctor } from './doctor.ts';
+import { selectorQueries } from './handle.ts';
 import { nativeDriver } from './addon.ts';
 import type { MobileDriver } from './driver.ts';
 import type { MobileOptions, MobilePlatform } from './options.ts';
@@ -49,7 +50,7 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
         runId: options.runId,
         targetName: options.targetName,
         slots: options.demand,
-        device: runtime.pool.launchDevice(options.overrides),
+        device: runtime.pool.launchDevice(options.overrides) ?? options.device,
         reservedDevices: runtime.pool.reservations(options.reservedResources),
         env: process.env,
         signal: options.signal,
@@ -64,6 +65,8 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       };
     },
     start: (options) => startWorker(runtime, options),
+    screenQueries: selectorQueries,
+    files: { reads: [{ member: 'app.install', path: 'argument', build: true }] },
   });
   runtimes.set(engine, runtime);
   return engine;

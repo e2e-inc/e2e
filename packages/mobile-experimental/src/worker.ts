@@ -88,7 +88,7 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
 
 async function startElsewhere(
   runtime: MobileRuntime,
-  { overrides, signal }: EngineStartOptions<MobileResource>,
+  { overrides, device, signal }: EngineStartOptions<MobileResource>,
   resource: MobileResource,
   settings: WorkerSettings,
   notice: (line: string) => void,
@@ -98,7 +98,7 @@ async function startElsewhere(
   const taken = deviceKey(binding);
   if (taken === undefined) throw held;
   notice(`another session drives ${deviceLabel(binding) ?? taken}; trying the next free device`);
-  const start = { ...settings, session, receiptDir, primary: true, device: runtime.pool.launchDevice(overrides) };
+  const start = { ...settings, session, receiptDir, primary: true, device: runtime.pool.launchDevice(overrides) ?? device };
   const primary = await startOnFreeDevice(runtime, start, new Set([taken]), signal, notice);
   if (primary === undefined) throw held;
   return new MobileWorkerScope(runtime, primary, { ...resource, binding: {} }, settings, notice);

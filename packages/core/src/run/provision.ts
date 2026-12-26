@@ -10,6 +10,7 @@ export interface ProvisionScope {
   readonly projectRoot: string;
   readonly signal: AbortSignal;
   readonly headed: boolean;
+  readonly device?: string | undefined;
   readonly reservedResources?: readonly string[] | undefined;
   readonly overrides?: object | undefined;
   readonly notice: (targetName: string, line: string, level?: 'info' | 'warning') => void;
@@ -49,6 +50,7 @@ export class EngineResources {
         targetName: target.name,
         projectRoot: scope.projectRoot,
         headed: scope.headed,
+        ...(scope.device === undefined ? {} : { device: scope.device }),
         ...(reservedResources.length === 0 ? {} : { reservedResources }),
         ...(scope.overrides === undefined ? {} : { overrides: scope.overrides }),
         demand,

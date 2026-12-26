@@ -27,11 +27,10 @@ a run.
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
-import { mobileTools } from '@e2e-dev/mobile/tools';
 import { gateway } from 'ai';
 
-const iphone = mobile({ platform: 'ios', app: { bundleId: 'Settings' } });
-const pixel = mobile({ platform: 'android', app: { bundleId: 'com.android.settings' } });
+const iphone = mobile({ platform: 'ios', app: { bundleId: 'Settings' }, tools: ['device'] });
+const pixel = mobile({ platform: 'android', app: { bundleId: 'com.android.settings' }, tools: ['device'] });
 
 export default {
   targets: [
@@ -39,12 +38,7 @@ export default {
     { name: 'pixel', engine: pixel },
   ],
   workers: 1,
-  agents: {
-    default: {
-      model: gateway('openai/gpt-6-luna-fast'),
-      tools: mobileTools(iphone, pixel),
-    },
-  },
+  agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
 } satisfies E2EConfig;
 ```
 
@@ -80,6 +74,7 @@ changes between runs, such as with a versioned file name.
 | `settle` | Milliseconds the UI must hold still after an agent action before the agent observes again, default `150`; `false` skips the wait. A test's steps do not settle, except `screen.back()`; `expect` verifies their outcome. |
 | `transition` | Milliseconds a test step may wait after the last action for the screen to finish changing before acting on a control, default `500`. Set `0` to turn off transition waits. See the [`transition` reference](https://e2e.com/docs/reference/mobile#transition) for when steps wait or act at once. |
 | `videoTouches` | For recordings the mobile engine makes (not a device provider's own recording), whether the video draws agent-device's touch indicator where a test tapped, default `false`. `true` draws it while every recorded attempt's video stops, which counts against `cleanupTimeout`. |
+| `tools` | Tool packs the engine offers the agent, default none: `'device'` (`open_app` and `alert`), `'tv'` (`tv_remote`), and `'fold'` (`fold`). An unknown pack throws `INVALID_CONFIG`. |
 
 Every optional `mobile()` value also accepts `undefined`, so a config passes
 `device: process.env.E2E_DEVICE` straight through, with no conditional
@@ -191,13 +186,13 @@ app that this context launched, even if another app is in front.
 
 ## Agent tools
 
-`@e2e-dev/mobile/tools` exports `mobileTools(...engines)`: `open_app`
-and `alert` (accept or dismiss a system alert). A swipe between two points is
-the agent's built-in `swipe_at`. It takes at least one engine. Pass every device engine the
-config declares: tool names are fixed, so two packs cannot be merged, and the
-pack dispatches each call to the engine with a context open in the worker. Tools are
-scoped to the platforms of those engines, so a suite that mixes web and device
-targets can hand the pack to one agents entry's `tools`.
+The `tools` option of `mobile()` names the tool packs the engine offers the
+agent on its targets: `'device'` adds `open_app` and `alert` (accept or
+dismiss a system alert), `'tv'` adds `tv_remote`, and `'fold'` adds `fold`.
+A swipe between two points is the agent's built-in `swipe_at`. Each tool acts
+on the device of the context the agent runs in, so a suite that mixes web and
+device targets needs no platform scoping, and the tools also work on an
+engine hosted through `@e2e-dev/remote`.
 
 ## Custom tools with a raw driver session
 
@@ -205,7 +200,8 @@ targets can hand the pack to one agents entry's `tools`.
 custom tool the open context's raw driver session, for capabilities e2e
 does not wrap yet. Its client is bound to the engine's daemon, lease, and
 session. The client is typed as `DeviceSessionClient`, exported from `@e2e-dev/mobile`.
-This API can change in any release, like `context.unstable_raw`
+It works only where the engine runs in the config's process, not through
+`remote()`. This API can change in any release, like `context.unstable_raw`
 ([reference](https://e2e.com/docs/reference/mobile#unstable_devicesession)).
 
 ## Secrets

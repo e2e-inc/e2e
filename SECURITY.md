@@ -155,6 +155,62 @@ without padding, as engine redactions, so output, reports, and sessions show
 `<secret:NAME>` instead. Any engine can declare such `redactions`, and the
 runner fails closed on an entry it cannot register.
 
+## Remote engines
+
+`serveEngine()` from `@e2e-dev/remote` hosts an engine for a runner on
+another machine, and the bearer token is the whole boundary. Every route,
+callback and upload routes included, checks it before reading a body, in
+constant time, and answers 401 without it. The one exception is
+`GET /health`, which says whether the host is serving a run and which
+versions of e2e and of the engine it runs. Whoever holds the token can drive
+the hosted engine with everything it can do on that machine: open any URL
+the browser can reach, read the app's screens and storage, and, on the web
+engine, run script in its pages. The engine is created from the options the
+runner sends, and some engines take a program to start (Electron's
+`executablePath`, `env` and `cwd`) or run the runner's code in the app
+(`app.evaluate`), so treat the token as code execution as the host's OS
+user and run the host in a container or VM. `allowUploads` only decides
+whether a runner may bring a build of its own.
+
+The host speaks plain HTTP and listens on `127.0.0.1` unless `host` says
+otherwise. The token and all traffic cross a non-loopback bind in the
+clear, so bind only to a network you trust or put a TLS proxy in front;
+`remote()` accepts an `https:` endpoint. `serveEngine()` terminates no TLS
+itself. A host on a loopback address answers 403 to a request whose `Host`
+header is not a loopback name, so a page in a browser on the same machine
+cannot reach it under a name of its own.
+
+`app.appPath` in the options a runner sends names an app on the host unless
+the runner sets `uploadApp`, so a token holder can have the engine start any app the host
+machine has. A build the runner sends is code the host installs and runs,
+so the host refuses one unless it was started with `allowUploads: true`. An accepted
+build is unpacked into a directory of its own, and an entry or link that
+would land outside it fails the upload. The host keeps it, under the sha256
+of the bytes it received, until it stops or needs the space, so a later run
+with the same token that names that digest is given the copy instead of
+sending it. The host hashes what arrives itself and keeps nothing whose
+bytes do not match the digest the runner named, and taking a kept build
+passes the same checks as sending one. Leftovers from a host that died are
+swept at the next start. Files a
+test names by path (`setInputFiles`, an init script, a `fulfill` body) are
+data the engine would read locally, so they are received and kept the same
+way without that option. A file leaves the runner
+only when the test passed its path to a member the runner's own copy of the
+engine lists as taking one (`files`), so a host cannot ask for a file the
+test did not send. A run's uploaded builds and files are capped at 8 GiB.
+
+The host sees what a local engine would: test data files, typed secret
+values, pages, and screenshots. Model calls, secret redaction, reports, and
+the cache stay on the runner. A host serves one run at a time and refuses a
+second runner.
+
+The runner's config supplies the hosted engine's options, and the host calls
+the engine with them as they arrive. That includes options that name a file
+on the host or weaken the engine there, such as `web`'s `chromiumSandbox`
+and an init script given by path. A host that serves runners it doesn't
+fully trust passes `serveEngine()` a function that sets or drops those
+options before it calls the engine.
+
 ## Telemetry and outbound traffic
 
 The CLI sends anonymous usage telemetry, on by default. One `e2e_cli_session`

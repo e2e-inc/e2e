@@ -780,7 +780,7 @@ export class TargetExecutor implements SerialHost {
       const { fixtures: builtIns, agentRuntime } = createFixtures({
         ...environment,
         launch: createLaunch(environment, {
-          config: this.config, headed: this.options.headed, reserveHost: this.options.reserveHost,
+          config: this.config, headed: this.options.headed, device: this.options.device, reserveHost: this.options.reserveHost,
           guests,
           onLaunchCleanup: (error) => {
             record.cleanup = 'failed';

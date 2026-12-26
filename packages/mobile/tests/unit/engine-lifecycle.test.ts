@@ -408,12 +408,15 @@ describe('lifecycle', () => {
     expect(() => harness(options)).toThrow(message);
   });
 
-  it('rejects invalid snapshot and videoTouches values', () => {
+  it('rejects invalid snapshot, videoTouches and tools values', () => {
     expect(() => harness({ snapshot: 'Interactive' } as never)).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: "mobile: `snapshot` must be 'full' or 'interactive', got \"Interactive\"" }),
     );
     expect(() => harness({ videoTouches: 'false' } as never)).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `videoTouches` must be true or false, got "false"' }),
+    );
+    expect(() => harness({ tools: ['device', 'remote'] } as never)).toThrowError(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: "mobile: `tools` has no pack \"remote\"; the packs are 'device', 'tv', 'fold'" }),
     );
   });
 

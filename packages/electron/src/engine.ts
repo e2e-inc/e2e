@@ -12,6 +12,7 @@ import {
 import { appPathProblem, describeExecutable, ensureElectronBinary, installedVersion, resolveExecutable } from './executable.ts';
 import type { ElectronExtension } from './fixtures.ts';
 import { checkCwd, checkLaunchArguments, resolveOptions, type ElectronAppOptions, type ElectronOptions, type ResolvedElectronOptions } from './options.ts';
+import { selectorQueries } from './screen-members.ts';
 import { electronHandle } from './session-handle.ts';
 import { ElectronSurface } from './surface.ts';
 
@@ -39,8 +40,7 @@ export function electron(options: ElectronOptions): ElectronEngine {
     );
   }
   return defineEngine<undefined, 'electron', ElectronExtension>({
-    name: 'electron',
-    version: ownVersion(),
+    ...identity,
     platform: 'electron',
     appIdentity: ({ projectRoot }) => portableAppPath(program, projectRoot),
     replayProfile: () => (resolved.touchscreen ? { touchscreen: true } : undefined),
@@ -57,8 +57,13 @@ export function electron(options: ElectronOptions): ElectronEngine {
       return {};
     },
     start: ({ projectRoot }) => Promise.resolve(startRuntime(resolved, app, projectRoot)),
+    screenQueries: selectorQueries,
+    files: { writes: ['context.waitForDownload'] },
   });
 }
+
+const identity = { name: 'electron', version: ownVersion() };
+electron.identity = identity;
 
 function startRuntime(options: ResolvedElectronOptions, app: ElectronAppOptions, projectRoot: string): EngineRuntime<ElectronExtension> {
   const executable = resolveExecutable(projectRoot, options.executablePath, process.env);

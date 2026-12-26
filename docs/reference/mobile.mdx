@@ -55,11 +55,10 @@ on tests with platform-specific labels or operations.
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
-import { mobileTools } from '@e2e-dev/mobile/tools';
 import { gateway } from 'ai';
 
-const iphone = mobile({ platform: 'ios', app: { bundleId: 'Settings' } });
-const pixel = mobile({ platform: 'android', app: { bundleId: 'com.android.settings' } });
+const iphone = mobile({ platform: 'ios', app: { bundleId: 'Settings' }, tools: ['device'] });
+const pixel = mobile({ platform: 'android', app: { bundleId: 'com.android.settings' }, tools: ['device'] });
 
 export default {
   targets: [
@@ -67,12 +66,7 @@ export default {
     { name: 'pixel', engine: pixel },
   ],
   workers: 1,
-  agents: {
-    default: {
-      model: gateway('openai/gpt-6-luna-fast'),
-      tools: mobileTools(iphone, pixel),
-    },
-  },
+  agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
 } satisfies E2EConfig;
 ```
 
@@ -88,6 +82,7 @@ Every optional value also accepts `undefined`, so values read straight from
 | `INVALID_CONFIG` | A `device` value that is neither a string, a list, nor a valid provider: a provider without a non-empty `name`, without `acquire()` or `release()`, or with a `record` that is not a function. |
 | `INVALID_CONFIG` | `platform` is missing or not `'ios'` or `'android'`; the match is case-sensitive. |
 | `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, or a provided `videoTouches` value is not a boolean. |
+| `INVALID_CONFIG` | `tools` is not a list, or names a pack other than `'device'`, `'tv'`, or `'fold'`. |
 | `INVALID_CONFIG` | A provided `coordinates` value is set on `platform: 'ios'`, or is not `'dp'` or `'px'` on Android. |
 | `INVALID_CONFIG` | An option `mobile()` does not take, such as `bundleId` outside `app`. The message names the nearest known option for a likely typo, or lists every option. |
 | `INVALID_CONFIG` | `settle` or `transition` is not a non-negative integer of milliseconds (`settle` may also be `false`). |
@@ -105,6 +100,7 @@ Every optional value also accepts `undefined`, so values read straight from
 | [`settle`](#settle) | `number \| false` | `150` |
 | [`transition`](#transition) | `number` | `500` |
 | [`videoTouches`](#videotouches) | `boolean` | `false` |
+| [`tools`](#tools) | `readonly ('device' \| 'tv' \| 'fold')[]` | none |
 
 #### `platform`
 
@@ -415,6 +411,20 @@ while the recording stops. It runs for every attempt recorded this way,
 including one whose video [`retain-on-failure`](/reference/config#video)
 then discards, and counts against the attempt's `cleanupTimeout`. A device
 provider's own recording ignores this option.
+
+#### `tools`
+
+```ts
+readonly tools?: readonly MobileToolPack[] | undefined;
+```
+
+```ts
+mobile({ platform: 'android', app: { bundleId: 'com.example.app' }, tools: ['device', 'tv'] }); // default: none
+```
+
+The [agent tool](#agent-tools) packs the engine offers on its targets:
+`'device'`, `'tv'`, and `'fold'`. Every agent that runs on the target gets
+them beside its own `tools`.
 
 #### The app under test
 
@@ -1576,50 +1586,45 @@ await context.setClipboard('SAVE20');
 
 ### Agent tools
 
-`mobileTools(...engines)` from `@e2e-dev/mobile/tools` adds device tools to
-an agent's `tools`.
+The engine's [`tools`](#tools) option names the tool packs an agent gets on
+its targets. Each tool acts on the device of the context the agent runs in,
+with two contexts open too, and works on an engine hosted through
+[`remote()`](/remote-engines).
 
 ```ts
-tools: mobileTools(iphone, pixel),
+const iphone = mobile({ platform: 'ios', app: { bundleId: 'com.example.app' }, tools: ['device'] });
 ```
 
-- It takes at least one engine. Pass all device engines in one call; the
-  tools use the current attempt's engine.
+- An agent's own `tools` can't reuse a name an offered pack holds
+  (`INVALID_CONFIG`).
+
+`'device'` adds app switching and system alerts.
 
 | Tool | Replay | Purpose |
 | --- | --- | --- |
 | `open_app` | gap | Bring an app to the foreground by id, optionally relaunched. Without an id it returns to the pinned app. Use `screen.navigate()` for links. |
 | `alert` | gap | Accept or dismiss a system alert; prefer a listed button, whose tap replays. |
 
-`tvTools(...engines)` adds the TV remote for engines that drive an Android TV
-or an Apple TV. It is a pack of its own, so a config with no TV offers no
+`'tv'` adds the TV remote, for an engine that drives an Android TV or an
+Apple TV. Name it only on the TV's engine, so a phone target offers no
 remote.
 
 ```ts
-tools: { ...mobileTools(tv), ...tvTools(tv) },
+const tv = mobile({ platform: 'android', device: 'Television_1080p', app: { bundleId: 'com.example.app' }, tools: ['device', 'tv'] });
 ```
-
-Tools are offered by platform. When a phone target shares the TV's platform,
-put `tvTools` on a [named agent](/reference/config#agents) and select it on
-the TV tests.
 
 | Tool | Replay | Purpose |
 | --- | --- | --- |
 | `tv_remote` | gap | Press a [remote button](#pressremote) by `key`, up to 20 `times` in one call. |
 
-`foldTools(...engines)` adds the hinge for engines that drive a foldable: the
-iPhone Duo simulator or a foldable Android emulator. With it in the agent's
-`tools`, `agent.act`, `e2e explore`, and the MCP server's `call` can fold the
-device.
+`'fold'` adds the hinge, for an engine that drives a foldable: the iPhone Duo
+simulator or a foldable Android emulator. With it, `agent.act`,
+`e2e explore`, and the MCP server's `call` can fold the device.
 
 ```ts
-tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
+const iphoneDuo = mobile({ platform: 'ios', device: 'iPhone Duo', app: { bundleId: 'com.example.app' }, tools: ['device', 'fold'] });
 ```
 
-- Tools are offered by platform, as with `tvTools`. When a device without a
-  hinge shares the foldable's platform, put `foldTools` on a
-  [named agent](/reference/config#agents) and select it on the foldable
-  tests.
 - The engine never resets the pose, so a pose the agent leaves carries over
   to the next test. Fold back in `afterEach`, as for
   [`context.fold`](#fold).
@@ -1686,7 +1691,9 @@ capture failure still stops the observation.
 `unstable_deviceSession(...engines)` from `@e2e-dev/mobile/tools` gives a custom tool
 the running attempt's `DeviceSession`, the same object a test reads from
 [`context.unstable_raw`](#unstable_raw), for capabilities e2e does not wrap
-yet. Its `client` is typed as `DeviceSessionClient`.
+yet. Its `client` is typed as `DeviceSessionClient`. It works only where the
+engine runs in the config's process: an engine hosted through
+[`remote()`](/remote-engines) throws `INVALID_STATE`.
 The following example assumes the current driver supports `settings.update`.
 
 ```ts
@@ -1708,11 +1715,11 @@ const mobileData = defineTool(
   { mutates: true, platforms: ['android'] },
 );
 
-tools: { ...mobileTools(iphone, pixel), mobileData },
+tools: { mobileData },
 ```
 
-- Pass every device engine the config declares, as with `mobileTools`.
-  Outside an attempt it throws `INVALID_STATE`.
+- Pass every device engine the config declares. Outside an attempt, or with
+  two devices open in one worker, it throws `INVALID_STATE`.
 - Spread `selection` into a call so it reaches the worker's device even
   before the session has an app open, as the engine's own calls do.
 - Client calls are not steps: the report shows the tool call, not what the

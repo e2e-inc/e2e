@@ -4,9 +4,12 @@ An experimental mobile engine for [`e2e`](https://www.npmjs.com/package/e2e).
 It drives iOS simulators, iPhones and iPads, Android emulators, and Android
 phones through a Rust driver loaded into the test process, with no daemon.
 
-It has the same API as [`@e2e-dev/mobile`](https://www.npmjs.com/package/@e2e-dev/mobile),
-so a test written against `screen`, `expect`, `app`, `agent`, and `context`
-runs on either one.
+A test written against `screen`, `expect`, `app`, `agent`, and `context`
+for [`@e2e-dev/mobile`](https://www.npmjs.com/package/@e2e-dev/mobile) runs
+on either one. The engine's own options differ: it adds agent tools with
+`mobileTools()`, not the `tools` option. Those tools drive the device from
+the test process, so they don't work on an engine hosted through
+`@e2e-dev/remote`.
 
 > [!WARNING]
 > **This package is experimental.** Its API and behavior can change in any

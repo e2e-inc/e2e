@@ -19,6 +19,7 @@ export interface StandaloneHostOptions {
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
   readonly headed: boolean;
+  readonly device?: string | undefined;
   readonly signal: AbortSignal;
   readonly onStartupCleanup?: (error: SerializedError) => void;
   readonly services?: Readonly<Record<string, unknown>> | undefined;
@@ -90,6 +91,7 @@ export async function startHost(options: StandaloneHostOptions): Promise<Standal
     checkCapacity(held.limit);
     const provisioning = engines.provision(target, 1, {
       runId, projectRoot: config.projectRoot, signal, headed: options.headed, notice,
+      ...(options.device === undefined ? {} : { device: options.device }),
       reservedResources: held.reservedResources, overrides: options.overrides,
     });
     const { resources, limit } = await withAbort(provisioning, signal, cancelledError).catch(async (cause: unknown) => {
@@ -110,6 +112,7 @@ export async function startHost(options: StandaloneHostOptions): Promise<Standal
     const resource = resources?.[0];
     engine = new EngineHost({
       config, target, headed: options.headed, reserveHost, overrides: options.overrides, services: options.services,
+      ...(options.device === undefined ? {} : { device: options.device }),
       ...(resource === undefined ? {} : { resource }),
       interruptSignal: signal, debug, track,
       onEvent: (event) => {

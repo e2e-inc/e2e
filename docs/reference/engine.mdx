@@ -176,6 +176,8 @@ const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none', 
 | `replayProfile` | method |
 | [`provision`](#provision) | method |
 | [`start`](#start) | method |
+| `screenQueries` | method |
+| `files` | `object` |
 
 ```ts
 export interface Engine<Resource = unknown, Platform extends string = string, Extension extends EngineExtension = EngineExtension, Options extends object = object> {
@@ -190,6 +192,11 @@ export interface Engine<Resource = unknown, Platform extends string = string, Ex
   replayProfile?(overrides?: Options): object | undefined;
   provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
   start?(options: EngineStartOptions<Resource>): Promise<EngineRuntime<Extension, Options>>;
+  screenQueries?(screen: ScreenScope): object;
+  readonly files?: {
+    readonly reads?: readonly { readonly member: string; readonly path: 'argument' | 'property'; readonly build?: boolean }[];
+    readonly writes?: readonly string[];
+  };
 }
 ```
 
@@ -212,6 +219,24 @@ The web engine excludes `dedicatedProcess`. The mobile engine excludes
 `device` so local device IDs can differ across machines. Use distinct
 target names for devices that need separate recordings.
 This hook only affects agent replay. It doesn't restrict storage transfer.
+
+Declare `screenQueries(screen)` when your [`screen` hook](#context-and-screen-members)
+adds members that build a locator from their arguments alone, such as a
+selector `locator()`. Return those same functions. A
+[remote target](/remote-engines) builds them on the runner, because a
+synchronous member can't wait for the host. Members that call the handle
+need nothing here.
+
+Declare `files` when a member of your `extend()` hooks takes or returns a
+file by its path, so a [remote target](/remote-engines) can move the file
+between machines. `reads` list members that read a file or a directory named
+in their first argument. Set `path: 'argument'` when that argument is the
+path itself, and `path: 'property'` when it is an object with a `path`, so a
+string there, such as source code, is left alone. Add `build: true` when the
+member installs an app build: a remote host takes one only when it allows
+uploads. `writes` list steps that resolve to an object with the `path` of a
+file they wrote, or a list of them. Name a member as a test reaches it, such
+as `context.addInitScript`.
 
 ### EngineSessionHandle
 
@@ -574,6 +599,7 @@ export interface EngineProvisionOptions {
   readonly targetName: string;
   readonly projectRoot: string;
   readonly headed: boolean;
+  readonly device?: string | undefined;
   readonly demand: number;
   readonly signal: AbortSignal;
   readonly onEvent: (event: EngineNoticeEvent) => void;
@@ -614,6 +640,7 @@ between independent runs.
 | `targetName` | The target being prepared, for a cloud provider's tags and logs. |
 | `projectRoot` | The directory relative paths in the config resolve against: the config file's directory, or the run's `cwd` for a programmatic config. Resolve an engine option naming a file, such as a build to install, here and never against `process.cwd()`, which an in-process run does not change. |
 | `headed` | Whether the run asked for a visible surface (`--headed`). |
+| `device` | The device the run was asked for (`e2e run --device`), as typed. Omitted when the run named none. An engine with devices to choose from picks this one; any other ignores it. Read it here instead of `E2E_DEVICE`, which is set on the runner's machine only. |
 | `demand` | Maximum number of runtimes requested, limited by available work and runner concurrency. |
 | `reservedResources` | IDs already reserved for this engine across the run. |
 | `overrides` | Settings for a dedicated launch, such as a requested local device. |
@@ -717,6 +744,7 @@ export interface EngineStartOptions<Resource> {
   readonly projectRoot: string;
   readonly resource?: Resource;
   readonly headed: boolean;
+  readonly device?: string | undefined;
   readonly signal: AbortSignal;
   readonly onEvent: (event: EngineNoticeEvent) => void;
 }
@@ -734,6 +762,7 @@ export interface EngineRuntime<Extension extends EngineExtension = EngineExtensi
 | `getReservedResources` | Returns IDs currently reserved for this engine. Call it with the launch signal each time you need an extra resource. |
 | `resource` | One reservation from `provision`. A replacement runtime gets the same reservation. Omitted for engines without reservations. |
 | `headed` | Whether the run asked for a visible surface (`--headed`). |
+| `device` | The device the run was asked for (`e2e run --device`), as in [`provision`](#provision). |
 | `signal` | Aborts on interrupt and when `start` exceeds the launch timeout; `start` must stop promptly. |
 | `onEvent` | Reports one line of progress as `{ type: 'notice', message }`. The runner streams it as a `notice` run event that names the target, to the reporter and every host sink. In `e2e run` the line starts with the worker's slot, as in `worker 1: booted`. Use it for a fact that only exists once the worker is up, such as the URL a hosted browser can be watched at. The line is shown as is, so keep tokens and other secrets out of it. |
 

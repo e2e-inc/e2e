@@ -161,6 +161,8 @@ export interface RunOptions {
   sinceLastRun?: boolean | undefined;
   targetIds?: readonly string[] | undefined;
   headed?: boolean | undefined;
+  /** The device the run was asked for (`--device`), handed to each target's engine as it is. */
+  device?: string | undefined;
   retries?: number | undefined;
   workers?: number | undefined;
   /** Runs the tests of one file in parallel on every target (`--fully-parallel`), over the config's `fullyParallel`. */
@@ -962,6 +964,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
               projectRoot: config.projectRoot,
               signal,
               headed: options.headed ?? false,
+              device: options.device,
               notice: (target, message, level = 'info') => notice({ source: { kind: 'prepare', target }, level, message }),
             },
             emit,
@@ -1033,7 +1036,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       return { reservedResources: engines.reservedResources(engine), count: allocation?.workers ?? 0, limit: allocation?.limit };
     });
     const workerOptions = {
-      runId, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
+      runId, rerunDir, headed: options.headed ?? false, device: options.device, holdSteps: options.hold?.steps === true,
       reserveHost: reservations.reserve,
       targetViews,
       resourceFor: (target: string, slot: number) => allocations.get(target)?.resources?.[slot],

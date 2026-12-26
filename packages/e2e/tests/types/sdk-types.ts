@@ -386,7 +386,12 @@ defineEngine({
   name: 'leased', version: '1.0.0', platform: 'ios', appIdentity: () => 'leased', start: async () => toyWorker,
   provision: async (): Promise<{ resources: DeviceEntry[] }> => ({ resources: [{ device: 'A', ports: [4723] }] }),
 });
-// @ts-expect-error there is no selectsDevice: `e2e run --device` sets E2E_DEVICE, which an engine reads itself
+defineEngine({
+  name: 'picks', version: '1.0.0', platform: 'ios', appIdentity: () => 'picks',
+  provision: async ({ device }) => { device satisfies string | undefined; return {}; },
+  start: async ({ device }) => { device satisfies string | undefined; return toyWorker; },
+});
+// @ts-expect-error there is no selectsDevice: `e2e run --device` reaches every engine as `device` on its provision and start input
 ({ name: 'toy', version: '1.0.0', platform: 'ios', appIdentity: () => 'toy', start: toyStart, selectsDevice: true }) satisfies ToyEngine;
 // @ts-expect-error there is no services list on a target
 ({ targets: [{ engine, services: [] }] }) satisfies E2EConfig;

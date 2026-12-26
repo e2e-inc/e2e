@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@e2e-dev/electron": "workspace:*",
+    "@e2e-dev/remote": "workspace:*",
     "e2e": "workspace:*"
   },
   "devDependencies": {

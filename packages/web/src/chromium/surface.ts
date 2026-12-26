@@ -185,7 +185,7 @@ interface AttemptRecording {
   abandon(signal: AbortSignal): Promise<void>;
 }
 
-export const WEB_SURFACE = Symbol('e2e.web.surface');
+export const WEB_SURFACE = Symbol.for('e2e.web.surface');
 
 function providerRecording(video: ProviderVideo): AttemptRecording {
   return {
