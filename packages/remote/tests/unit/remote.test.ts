@@ -1081,7 +1081,7 @@ it('reclaims a vanished runner and rejects archive traversal', async () => {
   await fetch(host.endpoint + '/run', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ protocol: 9, name: 'scripted', version: '1.2.3', platform: 'test', id: run, options: { o: { app: { o: { appPath: 'build' } } } } }),
+    body: JSON.stringify({ protocol: 9, name: 'scripted', version: '1.2.3', platform: 'test', id: run, options: { o: { app: { o: { appPath: 'C:\\repo\\build' } } } } }),
   });
   const post = (path: string, body: unknown) =>
     fetch(host.endpoint + path, { method: 'POST', headers: { ...headers, 'x-run': run }, body: JSON.stringify(body) });
@@ -1098,6 +1098,12 @@ it('reclaims a vanished runner and rejects archive traversal', async () => {
   const escape = await upload('{"name":"build"}\n{"name":"build/out","link":"../private"}\n');
   expect(escape.status).toBe(400);
   expect(await escape.text()).toContain('Unsafe upload');
+  const chained = await upload('{"name":"build"}\n{"name":"build/d"}\n{"name":"build/d/up","link":".."}\n{"name":"build/out","link":"d/up/../../gone/file"}\n');
+  expect(chained.status).toBe(400);
+  expect(await chained.text()).toContain('Unsafe upload link');
+  const through = await upload('{"name":"build"}\n{"name":"build/d"}\n{"name":"build/d/up","link":".."}\n{"name":"build/d/up/in","link":"d"}\n');
+  expect(through.status).toBe(400);
+  expect(await through.text()).toContain('Unsafe upload link');
   expect((await upload('{"name":"build"}\n{"name":"build/file","mode":384,"size":4}\nabc')).status).toBe(400);
   const whole = '{"name":"build"}\n{"name":"build/file","mode":384,"size":4}\na\nbc';
   const claimed = 'a'.repeat(64);

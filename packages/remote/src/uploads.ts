@@ -85,15 +85,48 @@ function safe(name: string) {
 
 export function buildPath(path: string | undefined) {
   if (path === undefined) return undefined;
+  const parts = path.split(/[\\/]/);
+  const rooted = isAbsolute(path) || /^[a-zA-Z]:[\\/]|^\\\\/.test(path);
   const name =
-    isAbsolute(path) || path.split(/[\\/]/).includes('..')
-      ? basename(path)
-      : path
-          .split(sep)
+    rooted || parts.includes('..')
+      ? (parts.findLast((part) => part !== '') ?? '')
+      : parts
           .join('/')
           .replace(/^(\.\/)+/, '')
           .replace(/\/$/, '');
   return safe(name === '' || name === '.' ? 'app' : name);
+}
+
+function settle(from: readonly string[], link: string, links: ReadonlyMap<string, string>) {
+  const at = [...from];
+  const ahead = link.split('/');
+  let hops = 0;
+  for (let part = ahead.shift(); part !== undefined; part = ahead.shift()) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (at.pop() === undefined) return false;
+      continue;
+    }
+    at.push(part);
+    const next = links.get(at.join('/'));
+    if (next === undefined) continue;
+    if (++hops > 64) return false;
+    at.pop();
+    ahead.unshift(...next.split('/'));
+  }
+  return true;
+}
+
+function contained(path: string, names: readonly string[], links: readonly Entry[]) {
+  const inside = (name: string) => name.slice(path.length + 1);
+  const targets = new Map(links.map((entry) => [inside(entry.name), entry.link!]));
+  for (const name of names) {
+    const parts = inside(name).split('/');
+    for (let depth = 1; depth < parts.length; depth++) {
+      if (targets.has(parts.slice(0, depth).join('/'))) return false;
+    }
+  }
+  return links.every((entry) => settle(inside(entry.name).split('/').slice(0, -1), entry.link!, targets));
 }
 
 export async function* archive(file: string, name: string, signal: AbortSignal): AsyncGenerator<string | Buffer> {
@@ -157,6 +190,7 @@ export async function extract(root: string, source: AsyncIterable<Buffer>, signa
   let path: string | undefined;
   let output: Awaited<ReturnType<typeof open>> | undefined;
   const links: Entry[] = [];
+  const names: string[] = [];
   const times = new Map<string, number>();
   try {
     for await (const header of lines(source)) {
@@ -183,6 +217,7 @@ export async function extract(root: string, source: AsyncIterable<Buffer>, signa
       }
       const name = safe(entry.name);
       path ??= name;
+      names.push(name);
       if (name !== path && !name.startsWith(path + '/')) throw new Error('Entry outside uploaded build');
       const file = join(root, name);
       if ('mtime' in header && entry.link === undefined) {
@@ -206,6 +241,7 @@ export async function extract(root: string, source: AsyncIterable<Buffer>, signa
     await output?.close();
   }
   if (!path) throw new Error('Missing upload');
+  if (!contained(path, names, links)) throw new Error('Unsafe upload link');
   for (const entry of links) {
     signal.throwIfAborted();
     await symlink(entry.link!, join(root, entry.name));
