@@ -1078,6 +1078,7 @@ impl MobileSession for Session {
             label: buttons[chosen].label.clone(),
             rect: buttons[chosen].rect,
             parent: None,
+            secure: false,
         };
         let shown = alert_text(&screen);
         // An alert grows as it appears, and a tap on its first frame misses the button.

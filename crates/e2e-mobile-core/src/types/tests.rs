@@ -80,6 +80,7 @@ fn a_target_is_found_again_as_the_nearest_of_the_rows_that_look_like_it() {
         label: Some(label.into()),
         rect: Rect { x: 0.0, y, width: 100.0, height: 40.0 },
         parent: None,
+        secure: false,
     };
     assert_eq!(target("Delete", 170.0).find(&nodes).map(|node| node.index), Some(1));
     assert_eq!(target("Share", 0.0).find(&nodes), None);

@@ -103,7 +103,7 @@ export class SurfaceScroll {
       if (found?.node.rect === undefined) return;
       const point = centreOf(found.node.rect);
       const box = scrollBoxBeside(point, found);
-      const region = box === undefined ? undefined : aboveKeyboard(clipTo(box, screen.viewport), screen.read);
+      const region = box === undefined ? undefined : above(clipTo(box, screen.viewport), screen.read.keyboardTop);
       if (region === undefined || region.width < 1 || region.height < 1) return;
       const offset = point.x - (region.x + region.width / 2);
       if (Math.abs(offset) >= last) return;

@@ -484,7 +484,7 @@ fn a_field_under_the_keyboard_takes_a_text_only_where_the_device_finds_the_focus
         );
         let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
         let node = tree::nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
-        let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect };
+        let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, secure: node.secure };
         let fill = FillParams { point: node.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
         let outcome = session.fill(&fill, &call(if expected.len() == 2 { 5000 } else { 1000 }));
         let sent = sent.lock().unwrap();
@@ -494,6 +494,40 @@ fn a_field_under_the_keyboard_takes_a_text_only_where_the_device_finds_the_focus
             let named = [1i32.to_be_bytes(), 540f32.to_be_bytes(), 1050f32.to_be_bytes()].concat();
             assert_eq!(arguments[..], [&named[..], &[1]].concat(), "the view, its center, and that it is a secret");
         }
+    }
+}
+
+#[test]
+fn a_secret_for_a_password_field_stays_out_of_a_plain_one_in_its_place() {
+    use protocol::bits::{EDITABLE, FOCUSED, PASSWORD};
+    for focused in [FOCUSED, 0] {
+        let (sent, plain) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+        let (log, shows) = (sent.clone(), plain.clone());
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| {
+                if operation == Operation::Tree as u8 {
+                    let hides = if shows.load(Ordering::SeqCst) { 0 } else { PASSWORD };
+                    return window_of(420, &[(EDITABLE | focused | hides, "android.widget.EditText", "", [0, 200, 1080, 300])]);
+                }
+                if [Operation::Touch, Operation::Focus, Operation::Bind, Operation::SetText].map(|sent| sent as u8).contains(&operation) {
+                    log.lock().unwrap().push(operation);
+                }
+                if operation == Operation::Settle as u8 { Wire::default().byte(1).int(1).0 } else { Vec::new() }
+            },
+        );
+        let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
+        let node = tree::nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
+        let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, secure: node.secure };
+        let fill = FillParams { point: node.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
+        plain.store(true, Ordering::SeqCst);
+        let failure = session.fill(&fill, &call(5000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotFound, false));
+        assert!(sent.lock().unwrap().is_empty());
+        plain.store(false, Ordering::SeqCst);
+        session.fill(&fill, &call(5000)).unwrap();
+        let way = if focused == 0 { Operation::Focus } else { Operation::Bind };
+        assert_eq!(*sent.lock().unwrap(), [way as u8, Operation::SetText as u8]);
     }
 }
 
@@ -590,7 +624,7 @@ fn a_tap_at_a_covered_element_waits_until_it_is_uncovered() {
     let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
     let nodes = tree::nodes(&tree, &session.geometry);
     let node = nodes.iter().find(|node| node.label.as_deref() == Some("Submit") || node.value.as_deref() == Some("Submit")).unwrap();
-    let target = NodeTarget { role: node.role.clone(), identifier: node.identifier.clone(), label: node.label.clone(), rect: node.rect, parent: None };
+    let target = NodeTarget { role: node.role.clone(), identifier: node.identifier.clone(), label: node.label.clone(), rect: node.rect, parent: None, secure: false };
     let tap = TapParams { point: node.rect.center(), target: Some(target) };
     let failure = session.tap(&tap, &call(200)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
@@ -630,7 +664,7 @@ fn frames_that_look_the_same_hold_a_tap_only_until_the_last_change_showed() {
     );
     let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
     let node = tree::nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
-    let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None };
+    let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: false };
     let tap = TapParams { point: node.rect.center(), target: Some(target) };
     session.changed_at = Instant::now() - Duration::from_secs(60);
     session.tap(&tap, &call(5000)).unwrap();

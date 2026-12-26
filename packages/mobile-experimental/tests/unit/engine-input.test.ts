@@ -63,7 +63,7 @@ describe('input freshness', () => {
     h.fake.respond('snapshot', () => form(126, { focused: true }));
     const startedAt = Date.now();
     await h.handle.perform!(sliding.ref, { kind: 'fill', value: 'example', sensitive: true }, { ...operation(), origin });
-    expect(h.fake.lastArgs('fill')).toMatchObject({ point: { x: 201, y: 150.5 }, text: 'example', sensitive: true });
+    expect(h.fake.lastArgs('fill')).toMatchObject({ point: { x: 201, y: 150.5 }, target: { secure: true }, text: 'example', sensitive: true });
     expect(h.fake.of('snapshot')).toHaveLength(captures + 1);
     expect(h.fake.lastArgs('snapshot')).toEqual({ interactiveOnly: false });
     expect(h.fake.methods()).not.toContain('screenshot');
