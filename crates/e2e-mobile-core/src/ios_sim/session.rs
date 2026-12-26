@@ -251,12 +251,14 @@ impl StatusBar {
         (self.set)(true).map(|()| true)
     }
 
-    fn free(&mut self) -> Outcome<()> {
-        if self.fixed {
-            (self.set)(false)?;
-            self.fixed = false;
+    /// Answers whether it was fixed until now, and so still has to be drawn. One that could not be freed is freed the next time.
+    fn free(&mut self) -> Outcome<bool> {
+        if !self.fixed {
+            return Ok(false);
         }
-        Ok(())
+        (self.set)(false)?;
+        self.fixed = false;
+        Ok(true)
     }
 }
 
@@ -354,7 +356,8 @@ impl State {
     /// Runs an operation that acts on the device, after which nothing that was read before holds. Before the first one the
     /// device keeps its own settings, since a session may open only to see whether the device is free.
     fn acting<T>(&mut self, call: &Call, work: impl FnOnce(&mut Self) -> Outcome<T>) -> Outcome<T> {
-        self.status_bar.free()?;
+        // A clock that stands still is in no action's way.
+        let _ = self.status_bar.free();
         if !self.types {
             self.device.set_hardware_keyboard(false)?;
             self.device.set_literal_typing(call)?;
@@ -578,17 +581,22 @@ impl State {
     }
 
     fn screenshot(&mut self, params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
-        if params.normalize_status_bar && !self.tv {
-            let before = self.screen.frames();
-            let drawn = |state: &mut Self, _: &Call| Ok(shows_status_bar(state.screen.frames() - before, state.screen.quiet_for()));
-            let shown = self.status_bar.fix().and_then(|new| if new { self.until(STATUS_BAR_LIMIT, call, drawn).map(drop) } else { Ok(()) });
-            if let Err(failure) = shown {
-                self.status_bar.free()?;
-                return Err(failure);
-            }
-        } else {
-            self.status_bar.free()?;
+        let fixed = params.normalize_status_bar && !self.tv;
+        let taken = self.show_status_bar(fixed, call).and_then(|()| self.capture(params, call));
+        taken.map_err(|failure| also(failure, self.status_bar.free().err()))
+    }
+
+    /// Fixes the status bar or frees it, and waits until it is drawn that way.
+    fn show_status_bar(&mut self, fixed: bool, call: &Call) -> Outcome<()> {
+        let before = self.screen.frames();
+        let changed = if fixed { self.status_bar.fix()? } else { self.status_bar.free().unwrap_or(false) };
+        if changed {
+            self.until(STATUS_BAR_LIMIT, call, |state, _| Ok(shows_status_bar(state.screen.frames() - before, state.screen.quiet_for())))?;
         }
+        Ok(())
+    }
+
+    fn capture(&self, params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
         let frame = self.screen.frame()?;
         call.check()?;
         let frame = frame.turned(self.screen.orientation());
@@ -1196,6 +1204,7 @@ impl State {
         if self.video.is_some() {
             return Err(DriverFailure::invalid_argument("a recording already runs").with_hint("stop it first"));
         }
+        self.show_status_bar(false, call)?;
         let touches = params.show_touches.then(|| Touches { finger: self.hid.finger(), scale: self.scale });
         self.video = Some(Recording::start(&params.path, self.screen.clone(), touches, call)?);
         Ok(())
@@ -1388,11 +1397,10 @@ impl MobileSession for Session {
         // The recording needs a moment to finish its file.
         let closed = self.0.read(call, |state, call| {
             let stopped = if state.video.is_some() { state.stop_video(call).map(drop) } else { Ok(()) };
-            let restored = state.first_keyboards.restore(&call.cleanup(RESTORE_LIMIT)).and(state.status_bar.free());
-            match stopped {
-                Ok(()) => restored,
-                Err(failure) => Err(also(failure, restored.err())),
-            }
+            let restored = state.first_keyboards.restore(&call.cleanup(RESTORE_LIMIT));
+            let freed = state.status_bar.free().map(drop);
+            let failures = [stopped, restored, freed].into_iter().filter_map(Result::err);
+            failures.reduce(|first, next| also(first, Some(next))).map_or(Ok(()), Err)
         });
         self.0.stop(call.remaining().max(Duration::from_millis(500)));
         closed
@@ -1655,10 +1663,15 @@ mod tests {
         let set = move |fixed| sent.send(fixed).map_err(|_| DriverFailure::engine("nobody listens"));
         let mut bar = StatusBar { fixed: false, set: Box::new(set) };
         assert_eq!([bar.fix(), bar.fix()], [Ok(true), Ok(false)]);
-        assert_eq!([bar.free(), bar.free()], [Ok(()), Ok(())]);
+        assert_eq!([bar.free(), bar.free()], [Ok(true), Ok(false)]);
         assert_eq!(bar.fix(), Ok(true));
         drop(bar);
         assert_eq!(asked.iter().collect::<Vec<_>>(), [true, false, true, false]);
+
+        let tries = Cell::new(0);
+        let fails_once = move |_| if tries.replace(tries.get() + 1) == 0 { Err(DriverFailure::engine("no answer")) } else { Ok(()) };
+        let mut bar = StatusBar { fixed: true, set: Box::new(fails_once) };
+        assert_eq!([bar.free().is_err(), bar.free() == Ok(true), bar.free() == Ok(false)], [true; 3], "it is freed the next time");
     }
 
     #[test]
