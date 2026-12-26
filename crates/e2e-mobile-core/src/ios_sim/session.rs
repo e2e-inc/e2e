@@ -439,6 +439,18 @@ impl State {
         })
     }
 
+    /// The same, once the app takes touches.
+    fn look_to_touch(&mut self, call: &Call) -> Outcome<Look> {
+        let started = Instant::now();
+        loop {
+            let look = self.look(None, call)?;
+            if !tree::drops_touches(&look.list) || started.elapsed() >= TRANSITION {
+                return Ok(look);
+            }
+            call.wait(POLL)?;
+        }
+    }
+
     /// An app that is busy gets until the end of the call.
     fn elements(&mut self, max_children: Option<u32>, call: &Call) -> Outcome<(App, super::ax::Elements)> {
         loop {
@@ -765,7 +777,7 @@ impl State {
     fn press_to_hide_keyboard(&mut self, call: &Call) -> Outcome<bool> {
         // A key that still slides in is not where its frame says.
         self.screen.settle(&SettleParams { quiet_ms: 50, timeout_ms: 600 }, Duration::ZERO, call)?;
-        let mut look = self.look(None, call)?;
+        let mut look = self.look_to_touch(call)?;
         // The popover for numbers would leave the focus when it goes. A press on the field turns it into the keyboard.
         if let Some(field) = focused(&look.list).filter(|_| tree::shows_number_popover(&look.list, look.viewport)) {
             self.hid.press(hid::upright(field.frame.center(), look.orientation, self.size), TAP, call)?;
@@ -774,7 +786,7 @@ impl State {
                 Ok(tree::hides_keyboard(&look.list, look.viewport).is_some())
             })?;
             self.screen.settle(&SettleParams { quiet_ms: 50, timeout_ms: 600 }, Duration::ZERO, call)?;
-            look = self.look(None, call)?;
+            look = self.look_to_touch(call)?;
         }
         let Some(point) = tree::hides_keyboard(&look.list, look.viewport) else { return Ok(!look.shows_keyboard()) };
         self.hid.press(hid::upright(point, look.orientation, self.size), TAP, call)?;
