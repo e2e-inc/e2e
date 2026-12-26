@@ -86,7 +86,8 @@ pub trait Host: Send + Sync {
         Err(unsupported(call, "an iPhone's keychain cannot be cleared"))
     }
 
-    /// Fixes the time and signal in the status bar, or gives the real ones back. An iPhone has no way to, and shows its own.
+    /// Fixes the time and signal in the status bar and waits until it shows them, or gives the real ones back. An iPhone has no
+    /// way to, and shows its own.
     fn fix_status_bar(&self, _fixed: bool, _call: &Call) -> Outcome<()> {
         Ok(())
     }
@@ -344,8 +345,9 @@ impl Session {
     /// than a second, and loses what is typed until then.
     fn clear_field(&mut self, field: &Filled, call: &Call) -> Outcome<()> {
         for left in (0..=MOST_PARAGRAPHS).rev() {
-            let screen = self.look(&WHOLE, call)?;
-            let Some(found) = field.find(&screen) else { return Err(lost_focus(call)) };
+            let erased = left < MOST_PARAGRAPHS;
+            let screen = after(erased, self.look(&WHOLE, call))?;
+            let Some(found) = field.find(&screen) else { return after(erased, Err(lost_focus(call))) };
             let before = shown_text(found).to_owned();
             if before.is_empty() {
                 return Ok(());
@@ -353,13 +355,13 @@ impl Session {
             if left == 0 {
                 break;
             }
-            self.erase_paragraph(overlap_center(found.rect, &screen), call)?;
+            after(erased, self.erase_paragraph(overlap_center(found.rect, &screen), call))?;
             let changed = |screen: &RawSnapshot| field.find(screen).is_none_or(|found| shown_text(found) != before).then_some(());
-            if self.watch(CHANGE, call, changed)?.is_none() {
+            if after_input(self.watch(CHANGE, call, changed))?.is_none() {
                 break;
             }
         }
-        Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field kept the text it had", call.label())))
+        Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field kept the text it had", call.label())).delivered())
     }
 
     fn erase_paragraph(&mut self, at: Point, call: &Call) -> Outcome<()> {
@@ -447,9 +449,9 @@ impl Session {
                 Typed::Unsure(now) => (unsure, delay) = (Some(now), slowly),
             }
         }
+        after(erase <= MOST_BACKSPACES, self.clear_field(&field, call))?;
         after_input((|| {
             loop {
-                self.clear_field(&field, call)?;
                 self.enter_text(text, 0, *sensitive, delay, Some(&field), call)?;
                 match self.typed(text, "", &field, call)? {
                     Typed::Whole => return Ok(()),
@@ -461,6 +463,7 @@ impl Session {
                     Typed::KeptOld | Typed::LostKeys if delay != slowly => delay = slowly,
                     Typed::KeptOld | Typed::LostKeys | Typed::Unsure(_) => return Err(incomplete(call.label())),
                 }
+                self.clear_field(&field, call)?;
             }
         })())
     }
@@ -902,9 +905,7 @@ impl MobileSession for Session {
         let quality = f64::from(params.quality.unwrap_or(70).clamp(1, 100)) / 100.0;
         let data = if params.normalize_status_bar {
             let host = Arc::clone(&self.host);
-            // The status bar draws the change a few frames later.
-            let fixed = host.fix_status_bar(true, call).and_then(|()| call.wait(Duration::from_millis(250)));
-            let taken = fixed.and_then(|()| self.image(params.format, quality, call));
+            let taken = host.fix_status_bar(true, call).and_then(|()| self.image(params.format, quality, call));
             // A call that was cancelled may have fixed it, and still has to give the real one back.
             let restore = call.cleanup(Duration::from_secs(5));
             let restored = host.fix_status_bar(false, &restore);

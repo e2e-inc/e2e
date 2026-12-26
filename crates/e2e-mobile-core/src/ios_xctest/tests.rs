@@ -829,6 +829,23 @@ fn erasing_a_paragraph_is_no_secret_to_a_runner_that_would_log_one() {
 }
 
 #[test]
+fn a_screen_lost_before_a_long_field_is_touched_leaves_the_fill_undelivered() {
+    let lost_at = |lost: usize| {
+        let mut looks = 0;
+        let runner = Runner::start(move |request, _| {
+            if request["op"] != "snapshot" {
+                return Answer::Json(Value::Null);
+            }
+            looks += 1;
+            if looks == lost { Answer::Refuse("ENGINE_FAILURE", false) } else { Answer::Json(screen("com.example.shop", vec![field(&"x".repeat(300), true)])) }
+        });
+        let failure = runner.session().fill(&fill("new"), &call(10_000)).unwrap_err();
+        (failure.delivered, runner.ops().iter().any(|op| op != "snapshot"))
+    };
+    assert_eq!([lost_at(2), lost_at(3)], [(false, false), (true, true)]);
+}
+
+#[test]
 fn a_cancel_ends_a_long_text_after_the_part_that_is_out() {
     let token = CancelToken::default();
     let canceller = token.clone();

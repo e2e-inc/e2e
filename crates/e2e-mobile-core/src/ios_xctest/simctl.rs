@@ -7,6 +7,7 @@ use crate::types::*;
 use plist::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 pub fn simctl(arguments: &[&str]) -> Outcome<Command> {
     let mut command = tool::xcode_tool("simctl")?;
@@ -258,7 +259,9 @@ impl Host for Simctl {
             "--time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100";
         let mut arguments = vec!["status_bar", self.udid.as_str(), "override"];
         arguments.extend(shown.split(' '));
-        self.act(&arguments, call)
+        self.act(&arguments, call)?;
+        // It draws the change a few frames later.
+        call.wait(Duration::from_millis(250))
     }
 
     /// The runner would have to ask iOS for text that another app copied.
