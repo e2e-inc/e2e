@@ -2,6 +2,7 @@ import path from 'node:path';
 import { modelLabel } from '@e2e-dev/core/lib/config/agent';
 import { collapseText } from '@e2e-dev/core/lib/internal/text';
 import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
+import type { CacheWrite } from '@e2e-dev/core/lib/cache/context';
 import type { AppLogSource } from '@e2e-dev/core/lib/engine/surface';
 import type { AppLogRecord, StepCacheInfo, StepCacheRecord, StepEvent, StepTurn } from '@e2e-dev/core/lib/run/steps';
 import type { Report1Document, ReportError, ReportResult, ReportSource, ReportStep } from './build.ts';
@@ -232,14 +233,27 @@ const CACHE_REASON_TEXT: Readonly<Record<NonNullable<StepCacheInfo['reason']>, s
   'end-mismatch': 'the recorded end state did not show',
 };
 
-const CACHE_WRITE_TEXT: Readonly<Record<NonNullable<StepCacheRecord['write']>, string>> = {
-  saved: 'recording saved',
-  kept: 'recording kept',
-  unconfirmed: 'recording not saved: no check passed after this step',
-  evicted: 'recording deleted: its replay ended in a failure or a repair, or no check confirmed it',
-  'no-change': 'nothing recorded: no check proved a fresh outcome',
-  'not-written': 'recording not saved: the cache store did not write it',
+const CACHE_WRITE_TEXT: Readonly<Record<CacheWrite, readonly [outcome: string, why?: string]>> = {
+  saved: ['recording saved'],
+  kept: ['recording kept'],
+  unconfirmed: ['recording not saved', 'no check passed after this step'],
+  evicted: ['recording deleted', 'its replay ended in a failure or a repair, or no check confirmed it'],
+  'no-change': ['nothing recorded', 'no check proved a fresh outcome'],
+  'not-written': ['recording not saved', 'the cache store did not write it'],
+  gap: ['recording stops at a gap', 'it never replays in full'],
+  truncated: ['recording is truncated', 'it never replays'],
 };
+
+function cacheWriteText(write: CacheWrite, why?: string): string {
+  const [outcome, usual] = CACHE_WRITE_TEXT[write];
+  const told = why ?? usual;
+  return told === undefined ? outcome : `${outcome}: ${told}`;
+}
+
+export function unsavedText(cache: StepCacheRecord, write: CacheWrite): string {
+  const told = write === 'no-change' && cache.reason !== 'invalid-entry' ? cache.detail : undefined;
+  return cacheWriteText(write, told);
+}
 
 const APP_SOURCE_TEXT: Readonly<Record<AppLogSource, string>> = {
   console: 'console',
@@ -384,7 +398,7 @@ function cacheLine(cache: StepCacheRecord, cacheDir: string | undefined): string
     `cache: ${replaySummary(cache)}`,
     ...(cache.recordedBy === undefined ? [] : [`recorded with ${code(modelLabel({ provider: cache.recordedBy.provider, id: cache.recordedBy.model }), MAX_DETAIL_CHARS)}`]),
     ...(cache.detail === undefined ? [] : [cell(cache.detail, MAX_DETAIL_CHARS)]),
-    ...(cache.write === undefined ? [] : [CACHE_WRITE_TEXT[cache.write]]),
+    ...(cache.write === undefined ? [] : [cacheWriteText(cache.write)]),
     ...(cache.notRecorded === 'param-collision' ? ['nothing recorded: a fresh param overlaps another value or has no safe fill binding'] : []),
   ];
   const entry = cache.entry === undefined || cacheDir === undefined ? '' : ` (${code(`${cacheDir}/*.${cache.entry.slice(0, 16)}.replay.yaml`, MAX_PATH_CHARS)})`;

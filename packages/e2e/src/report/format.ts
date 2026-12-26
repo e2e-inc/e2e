@@ -5,7 +5,7 @@ import { recordedText, sanitizeText, truncateUtf8 } from '@e2e-dev/core/lib/inte
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import type { RunNotice } from '../run/events.ts';
 import type { ResultStatus } from '../run/records.ts';
-import type { StepModelInfo, StepRecord } from '@e2e-dev/core/lib/run/steps';
+import type { StepCacheRecord, StepModelInfo, StepRecord } from '@e2e-dev/core/lib/run/steps';
 
 export type Colors = ReturnType<typeof picocolors.createColors>;
 
@@ -216,16 +216,36 @@ export interface CacheTally {
   handedOff: number;
   missed: number;
   notSaved: number;
+  partial: number;
 }
 
-const NOT_SAVED: ReadonlySet<CacheWrite> = new Set(['unconfirmed', 'no-change', 'not-written']);
+type UnsavedKind = 'notSaved' | 'partial';
 
-export function notSavedCount(steps: readonly StepRecord[]): number {
-  return steps.filter((step) => step.cache?.write !== undefined && NOT_SAVED.has(step.cache.write)).length;
+const UNSAVED_KIND: Readonly<Partial<Record<CacheWrite, UnsavedKind>>> = {
+  unconfirmed: 'notSaved',
+  'no-change': 'notSaved',
+  'not-written': 'notSaved',
+  gap: 'partial',
+  truncated: 'partial',
+};
+
+export interface UnsavedStep {
+  readonly step: StepRecord;
+  readonly cache: StepCacheRecord;
+  readonly write: CacheWrite;
+  readonly kind: UnsavedKind;
+}
+
+export function unsavedSteps(steps: readonly StepRecord[]): UnsavedStep[] {
+  return steps.flatMap((step) => {
+    const { cache } = step;
+    const kind = cache?.write === undefined ? undefined : UNSAVED_KIND[cache.write];
+    return cache?.write === undefined || kind === undefined ? [] : [{ step, cache, write: cache.write, kind }];
+  });
 }
 
 export function emptyCacheTally(): CacheTally {
-  return { replayed: 0, handedOff: 0, missed: 0, notSaved: 0 };
+  return { replayed: 0, handedOff: 0, missed: 0, notSaved: 0, partial: 0 };
 }
 
 export function addCacheTally(into: CacheTally, counts: CacheTally): void {
@@ -233,10 +253,12 @@ export function addCacheTally(into: CacheTally, counts: CacheTally): void {
   into.handedOff += counts.handedOff;
   into.missed += counts.missed;
   into.notSaved += counts.notSaved;
+  into.partial += counts.partial;
 }
 
-export function stepsCacheTally(stepLists: readonly (readonly StepRecord[])[]): CacheTally {
+export function stepsCacheTally(stepLists: readonly (readonly StepRecord[])[], unsaved: readonly UnsavedStep[]): CacheTally {
   const counts = emptyCacheTally();
+  for (const { kind } of unsaved) counts[kind] += 1;
   for (const steps of stepLists) {
     for (const step of steps) {
       switch (step.cache?.mode) {
@@ -263,6 +285,7 @@ export function cacheText(pc: Colors, counts: CacheTally): string | undefined {
     counts.handedOff > 0 ? pc.yellow(`${counts.handedOff} handed off`) : undefined,
     counts.missed > 0 ? `${counts.missed} missed` : undefined,
     counts.notSaved > 0 ? pc.yellow(`${counts.notSaved} not saved`) : undefined,
+    counts.partial > 0 ? pc.yellow(`${counts.partial} never ${counts.partial === 1 ? 'replays' : 'replay'} in full`) : undefined,
   ].filter((part) => part !== undefined);
   return parts.length === 0 ? undefined : parts.join(pc.dim(' · '));
 }

@@ -804,26 +804,57 @@ describe('ListReporter', () => {
         model: { provider: 'openai', model: 'gpt-5.6-luna-fast', calls: 1, inputTokens: 1_000, outputTokens: 100 },
       }) as unknown as AttemptRecord['steps'][number];
 
-    const cacheRow = (facts: readonly RunEventFact[]) => {
+    const cacheRows = (facts: readonly RunEventFact[]) => {
       const { lines, output } = capture();
       const reporter = plainReporter(output);
       reporter.handle(runStarted({ model: 'openai/gpt-5.6-luna-fast' }));
       for (const fact of facts) reporter.handle(fact);
       reporter.handle(runFinished({ reportPath: 'r.json' }));
-      return lines.find((line) => line.trimStart().startsWith('Cache'));
+      const from = lines.findIndex((line) => line.trimStart().startsWith('Cache'));
+      return lines.slice(from, lines.findIndex((line) => line.trimStart().startsWith('Start at')));
     };
 
-    it('counts the steps whose recording was not saved', () => {
+    const cacheRow = (facts: readonly RunEventFact[]) => cacheRows(facts)[0];
+
+    it('counts the steps whose recording was not saved apart from those whose recording never replays in full', () => {
       const steps = [
         cacheStep('saved', 'saved'),
         cacheStep('unconfirmed', 'unconfirmed'),
         cacheStep('no-change', 'no-change'),
         cacheStep('not-written', 'not-written'),
+        cacheStep('gap', 'gap'),
+        cacheStep('truncated', 'truncated'),
       ];
       expect(cacheRow([
         plan([{ file: 'tests/a.e2e.ts', tests: 1 }]),
         finished(result({ status: 'passed', file: 'tests/a.e2e.ts', attempts: [attempt({ steps })] })),
-      ])).toBe('      Cache  4 missed · 3 not saved');
+      ])).toBe('      Cache  6 missed · 3 not saved · 2 never replay in full');
+    });
+
+    it('lists each step that was not saved or never replays in full with its reason under the Cache row, ten at most', () => {
+      const told = (label: string, cache: Record<string, unknown>) =>
+        ({ ...cacheStep(label, 'saved'), label, cache }) as unknown as AttemptRecord['steps'][number];
+      const steps = [
+        told('replay it', { mode: 'self-finalized', write: 'kept' }),
+        told('say nothing', { mode: 'missed', reason: 'no-entry', write: 'no-change', detail: 'the agent returned no valid replay checks' }),
+        told('fix the edit', { mode: 'missed', reason: 'invalid-entry', write: 'no-change', detail: 'verify[0].check: unknown check' }),
+        told('save twice', { mode: 'agent-concluded', reason: 'end-mismatch', write: 'unconfirmed', detail: 'at action 2 of 3, tap button "Save"' }),
+        told('call my tool', { mode: 'missed', reason: 'no-entry', write: 'gap' }),
+        ...Array.from({ length: 8 }, (_, index) => told(`repeat ${index}`, { mode: 'missed', reason: 'no-entry', write: 'not-written' })),
+      ];
+      const line = (label: string, reason: string) => `             |chromium| tests/a.e2e.ts > suite > case > agent.act "${label}"  ${reason}`;
+      expect(cacheRows([
+        plan([{ file: 'tests/a.e2e.ts', tests: 1 }]),
+        finished(result({ status: 'passed', file: 'tests/a.e2e.ts', attempts: [attempt({ steps })] })),
+      ])).toEqual([
+        '      Cache  1 replayed · 1 handed off · 11 missed · 11 not saved · 1 never replays in full',
+        line('say nothing', 'nothing recorded: the agent returned no valid replay checks'),
+        line('fix the edit', 'nothing recorded: no check proved a fresh outcome'),
+        line('save twice', 'recording not saved: no check passed after this step'),
+        line('call my tool', 'recording stops at a gap: it never replays in full'),
+        ...Array.from({ length: 6 }, (_, index) => line(`repeat ${index}`, 'recording not saved: the cache store did not write it')),
+        "             +2 more (the report has each step's cache.write)",
+      ]);
     });
 
     it('counts not saved from the attempt that decided a passing result only', () => {

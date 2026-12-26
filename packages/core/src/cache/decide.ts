@@ -26,6 +26,11 @@ export function decideTraceReplay(entry: TraceEntry, currentPath: string | undef
   return sameRoute(trace.startPath, currentPath) ? { action: 'replay' } : { action: 'miss', reason: 'wrong-context' };
 }
 
+export function partialRecording(trace: Pick<ActionTrace, 'actions' | 'truncated'>): 'gap' | 'truncated' | undefined {
+  if (trace.truncated === true) return 'truncated';
+  return trace.actions.some((action) => action.name === 'tool') ? 'gap' : undefined;
+}
+
 export function missesEveryRun(cache: Pick<StepCacheInfo, 'mode' | 'reason'> | undefined): cache is { readonly mode: 'missed'; readonly reason: 'truncated' } {
   return cache?.mode === 'missed' && cache.reason === 'truncated';
 }

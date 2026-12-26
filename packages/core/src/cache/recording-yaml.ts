@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { Document, isMap, isScalar, isSeq, LineCounter, parseDocument, Scalar, visit } from 'yaml';
 import { canonicalDigest } from '../internal/ids.ts';
+import { partialRecording } from './decide.ts';
 import { callDigest, contextFingerprint } from './identity.ts';
 import { readRecordedModel } from './trace-fields.ts';
 import { MAX_TRACE_DESCRIPTOR_CHARS, type ActionTrace, type TraceEntry } from './trace.ts';
@@ -13,8 +14,12 @@ const MAX_SLUG_CHARS = 60;
 
 const ASCII_SPELLING = new Map([['ł', 'l'], ['ø', 'o'], ['đ', 'd'], ['ð', 'd'], ['ħ', 'h'], ['ı', 'i'], ['ß', 'ss'], ['æ', 'ae'], ['œ', 'oe'], ['þ', 'th']]);
 
-const EDIT_HEADER = '# Edit checks and steps here. Delete this file to record again.';
-const REVIEW_HEADER = '# Review only. Delete this file to record again.';
+const HEADERS = {
+  edit: '# Edit checks and steps here. Delete this file to record again.',
+  review: '# Review only. Delete this file to record again.',
+  gap: '# Review only. This recording stops at a gap and never replays in full. Delete this file to record again.',
+  truncated: '# Review only. This recording is truncated and never replays. Delete this file to record again.',
+};
 const WINDOWS_DEVICE_SLUG = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
 const CHECKSUM_PREFIX = '# e2e-checksum: ';
 const CHECKSUM_LINE = /(?:^|\n)# e2e-checksum: ([a-f0-9]{64})[ \t]*(?:\n[ \t]*(?:#(?! e2e-checksum: )[^\n]*)?)*$/u;
@@ -76,7 +81,8 @@ export function serializeRecording(keyHash: string, entry: TraceEntry, prompt?: 
       if (typeof value === 'string' && value.includes('\n') && LINE_ENDS_IN_WHITESPACE.test(value)) scalar.type = Scalar.QUOTE_DOUBLE;
     },
   });
-  const header = assertion || verify.length === 0 || actions.some((action) => 'derived' in action) ? REVIEW_HEADER : EDIT_HEADER;
+  const reviewOnly = assertion || verify.length === 0 || actions.some((action) => 'derived' in action);
+  const header = HEADERS[partialRecording(entry.payload) ?? (reviewOnly ? 'review' : 'edit')];
   const body = `${header}\n\n${yaml.toString({ lineWidth: 0, minContentWidth: 0, doubleQuotedMinMultiLineLength: Infinity })}\n`;
   const text = `${body}${CHECKSUM_PREFIX}${canonicalDigest(plain)}\n`;
   const parsed = parseYaml(text);

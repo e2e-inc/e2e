@@ -304,7 +304,7 @@
                   "totalActions": 2,
                   "entry": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
                   "detail": "at action 1 of 2, type a value read off the screen",
-                  "write": "saved"
+                  "write": "gap"
                 },
                 "artifacts": [],
                 "turns": [
