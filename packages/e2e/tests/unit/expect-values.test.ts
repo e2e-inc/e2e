@@ -212,6 +212,25 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect({}).toMatchObject(null as unknown as object), /takes an object/);
   });
 
+  it('failures print the contents of buffers, search params, headers, form data, and a nested RegExp', () => {
+    const form = (value: string): FormData => {
+      const data = new FormData();
+      data.set('sku', value);
+      return data;
+    };
+    failsWith(() => e2eExpect(new Uint8Array([1]).buffer).toEqual(new Uint8Array([2]).buffer), /<01>.*to equal.*<02>/);
+    const counting = new Uint8Array(100).map((_, index) => index);
+    failsWith(() => e2eExpect(new DataView(counting.buffer, 90, 1)).toEqual(new DataView(counting.buffer, 91, 1)), /^expected DataView\(1\) \[ 90 \] to equal DataView\(1\) \[ 91 \]$/);
+    failsWith(() => e2eExpect(new URLSearchParams('page=1')).toEqual(new URLSearchParams('page=2')), /'page' => '1'.*to equal.*'page' => '2'/);
+    failsWith(() => e2eExpect({ headers: new Headers({ accept: 'text/html' }) }).toMatchObject({ headers: new Headers({ accept: 'application/json' }) }), /text\/html.*to match object.*application\/json/);
+    failsWith(() => e2eExpect({ body: form('A') }).toMatchObject({ body: form('B') }), /sku: 'A'.*to match object.*sku: 'B'/);
+    failsWith(
+      () => e2eExpect(new Headers([['Accept', 'text/html'], ['Authorization', 'Bearer sk-1'], ['Cookie', 'sid=2'], ['Set-Cookie', 'a=1'], ['Set-Cookie', 'b=2']])).toEqual(new Headers({ accept: 'text/plain' })),
+      /^expected Headers \{ accept: 'text\/html', authorization: '\[redacted\]', cookie: '\[redacted\]', 'set-cookie': '\[redacted\], \[redacted\]' \} to equal Headers \{ accept: 'text\/plain' \}$/,
+    );
+    failsWith(() => e2eExpect({ path: /cart/g }).toEqual({ path: /cart/i }), /"\/cart\/g".*to equal.*"\/cart\/i"/);
+  });
+
   it('toMatchObject prints differing Map and Set entries', () => {
     failsWith(() => e2eExpect(new Map([['sku', 1]])).toMatchObject(new Map([['sku', 2]])), /'sku' => 1.*to match object.*'sku' => 2/);
     failsWith(
