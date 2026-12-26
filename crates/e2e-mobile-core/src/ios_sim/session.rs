@@ -677,12 +677,25 @@ impl State {
     fn type_text(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
         let text = params.text.replace("\r\n", "\n");
         check_typeable(&text, params.sensitive)?;
+        if text.is_empty() {
+            return Ok(());
+        }
+        if !self.tv {
+            self.need_focus(call)?;
+        }
         if needs_paste(&text, params.sensitive, params.key_delay_ms) {
             self.paste(&text, None, call)
         } else {
             let pace = ms(params.key_delay_ms.unwrap_or(0)).max(BLIND_PACE);
             self.with_shift(needs_shift(&text), None, call, |state| state.hid.type_keys(text.chars(), pace, call))
         }
+    }
+
+    fn press_key(&mut self, key: Key, call: &Call) -> Outcome<()> {
+        if !self.tv && matches!(key, Key::Enter | Key::Backspace) {
+            self.need_focus(call)?;
+        }
+        self.hid.press_key(key, call)
     }
 
     fn pasteboard(&mut self) -> Outcome<&mut Pasteboard> {
@@ -1407,7 +1420,7 @@ impl MobileSession for Session {
 
     fn press_key(&mut self, params: &PressKeyParams, call: &Call) -> Outcome<()> {
         let key = params.key;
-        act!(self, call, |state, call| state.hid.press_key(key, call))
+        act!(self, call, |state, call| state.press_key(key, call))
     }
 
     fn dismiss_keyboard(&mut self, call: &Call) -> Outcome<()> {
