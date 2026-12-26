@@ -187,7 +187,8 @@ describe('texts the step names beside a twin', () => {
   it('do not stand in the way of a control its own test ID still finds alone', () => {
     const icon = (id: string, minted: string): SemanticNode => ({ ref: { id, revision: 'r' }, role: 'button', testId: `delete-${minted}` });
     const second = icon('b2', '7c9e6679-7425-40de-944b-e07fc1f90ae7');
-    const icons = screen(shown('t1', 'One'), icon('b1', '3f2504e0-4f89-41d3-9a0c-0305e82c3301'), shown('t2', 'Two'), second);
+    const first = icon('b1', '3f2504e0-4f89-41d3-9a0c-0305e82c3301');
+    const icons = screen(shown('t1', 'One'), first, shown('t2', 'Two'), second);
     const recorded = {
       role: 'button',
       testId: second.testId!,
@@ -195,7 +196,7 @@ describe('texts the step names beside a twin', () => {
       ...describeNeighbors(icons.get('b2')!, undefined, icons, (text) => text === 'Two'),
     };
     expect(recorded).toMatchObject({ position: { index: 1, of: 2 }, after: ['Two'] });
-    expect(relocateDescriptor(recorded, icons)).toEqual({ kind: 'found', id: 'b2' });
+    expect(relocateDescriptor(recorded, screen(shown('t1', 'One'), first, shown('t2', 'Dos'), second))).toEqual({ kind: 'found', id: 'b2' });
     const lone = screen(shown('t2', 'Two'), second);
     expect(describePosition(lone.get('b2')!, undefined, lone)).toEqual({ index: 0, of: 1 });
     expect(describeNeighbors(lone.get('b2')!, undefined, lone, (text) => text === 'Two')).toEqual({});
