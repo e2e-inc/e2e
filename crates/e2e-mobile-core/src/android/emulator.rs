@@ -138,6 +138,11 @@ fn boot_on(server: &Server, avd: &str, port: u16, options: &[&str], call: &Call)
     booted
 }
 
+/// The AVD that the emulator of a serial runs, by its console, which answers long before Android does.
+pub fn avd_of(serial: &str, call: &Call) -> Option<String> {
+    Console::open(port_of(serial)?, call).and_then(|mut console| console.avd(call)).ok()
+}
+
 /// A machine nobody watches has no screen to show a window on.
 fn is_headless() -> bool {
     let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());

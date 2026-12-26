@@ -84,10 +84,25 @@ pub fn list_devices<'env>(env: &'env Env, platform: Value, call: CallOptions) ->
     spawn(env, answer(begin(env, "listDevices", None, &call), move |ticket| SESSIONS.list_devices(read("listDevices", platform)?, ticket)))
 }
 
-/// Boots a simulator or emulator, and resolves once a session can open on it. A booted one is left as it is.
+/// Boots a simulator or emulator, or starts the runner on an iPhone, and resolves once a session can open on it. A booted
+/// one is left as it is.
 #[napi(ts_args_type = "platform: Platform, deviceId: string, call: CallOptions", ts_return_type = "Promise<Envelope<DeviceInfo>>")]
 pub fn boot_device<'env>(env: &'env Env, platform: Value, device_id: String, call: CallOptions) -> Result<PromiseRaw<'env, Value>> {
     spawn(env, answer(begin(env, "bootDevice", None, &call), move |ticket| SESSIONS.boot_device(read("bootDevice", platform)?, &device_id, ticket)))
+}
+
+/// Holds a device for this process until `releaseDevice`, over every process on this machine and before it is booted.
+/// Fails with `DEVICE_BUSY` when another run or session has it. Sessions of this run open on it as before.
+#[napi(ts_args_type = "platform: Platform, deviceId: string", ts_return_type = "Envelope<null>")]
+pub fn reserve_device(env: &Env, platform: Value, device_id: String) -> Result<Value> {
+    let owner = owner(env)?;
+    Ok(envelope(read("reserveDevice", platform).and_then(|platform| SESSIONS.reserve_device(platform, &device_id, &owner))))
+}
+
+/// Ends the hold that `reserveDevice` began in this process.
+#[napi(ts_args_type = "platform: Platform, deviceId: string", ts_return_type = "Envelope<null>")]
+pub fn release_device(platform: Value, device_id: String) -> Value {
+    envelope(read("releaseDevice", platform).map(|platform| SESSIONS.release_device(platform, &device_id)))
 }
 
 /// What this machine, and the device when one is named, need before a session can open.

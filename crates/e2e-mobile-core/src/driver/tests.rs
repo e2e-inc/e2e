@@ -5,6 +5,7 @@ use std::time::Instant;
 const LONG: Duration = Duration::from_secs(60);
 
 const SIM: &str = "8A1B2C3D-0000-4000-8000-00000000000F";
+const AVD: &str = "Pixel_9";
 
 /// What the fake devices saw, in order.
 #[derive(Clone, Default)]
@@ -49,6 +50,10 @@ impl MobileBackend for Fake {
 
     fn boot(&self, device_id: &str, _: &Call) -> Outcome<DeviceInfo> {
         Ok(device(device_id, self.backend))
+    }
+
+    fn booted_from(&self, device_id: &str, _: &Call) -> Option<String> {
+        device_id.starts_with("emulator-").then(|| AVD.into())
     }
 
     fn open(&self, config: &DeviceSessionConfig, _: &Claim, call: &Call) -> Outcome<OpenedSession> {
@@ -114,7 +119,7 @@ fn rig() -> Rig {
         android: fake(DeviceBackend::Android, &[]),
         apksim: fake(DeviceBackend::Apksim, &["apksim:demo"]),
     };
-    Rig { manager: Arc::new(SessionManager::new(backends, claims.clone())), journal, claims }
+    Rig { manager: Arc::new(SessionManager { handoff: Duration::ZERO, ..SessionManager::new(backends, claims.clone()) }), journal, claims }
 }
 
 fn config(device_id: &str) -> DeviceSessionConfig {
@@ -128,6 +133,13 @@ impl Rig {
 
     fn open(&self, device_id: &str) -> Outcome<String> {
         self.manager.open_session(&config(device_id), &self.ticket(None)).map(|info| info.session_id)
+    }
+
+    /// A manager as another process has it, which shares only the directory of claims.
+    fn other_process(&self) -> SessionManager {
+        let fake = |backend, devices| Box::new(Fake { backend, devices, journal: Journal::default() });
+        let (ios_sim, android) = (fake(DeviceBackend::IosSim, vec![SIM]), fake(DeviceBackend::Android, vec![]));
+        SessionManager { handoff: Duration::ZERO, ..SessionManager::new(Backends { ios_sim, android, ..Backends::default() }, self.claims.clone()) }
     }
 
     /// Starts an operation that holds the session until its call ends or `Held::release`, and returns once it runs.
@@ -259,17 +271,72 @@ fn a_device_has_one_session_until_that_one_closes() {
     let rig = rig();
     let id = rig.open(SIM).unwrap();
     let refused = rig.open(SIM).expect_err("the device is taken");
-    assert_eq!((refused.code, refused.retryable), (DriverErrorCode::EngineFailure, true));
-    // Another process has a manager of its own, and shares only the directory of claims.
-    let elsewhere = SessionManager::new(
-        Backends { ios_sim: Box::new(Fake { backend: DeviceBackend::IosSim, devices: vec![SIM], journal: Journal::default() }), ..Backends::default() },
-        rig.claims.clone(),
-    );
+    assert_eq!((refused.code, refused.retryable), (DriverErrorCode::DeviceBusy, true));
+    let elsewhere = rig.other_process();
     let ticket = elsewhere.begin("openSession", None, None, LONG).unwrap();
     assert!(elsewhere.open_session(&config(SIM), &ticket).is_err());
     rig.manager.close_session(&id, &rig.ticket(Some(&id))).unwrap();
     assert_eq!(rig.journal.read(), ["close", "drop"]);
     assert!(elsewhere.open_session(&config(SIM), &ticket).is_ok());
+}
+
+#[test]
+fn a_reserved_device_stays_with_its_run_between_the_sessions_of_its_workers() {
+    let rig = rig();
+    let (run, worker, other) = (rig.other_process(), &rig.manager, rig.other_process());
+    let main = Owner::default();
+    let reserve = |manager: &SessionManager, id: &str| manager.reserve_device(Platform::Ios, id, &main).map_err(|failure| failure.code);
+    reserve(&run, SIM).unwrap();
+    for _ in 0..2 {
+        let session = rig.open(SIM).unwrap();
+        worker.close_session(&session, &rig.ticket(Some(&session))).unwrap();
+        assert_eq!(reserve(&other, &SIM.to_lowercase()), Err(DriverErrorCode::DeviceBusy), "no matter the case of the UDID");
+    }
+    // The run ends while a worker of it does not.
+    let orphan = rig.open(SIM).unwrap();
+    run.release_device(Platform::Ios, SIM);
+    assert_eq!(reserve(&other, SIM), Err(DriverErrorCode::DeviceBusy));
+    worker.close_session(&orphan, &rig.ticket(Some(&orphan))).unwrap();
+    assert_eq!(reserve(&other, SIM), Ok(()));
+    other.retire(&main);
+    assert_eq!(reserve(&run, SIM), Err(DriverErrorCode::Cancelled), "a caller that ended reserves nothing");
+    assert_eq!(run.reserve_device(Platform::Ios, SIM, &Owner::default()), Ok(()));
+}
+
+#[test]
+fn an_emulator_that_a_run_still_boots_is_no_other_runs_to_reserve() {
+    let rig = rig();
+    let (run, other) = (rig.other_process(), rig.other_process());
+    let reserve = |manager: &SessionManager, id: &str| manager.reserve_device(Platform::Android, id, &Owner::default()).map_err(|failure| failure.code);
+    reserve(&run, AVD).unwrap();
+    assert_eq!(reserve(&other, "emulator-5554"), Err(DriverErrorCode::DeviceBusy));
+    reserve(&run, "emulator-5554").unwrap();
+    run.release_device(Platform::Android, AVD);
+    assert_eq!(reserve(&other, "emulator-5554"), Err(DriverErrorCode::DeviceBusy));
+    assert_eq!(reserve(&other, "emulator-5556"), Ok(()), "an AVD can run more than once");
+}
+
+#[test]
+fn an_open_waits_for_the_session_before_it_to_let_go() {
+    let mut rig = rig();
+    let claim = rig.manager.claim(&config(SIM)).unwrap();
+    Arc::get_mut(&mut rig.manager).unwrap().handoff = LONG;
+    std::thread::scope(|scope| {
+        let (done, opened) = channel();
+        let rig = &rig;
+        scope.spawn(move || done.send(rig.open(SIM)));
+        assert!(opened.recv_timeout(Duration::from_millis(100)).is_err(), "it answered while the device was taken");
+        drop(claim);
+        assert!(opened.recv().unwrap().is_ok());
+    });
+}
+
+#[test]
+fn devices_whose_ids_differ_never_share_a_claim() {
+    let names = ["apksim:demo", "apksim:Demo", "apksim_demo", "10.0.0.5:5555", "10.0.0.5_5555"].map(|id| claim_name(id, Platform::Android, None));
+    // File names on a Mac and on Windows ignore case.
+    let distinct: std::collections::HashSet<_> = names.iter().map(|name| name.to_ascii_lowercase()).collect();
+    assert_eq!(distinct.len(), names.len(), "{names:?}");
 }
 
 #[test]
