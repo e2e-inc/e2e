@@ -232,9 +232,10 @@ function inputMatcher(templates: readonly ParamTemplate[]): (text: string | unde
 
 const MIN_SHOWN_DIGITS = 5;
 
-function cutShortMatcher(templates: readonly ParamTemplate[]): (text: string) => boolean {
+function cutShortMatcher({ templates, params, instruction }: StepInputs): (text: string) => boolean {
   const fold = (text: string) => text.normalize('NFC').toLowerCase();
   const joins = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
+  const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...literalLeaves(params, templates).map(({ value }) => value)].map(fold);
   const forms = spellings(templates).flatMap(({ text }) => {
     const form = fold(text);
     const number = /\d{6,}/u.exec(form);
@@ -246,7 +247,9 @@ function cutShortMatcher(templates: readonly ParamTemplate[]): (text: string) =>
       for (let at = literal.indexOf(shown); at !== -1; at = literal.indexOf(shown, at + 1)) {
         let end = shown.length;
         while (end < form.length && literal[at + end] === form[end]) end += 1;
-        if (!joins(literal[at - 1]) && !joins(literal[at + end])) return true;
+        const echo = literal.slice(at, at + end).trimEnd();
+        const cut = !joins(literal[at - 1]) && !joins(literal[at + echo.length]);
+        if (cut && !named.some((fixed) => hasWord(fixed, echo))) return true;
       }
       return false;
     });
@@ -296,13 +299,13 @@ export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: Rea
   });
   const allowed = spellings(echoes);
   const mentionsInput = inputMatcher(templates);
-  const cutsInputShort = cutShortMatcher(templates);
+  const cutsInputShort = cutShortMatcher(inputs);
   let cutShort = false;
   const result = mapResult(trace, (text, byRoute = false) => {
     const segments = templateSegments(text, allowed);
     const literals = segments.filter((segment) => segment.literal);
     if (literals.some((segment) => mentionsInput(segment.text))) return undefined;
-    cutShort ||= !byRoute && literals.some((segment) => cutsInputShort(segment.text));
+    cutShort ||= !byRoute && literals.length === segments.length && literals.some((segment) => cutsInputShort(segment.text));
     return cutShort ? undefined : segments.map((segment) => segment.text).join('');
   }, true);
   if (result !== undefined) return { trace: result };

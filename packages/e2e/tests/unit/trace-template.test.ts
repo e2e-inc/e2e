@@ -276,13 +276,19 @@ describe('templateTrace and expandTrace', () => {
     const company = 'E2E 2026 Co 1766530000001';
     const visited = { actions: trace(company).actions.map((action) => ({ ...action, onPath: '/drafts/e2e-2026-co-1766530' })) };
     expect(records(company, status('Created E2E 2026 Co 17665…'))).toBeUndefined();
-    expect(records('INV-1766530000001-A', status('Paid INV-1766530000001 today'))).toBeUndefined();
+    expect(records('E2E 1766530000001 Company', status('E2E 1766530000001 was created'))).toBeUndefined();
     expect(records(company, visited)).toBeUndefined();
     expect(records(company, status('Created E2E 2026 Co 1766…'))).toBeDefined();
-    for (const [copy, source] of [['INV-20261226-0002', 'INV-20261226-0001'], ['INV-20261226-X7K2', 'INV-20261226-A1B2']] as const) {
-      expect(records(copy, status(`Copied ${source} to ${copy}`)), source).toBeDefined();
+    for (const [value, sibling] of [['INV-20261226-0002', 'INV-20261226-0001'], ['INV-20261226-X7K2', 'INV-20261226-A1B2']] as const) {
+      expect(records(value, status(`Copied from ${sibling}`)), sibling).toBeDefined();
     }
     expect(records('1766530000001', status('Invoice 8817665'))).toBeDefined();
+    const copy = 'INV-20261226-0001-copy-x7k2';
+    expect(records(copy, status(`Copied INV-20261226-0001 to ${copy}`))).toBeDefined();
+    for (const named of [{ params: { name: copy, source: 'INV-20261226-0001' } }, { instruction: 'Copy INV-20261226-0001 as {name}' }]) {
+      const sourced = templateTrace({ ...trace(copy), ...status('Copied from INV-20261226-0001') }, { ...inputs(copy), ...named }, new Map());
+      expect(sourced.trace, JSON.stringify(named)).toBeDefined();
+    }
     expect(records(company, { endPath: '/companies/e2e-2026-co-1766530' })).toBeDefined();
   });
 
