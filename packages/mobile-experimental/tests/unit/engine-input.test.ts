@@ -2449,16 +2449,17 @@ describe('a covered target', () => {
   });
 
   it.each([
-    ['fills an Android field that is under the keyboard once it has the focus', 'fill', true, ['fill']],
-    ['does not fill an Android field that is under the keyboard without the focus', 'fill', false, []],
-    ['does not tap an Android field that is under the keyboard with the focus', 'tap', true, []],
-  ] as const)('%s', async (_name, kind, focused, sent) => {
+    ['fills an Android field that is under the keyboard once it has the focus', 'fill', true, 0, ['fill']],
+    ['does not fill an Android field that is under the keyboard without the focus', 'fill', false, 0, []],
+    ['does not tap an Android field that is under the keyboard with the focus', 'tap', true, 0, []],
+    ['does not fill an Android field that something else covers with the focus', 'fill', true, 4_000, []],
+  ] as const)('%s', async (_name, kind, focused, keyboardTop, sent) => {
     const h = harness({ platform: 'android', transition: 0 });
     await openHandle(h);
     h.fake.respond('snapshot', () => ({
       ...SETTINGS_SNAPSHOT,
       nodes: covering('Search').map((node) => (node.label === 'Search' ? { ...node, focused } : node)),
-      keyboard: { state: 'visible', frame: { x: 0, y: 0, width: 5_000, height: 5_000 } },
+      keyboard: { state: 'visible', frame: { x: 0, y: keyboardTop, width: 5_000, height: 5_000 } },
     }));
     const search = await located(h, SEARCH);
     const outcome = await h.handle.perform!(search.ref, kind === 'fill' ? { kind, value: 'blue', sensitive: false } : { kind }, test()).then(() => 'done', (error: EngineError) => error.code);

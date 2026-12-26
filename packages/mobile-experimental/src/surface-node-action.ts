@@ -289,7 +289,7 @@ export class NodeAction {
     }
     if (aim.blocked === 'scrolled away') throw notActionable(`node ${entry.id} is off screen; scroll it into view first. Nothing was sent.`);
     if (aim.blocked === 'off screen') throw coveredRefusal(`node ${entry.id} is off screen, and nothing it is in scrolls it into view. Nothing was sent.`);
-    if (aim.blocked !== undefined && filling && options.platform === 'android' && found.node.states?.focused === true) return aim;
+    if (aim.blocked === 'under the keyboard' && filling && options.platform === 'android' && found.node.states?.focused === true) return aim;
     if (aim.blocked === 'under the keyboard') throw coveredRefusal(underKeyboard(`node ${entry.id}`));
     if (aim.blocked === 'covered') throw coveredRefusal(`node ${entry.id} is covered where a tap would land, or scrolled out of view. Nothing was sent.`);
     return aim;
