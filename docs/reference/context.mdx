@@ -73,7 +73,9 @@ await app.open();
 ```
 
 - `get` and `set` work on web and on [supported mobile devices](/reference/mobile#session-storage).
-  On local Android devices, `get` stops the app. In a [persistent web context](/reference/web#recovering-a-cdp-transport)
+  On local Android devices, `get` stops the app. On local iOS simulators, it
+  [sends an app in front to the background](/reference/mobile#session-storage)
+  and brings it back. In a [persistent web context](/reference/web#recovering-a-cdp-transport)
   or on an unsupported target, they fail with `UNSUPPORTED_CAPABILITY`.
 - On a local iOS simulator, `clear` also empties the app's
   [App Groups](/reference/mobile#app). Other apps that share a group lose that
