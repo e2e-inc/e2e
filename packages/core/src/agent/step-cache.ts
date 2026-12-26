@@ -1,4 +1,4 @@
-import { alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
+import { alertDigest, bindRowChecks, checkFailure, checksHold, readChecks, type ReplayCheck, type RowTap, titleHolds, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
@@ -703,7 +703,7 @@ export class StepTraceSession {
     });
     if (trace === undefined) return noChange('the checks cannot verify the final action');
     if (trace.startPath === undefined && !opensWithNavigate(trace)) return 'skipped';
-    const { trace: templated, detail } = templateTrace(trace, this.options, redactNodesAgain(this.startNodes, this.redaction));
+    const { trace: templated, detail } = templateTrace(trace, this.options, redactNodesAgain(this.startNodes, this.redaction), endNodes);
     if (templated === undefined) return this.skipBinding(detail);
     this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, step: this.options.step, prompt: this.prompt, redact: this.options.redact });
     return 'staged';
@@ -784,13 +784,7 @@ function destinationMatches(trace: Destination, live: string | undefined, nodes?
   if (trace.stayOn !== undefined) return live === trace.stayOn;
   if (sameRoute(recorded, live)) return true;
   if (trace.startPath === recorded) return false;
-  const split = recorded.indexOf(' / ');
-  if (split <= 0 || !/^[\w.-]+$/u.test(recorded.slice(0, split)) || !live.startsWith(recorded.slice(0, split + 3))) return false;
-  const title = live.slice(split + 3);
-  return trace.verify.some((check) =>
-    check.check === 'pattern' && check.expected?.includes('{integer}') &&
-    matchesPattern(check.expected, recorded.slice(split + 3)) && matchesPattern(check.expected, title) &&
-    (!nodes || checksHold([{ ...check, check: 'exact', expected: title }], [...nodes.values()])));
+  return titleHolds(trace.verify, recorded, live, nodes && [...nodes.values()]);
 }
 
 function targetedAlert(screen: SemanticScreen, target?: TraceTargetDescriptor) {

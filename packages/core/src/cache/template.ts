@@ -1,4 +1,4 @@
-import { readChecks } from './checks.ts';
+import { readChecks, titleHolds } from './checks.ts';
 import { sameRoute } from './route.ts';
 import { withinParts } from '../agent/container-label.ts';
 import { hasWord } from '../agent/reading.ts';
@@ -306,7 +306,7 @@ function mapResult(trace: ActionTrace, map: (text: string, byRoute?: boolean) =>
   return { ...trace, actions, verify, ...(endPath === undefined ? {} : { endPath }) };
 }
 
-export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: ReadonlyMap<string, RedactedNode>): BindingResult {
+export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: ReadonlyMap<string, RedactedNode>, end: ReadonlyMap<string, RedactedNode> = new Map()): BindingResult {
   const detail = bindingFailure(trace, inputs);
   if (detail !== undefined) return { detail };
   if (JSON.stringify(trace).includes(PLACEHOLDER_PREFIX)) return { detail: 'The recording contains a reserved placeholder.' };
@@ -330,7 +330,8 @@ export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: Rea
     if (literals.some((segment) => mentionsInput(segment.text))) return undefined;
     const whole = new Set(segments.flatMap((segment) => segment.pointer ?? []));
     const shown = segments.map((segment) => segment.raw ?? segment.text);
-    cutShort ||= segments.some((segment, at) => segment.literal && cutsInputShort(segment.text, whole, byRoute ? comparedByRoute(shown, at) : undefined));
+    const titled = byRoute && titleHolds(trace.verify, text, text, [...end.values()]);
+    cutShort ||= !titled && segments.some((segment, at) => segment.literal && cutsInputShort(segment.text, whole, byRoute ? comparedByRoute(shown, at) : undefined));
     return cutShort ? undefined : segments.map((segment) => segment.text).join('');
   }, true);
   if (result !== undefined) return { trace: result };

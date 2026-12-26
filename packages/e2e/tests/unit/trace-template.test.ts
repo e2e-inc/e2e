@@ -303,9 +303,14 @@ describe('templateTrace and expandTrace', () => {
     for (const [value, endPath] of [['zip90210/report-1766530000001/page-2.html', '/v1/Pages/zip90210/report-1766530000001/page-2'], ['Co 1766530000001', '/c/Co%2017665'], [shot, '/f/run-20261226/shot.1766']] as const) {
       expect(records(value, { endPath }), endPath).toBeDefined();
     }
-    for (const [value, endPath] of [[company, 'com.example.app / E2E 2026 Co 17665…'], ['report-20261226.0002.csv', '/files/report-20261226.00'], [shot, '/f/run-20261226/shot.17665']] as const) {
+    const title = 'com.example.app / E2E 2026 Co 17665…';
+    for (const [value, endPath] of [[company, title], ['report-20261226.0002.csv', '/files/report-20261226.00'], [shot, '/f/run-20261226/shot.17665']] as const) {
       expect(records(value, { endPath }), endPath).toBeUndefined();
     }
+    const heading = redacted({ ref: { id: 'h', revision: 'r' }, role: 'heading', text: 'E2E 2026 Co 17665…' });
+    const read = { ...trace(company), endPath: title, verify: [{ role: 'heading', check: 'pattern', expected: 'E2E 2026 Co {integer}…' }] } satisfies ActionTrace;
+    const typedThere = { ...read, actions: read.actions.map((action) => ({ ...action, onPath: title })) };
+    expect(templateTrace(typedThere, inputs(company), new Map(), new Map([['h', heading]])).trace).toBeUndefined();
     const page = 'qa.1766530000001/index.html';
     expect(templateTrace({ ...trace(page), actions: fills, endPath: `/files/${page}` }, both(page, 'qa.1766530000001 homepage'), new Map()).trace).toBeDefined();
   });
