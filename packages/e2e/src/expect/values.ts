@@ -1,4 +1,5 @@
 import { types } from 'node:util';
+import type { Tester } from '@vitest/expect';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { currentAttempt } from './attempt.ts';
 import { errorMessage, hasCallerCause, TestError } from '@e2e-dev/core/lib/internal/errors';
@@ -28,6 +29,32 @@ function keylessEquality(actual: unknown, expected: unknown): boolean | undefine
   const { equals, iterableEquality } = vitestExpect();
   if (types.isRegExp(expected) || expected instanceof URL) return equals(actual, expected);
   return isKeylessValue(expected) ? equals(actual, expected, [iterableEquality, arrayBufferEquality]) : undefined;
+}
+
+function enumerableSymbols(value: unknown): symbol[] {
+  if (typeof value !== 'object' || value === null) return [];
+  if (Array.isArray(value) || isError(value) || types.isDate(value)) return [];
+  return Object.getOwnPropertySymbols(value).filter((key) => Object.prototype.propertyIsEnumerable.call(value, key));
+}
+
+function symbolSubsetEquality(): Tester {
+  const open = new Map<object, Set<object>>();
+  return (actual: unknown, expected: unknown, testers: Tester[]): boolean | undefined => {
+    const keys = enumerableSymbols(expected);
+    if (keys.length === 0) return undefined;
+    if (typeof actual !== 'object' || actual === null) return false;
+    const subset = expected as object;
+    const actuals = open.get(subset) ?? new Set<object>();
+    if (actuals.has(actual)) return undefined;
+    const { equals } = vitestExpect();
+    open.set(subset, actuals.add(actual));
+    try {
+      return keys.every((key) => key in actual && equals(Reflect.get(actual, key), Reflect.get(subset, key), testers)) ? undefined : false;
+    } finally {
+      actuals.delete(actual);
+      if (actuals.size === 0) open.delete(subset);
+    }
+  };
 }
 
 function isKeylessValue(value: unknown): boolean {
@@ -135,7 +162,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     }
     const { equals, iterableEquality, subsetEquality } = vitestExpect();
     this.check(
-      equals(actual, expected, [collectionEquality, iterableEquality, arrayBufferEquality, keylessEquality, subsetEquality]),
+      equals(actual, expected, [collectionEquality, iterableEquality, arrayBufferEquality, keylessEquality, symbolSubsetEquality(), subsetEquality]),
       () => `expected ${format(actual)} to match object ${format(expected)}`,
       () => `expected ${format(actual)} not to match object ${format(expected)}`,
     );

@@ -233,6 +233,22 @@ describe('value matchers', () => {
     e2eExpect({ href: 'https://shop.test/cart' }).not.toMatchObject({ href: new URL('https://shop.test/cart') });
   });
 
+  it('toMatchObject compares symbol-keyed properties of expected, as toEqual does', () => {
+    const role = Symbol('role');
+    e2eExpect({ [role]: 'admin', name: 'Ada' }).toMatchObject({ [role]: 'admin' });
+    e2eExpect({ [role]: 'admin' }).not.toMatchObject({ [role]: 'guest' });
+    e2eExpect({}).not.toMatchObject({ [role]: 'guest' });
+    e2eExpect({ user: { [role]: { level: 1, scope: 'all' } } }).toMatchObject({ user: { [role]: { level: 1 } } });
+    e2eExpect({ user: { [role]: { level: 1 } } }).not.toMatchObject({ user: { [role]: { level: 2 } } });
+    e2eExpect({ [role]: 'admin' }).toMatchObject(Object.defineProperty({}, role, { value: 'guest', enumerable: false }));
+    const loop: Record<symbol, unknown> = {};
+    loop[role] = loop;
+    const other: Record<symbol, unknown> = {};
+    other[role] = other;
+    e2eExpect(loop).toMatchObject(other);
+    e2eExpect({ [role]: {} }).not.toMatchObject(other);
+  });
+
   it('toMatchObject compares a keyless Date, boxed number or boolean, URLSearchParams, Headers, FormData, ArrayBuffer or DataView as toEqual does', () => {
     const form = (name: string): FormData => { const data = new FormData(); data.set('name', name); return data; };
     const pairs: [same: () => object, other: object][] = [
