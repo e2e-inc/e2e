@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { LocatorExpression, SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
 import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
-import { isScrolledAway, isWithin, keyboardBand, mayTakeText, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
+import { isScrolledAway, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
 import { centreOf, contains, sameRect } from './support.ts';
 import type { NodeTarget, Point, RawSnapshot, Rect } from './wire.ts';
@@ -242,6 +242,8 @@ function depthBelow(entry: ProjectedNode, ancestor: ProjectedNode): number {
 }
 
 function controlOf(entry: ProjectedNode, index: readonly ProjectedNode[]): ProjectedNode {
+  const trigger = menuTriggerOf(entry, index);
+  if (trigger !== undefined) return trigger;
   const { role } = entry.node;
   if (role !== 'switch' && role !== 'checkbox') return entry;
   let control = entry;

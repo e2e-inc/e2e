@@ -462,6 +462,27 @@ describe('deterministic actions', () => {
     expect(h.fake.calls.filter((call) => call.method === 'tap')).toHaveLength(2);
   });
 
+  it('finds a SwiftUI list menu as one button and taps the narrower trigger inside it', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    const trigger = { x: 32, y: 144, width: 87, height: 20 };
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        SETTINGS_NODES[0]!,
+        { depth: 1, role: 'Cell', rect: { x: 16, y: 128, width: 370, height: 52 } },
+        { depth: 2, role: 'PopUpButton', label: 'List actions', identifier: 'list-actions', rect: { x: 16, y: 128, width: 370, height: 52 } },
+        { depth: 3, role: 'Button', rect: trigger },
+        { depth: 4, role: 'StaticText', label: 'List actions', rect: trigger },
+      ],
+    }));
+    const buttons = await h.handle.locate!({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } }, test());
+    expect(buttons.map(({ name }) => name)).toEqual(['List actions']);
+
+    await h.handle.perform!(buttons[0]!.ref, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('tap')).toMatchObject({ point: { x: 75.5, y: 154 }, target: { role: 'Button', rect: trigger } });
+  });
+
   it('reports a scroll as possibly committed when the driver runs out of time in the read after its drag', async () => {
     const h = harness({ transition: 0 });
     await openHandle(h);
