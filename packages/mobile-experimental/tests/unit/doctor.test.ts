@@ -296,6 +296,23 @@ describe('doctor', () => {
       message: fallbackDir,
     });
   });
+
+  it('warns that the app was not checked when plutil does not answer for one of its keys', async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
+    const appDir = writeAppBundle(dir, 'SwiftUI.app', { ...infoPlist('dev.e2e.examples.swiftui', ['iPhoneSimulator']), CFBundleDisplayName: 'With-SwiftUI', CFBundleName: 'HelloApp' });
+    const h = doctorHarness({ appPath: 'SwiftUI.app', bundleId: 'with-swiftui' }, {
+      ...plutil,
+      execText: async (file, args, options) => {
+        if (args.includes('CFBundleDisplayName')) throw new Error('timed out');
+        return plutil.execText(file, args, options);
+      },
+    });
+    expect((await h.engine.doctor!(info(h, dir)))[0]).toEqual({
+      id: 'app-path',
+      status: 'warn',
+      message: `app.appPath ${appDir} was not checked against the target: plutil could not read its Info.plist (timed out)`,
+    });
+  });
 });
 
 type InfoPlist = Readonly<Record<string, string | readonly string[]>>;

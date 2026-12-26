@@ -112,14 +112,9 @@ async function readAppInfo(app: string, runner: StateCommandRunner, signal: Abor
   if (runner.hostPlatform !== 'darwin') return { bundleId: undefined, displayName: undefined, bundleName: undefined, platforms: undefined };
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(PLIST_MS)]);
   const read = async (key: string, format: 'raw' | 'json'): Promise<string | undefined> => {
-    try {
-      const { exitCode, stdout } = await runner.execText('/usr/bin/plutil', ['-extract', key, format, ...(format === 'raw' ? ['-expect', 'string'] : []), '-o', '-', '--', path.join(app, 'Info.plist')], { env: process.env, signal: bounded });
-      const text = stdout.replace(/\n$/, '');
-      return exitCode === 0 && text !== '' ? text : undefined;
-    } catch (cause) {
-      if (signal.aborted) throw cause;
-      return undefined;
-    }
+    const { exitCode, stdout } = await runner.execText('/usr/bin/plutil', ['-extract', key, format, ...(format === 'raw' ? ['-expect', 'string'] : []), '-o', '-', '--', path.join(app, 'Info.plist')], { env: process.env, signal: bounded });
+    const text = stdout.replace(/\n$/, '');
+    return exitCode === 0 && text !== '' ? text : undefined;
   };
   const [bundleId, displayName, bundleName, platforms] = await Promise.all([
     read('CFBundleIdentifier', 'raw'),
@@ -147,7 +142,13 @@ async function buildCheck(
     return answer('does not exist; build the app or fix the path');
   }
   if (platform !== 'ios' || !build.toLowerCase().endsWith('.app')) return answer(undefined);
-  const info = await readAppInfo(build, runner, signal);
+  let info: AppInfo;
+  try {
+    info = await readAppInfo(build, runner, signal);
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    return [{ id: 'app-path', status: 'warn', message: `app.appPath ${build} was not checked against the target: plutil could not read its Info.plist (${message(cause)})` }];
+  }
   return answer(sdkProblem(info, kinds) ?? nameProblem(info, app.bundleId?.trim()));
 }
 
