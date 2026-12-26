@@ -269,7 +269,7 @@ impl Accessibility {
             whole.list.push(element);
             let Some(reference) = is_remote.then(|| remotes.next()).flatten() else { continue };
             let Some(mut inner) = self.tree(&reference, max_children, call)? else {
-                whole.truncated = true;
+                whole.truncated |= !process_name(process_of(&reference)?).is_some_and(|name| draws_drags(&name));
                 continue;
             };
             // WebKit reports where its elements are on the screen, but only from its second answer on: in the first, the page
@@ -366,10 +366,12 @@ fn is_remote(element: &Element) -> bool {
 }
 
 fn app(element: Id) -> Outcome<App> {
-    guard("reading an app's process id", || {
-        let pid = unsafe { msg_send![&*element, pid] };
-        Ok(App { element, pid })
-    })
+    let pid = process_of(&element)?;
+    Ok(App { element, pid })
+}
+
+fn process_of(element: &AnyObject) -> Outcome<i32> {
+    guard("reading an element's process id", || Ok(unsafe { msg_send![element, pid] }))
 }
 
 fn whole(value: &AnyObject) -> i64 {
@@ -427,6 +429,11 @@ fn element(attributes: &Dict, depth: u32) -> Element {
     }
 }
 
+/// Whether a process draws what is being dragged. SpringBoard gives it the whole screen at all times, and it has no elements.
+fn draws_drags(process: &str) -> bool {
+    process == "druid"
+}
+
 /// Whether a process draws a part of the Dock. iPadOS names it as the app in front of the home screen, and its tree is empty.
 fn serves_the_dock(process: &str) -> bool {
     process == "DockFolderViewService"
@@ -458,6 +465,12 @@ mod tests {
     fn only_the_service_of_the_dock_gives_way_to_the_home_screen() {
         assert!(serves_the_dock("DockFolderViewService"));
         assert!(!["SpringBoard", "Preferences", "SafariViewService"].into_iter().any(serves_the_dock));
+    }
+
+    #[test]
+    fn only_the_layer_of_a_drag_may_have_no_tree() {
+        assert!(draws_drags("druid"));
+        assert!(!["com.apple.WebKit.WebContent", "WidgetRenderer_Default"].into_iter().any(draws_drags));
     }
 
     #[test]
