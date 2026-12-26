@@ -2567,7 +2567,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       try {
         await dispatch((client) => input.send(() => client.command.keyboard({ action: 'dismiss' })));
       } catch (error) {
-        if (input.hasSent || !(error instanceof EngineError && error.code === 'UNSUPPORTED_CAPABILITY')) throw error;
+        if (!(error instanceof EngineError && error.code === 'UNSUPPORTED_CAPABILITY')) throw error;
+        if (input.hasSent && this.options.platform !== 'android') throw error;
         await this.dismissKeyboardByGesture(signal, input, dispatch);
       }
     } catch (error) {

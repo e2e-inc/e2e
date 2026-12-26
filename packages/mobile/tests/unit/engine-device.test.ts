@@ -373,6 +373,19 @@ describe('context device members', () => {
       expect((await h.handle.locate!(byText('Suggestion'), operation()))[0]?.states?.hidden).toBeUndefined();
     });
 
+    it('falls back to a swipe when the Android keyboard stays open after both Escape attempts', async () => {
+      const h = harness({ platform: 'android' });
+      await openHandle(h);
+      h.fake.respond('command.keyboard', () => {
+        throw new AppError('UNSUPPORTED_OPERATION', 'Android keyboard dismiss is unavailable for the current IME without back navigation.', {
+          dispatched: 'unknown', attempts: 2,
+        });
+      });
+      captures(h, [KEYBOARD_UP, KEYBOARD_GONE]);
+      await keyboardOn(h.handle).dismiss();
+      expect(h.fake.methods().filter(method => method === 'interactions.swipe')).toHaveLength(1);
+    });
+
     it('drags from the point nearest the centre that no control covers, and stops once the keyboard is gone', async () => {
       const h = harness();
       await openHandle(h);
