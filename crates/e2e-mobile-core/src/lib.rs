@@ -16,9 +16,11 @@ mod driver;
 mod facing;
 #[cfg(unix)]
 mod frames;
+#[cfg(target_os = "macos")]
 mod ios_sim;
 #[cfg(target_os = "macos")]
 mod ios_tree;
+#[cfg(target_os = "macos")]
 mod ios_xctest;
 mod settle;
 pub mod types;

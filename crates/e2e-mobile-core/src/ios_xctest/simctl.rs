@@ -53,15 +53,6 @@ fn find_in(listed: &serde_json::Value, udid: &str) -> Option<DeviceInfo> {
     })
 }
 
-/// Boots a simulator, and returns once it can start apps.
-pub fn boot(udid: &str, call: &Call) -> Outcome<DeviceInfo> {
-    let device = find(udid, call)?;
-    if !device.booted {
-        act(&["bootstatus", udid, "-b"], call)?;
-    }
-    Ok(DeviceInfo { booted: true, ..device })
-}
-
 /// The folder an app is installed in, or keeps its data in; `None` when it is not installed.
 pub fn container(udid: &str, bundle_id: &str, kind: &str, call: &Call) -> Outcome<Option<PathBuf>> {
     let output = tool::run(&mut simctl(&["get_app_container", udid, bundle_id, kind])?, call)?;

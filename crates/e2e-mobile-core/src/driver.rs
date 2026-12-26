@@ -1,8 +1,10 @@
 //! What a backend implements, and the sessions the engine opens on one.
 
+use crate::android;
 use crate::call::{Call, CancelToken};
 use crate::types::*;
-use crate::{android, ios_sim, ios_xctest};
+#[cfg(target_os = "macos")]
+use crate::{ios_sim, ios_xctest};
 use std::any::Any;
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
@@ -159,11 +161,40 @@ pub struct Backends {
 impl Default for Backends {
     fn default() -> Self {
         Self {
+            #[cfg(target_os = "macos")]
             ios_sim: Box::new(ios_sim::IosSim::default()),
+            #[cfg(target_os = "macos")]
             ios_xctest: Box::new(ios_xctest::IosXctest::default()),
+            #[cfg(not(target_os = "macos"))]
+            ios_sim: Box::new(NeedsMac("iOS simulators run on a Mac only")),
+            #[cfg(not(target_os = "macos"))]
+            ios_xctest: Box::new(NeedsMac("iPhones are driven from a Mac only, since Xcode runs nowhere else")),
             android: Box::new(android::Android::default()),
             apksim: Box::new(android::Apksim::default()),
         }
+    }
+}
+
+/// Stands in for a backend that needs a Mac, and says so.
+#[cfg(not(target_os = "macos"))]
+struct NeedsMac(&'static str);
+
+#[cfg(not(target_os = "macos"))]
+impl MobileBackend for NeedsMac {
+    fn list_devices(&self, _: &Call) -> Outcome<DeviceList> {
+        Err(DriverFailure::unsupported(self.0))
+    }
+
+    fn boot(&self, _: &str, _: &Call) -> Outcome<DeviceInfo> {
+        Err(DriverFailure::unsupported(self.0))
+    }
+
+    fn open(&self, _: &DeviceSessionConfig, _: &Claim, _: &Call) -> Outcome<OpenedSession> {
+        Err(DriverFailure::unsupported(self.0))
+    }
+
+    fn doctor(&self, _: Option<&str>, _: &Call) -> Outcome<Vec<DoctorCheck>> {
+        Err(DriverFailure::unsupported(self.0))
     }
 }
 
@@ -185,10 +216,16 @@ fn backends_of(platform: Platform) -> &'static [DeviceBackend] {
     }
 }
 
+/// A simulator's id is a UUID, and a phone's never is.
+pub(crate) fn is_simulator(udid: &str) -> bool {
+    let parts: Vec<usize> = udid.split('-').map(str::len).collect();
+    parts == [8, 4, 4, 4, 12] && udid.chars().all(|char| char.is_ascii_hexdigit() || char == '-')
+}
+
 /// The backend that a device of this id opens on, by the id alone: a simulator whose runtime is gone is still no phone.
 fn backend_of(platform: Platform, device_id: &str) -> DeviceBackend {
     match platform {
-        Platform::Ios if ios_sim::is_simulator(device_id) => DeviceBackend::IosSim,
+        Platform::Ios if is_simulator(device_id) => DeviceBackend::IosSim,
         Platform::Ios => DeviceBackend::IosXctest,
         Platform::Android if android::is_apksim(device_id) => DeviceBackend::Apksim,
         Platform::Android => DeviceBackend::Android,

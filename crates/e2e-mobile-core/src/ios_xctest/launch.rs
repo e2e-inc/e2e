@@ -71,7 +71,7 @@ pub struct Running {
 
 impl Place {
     pub fn new(udid: &str, keys: &impl Keys) -> Outcome<Self> {
-        if crate::ios_sim::is_simulator(udid) {
+        if crate::driver::is_simulator(udid) {
             return Ok(Self { udid: udid.into(), signing: None });
         }
         if udid.is_empty() || !udid.chars().all(|char| char.is_ascii_alphanumeric() || char == '-') {
@@ -167,8 +167,8 @@ impl Launcher {
                 .with_hint(format!("boot it: xcrun simctl boot {udid}")));
         }
         self.install_on_simulator(udid, artifact, call)?;
-        let link = Link { route: Route::Tcp { host: "127.0.0.1".into(), port: free_port()? }, token: token()? };
-        let Route::Tcp { port, .. } = &link.route else { return Err(DriverFailure::engine("a simulator is on this Mac")) };
+        let port = free_port()?;
+        let link = Link { route: Route::Tcp { host: "127.0.0.1".into(), port }, token: token()? };
         let platform = tool::developer_dir().join("Platforms/iPhoneSimulator.platform/Developer");
         let platform = platform.display();
         // It is under the simulator's own data folder.
@@ -177,7 +177,7 @@ impl Launcher {
         launch.args([format!("--stdout={log}"), format!("--stderr={log}")]).args([udid, &artifact.bundle_id]);
         launch.env("SIMCTL_CHILD_DYLD_FRAMEWORK_PATH", format!("{platform}/Library/Frameworks:{platform}/Library/PrivateFrameworks"));
         launch.env("SIMCTL_CHILD_DYLD_LIBRARY_PATH", format!("{platform}/usr/lib"));
-        for (name, value) in environment(*port, &link.token, false) {
+        for (name, value) in environment(port, &link.token, false) {
             launch.env(format!("SIMCTL_CHILD_{name}"), value);
         }
         let running = (|| {
