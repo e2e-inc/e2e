@@ -1,6 +1,6 @@
 //! The Android virtual devices of this machine: which there are, and how one is booted.
 
-use super::adb::{Server, quiet, sdk_tool};
+use super::adb::{Device, Server, quiet, sdk_tool};
 use super::console::{Console, port_of};
 use super::describe;
 use crate::call::Call;
@@ -20,6 +20,9 @@ const POLL: Duration = Duration::from_millis(250);
 
 /// How long to wait for word from the ADB server before looking whether the emulator itself still runs.
 const LOOK: Duration = Duration::from_secs(1);
+
+/// How long the lock screen of an emulator that just booted may take to leave.
+const LOCK_LEAVES: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Avd {
@@ -132,11 +135,35 @@ fn boot_on(server: &Server, avd: &str, port: u16, options: &[&str], call: &Call)
     let serial = format!("emulator-{port}");
     let booted = wait_until_booted(server, &serial, Some((&mut child, &log)), call);
     match booted {
-        Ok(_) => drop(reap(child)),
+        Ok(_) => {
+            drop(reap(child));
+            // The boot worked, and an app that is opened on a lock screen fails with a reason of its own.
+            let _ = server.device(&serial, call).and_then(|device| leave_lock_screen(&device, call));
+        }
         Err(_) => end(&mut child, avd, port, call),
     }
     let _ = std::fs::remove_file(&log);
     booted
+}
+
+/// Android starts on its lock screen, which no app opens over. A new virtual device has one that only takes a swipe, and one
+/// with a credential is left to its owner.
+fn leave_lock_screen(device: &Device, call: &Call) -> Outcome<bool> {
+    let left = call.until(LOCK_LEAVES, POLL, || {
+        let policy = device.shell("dumpsys window policy", call)?.text();
+        let keyguard = policy.split_once("KeyguardServiceDelegate").map_or("", |(_, keyguard)| keyguard);
+        let says = |flag: &str| keyguard.split_whitespace().find_map(|word| word.strip_prefix(flag)?.strip_prefix('=')) == Some("true");
+        if !says("showing") {
+            return Ok(Some(true));
+        }
+        if says("secure") {
+            return Ok(Some(false));
+        }
+        // Android drops one that comes while the display still turns on, so each look that finds the lock sends another.
+        device.cmd(&["window", "dismiss-keyguard"], call)?;
+        Ok(None)
+    })?;
+    Ok(left.unwrap_or(false))
 }
 
 /// The AVD that the emulator of a serial runs, by its console, which answers long before Android does.
