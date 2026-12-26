@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import type { JSONSchema7, Tool, ToolExecutionOptions, ToolSet } from 'ai';
 import type { z } from 'zod';
 import { loadAiSdk, loadAiSdkIfInstalled, loadedAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
@@ -172,7 +173,7 @@ export function toolContract(
     signature: redact(formatSignature(name, schema)),
     readOnly,
     project,
-    inputSchema: redactSchema(schema, redact) as JSONSchema7,
+    inputSchema: structuredSchema(schema, redact, `the input schema of tool ${JSON.stringify(redact(name))}`),
   };
 }
 
@@ -188,50 +189,286 @@ const SCHEMA_KEYWORDS = new Set([
   'contentEncoding', 'contentMediaType', 'nullable',
 ]);
 const JSON_SCHEMA_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'object', 'array', 'null']);
+const SCHEMA_INDEX = /^(?:0|[1-9]\d*)$/;
 
 function isSchemaTypeToken(value: unknown): boolean {
   if (typeof value === 'string') return JSON_SCHEMA_TYPES.has(value);
-  return Array.isArray(value) && value.every((item) => typeof item === 'string' && JSON_SCHEMA_TYPES.has(item));
+  if (!holdsPlainData(value) || !Array.isArray(value)) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    if (descriptor === undefined) continue;
+    if (typeof descriptor.value !== 'string' || !JSON_SCHEMA_TYPES.has(descriptor.value)) return false;
+  }
+  return true;
 }
 
-function redactSchemaData(value: unknown, redact: (text: string) => string): unknown {
+function schemaCycle(subject: string, cause?: unknown): ConfigurationError {
+  return new ConfigurationError('POLICY_DENIED', `${subject} contains a reference cycle, so it was not sent: remove the cycle`, cause === undefined ? {} : { cause });
+}
+
+function schemaTooDeep(subject: string, cause?: unknown): ConfigurationError {
+  return new ConfigurationError(
+    'POLICY_DENIED',
+    `${subject} is nested too deep to mask secret values, so it was not sent: flatten it, or move the nested part into $defs`,
+    cause === undefined ? {} : { cause },
+  );
+}
+
+function assertPlainSchema(value: unknown, path: WeakSet<object>, subject: string): void {
+  if (typeof value !== 'object' || value === null) return;
+  if (!holdsPlainData(value)) {
+    throw new ConfigurationError('POLICY_DENIED', `${subject} contains a value that is not plain schema data, so it was not sent: use plain JSON Schema objects`);
+  }
+  if (path.has(value)) throw schemaCycle(subject);
+  path.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+      const lengthValue: unknown = descriptors['length']?.value;
+      const length = typeof lengthValue === 'number' ? lengthValue : 0;
+      for (const [key, descriptor] of Object.entries(descriptors)) {
+        if (SCHEMA_INDEX.test(key) && Number(key) < length) assertPlainSchema(descriptor.value, path, subject);
+      }
+      return;
+    }
+    const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+    for (const descriptor of Object.values(descriptors)) {
+      if (descriptor.enumerable === true) assertPlainSchema(descriptor.value, path, subject);
+    }
+  } finally {
+    path.delete(value);
+  }
+}
+
+function structuredSchema(schema: unknown, redact: (text: string) => string, subject: string): JSONSchema7 {
+  const masked = redactSchema(schema, redact, subject);
+  assertPlainSchema(masked, new WeakSet(), subject);
+  return masked as JSONSchema7;
+}
+
+function schemaJsonText(schema: unknown, subject: string): string {
+  try {
+    redactSchema(schema, (text) => text, subject);
+    assertPlainSchema(schema, new WeakSet(), subject);
+    return JSON.stringify(schema, null, 2);
+  } catch (cause) {
+    if (cause instanceof RangeError) throw schemaTooDeep(subject, cause);
+    if (cause instanceof TypeError && cause.message.includes('circular')) throw schemaCycle(subject, cause);
+    throw cause;
+  }
+}
+
+function rewriteSchemaData(
+  value: unknown,
+  redact: (text: string) => string,
+  path: WeakSet<object>,
+  subject: string,
+): unknown {
   if (typeof value === 'string') return redact(value);
   if (typeof value === 'number') {
     const text = String(value);
     const redacted = redact(text);
     return redacted === text ? value : redacted;
   }
-  if (Array.isArray(value)) return value.map((item) => redactSchemaData(item, redact));
-  if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [redact(k), redactSchemaData(v, redact)]));
+  if (!holdsPlainData(value)) return value;
+  if (path.has(value)) throw schemaCycle(subject);
+  path.add(value);
+  try {
+    if (Array.isArray(value)) return rewriteDataArray(value, redact, path, subject);
+    const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+    const next: Record<string, PropertyDescriptor> = Object.create(null) as Record<string, PropertyDescriptor>;
+    let changed = false;
+    for (const [key, descriptor] of Object.entries(descriptors)) {
+      if (descriptor.enumerable !== true) {
+        next[key] = descriptor;
+        continue;
+      }
+      const redactedKey = redact(key);
+      const nextValue = rewriteSchemaData(descriptor.value, redact, path, subject);
+      if (redactedKey === key && Object.is(nextValue, descriptor.value)) {
+        next[key] = descriptor;
+      } else {
+        next[redactedKey] = { ...descriptor, value: nextValue };
+        changed = true;
+      }
+    }
+    if (!changed) return value;
+    return Object.create(Object.getPrototypeOf(value) as object | null, next);
+  } finally {
+    path.delete(value);
   }
-  return value;
 }
 
-export function redactSchema(value: unknown, redact: (text: string) => string): unknown {
-  if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map((item) => redactSchema(item, redact));
-  if (typeof value !== 'object' || value === null) return value;
+function rewriteDataArray(
+  value: unknown[],
+  redact: (text: string) => string,
+  path: WeakSet<object>,
+  subject: string,
+): unknown[] {
+  const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+  const lengthValue: unknown = descriptors['length']?.value;
+  const length = typeof lengthValue === 'number' ? lengthValue : 0;
+  let changed = false;
+  for (const [key, descriptor] of Object.entries(descriptors)) {
+    if (!SCHEMA_INDEX.test(key) || Number(key) >= length) continue;
+    const next = rewriteSchemaData(descriptor.value, redact, path, subject);
+    if (Object.is(next, descriptor.value)) continue;
+    descriptor.value = next;
+    changed = true;
+  }
+  if (!changed) return value;
+  return Object.defineProperties(Object.setPrototypeOf([], Object.getPrototypeOf(value) as object | null), descriptors) as unknown[];
+}
 
-  const entries: [string, unknown][] = [];
-  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    if (key === 'type' && isSchemaTypeToken(child)) {
-      entries.push([key, child]);
-    } else if (SCHEMA_MAPS.has(key) && typeof child === 'object' && child !== null && !Array.isArray(child)) {
-      const mapped = Object.fromEntries(
-        Object.entries(child as Record<string, unknown>).map(([prop, sub]) => [redact(prop), redactSchema(sub, redact)]),
-      );
-      entries.push([key, mapped]);
-    } else if (SCHEMA_VALUES.has(key)) {
-      entries.push([key, redactSchemaData(child, redact)]);
-    } else if (SCHEMA_KEYWORDS.has(key)) {
-      if (typeof child === 'number' && redact(String(child)) !== String(child)) continue;
-      entries.push([key, redactSchema(child, redact)]);
+function rewriteSchemaMap(
+  value: Record<string, unknown>,
+  redact: (text: string) => string,
+  path: WeakSet<object>,
+  subject: string,
+): unknown {
+  if (path.has(value)) throw schemaCycle(subject);
+  path.add(value);
+  try {
+    const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+    const next: Record<string, PropertyDescriptor> = Object.create(null) as Record<string, PropertyDescriptor>;
+    let changed = false;
+    for (const [key, descriptor] of Object.entries(descriptors)) {
+      if (descriptor.enumerable !== true) {
+        next[key] = descriptor;
+        continue;
+      }
+      const redactedKey = redact(key);
+      const nextValue = rewriteSchema(descriptor.value, redact, path, subject);
+      if (redactedKey === key && Object.is(nextValue, descriptor.value)) {
+        next[key] = descriptor;
+      } else {
+        next[redactedKey] = { ...descriptor, value: nextValue };
+        changed = true;
+      }
+    }
+    if (!changed) return value;
+    return Object.create(Object.getPrototypeOf(value) as object | null, next);
+  } finally {
+    path.delete(value);
+  }
+}
+
+function rewriteSchemaObject(
+  value: Record<string, unknown>,
+  redact: (text: string) => string,
+  path: WeakSet<object>,
+  subject: string,
+): unknown {
+  const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+  const next: Record<string, PropertyDescriptor> = Object.create(null) as Record<string, PropertyDescriptor>;
+  let changed = false;
+  const keep = (key: string, descriptor: PropertyDescriptor, nextValue: unknown, keyChanged = false): void => {
+    if (!keyChanged && Object.is(nextValue, descriptor.value)) {
+      next[key] = descriptor;
     } else {
-      entries.push([redact(key), redactSchemaData(child, redact)]);
+      next[key] = { ...descriptor, value: nextValue };
+      changed = true;
+    }
+  };
+  for (const [key, descriptor] of Object.entries(descriptors)) {
+    if (descriptor.enumerable !== true) {
+      next[key] = descriptor;
+      continue;
+    }
+    const child: unknown = descriptor.value;
+    if (key === 'type' && isSchemaTypeToken(child)) {
+      next[key] = descriptor;
+    } else if (SCHEMA_MAPS.has(key) && holdsPlainData(child) && !Array.isArray(child)) {
+      keep(key, descriptor, rewriteSchemaMap(child, redact, path, subject));
+    } else if (SCHEMA_MAPS.has(key) && !holdsPlainData(child)) {
+      next[key] = descriptor;
+    } else if (SCHEMA_VALUES.has(key)) {
+      keep(key, descriptor, rewriteSchemaData(child, redact, path, subject));
+    } else if (SCHEMA_KEYWORDS.has(key)) {
+      if (typeof child === 'number' && redact(String(child)) !== String(child)) {
+        changed = true;
+        continue;
+      }
+      keep(key, descriptor, rewriteSchema(child, redact, path, subject));
+    } else {
+      const redactedKey = redact(key);
+      keep(redactedKey, descriptor, rewriteSchemaData(child, redact, path, subject), redactedKey !== key);
     }
   }
-  return Object.fromEntries(entries);
+  if (!changed) return value;
+  return Object.create(Object.getPrototypeOf(value) as object | null, next);
+}
+
+function rewriteSchema(
+  value: unknown,
+  redact: (text: string) => string,
+  path: WeakSet<object>,
+  subject: string,
+): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (!holdsPlainData(value)) return value;
+  if (path.has(value)) throw schemaCycle(subject);
+  path.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+      const lengthValue: unknown = descriptors['length']?.value;
+      const length = typeof lengthValue === 'number' ? lengthValue : 0;
+      let changed = false;
+      for (const [key, descriptor] of Object.entries(descriptors)) {
+        if (!SCHEMA_INDEX.test(key) || Number(key) >= length) continue;
+        const next = rewriteSchema(descriptor.value, redact, path, subject);
+        if (Object.is(next, descriptor.value)) continue;
+        descriptor.value = next;
+        changed = true;
+      }
+      if (!changed) return value;
+      return Object.defineProperties(Object.setPrototypeOf([], Object.getPrototypeOf(value) as object | null), descriptors);
+    }
+    return rewriteSchemaObject(value, redact, path, subject);
+  } finally {
+    path.delete(value);
+  }
+}
+
+export function redactSchema(value: unknown, redact: (text: string) => string, subject = 'the schema'): unknown {
+  try {
+    return rewriteSchema(value, redact, new WeakSet(), subject);
+  } catch (cause) {
+    if (!(cause instanceof RangeError)) throw cause;
+    throw schemaTooDeep(subject, cause);
+  }
+}
+
+function holdsPlainData(node: unknown): node is Record<string, unknown> | unknown[] {
+  if (typeof node !== 'object' || node === null || types.isProxy(node)) return false;
+  const prototype = Object.getPrototypeOf(node) as object | null;
+  const plain = Array.isArray(node)
+    ? prototype === Array.prototype || isListPrototype(prototype)
+    : prototype === Object.prototype || prototype === null || isObjectPrototype(prototype);
+  return plain && !hasGetter(node) && !writesItsOwnJson(node);
+}
+
+function isObjectPrototype(prototype: object | null): boolean {
+  return prototype !== null && !types.isProxy(prototype) && Object.getPrototypeOf(prototype) === null && holdsNoCode(prototype, '__proto__');
+}
+
+function isListPrototype(prototype: object | null): boolean {
+  if (prototype === null || types.isProxy(prototype) || !Array.isArray(prototype)) return false;
+  return holdsNoCode(prototype) && isObjectPrototype(Object.getPrototypeOf(prototype) as object | null);
+}
+
+function holdsNoCode(prototype: object, accessor?: string): boolean {
+  if (Object.getOwnPropertyDescriptor(prototype, 'toJSON') !== undefined) return false;
+  return Reflect.ownKeys(prototype).every((key) => key === accessor || 'value' in Object.getOwnPropertyDescriptor(prototype, key)!);
+}
+
+function hasGetter(node: object): boolean {
+  return Reflect.ownKeys(node).some((key) => !('value' in Object.getOwnPropertyDescriptor(node, key)!));
+}
+
+function writesItsOwnJson(node: object): boolean {
+  return typeof Object.getOwnPropertyDescriptor(node, 'toJSON')?.value === 'function';
 }
 
 export function describeToolDetail(name: string, tool: ToolSet[string], readOnly: boolean): string {
@@ -240,7 +477,7 @@ export function describeToolDetail(name: string, tool: ToolSet[string], readOnly
     toolDescription(name, tool),
     '',
     'Arguments (JSON Schema):',
-    JSON.stringify(toolJsonSchema(tool), null, 2),
+    schemaJsonText(toolJsonSchema(tool), `the input schema of tool ${JSON.stringify(name)}`),
   ].join('\n');
 }
 
