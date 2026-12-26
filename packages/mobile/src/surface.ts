@@ -1628,17 +1628,21 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return projected;
   }
 
-  private async viewportFor(read: ViewportSize | undefined, signal: AbortSignal, budget: InputBudget): Promise<ViewportSize> {
+  private async viewportFor(read: ViewportSize | undefined, signal: AbortSignal, budget: InputBudget, allowProbe = true): Promise<ViewportSize> {
     if (read !== undefined && this.options.platform === 'android') return read;
     const known = this.knownViewport;
     if (known !== undefined) {
       if (read === undefined) return known;
       if (!sameScreen(read, known)) {
+        if (!allowProbe) return known;
         const probed = await this.probeViewport(signal, budget);
         if (probed !== undefined && !sameScreen(read, probed)) return known;
       }
       this.knownViewport = read;
       return read;
+    }
+    if (!allowProbe) {
+      throw new EngineError('ENGINE_FAILURE', 'the screen snapshot was truncated or sparse and reported no viewport, so the viewport is unknown and was not probed with a screenshot', { retryable: false });
     }
     const probed = await this.probeViewport(signal, budget);
     if (probed === undefined) {
@@ -1669,7 +1673,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async viewport(operation: EngineCall, budget: InputBudget): Promise<ViewportSize> {
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
     const projected = this.project(raw);
-    const { width, height } = this.shownViewport(await this.viewportFor(projected.screen, operation.signal, budget));
+    const { width, height } = this.shownViewport(await this.viewportFor(projected.screen, operation.signal, budget, projected.read.complete));
     return { width, height };
   }
 
@@ -1679,7 +1683,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
-    const viewport = await this.viewportFor(projected.screen, operation.signal, budget);
+    const viewport = await this.viewportFor(projected.screen, operation.signal, budget, projected.read.complete);
     const location = this.locationFor(raw, projected, viewport);
     const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
@@ -2609,12 +2613,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return new Blob([masked.data.slice()], { type: 'image/png' });
   }
 
-  private rawScreenshot(signal: AbortSignal, capture: ScreenshotCapture, budget: InputBudget): Promise<{ data: Uint8Array; density: number | undefined }> {
+  private rawScreenshot(signal: AbortSignal, capture: ScreenshotCapture, budget: InputBudget): Promise<{ data: Uint8Array; density: number | undefined; logical: ViewportSize | undefined }> {
     return this.captureScreenshot(
       signal,
       async (shot, file) => ({
         data: new Uint8Array(readFileSync(shot.path ?? file)),
         density: shot.coordinates?.unit === 'dp' ? shot.coordinates.pixelDensity : undefined,
+        logical: logicalScreenSize(shot),
       }),
       capture,
       budget,
@@ -2644,17 +2649,29 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   private async maskedScreenshot(operation: EngineCall, budget: InputBudget): Promise<{ data: Uint8Array; masked: number }> {
     const projected = this.project(await this.snapshotOrEmpty(operation, false, budget));
+    if (!projected.read.complete) {
+      throw new ConfigurationError('POLICY_DENIED', 'the screen snapshot was truncated or sparse, so a secure field may be missing from it; the screenshot is withheld');
+    }
     const secure = secureBounds(projected);
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
     const shot = await this.rawScreenshot(operation.signal, {}, budget);
+    let viewport = this.knownViewport;
+    if (secure.length > 0 && projected.screen !== undefined && viewport !== undefined && !sameScreen(projected.screen, viewport)) {
+      const corroborated = corroborateViewport(projected.screen, viewport, shot.logical);
+      if (corroborated === undefined) {
+        throw new ConfigurationError('POLICY_DENIED', 'the screenshot doesn\'t corroborate the snapshot viewport or the last established viewport, so the secure fields on it can\'t be placed to mask them; screenshot withheld');
+      }
+      viewport = corroborated;
+      this.knownViewport = viewport;
+    }
     if (secure.length > 0 && densityChanged(projected, shot.density)) {
       throw new EngineError('ENGINE_FAILURE', 'the display density changed between the screen capture and the screenshot, so the secure fields on it can\'t be placed to mask them; screenshot withheld', {
         retryable: false,
       });
     }
-    const masked = await redactSecure(shot.data, secure, this.maskScale(projected, this.knownViewport));
+    const masked = await redactSecure(shot.data, secure, this.maskScale(projected, viewport));
     if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
         retryable: false,
@@ -2676,6 +2693,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     capture: ScreenshotCapture,
     budget: InputBudget,
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
+    if (!projected.read.complete) return { masked: 0 };
     const secure = secureBounds(projected);
     if (secure === undefined) return { masked: 0 };
     let shot: { data: Uint8Array; density: number | undefined };
@@ -2717,6 +2735,13 @@ function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined
 
 function densityChanged(projected: ProjectedScreen, density: number | undefined): boolean {
   return density !== undefined && density !== projected.density;
+}
+
+function corroborateViewport(projected: ViewportSize, known: ViewportSize, logical: ViewportSize | undefined): ViewportSize | undefined {
+  if (logical === undefined) return undefined;
+  if (sameScreen(projected, logical)) return projected;
+  if (sameScreen(known, logical)) return known;
+  return undefined;
 }
 
 async function redactSecure(
