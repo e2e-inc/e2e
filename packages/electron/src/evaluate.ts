@@ -51,14 +51,16 @@ export function describeException(details: Protocol.Runtime.ExceptionDetails): s
 
 export function plainData(value: unknown): unknown {
   const holders = new Set<object>();
-  const plain = (item: unknown, depth: number): unknown => {
+  const plain = (item: unknown, depth: number, converted = false): unknown => {
     if (typeof item === 'function' || typeof item === 'symbol') return undefined;
     if (typeof item === 'bigint') return item.toString();
     if (typeof item !== 'object' || item === null) return item;
-    if (item instanceof Date) return item.toJSON();
     if (holders.has(item) || depth > 32) return undefined;
     holders.add(item);
     try {
+      const { toJSON } = item as { readonly toJSON?: unknown };
+      const json: unknown = !converted && typeof toJSON === 'function' ? toJSON.call(item) : item;
+      if (json !== item) return plain(json, depth, true);
       if (Array.isArray(item)) return item.map((entry) => plain(entry, depth + 1) ?? null);
       const out: Record<string, unknown> = {};
       for (const key of Object.keys(item)) {

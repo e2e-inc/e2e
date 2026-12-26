@@ -25,4 +25,19 @@ describe('app.evaluate', () => {
       throw new Error('mine');
     })).rejects.toThrow('app.evaluate: Error: mine');
   });
+
+  it('returns a DOMRect and a URL as their toJSON data', async () => {
+    await using context = await launchApp(oneWindow('<body style="margin:0"><div style="width:40px;height:20px"></div>'));
+    await context.app.open();
+    const measure = () => context.screen.evaluate(() => document.querySelector('div')!.getBoundingClientRect());
+
+    const before = await measure();
+    await context.screen.evaluate(() => {
+      document.querySelector('div')!.style.width = '90px';
+    });
+
+    expect(await measure()).not.toEqual(before);
+    expect(before).toEqual({ x: 0, y: 0, width: 40, height: 20, top: 0, right: 40, bottom: 20, left: 0 });
+    expect(await context.app.evaluate(() => [new URL('https://example.com/b')])).toEqual(['https://example.com/b']);
+  });
 });

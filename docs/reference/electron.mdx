@@ -485,8 +485,9 @@ await app.evaluate(({ dialog }, filePath) => {
   changed on the way, as in the web engine's `evaluate`.
 - A promise is awaited. The result comes back as plain data: a function or a
   symbol is left out, as is a reference back to an object that holds it and
-  anything nested more than 32 levels deep. A `bigint` comes back as a string
-  and a `Date` as its JSON string.
+  anything nested more than 32 levels deep. A `bigint` comes back as a string,
+  and an object with `toJSON`, such as a `Date`, `URL`, or `DOMRect`, as what
+  that returns.
 
 | Throws | When |
 | --- | --- |

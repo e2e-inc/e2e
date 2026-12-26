@@ -50,6 +50,11 @@ describe('plainData', () => {
     expect(plainData({ a: shared, b: shared })).toEqual({ a: { x: 1 }, b: { x: 1 } });
   });
 
+  it('sends what toJSON returns, calling it once per value as JSON does', () => {
+    const copied = { a: 1, toJSON() { return { ...this }; } };
+    expect(plainData({ link: new URL('https://example.com/a'), copied })).toEqual({ link: 'https://example.com/a', copied: { a: 1 } });
+  });
+
   it('sends a date as its ISO text, a bigint as its digits, and skips a getter that throws', () => {
     const value = {
       at: new Date('2026-01-02T03:04:05.000Z'),
