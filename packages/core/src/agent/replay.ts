@@ -336,7 +336,7 @@ export async function replayTrace(
           }
           const relocated = await relocate(host, planned.list.descriptor, look);
           if (relocated.kind === 'found') await host.actions.scrollUntil(planned.text, planned.direction, new ReplayTarget(planned.list.descriptor, relocated));
-          else if (pagesViewportInstead(planned.list, relocated)) await host.actions.scrollUntil(planned.text, planned.direction);
+          else if ((planned.list.spans ?? 0) >= MAIN_LIST_SHARE) await host.actions.scrollUntil(planned.text, planned.direction);
           else return stop(relocated.failure);
           break;
         }
@@ -754,15 +754,11 @@ async function scrollOnce(
       await host.actions.scroll(direction, new ReplayTarget(list.descriptor, relocated));
       return { kind: 'list' };
     }
-    if (!pagesViewportInstead(list, relocated)) return { kind: 'failed', failure: relocated.failure };
+    const twinLeft = relocated.failure === 'target-ambiguous' && relocated.twinLeft === true;
+    if (twinLeft || (list.spans ?? 0) < MAIN_LIST_SHARE) return { kind: 'failed', failure: relocated.failure };
   }
   await host.actions.scroll(direction);
   return { kind: 'viewport' };
-}
-
-function pagesViewportInstead(list: ScrolledList, lost: Exclude<Relocated, Found>): boolean {
-  const twinLeft = lost.failure === 'target-ambiguous' && lost.twinLeft === true;
-  return !twinLeft && (list.spans ?? 0) >= MAIN_LIST_SHARE;
 }
 
 type Look = { readonly onPath?: string | undefined } & (
