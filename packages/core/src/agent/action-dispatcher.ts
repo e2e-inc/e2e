@@ -690,7 +690,7 @@ export class ActionDispatcher {
 
   private assertMutable(name: string): void {
     if (this.options.trace()?.verifyOnly) {
-      throw this.accounting.fatalize(new AgentError('POLICY_DENIED', `replay verification cannot perform ${name}`));
+      throw new AgentError('POLICY_DENIED', `replay verification cannot perform ${name}`);
     }
   }
 

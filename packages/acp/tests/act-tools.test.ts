@@ -115,7 +115,7 @@ describe('acp tools', () => {
     expect(session.schemas['complete_step']?.properties['verify']?.description).toContain("Leave out unless the step's message says the step is recorded for replay");
   });
 
-  it('lists every action and a complete_step with verify from a verify-only first step, refusing the actions while a step only verifies', async () => {
+  it('lists every action and a complete_step that takes verify by node id from a verify-only first step, refusing the actions while a step only verifies', async () => {
     const step = context({ verbs: ['tap', 'type', 'navigate', 'scroll', 'scrollTo'] });
     cleanups.push(step.end);
     const verifying = { ...step.ctx, verifyOnly: true } as StepExecutorContext;
@@ -137,9 +137,13 @@ describe('acp tools', () => {
     expect(scrollTo).not.toHaveBeenCalled();
     expect(slot.active.halted).toBeUndefined();
     expect(await run('observe', {})).toMatchObject({ text: expect.stringContaining('button "Add"') });
+    const offered = listed.find((tool) => tool.name === 'complete_step')!.inputSchema['~standard'].jsonSchema.input({ target: 'draft-2020-12' });
+    expect(offered).toMatchObject({ properties: { verify: { items: { properties: { node: { type: 'string' } } } } } });
     const verify = [{ role: 'button', name: 'Add', check: 'visible' }] as const;
-    slot.active = activeStep({ ...step.ctx, recordChecks: () => verify } as StepExecutorContext, {});
-    await run('complete_step', { status: 'passed', summary: 'added', verify });
+    const recordChecks = vi.fn<NonNullable<StepExecutorContext['recordChecks']>>().mockReturnValue(verify);
+    slot.active = activeStep({ ...step.ctx, recordChecks } as StepExecutorContext, {});
+    await run('complete_step', { status: 'passed', summary: 'added', verify: [{ node: 'n2', check: 'visible' }] });
+    expect(recordChecks).toHaveBeenCalledWith([{ node: 'n2', check: 'visible' }]);
     expect(verdictOf(slot.active)).toEqual({ status: 'passed', summary: 'added', verify });
   });
 });

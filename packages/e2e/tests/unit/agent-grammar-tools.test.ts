@@ -181,6 +181,18 @@ describe('the grammar tools have closed schemas', () => {
     expect(schemaOf({ complete_step: createVerdictTool('act').tool }, 'complete_step').safeParse({ status: 'passed', summary: 'done', verify }).success).toBe(false);
   });
 
+  it('sends a verify it cannot use back to the model when no screen resolves node ids, and takes the corrected locator', async () => {
+    const conclusion = createVerdictTool('act', { checks: true });
+    const options = { toolCallId: 'verdict', messages: [], context: undefined };
+    const passed = { status: 'passed', summary: 'saved' };
+    expect(await conclusion.tool.execute!({ ...passed, verify: [{ node: 'n42', check: 'exact', expected: 'Saved' }] }, options)).toMatch(/^Rejected: verify\[0\] names a node id/);
+    expect(await conclusion.tool.execute!({ ...passed, verify: [{ role: 'status', check: 'exact' }] }, options)).toMatch(/^Rejected: verify\[0\]\.expected/);
+    expect(conclusion.concluded()).toBe(false);
+    const verify = [{ role: 'status', check: 'exact', expected: 'Saved' }];
+    expect(await conclusion.tool.execute!({ ...passed, verify }, options)).toBe('Step concluded.');
+    expect(conclusion.verdict()).toEqual({ ...passed, verify });
+  });
+
   it('keeps the first verdict: a later complete_step in the same turn cannot turn a failure into a pass', async () => {
     const conclusion = createVerdictTool();
     const options = { toolCallId: 'verdict', messages: [], context: undefined };
@@ -219,6 +231,26 @@ describe('the schema a provider receives', () => {
     const schema = createVerdictTool().tool.inputSchema as z.ZodType;
     expect(Object.keys(sent(schema)).toSorted()).toEqual(['$schema', 'additionalProperties', 'properties', 'required', 'type']);
     expect(Object.keys(emitted(schema)).toSorted()).toEqual(['$schema', 'additionalProperties', 'properties', 'required', 'type']);
+  });
+
+  it('shows the model a check that complete_step then takes on the first try: a locator when nothing resolves node ids, a node id when the step does', async () => {
+    const told = (schema: z.ZodType) => {
+      const { verify } = (sent(schema) as { properties: { verify: { description: string; items: { properties: Record<string, unknown> } } } }).properties;
+      const example = /e\.g\. (\{"[^}]*\})/.exec(verify.description)?.[1];
+      if (example === undefined) throw new Error('the verify rule shows no example check');
+      return { fields: Object.keys(verify.items.properties), example: JSON.parse(example) as Record<string, string> };
+    };
+    const passed = { status: 'passed', summary: 'saved' };
+    const locators = createVerdictTool('act', { checks: true });
+    const unresolved = locators.tool.inputSchema as z.ZodType;
+    const verify = [told(unresolved).example];
+    expect(unresolved.safeParse({ ...passed, verify }).success).toBe(true);
+    expect(await locators.tool.execute!({ ...passed, verify }, { toolCallId: 'verdict', messages: [], context: undefined })).toBe('Step concluded.');
+    expect(locators.verdict()).toEqual({ ...passed, verify });
+    expect(told(unresolved).fields).not.toContain('node');
+    const resolved = createVerdictTool('act', { checks: () => [] }).tool.inputSchema as z.ZodType;
+    expect(told(resolved).example).toHaveProperty('node');
+    expect(resolved.safeParse({ ...passed, verify: [told(resolved).example] }).success).toBe(true);
   });
 });
 

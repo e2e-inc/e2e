@@ -484,14 +484,20 @@ export interface StepExecutorContext {
   readonly replayedPrefix?: ReplayedPrefix;
   /**
    * When recording, turn the model's observations into durable checks.
-   * A string explains a rejected proposal so the agent can correct it.
+   * A string explains a rejected proposal so the agent can correct it. Call
+   * it after the step's last action: a proposal rejected once the step has
+   * acted turns `verifyOnly` on for the rest of the step.
    */
   readonly recordChecks?: (proposal: unknown) => readonly ReplayCheck[] | string;
   /**
-   * True when a cached replay already ran this step's actions and its checks
-   * did not confirm the outcome: the executor judges, without acting, whether
-   * the step's outcome holds on the current screen. The harness refuses
-   * every mutating action of such a step.
+   * True when the step may only read the screen and return a verdict: from
+   * the start when a cached replay already ran this step's actions and its
+   * checks did not confirm the outcome, and from the moment `recordChecks`
+   * rejects a proposal after the step acted. The executor judges, without
+   * acting, whether the step's outcome holds on the current screen. Every
+   * mutating action of such a step throws a `POLICY_DENIED` error and leaves
+   * the app untouched; an executor that catches it can still observe,
+   * propose checks, and return its verdict.
    */
   readonly verifyOnly?: boolean;
   /**

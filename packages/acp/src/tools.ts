@@ -164,11 +164,11 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     const readOnly = !defined.annotations.mutates;
     tools.push(serve(name, tool, readOnly, readOnly, async (active, input) => projectResult(active, name, input, await run(active.tools, name, input))));
   }
-  const conclusion = createVerdictTool('act', { checks: true }).tool as SdkTool;
+  const conclusion = listedConclusion();
   tools.push({
     name: 'complete_step',
     get description() {
-      return redactStepText(first, conclusion.description ?? 'complete_step');
+      return redactStepText(first, conclusion.description);
     },
     inputSchema: listedSchema('complete_step', verifyWhenRecorded(conclusion.inputSchema), (text) => redactStepText(first, text)),
     readOnly: true,
@@ -228,6 +228,11 @@ function widestStep(first: StepExecutorContext): StepExecutorContext {
     step: { value: { ...first.step, kind: 'act', inputParams: [], secrets: [{ name: 'secret', purpose: 'password' }] } },
     verifyOnly: { value: false },
   }) as StepExecutorContext;
+}
+
+function listedConclusion(): { readonly description: string; readonly inputSchema: unknown } {
+  const { description = 'complete_step', inputSchema } = createVerdictTool('act', { checks: () => [] }).tool as SdkTool;
+  return { description, inputSchema };
 }
 
 const VERIFY_WHEN_RECORDED = "Leave out unless the step's message says the step is recorded for replay: any other step ignores it. On a recorded step:";

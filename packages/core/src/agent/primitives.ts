@@ -1,7 +1,7 @@
 import { redactToolResult } from './redaction.ts';
 import type { StepResult, Tool, ToolSet } from 'ai';
 import { z } from 'zod';
-import { MAX_VERIFY_CHECKS, REPLAY_PREDICATES, readChecks } from '../cache/checks.ts';
+import { MAX_VERIFY_CHECKS, REPLAY_PREDICATES, readChecks, type ReplayCheck } from '../cache/checks.ts';
 import { fillWithKeyboardRecovery } from './fill.ts';
 import { isTapActionName, type NodeActionName, type PointActionName } from '../cache/trace.ts';
 import { KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
@@ -109,20 +109,26 @@ export interface VerdictTool {
   concluded(): boolean;
 }
 
-const CHECKS_RULE =
+const BY_NODE =
+  'For a result on screen, send its current node id and the property to check, e.g. {"node":"n42","check":"exact","expected":"Order confirmed"}. The runner builds a locator. For hidden or count use a locator instead, scoped by a parent testId in withinTestId. ';
+
+const BY_LOCATOR =
+  'For a result on screen, send a locator for it and the property to check, e.g. {"testId":"order-status","check":"exact","expected":"Order confirmed"}. Copy the locator from the screen: the result\'s testId when it has one, else its role and name, else its text. Send exactly one of the three, and one that matches this result alone. For hidden or count scope the locator by a parent testId in withinTestId. ';
+
+const checksRule = (resultRule: string): string =>
   'This step is recorded for replay. With a passed verdict, send verify: one to six checks a replay runs on the screen to confirm it reached the same outcome. ' +
   'Write each check from a screen you have seen after the step\'s last action, never from what you expect it to show. ' +
   'Check what this step changed, on its own subject and with its exact amount (the row of the item it added, the total after the change, the box it ticked), not the page chrome or anything already true before the step. ' +
-  'For a result on screen, send its current node id and the property to check, e.g. {"node":"n42","check":"exact","expected":"Order confirmed"}. The runner builds a locator. For hidden or count use a locator instead, scoped by a parent testId in withinTestId. ' +
+  resultRule +
   'Use the smallest set that proves the result. Check exact result text, including the subject and amount. A heading alone cannot prove a submission. Use contains only alongside a positive result. Never quote passwords, tokens or codes in a check or summary. Include the exact content of any new alert. Use withinTestId for count and pair any disappearance with a fresh positive result such as the deletion confirmation. ' +
   'Avoid values the app generates on each run (ids, timestamps, order numbers) unless the step is about them. ' +
   'For a changing measurement required to be greater than zero use pattern with one {positive} slot, e.g. "Download {positive} Mbps". For a new generated number use "Order #{integer}". Keep requested values, amounts, counts and existing record IDs exact. ' +
   'Leave verify out when the screen offers nothing stable and specific to check: the step is then not cached, which is safe.';
 
-function verifySchema() {
+function verifySchema(byNode: boolean) {
   const field = z.string().min(1).max(240);
   const check = z.strictObject({
-    node: field.optional().describe('Observation id such as n42. Use alone with check and expected, never with locator fields.'),
+    ...(byNode ? { node: field.optional().describe('Observation id such as n42. Use alone with check and expected, never with locator fields.') } : {}),
     testId: field.optional().describe('The node\'s testid, as the screen lists it.'),
     role: field.optional().describe('The node\'s role, as the screen lists it; include name for visible.'),
     name: field.optional().describe('With role only: the node\'s whole accessible name.'),
@@ -138,15 +144,28 @@ function verifySchema() {
     .min(1)
     .max(MAX_VERIFY_CHECKS)
     .optional()
-    .describe(`With status passed only. ${CHECKS_RULE}`);
+    .describe(`With status passed only. ${checksRule(byNode ? BY_NODE : BY_LOCATOR)}`);
+}
+
+function locatorChecks(proposal: unknown): readonly ReplayCheck[] | string {
+  const byNode = Array.isArray(proposal) ? proposal.findIndex((check) => isPlainObject(check) && 'node' in check) : -1;
+  if (byNode !== -1) {
+    return `verify[${String(byNode)}] names a node id, which this step cannot resolve. Give each check a locator instead: its testId, its role and name, or its text`;
+  }
+  let problem = '';
+  const checks = readChecks(proposal, { invalid: (found) => { problem = found; } });
+  return checks ?? `verify${problem}`;
 }
 
 /** What `createVerdictTool` builds beyond the step's kind. */
 export interface VerdictToolOptions {
   /**
    * Offers `verify` beside the verdict, for a step whose actions are recorded
-   * for replay (`StepExecutorContext.recordChecks`). The verdict carries the
-   * checks only when they are valid and the step passed.
+   * for replay. Pass `StepExecutorContext.recordChecks` so a check can name a
+   * node id from the screen; `true` asks the model for locator checks and
+   * takes only those. The verdict carries the checks only when they are valid
+   * and the step passed. A `verify` that is not valid is rejected back to the
+   * model, and the verdict stays open.
    */
   readonly checks?: boolean | NonNullable<StepExecutorContext['recordChecks']>;
 }
@@ -167,6 +186,7 @@ export interface VerdictToolOptions {
 export function createVerdictTool(kind?: 'act' | 'assert', options: VerdictToolOptions = {}): VerdictTool {
   let verdict: StepVerdict | undefined;
   const withChecks = !!options.checks && kind !== 'assert';
+  const resolve = typeof options.checks === 'function' ? options.checks : undefined;
   const tool = schemaTool({
     description:
       'Conclude the step with the final verdict. passed = the application behaved as required and you verified it. failed = the application did not behave as required. blocked = credentials, environment, or test setup prevented a product verdict; blocked requires errorCode.',
@@ -183,7 +203,7 @@ export function createVerdictTool(kind?: 'act' | 'assert', options: VerdictToolO
         .enum(MODEL_ERROR_CODES)
         .optional()
         .describe('Why the step failed or what blocked it. Only with status failed or blocked; a passed step carries none.'),
-      ...(withChecks ? { verify: verifySchema() } : {}),
+      ...(withChecks ? { verify: verifySchema(resolve !== undefined) } : {}),
     }),
     execute: async (input: { status: StepVerdict['status']; summary: string; errorCode?: (typeof MODEL_ERROR_CODES)[number] | undefined; verify?: unknown }) => {
       if (verdict !== undefined) return 'The step already concluded.';
@@ -200,9 +220,7 @@ export function createVerdictTool(kind?: 'act' | 'assert', options: VerdictToolO
       }
       const ignored = input.status === 'passed' || (kind === 'act' && input.errorCode === 'ASSERTION_INCONCLUSIVE');
       const proposal = withChecks && input.status === 'passed' ? input.verify : undefined;
-      const verify = proposal !== undefined && typeof options.checks === 'function'
-        ? options.checks(proposal)
-        : readChecks(proposal);
+      const verify = proposal === undefined ? undefined : (resolve ?? locatorChecks)(proposal);
       if (typeof verify === 'string') {
         return `Rejected: ${verify}. Do not repeat the action. Observe again, correct verify, or fail the step if the outcome is wrong. If successful but unverifiable, omit verify to finish uncached.`;
       }

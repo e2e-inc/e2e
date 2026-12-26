@@ -528,6 +528,20 @@ describe('StepTraceSession', () => {
     expect(step3Tap).not.toHaveBeenCalled();
   });
 
+  it('starts verify-only on a rejected proposal once a tool changed the app, not on one made before the step acted', async () => {
+    const host = makeHost(['/settings', '/settings'], [[], [savedMarker]]);
+    let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
+    const session = makeSession(fakeContext(noEntry.store.read), { ...host, latest: () => latest });
+    await session.begin();
+    latest = await host.observe('raw');
+    const wrong = [{ node: 'm1', check: 'exact', expected: 'deleted' }];
+    expect(session.recordChecks(wrong)).toBeTypeOf('string');
+    expect(session.verifyOnly).toBe(false);
+    session.recordGap('seed_order');
+    expect(session.recordChecks(wrong)).toBeTypeOf('string');
+    expect(session.verifyOnly).toBe(true);
+  });
+
   it.each(['another action', 'a scroll'])('does not save a result that already showed on the way through %s', async (source) => {
     const button = (name: string): SemanticNode => ({ ref: { id: name, revision: 'r1' }, role: 'button', name });
     const unsaved = { ...savedMarker, text: 'unsaved' };
