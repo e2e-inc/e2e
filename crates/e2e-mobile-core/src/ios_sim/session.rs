@@ -1113,7 +1113,7 @@ impl Keyboard for State {
     }
 
     fn select_all(&mut self, call: &Call) -> Outcome<()> {
-        self.hid.select_all(call)
+        self.hid.select_all(self.attached, call)
     }
 
     fn delete_line(&mut self, call: &Call) -> Outcome<()> {
