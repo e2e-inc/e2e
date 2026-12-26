@@ -508,6 +508,14 @@ export function scrollBoxOf(entry: ProjectedNode | undefined): (ScrollBox & { re
   return undefined;
 }
 
+export function scrollBoxBeside(point: Point, { parent }: ProjectedNode): Rect | undefined {
+  for (let current = parent; current !== undefined; current = current.parent) {
+    const box = scrollBox(current);
+    if (box !== undefined && !contains(box, point) && contains(box, { ...point, x: box.x })) return box;
+  }
+  return undefined;
+}
+
 export function isScrolledAway(point: Point, { parent }: ProjectedNode): boolean {
   for (let current = parent; current !== undefined; current = current.parent) {
     const box = scrollBox(current);

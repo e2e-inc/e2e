@@ -1716,6 +1716,27 @@ describe('deterministic actions', () => {
       expect(pans(h)).toEqual([]);
     });
 
+    it('drags a card whose middle is past the side of its scroll container to the middle, and stops when that no longer moves it', async () => {
+      const row = { x: 0, y: 200, width: 390, height: 120 };
+      const cardAt = (x: number) => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          { depth: 0, role: 'application', label: 'Shop', rect: { x: 0, y: 0, width: 390, height: 844 } },
+          { depth: 1, role: 'ScrollView', rect: row },
+          { depth: 2, role: 'button', label: 'Card', rect: { ...row, x, width: 120 } },
+        ],
+      });
+      const h = await listHarness(cardAt(340));
+      h.fake.respond('snapshot', () => cardAt(pans(h).length === 0 ? 340 : 140));
+      await h.handle.perform!((await observed(h, 'Card')).ref, { kind: 'scrollIntoView' }, operation());
+      const drag = { from: { x: 292.5, y: 260 }, to: { x: 87.5, y: 260 }, durationMs: 800 };
+      expect(pans(h)).toEqual([drag]);
+
+      const last = await listHarness(cardAt(340));
+      await last.handle.perform!((await observed(last, 'Card')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(last)).toEqual([drag]);
+    });
+
     it('swipes the vertical scroll container under the screen centre on a vertical screen swipe, past a horizontal one', async () => {
       const h = await listHarness({
         ...LIST_SNAPSHOT,

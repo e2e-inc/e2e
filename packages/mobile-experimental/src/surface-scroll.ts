@@ -1,10 +1,10 @@
 import { EngineError, SCROLL_STEP, type EngineCall, type LocatorAction, type ScrollEdge, type ViewportSize } from '@e2e-dev/core/engine';
 import { cancelled } from './errors.ts';
-import { scrollBoxAt, scrollBoxOf, type ProjectedNode } from './nodes.ts';
+import { scrollBoxAt, scrollBoxBeside, scrollBoxOf, type ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
 import { bindNode, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature, showsEdge } from './scroll-to.ts';
-import { centringDrags, dragWithin, measuresInDp, notActionable, sameRect, sleep, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
+import { centreOf, centringDrags, dragWithin, measuresInDp, notActionable, sameRect, sleep, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
 import type { Rect } from './wire.ts';
 
@@ -90,6 +90,31 @@ export class SurfaceScroll {
   }
 
   async centre(target: NodeBinding, operation: EngineCall, input: InputBudget): Promise<void> {
+    await this.centreDown(target, operation, input);
+    await this.centreAcross(target, operation, input);
+  }
+
+  private async centreAcross(target: NodeBinding, operation: EngineCall, input: InputBudget): Promise<void> {
+    const { rest } = this.host;
+    let last = Infinity;
+    for (;;) {
+      const screen = await this.fullScreen(operation, input);
+      const [found] = scrolledTo(target, screen.index);
+      if (found?.node.rect === undefined) return;
+      const point = centreOf(found.node.rect);
+      const box = scrollBoxBeside(point, found);
+      const region = box === undefined ? undefined : aboveKeyboard(clipTo(box, screen.viewport), screen.read);
+      if (region === undefined || region.width < 1 || region.height < 1) return;
+      const offset = point.x - (region.x + region.width / 2);
+      if (Math.abs(offset) >= last) return;
+      last = Math.abs(offset);
+      await this.pan(swipeDrags(region, offset > 0 ? 'right' : 'left', Math.min(last / region.width, 1)), SCROLL_STEP.durationMs, input, operation.signal);
+      rest.noteGesture(operation);
+      await rest.settleScreen(input, operation.signal);
+    }
+  }
+
+  private async centreDown(target: NodeBinding, operation: EngineCall, input: InputBudget): Promise<void> {
     const { rest } = this.host;
     let screen = await this.fullScreen(operation, input);
     let found = refind(target, screen.index);
