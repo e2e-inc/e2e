@@ -3,7 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { once } from 'node:events';
 import { ConfigurationError, type Engine } from '@e2e-dev/core/engine';
-import { requestBytes, Run } from './run.ts';
+import { Quota, requestBytes, Run } from './run.ts';
 import { appPathOf, unpackOptions, withAppPath } from './options.ts';
 import { sweep } from './uploads.ts';
 import { Cache } from './cache.ts';
@@ -129,6 +129,7 @@ export async function serveEngine({
   const connections = new Map<string, Run>();
   const leases = new Map<Run, NodeJS.Timeout>();
   const cache = new Cache();
+  const quota = new Quota();
   let active: string | undefined;
   let closed = false;
 
@@ -151,7 +152,10 @@ export async function serveEngine({
       connections.delete(run.id);
       clearTimeout(leases.get(run));
       leases.delete(run);
-      if (!connections.size) active = undefined;
+      if (!connections.size) {
+        active = undefined;
+        quota.reset();
+      }
       const owner = run.owner;
       if (owner?.gone && !owner.releasing && ![...connections.values()].some((worker) => worker.owner === owner)) {
         await release(owner);
@@ -199,7 +203,6 @@ export async function serveEngine({
       id: string;
       runId?: string;
       owner?: string;
-      parent?: string;
       options?: unknown;
       headed: boolean;
       sendsBuild?: boolean;
@@ -237,7 +240,6 @@ export async function serveEngine({
       return;
     }
     const owner = client.owner && connections.get(client.owner);
-    const parent = client.parent && connections.get(client.parent);
     const known = typeof client.id === 'string' ? connections.get(client.id) : undefined;
     const ready = (engine: Engine): Ready => ({ at: Date.now(), uploads: allowUploads, host: hello(engine), leaseMs, holdMs });
     if (known && !known.releasing) {
@@ -249,13 +251,12 @@ export async function serveEngine({
     if (client.owner !== undefined && (!owner || owner.owner || owner.releasing)) {
       throw new Error('Unknown remote provision');
     }
-    const dedicated = parent && !parent.releasing;
-    if (active !== undefined && !owner && !dedicated && client.runId !== active) throw busy();
+    if (active !== undefined && !owner && client.runId !== active) throw busy();
     const options = unpack();
-    const engine = (owner || parent || known || undefined)?.engine ?? create(options);
+    const engine = (owner || known || undefined)?.engine ?? create(options);
     check(engine, client);
     if (typeof client.id !== 'string' || !/^[\w-]{16,64}$/.test(client.id)) throw new Error('Invalid lease id');
-    const run = new Run(client.id, engine, owner || undefined, token, allowUploads, projectRoot, () => expire(run), cache, appPathOf(options), (built) => create(withAppPath(options, built)));
+    const run = new Run(client.id, engine, owner || undefined, token, allowUploads, projectRoot, () => expire(run), cache, quota, appPathOf(options), (built) => create(withAppPath(options, built)), (held) => release(held));
     active ??= client.runId ?? run.id;
     connections.set(run.id, run);
     renew(run);

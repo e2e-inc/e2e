@@ -20,12 +20,12 @@ export const METHOD = {
   surface: `${EXTENSION_METHOD_PREFIX}surface`,
   release: `${EXTENSION_METHOD_PREFIX}release`,
   drop: `${EXTENSION_METHOD_PREFIX}drop`,
+  state: `${EXTENSION_METHOD_PREFIX}state`,
 } as const;
 
 interface CallScope {
   readonly binding?: number | undefined;
   readonly signal: AbortSignal;
-  readonly missing: Set<number>;
 }
 
 export interface CallOwner {
@@ -67,7 +67,9 @@ interface PeerOptions {
   readonly channel: SessionChannel;
   readonly unsupported: (message: string) => Error;
   readonly prepareInvoke?: (place: string, args: readonly unknown[], signal: AbortSignal | undefined) => Promise<SentArgs> | undefined;
-  readonly fetchesSource?: boolean;
+  readonly sendsSource?: boolean;
+  readonly readsSource?: boolean;
+  readonly admit?: (target: object, ref: Wire) => void;
   readonly linesCallbacks?: boolean;
   readonly ticket?: () => Ticket | undefined;
   readonly order?: Order;
@@ -92,11 +94,8 @@ interface Imported {
 
 type Taken = Map<number, { readonly value: object; count: number }>;
 
-type SourcePolicy = 'all' | ReadonlySet<object> | undefined;
-
 interface Encoding {
   readonly taken: Taken;
-  readonly sources: SourcePolicy;
   readonly owns: Set<object>;
   readonly placed: boolean;
 }
@@ -112,7 +111,7 @@ interface ReplyOptions {
   readonly binding?: number | undefined;
   readonly signal: AbortSignal;
   readonly encoded?: boolean;
-  readonly started?: (held: boolean) => void;
+  readonly started?: () => void;
   readonly owner?: CallOwner | undefined;
   readonly patience?: { remaining(): number } | undefined;
 }
@@ -151,7 +150,6 @@ export class Peer {
   private readonly importIds = new WeakMap<object, number>();
   private readonly proxies = new WeakMap<object, ProxyTarget>();
   private readonly sources = new WeakMap<object, string>();
-  private readonly readsSource = new Set<string>();
   private readonly pendingReleases = new Map<number, number>();
   private encoding: Encoding | undefined;
   private releaseScheduled = false;
@@ -165,7 +163,7 @@ export class Peer {
     this.options = options;
     this.channel = options.channel;
     this.channel.handle(METHOD.call, async (payload, context) => {
-      const { ref, args, binding, seq } = payload as { ref: Wire; args: Wire[]; binding?: number; seq?: number };
+      const { ref, args, binding, seq } = readCall(payload, METHOD.call);
       const name = typeof ref === 'number' ? this.nameOf(ref) : 'remote member';
       const place = typeof ref === 'number' && this.options.prepareInvoke !== undefined ? this.exports.get(ref)?.place : undefined;
       const owner = this.callOwner();
@@ -175,6 +173,7 @@ export class Peer {
           this.reply(`${name} result`, () => {
             const target = this.resolve(ref);
             if (typeof target !== 'function') throw new EngineError('ENGINE_FAILURE', `${name} is not a function`, { retryable: false });
+            this.options.admit?.(target, ref);
             return Reflect.apply(target, undefined, incoming.take({ binding, owner }, place));
           }, { binding, signal: context.signal, started, owner }));
       } finally {
@@ -182,7 +181,9 @@ export class Peer {
       }
     });
     this.channel.handle(METHOD.release, async (payload) => {
-      for (const [id, count] of payload as [number, number][]) this.release(id, count);
+      for (const entry of Array.isArray(payload) ? payload : []) {
+        if (Array.isArray(entry) && typeof entry[0] === 'number' && typeof entry[1] === 'number') this.release(entry[0], entry[1]);
+      }
       return null;
     });
     this.channel.closed.addEventListener('abort', () => {
@@ -254,7 +255,7 @@ export class Peer {
       const proxy = (...args: unknown[]): Promise<unknown> => this.inLine(proxy, () => this.holding([proxy], () => this.invoke(id, name, args, binding, undefined, place)), name);
       Object.defineProperty(proxy, 'name', { value: name });
       this.proxies.set(proxy, { id, name, binding, place });
-      if (this.options.fetchesSource === true) Object.defineProperty(proxy, 'toString', { value: () => this.sourceOf(proxy, id, name) });
+      if (this.options.readsSource === true) Object.defineProperty(proxy, 'toString', { value: () => this.sourceOf(proxy, name) });
       return proxy;
     }, `${String(id)}@${binding === undefined ? '' : String(binding)}${place === undefined ? '' : `@${place}`}`);
   }
@@ -301,54 +302,40 @@ export class Peer {
 
   async send(method: string, member: string, build: (encode: (args: readonly unknown[]) => Wire[]) => Record<string, Wire>, options: SendOptions = {}): Promise<unknown> {
     const { signal, ticket } = options;
-    let sources: SourcePolicy = this.readsSource.has(member) ? 'all' : undefined;
-    for (;;) {
-      if (this.channel.closed.aborted) throw this.channel.closed.reason;
-      signal?.throwIfAborted();
-      ticket?.send();
-      const encoding: Encoding = { taken: new Map(), sources, owns: new Set(), placed: options.placed === true };
-      const payload = this.encodingWith(encoding, () => build((args) => args.map((arg, index) => this.encode(arg, `${member}(argument ${String(index + 1)})`))));
-      const exchange = async (): Promise<{ reply: Wire; settled?: unknown }> => {
-        const reply = await this.channel.request(method, ticket === undefined ? payload : { ...payload, seq: ticket.seq }, signal === undefined ? {} : { signal });
-        ticket?.answered();
-        if ((reply as { needSource?: number[] }).needSource !== undefined) return { reply };
-        return { reply, settled: this.settle(reply, options.context ?? {}) };
-      };
-      const held = [...encoding.owns, ...[...encoding.taken.values()].map((entry) => entry.value)];
-      const { reply, settled } = held.length === 0 ? await exchange() : await this.holding(held, exchange);
-      const needed = (reply as { needSource?: number[] }).needSource;
-      if (needed === undefined) return settled;
-      const known: ReadonlySet<object> | undefined = sources === 'all' ? undefined : sources;
-      const fresh = needed.map((id) => encoding.taken.get(id)?.value).filter((value): value is object => value !== undefined && known?.has(value) !== true);
-      if (sources === 'all' || fresh.length === 0) {
-        ticket?.reopen();
-        throw new EngineError('ENGINE_FAILURE', `${member} read the source of a function that was not passed to it`, { retryable: false });
-      }
-      this.readsSource.add(member);
-      sources = new Set([...(known ?? []), ...fresh]);
-      ticket?.reopen();
-    }
+    if (this.channel.closed.aborted) throw this.channel.closed.reason;
+    signal?.throwIfAborted();
+    ticket?.send();
+    const encoding: Encoding = { taken: new Map(), owns: new Set(), placed: options.placed === true };
+    const payload = this.encodingWith(encoding, () => build((args) => args.map((arg, index) => this.encode(arg, `${member}(argument ${String(index + 1)})`))));
+    const exchange = async (): Promise<unknown> => {
+      const reply = await this.channel.request(method, ticket === undefined ? payload : { ...payload, seq: ticket.seq }, signal === undefined ? {} : { signal });
+      ticket?.answered();
+      return this.settle(reply, member, options.context ?? {});
+    };
+    const held = [...encoding.owns, ...[...encoding.taken.values()].map((entry) => entry.value)];
+    return held.length === 0 ? exchange() : this.holding(held, exchange);
   }
 
-  private settle(reply: Wire, context: DecodeContext): unknown {
-    const { value, error, state } = reply as { value?: Wire; error?: Wire; state?: Wire };
+  private settle(reply: Wire, member: string, context: DecodeContext): unknown {
+    if (!isRecord(reply)) throw new EngineError('ENGINE_FAILURE', `the remote extension answered ${member} with something that is not a reply`, { retryable: false });
+    const { value, error, state } = reply;
     if (state !== undefined) this.options.onState?.(state);
     if (error !== undefined) throw this.decode(error, context);
     return value === undefined ? undefined : this.decode(value, context);
   }
 
-  ordered(seq: number | undefined, signal: AbortSignal, work: (started: (held: boolean) => void) => Promise<Wire>): Promise<Wire> {
+  ordered(seq: number | undefined, signal: AbortSignal, work: (started: () => void) => Promise<Wire>): Promise<Wire> {
     return this.options.order === undefined ? work(() => undefined) : this.options.order.run(seq, signal, work);
   }
 
   async reply(name: string, run: () => unknown, options: ReplyOptions): Promise<Wire> {
     const { binding, signal, owner } = options;
     if (binding !== undefined) this.latestBinding = binding;
-    const scope: CallScope = { binding, signal, missing: new Set() };
+    const scope: CallScope = { binding, signal };
     let ended: { readonly value: unknown } | { readonly error: unknown };
     try {
       const running = this.scope.run(scope, run);
-      options.started?.(scope.missing.size > 0);
+      options.started?.();
       ended = { value: await running };
     } catch (cause) {
       ended = { error: cause };
@@ -362,10 +349,7 @@ export class Peer {
     } catch (cause) {
       outcome = { error: this.encodeThrown(cause, name, taken) };
     }
-    if (scope.missing.size > 0) {
-      this.takeBack(taken);
-      outcome = { needSource: [...scope.missing] };
-    } else if (signal.aborted && taken.size > 0) {
+    if (signal.aborted && taken.size > 0) {
       this.takeBack(taken);
       outcome = { error: this.encodeThrown(signal.reason, name) };
     }
@@ -403,11 +387,11 @@ export class Peer {
   }
 
   encode(value: unknown, name: string): Wire {
-    return this.encodingWith(this.encoding ?? { taken: new Map(), sources: undefined, owns: new Set(), placed: false }, () => this.encodeValue(value, name, new Set()));
+    return this.encodingWith(this.encoding ?? { taken: new Map(), owns: new Set(), placed: false }, () => this.encodeValue(value, name, new Set()));
   }
 
   private encodeTaking(value: unknown, name: string, taken: Taken): Wire {
-    const encoding: Encoding = { taken: new Map(), sources: undefined, owns: new Set(), placed: false };
+    const encoding: Encoding = { taken: new Map(), owns: new Set(), placed: false };
     const wire = this.encodingWith(encoding, () => this.encodeValue(value, name, new Set()));
     for (const [id, entry] of encoding.taken) {
       const known = taken.get(id);
@@ -418,7 +402,7 @@ export class Peer {
   }
 
   atomically<T>(work: () => T): T {
-    return this.encodingWith(this.encoding ?? { taken: new Map(), sources: undefined, owns: new Set(), placed: false }, work);
+    return this.encodingWith(this.encoding ?? { taken: new Map(), owns: new Set(), placed: false }, work);
   }
 
   encodeOpaque(value: object, name: string, kind: string): Tag {
@@ -435,8 +419,19 @@ export class Peer {
   }
 
   decode(wire: Wire, context: DecodeContext = {}): unknown {
+    try {
+      return this.decodeValue(wire, context);
+    } catch (cause) {
+      if (cause instanceof TypeError || cause instanceof SyntaxError || cause instanceof RangeError) {
+        throw new EngineError('ENGINE_FAILURE', `the remote extension sent a malformed value: ${cause.message}`, { retryable: false, cause });
+      }
+      throw cause;
+    }
+  }
+
+  private decodeValue(wire: Wire, context: DecodeContext): unknown {
     if (wire === null || typeof wire !== 'object') return wire;
-    if (Array.isArray(wire)) return (wire as readonly Wire[]).map((item, index) => this.decode(item, below(context, index, item)));
+    if (Array.isArray(wire)) return (wire as readonly Wire[]).map((item, index) => this.decodeValue(item, below(context, index, item)));
     const record = wire as { readonly [key: string]: Wire };
     if (!Object.hasOwn(record, '$t')) return this.decodeRecord(record, context);
     const tag = record as Tag;
@@ -449,14 +444,14 @@ export class Peer {
         return BigInt(wireText(tag['v']));
       case 'map': {
         const inside = unplaced(context);
-        return new Map((tag['entries'] as readonly (readonly [Wire, Wire])[]).map(([key, value]) => [this.decode(key, inside), this.decode(value, inside)]));
+        return new Map((tag['entries'] as readonly (readonly [Wire, Wire])[]).map(([key, value]) => [this.decodeValue(key, inside), this.decodeValue(value, inside)]));
       }
       case 'set': {
         const inside = unplaced(context);
-        return new Set((tag['values'] as readonly Wire[]).map((value) => this.decode(value, inside)));
+        return new Set((tag['values'] as readonly Wire[]).map((value) => this.decodeValue(value, inside)));
       }
       case 'object':
-        return this.decodeRecord(tag['v'] as { readonly [key: string]: Wire }, context);
+        return this.decodeObject(tag, context);
       case 'regexp':
         return new RegExp(wireText(tag['source']), wireText(tag['flags']));
       case 'bytes': {
@@ -470,7 +465,7 @@ export class Peer {
       case 'error':
         return errorFrom(tag);
       case 'thrown':
-        return this.decode(tag['v'] as Wire, context);
+        return this.decodeValue(tag['v'] as Wire, context);
       case 'fn': {
         const proxy = this.importFunction(Number(tag['id']), wireText(tag['name']), context.binding, context.at === undefined ? undefined : trailName(context.at));
         const source = tag['source'];
@@ -555,11 +550,10 @@ export class Peer {
     });
   }
 
-  private sourceOf(proxy: object, id: number, name: string): string {
+  private sourceOf(proxy: object, name: string): string {
     const source = this.sources.get(proxy);
     if (source !== undefined) return source;
-    this.scope.getStore()?.missing.add(id);
-    throw new EngineError('INVALID_STATE', `${name}: its source is still on the runner`, { retryable: false });
+    throw new EngineError('INVALID_STATE', `${name}: the runner sent this function without its source`, { retryable: false });
   }
 
   private encodingWith<T>(encoding: Encoding, work: () => T): T {
@@ -611,10 +605,8 @@ export class Peer {
     const hooked = this.options.encodeHook?.(object, name);
     if (hooked !== undefined) return hooked;
     if (typeof object === 'function') {
-      const sources = this.encoding?.sources;
-      const withSource = sources === 'all' || sources?.has(object) === true;
       const id = this.exportValue(object, name, this.encoding?.placed === true ? name : undefined);
-      return { $t: 'fn', id, name, ...(withSource ? { source: Function.prototype.toString.call(object) } : {}) };
+      return { $t: 'fn', id, name, ...(this.options.sendsSource === true ? { source: Function.prototype.toString.call(object) } : {}) };
     }
     if (path.has(object)) throw this.cannotCross(name, 'an object that contains itself');
     path.add(object);
@@ -638,10 +630,42 @@ export class Peer {
     if (object instanceof Set) return { $t: 'set', values: [...object].map((value, index) => this.encodeValue(value, `${name}(value ${String(index + 1)})`, path)) };
     if (!isPlainObject(object)) throw this.cannotCross(name, kindOf(object));
     const fields: Record<string, Wire> = {};
-    for (const key of Object.keys(object)) {
-      defineField(fields, key, this.encodeValue((object)[key], `${name}.${key}`, path));
+    const live: string[] = [];
+    const keys = Object.keys(object);
+    const acts = keys.some((key) => typeof Object.getOwnPropertyDescriptor(object, key)?.value === 'function');
+    for (const key of keys) {
+      if (acts && Object.getOwnPropertyDescriptor(object, key)?.get !== undefined) live.push(key);
+      else defineField(fields, key, this.encodeValue(object[key], `${name}.${key}`, path));
     }
-    return Object.hasOwn(fields, '$t') ? { $t: 'object', v: fields } : fields;
+    const dispose = disposerOf(object);
+    if (live.length === 0 && dispose === undefined) return Object.hasOwn(fields, '$t') ? { $t: 'object', v: fields } : fields;
+    return {
+      $t: 'object',
+      v: fields,
+      ...(live.length === 0 ? {} : { live }),
+      ...(dispose === undefined ? {} : { dispose: this.encodeValue(dispose, `${name}[Symbol.asyncDispose]`, path) }),
+    };
+  }
+
+  private decodeObject(tag: Tag, context: DecodeContext): Record<string, unknown> {
+    const object = this.decodeRecord(tag['v'] as { readonly [key: string]: Wire }, context);
+    const name = context.at === undefined ? 'the value' : trailName(context.at);
+    for (const key of Array.isArray(tag['live']) ? tag['live'] : []) {
+      if (typeof key !== 'string' || isUnsafeKey(key)) continue;
+      Object.defineProperty(object, key, {
+        get: () => {
+          throw this.options.unsupported(`${name}.${key} is a value the engine keeps up to date, which cannot be read through a remote target; call a member of ${name} that returns it`);
+        },
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    const dispose = tag['dispose'];
+    if (dispose !== undefined) {
+      const stop = this.decodeValue(dispose, unplaced(context));
+      if (typeof stop === 'function') Object.defineProperty(object, Symbol.asyncDispose, { value: () => Reflect.apply(stop, undefined, []) as unknown, configurable: true });
+    }
+    return object;
   }
 
   private encodeError(error: Error): Tag {
@@ -651,7 +675,7 @@ export class Peer {
   private decodeRecord(record: { readonly [key: string]: Wire }, context: DecodeContext): Record<string, unknown> {
     const object: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(record)) {
-      if (!isUnsafeKey(key)) object[key] = this.decode(value, below(context, key, value));
+      if (!isUnsafeKey(key)) object[key] = this.decodeValue(value, below(context, key, value));
     }
     return object;
   }
@@ -677,6 +701,43 @@ export class Peer {
       this.channel.request(METHOD.release, batch).catch(() => undefined);
     });
   }
+}
+
+function disposerOf(object: Record<string, unknown>): (() => unknown) | undefined {
+  const holder = object as { [Symbol.asyncDispose]?: unknown; [Symbol.dispose]?: unknown };
+  const dispose = holder[Symbol.asyncDispose] ?? holder[Symbol.dispose];
+  return typeof dispose === 'function' ? () => Reflect.apply(dispose, object, []) as unknown : undefined;
+}
+
+function isRecord(value: Wire | undefined): value is { readonly [key: string]: Wire } {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function malformed(method: string, part: string): Error {
+  return new EngineError('ENGINE_FAILURE', `the remote extension sent a malformed ${method} request: ${part}`, { retryable: false });
+}
+
+interface CallEnvelope {
+  readonly fields: { readonly [key: string]: Wire };
+  readonly ref: Wire;
+  readonly args: Wire[];
+  readonly binding: number | undefined;
+  readonly seq: number | undefined;
+}
+
+export function readCall(payload: Wire, method: string): CallEnvelope {
+  if (!isRecord(payload)) throw malformed(method, 'it is not an object');
+  const { ref, args, binding, seq } = payload;
+  if (!Array.isArray(args)) throw malformed(method, 'args is not a list');
+  if (binding !== undefined && typeof binding !== 'number') throw malformed(method, 'binding is not a number');
+  if (seq !== undefined && typeof seq !== 'number') throw malformed(method, 'seq is not a number');
+  return { fields: payload, ref: ref ?? null, args: args as Wire[], binding, seq };
+}
+
+export function requiredNumber(fields: { readonly [key: string]: Wire }, key: string, method: string): number {
+  const value = fields[key];
+  if (typeof value !== 'number') throw malformed(method, `${key} is not a number`);
+  return value;
 }
 
 function safeKind(value: unknown): string {

@@ -1,8 +1,8 @@
 
-import { EngineError, waitDeadline, type Engine, type EngineCall, type EngineExtension, type EngineSessionHandle, type EngineStepBudget, type EngineStepFactory, type EngineStepOptions, type JsonValue, type ScreenScope } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, waitDeadline, type Engine, type EngineCall, type EngineExtension, type EngineSessionHandle, type EngineStepBudget, type EngineStepFactory, type EngineStepOptions, type JsonValue, type ScreenScope } from '@e2e-dev/core/engine';
 import type { SessionChannel, SessionFiles } from '../channel.ts';
-import { defineField, isPlainObject, METHOD, Peer, type Tag, type Wire } from './codec.ts';
-import { fileMembers, sendResult } from './files.ts';
+import { defineField, isPlainObject, METHOD, Peer, readCall, requiredNumber, type Tag, type Wire } from './codec.ts';
+import { fileReads, fileWrites, sendResult } from './files.ts';
 import { orderOf, type Order } from './order.ts';
 import { encodeTools } from './tools.ts';
 
@@ -84,21 +84,26 @@ export class HostExtension {
   private lastState: string | undefined;
   private revision = 0;
   private readonly writes: ReadonlySet<string>;
+  private readonly builds: ReadonlySet<string>;
+  private readonly places = new WeakMap<object, string>();
 
   constructor(
     private readonly engine: Engine,
     private readonly handle: EngineSessionHandle,
     channel: SessionChannel,
     private readonly files: SessionFiles,
+    private readonly allowUploads: boolean,
   ) {
     this.order = orderOf(channel);
-    this.writes = fileMembers(engine, 'writes');
+    this.writes = fileWrites(engine);
+    this.builds = new Set([...fileReads(engine)].filter(([, read]) => read.build).map(([member]) => member));
     this.peer = new Peer({
       channel,
       unsupported: (message) => new EngineError('UNSUPPORTED_CAPABILITY', message, { retryable: false }),
       encodeHook: (value, name) => this.encodeHook(value, name),
       replyState: () => this.changedState(),
-      fetchesSource: true,
+      readsSource: true,
+      admit: (target) => this.admit(target),
       linesCallbacks: true,
       order: this.order,
       resolveRef: (ref) => this.resolveHook(hookRef(ref)),
@@ -117,17 +122,19 @@ export class HostExtension {
 
   listen(channel: SessionChannel): void {
     channel.handle(METHOD.describe, async (payload, context) => {
-      const { ref, args, binding } = payload as { ref: Wire; args: Wire[]; binding?: number };
+      const { ref, args, binding } = readCall(payload, METHOD.describe);
       const incoming = this.peer.incoming(args);
       try {
-        const record = this.stepRecord(ref);
+        const { record } = this.stepRecord(ref);
         return await this.peer.reply(`${record.options.name} label`, () => describe(record.options, incoming.take({})), { binding, signal: context.signal });
       } finally {
         incoming.drop();
       }
     });
     channel.handle(METHOD.run, async (payload, context) => {
-      const { ref, args, call, binding, invocation, seq } = payload as { ref: Wire; args: Wire[]; call: CallFacts; binding?: number; invocation: number; seq?: number };
+      const { fields, ref, args, binding, seq } = readCall(payload, METHOD.run);
+      const invocation = requiredNumber(fields, 'invocation', METHOD.run);
+      const call = callFacts(fields['call']);
       const controller = new AbortController();
       const forward = (): void => controller.abort(context.signal.reason);
       if (context.signal.aborted) forward();
@@ -149,10 +156,13 @@ export class HostExtension {
       try {
         return await this.peer.ordered(seq, controller.signal, (started) => {
           controller.signal.throwIfAborted();
-          const record = this.stepRecord(ref);
+          const { record, target } = this.stepRecord(ref);
           const { name } = record.options;
           const patience = waitDeadline(call.timeoutMs);
-          const run = (): Promise<unknown> => sendResult(this.files, this.writes, name, record.run(engineCall, ...incoming.take({ owner })), controller.signal);
+          const run = (): Promise<unknown> => {
+            this.admit(target);
+            return sendResult(this.files, this.writes, this.places.get(target), record.run(engineCall, ...incoming.take({ owner })), controller.signal);
+          };
           return this.peer.reply(`${name} result`, run, { binding, signal: controller.signal, started, owner, patience });
         });
       } finally {
@@ -162,19 +172,38 @@ export class HostExtension {
       }
     });
     channel.handle(METHOD.cancel, async (payload) => {
-      const { invocation, reason } = payload as { invocation: number; reason: Wire };
+      const { invocation, reason } = isPlainObject(payload) ? (payload as { invocation?: Wire; reason?: Wire }) : {};
+      if (typeof invocation !== 'number' || reason === undefined) return null;
       const controller = this.invocations.get(invocation);
       if (controller !== undefined) controller.abort(this.peer.decode(reason));
       else if (!this.hasArrived(invocation)) this.cancelled.set(invocation, reason);
       return null;
     });
     channel.handle(METHOD.drop, async (payload) => {
-      for (const key of payload as number[]) {
+      for (const key of Array.isArray(payload) ? payload : []) {
+        if (typeof key !== 'number') continue;
         this.hooks.screen.delete(key);
         this.hooks.keyboard.delete(key);
       }
       return null;
     });
+  }
+
+  async flush(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+    const state = this.changedState();
+    if (state === undefined) return;
+    try {
+      await this.peer.channel.request(METHOD.state, state, { signal });
+    } catch {
+      this.lastState = undefined;
+    }
+  }
+
+  private admit(target: object): void {
+    const place = this.places.get(target);
+    if (place === undefined || this.allowUploads || !this.builds.has(place)) return;
+    throw new ConfigurationError('POLICY_DENIED', `${place} installs a build the runner sends, which this host does not take; start the host with allowUploads: true`);
   }
 
   private arrive(invocation: number): void {
@@ -228,6 +257,7 @@ export class HostExtension {
     let member: unknown = members;
     for (const key of ref.path) member = isPlainObject(member) && Object.hasOwn(member, key) ? member[key] : undefined;
     if (typeof member !== 'function') throw new EngineError('ENGINE_FAILURE', `${ref.root}.${ref.path.join('.')} is not a member of this screen`, { retryable: false });
+    this.places.set(member, [ref.root === 'keyboard' ? 'screen.keyboard' : ref.root, ...ref.path].join('.'));
     return member;
   }
 
@@ -241,12 +271,17 @@ export class HostExtension {
       defineField(members, key, this.shapeMember(descriptor, `${name}.${key}`, path));
     }
     path.delete(object);
-    return { $t: 'shape', members };
+    const held = Object.getOwnPropertySymbols(object).map((symbol) => Symbol.keyFor(symbol)).filter((key) => key !== undefined);
+    return { $t: 'shape', members, ...(held.length === 0 ? {} : { held }) };
   }
 
   private shapeMember(descriptor: PropertyDescriptor, member: string, path: Set<object>): Wire {
     if (descriptor.get !== undefined || descriptor.set !== undefined) return { $t: 'data' };
-    if (typeof descriptor.value === 'function') return this.peer.encode(descriptor.value, member);
+    const value: unknown = descriptor.value;
+    if (typeof value === 'function') {
+      this.places.set(value, member);
+      return this.peer.encode(value, member);
+    }
     if (isPlainObject(descriptor.value)) return this.shape(descriptor.value, member, path);
     return { $t: 'data' };
   }
@@ -316,10 +351,11 @@ export class HostExtension {
     };
   }
 
-  private stepRecord(ref: Wire): StepRecord {
-    const record = this.steps.get(this.peer.resolve(ref));
+  private stepRecord(ref: Wire): { readonly record: StepRecord; readonly target: object } {
+    const target = this.peer.resolve(ref);
+    const record = this.steps.get(target);
     if (record === undefined) throw new EngineError('ENGINE_FAILURE', `${typeof ref === 'number' ? this.peer.nameOf(ref) : 'the member'} is not a step`, { retryable: false });
-    return record;
+    return { record, target };
   }
 
   private hostStep(holder: Holder): EngineStepFactory {
@@ -380,6 +416,14 @@ export class HostExtension {
       ...(this.handle.keyboard?.dismiss === undefined ? {} : { dismiss: this.surfaceMember('core', 'dismiss', holder) as never }),
     };
   }
+}
+
+function callFacts(wire: Wire | undefined): CallFacts {
+  const { timeoutMs, origin, screenId } = isPlainObject(wire) ? wire : {};
+  if (typeof timeoutMs !== 'number' || typeof origin !== 'string' || (screenId !== undefined && typeof screenId !== 'string')) {
+    throw new EngineError('ENGINE_FAILURE', `the remote extension sent a malformed ${METHOD.run} request: call is not the facts of a call`, { retryable: false });
+  }
+  return { timeoutMs, origin: origin as CallFacts['origin'], ...(screenId === undefined ? {} : { screenId }) };
 }
 
 function hookRef(ref: Wire): HookRef {

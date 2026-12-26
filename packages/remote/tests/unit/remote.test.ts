@@ -47,6 +47,16 @@ const provision = { ...input, runId: 'suite', targetName: 'test', demand: 1 };
 const hosts: EngineHost[] = [];
 const hostOptions: unknown[] = [];
 const hostAppPath = () => (hostOptions.at(-1) as { app?: { appPath?: string } } | undefined)?.app?.appPath;
+function stranger<O, E extends Engine>(options: Parameters<typeof remote<O, E>>[0]) {
+  const own = process.env['E2E_REMOTE_RUN'];
+  delete process.env['E2E_REMOTE_RUN'];
+  try {
+    return remote(options);
+  } finally {
+    process.env['E2E_REMOTE_RUN'] = own;
+  }
+}
+
 afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.close()));
   hostOptions.length = 0;
@@ -130,7 +140,7 @@ it('authenticates before negotiation and refuses doctor and other runs during a 
     body: JSON.stringify({ protocol: 99, name: 'scripted', version: '1.2.3', platform: 'test' }),
   });
   expect(response.status).toBe(400);
-  expect(await response.text()).toContain('host 7, runner 99');
+  expect(await response.text()).toContain('host 8, runner 99');
   await expect(remote({ ...options, engine: () => ({ ...options.engine(), platform: 'other' }) }).start!(input)).rejects.toThrow(
     'Remote platform mismatch (host test, runner other). Set the platform',
   );
@@ -151,12 +161,13 @@ it('authenticates before negotiation and refuses doctor and other runs during a 
       req.on('error', reject).end();
     });
   const versions = { remoteVersion: expect.any(String), coreVersion: expect.any(String), engine: { name: 'scripted', version: '1.2.3' } };
-  expect(await health()).toEqual({ status: 200, body: { busy: false, protocol: 7, ...versions } });
+  expect(await health()).toEqual({ status: 200, body: { busy: false, protocol: 8, ...versions } });
   expect((await health('rebound.example:4310')).status).toBe(403);
   const runtime = await start();
-  expect(await health('localhost:4310')).toEqual({ status: 200, body: { busy: true, protocol: 7, ...versions } });
+  expect(await health('localhost:4310')).toEqual({ status: 200, body: { busy: true, protocol: 8, ...versions } });
   expect(await client.doctor!(input)).toMatchObject([{ id: 'remote', status: 'fail', message: expect.stringContaining('busy') }]);
-  await expect(remote(options).start!(input)).rejects.toThrow('busy');
+  await expect(stranger(options).start!(input)).rejects.toThrow('busy');
+  await (await remote(options).start!(input)).dispose({ signal });
   await runtime.dispose({ signal });
   await (await start()).dispose({ signal });
 });
@@ -550,6 +561,37 @@ it('sends a request again after a proxy error and names the size a proxy refused
   await expect(refused).rejects.toThrow('body limit of the proxy');
   await handle.keyboard!.type({ text: 'c' }, call);
   expect(typed).toBe('ac');
+});
+
+it('opens and sends a small build through lost answers, and gives up on one request that keeps failing', async () => {
+  const { options } = await setup(undefined, {}, true, 1000);
+  const lost = new Set<string>();
+  const paths: string[] = [];
+  let failing: string | undefined = '/poll';
+  const endpoint = await proxied(
+    options.endpoint,
+    (path) => {
+      paths.push(path);
+      if (path !== failing) return undefined;
+      if (path === '/poll') failing = undefined;
+      return 502;
+    },
+    (path) => (path === '/run' || path === '/upload') && !lost.has(path) && !!lost.add(path),
+  );
+  const root = await mkdtemp(join(tmpdir(), 'runner-'));
+  try {
+    await writeFile(join(root, 'app.bin'), 'build');
+    const client = remote({ ...options, endpoint, options: { app: { appPath: 'app.bin' } } });
+    const runtime = await client.start!({ ...input, projectRoot: root });
+    expect(await readFile(String(hostAppPath()), 'utf8')).toBe('build');
+    expect([...lost]).toEqual(['/run', '/upload']);
+    await vi.waitFor(() => expect(paths).toContain('/poll?now'));
+    await runtime.dispose({ signal });
+    failing = '/provision';
+    await expect(client.provision!({ ...provision, projectRoot: root })).rejects.toThrow('kept failing /provision');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it('sends what a proxy would refuse in parts, and applies a part or a request it sends twice once', async () => {
@@ -1020,7 +1062,7 @@ it('reclaims a vanished runner and rejects archive traversal', async () => {
   await fetch(host.endpoint + '/run', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ protocol: 7, name: 'scripted', version: '1.2.3', platform: 'test', id: run, options: { o: { app: { o: { appPath: 'build' } } } } }),
+    body: JSON.stringify({ protocol: 8, name: 'scripted', version: '1.2.3', platform: 'test', id: run, options: { o: { app: { o: { appPath: 'build' } } } } }),
   });
   const post = (path: string, body: unknown) =>
     fetch(host.endpoint + path, { method: 'POST', headers: { ...headers, 'x-run': run }, body: JSON.stringify(body) });
@@ -1094,7 +1136,7 @@ it('keeps the lease of a runner whose poll was cut for the whole term', async ()
       body: JSON.stringify(body),
       ...(abort && { signal: abort }),
     });
-  await post('/run', { protocol: 7, name: 'scripted', version: '1.2.3', platform: 'test', id: run });
+  await post('/run', { protocol: 8, name: 'scripted', version: '1.2.3', platform: 'test', id: run });
   expect((await post('/start', { id: 'r', options: { headed: false } })).status).toBe(200);
   const cut = new AbortController();
   const poll = post('/poll', {}, cut.signal).catch(() => {});
@@ -1176,6 +1218,8 @@ it('routes tickets across processes and reclaims only the vanished worker', asyn
     import {remote} from './dist/index.js';
     const engine = remote({...${JSON.stringify(options)}, engine: () => ({...${JSON.stringify(options.engine())}, appIdentity: () => 'scripted'})});
     const signal = new AbortController().signal;
+    const dedicated = await engine.provision({projectRoot:'.',headed:false,signal,onEvent(){},runId:'launch',targetName:'dedicated',demand:1});
+    await dedicated.dispose({signal});
     const runtime = await engine.start({projectRoot:'.',headed:false,signal,onEvent(){},resource:${JSON.stringify(first.resources![0])}});
     await runtime.launch({signal});
     console.log('launched');
@@ -1193,13 +1237,40 @@ it('routes tickets across processes and reclaims only the vanished worker', asyn
   } finally {
     child.kill('SIGKILL');
   }
-  await vi.waitFor(() => expect(disposed).toEqual(['session test', 'runtime test']), 4000);
+  await vi.waitFor(() => expect(disposed).toEqual(['dedicated', 'session test', 'runtime test']), 4000);
   await first.dispose!({ signal });
-  await expect(remote(options).provision!({ ...provision, runId: 'different' })).rejects.toThrow('busy');
+  await expect(stranger(options).provision!(provision)).rejects.toThrow('busy');
   const runtime = await remote(options).start!({ ...input, resource: second.resources![0] });
   await runtime.dispose({ signal });
   await second.dispose!({ signal });
-  expect(disposed.slice(2)).toEqual(['test', 'runtime other', 'other']);
+  expect(disposed.slice(3)).toEqual(['test', 'runtime other', 'other']);
+});
+
+it('ends the runtime a ticket still holds before a replacement worker starts on it', async () => {
+  let live = 0;
+  const found: number[] = [];
+  const { client, options } = await setup(undefined, {
+    async provision() {
+      return { resources: ['device'] };
+    },
+    async start() {
+      found.push(live);
+      live += 1;
+      return {
+        launch: async () => ({ dispose: async () => {} }),
+        async dispose() {
+          live -= 1;
+        },
+      };
+    },
+  });
+  const lease = await client.provision!(provision);
+  const worker = { ...input, resource: lease.resources![0] };
+  await remote(options).start!(worker);
+  const replacement = await client.start!(worker);
+  expect(found).toEqual([0, 0]);
+  await replacement.dispose({ signal });
+  await lease.dispose!({ signal });
 });
 
 it('keeps unreserved worker capacity and the hosted limit', async () => {
@@ -1326,8 +1397,8 @@ it('creates the hosted engine from the options the runner config gave the factor
       version: '1.2.3',
       platform: 'test',
       appIdentity: () => 'scripted',
-      async start() {
-        created.push(options);
+      async start({ services }) {
+        created.push(options, services);
         return {
           async launch(launch) {
             created.push(launch.overrides);
@@ -1340,9 +1411,13 @@ it('creates the hosted engine from the options the runner config gave the factor
   };
   const { options } = await setup(undefined, {}, false, undefined, scripted);
   const script = () => 'runs in the app';
-  const runtime = await remote({ ...options, engine: scripted, options: { locale: 'pl-PL', sizes: [1, undefined], script, since: new Date(5), match: /a+/gi } }).start!(input);
+  const services = { kiosk: { url: 'http://kiosk', since: new Date(5), stop() {} } };
+  const runtime = await remote({ ...options, engine: scripted, options: { locale: 'pl-PL', sizes: [1, undefined], script, since: new Date(5), match: /a+/gi } }).start!({ ...input, services });
   await runtime.launch({ signal, overrides: { until: new Date(9) } });
   expect(created.pop()).toEqual({ until: new Date(9) });
+  const served = created.pop() as typeof services;
+  expect(served).toEqual({ kiosk: { url: 'http://kiosk', since: new Date(5), stop: expect.any(Function) } });
+  expect(() => served.kiosk.stop()).toThrow('services.kiosk.stop');
   expect(created).toEqual([{ locale: 'pl-PL', sizes: [1, undefined], script: expect.any(Function), since: new Date(5), match: /a+/gi }]);
   const hosted = (created[0] as { script: () => string }).script;
   expect(String(hosted)).toBe(String(script));
@@ -1354,7 +1429,7 @@ it('creates the hosted engine from the options the runner config gave the factor
     fetch(options.endpoint + '/run', {
       method: 'POST',
       headers: { authorization: 'Bearer ' + token },
-      body: JSON.stringify({ protocol: 7, name: 'scripted', version: '1.2.3', platform: 'test', id, options: { o: { locale: { x: 1 } } } }),
+      body: JSON.stringify({ protocol: 8, name: 'scripted', version: '1.2.3', platform: 'test', id, options: { o: { locale: { z: 1 } } } }),
     });
   const before = engines;
   expect((await open('second-runner-lease')).status).toBe(409);

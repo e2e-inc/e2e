@@ -4,7 +4,7 @@
 
 **Breaking:** Remove `mobileTools()`, `tvTools()`, and `foldTools()` from `@e2e-dev/mobile/tools` in favor of the `tools` option of `mobile()`.
 
-The engine now offers `open_app`, `alert`, `tv_remote`, and `fold` to every agent on its targets, each bound to the device of its own context, so they work with two devices open and on an engine hosted through `@e2e-dev/remote`.
+The engine now offers `open_app`, `alert`, `tv_remote`, and `fold` to the built-in agents on its targets, each bound to the device of its own context, so they work with two devices open and on an engine hosted through `@e2e-dev/remote`.
 
 #### Migration
 

@@ -193,7 +193,10 @@ export interface Engine<Resource = unknown, Platform extends string = string, Ex
   provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
   start?(options: EngineStartOptions<Resource>): Promise<EngineRuntime<Extension, Options>>;
   screenQueries?(screen: ScreenScope): object;
-  readonly files?: { readonly reads?: readonly string[]; readonly writes?: readonly string[] };
+  readonly files?: {
+    readonly reads?: readonly { readonly member: string; readonly path: 'argument' | 'property'; readonly build?: boolean }[];
+    readonly writes?: readonly string[];
+  };
 }
 ```
 
@@ -226,10 +229,14 @@ need nothing here.
 
 Declare `files` when a member of your `extend()` hooks takes or returns a
 file by its path, so a [remote target](/remote-engines) can move the file
-between machines. `reads` list members that read the path in their first
-argument, a string or the `path` of an object. `writes` list steps that
-resolve to an object with the `path` of a file they wrote, or a list of them.
-Name a member as a test reaches it, such as `context.addInitScript`.
+between machines. `reads` list members that read a file or a directory named
+in their first argument. Set `path: 'argument'` when that argument is the
+path itself, and `path: 'property'` when it is an object with a `path`, so a
+string there, such as source code, is left alone. Add `build: true` when the
+member installs an app build: a remote host takes one only when it allows
+uploads. `writes` list steps that resolve to an object with the `path` of a
+file they wrote, or a list of them. Name a member as a test reaches it, such
+as `context.addInitScript`.
 
 ### EngineSessionHandle
 

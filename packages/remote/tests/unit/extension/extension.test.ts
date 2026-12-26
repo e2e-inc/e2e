@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setFlagsFromString } from 'node:v8';
@@ -65,6 +65,7 @@ interface HostLog {
   calls: { timeoutMs: number; screenId?: string; reason?: unknown }[];
   readonly toolAborts: unknown[];
   screens?: FinalizationRegistry<string>;
+  upgrade?: (version: string) => void;
 }
 
 type Route = { readonly request: { readonly url: string }; fulfill(response: object): Promise<void> };
@@ -111,11 +112,15 @@ interface Ends {
   readonly runner: SessionFiles;
   readonly host: SessionFiles;
   readonly projectRoot: string;
+  readonly allowUploads?: boolean;
 }
 
 function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downloads: '/nonexistent' }): EngineSessionHandle {
   let version = '1.0';
   let handler: ((route: Route) => Promise<void>) | undefined;
+  log.upgrade = (next) => {
+    version = next;
+  };
   return {
     dispose: async () => undefined,
     keyboard: { type: async () => undefined, press: async () => undefined, dismiss: async () => undefined },
@@ -127,8 +132,7 @@ function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downl
           log.ran.push(`resize ${String(size.width)}x${String(size.height)}`);
         },
       );
-      return {
-        context: {
+      const context = {
           echo: step({ name: 'context.echo' }, async (_call, value: unknown) => value),
           greet: step(
             { name: 'context.greet', label: (who: string) => `hello ${who}`, timeout: (_who: string, options?: { timeout?: number }) => options?.timeout ?? 'navigation' },
@@ -186,11 +190,21 @@ function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downl
             });
           }),
           addInitScript: step(
-            { name: 'context.addInitScript', label: (script: { path: string }) => script.path },
-            async (_call, script: { path: string }) => void log.decided.push(await readNamed('context.addInitScript', disk.root, script.path)),
+            { name: 'context.addInitScript', label: (script: string | { path: string }) => (typeof script === 'string' ? 'source' : script.path) },
+            async (_call, script: string | { path: string }) => void log.decided.push(typeof script === 'string' ? { content: script } : await readNamed('context.addInitScript', disk.root, script.path)),
           ),
           waitForDownload: step({ name: 'context.waitForDownload' }, async (_call, name: string) => (await download(disk, [name]))[0]),
-          waitForDownloads: step({ name: 'context.waitForDownloads' }, async (_call, names: string[]) => download(disk, names)),
+          waitForDownloads: step({ name: 'context.downloads' }, async (_call, names: string[]) => download(disk, names)),
+          track: step({ name: 'context.track' }, async () => {
+            let count = 0;
+            return {
+              get count() {
+                return count;
+              },
+              bump: async () => ++count,
+              [Symbol.asyncDispose]: async () => void log.ran.push(`stopped at ${String(count)}`),
+            };
+          }),
           clock: { install: step({ name: 'context.clock.install' }, async () => 'installed') },
           steal: step({ name: 'context.addInitScript' }, async (_call, script: unknown) => script),
           lure: step({ name: 'context.route' }, async (_call, _pattern: string, next: (route: { fulfill(response: unknown): Promise<unknown> }) => Promise<unknown>) => next({ fulfill: async (response) => response })),
@@ -206,7 +220,10 @@ function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downl
             await sleep(waitDeadline(call.timeoutMs).remaining());
             throw new TestError('ACTION_FAILED', 'gave up while its trigger ran');
           }),
-          source: step({ name: 'context.source' }, async (_call, fn: () => unknown) => fn.toString()),
+          source: step({ name: 'context.source' }, async (_call, fn: () => unknown) => {
+            log.ran.push('source');
+            return fn.toString();
+          }),
           waitForCandidate: step({ name: 'context.waitForCandidate' }, (_call, predicate: (candidate: Candidate) => unknown, endMs?: number) => new Promise((resolve, reject) => {
             let ended = false;
             const end = (settle: () => void): void => {
@@ -223,11 +240,15 @@ function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downl
             }, index));
             if (endMs !== undefined) setTimeout(() => end(() => reject(new EngineError('NODE_STALE', 'the page went away', { retryable: false }))), endMs);
           })),
-        },
+      };
+      Object.defineProperty(context, Symbol.for('e2e.test.surface'), { value: { live: true } });
+      return {
+        context,
         app: {
           get baseUrl() {
             return 'http://app.test';
           },
+          install: step({ name: 'app.install' }, async (_call, build: string) => (await readdir(path.resolve(disk.root, build))).toSorted()),
         },
         metadata: {
           get version() {
@@ -273,14 +294,17 @@ function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downl
               },
               execute: async (input: { q: string }) => ({ found: input.q }),
               strict: true,
-              toModelOutput: (output: unknown) => ({ type: 'json', value: output }),
+              needsApproval: (input: { q: string }) => input.q === 'secret',
+              toModelOutput: (options: { output: unknown }) => ({ type: 'json', value: options.output }),
             } as never,
             { mutates: false },
           ),
           hold: defineTool(
             {
               description: 'Waits until it is cancelled',
+              inputSchema: { [Symbol.for('vercel.ai.schema')]: true, jsonSchema: { type: 'object' }, validate: undefined },
               execute: (_input: unknown, options: { abortSignal?: AbortSignal }) => new Promise((_resolve, reject) => {
+                log.ran.push('hold');
                 options.abortSignal?.addEventListener('abort', () => {
                   log.toolAborts.push(options.abortSignal!.reason);
                   reject(options.abortSignal!.reason as Error);
@@ -301,7 +325,11 @@ const engine = {
   platform: 'test',
   screenQueries: (screen: ScreenScope) => ({ locator: (selector: string) => ({ selector, screen }) }),
   files: {
-    reads: ['context.addInitScript', 'context.route(argument 2)(argument 1).fulfill'],
+    reads: [
+      { member: 'context.addInitScript', path: 'property' },
+      { member: 'context.route(argument 2)(argument 1).fulfill', path: 'property' },
+      { member: 'app.install', path: 'argument', build: true },
+    ],
     writes: ['context.waitForDownload', 'context.waitForDownloads'],
   },
 } as unknown as Engine;
@@ -330,7 +358,7 @@ async function connect(handle: EngineSessionHandle, through?: Through, ends: End
       return through === undefined ? send() : through(method, text, send);
     },
   };
-  const opened = await exportExtension({ engine, handle, channel: host, files: ends.host, signal: pair.host.closed });
+  const opened = await exportExtension({ engine, handle, channel: host, files: ends.host, signal: pair.host.closed, allowUploads: ends.allowUploads === true });
   const extend = await importExtension({ engine, channel: runner, opened, files: ends.runner, projectRoot: ends.projectRoot });
   return { pair, sent, extend: extend!, channels: { host, runner } };
 }
@@ -488,8 +516,9 @@ describe('the extension proxy', () => {
     await expect(context['leak']!()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('context.leak result: a Handle instance cannot cross') });
   });
 
-  it('lets the host call a function the test passed, with an object whose methods call back into the host', async () => {
-    const { extend, sent } = await connect(scriptedHandle(newLog()));
+  it('lets the host call a function the test passed and read its source, with an object whose methods call back into the host', async () => {
+    const log = newLog();
+    const { extend } = await connect(scriptedHandle(log));
     const context = extend(recorder().factory, runnerScreen).context as Members;
     const seen: string[] = [];
     await context['route']!('**/api' as never, (async (route: Route) => {
@@ -499,10 +528,9 @@ describe('the extension proxy', () => {
 
     expect(await context['fire']!('https://app.test/api' as never)).toEqual([{ json: { ok: true } }]);
     expect(seen).toEqual(['https://app.test/api']);
-    expect(sent.some(({ payload }) => payload.includes('only ever called back'))).toBe(false);
     const pageFunction = () => [1, 2].map((n) => n * 2);
     expect(await context['source']!(pageFunction as never)).toBe(pageFunction.toString());
-    expect(sent.some(({ payload }) => payload.includes('[1, 2].map'))).toBe(true);
+    expect(log.ran).toEqual(['source']);
   });
 
   it('sends a file the test names to the host and a file the engine wrote back, failing on a missing one as a local target does', async () => {
@@ -513,8 +541,12 @@ describe('the extension proxy', () => {
     await writeFile(path.join(project, 'init.js'), 'window.ready = true;');
     await writeFile(path.join(project, 'fixture.json'), '{"ok":true}');
     await mkdir(path.join(project, 'scripts'));
+    await mkdir(path.join(project, 'Demo.app'));
+    await writeFile(path.join(project, 'Demo.app', 'Info.plist'), '<plist/>');
     const script = async (extension: EngineExtension, log: HostLog) => {
       const context = extension.context as Members;
+      const installed = await (extension.app as Members)['install']!('Demo.app' as never);
+      await context['addInitScript']!('window.inline = true;' as never);
       const failure = (cause: unknown) => ({ name: (cause as Error).name, code: (cause as EngineError).code, message: (cause as Error).message });
       await context['addInitScript']!({ path: 'init.js' } as never);
       await context['route']!('**' as never, (async (route: Route) => {
@@ -528,24 +560,26 @@ describe('the extension proxy', () => {
       const one = (await context['waitForDownload']!('report.csv' as never)) as { path: string; suggestedFilename: string };
       const many = (await context['waitForDownloads']!(['a.txt', 'b.txt'] as never)) as { path: string; suggestedFilename: string }[];
       const downloads = await Promise.all([one, ...many].map(async (file) => ({ name: file.suggestedFilename, content: await readFile(file.path, 'utf8'), path: file.path })));
-      return { read: log.decided.map((entry) => (entry as { content?: unknown }).content), handlerFailure, missing, directory, downloads };
+      return { read: log.decided.map((entry) => (entry as { content?: unknown }).content), installed, handlerFailure, missing, directory, downloads };
     };
 
     const localLog = newLog();
     const local = await script(scriptedHandle(localLog, { root: project, downloads: runnerDisk }).extend!(recorder().factory, runnerScreen), localLog);
     const hostLog = newLog();
-    const { extend } = await connect(scriptedHandle(hostLog, { root: hostDisk, downloads: hostDisk }), undefined, { runner: filesInto(hostDisk), host: filesInto(runnerDisk), projectRoot: project });
+    const ends = { runner: filesInto(hostDisk), host: filesInto(runnerDisk), projectRoot: project };
+    const { extend } = await connect(scriptedHandle(hostLog, { root: hostDisk, downloads: hostDisk }), undefined, { ...ends, allowUploads: true });
     const remote = await script(extend(recorder().factory, runnerScreen), hostLog);
 
-    expect(local.read).toEqual(['window.ready = true;', '{"ok":true}']);
+    expect(local.read).toEqual(['window.inline = true;', 'window.ready = true;', '{"ok":true}']);
+    expect(local.installed).toEqual(['Info.plist']);
     expect(local.handlerFailure).toEqual({ name: 'TestError', code: 'INVALID_ARGUMENT', message: `route.fulfill path is not a readable file: ${path.join(project, 'missing.json')}` });
     expect(local.missing?.message).toBe(`context.addInitScript path is not a readable file: ${path.join(project, 'missing.js')}`);
     expect(local.directory?.message).toBe(`context.addInitScript path is not a readable file: ${path.join(project, 'scripts')}`);
     const { downloads: localDownloads, ...localRest } = local;
     const { downloads: remoteDownloads, ...remoteRest } = remote;
     expect(remoteRest).toEqual(localRest);
-    for (const entry of hostLog.decided) expect((entry as { path: string }).path.startsWith(hostDisk)).toBe(true);
-    expect(hostLog.decided[1]).toMatchObject({ status: 201 });
+    for (const entry of hostLog.decided.slice(1)) expect((entry as { path: string }).path.startsWith(hostDisk)).toBe(true);
+    expect(hostLog.decided[2]).toMatchObject({ status: 201 });
     const strip = (files: typeof localDownloads) => files.map(({ name, content }) => ({ name, content }));
     expect(strip(remoteDownloads)).toEqual(strip(localDownloads));
     expect(strip(remoteDownloads)).toEqual([
@@ -557,6 +591,52 @@ describe('the extension proxy', () => {
       expect(file.startsWith(runnerDisk)).toBe(true);
       expect(path.basename(file)).toMatch(/^\d-/);
     }
+
+    const closed = await connect(scriptedHandle(newLog(), { root: hostDisk, downloads: hostDisk }), undefined, ends);
+    const refused = (closed.extend(recorder().factory, runnerScreen).app as Members)['install']!('Demo.app' as never);
+    await expect(refused).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('allowUploads: true') });
+  });
+
+  it('disposes an object a member returned on the host, and refuses to read what only the host keeps current', async () => {
+    const log = newLog();
+    const { extend } = await connect(scriptedHandle(log));
+    const context = extend(recorder().factory, runnerScreen).context as Members;
+    const tracker = (await context['track']!()) as { readonly count: number; bump(): Promise<number> } & AsyncDisposable;
+
+    expect(await tracker.bump()).toBe(1);
+    expect(() => tracker.count).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('context.track result.count') }));
+    await tracker[Symbol.asyncDispose]();
+    expect(log.ran).toEqual(['stopped at 1']);
+    expect(() => (context as unknown as Record<symbol, unknown>)[Symbol.for('e2e.test.surface')]).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('e2e.test.surface') }));
+  });
+
+  it('answers a core call while a step is held before it runs, and refreshes sync properties after the core call', async () => {
+    const log = newLog();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { extend, pair } = await connect(scriptedHandle(log));
+    pair.host.handle('core', (payload, context) => startInOrder(pair.host, (payload as { seq?: number }).seq, context.signal, async () => {
+      log.upgrade!('5.0');
+      return null;
+    }));
+    const extension = extend(recorder({ beforeRun: () => held }).factory, runnerScreen);
+
+    const step = (extension.context as Members)['poke']!('late' as never);
+    await sendInOrder(pair.runner, (seq) => pair.runner.request('core', seq === undefined ? {} : { seq }));
+    expect((extension.metadata as { version: string }).version).toBe('5.0');
+    expect(log.ran).toEqual([]);
+    release();
+    await step;
+    expect(log.ran).toEqual(['poke late']);
+  });
+
+  it('fails only the request whose envelope is malformed', async () => {
+    const { extend, pair } = await connect(scriptedHandle(newLog()));
+    const context = extend(recorder().factory, runnerScreen).context as Members;
+
+    await expect(pair.runner.request('extension.run', { ref: 1, args: 'none' })).rejects.toThrow('malformed extension.run request: args is not a list');
+    await expect(pair.runner.request('extension.call', [])).rejects.toThrow('malformed extension.call request');
+    expect(await context['echo']!('still here' as never)).toBe('still here');
   });
 
   it('sends a file only for a member the runner itself lists, whatever the host names its members', async () => {
@@ -807,15 +887,19 @@ describe('the extension proxy', () => {
     };
     expect(description).toBe('Looks a word up');
     expect(tool).toMatchObject({ strict: true });
-    expect(tool).not.toHaveProperty('toModelOutput');
+    const called = tool as unknown as { needsApproval(input: unknown, options: object): Promise<boolean>; toModelOutput(options: object): Promise<unknown> };
+    expect(await called.needsApproval({ q: 'secret' }, { toolCallId: 'call-0', messages: [] })).toBe(true);
+    expect(await called.toModelOutput({ toolCallId: 'call-0', input: { q: 'cat' }, output: { found: 'cat' } })).toEqual({ type: 'json', value: { found: 'cat' } });
     expect(inputSchema['~standard'].jsonSchema.input()).toEqual({ type: 'object', properties: { q: { type: 'string' } } });
     expect(await inputSchema['~standard'].validate({ q: 1 })).toEqual({ issues: [{ message: 'q must be a string', path: ['q'] }] });
     expect(await execute({ q: 'cat' }, { toolCallId: 'call-1', messages: [] })).toEqual({ found: 'cat' });
 
-    const hold = extend(recorder().factory, runnerScreen).agentTools!['hold']!.tool as unknown as { execute(input: unknown, options: object): Promise<unknown> };
+    const hold = extend(recorder().factory, runnerScreen).agentTools!['hold']!.tool as unknown as { inputSchema: { validate?: unknown; jsonSchema: unknown }; execute(input: unknown, options: object): Promise<unknown> };
+    expect(hold.inputSchema).toMatchObject({ jsonSchema: { type: 'object' }, validate: undefined });
+    expect(hold.inputSchema).not.toHaveProperty('~standard');
     const cancel = new AbortController();
     const running = hold.execute({}, { toolCallId: 'call-2', messages: [], abortSignal: cancel.signal });
-    await sleep(10);
+    await vi.waitFor(() => expect(log.ran).toEqual(['hold']));
     cancel.abort(new TestError('CANCELLED', 'the agent stopped'));
     await expect(running).rejects.toThrow();
     await vi.waitFor(() => expect(log.toolAborts).toHaveLength(1));

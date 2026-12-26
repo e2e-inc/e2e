@@ -14,7 +14,7 @@ defineEngine({
   platform: 'tv',
   appIdentity: () => 'com.example.tv',
   start,
-  files: { reads: ['context.loadFixture'], writes: ['context.saveRecording'] },
+  files: { reads: [{ member: 'context.loadFixture', path: 'argument' }], writes: ['context.saveRecording'] },
 });
 ```
 

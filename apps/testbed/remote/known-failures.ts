@@ -13,7 +13,7 @@ const appNotReachable =
   'The test requests app.url from the runner process, not from the browser. The app listens on the loopback of the host container, which the runner cannot reach.';
 
 const liveTracker =
-  'context.trackRequests returns a tracker that lives in the engine: its count is read live, it is disposed with await using, and its filter is called synchronously. Through remote() the runner gets a copy of the tracker taken when the call returned, so none of the three holds (docs/remote-engines.mdx, Limits).';
+  'context.trackRequests returns a tracker that lives in the engine: its count is read live, and its filter is called synchronously. Through remote() the tracker is on the host, so reading count throws UNSUPPORTED_CAPABILITY and a filter function is refused (docs/remote-engines.mdx, Limits).';
 
 const timeoutMessage =
   'The test reads the URL pattern from the timeout message. The engine words that message on the host, and the runner\'s own timer for the step runs beside it. Whichever ends first words the error, and the runner\'s names only the step.';
@@ -68,7 +68,7 @@ export const knownFailures: readonly KnownFailure[] = [
   {
     file: 'tests/context.e2e.ts',
     title: 'context screens > applies a viewport override only to the named client',
-    reason: 'The test reads surfaceOf(context), the live CDP surface of a local browser. It is on the host, so the runner gets undefined (docs/remote-engines.mdx, Limits).',
+    reason: 'The test reads surfaceOf(context), the live CDP surface of a local browser. It is on the host, so the call throws UNSUPPORTED_CAPABILITY on the runner (docs/remote-engines.mdx, Limits).',
   },
   {
     file: 'tests/track-requests.e2e.ts',

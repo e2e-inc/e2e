@@ -9,6 +9,7 @@ const TOOL_CONTEXT = Symbol.for('e2e.tool-context.v1');
 const AI_SCHEMA = Symbol.for('vercel.ai.schema');
 
 const CARRIED_FIELDS: ReadonlySet<string> = new Set(['inputSchema', 'execute']);
+const CALLED_FIELDS: ReadonlySet<string> = new Set(['needsApproval', 'toModelOutput']);
 
 function isData(value: unknown, path = new Set<object>()): boolean {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
@@ -50,6 +51,10 @@ function pathKey(part: unknown): string | number {
   return String(isPlainObject(part) ? part['key'] : part);
 }
 
+function validates(schema: unknown): boolean {
+  return isStandard(schema) || typeof (schema as { validate?: unknown } | null)?.validate === 'function';
+}
+
 async function check(schema: unknown, input: unknown): Promise<InputVerdict> {
   if (isStandard(schema)) {
     const result = (await schema['~standard'].validate(input)) as { value?: unknown; issues?: readonly { message: string; path?: readonly unknown[] }[] };
@@ -85,15 +90,21 @@ export async function encodeTools(peer: Peer, tools: Readonly<Record<string, Age
       continue;
     }
     const data: Record<string, unknown> = {};
+    const { needsApproval, toModelOutput } = tool;
     for (const [key, value] of Object.entries(tool)) {
-      if (CARRIED_FIELDS.has(key) || value === undefined) continue;
+      if (CARRIED_FIELDS.has(key) || value === undefined || (CALLED_FIELDS.has(key) && typeof value === 'function')) continue;
       if (isData(value) && !isUnsafeKey(key)) defineField(data, key, value);
       else dropped.push(`${member}.${key}`);
     }
     defineField(encoded, name, {
       annotations: defined.annotations,
       data,
-      ...(inputSchema === undefined ? {} : { inputSchema: jsonSchema, check: (input: unknown) => check(inputSchema, input) }),
+      ...(inputSchema === undefined ? {} : { inputSchema: jsonSchema }),
+      ...(inputSchema === undefined || !validates(inputSchema) ? {} : { check: (input: unknown) => check(inputSchema, input) }),
+      ...(typeof needsApproval !== 'function' ? {} : {
+        needsApproval: (input: unknown, meta: { toolCallId: string }): unknown => Reflect.apply(needsApproval, tool, [input, { toolCallId: meta.toolCallId, messages: [] }]),
+      }),
+      ...(typeof toModelOutput !== 'function' ? {} : { toModelOutput: (options: unknown): unknown => Reflect.apply(toModelOutput, tool, [options]) }),
       execute: (input: unknown, meta: { toolCallId: string; context?: object }): unknown => {
         const signal = peer.scope.getStore()?.signal;
         return Reflect.apply(execute, tool, [input, {
@@ -113,7 +124,25 @@ interface ToolWire {
   readonly data: Readonly<Record<string, unknown>>;
   readonly inputSchema?: unknown;
   readonly check?: (input: unknown) => Promise<InputVerdict>;
+  readonly needsApproval?: unknown;
+  readonly toModelOutput?: unknown;
   readonly execute: unknown;
+}
+
+function schemaFor(inputSchema: unknown, checkInput: ToolWire['check']): object | undefined {
+  if (!isPlainObject(inputSchema)) return undefined;
+  if (checkInput === undefined) return { [AI_SCHEMA]: true, _type: undefined, jsonSchema: inputSchema, validate: undefined };
+  return {
+    '~standard': {
+      version: 1,
+      vendor: 'e2e-remote',
+      validate: async (input: unknown) => {
+        const verdict = await checkInput(input);
+        return verdict.ok ? { value: verdict.value } : { issues: verdict.issues ?? [] };
+      },
+      jsonSchema: { input: () => inputSchema, output: () => inputSchema },
+    },
+  };
 }
 
 export async function decodeTools(peer: Peer, wire: Wire): Promise<Readonly<Record<string, AgentTool>>> {
@@ -126,23 +155,18 @@ export async function decodeTools(peer: Peer, wire: Wire): Promise<Readonly<Reco
     process.emitWarning(`remote(): the host left out what cannot cross to the runner, so the agent runs without it: ${left}`);
   }
   for (const [name, value] of Object.entries(sent)) {
-    const { annotations, inputSchema, check: checkInput, execute, data } = value;
-    const schema = !isPlainObject(inputSchema) || checkInput === undefined
-      ? undefined
-      : {
-          '~standard': {
-            version: 1,
-            vendor: 'e2e-remote',
-            validate: async (input: unknown) => {
-              const verdict = await checkInput(input);
-              return verdict.ok ? { value: verdict.value } : { issues: verdict.issues ?? [] };
-            },
-            jsonSchema: { input: () => inputSchema, output: () => inputSchema },
-          },
-        };
+    const { annotations, inputSchema, check: checkInput, execute, data, needsApproval, toModelOutput } = value;
+    const schema = schemaFor(inputSchema, checkInput);
     const tool = {
       ...data,
       ...(schema === undefined ? {} : { inputSchema: schema }),
+      ...(typeof needsApproval !== 'function' ? {} : {
+        needsApproval: (input: unknown, options: { toolCallId: string }) => peer.callProxy(needsApproval, [input, { toolCallId: options.toolCallId }], undefined),
+      }),
+      ...(typeof toModelOutput !== 'function' ? {} : {
+        toModelOutput: (options: { toolCallId: string; input: unknown; output: unknown }) =>
+          peer.callProxy(toModelOutput, [{ toolCallId: options.toolCallId, input: options.input, output: options.output }], undefined),
+      }),
       execute: (input: unknown, options: { toolCallId: string; abortSignal?: AbortSignal }) => {
         let context: object | undefined;
         try {

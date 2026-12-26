@@ -83,7 +83,10 @@ export function defineWebEngine(settings: WebSettings, options: WebOptions): Eng
     },
     screenQueries: selectorQueries,
     files: {
-      reads: ['context.addInitScript', 'context.route(argument 2)(argument 1).fulfill'],
+      reads: [
+        { member: 'context.addInitScript', path: 'property' },
+        { member: 'context.route(argument 2)(argument 1).fulfill', path: 'property' },
+      ],
       writes: ['context.waitForDownload', 'context.waitForDownloads'],
     },
   });

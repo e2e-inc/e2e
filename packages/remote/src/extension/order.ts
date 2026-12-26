@@ -12,19 +12,17 @@ export class Ticket {
   constructor(
     readonly seq: number,
     private readonly giveUp: (seq: number) => void,
+    private readonly overtake: (seq: number) => void,
   ) {}
 
   send(): void {
     if (this.state === 'closed') throw new EngineError('INVALID_STATE', 'the call was given up before it reached the remote target', { retryable: false });
+    this.overtake(this.seq);
     this.state = 'sent';
   }
 
   answered(): void {
     if (this.state === 'sent') this.state = 'answered';
-  }
-
-  reopen(): void {
-    if (this.state === 'answered') this.state = 'fresh';
   }
 
   get fresh(): boolean {
@@ -42,15 +40,36 @@ export class Ticket {
 export class Numbering {
   private next = 1;
   nested: () => boolean = () => false;
+  private readonly parked = new Set<Ticket>();
 
   constructor(private readonly channel: SessionChannel) {}
 
+  park(ticket: Ticket): void {
+    if (ticket.fresh) this.parked.add(ticket);
+  }
+
+  claim(ticket: Ticket | undefined): Ticket | undefined {
+    if (ticket?.fresh !== true) return this.ticket();
+    this.parked.delete(ticket);
+    return ticket;
+  }
+
   ticket(): Ticket | undefined {
     if (this.nested()) return undefined;
-    return new Ticket(this.next++, (seq) => {
-      if (this.channel.closed.aborted) return;
-      this.channel.request(SKIP_METHOD, [seq]).catch(() => undefined);
-    });
+    return new Ticket(
+      this.next++,
+      (seq) => {
+        if (this.channel.closed.aborted) return;
+        this.channel.request(SKIP_METHOD, [seq]).catch(() => undefined);
+      },
+      (seq) => {
+        for (const waiting of this.parked) {
+          if (waiting.seq >= seq) continue;
+          this.parked.delete(waiting);
+          waiting.close();
+        }
+      },
+    );
   }
 }
 
@@ -59,17 +78,13 @@ export class Order {
   private readonly settled = new Set<number>();
   private readonly waiting = new Map<number, (() => void)[]>();
 
-  async run<T>(seq: number | undefined, signal: AbortSignal, work: (started: (held: boolean) => void) => Promise<T>): Promise<T> {
+  async run<T>(seq: number | undefined, signal: AbortSignal, work: (started: () => void) => Promise<T>): Promise<T> {
     if (seq === undefined) return work(() => undefined);
-    let held = false;
     try {
       await this.turn(seq, signal);
-      return await work((hold) => {
-        held = hold;
-        if (!hold) this.settle(seq);
-      });
+      return await work(() => this.settle(seq));
     } finally {
-      if (!held) this.settle(seq);
+      this.settle(seq);
     }
   }
 

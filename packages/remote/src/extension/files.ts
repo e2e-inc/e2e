@@ -1,5 +1,5 @@
 
-import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Engine } from '@e2e-dev/core/engine';
@@ -11,25 +11,43 @@ export interface SentArgs {
   readonly restore: (cause: unknown) => unknown;
 }
 
-export function fileMembers(engine: Engine, direction: 'reads' | 'writes'): ReadonlySet<string> {
-  const names: unknown = engine.files?.[direction];
+export interface FileRead {
+  readonly path: 'argument' | 'property';
+  readonly build: boolean;
+}
+
+export function fileReads(engine: Engine): ReadonlyMap<string, FileRead> {
+  const entries: unknown = engine.files?.reads;
+  const reads = new Map<string, FileRead>();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!isPlainObject(entry)) continue;
+    const { member, path: shape, build } = entry;
+    if (typeof member === 'string' && (shape === 'argument' || shape === 'property')) reads.set(member, { path: shape, build: build === true });
+  }
+  return reads;
+}
+
+export function fileWrites(engine: Engine): ReadonlySet<string> {
+  const names: unknown = engine.files?.writes;
   return new Set(Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : []);
 }
 
-export function sendArgs(files: SessionFiles, projectRoot: string, reads: ReadonlySet<string>, place: string, args: readonly unknown[], signal: AbortSignal | undefined): Promise<SentArgs> | undefined {
-  if (!reads.has(place)) return undefined;
+export function sendArgs(files: SessionFiles, projectRoot: string, reads: ReadonlyMap<string, FileRead>, place: string, args: readonly unknown[], signal: AbortSignal | undefined): Promise<SentArgs> | undefined {
+  const read = reads.get(place);
+  if (read === undefined) return undefined;
   const [first, ...rest] = args;
-  const named = isPlainObject(first) ? first['path'] : first;
+  const holder = read.path === 'property' && isPlainObject(first) ? first : undefined;
+  const named = read.path === 'property' ? holder?.['path'] : first;
   if (typeof named !== 'string' || named === '') return undefined;
   const local = path.resolve(projectRoot, named);
   return stage(files, local, signal).then((remote) => ({
-    args: [isPlainObject(first) ? { ...first, path: remote } : remote, ...rest],
+    args: [holder === undefined ? remote : { ...holder, path: remote }, ...rest],
     restore: (cause) => renamed(cause, remote, local),
   }));
 }
 
-export function sendResult(files: SessionFiles, writes: ReadonlySet<string>, member: string, result: Promise<unknown>, signal: AbortSignal): Promise<unknown> {
-  if (!writes.has(member)) return result;
+export function sendResult(files: SessionFiles, writes: ReadonlySet<string>, member: string | undefined, result: Promise<unknown>, signal: AbortSignal): Promise<unknown> {
+  if (member === undefined || !writes.has(member)) return result;
   const one = async (value: unknown): Promise<unknown> => {
     if (!isPlainObject(value) || typeof value['path'] !== 'string') return value;
     return { ...value, path: await files.send(value['path'], { signal }) };
@@ -45,11 +63,10 @@ export function sendResult(files: SessionFiles, writes: ReadonlySet<string>, mem
 async function stage(files: SessionFiles, local: string, signal: AbortSignal | undefined): Promise<string> {
   const options = signal === undefined ? {} : { signal };
   const stats = await stat(local).catch(() => undefined);
-  if (stats?.isFile() === true) return files.send(local, options);
+  if (stats !== undefined) return files.send(local, options);
   const name = path.basename(local);
   const scratch = await mkdtemp(path.join(tmpdir(), 'e2e-remote-'));
   try {
-    if (stats?.isDirectory() === true && name !== '') await mkdir(path.join(scratch, name));
     const dir = await files.send(scratch, options);
     if (name === '') return dir;
     return `${dir}${dir.includes('\\') && !dir.includes('/') ? '\\' : '/'}${name}`;

@@ -57,8 +57,12 @@ class ConnectionError extends EngineError {
   }
 }
 
-function sendable<T extends { overrides?: object | undefined }>(options: T): T {
-  return options.overrides === undefined ? options : { ...options, overrides: packOptions(options.overrides, 'overrides') };
+function sendable<T extends { overrides?: object | undefined; services?: object | undefined }>(options: T): T {
+  return {
+    ...options,
+    ...(options.overrides !== undefined && { overrides: packOptions(options.overrides, 'overrides') }),
+    ...(options.services !== undefined && { services: packOptions(options.services, 'services', true) }),
+  };
 }
 
 function bounded(signal: AbortSignal, timeoutMs?: number) {
@@ -71,6 +75,8 @@ function bounded(signal: AbortSignal, timeoutMs?: number) {
 class TransferError extends Error {}
 
 class Interrupted extends Error {}
+
+export class Unavailable extends Interrupted {}
 
 const maxAnswerBytes = 64 * 1024 * 1024;
 const maxMemoryBlobBytes = 64 * 1024 * 1024;
@@ -162,8 +168,6 @@ export class Link {
 
 class LeaseLost extends Error {}
 
-class Busy extends Error {}
-
 type Outcome = Extract<Frame, { kind: 'done' }>;
 
 interface Listener {
@@ -204,7 +208,9 @@ export class Transport {
 
   private url(path: string) {
     const url = new URL(this.endpoint);
-    url.pathname = url.pathname.replace(/\/$/, '') + path;
+    const [name = '', query] = path.split('?');
+    url.pathname = url.pathname.replace(/\/$/, '') + name;
+    if (query !== undefined) url.search = query;
     return url;
   }
 
@@ -233,7 +239,7 @@ export class Transport {
     res.setTimeout(60_000, () => res.destroy());
     if (res.statusCode !== 200) {
       res.destroy();
-      if (transient(res.statusCode)) throw new Interrupted('Remote endpoint returned HTTP ' + res.statusCode);
+      if (transient(res.statusCode)) throw new Unavailable('Remote endpoint returned HTTP ' + res.statusCode);
       throw new Error('Invalid binary response');
     }
     return res;
@@ -327,7 +333,6 @@ export class Transport {
     const error = refusal(answer);
     if (error) {
       if (status === 410) throw new LeaseLost(error.message);
-      if (status === 409) throw new Busy(error.message);
       throw error;
     }
     if (status === 413) {
@@ -335,17 +340,28 @@ export class Transport {
         `refused a request of ${mebibytes(size)} as too large (HTTP 413). Raise the request body limit of the proxy in front of the host to at least 1 MiB: the runner sends no more than ${partBytes / 1024} KiB in one request`,
       );
     }
-    if (transient(status)) throw new Interrupted('returned HTTP ' + status);
+    if (transient(status)) throw new Unavailable('returned HTTP ' + status);
     throw this.issue('returned HTTP ' + status);
   }
 
-  async ask<T>(path: string, data: unknown, lease: Lease, options?: ExchangeOptions): Promise<T> {
+  async ask<T>(
+    path: string,
+    data: unknown,
+    lease: Lease,
+    { again, ...options }: ExchangeOptions & { again?: (cause: Interrupted, failures: number) => boolean } = {},
+  ): Promise<T> {
+    const body = this.body(data);
     let answer: string;
-    try {
-      answer = await this.exchange(path, this.body(data), lease, options);
-    } catch (error) {
-      if (error instanceof Interrupted) throw this.issue('is unreachable: ' + error.message, error);
-      throw error;
+    for (let failures = 0; ; failures += 1) {
+      try {
+        answer = await this.exchange(path, body, lease, options);
+        break;
+      } catch (error) {
+        if (!(error instanceof Interrupted)) throw error;
+        if (!again?.(error, failures)) throw this.issue('is unreachable: ' + error.message, error);
+        await sleep(Math.min(500, 25 * 2 ** failures), undefined, { signal: options.signal }).catch(() => {});
+        options.signal?.throwIfAborted();
+      }
     }
     try {
       return (decode(answer) as { value: T }).value;
@@ -452,7 +468,7 @@ export class Client {
 
   async open(
     signal: AbortSignal,
-    { route, ...membership }: { runId?: string; parent?: string | undefined; owner?: string | undefined; route?: string | undefined; options: unknown },
+    { route, ...membership }: { runId: string; owner?: string | undefined; route?: string | undefined; options: unknown },
   ) {
     this.run = membership.owner ?? this.id;
     try {
@@ -462,17 +478,9 @@ export class Client {
       throw error;
     }
     const opening = bounded(signal, route === undefined ? openMs : this.link.retryMs);
-    const base = membership.runId ?? this.id;
+    this.route = route ?? membership.runId;
     try {
-      for (let attempt = 0; ; attempt += 1) {
-        this.route = route ?? base + '.' + attempt;
-        try {
-          await raceAbort(() => this.handshake(opening, membership, route !== undefined), opening, 'Opening remote connection');
-          break;
-        } catch (error) {
-          if (!(error instanceof Busy) || route !== undefined || attempt === 9) throw error;
-        }
-      }
+      await raceAbort(() => this.handshake(opening, membership, route !== undefined), opening, 'Opening remote connection');
     } catch (error) {
       if (route !== undefined && !signal.aborted) {
         if (opening.aborted) throw this.lose(this.silent(this.link.retryMs));
@@ -525,19 +533,11 @@ export class Client {
   private async handshake(signal: AbortSignal, membership: object, known: boolean) {
     const data = { ...hello(this.engine), ...membership, id: this.id };
     this.opened = true;
-    let ready: Ready;
-    for (let failures = 0; ; ) {
-      try {
-        ready = await this.http.ask<Ready>('/run', data, this.lease, { signal });
-        break;
-      } catch (error) {
-        const cause = (error as Error).cause;
-        const reset = (cause as Error | undefined)?.cause as NodeJS.ErrnoException | undefined;
-        if (!(cause instanceof Interrupted) || !(known || reset?.code === 'ECONNRESET')) throw error;
-        await this.backoff(failures++, signal);
-        signal.throwIfAborted();
-      }
-    }
+    const ready = await this.http.ask<Ready>('/run', data, this.lease, {
+      signal,
+      again: (cause, failures) =>
+        known || (cause.cause as NodeJS.ErrnoException | undefined)?.code === 'ECONNRESET' || (cause instanceof Unavailable && failures < 5),
+    });
     check(this.engine, ready.host, true);
     this.sync(ready.at);
     this.uploads = ready.uploads;
@@ -636,13 +636,28 @@ export class Client {
     }
   }
 
+  private patience(path: string) {
+    let since: number | undefined;
+    return (error: unknown) => {
+      if (!this.again(error)) return false;
+      since ??= performance.now();
+      const failing = performance.now() - since;
+      if (failing <= this.retryMs) return true;
+      throw this.http.issue(
+        `kept failing ${path.split('/', 2).join('/')} for ${Math.round(failing / 100) / 10} s (${(error as Error).message}) while it answered other requests`,
+        error as Error,
+      );
+    };
+  }
+
   private async resend(path: string, body: Body, signal: AbortSignal, method?: string) {
+    const again = this.patience(path);
     for (let failures = 0; ; ) {
       try {
         return await this.exchange(path, body, signal, method);
       } catch (error) {
         signal.throwIfAborted();
-        if (!this.again(error)) throw error;
+        if (!again(error)) throw error;
         await this.backoff(failures++, signal);
       }
     }
@@ -684,7 +699,6 @@ export class Client {
     path: string,
     source: AsyncIterable<string | Buffer>,
     signal: AbortSignal,
-    repeat: boolean,
     headers: Record<string, string>,
   ) {
     const parts = cut(source);
@@ -704,13 +718,14 @@ export class Client {
         })();
         body = { text: '', attachments: [], size: 0, parts: id + ':' + (await this.sendParts(id, all, signal)) };
       }
+      const again = this.patience(path);
       for (let failures = 0; ; ) {
         try {
           const answer = await this.http.exchange(path, body, this.lease, { signal, headers });
           return (decode(answer) as { path?: string }).path;
         } catch (error) {
           signal.throwIfAborted();
-          if (!(repeat || body.parts) || !this.again(error)) throw error;
+          if (!again(error)) throw error;
           await this.backoff(failures++, signal);
         }
       }
@@ -727,11 +742,11 @@ export class Client {
     source: () => AsyncIterable<string | Buffer>,
     digest: string,
     signal: AbortSignal,
-    repeat: boolean,
     build?: string,
   ) {
     const headers = { [digestHeader]: digest, ...(build !== undefined && { [buildHeader]: encodeURIComponent(build) }) };
     const nothing = this.http.body({});
+    const again = this.patience('/have' + path);
     for (let failures = 0; ; ) {
       try {
         const held = (decode(await this.http.exchange('/have' + path, nothing, this.lease, { signal, headers })) as { path?: string }).path;
@@ -739,11 +754,11 @@ export class Client {
         break;
       } catch (error) {
         signal.throwIfAborted();
-        if (!this.again(error)) throw error;
+        if (!again(error)) throw error;
         await this.backoff(failures++, signal);
       }
     }
-    return this.stream(path, source(), signal, repeat, headers);
+    return this.stream(path, source(), signal, headers);
   }
 
   private async fetch<T>(id: string, read: (signal: AbortSignal) => Promise<T>, signal = this.closed) {
@@ -956,7 +971,7 @@ export class Client {
     const transfer = AbortSignal.any([signal, this.closed]);
     try {
       const digest = await archiveDigest(file, leaf, transfer);
-      await this.sendOnce('/upload', () => archive(file, leaf, transfer), digest, transfer, false, name);
+      await this.sendOnce('/upload', () => archive(file, leaf, transfer), digest, transfer, name);
     } catch (error) {
       if (signal.aborted) throw callAborted(signal, 'Uploading remote build');
       if (this.closed.aborted) throw this.gone(false);
@@ -1041,7 +1056,7 @@ export class Client {
       }
     });
     const files = sessionFiles(channel.closed, async (source, transferSignal, digest) => {
-      const path = await this.sendOnce('/files/' + session, source, await digest(), transferSignal, true);
+      const path = await this.sendOnce('/files/' + session, source, await digest(), transferSignal);
       if (!path) throw new Error('Missing staged path');
       return path;
     });

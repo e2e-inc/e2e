@@ -8,7 +8,7 @@ import { afterEach, expect, it } from 'vitest';
 import { serveEngine, type EngineHost } from '../../src/index.ts';
 
 const token = 'loopback-test-credential';
-const hello = { protocol: 7, name: 'scripted', version: '1.2.3', platform: 'test' };
+const hello = { protocol: 8, name: 'scripted', version: '1.2.3', platform: 'test' };
 const scripted = { name: 'scripted', version: '1.2.3', platform: 'test', appIdentity: () => 'scripted' };
 const hosts: EngineHost[] = [];
 afterEach(async () => {

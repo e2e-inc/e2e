@@ -49,6 +49,23 @@ function remember(ids: Set<string>, id: string) {
   if (ids.size > 65536) ids.delete(required(ids.values().next().value));
 }
 
+export class Quota {
+  private received = 0;
+
+  charge(bytes: number) {
+    this.received += bytes;
+    if (bytes > 0 && this.received > receiveBytes) {
+      throw new EngineError('ENGINE_FAILURE', 'Remote run exceeds the 8 GiB a host accepts in uploaded builds and files', {
+        retryable: false,
+      });
+    }
+  }
+
+  reset() {
+    this.received = 0;
+  }
+}
+
 export class Run {
   private readonly left = new Set<string>();
   private readonly arrived = new Set<string>();
@@ -70,10 +87,10 @@ export class Run {
   private build?: { name: string; digest: string; path: string };
   private extraction: Promise<string> | undefined;
   private closing?: Promise<void>;
-  private received = 0;
   private readonly parts: Parts;
   private readonly consumed = new Map<string, Command>();
   private readonly commits = new Map<string, Promise<unknown>>();
+  private readonly holders = new Map<number, Run>();
 
   constructor(
     readonly id: string,
@@ -84,8 +101,10 @@ export class Run {
     private readonly projectRoot: string,
     private readonly overflow: () => void,
     private readonly cache: Cache,
+    private readonly quota: Quota,
     private readonly appPath: string | undefined,
     private readonly withBuild: (path: string) => Engine,
+    private readonly evict: (run: Run) => Promise<void>,
   ) {
     this.root = owner?.root ?? scratch();
     this.parts = new Parts(this.root, (bytes) => this.charge(bytes));
@@ -208,13 +227,7 @@ export class Run {
   }
 
   private charge(bytes: number): void {
-    if (this.owner) return this.owner.charge(bytes);
-    this.received += bytes;
-    if (bytes > 0 && this.received > receiveBytes) {
-      throw new EngineError('ENGINE_FAILURE', 'Remote run exceeds the 8 GiB a host accepts in uploaded builds and files', {
-        retryable: false,
-      });
-    }
+    this.quota.charge(bytes);
   }
 
   private async *metered(source: AsyncIterable<Buffer>, counted: { bytes: number }) {
@@ -342,6 +355,11 @@ export class Run {
 
   upload(source: IncomingMessage, sent: string | undefined, digest: string, name: string) {
     return this.once(sent, async () => {
+      await this.extraction?.catch(() => {});
+      if (this.build?.digest === digest && this.build.name === name) {
+        source.resume();
+        return;
+      }
       this.admit();
       const { signal } = this.lifetime;
       const task = this.incoming(source, sent, signal, (chunks) => this.cache.store(digest, this, chunks, signal));
@@ -399,12 +417,16 @@ export class Run {
     }
   }
 
-  private resourceAt(index: unknown) {
-    if (!this.owner) return {};
-    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= this.owner.capacity) {
+  private async resourceAt(index: unknown) {
+    const { owner } = this;
+    if (!owner) return {};
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= owner.capacity) {
       throw new Error('Invalid remote resource ticket');
     }
-    const resources = required(this.owner.provisioned).resources;
+    const holder = owner.holders.get(index);
+    owner.holders.set(index, this);
+    if (holder && holder !== this) await this.evict(holder).catch(() => {});
+    const resources = required(owner.provisioned).resources;
     return resources ? { resource: resources[index] } : {};
   }
 
@@ -425,6 +447,9 @@ export class Run {
     }
     if (options && 'overrides' in options && options.overrides !== undefined) {
       Object.assign(options, { overrides: unpackOptions(options.overrides, 'overrides') });
+    }
+    if (options && 'services' in options && options.services !== undefined) {
+      Object.assign(options, { services: unpackOptions(options.services, 'services') });
     }
     const onEvent = (event: EngineEvent) => {
       const operation = operationScope.getStore();
@@ -456,10 +481,12 @@ export class Run {
       const { resource, ...start } = input as EngineStartOptions<unknown>;
       const getReservedResources = async (requestSignal: AbortSignal) =>
         (await this.callbacks.request(id, null, { signal: requestSignal })) as string[];
+      const held = await this.resourceAt(resource);
+      signal.throwIfAborted();
       const instance = (await this.engine.start?.({
         ...start,
         ...common,
-        ...this.resourceAt(resource),
+        ...held,
         ...(command.reservations && { getReservedResources }),
       })) ?? {
         async launch() {
@@ -502,7 +529,7 @@ export class Run {
             this.blobs.delete(reference);
           }
         });
-        const extension = await exportExtension({ engine: this.engine, handle, channel: peer, files, signal });
+        const extension = await exportExtension({ engine: this.engine, handle, channel: peer, files, signal, allowUploads: this.uploads });
         return {
           manifest,
           ...(extension !== undefined && { extension }),
@@ -572,6 +599,7 @@ export class Run {
         for (const outcome of outcomes) if (outcome.status === 'rejected') errors.push(outcome.reason);
       }
       await this.extraction?.catch(() => {});
+      for (const [index, holder] of this.owner?.holders ?? []) if (holder === this) this.owner?.holders.delete(index);
       await this.parts.clear();
       await this.cache.release(this);
       if (!this.owner) await rm(await this.root, { recursive: true, force: true });

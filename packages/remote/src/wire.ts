@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
 const require = createRequire(import.meta.url);
-export const protocol = 7;
+export const protocol = 8;
 export const defaultLeaseMs = 30_000;
 export const maxHoldMs = 5000;
 export const openMs = 8000;

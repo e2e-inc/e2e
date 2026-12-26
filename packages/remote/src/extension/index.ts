@@ -11,6 +11,7 @@ export interface ExportExtensionInput {
   readonly channel: SessionChannel;
   readonly files: SessionFiles;
   readonly signal: AbortSignal;
+  readonly allowUploads?: boolean;
 }
 
 export interface ImportExtensionInput {
@@ -24,10 +25,13 @@ export interface ImportExtensionInput {
 export async function exportExtension(input: ExportExtensionInput): Promise<JsonValue | undefined> {
   orderOf(input.channel);
   if (input.handle.extend === undefined) return undefined;
-  const extension = new HostExtension(input.engine, input.handle, input.channel, input.files);
+  const extension = new HostExtension(input.engine, input.handle, input.channel, input.files, input.allowUploads === true);
   extension.listen(input.channel);
+  hosted.set(input.channel, extension);
   return extension.open(input.signal);
 }
+
+const hosted = new WeakMap<SessionChannel, HostExtension>();
 
 export async function importExtension(input: ImportExtensionInput): Promise<EngineSessionHandle['extend']> {
   return new RunnerExtension(input.engine, input.channel, input.files, input.projectRoot).open(input.opened);
@@ -57,9 +61,14 @@ export function sendInOrder<T>(channel: SessionChannel, send: (seq: number | und
 }
 
 export function startInOrder<T>(channel: SessionChannel, seq: unknown, signal: AbortSignal, start: () => Promise<T>): Promise<T> {
-  return orderOf(channel).run(isSeq(seq) ? seq : undefined, AbortSignal.any([signal, channel.closed]), (started) => {
+  const live = AbortSignal.any([signal, channel.closed]);
+  return orderOf(channel).run(isSeq(seq) ? seq : undefined, live, async (started) => {
     const running = start();
-    started(false);
-    return running;
+    started();
+    try {
+      return await running;
+    } finally {
+      await hosted.get(channel)?.flush(live);
+    }
   });
 }

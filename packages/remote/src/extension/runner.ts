@@ -2,8 +2,8 @@
 import { ConfigurationError, EngineError, isSecret, type Engine, type EngineCall, type EngineSessionHandle, type EngineStepFactory, type EngineStepOptions, type ScreenScope } from '@e2e-dev/core/engine';
 import type { SessionChannel, SessionFiles } from '../channel.ts';
 import { isUnsafeKey, wireText } from '../wire.ts';
-import { defineField, METHOD, Peer, trailName, type DecodeContext, type Tag, type Wire } from './codec.ts';
-import { fileMembers, sendArgs, type SentArgs } from './files.ts';
+import { defineField, METHOD, Peer, readCall, requiredNumber, trailName, type DecodeContext, type Tag, type Wire } from './codec.ts';
+import { fileReads, sendArgs, type FileRead, type SentArgs } from './files.ts';
 import type { CallFacts, StepDescriptor } from './host.ts';
 import { numberingOf, type Numbering, type Ticket } from './order.ts';
 import { decodeTools } from './tools.ts';
@@ -27,7 +27,7 @@ interface StepInfo {
 }
 
 type Template =
-  | { readonly kind: 'shape'; readonly members: Readonly<Record<string, Template>> }
+  | { readonly kind: 'shape'; readonly members: Readonly<Record<string, Template>>; readonly held: readonly string[] }
   | { readonly kind: 'data' }
   | { readonly kind: 'step'; readonly info: StepInfo; readonly proxy: object }
   | { readonly kind: 'fn'; readonly id: number; readonly name: string; readonly proxy: object }
@@ -82,7 +82,7 @@ export class RunnerExtension {
   private nextInvocation = 1;
   private readonly numbering: Numbering;
   private state: State = { rev: 0, roots: {} };
-  private readonly reads: ReadonlySet<string>;
+  private readonly reads: ReadonlyMap<string, FileRead>;
 
   constructor(
     private readonly engine: Engine,
@@ -90,7 +90,7 @@ export class RunnerExtension {
     private readonly files: SessionFiles,
     private readonly projectRoot: string,
   ) {
-    this.reads = fileMembers(engine, 'reads');
+    this.reads = fileReads(engine);
     this.peer = new Peer({
       channel,
       unsupported: (message) => new EngineError('UNSUPPORTED_CAPABILITY', message, { retryable: false }),
@@ -98,13 +98,16 @@ export class RunnerExtension {
       decodeHook: (tag, context) => this.decodeHook(tag, context),
       prepareInvoke: (place, args, signal) => sendArgs(this.files, this.projectRoot, this.reads, place, args, signal),
       ticket: () => this.ticket(),
+      sendsSource: true,
       onState: (state) => this.applyState(state),
     });
     this.numbering = numberingOf(channel);
     this.numbering.nested = () => this.peer.scope.getStore() !== undefined;
     channel.closed.addEventListener('abort', () => this.bindings.clear(), { once: true });
     channel.handle(METHOD.step, async (payload, context) => {
-      const { step, descriptor, args, binding } = payload as { step: Wire; descriptor: Wire; args: Wire[]; binding: number };
+      const { fields, args } = readCall(payload, METHOD.step);
+      const binding = requiredNumber(fields, 'binding', METHOD.step);
+      const { step = null, descriptor = null } = fields;
       const incoming = this.peer.incoming([step, ...args]);
       try {
         const bound = this.binding(binding);
@@ -118,8 +121,15 @@ export class RunnerExtension {
         incoming.drop();
       }
     });
+    channel.handle(METHOD.state, async (payload) => {
+      this.applyState(payload);
+      return null;
+    });
     channel.handle(METHOD.surface, async (payload, context) => {
-      const { surface, path, args, binding } = payload as { surface: 'core' | 'screen'; path: string; args: Wire[]; binding: number };
+      const { fields, args } = readCall(payload, METHOD.surface);
+      const binding = requiredNumber(fields, 'binding', METHOD.surface);
+      const surface = fields['surface'] === 'core' ? 'core' : 'screen';
+      const path = wireText(fields['path']);
       const incoming = this.peer.incoming(args);
       try {
         const bound = this.binding(binding);
@@ -210,8 +220,8 @@ export class RunnerExtension {
   }
 
   private applyState(state: Wire): void {
-    const { rev, roots } = state as { rev?: unknown; roots?: State['roots'] };
-    if (typeof rev === 'number' && roots !== undefined && rev > this.state.rev) this.state = { rev, roots };
+    const { rev, roots } = (typeof state === 'object' && state !== null && !Array.isArray(state) ? state : {}) as { rev?: unknown; roots?: State['roots'] };
+    if (typeof rev === 'number' && typeof roots === 'object' && roots !== null && rev > this.state.rev) this.state = { rev, roots };
   }
 
   private template(wire: Wire): Template {
@@ -222,7 +232,8 @@ export class RunnerExtension {
         for (const [key, member] of Object.entries(tag['members'] as Record<string, Wire>)) {
           if (!isUnsafeKey(key)) defineField(members, key, this.template(member));
         }
-        return { kind: 'shape', members };
+        const held = Array.isArray(tag['held']) ? tag['held'].filter((key) => typeof key === 'string') : [];
+        return { kind: 'shape', members, held };
       }
       case 'data':
         return { kind: 'data' };
@@ -249,6 +260,14 @@ export class RunnerExtension {
         continue;
       }
       defineField(members, key, this.member(member, at, binding));
+    }
+    for (const key of template.held) {
+      Object.defineProperty(members, Symbol.for(key), {
+        get: () => {
+          throw new EngineError('UNSUPPORTED_CAPABILITY', `${placeName(place)} holds ${key}, a live value of the engine that stays on the host, so a remote target cannot read it`, { retryable: false });
+        },
+        configurable: true,
+      });
     }
     return members;
   }
@@ -305,15 +324,16 @@ export class RunnerExtension {
   }
 
   private async callStep(binding: Binding, info: StepInfo, ref: Wire, args: unknown[], reached: string | undefined): Promise<unknown> {
-    const ticket = this.ticket();
+    const reserved = this.ticket();
     try {
       let descriptor = info.fixed;
       if (descriptor === undefined) {
         descriptor = (await this.peer.send(METHOD.describe, reached ?? info.name, (encode) => ({ ref, args: encode(args), binding: binding.id }), { context: { binding: binding.id }, placed: reached !== undefined })) as StepDescriptor;
       }
-      return await binding.step(stepOptions(info, descriptor), (call, ...rest) => this.run(ref, info.name, rest, call, binding, ticket, reached))(...args);
+      if (reserved !== undefined) this.numbering.park(reserved);
+      return await binding.step(stepOptions(info, descriptor), (call, ...rest) => this.run(ref, info.name, rest, call, binding, this.numbering.claim(reserved), reached))(...args);
     } finally {
-      if (ticket?.fresh === true) ticket.close();
+      if (reserved?.fresh === true) reserved.close();
     }
   }
 

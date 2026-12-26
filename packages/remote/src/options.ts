@@ -1,24 +1,24 @@
 import { ConfigurationError } from '@e2e-dev/core/engine';
 import { isUnsafeKey } from './wire.ts';
 
-type Packed = null | boolean | number | string | { u: true } | { f: string } | { d: number } | { r: [string, string] } | { a: Packed[] } | { o: Record<string, Packed> };
+type Packed = null | boolean | number | string | { u: true } | { f: string } | { x: true } | { d: number } | { r: [string, string] } | { a: Packed[] } | { o: Record<string, Packed> };
 
-export function packOptions(value: unknown, path = 'options'): Packed {
+export function packOptions(value: unknown, path = 'options', lenient = false): Packed {
   if (value === undefined) return { u: true };
   if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') return value;
-  if (typeof value === 'function') return { f: String(value) };
+  if (typeof value === 'function') return lenient ? { x: true } : { f: String(value) };
   if (value instanceof Date) return { d: value.getTime() };
   if (value instanceof RegExp) return { r: [value.source, value.flags] };
-  if (Array.isArray(value)) return { a: value.map((item, index) => packOptions(item, `${path}[${index}]`)) };
+  if (Array.isArray(value)) return { a: value.map((item, index) => packOptions(item, `${path}[${index}]`, lenient)) };
   const prototype: unknown = typeof value === 'object' ? Object.getPrototypeOf(value) : undefined;
-  if (typeof value !== 'object' || (prototype !== Object.prototype && prototype !== null)) {
+  if (typeof value !== 'object' || (!lenient && prototype !== Object.prototype && prototype !== null)) {
     const kind = typeof value === 'object' ? ((prototype as { constructor?: { name?: string } }).constructor?.name ?? 'object') : typeof value;
     throw new ConfigurationError(
       'INVALID_CONFIG',
       `remote() cannot send ${path} to the host: it is a ${kind}, and only plain data, dates, regular expressions and functions cross. To use one, give serveEngine() a factory that creates it on the host`,
     );
   }
-  return { o: Object.fromEntries(Object.entries(value).map(([key, item]) => [key, packOptions(item, `${path}.${key}`)])) };
+  return { o: Object.fromEntries(Object.entries(value).map(([key, item]) => [key, packOptions(item, `${path}.${key}`, lenient)])) };
 }
 
 export function unpackOptions(packed: unknown, path = 'options'): unknown {
@@ -27,6 +27,7 @@ export function unpackOptions(packed: unknown, path = 'options'): unknown {
   const [kind, body] = entries.length === 1 ? entries[0]! : [];
   if (kind === 'u') return undefined;
   if (kind === 'f' && typeof body === 'string') return unreadable(body, path);
+  if (kind === 'x') return absent(path);
   if (kind === 'd' && typeof body === 'number') return new Date(body);
   if (kind === 'r' && Array.isArray(body) && body.length === 2 && body.every((part) => typeof part === 'string')) {
     try {
@@ -51,6 +52,15 @@ export function withAppPath(options: unknown, path: string | undefined): unknown
   const { app, ...rest } = options as { app: { appPath?: unknown } };
   const { appPath: _appPath, ...kept } = app;
   return { ...rest, app: { ...kept, ...(path !== undefined && { appPath: path }) } };
+}
+
+function absent(path: string): () => never {
+  return () => {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `The engine called ${path}, a function of a runner service. A service's functions stay on the runner: a remote host is given only the service's data`,
+    );
+  };
 }
 
 function unreadable(source: string, path: string): () => never {

@@ -89,6 +89,9 @@ The same goes for [services](/services). A service starts on the runner and
 its value crosses to the host as data, so an app served by `server()` on the
 runner's `localhost` is out of the host's reach. Start the app on the host's
 side, or at an address both machines can open, and name it with `app.url`.
+Dates and regular expressions in a service's value cross as they are. Its
+functions stay on the runner: the hosted engine gets a function in their
+place that throws an error naming the value, such as `services.api.reset`.
 
 ## Options
 
@@ -183,10 +186,17 @@ Remote version mismatch (host 0.31.0, runner 0.32.0)
 
 ## One run at a time
 
-A host serves one `e2e run` at a time, with all of its workers. A second
-runner that connects during a run fails with
-`Remote host busy with another run`. The host is free again as soon as the
-run ends.
+A host serves one `e2e run` at a time, with all of its workers and every
+[`launch()`](/reference/context#launch) its tests make. A second runner that
+connects during a run fails with `Remote host busy with another run`. The
+host is free again as soon as the run ends.
+
+A run is one runner process and the processes it starts. The runner names
+its run in the `E2E_REMOTE_RUN` environment variable, which its workers
+inherit, so a script that calls `launch()` several times is one run too.
+
+When a worker is killed and another takes over its device, the host ends
+what the first one left running there before the second starts.
 
 A runner that goes away without ending its run, as when it is killed or
 loses its network, keeps the host until it has been silent for `leaseMs`, 30
@@ -212,7 +222,8 @@ Caddy does by default, needs to send a loopback name instead, or the host
 needs `host` set.
 
 A `5xx`, `408`, `425`, or `429` from a proxy is retried the way a broken
-connection is.
+connection is. A request that keeps failing this way while the host answers
+others fails its step after `leaseMs` minus 5 seconds.
 
 The runner makes only short requests, and the host answers each within 5
 seconds, so a reverse proxy or load balancer needs no long timeouts. A
@@ -226,9 +237,16 @@ fits the 1 MB that nginx allows by default. A part whose connection breaks
 is sent again on its own. A proxy with a lower limit fails the step with
 `HTTP 413`.
 
+Two requests aren't split: the one that opens a run and the one `e2e doctor`
+sends. Each carries the options you gave `remote()`, so keep those under the
+proxy's limit. One call's arguments can't exceed 16 MiB, and bytes passed
+inline, such as a `Buffer`, grow by a third on the way. Pass a large file by
+path instead.
+
 Every request of one run carries the same `x-e2e-lease` header. To put
 several hosts behind a load balancer, route on that header so a run stays on
-one host.
+one host. The runner doesn't look for a free host: a run routed to a busy
+one fails as above.
 
 Anyone with the token can drive the engine, so treat it like a password.
 See [Security](/security).
@@ -249,9 +267,10 @@ an error that names the member and what the value is.
 | By reference | Functions and locators. Calling a function you passed, such as a `context.route` handler, runs it on the runner. |
 | Refused | Class instances, symbols, promises, `Blob`, `ArrayBuffer` and typed arrays other than `Uint8Array`, `WeakMap`, `WeakSet`, and objects that contain themselves. |
 
-An agent tool crosses with its description, input schema, and `execute`. Its
-other function fields, such as `toModelOutput`, are left out, and the runner
-prints a warning that names them.
+An agent tool crosses with its description, input schema, and `execute`, and
+with its `needsApproval` and `toModelOutput` functions, which run on the
+host. Its other function fields are left out, and the runner prints a
+warning that names them.
 
 ## Files and builds
 
@@ -259,7 +278,8 @@ Files a test passes by path, such as
 [`setInputFiles`](/reference/screen#setinputfiles), are copied to the host.
 Downloads come back the other way, to the runner. For members an engine adds, a file crosses only when the
 engine lists the member in its [`files`](/reference/engine#engine) field.
-The web, Electron and mobile engines list theirs.
+The web, Electron and mobile engines list theirs. A directory, such as an
+iOS `.app`, crosses whole.
 
 `app.appPath` in the engine's `options` names an app on the host: an
 absolute path such as `/Applications/Notes.app`, or one relative to the
@@ -284,10 +304,16 @@ engine: remote({
 await serveEngine({ engine: mobile, token, allowUploads: true });
 ```
 
+A member an engine lists as installing a build, such as the mobile engine's
+[`app.install()`](/reference/mobile#install), needs `allowUploads` too, and
+fails with `POLICY_DENIED` without it.
+
 The host installs and runs what it is sent, so turn `allowUploads` on only
 for runners you'd let run code on the host. A host accepts up to 8 GiB of
-builds and files per run. With `uploadApp`, `e2e doctor` checks that the
-build is on the runner, and the host checks its engine without the build.
+builds and files per run, across all of its targets. With `uploadApp`,
+`e2e doctor` checks that the build is on the runner, and the host checks its
+engine without the build. An engine that can't be created without its app
+skips its own checks on the host, and `e2e doctor` says so.
 
 The host keeps the builds and files it has received for as long as it runs,
 and the runner skips sending one the host already has. A build that did not
@@ -336,10 +362,10 @@ docker run --init --rm --env E2E_REMOTE_TOKEN --publish 127.0.0.1:4310:4310 e2e-
 ```
 
 `GET /health` needs no token and answers `200` once the host listens, with
-`busy` (`true` while it serves a run) and what a runner must match: the
-`protocol` number, `remoteVersion` and `coreVersion` (the host's
-`@e2e-dev/remote` and `@e2e-dev/core`), and `engine` with the engine's `name`
-and `version`. A host given a function of your own that wraps a factory
+`busy` (`true` while it serves a run), the `protocol` number and `engine`
+with the engine's `name` and `version`, which a runner must match, and
+`remoteVersion` and `coreVersion` (the host's `@e2e-dev/remote` and
+`@e2e-dev/core`), which are there to read and aren't compared. A host given a function of your own that wraps a factory
 reports `engine` only once a first runner has reached it: pass `web`,
 `mobile`, `desktop` or `electron` itself to have it from the start.
 The factory of an engine of your own says it the same way:
@@ -394,13 +420,15 @@ instead.
   assertion.
 - `context.unstable_raw` and `unstable_deviceSession()` on the mobile engine
   aren't available.
-- An object a member returns is copied when the call returns. A value it
+- An object a member returns keeps its methods, which run on the host and
+  return promises, and `await using` disposes it there. A getter the engine
   keeps up to date, such as the `count` of a
-  [`context.trackRequests`](/reference/web#trackrequests) tracker, stays as
-  it was, `await using` does not dispose it, and a filter the engine calls
-  synchronously is refused.
-- `surfaceOf(context)` from `@e2e-dev/web` returns `undefined`: the browser
-  connection is on the host.
+  [`context.trackRequests`](/reference/web#trackrequests) tracker, throws
+  `UNSUPPORTED_CAPABILITY`: await a method instead, such as
+  `tracker.requests()`. A function the engine has to call synchronously,
+  such as a `trackRequests` filter, is refused.
+- `surfaceOf(context)` from `@e2e-dev/web` throws `UNSUPPORTED_CAPABILITY`:
+  the browser connection is on the host.
 - When a step times out, the message can name only the step and its
   timeout, without the detail the engine adds locally, such as the URL
   `waitForURL` waited for.

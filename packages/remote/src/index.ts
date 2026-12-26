@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineEngine, type Engine, type EngineDoctorCheck, type EngineExtension } from '@e2e-dev/core/engine';
-import { Client, Link, Transport } from './client.ts';
+import { Client, Link, Transport, Unavailable } from './client.ts';
 import { appPathOf, packOptions } from './options.ts';
 import { check, hello, type Ticket } from './wire.ts';
 
 export { serveEngine, type ServeEngineOptions, type EngineHost } from './host.ts';
 
-const instance = randomUUID();
+const runVariable = 'E2E_REMOTE_RUN';
 
 export interface RemoteOptions<O, E extends Engine> {
   endpoint: string;
@@ -26,7 +26,9 @@ export interface RemoteOptions<O, E extends Engine> {
 }
 
 export type RemoteEngine<E extends Engine> =
-  E extends Engine<unknown, infer P, infer X extends EngineExtension, infer O> ? Engine<unknown, P, X, O> : never;
+  E extends Engine<unknown, infer P, infer X extends EngineExtension, infer O>
+    ? Engine<unknown, P, X, O> & Pick<E, Exclude<keyof E, Exclude<keyof Engine, 'service'>>>
+    : never;
 
 /**
  * The engine `factory(options)` creates, with its live operations routed to a
@@ -39,7 +41,7 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
   const build = uploadApp ? appPathOf(options) : undefined;
   const http = new Transport(endpoint, token);
   const link = new Link();
-  const workers = new Set<Client>();
+  const run = (process.env[runVariable] ??= randomUUID());
   const result = defineEngine<Ticket>({
     name: engine.name,
     version: engine.version,
@@ -62,7 +64,7 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
           host: ReturnType<typeof hello>;
           checks: EngineDoctorCheck[];
           notices: string[];
-        }>('/doctor', { ...hello(engine), headed, options: sent, sendsBuild: build !== undefined }, { id, route: id }, { signal });
+        }>('/doctor', { ...hello(engine), headed, options: sent, sendsBuild: build !== undefined }, { id, route: id }, { signal, again: (cause, failures) => cause instanceof Unavailable && failures < 5 });
         check(engine, reply.host, true);
         for (const message of reply.notices) onEvent({ type: 'notice', message });
         return [{ id: 'remote', status: 'pass' }, ...here, ...reply.checks];
@@ -72,8 +74,7 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
     },
     async provision(input) {
       const client = new Client(http, engine, build, link);
-      const parent = input.overrides !== undefined ? workers.values().next().value?.lease : undefined;
-      await client.open(input.signal, { runId: input.runId + '.' + instance, parent: parent?.id, route: parent?.route, options: sent });
+      await client.open(input.signal, { runId: run, options: sent });
       try {
         const resources = await client.provision(input);
         return {
@@ -90,11 +91,7 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
     async start(input) {
       const client = new Client(http, engine, build, link);
       const ticket = input.resource;
-      await client.open(input.signal, { owner: ticket?.owner, route: ticket?.route, options: sent });
-      if (ticket) {
-        workers.add(client);
-        client.closed.addEventListener('abort', () => workers.delete(client), { once: true });
-      }
+      await client.open(input.signal, { runId: run, owner: ticket?.owner, route: ticket?.route, options: sent });
       try {
         return await client.start(input, ticket?.index);
       } catch (error) {
