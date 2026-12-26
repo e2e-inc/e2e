@@ -291,6 +291,10 @@ describe('templateTrace and expandTrace', () => {
       const sourced = templateTrace({ ...trace(backup), ...status('Created backup of report-20261226.csv.') }, { ...inputs(backup), ...named }, new Map());
       expect(sourced.trace, JSON.stringify(named)).toBeDefined();
     }
+    const source = 'résumé-20261226.pdf';
+    const copy = `${source}.1766530000001.bak`;
+    const listed = { ...trace(copy), endPath: `/files/${encodeURIComponent(source)}/backups` };
+    expect(templateTrace(listed, { ...inputs(copy), params: { name: copy, source } }, new Map()).trace).toBeDefined();
     const report = 'Report 20261226 1766530000001';
     const dated = { ...inputs(report), params: { name: report, source: 'Report 20261226' } };
     expect(templateTrace({ ...trace(report), ...status('Created Report 20261226 176653…') }, dated, new Map()).trace).toBeUndefined();

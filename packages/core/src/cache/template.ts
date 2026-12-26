@@ -239,7 +239,7 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
   const fold = (text: string) => text.normalize('NFC').toLowerCase();
   const joinsBefore = (text: string, at: number) => /^[\p{L}\p{N}]/u.test(Array.from(text.slice(Math.max(0, at - 2), at)).at(-1) ?? '');
   const joinsAfter = (text: string, at: number) => /^[\p{L}\p{N}]/u.test(text.slice(at, at + 2));
-  const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...literalLeaves(params, templates).map(({ value }) => value)].map(fold);
+  const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...spellings(literalLeaves(params, templates)).map(({ text }) => text)].map(fold);
   const forms = templates.map((template) => ({
     pointer: template.pointer,
     spelled: spellings([template]).flatMap(({ text }) => {
