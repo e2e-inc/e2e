@@ -338,7 +338,7 @@ describe('a device another session holds', () => {
     h.fake.list('A', 'B', 'C');
     heldBySomeone(h, 'B');
     const { lines, onEvent } = notices();
-    await h.start({ resource: { binding: { deviceId: 'A' }, session: 'e2e-run-1-0' }, onEvent });
+    await h.start({ resource: { binding: { deviceId: 'A', device: 'A' }, session: 'e2e-run-1-0' }, onEvent });
     await h.open();
     const second = await h.open();
     const message = 'another session drives B; trying the next free device';

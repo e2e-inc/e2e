@@ -20,7 +20,7 @@ import {
   type ViewportSize,
 } from '@e2e-dev/core/engine';
 import type { MobileAppDeclaration } from './app.ts';
-import { deviceLabel, isApksimId, type MobileResource, type SlotBinding } from './bindings.ts';
+import { isApksimId, type MobileResource, type SlotBinding } from './bindings.ts';
 import { closeDevice, OPEN_DEVICE_MS, openDevice, type DeviceAccess } from './connection.ts';
 import type { OpenMobileDriver } from './driver.ts';
 import { cancelled, isAppNotOpen, isUnreadableScreen, message, runCommand } from './errors.ts';
@@ -178,9 +178,8 @@ export class NativeMobileSurface {
     this.apps.projectRoot = projectRoot;
     this.apps.declared = app;
     this.device = binding;
-    const label = deviceLabel(binding);
-    this.link.where = `session ${session}${label === undefined ? '' : ` on ${label}`}`;
-    const driver = await openDevice(this.access, binding, { signal, timeoutMs: OPEN_DEVICE_MS });
+    this.link.where = `session ${session} on ${binding.device}`;
+    const driver = await openDevice(this.access, binding.deviceId, { signal, timeoutMs: OPEN_DEVICE_MS });
     this.link.driver = driver;
     const { id, name } = driver.session.device;
     this.stateLifecycle.attach(this.storageBackend(driver), {
@@ -225,7 +224,7 @@ export class NativeMobileSurface {
 
   private async reopen(signal: AbortSignal): Promise<void> {
     await closeDevice(this.requireDriver()).catch(() => undefined);
-    this.link.driver = await openDevice(this.access, this.device ?? {}, { signal, timeoutMs: OPEN_DEVICE_MS });
+    this.link.driver = await openDevice(this.access, this.boundDevice.deviceId, { signal, timeoutMs: OPEN_DEVICE_MS });
     this.videos.forget();
     this.screenReplaced();
   }
@@ -289,7 +288,7 @@ export class NativeMobileSurface {
   }
 
   info(): Readonly<Record<string, string>> {
-    const device = this.bound?.deviceName ?? deviceLabel(this.device);
+    const device = this.bound?.deviceName ?? this.device?.device;
     return { platform: this.options.platform, ...(device === undefined ? {} : { device }) };
   }
 

@@ -90,7 +90,7 @@ async function opened(fake: Addon, platform: MobileOptions['platform'] = 'ios'):
   const runtime = mobileRuntime({ platform, transition: 0, settle: false, app: { bundleId: SETTINGS_ID } }, nativeDriver(() => fake.native));
   const worker = await buildEngine(runtime).start!({
     projectRoot: PROJECT_ROOT,
-    resource: { binding: { deviceId: deviceInfo(platform).id }, session: 'cancel' },
+    resource: { binding: { deviceId: deviceInfo(platform).id, device: deviceInfo(platform).name }, session: 'cancel' },
     headed: false,
     signal: new AbortController().signal,
     onEvent: () => undefined,

@@ -293,7 +293,7 @@ describe('context apps and settings', () => {
   ])('sends one driver command per method to the selected $platform device before the app opens and after it closes, without opening it', async ({ platform, device }) => {
     const h = harness({ platform, device, bundleId: 'com.example.app' });
     h.fake.respond('listDevices', () => ({ devices: [deviceInfo(platform, { id: device })], warnings: [] }));
-    const resource = { binding: { deviceId: device }, session: 's' };
+    const resource = { binding: { deviceId: device, device: device }, session: 's' };
     await h.start({ resource });
     await h.open();
     const selected = contextFor(h);

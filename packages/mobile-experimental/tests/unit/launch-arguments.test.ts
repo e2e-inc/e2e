@@ -6,9 +6,9 @@ describe('launchArgumentList', () => {
   it('passes a list through as given and sends nothing for none', () => {
     expect(launchArgumentList('ios', ['-e2e', 'YES'])).toEqual(['-e2e', 'YES']);
     expect(launchArgumentList('android', ['--ez', 'e2e', 'true'])).toEqual(['--ez', 'e2e', 'true']);
-    expect(launchArgumentList('ios', undefined)).toBeUndefined();
-    expect(launchArgumentList('ios', [])).toBeUndefined();
-    expect(launchArgumentList('android', {})).toBeUndefined();
+    expect(launchArgumentList('ios', undefined)).toEqual([]);
+    expect(launchArgumentList('ios', [])).toEqual([]);
+    expect(launchArgumentList('android', {})).toEqual([]);
   });
 
   it('spells an object as iOS process arguments', () => {
