@@ -38,6 +38,9 @@ impl MobileBackend for Fake {
             call.token().cancel();
             call.check()?;
         }
+        if self.devices == ["late"] {
+            call.wait(LONG)?;
+        }
         if self.devices.is_empty() {
             return Err(DriverFailure::engine(format!("{} found no tools", backend_name(self.backend))));
         }
@@ -384,6 +387,12 @@ fn a_session_belongs_to_the_owner_that_used_it_last() {
     // A call the worker began before it ended comes late. Nobody waits for it, so it sends nothing and takes nothing back.
     let late = rig.manager.run(&id, &owned(&rig, Some(&id), &worker), |_, _| -> Outcome<()> { panic!("it reached the device") });
     assert_eq!(code(late), DriverErrorCode::Cancelled);
+    // Nor does it wait for its turn, or close what is another's by now.
+    let held = rig.hold(&id);
+    let ticket = rig.manager.begin("tap", Some(&id), None, Duration::from_millis(30)).unwrap().owned_by(&worker);
+    assert_eq!(code(rig.manager.run(&id, &ticket, |_, _| Ok(()))), DriverErrorCode::Cancelled);
+    assert_eq!(code(rig.manager.close_session(&id, &owned(&rig, Some(&id), &worker))), DriverErrorCode::Cancelled);
+    held.release().unwrap();
     rig.manager.retire(&worker);
     assert_eq!(rig.journal.read(), Vec::<String>::new());
     rig.manager.retire(&main);
@@ -484,13 +493,18 @@ fn a_backend_that_cannot_list_hides_no_devices_of_another() {
     let android = rig.manager.list_devices(Platform::Android, &rig.ticket(None)).unwrap();
     assert_eq!((android.devices[0].id.as_str(), &android.warnings[..]), ("apksim:demo", &["android found no tools".to_owned()][..]));
     // Nothing listed by one is no answer for the other.
-    let listed = |android: &[&'static str], apksim: &[&'static str]| {
+    let listed = |android: &[&'static str], apksim: &[&'static str], timeout| {
         let fake = |backend, devices: &[&'static str]| Box::new(Fake { backend, devices: devices.to_vec(), journal: Journal::default() });
         let backends = Backends { android: fake(DeviceBackend::Android, android), apksim: fake(DeviceBackend::Apksim, apksim), ..Backends::default() };
-        SessionManager::new(backends, rig.claims.clone()).list_devices(Platform::Android, &rig.ticket(None))
+        let ticket = rig.manager.begin("listDevices", None, None, timeout).unwrap();
+        SessionManager::new(backends, rig.claims.clone()).list_devices(Platform::Android, &ticket)
     };
-    assert_eq!(code(listed(&[], &[])), DriverErrorCode::EngineFailure);
-    assert_eq!(code(listed(&["phone"], &["slow"])), DriverErrorCode::Cancelled, "a cancel is no warning");
+    assert_eq!(code(listed(&[], &[], LONG)), DriverErrorCode::EngineFailure);
+    assert_eq!(code(listed(&["phone"], &["slow"], LONG)), DriverErrorCode::Cancelled, "a cancel is no warning");
+    let short = Duration::from_millis(30);
+    let found = listed(&["phone"], &["late"], short).unwrap();
+    assert_eq!((found.devices.len(), &found.warnings[..]), (1, &["listDevices ran out of time".to_owned()][..]));
+    assert_eq!(code(listed(&["late"], &[], short)), DriverErrorCode::Timeout);
 }
 
 #[test]

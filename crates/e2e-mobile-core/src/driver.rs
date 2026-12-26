@@ -342,7 +342,6 @@ impl SessionManager {
         let mut list = DeviceList { devices: Vec::new(), warnings: Vec::new() };
         let mut refused = None;
         for backend in backends_of(platform) {
-            ticket.call.check()?;
             match self.backends.get(*backend).list_devices(&ticket.call) {
                 Ok(more) => {
                     list.devices.extend(more.devices);
@@ -353,9 +352,11 @@ impl SessionManager {
                     refused.get_or_insert(failure);
                 }
             }
+            // A backend's failure is a warning, and so is running out of time, but a cancel is none.
+            if ticket.call.token().is_cancelled() {
+                ticket.call.check()?;
+            }
         }
-        // A backend's failure is a warning, and a cancel is none.
-        ticket.call.check()?;
         match refused {
             Some(failure) if list.devices.is_empty() => Err(failure),
             _ => Ok(list),
@@ -426,6 +427,10 @@ impl SessionManager {
 
     /// Cancels what still runs on the session, ends it, and frees its device.
     pub fn close_session(&self, session_id: &str, ticket: &Ticket) -> Outcome<()> {
+        // The session of an owner that is gone is another's by now.
+        if ticket.owner.as_ref().is_some_and(Owner::is_gone) {
+            return Err(caller_ended(&ticket.call));
+        }
         let slot = {
             let mut sessions = lock(&self.sessions);
             let slot = sessions.remove(session_id).ok_or_else(|| not_open(session_id))?;
@@ -590,12 +595,12 @@ impl Slot {
                 }
                 _ => failure,
             })?;
+            // `retire` marks an owner before it looks for its sessions, so a late call hands it none.
+            if owner.is_some_and(Owner::is_gone) {
+                return Err(caller_ended(call));
+            }
             if state.running.is_none() {
                 if let Some(owner) = owner {
-                    // `retire` marks an owner before it looks for its sessions, so a late call hands it none.
-                    if owner.is_gone() {
-                        return Err(caller_ended(call));
-                    }
                     state.owner = Some(owner.clone());
                 }
                 state.running = Some(call.label());
