@@ -217,9 +217,14 @@ function incompleteText(node: RedactedNode): boolean {
   return !!node.childrenOutOfView || !!node.children?.some(incompleteText);
 }
 
+export function isSecretField(node: RedactedNode): boolean {
+  const purpose = node.inputPurpose ?? 'none';
+  return !!node.states?.secure || (purpose !== 'none' && purpose !== 'username');
+}
+
 function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting = false, phase: 'before' | 'after' = 'after'): boolean | undefined {
   const matches = candidates(check, nodes, phase === 'before');
-  if (!matches || matches.some((node) => node.states?.secure || (node.inputPurpose && node.inputPurpose !== 'none'))) return undefined;
+  if (!matches || matches.some(isSecretField)) return undefined;
   if (check.check === 'hidden') return matches.length === 0;
   if (check.check === 'count') return matches.length === Number(check.expected);
   if (matches.length > 1) return undefined;
