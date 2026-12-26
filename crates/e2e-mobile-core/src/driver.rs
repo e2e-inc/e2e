@@ -43,7 +43,7 @@ pub struct Claim {
 }
 
 /// Unlocked by hand: a child that was just forked holds a copy of the file until it runs its own program, and the lock with it.
-struct LockedFile(File);
+pub(crate) struct LockedFile(pub(crate) File);
 
 impl Drop for LockedFile {
     fn drop(&mut self) {

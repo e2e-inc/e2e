@@ -2,7 +2,7 @@
 
 use super::adb::{Device, Shell, quote, said};
 use super::console::{Console, Posture, port_of};
-use super::input::keycode;
+use super::input::{Screen, keycode};
 use super::protocol::{Arguments, LockState, Operation, Reader};
 use super::tree::PROMPTS;
 use super::{AndroidSession, CLEANUP, confirm};
