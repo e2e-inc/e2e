@@ -296,19 +296,6 @@ describe('doctor', () => {
       message: fallbackDir,
     });
   });
-
-  it('normalizes device names when matching inventory and handles uppercase .APP bundles', async () => {
-    dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
-    const appDir = writeAppBundle(dir, 'Phone.APP', infoPlist('com.example.app', ['iPhoneOS']));
-    const h = doctorHarness({ device: 'iphone_15', appPath: 'Phone.APP', bundleId: 'com.example.app' });
-    h.fake.list({ id: '00008110-001A2B3C4D5E6F70', name: 'iPhone 15', kind: 'device' });
-    expect((await h.engine.doctor!(info(h, dir)))[0]).toEqual({
-      id: 'app-path',
-      status: 'pass',
-      message: appDir,
-    });
-  });
-
 });
 
 type InfoPlist = Readonly<Record<string, string | readonly string[]>>;

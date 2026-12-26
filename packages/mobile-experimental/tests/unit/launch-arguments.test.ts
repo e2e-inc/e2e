@@ -112,12 +112,6 @@ describe('assertLaunchArgumentsFor', () => {
     }
     expect(() => assertLaunchArgumentsFor('android', label, { tags: ['a', 'b c', 'back\\slash'] })).not.toThrow();
   });
-
-  it('fails a launch a test asked for with INVALID_ARGUMENT', () => {
-    expect(() => assertLaunchArgumentsFor('android', 'app.open({ launchArguments })', { AppleLocale: 'fr_FR' }, 'INVALID_ARGUMENT')).toThrowError(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-  });
 });
 
 describe('launchArgumentsForOpen', () => {

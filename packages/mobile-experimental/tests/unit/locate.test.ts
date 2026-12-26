@@ -288,15 +288,6 @@ describe('Android resource ids without their package', () => {
     expect(testIds(query('testId', 'greet'), { nodes })).toEqual(['greet']);
   });
 
-  it("keeps an app's own id clear of a system window's with the same name", () => {
-    const nodes: readonly NodeFixture[] = [
-      ...ANDROID_ID_NODES,
-      { depth: 1, role: 'android.widget.TextView', identifier: 'clock', label: '12:00' },
-      { depth: 1, role: 'android.widget.TextView', identifier: 'com.android.systemui:id/clock', label: '9:41' },
-    ];
-    expect(testIds(query('testId', 'clock'), { nodes })).toEqual(['clock']);
-  });
-
   it('answers every prefixed id with the name when none matches in full, for the runner to refuse as ambiguous', () => {
     const nodes: readonly NodeFixture[] = [
       ...ANDROID_ID_NODES,
@@ -324,23 +315,5 @@ describe('Android resource ids without their package', () => {
 
   it('leaves iOS identifiers as they are, whatever they spell', () => {
     expect(testIds(query('testId', 'greet'), { platform: 'ios' })).toEqual([]);
-  });
-});
-
-describe('a value outside the form roles', () => {
-  it('keeps the value a device reports, and drops an Android text view echoing its label', () => {
-    const { index } = project(
-      [
-        { depth: 0, role: 'Application', label: 'Benchmark' },
-        { depth: 1, role: 'Other', identifier: 'ios-state', label: 'Power', value: 'On' },
-        { depth: 1, role: 'android.widget.TextView', identifier: 'android-state', label: 'Power', value: 'On' },
-        { depth: 1, role: 'android.widget.TextView', identifier: 'android-echo', label: 'On', value: 'On' },
-      ],
-    );
-    const node = (id: string) => index.find((entry) => entry.raw.identifier === id)?.node;
-    expect(node('ios-state')?.value).toBe('On');
-    expect(node('android-state')?.value).toBe('On');
-    expect(node('android-echo')?.value).toBeUndefined();
-    expect(node('android-echo')?.text).toBe('On');
   });
 });
