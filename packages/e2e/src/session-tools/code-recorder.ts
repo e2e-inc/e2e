@@ -4,6 +4,7 @@ import { classifyError, type E2EError } from '@e2e-dev/core/lib/internal/errors'
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { isPromiseLike } from '../internal/promise-like.ts';
 import { isLogStream } from '@e2e-dev/core/lib/run/log-stream';
+import { carryLimits } from '@e2e-dev/core/lib/run/operation-scope';
 
 export type Outcome = { readonly source: string; readonly read: boolean; readonly kept?: true; readonly value: unknown } | { readonly source: string; readonly error: E2EError };
 
@@ -459,7 +460,8 @@ export class Recorder {
     if (known !== undefined) return known;
     const inCall = AsyncLocalStorage.snapshot();
     const handler = function (this: unknown, ...args: unknown[]): unknown {
-      return inCall(() => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args)));
+      const limited = carryLimits();
+      return inCall(() => limited(() => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args))));
     };
     const name: unknown = Reflect.get(code, 'name');
     const length: unknown = Reflect.get(code, 'length');

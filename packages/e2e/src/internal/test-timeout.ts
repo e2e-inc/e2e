@@ -66,7 +66,7 @@ function changeTimeout(code: RunningCode, update: TimeoutUpdate, api: TimeoutApi
 function endedError(api: TimeoutApi): TestError {
   const error = new TestError(
     'INVALID_ARGUMENT',
-    `${api} cannot change the timeout from code left running after its test or hook ended: await the work the test or hook starts`,
+    `${api} cannot change the timeout from code left running after its test, hook, or wait ended: await the work the test or hook starts`,
   );
   markAbandonedRejection(error);
   return error;

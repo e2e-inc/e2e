@@ -1,20 +1,23 @@
 import { isRegExp } from 'node:util/types';
 import { FIRST_SCREEN } from '../engine/contract.ts';
+import { waitDeadline } from '../engine/timing.ts';
 import type { EngineScreen } from '../engine/surface.ts';
 import { asEngineError, ConfigurationError, TestError, translateEngineError } from '../internal/errors.ts';
 import { guardKeyboard } from '../internal/keys.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { testPattern } from '../internal/regexp.ts';
-import { POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
+import { cancelledError, Deadline, POLL_INTERVAL_MS, sleep, stepTimeout, waitAtMost, withAbort, withTimeout } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import { createScreen, type ScreenContext } from '../locator/screen.ts';
 import type { ActionOptions, Agent, App, Keyboard, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
 import type { Context, ContextStorage, WindowScreens } from '../types/context.ts';
 import type { AppLifecycle } from './app.ts';
+import { currentTrigger, letGo, readSignal, runCleanup, runWithin, type TriggerWait } from './operation-scope.ts';
 import { pinnedEngine, screenLifecycle } from './screen-lifecycle.ts';
 import { redactOpening } from './redact-opening.ts';
 
 export interface ContextParts {
+  readonly cleanupTimeout: number;
   readonly platform: string;
   readonly screen: OwnScreen;
   readonly app: () => App;
@@ -201,6 +204,44 @@ function withEngineMembers<Built extends object>(context: Built, parts: ContextP
   return parts.members === undefined ? context : addMembers(context, parts.members(), 'context', [...CORE_CONTEXT_MEMBERS, Symbol.asyncDispose]);
 }
 
+async function settled(running: TriggerWait['running']): Promise<void> {
+  while (running.size > 0) await Promise.allSettled(running.keys());
+}
+
+const TRIGGER_EXPIRED = new Error('the wait ran out');
+
+interface TriggerLimits {
+  readonly own: Deadline;
+  readonly signal: AbortSignal;
+  readonly cleanupTimeout: number;
+}
+
+async function withTrigger<T>(trigger: () => Promise<void>, search: () => Promise<T>, { own, signal, cleanupTimeout }: TriggerLimits): Promise<T> {
+  const stop = new AbortController();
+  const reading = readSignal();
+  const outer = currentTrigger();
+  const ends = waitDeadline(own.remaining());
+  const wait: TriggerWait = { deadline: outer?.deadline === undefined ? ends : Deadline.min(ends, outer.deadline), running: new Map(), stopped: stop.signal, reading, outer };
+  const within = { readSignal: reading === undefined ? stop.signal : AbortSignal.any([reading, stop.signal]), trigger: wait };
+  try {
+    if (own.expired()) throw TRIGGER_EXPIRED;
+    await withTimeout(withAbort(() => runWithin(within, async () => trigger()), AbortSignal.any([signal, stop.signal]), cancelledError), own.remaining(), () => TRIGGER_EXPIRED);
+    if (own.expired()) throw TRIGGER_EXPIRED;
+    return await search();
+  } catch (cause) {
+    const calls = [...wait.running.values()];
+    stop.abort();
+    if (!signal.aborted) {
+      await waitAtMost(settled(wait.running), cleanupTimeout);
+      for (const work of wait.running.keys()) letGo(work, outer);
+    }
+    if (cause !== TRIGGER_EXPIRED) throw cause;
+    throw new TestError('ACTION_FAILED', `context.waitForScreen: the trigger did not finish in time${calls.length === 0 ? '' : `; still running: ${calls.join(', ')}`}`);
+  } finally {
+    wait.deadline = undefined;
+  }
+}
+
 function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen>> & { newScreen?: (url?: string) => Promise<WindowScreen> } {
   if (!parts.screen.windowed) return {};
   const { base } = parts;
@@ -234,37 +275,36 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
       }
       rejectUnknownOptions('context.waitForScreen', options, ['timeout']);
       return steps.run('screen', 'context.waitForScreen', '', async () => {
-        const deadline = engine.deadline(options?.timeout);
-        let wanted: (each: EngineScreen) => boolean;
-        if (typeof what === 'function') {
-          const before = new Set((await windows.list(engine.operationWithin(deadline))).screens.map((each) => each.id));
-          await what();
-          wanted = (each) => !before.has(each.id);
-        } else {
-          wanted = (each) => matches(each, what);
-        }
-        let last: readonly EngineScreen[] = [];
-        for (;;) {
-          let cut: unknown;
-          const listed = await windows.list(engine.operationWithin(deadline)).catch((error: unknown) => {
-            if (asEngineError(error)?.retryable !== true && deadline.remaining() > 0) throw error;
-            cut = error;
-            return undefined;
-          });
-          const found = listed?.screens.find(wanted);
-          if (found !== undefined) return screenOf(found);
-          last = listed?.screens ?? last;
-          if (deadline.remaining() <= 0) {
-            throw new TestError(
-              'ACTION_FAILED',
-              match === undefined
-                ? 'context.waitForScreen: no new screen was open in time; the trigger must open a tab or a window, and one that closes itself right after it opens is missed'
-                : `context.waitForScreen: no screen with ${describeMatcher(match)} was open in time; open: ${last.map((each) => JSON.stringify(each.title)).join(', ') || 'none'}`,
-              cut === undefined ? {} : { cause: cut },
-            );
+        const own = new Deadline(stepTimeout(options?.timeout, 'the step') ?? engine.actionTimeout);
+        const left = (): Deadline => Deadline.min(own, engine.deadline(0));
+        const search = async (wanted: (each: EngineScreen) => boolean): Promise<WindowScreen> => {
+          const deadline = left();
+          let last: readonly EngineScreen[] = [];
+          for (;;) {
+            let cut: unknown;
+            const listed = await windows.list(engine.operationWithin(deadline)).catch((error: unknown) => {
+              if (asEngineError(error)?.retryable !== true && deadline.remaining() > 0) throw error;
+              cut = error;
+              return undefined;
+            });
+            const found = listed?.screens.find(wanted);
+            if (found !== undefined) return screenOf(found);
+            last = listed?.screens ?? last;
+            if (deadline.remaining() <= 0) {
+              throw new TestError(
+                'ACTION_FAILED',
+                match === undefined
+                  ? 'context.waitForScreen: no new screen was open in time; the trigger must open a tab or a window, and one that closes itself right after it opens is missed'
+                  : `context.waitForScreen: no screen with ${describeMatcher(match)} was open in time; open: ${last.map((each) => JSON.stringify(each.title)).join(', ') || 'none'}`,
+                cut === undefined ? {} : { cause: cut },
+              );
+            }
+            await sleep(Math.min(POLL_INTERVAL_MS, deadline.remaining()), engine.signal);
           }
-          await sleep(Math.min(POLL_INTERVAL_MS, deadline.remaining()), engine.signal);
-        }
+        };
+        if (typeof what !== 'function') return search((each) => matches(each, what));
+        const before = new Set((await windows.list(engine.operationWithin(left()))).screens.map((each) => each.id));
+        return withTrigger(what, () => search((each) => !before.has(each.id)), { own, signal: engine.signal, cleanupTimeout: parts.cleanupTimeout });
       });
     },
     ...(windows.opens
@@ -276,7 +316,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
             try {
               await opened.navigate(url);
             } catch (cause) {
-              await opened.close().catch(() => undefined);
+              await runCleanup(() => opened.close()).catch(() => undefined);
               throw cause;
             }
             return opened;

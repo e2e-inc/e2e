@@ -1007,6 +1007,8 @@ throws at once like `expect`: in a standalone script, and in an `afterEach`
 hook, which runs after the soft failures have been settled. A soft failure
 from code a test body left running after it timed out is dropped: that test
 already has its verdict, and the test running then is not charged with it.
+So is one from code left running by a failed `context.waitForScreen`, or by a
+`toPass` attempt that threw.
 There is no `expect.soft.poll`; `expect.poll` has its own timeout to fail on.
 </Note>
 

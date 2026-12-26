@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { isE2EError, launch, type WindowContext as LaunchedWindowContext } from '@e2e-dev/core';
 import { defineEngine, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
 import type { TestWindowContext as WindowContext } from '../../src/types/context.ts';
@@ -11,6 +11,7 @@ import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
 import type { ScreenshotContext } from '../../src/run/screenshots.ts';
 import { expect as check } from '../../src/expect/index.ts';
 import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
+import { gate } from '../helpers/gate.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { failure } from '../helpers/failure.ts';
@@ -18,9 +19,9 @@ import { openEngineSession } from '../helpers/engine-session.ts';
 import { createFakeEngine, startWith, type FakeEngineBehavior, type FakeEngineHandle, type FakeHandle } from '../helpers/fake-engine.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 
-async function windowed(behavior: FakeEngineBehavior = {}) {
+async function windowed(behavior: FakeEngineBehavior = {}, options: Parameters<typeof attemptFixtures>[1] = {}) {
   const fake = createFakeEngine({ screens: {}, ...behavior });
-  const { fixtures, steps } = await attemptFixtures(fake.engine);
+  const { fixtures, steps } = await attemptFixtures(fake.engine, options);
   return {
     fake,
     fixtures,
@@ -331,6 +332,135 @@ describe('context.waitForScreen', () => {
       code: 'ACTION_FAILED',
       message: 'context.waitForScreen: no screen with title "Settings" and url /settings/ was open in time; open: "Main", "Popup"',
     });
+  });
+
+  it('gives up on a trigger that never finishes, and refuses what it does later', async () => {
+    const { context } = await windowed({ navigation: true });
+    const resume = gate();
+    const done = gate();
+    let late: unknown;
+    const failed = await failure(() => context.waitForScreen(async () => {
+      await resume.promise;
+      late = await failure(() => context.screen.navigate('https://example.test/late'));
+      done.open();
+    }, { timeout: 60 }));
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: 'context.waitForScreen: the trigger did not finish in time' });
+    resume.open();
+    await done.promise;
+    expect(late).toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it('points an uncaught trigger timeout at the line that called waitForScreen', async () => {
+    const { context } = await windowed();
+    const held = gate();
+    const failed = await failure(() => context.waitForScreen(() => held.promise, { timeout: 30 }));
+    held.open();
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: 'context.waitForScreen: the trigger did not finish in time' });
+    expect((failed as Error).stack).toContain(path.basename(import.meta.filename));
+  });
+
+  it('names the screens of a first listing that arrives after the deadline', async () => {
+    const { context, windows } = await windowed();
+    windows.add('Receipt');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    windows.relist((open) => {
+      vi.setSystemTime(Date.now() + 60);
+      return open;
+    });
+    expect(await failure(() => context.waitForScreen({ title: 'Refund' }, { timeout: 60 }))).toMatchObject({
+      code: 'ACTION_FAILED', message: expect.stringContaining('open: "Main", "Receipt"'),
+    });
+  });
+
+  it('refuses what the trigger does later when it returned but no screen opened', async () => {
+    const { context } = await windowed({ navigation: true });
+    const resume = gate();
+    let late: Promise<unknown> | undefined;
+    const failed = await failure(() => context.waitForScreen(async () => {
+      late = failure(async () => {
+        await resume.promise;
+        await context.screen.navigate('https://example.test/late');
+      });
+    }, { timeout: 60 }));
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no new screen was open in time') });
+    resume.open();
+    expect(await late).toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it('waits for input that a wait inside the trigger sent', async () => {
+    const events: string[] = [];
+    const { context } = await windowed({
+      navigation: true,
+      async onNavigate() {
+        // oxlint-disable-next-line e2e/no-test-sleep -- input that outlasts both waits
+        await new Promise((resolve) => { setTimeout(resolve, 200); });
+        events.push('navigated');
+      },
+    });
+    await failure(() => context.waitForScreen(async () => {
+      await context.waitForScreen(() => context.screen.navigate('https://example.test/slow'), { timeout: 5_000 });
+    }, { timeout: 60 }));
+    events.push('failed');
+    expect(events).toEqual(['navigated', 'failed']);
+  });
+
+  it('gives input that never settles one cleanup timeout, however many waits surround it', async () => {
+    const { context } = await windowed({ navigation: true, onNavigate: () => new Promise<void>(() => undefined) }, { config: { cleanupTimeout: 300 } });
+    const nested = (levels: number): Promise<unknown> => context.waitForScreen(
+      async () => { await (levels === 0 ? context.screen.navigate('https://example.test/stuck') : nested(levels - 1)); },
+      { timeout: levels === 0 ? 50 : 5_000 },
+    );
+    const startedAt = Date.now();
+    expect(await failure(() => nested(3))).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('still running: screen.navigate') });
+    expect(Date.now() - startedAt).toBeLessThan(600);
+  });
+
+  it('fails when the trigger blocked past the deadline, even with a new screen open', async () => {
+    const { context, windows } = await windowed();
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    expect(await failure(() => context.waitForScreen(async () => {
+      windows.add('Popup');
+      vi.setSystemTime(Date.now() + 60);
+    }, { timeout: 60 }))).toMatchObject({ code: 'ACTION_FAILED', message: 'context.waitForScreen: the trigger did not finish in time' });
+  });
+
+  it("fails with the trigger's own error when a button is missing", async () => {
+    const { context } = await windowed({ locate: () => [] });
+    expect(await failure(() => context.waitForScreen(() => context.screen.getByRole('button', 'Buy').tap(), { timeout: 400 }))).toMatchObject({
+      code: 'LOCATOR_NOT_FOUND', message: expect.stringContaining('Buy'),
+    });
+  });
+
+  it('closes a tab whose navigation the wait cancelled', async () => {
+    const { context } = await windowed({
+      screens: { open: true },
+      navigation: true,
+      // oxlint-disable-next-line e2e/no-test-sleep -- input that outlasts the wait
+      onNavigate: () => new Promise((resolve) => { setTimeout(resolve, 150); }),
+    });
+    const failed = await failure(() => context.waitForScreen(async () => { await (context as WindowContext & { newScreen(url: string): Promise<WindowScreen> }).newScreen('https://example.test/slow'); }, { timeout: 60 }));
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('still running: screen.navigate') });
+    expect(await context.screens()).toHaveLength(1);
+  });
+
+  it.each(['on its own', 'around a wait', 'inside a trigger'])('starts no close that a timed-out toPass() %s would leave behind', async (where) => {
+    const { context, fake, windows } = await windowed({
+      screens: { open: true },
+      navigation: true,
+      // oxlint-disable-next-line e2e/no-test-sleep -- input that outlasts toPass()
+      onNavigate: () => new Promise((resolve) => { setTimeout(resolve, 150); }),
+    });
+    const open = async (): Promise<void> => { await (context as WindowContext & { newScreen(url: string): Promise<WindowScreen> }).newScreen('https://example.test/slow'); };
+    const passes = (act: () => Promise<unknown>): Promise<unknown> => failure(() => check(act).toPass({ timeout: 60 }));
+    if (where === 'on its own') await passes(open);
+    if (where === 'around a wait') await passes(() => context.waitForScreen(open, { timeout: 5_000 }));
+    if (where === 'inside a trigger') await context.waitForScreen(async () => { await passes(open); }, { timeout: 5_000 });
+    // oxlint-disable-next-line e2e/no-test-sleep -- a close would start by now
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+    expect(screensNamed(fake, 'screens.close')).toEqual([]);
+    expect(windows.list()).toHaveLength(2);
   });
 
   it('stops at its own timeout while the screens cannot be listed, and names that as the cause', async () => {

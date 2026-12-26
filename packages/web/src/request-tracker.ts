@@ -1,4 +1,5 @@
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { types } from 'node:util';
 import {
   raceAbort,
@@ -310,7 +311,7 @@ function parseWaitArgs(
   let predicate: ((entry: TrackedRequest) => boolean | Promise<boolean>) | undefined;
   let options: TrackedRequestWaitOptions | undefined;
   if (typeof first === 'function') {
-    predicate = first as (entry: TrackedRequest) => boolean | Promise<boolean>;
+    predicate = AsyncLocalStorage.bind(first as (entry: TrackedRequest) => boolean | Promise<boolean>);
     options = second as TrackedRequestWaitOptions | undefined;
   } else {
     if (second !== undefined) {

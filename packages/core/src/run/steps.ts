@@ -18,7 +18,7 @@ import type { AppEvent, AppLogEntry, AppLogSource, AppNetworkEvent } from '../en
 import { APP_LOG_LIMITS, CUT_MARKERS, isNetworkErrorOrWarning, NETWORK_LOG_LIMITS, networkUrlLabel } from '../engine/session-routes.ts';
 import { MAX_EVENT_DETAIL_CHARS, type STEP_KINDS, type StepEvent, type StepEventNetwork } from './step-event.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
-import { readSignal } from './operation-scope.ts';
+import { heldByTrigger, readSignal } from './operation-scope.ts';
 import { processSecrets, redactError, registerProviderKeys } from './secrecy.ts';
 import { redactedCopy } from './redact-opening.ts';
 import { AppLogStore } from './log-stream.ts';
@@ -850,7 +850,8 @@ export class StepRecorder {
     const signal = this.cutSignal(reading);
     try {
       const result = await withAiTraceStep(record, () => {
-        const work = this.inside({ record }, body);
+        const { source } = record;
+        const work = heldByTrigger(`${callName(record)}${source === undefined ? '' : ` (${source.file}:${String(source.line)})`}`, this.inside({ record }, body));
         return signal === undefined ? work : withAbort(work, signal, () => new TestError('CANCELLED', `${record.api} cancelled`));
       });
       if (step.abandoned) return result;

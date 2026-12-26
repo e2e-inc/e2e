@@ -24,7 +24,7 @@ export function expectedFailureOption(fail: boolean | string | undefined): strin
 
 export function markRunningTestExpectedToFail(condition: unknown, reason: string | undefined): void {
   if (leftRunning()) {
-    const error = new TestError('INVALID_ARGUMENT', 'test.fail() cannot mark a test from code left running after it ended: await the work the test starts');
+    const error = new TestError('INVALID_ARGUMENT', 'test.fail() cannot mark a test from code left running after it, or a wait in it, ended: await the work the test starts');
     markAbandonedRejection(error);
     throw error;
   }

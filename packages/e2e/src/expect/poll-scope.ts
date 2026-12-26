@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { markAbandonedRejection, relocateStack } from '@e2e-dev/core/lib/internal/abandoned';
-import { operationSlot, type OperationScope } from '@e2e-dev/core/lib/run/operation-scope';
+import { operationSlot, runWithin, type OperationScope } from '@e2e-dev/core/lib/run/operation-scope';
 import { TestError, withHint } from '@e2e-dev/core/lib/internal/errors';
 
 interface RunningPoll {
@@ -101,9 +101,7 @@ export function currentPollScope(): PollScope | undefined {
 }
 
 export function pollRead<T>(run: () => T, signal: AbortSignal): T {
-  const active = storage();
-  const owner = active.getStore();
-  return active.run({ ...owner, scope: owner?.scope, readSignal: signal }, run);
+  return runWithin({ readSignal: signal }, run);
 }
 
 export function outlivesTest(): boolean {

@@ -154,6 +154,22 @@ await screen.getByRole('button', 'Increment').tap();`,
     expect(unchanged.isError, unchanged.text).toBe(false);
   });
 
+  it.each([
+    ['context.waitForScreen(block, { timeout: 150 })', 'ACTION_FAILED'],
+    ['expect(block).toPass({ timeout: 150 })', 'ASSERTION_FAILED'],
+  ])('refuses a step that resumes after %s failed', async (wait, code) => {
+    const result = await runCode(`const resume = Promise.withResolvers();
+const late = Promise.withResolvers();
+async function block() {
+  await resume.promise;
+  await context.newScreen().then(() => late.resolve('opened'), (error) => late.resolve(error.code));
+}
+const failed = await ${wait}.catch((error) => error.code);
+resume.resolve();
+return [failed, await late.promise];`);
+    expect(result.text).toContain(`Returned: ["${code}","CANCELLED"]`);
+  });
+
   it('adds the lines that passed to test_lines, reads and failures aside, and keeps the ids its screen listed', async () => {
     const drafted = await call('test_lines');
     expect(drafted.text.split('\n').filter((line) => line.startsWith('await '))).toEqual([

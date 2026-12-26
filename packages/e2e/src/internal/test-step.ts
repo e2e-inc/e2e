@@ -13,7 +13,7 @@ export async function runTestStep<T>(title: string, body: () => T | Promise<T>):
     throw new TestError('INVALID_ARGUMENT', `test.step() takes a function after the title, got ${typeof body}`);
   }
   if (leftRunning()) {
-    const error = new TestError('CANCELLED', 'test.step() was called after its test ended');
+    const error = new TestError('CANCELLED', 'test.step() was called after its test or wait ended');
     markAbandonedRejection(error);
     throw error;
   }
