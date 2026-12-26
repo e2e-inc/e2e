@@ -12,6 +12,7 @@ import type { ScreenshotContext, TestArtifacts } from '../run/screenshots.ts';
 import type { ScreenExpectation, ScreenshotAssertionOptions } from '../types/expect.ts';
 import { parseScreenshotCall, type ScreenshotCall } from './screenshot-call.ts';
 import { screenshotCapturer, type Capture, type CapturedImage } from './screenshot-capture.ts';
+import { formatRatio } from './format.ts';
 import { labelAmbiguous, withMessage } from './heading.ts';
 
 interface Stored {
@@ -235,10 +236,6 @@ function failure(heading: string, detail: string, stored: Stored, observed: stri
     details: { expected: stored.shown, observed },
     ...(cause === undefined ? {} : { cause }),
   });
-}
-
-function formatRatio(ratio: number): string {
-  return `${Number((ratio * 100).toPrecision(2))}%`;
 }
 
 async function attach(run: Run, name: string, image: CapturedImage): Promise<string> {

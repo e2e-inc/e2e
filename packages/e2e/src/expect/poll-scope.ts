@@ -49,7 +49,7 @@ export class PollScope {
     const more = polls.length > 1 ? ` and ${polls.length - 1} more` : '';
     const error = new TestError(
       'STEP_NOT_AWAITED',
-      withHint(`${this.owner} returned before ${first.label}${more} finished`, 'put `await` in front of every expect.poll, resolves, rejects, and toPass matcher'),
+      withHint(`${this.owner} returned before ${first.label}${more} finished`, 'put `await` in front of each asynchronous matcher'),
     );
     relocateStack(error, first.stack);
     return error;

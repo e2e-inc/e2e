@@ -3,7 +3,9 @@ import { runInNewContext } from 'node:vm';
 import { z } from 'zod';
 import { expect as e2eExpect } from '../../src/expect/index.ts';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
+import { encodePng } from '@e2e-dev/core/lib/internal/image';
 import type { WebResponse } from '@e2e-dev/core/lib/types';
+import { PNG_1X1 } from '../helpers/snapshot.ts';
 
 function response(status: number, url = 'https://api.test/orders'): WebResponse {
   return {
@@ -43,6 +45,60 @@ function view(values: number[], offset = 0, length = values.length): DataView {
 }
 
 describe('value matchers', () => {
+  it('toMatchImage compares decoded pixels across encodings, including under .not', async () => {
+    const same = Buffer.from(await encodePng({ width: 1, height: 1, data: Uint8Array.of(0, 255, 0, 127) }));
+    vexpect(same.equals(PNG_1X1)).toBe(false);
+    await e2eExpect(same).toMatchImage(PNG_1X1, { threshold: 0 });
+    await vexpect(e2eExpect(PNG_1X1, 'drawer').not.toMatchImage(same)).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^drawer: .*images to differ/),
+    });
+  });
+
+  it('toMatchImage reports different pixels and dimensions, and respects the tighter pixel limit', async () => {
+    const data = Uint8Array.of(0, 0, 0, 255, 255, 255, 255, 255);
+    const row = await encodePng({ width: 2, height: 1, data });
+    const column = await encodePng({ width: 1, height: 2, data });
+    const changed = await encodePng({ width: 2, height: 1, data: Uint8Array.of(0, 0, 0, 255, 128, 128, 128, 255) });
+    await vexpect(e2eExpect(row).toMatchImage(column, { maxDiffPixelRatio: 1 })).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/1x2.*2x1/),
+    });
+    await e2eExpect(row).not.toMatchImage(changed);
+    await e2eExpect(row).toMatchImage(changed, { threshold: 0.8 });
+    await e2eExpect(row).toMatchImage(changed, { maxDiffPixels: 1 });
+    await vexpect(e2eExpect(row, 'menu').toMatchImage(changed, { maxDiffPixels: 1, maxDiffPixelRatio: 0.4 })).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^menu: .*1 pixel \(50% of the image\) differed/),
+    });
+  });
+
+  it('toMatchImage rejects capture options', async () => {
+    const options = { threshold: 0, scale: 'device' };
+    await vexpect(e2eExpect(PNG_1X1).toMatchImage(PNG_1X1, options)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('scale'),
+    });
+  });
+
+  it('toMatchImage rejects paths and unreadable PNGs even under negation', async () => {
+    // @ts-expect-error JavaScript callers can pass a file name instead of the actual bytes.
+    await vexpect(e2eExpect('menu.png').not.toMatchImage(PNG_1X1)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('the actual PNG bytes'),
+    });
+    // @ts-expect-error JavaScript callers can pass a file name instead of the reference bytes.
+    await vexpect(e2eExpect(PNG_1X1).not.toMatchImage('menu.png')).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('the expected PNG bytes'),
+    });
+    const truncated = PNG_1X1.subarray(0, 16);
+    await vexpect(e2eExpect(truncated).toMatchImage(truncated)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await vexpect(e2eExpect(Buffer.from('menu')).toMatchImage(PNG_1X1)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/actual.*PNG: .+/), cause: { code: 'ERR_UNSUPPORTED_FORMAT' },
+    });
+    await vexpect(e2eExpect(PNG_1X1).not.toMatchImage(truncated)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/expected.*PNG/),
+    });
+    await vexpect(e2eExpect(truncated).not.toMatchImage(PNG_1X1)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/actual.*PNG/),
+    });
+  });
+
   it('toBe uses Object.is, and a message opens the failure text, negated too', () => {
     e2eExpect(Number.NaN).toBe(Number.NaN);
     failsWith(() => e2eExpect<unknown>({}).toBe({}), /to be/);

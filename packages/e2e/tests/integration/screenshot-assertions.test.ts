@@ -136,6 +136,48 @@ test('home', async ({ screen }) => {
 describe('toHaveScreenshot', () => {
   aroundEach(withAcceleratedClock);
 
+  it('leaves toMatchImage out of the screenshot config and flags, at the top level, in hooks, and in tests', async () => {
+    const { fake, asked } = screenEngine(() => undefined);
+    const test = `import { test, expect } from 'e2e';
+const actual = Buffer.from('${Buffer.from(screenPng(WHITE, BLUE).data).toString('base64')}', 'base64');
+const reference = Buffer.from('${Buffer.from(screenPng(WHITE, WHITE).data).toString('base64')}', 'base64');
+const maxDiffPixels = ${BUTTON.width * BUTTON.height};
+
+await expect(actual).not.toMatchImage(reference);
+
+test.beforeAll(async () => {
+  await expect(actual).not.toMatchImage(reference);
+});
+
+test('saved', async () => {
+  await expect(actual).toMatchImage(reference, { maxDiffPixels });
+  await expect.soft(actual, 'strict').toMatchImage(reference);
+  await expect.soft(actual, 'inverse').not.toMatchImage(actual);
+});
+
+test('forgotten await', () => {
+  expect(actual).toMatchImage(reference.subarray(0, 16));
+});
+`;
+    const config = fakeConfig(fake, { expect: { toHaveScreenshot: { maxDiffPixels: BUTTON.width * BUTTON.height } } });
+    const { project, outcome } = await runProject({ 'tests/saved.e2e.ts': test }, { config, runOptions: { updateSnapshots: true, ignoreSnapshots: true } });
+    try {
+      expect(outcome.report.run.errors).toEqual([]);
+      const attempt = attemptOf(outcome, 'saved');
+      expect(attempt.error?.code).toBe('ASSERTION_FAILED');
+      expect(attempt.error?.message).toContain('strict');
+      expect(attempt.error?.message).toContain('inverse');
+      expect(attemptOf(outcome, 'forgotten await').error).toMatchObject({
+        code: 'STEP_NOT_AWAITED', message: expect.stringContaining('toMatchImage'),
+      });
+      expect(attempt.artifacts.filter((artifact) => artifact.mediaType === 'image/png')).toEqual([]);
+      expect(existsSync(path.join(project.dir, 'tests', 'saved.e2e.ts-snapshots'))).toBe(false);
+      expect(asked).toEqual([]);
+    } finally {
+      project.cleanup();
+    }
+  });
+
   it(
     'writes a missing screenshot and fails, passes against it next run, fails with the stored, actual, and diff images once the screen changes, and rewrites it under updateSnapshots',
     async () => {

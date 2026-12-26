@@ -774,6 +774,18 @@ void expect.poll(() => 'x').toBe(1);
 void expect.poll('x').toBe('x');
 // @ts-expect-error the synchronous matchers take no options; a value that is still settling goes through expect.poll
 expect('x').toBe('x', { timeout: 1000 });
+declare const pngBytes: Uint8Array;
+declare const pngBuffer: Buffer;
+void (expect(pngBuffer, 'menu').toMatchImage(pngBytes, { threshold: 0, maxDiffPixels: 1 }) satisfies Promise<void>);
+void (expect.soft(pngBytes).not.toMatchImage(pngBuffer, { maxDiffPixelRatio: 0.01 }) satisfies Promise<void>);
+void (expect(pngBytes).not.not.toMatchImage(pngBuffer) satisfies Promise<void>);
+expect(pngBuffer).toBe(pngBuffer);
+// @ts-expect-error Read the actual file before comparing it.
+void expect('menu.png').toMatchImage(pngBytes);
+// @ts-expect-error The reference is also PNG bytes.
+void expect(pngBytes).toMatchImage('menu.png');
+// @ts-expect-error Supplied images take no capture options.
+void expect(pngBytes).toMatchImage(pngBytes, { mask: [] });
 void (expect(screen).toHaveScreenshot('home.png') satisfies Promise<void>);
 void (expect(screen).not.toHaveScreenshot({ maxDiffPixelRatio: 0.01, scale: 'device', mask: [screen.getByTestId('clock')] }) satisfies Promise<void>);
 void (expect(screen.getByRole('button')).toHaveScreenshot({ threshold: 0.1, maxDiffPixels: 10, scale: 'css', maskColor: '#000000', timeout: 1000 }) satisfies Promise<void>);

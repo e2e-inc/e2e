@@ -31,6 +31,7 @@ test('checkout summary', async ({ app, screen }) => {
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
 | [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`, plus [window and browser matchers](#browser-matchers) |
+| [`expect(bytes, message?)`](#tomatchimage) | `ImageBytesExpectation<T>` |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -42,6 +43,8 @@ test('checkout summary', async ({ app, screen }) => {
 - `screen` gets screenshot matchers. Windowed screens (desktop, Electron, and
   browsers) also get `toHaveTitle`, and screens with a URL (web and Electron)
   also get `toHaveURL` ([window and browser matchers](#browser-matchers)).
+- A `Uint8Array` or Node.js `Buffer` gets the value matchers and
+  [`toMatchImage`](#tomatchimage).
 - Every other argument gets the value matchers, a promise included. Await a
   promise before passing its result to `expect`, or check what it settles
   with through [`resolves` and `rejects`](#resolves-and-rejects).
@@ -556,7 +559,8 @@ await expect(screen).toHaveTitle(/Dashboard/);
 
 ### Value matchers
 
-`expect(value)` runs synchronously without retrying. For a value that may
+`expect(value)` runs synchronously without retrying, except
+[`toMatchImage`](#tomatchimage), which returns a promise. For a value that may
 still change, use [Polling a value](#polling-a-value).
 
 A matcher that cannot evaluate its value fails as `ASSERTION_FAILED`, like a
@@ -586,6 +590,7 @@ taken its final shape yet is one more failing sample.
 | [`resolves`, `rejects`](#resolves-and-rejects) | Matcher on a settled promise |
 | [`toMatchSchema`](#matching-a-schema) | Standard Schema validation |
 | [`toBeOK`](#tobeok) | Response status is 2xx |
+| [`toMatchImage`](#tomatchimage) | Two PNGs have the same pixels |
 
 #### `toBe`
 
@@ -812,7 +817,8 @@ expect(() => parsePrice('abc')).toThrow(new Error('abc is not a price'));
 
 `expect(promise).resolves` waits for the promise and runs a value matcher
 on its value. `expect(promise).rejects` runs it on the rejection. Every
-value matcher is there, and each returns a promise. Await it.
+value matcher except [`toMatchImage`](#tomatchimage) is there, and each
+returns a promise. Await it.
 
 ```ts
 await expect(loadOrder(7)).resolves.toMatchObject({ status: 'paid' });
@@ -894,6 +900,30 @@ expect(created).toBeOK();
     return response;
   }).toBeOK();
   ```
+
+#### `toMatchImage`
+
+`await expect(actual).toMatchImage(reference, options?)` compares two PNGs you
+supply as `Uint8Array` or Node.js `Buffer` values, once, by their decoded
+pixels. To compare the live screen with a stored screenshot, use
+[`toHaveScreenshot`](#tohavescreenshot).
+
+```ts
+const actual = await readFile('artifacts/drawer.png');
+const reference = await readFile('references/drawer.png');
+await expect(actual).toMatchImage(reference, { maxDiffPixels: 10 });
+```
+
+- The options are `threshold` (default `0.2`), `maxDiffPixels`, and
+  `maxDiffPixelRatio` (both default `0`), with the same meaning as the
+  [screenshot options](#screenshot-options).
+- Images of different sizes never match. The failure names both sizes, or the
+  number and share of differing pixels.
+- Anything other than PNG bytes on either side fails with `INVALID_ARGUMENT`,
+  under `.not` too.
+- [`config.expect.toHaveScreenshot`](/reference/config#expect-tohavescreenshot),
+  `--ignore-snapshots`, and `--update-snapshots` do not apply. The images are
+  never written or attached to the report.
 
 #### Failure messages
 
@@ -1046,7 +1076,8 @@ await expect.poll(() => readStatus(), { message: 'the batch never finished' }).n
   repeated.
 - `message` is an extra line in the timeout error, after the matcher line.
 
-Every value matcher is available, returning a promise.
+Every value matcher except [`toMatchImage`](#tomatchimage) is available,
+returning a promise.
 
 - Each sample calls `read` and runs the matcher. A matcher failure or a
   `read` that throws is one failing sample unless `read` calls `test.skip()`

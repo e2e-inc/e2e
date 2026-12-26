@@ -177,9 +177,27 @@ On the web, e2e stops animations and hides the text caret. On iOS and
 Android, it holds the status bar fixed, so the clock and battery match on
 every run.
 
-e2e masks secure fields in every screenshot, even after filling a secret. If
+e2e masks secure fields in every screenshot it captures, even after filling a secret. If
 the engine can't guarantee every secure field is masked, the assertion fails
 instead of saving an unmasked image.
+
+## Compare saved images
+
+If another tool already captured a screenshot, or your app exports a chart,
+read the PNG and a reviewed reference into buffers and pass them to
+[`toMatchImage`](/reference/expect#tomatchimage). It compares them once and
+does not use stored screenshots or the `toHaveScreenshot` config.
+
+```ts title="tests/drawer.e2e.ts"
+import { readFile } from 'node:fs/promises';
+import { expect, test } from 'e2e';
+
+test('the drawer is open', async () => {
+  const actual = await readFile('artifacts/drawer.png');
+  const reference = await readFile('references/drawer.png');
+  await expect(actual).toMatchImage(reference);
+});
+```
 
 ## Next
 

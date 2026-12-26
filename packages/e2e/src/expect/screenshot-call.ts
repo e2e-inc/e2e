@@ -9,7 +9,7 @@ import { parseMaskRegions, parseScreenshotRegion, type ScreenshotRegion } from '
 import { locatorInternals, ownedLocator, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
 import type { ScreenshotScale } from '@e2e-dev/core/lib/types';
 import type { ScreenshotContext } from '../run/screenshots.ts';
-import type { ScreenshotAssertionOptions } from '../types/expect.ts';
+import type { ImageComparisonOptions, ScreenshotAssertionOptions } from '../types/expect.ts';
 
 export interface ScreenshotCall {
   readonly stem: string;
@@ -26,7 +26,8 @@ export type ScreenshotTarget =
   | { readonly kind: 'locator'; readonly expression: LocatorExpression }
   | { readonly kind: 'screen'; readonly region: ScreenshotRegion };
 
-const OPTION_KEYS = ['threshold', 'maxDiffPixels', 'maxDiffPixelRatio', 'scale', 'mask', 'maskRegions', 'maskColor', 'timeout', 'fullPage', 'clip'] as const;
+const TOLERANCE_KEYS = ['threshold', 'maxDiffPixels', 'maxDiffPixelRatio'] as const;
+const OPTION_KEYS = [...TOLERANCE_KEYS, 'scale', 'mask', 'maskRegions', 'maskColor', 'timeout', 'fullPage', 'clip'] as const;
 const DEFAULT_MASK_COLOR: readonly [number, number, number] = [255, 0, 255];
 const UNSAFE_NAME = /[\\/<>:"|?*\p{Cc}]/u;
 const MAX_NAME_BYTES = 150;
@@ -51,25 +52,16 @@ export function parseScreenshotCall(
   if (subject !== undefined && (options?.fullPage !== undefined || options?.clip !== undefined)) {
     throw new TestError('INVALID_ARGUMENT', `${api} on a locator compares the match's box and takes no ${options.fullPage === undefined ? 'clip' : 'fullPage'}; call it on screen for the whole page or a part of it`);
   }
-  const maxDiffPixels: unknown = options?.maxDiffPixels;
-  if (maxDiffPixels !== undefined && !isPixelCount(maxDiffPixels)) {
-    throw new TestError('INVALID_ARGUMENT', `${api} option maxDiffPixels must be a whole number of pixels, 0 or more`);
-  }
+  const tolerance = imageTolerance(api, options, store.tolerance);
   const scale: unknown = options?.scale;
   if (scale !== undefined && !isScreenshotScale(scale)) {
     throw new TestError('INVALID_ARGUMENT', `${api} option scale must be "css" or "device"`);
   }
   const timeout: unknown = options?.timeout;
   checkStepTimeout(timeout, `${api} option`);
-  const maxDiffPixelRatio = fraction(api, 'maxDiffPixelRatio', options?.maxDiffPixelRatio);
-  const budget = maxDiffPixels === undefined && maxDiffPixelRatio === undefined ? store.tolerance : { maxDiffPixels, maxDiffPixelRatio };
   return {
     stem: named ? namedStem(api, nameOrOptions) : unnamedStem(store),
-    tolerance: {
-      threshold: fraction(api, 'threshold', options?.threshold) ?? store.tolerance.threshold,
-      maxDiffPixels: budget.maxDiffPixels,
-      maxDiffPixelRatio: budget.maxDiffPixelRatio,
-    },
+    tolerance,
     scale: scale ?? store.scale ?? 'css',
     masks: maskExpressions(api, context, options?.mask),
     maskRegions: parseMaskRegions(api, options?.maskRegions),
@@ -78,6 +70,25 @@ export function parseScreenshotCall(
     target: subject === undefined
       ? { kind: 'screen', region: parseScreenshotRegion(api, options) }
       : { kind: 'locator', expression: subject },
+  };
+}
+
+export function suppliedTolerance(api: string, options: ImageComparisonOptions | undefined, defaults: ImageTolerance): ImageTolerance {
+  rejectUnknownOptions(api, options, TOLERANCE_KEYS);
+  return imageTolerance(api, options, defaults);
+}
+
+function imageTolerance(api: string, options: ImageComparisonOptions | undefined, defaults: ImageTolerance): ImageTolerance {
+  const maxDiffPixels: unknown = options?.maxDiffPixels;
+  if (maxDiffPixels !== undefined && !isPixelCount(maxDiffPixels)) {
+    throw new TestError('INVALID_ARGUMENT', `${api} option maxDiffPixels must be a whole number of pixels, 0 or more`);
+  }
+  const maxDiffPixelRatio = fraction(api, 'maxDiffPixelRatio', options?.maxDiffPixelRatio);
+  const budget = maxDiffPixels === undefined && maxDiffPixelRatio === undefined ? defaults : { maxDiffPixels, maxDiffPixelRatio };
+  return {
+    threshold: fraction(api, 'threshold', options?.threshold) ?? defaults.threshold,
+    maxDiffPixels: budget.maxDiffPixels,
+    maxDiffPixelRatio: budget.maxDiffPixelRatio,
   };
 }
 

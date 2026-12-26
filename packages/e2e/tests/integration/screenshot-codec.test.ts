@@ -32,18 +32,22 @@ function config(): E2EConfig {
   return { targets: [{ name: 'fake', engine: fake.engine }] } as E2EConfig;
 }
 
-function attemptError(outcome: RunOutcome) {
-  const result = outcome.report.run.results.find((candidate) => candidate.titlePath.at(-1) === 'home');
-  if (result === undefined) throw new Error('no reported result titled home');
+function attemptError(outcome: RunOutcome, title = 'home') {
+  const result = outcome.report.run.results.find((candidate) => candidate.titlePath.at(-1) === title);
+  if (result === undefined) throw new Error(`no reported result titled ${title}`);
   return result.attempts.at(-1)!.error;
 }
 
-describe('toHaveScreenshot without the @swc/anyfiles-image binding', () => {
+describe('image matchers without the @swc/anyfiles-image binding', () => {
   it(
-    'fails as IMAGE_CODEC_UNAVAILABLE, not as an unreadable stored screenshot',
+    'reports IMAGE_CODEC_UNAVAILABLE for both stored and supplied screenshots',
     async () => {
+      const saved = `test('saved', async () => {
+  const png = Buffer.from('${Buffer.from(PNG_1X1).toString('base64')}', 'base64');
+  await expect(png).not.toMatchImage(png);
+});`;
       const { outcome, project } = await runProject(
-        { 'tests/home.e2e.ts': SCREEN_TEST, [STORED]: 'a screenshot some other machine took' },
+        { 'tests/home.e2e.ts': SCREEN_TEST + saved, [STORED]: 'a screenshot some other machine took' },
         { appUrl: FAKE_APP_URL, config: config() },
       );
       try {
@@ -51,6 +55,7 @@ describe('toHaveScreenshot without the @swc/anyfiles-image binding', () => {
         expect(error?.code).toBe('IMAGE_CODEC_UNAVAILABLE');
         expect(error?.message).toContain(`@swc/anyfiles-image-${process.platform}-${process.arch}`);
         expect(error?.message).not.toContain('could not read the stored screenshot');
+        expect(attemptError(outcome, 'saved')?.code).toBe('IMAGE_CODEC_UNAVAILABLE');
       } finally {
         project.cleanup();
       }
