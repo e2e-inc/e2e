@@ -252,7 +252,10 @@ function isMenuTrigger(node: RawNode, parent: ProjectedNode | undefined): boolea
 
 export function menuTriggerOf(entry: ProjectedNode, index: readonly ProjectedNode[]): ProjectedNode | undefined {
   if (entry.kind !== 'pop-up-button') return undefined;
-  return index.find(({ parent, raw }) => parent === entry && isMenuTrigger(raw, parent) && rectOf(raw) !== undefined);
+  const { role, identifier, label } = entry.raw;
+  if (index.some(({ raw }) => raw !== entry.raw && raw.role === role && raw.identifier === identifier && raw.label === label)) return undefined;
+  return index.find(({ parent, raw }) =>
+    parent === entry && isMenuTrigger(raw, parent) && !raw.invisible && raw.rect.width > 0 && raw.rect.height > 0);
 }
 
 function foldedPlaceholder(

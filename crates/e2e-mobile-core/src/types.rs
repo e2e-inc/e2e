@@ -462,16 +462,43 @@ pub struct NodeTarget {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub rect: Rect,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<NodeTargetParent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS), ts(optional_fields))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeTargetParent {
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl NodeTarget {
     /// The node that is this element in a newer snapshot: the same role, identifier, and label, and the nearest one when
     /// several match, as the rows of a list do.
     pub fn find<'a>(&self, nodes: &'a [RawNode]) -> Option<&'a RawNode> {
+        let (nodes, child_depth) = if let Some(parent) = &self.parent {
+            let mut matches =
+                nodes.iter().enumerate().filter(|(_, node)| node.role == parent.role && node.identifier == parent.identifier && node.label == parent.label);
+            let (at, node) = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            let descendants = &nodes[at + 1..];
+            let end = descendants.iter().position(|child| child.depth <= node.depth).unwrap_or(descendants.len());
+            (&descendants[..end], Some(node.depth + 1))
+        } else {
+            (nodes, None)
+        };
         let from = self.rect.center();
         let distance = |node: &RawNode| (node.rect.center().x - from.x).hypot(node.rect.center().y - from.y);
         nodes
             .iter()
+            .filter(|node| child_depth.is_none_or(|depth| node.depth == depth && !node.invisible && !node.rect.is_empty()))
             .filter(|node| node.role == self.role && node.identifier == self.identifier && node.label == self.label)
             .min_by(|a, b| distance(a).total_cmp(&distance(b)))
     }
