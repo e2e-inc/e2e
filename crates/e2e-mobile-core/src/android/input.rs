@@ -489,7 +489,11 @@ impl AndroidSession {
         }
     }
 
+    /// Enter also presses a button that has the focus, as on a TV, and an app may listen for it with no field on the screen.
     pub(super) fn press(&mut self, key: Key, call: &Call) -> Outcome<()> {
+        if key == Key::Backspace {
+            self.need_focus(call)?;
+        }
         self.agent.key(key_code(key), 0, call)
     }
 

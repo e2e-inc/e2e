@@ -414,7 +414,7 @@ fn a_secret_is_bound_to_its_field_and_never_goes_out_key_by_key_unchecked() {
 }
 
 #[test]
-fn a_text_is_typed_only_where_a_field_or_its_keyboard_takes_it() {
+fn a_text_and_backspace_go_only_where_a_field_or_its_keyboard_takes_them() {
     let text = TypeParams { text: "hello".into(), sensitive: false, key_delay_ms: None };
     for (focused, keyboard, takes_keys) in [(false, false, false), (true, false, true), (false, true, true)] {
         let typed = Arc::new(AtomicUsize::new(0));
@@ -430,16 +430,20 @@ fn a_text_is_typed_only_where_a_field_or_its_keyboard_takes_it() {
                         screen(420, &[])
                     }
                 }
-                _ if operation == Operation::Type as u8 => {
+                _ if [Operation::Type as u8, Operation::Key as u8].contains(&operation) => {
                     types.fetch_add(1, Ordering::SeqCst);
                     Vec::new()
                 }
                 _ => Vec::new(),
             },
         );
-        let failure = session.type_text(&text, &call(5000)).err().map(|failure| (failure.code, failure.delivered));
-        assert_eq!(failure, (!takes_keys).then_some((DriverErrorCode::ElementNotActionable, false)), "focused {focused}, keyboard {keyboard}");
-        assert_eq!(typed.load(Ordering::SeqCst), usize::from(takes_keys));
+        let refused = (!takes_keys).then_some((DriverErrorCode::ElementNotActionable, false));
+        let failure = |outcome: Outcome<()>| outcome.err().map(|failure| (failure.code, failure.delivered));
+        assert_eq!(failure(session.type_text(&text, &call(5000))), refused, "focused {focused}, keyboard {keyboard}");
+        assert_eq!(failure(session.press_key(&PressKeyParams { key: Key::Backspace }, &call(5000))), refused);
+        assert_eq!(typed.load(Ordering::SeqCst), 2 * usize::from(takes_keys));
+        // A button takes this one, and so may the app.
+        session.press_key(&PressKeyParams { key: Key::Enter }, &call(5000)).unwrap();
     }
 }
 
