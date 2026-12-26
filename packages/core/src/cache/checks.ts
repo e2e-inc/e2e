@@ -54,13 +54,16 @@ export function matchesPattern(expected: string, text: string): boolean {
 }
 
 const RECORD_ID = /^[A-Z]?[a-z]+(?:-[a-z]+)*(?:-\d+)+$/u;
+const REFERENCE = /^#[A-Z\d]+(?:-[A-Z\d]+)*$/u;
+const PRICE = /^[A-Z]{0,3}\$(?:[\d,.]+\/[A-Za-z]+|\d{1,3}(?:,\d{3})*(?:\.\d{2})?)$/u;
 const KNOWN_TOKEN = /^(?:sk_|gh[a-z]_|eyJ)/u;
 
 export function resemblesCredential(text: string): boolean {
   return text.replace(/\{\{param:.*?\}\}/gsu, '_').split(/\s+/u).some((word) => {
     if (word.length < 12 || !/[0-9]/u.test(word) || !/[a-z]/iu.test(word)) return false;
-    if (/^[\w.+-]+@[\w.-]+\.[a-z]+$/iu.test(word) || /^\$[\d,.]+\/[a-z]+$/iu.test(word)) return false;
-    if (/^[a-z]+-\d{4}-Q[1-4]$/iu.test(word) || RECORD_ID.test(word)) return false;
+    const bare = word.replace(/^[("'[]+|[)"'\].,;:]+$/gu, '');
+    if (/^[\w.+-]+@[\w.-]+\.[a-z]+$/iu.test(bare) || PRICE.test(bare)) return false;
+    if (/^[a-z]+-\d{4}-Q[1-4]$/iu.test(bare) || RECORD_ID.test(bare) || REFERENCE.test(bare)) return false;
     if (KNOWN_TOKEN.test(word) || /[!#$%&*+?]/u.test(word)) return true;
     if (!/[A-Z]/u.test(word) || !/[a-z]/u.test(word)) return false;
     return /\w@/u.test(word) || (/\d\D+\d/u.test(word) && /^[\w-]+$/u.test(word));

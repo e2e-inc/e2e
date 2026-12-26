@@ -17,7 +17,7 @@ describe('replay checks', () => {
     const count = { role: 'row', check: 'count', expected: '2' };
     expect(readChecks([saved, count])).toEqual([saved, count]);
     const invoice = { testId: 'order1Status', withinTestId: 'step2Summary', check: 'exact', expected: 'Invoice-1042' };
-    for (const expected of ['Invoice-1042', 'qa+1@example.com', 'Invoice-2024-Q1 paid', 'Plan: $1,299.00/year', 'Invoice-2024-001', 'Ticket-12-345 closed']) {
+    for (const expected of ['Invoice-1042', 'qa+1@example.com', 'Invoice-2024-Q1 paid', 'Plan: $1,299.00/year', 'Invoice-2024-001', 'Ticket-12-345 closed', 'Opened order #ORD-2024-000123.', 'Plan: US$1,299.99/yr', 'Total: US$12,299.99']) {
       expect(readChecks([{ ...invoice, expected }])).toEqual([{ ...invoice, expected }]);
     }
     expect(readChecks([{ ...invoice, check: 'value', expected: '' }])).toBeDefined();
@@ -34,6 +34,10 @@ describe('replay checks', () => {
       { ...saved, expected: 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln' },
       { ...saved, expected: 'P@ssw0rd1234' },
       { ...saved, expected: 'aB3dE6gH9jK2' },
+      { ...saved, expected: 'Code #Summer2024pass' },
+      { ...saved, expected: 'Temporary password aB3!kQ9#xZ2.' },
+      { ...saved, expected: 'PW$123456789' },
+      { ...saved, expected: 'Pw$123,456,789' },
       { ...count, expected: '2 rows' },
     ]) expect(readChecks([saved, clause])).toBeUndefined();
   });
