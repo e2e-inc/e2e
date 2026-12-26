@@ -333,9 +333,18 @@ describe('lifecycle', () => {
     const h = harness({ device: ['A', 'B'] });
     h.fake.list('A', 'B');
     await openHandle(h, { resource: { binding: { deviceId: 'A', device: 'A' }, session: 'e2e-run-1-0' } });
-    const before = h.fake.calls.length;
+    const steps: string[] = [];
+    h.fake.respond('bootDevice', async ([platform, id]) => {
+      steps.push('boot started');
+      await new Promise((resolve) => setImmediate(resolve));
+      steps.push('boot finished');
+      return { id, name: id, platform, kind: 'simulator', booted: true };
+    });
+    h.fake.respond('openSession', ({ deviceId }) => {
+      steps.push(`opened ${deviceId}`);
+    });
     const second = await h.open();
-    expect(h.fake.methods(before).slice(0, 3)).toEqual(['listDevices', 'bootDevice', 'openSession']);
+    expect(steps).toEqual(['boot started', 'boot finished', 'opened B']);
     await second.dispose(cleanup());
   });
 
