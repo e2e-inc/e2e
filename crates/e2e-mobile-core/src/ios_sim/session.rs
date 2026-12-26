@@ -5,7 +5,7 @@ use super::device::{
     Build, Device, Family, Keyboards, LinkPrompt, LocaleSetting, Simulators, bundle_info, bundle_of_process, ends_within, is_running, privacy_services,
     process_name,
 };
-use super::field::{Focused, Keyboard, POLL, Target, Touch, check_typeable, focused, needs_paste, needs_shift};
+use super::field::{Focused, Keyboard, POLL, Target, Touch, check_typeable, focused, needs_paste, needs_shift, took_paste};
 use super::hid::{self, Ending, Hid};
 use super::pasteboard::Pasteboard;
 use super::pulse::Pulse;
@@ -1164,21 +1164,18 @@ impl Keyboard for State {
 
     /// Command+V works only while a hardware keyboard is attached.
     fn paste(&mut self, text: &str, target: Option<&Target>, call: &Call) -> Outcome<()> {
-        let value = |look: Look| focused(&look.list).map(|field| field.value.clone());
-        let before = value(self.look(None, call)?);
+        let before = self.look(None, call)?;
         let clipboard = self.pasteboard()?.read(call)?;
         let pasted = self.write_clipboard(text, call).and_then(|()| {
             self.switched(target, call, |state| {
                 state.hid.paste(call)?;
                 let read_by = Instant::now() + Duration::from_millis(400);
                 // The app reads the clipboard when it handles the keys, so it has to hold the text until then.
-                let mut now = None;
                 let landed = state.until(Duration::from_secs(2), call, |state, call| {
-                    now = value(state.look(None, call)?);
-                    Ok(if now.is_some() { now != before } else { Instant::now() > read_by })
+                    let now = state.look(None, call)?;
+                    Ok(took_paste(focused(&before.list), focused(&now.list), text, Instant::now() > read_by))
                 })?;
-                // An empty field shows its placeholder, which can be the same words.
-                if landed || now.as_deref() == Some(text) { Ok(()) } else { Err(DriverFailure::engine("the field did not take the text")) }
+                if landed { Ok(()) } else { Err(DriverFailure::engine("the field did not take the text")) }
             })
         });
         // Also after a cancel, for which the call has no time left.

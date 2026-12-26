@@ -181,6 +181,16 @@ pub fn focused(elements: &[Element]) -> Option<&Element> {
     elements.iter().find(|element| element.is_field() && element.is_focused())
 }
 
+/// Whether the field with the focus has the text that was pasted. `is_read` tells that the app had the time to read it, which
+/// has to do where nothing shows it: in no field, or in one whose placeholder is the same words.
+pub fn took_paste(before: Option<&Element>, now: Option<&Element>, text: &str, is_read: bool) -> bool {
+    match now {
+        Some(now) if before.is_none_or(|before| before.value != now.value) => true,
+        Some(now) => is_read && now.may_be_filled() && now.value == text,
+        None => is_read,
+    }
+}
+
 fn held_by(field: &Element) -> &str {
     if field.is_filled() { &field.value } else { "" }
 }
@@ -671,6 +681,18 @@ mod tests {
         assert_eq!(read("123456", "1234"), Typed::Start("56".into()));
         let secret = |value: &str| compare("1234", "", "", &field(kind::SECURE_TEXT_FIELD, value));
         assert_eq!((secret("••••"), secret("•••"), secret("")), (Typed::Whole, Typed::Start("4".into()), Typed::Nothing));
+    }
+
+    #[test]
+    fn an_unchanged_field_took_the_paste_only_where_its_placeholder_is_the_same_words() {
+        let field =
+            |value: &str, placeholder: &str| Element { kind: kind::TEXT_FIELD, value: value.into(), placeholder: placeholder.into(), ..Default::default() };
+        let took = |before: &Element, now: &Element, is_read| took_paste(Some(before), Some(now), "żółć", is_read);
+        assert!(took(&field("Name", "Name"), &field("żółć", "Name"), false));
+        let (hint, held) = (field("żółć", "żółć"), field("żółć", "Name"));
+        assert_eq!((took(&hint, &hint, false), took(&hint, &hint, true)), (false, true));
+        assert!(!took(&held, &held, true), "it held the text before, and refused the paste");
+        assert_eq!([false, true].map(|is_read| took_paste(None, None, "żółć", is_read)), [false, true]);
     }
 
     /// A form whose first field has the focus and is filled. A second, plain field is below it.
