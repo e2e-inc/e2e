@@ -97,7 +97,7 @@ export class SurfaceScroll {
     const entry = bindNode(found, screen);
     let centring = this.centring(found, screen);
     if (centring === undefined) {
-      if (found.node.states?.hidden === true && entry.aim?.blocked === 'under the keyboard') throw notActionable(underKeyboard(`node ${target.id}`));
+      if (this.host.options.platform === 'ios' && found.behindKeyboard) throw notActionable(underKeyboard(`node ${target.id}`));
       return;
     }
     if (centring.drags.length === 0 && isInView(found, centring.region)) return;

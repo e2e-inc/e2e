@@ -494,6 +494,52 @@ describe('deterministic actions', () => {
     expect(h.fake.lastArgs('tap')).toEqual({ point: { x: 40, y: 575 } });
   });
 
+  it('reads the keyboard and the screen size again for an iOS point press right after another read', async () => {
+    const h = harness({ settle: false, transition: 0 });
+    await openHandle(h);
+    await observed(h, 'About');
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 844, height: 390 }, keyboard: { state: 'visible', frame: { x: 0, y: 190, width: 844, height: 200 } } }));
+    await expect(h.handle.performAt!({ x: 40, y: 300 }, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('under the soft keyboard') });
+    await observed(h, 'About');
+    h.fake.respond('snapshot', () => SETTINGS_SNAPSHOT);
+    await h.handle.performAt!({ x: 40, y: 500 }, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('tap')).toEqual({ point: { x: 40, y: 500 } });
+  });
+
+  it('refuses an iOS point press when the cut tree cannot place the keyboard', async () => {
+    const h = harness({ settle: false, transition: 0 });
+    await openHandle(h);
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, truncated: true, keyboard: { state: 'unknown' } }));
+    await expect(h.handle.performAt!({ x: 40, y: 600 }, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('the keyboard cannot be placed') });
+    h.fake.respond('snapshot', () => ({
+      ...settingsWith({ depth: 1, role: 'Key', label: 'q', onKeyboard: true, rect: { x: 4, y: 590, width: 39, height: 54 } }),
+      truncated: true,
+      keyboard: { state: 'unknown' },
+    }));
+    await expect(h.handle.performAt!({ x: 40, y: 600 }, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('under the soft keyboard; dismiss it first') });
+    expect(h.fake.of('tap')).toEqual([]);
+  });
+
+  it('still waits out the transition for a point press after one the keyboard refused', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, operation());
+    const tappedAt = Date.now();
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { state: 'visible', frame: { x: 0, y: 583, width: 390, height: 261 } } }));
+    await expect(h.handle.performAt!({ x: 40, y: 600 }, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await h.handle.performAt!({ x: 40, y: 500 }, { kind: 'tap' }, test());
+    expect(Date.now() - tappedAt).toBe(120);
+  });
+
+  it('takes no screen capture for an iOS point action the device cannot do', async () => {
+    const h = harness({ settle: false, transition: 0 });
+    await openHandle(h);
+    const reads = h.fake.of('snapshot').length;
+    await expect(h.handle.performAt!({ x: 40, y: 600 }, { kind: 'secondaryTap' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.of('snapshot')).toHaveLength(reads);
+  });
+
   it('keeps agent-origin point actions immediate', async () => {
     const h = harness({ transition: 120 });
     await openHandle(h);
@@ -1568,15 +1614,26 @@ describe('deterministic actions', () => {
       ]);
     });
 
-    it('refuses to scroll to a node behind the keyboard that nothing can scroll', async () => {
-      const h = await listHarness({
-        nodes: [{ depth: 0, role: 'Application' }, { depth: 1, role: 'Button', label: 'Submit', hittable: false, rect: { x: 0, y: 700, width: 390, height: 44 } }],
-        keyboard: { state: 'visible', frame: { x: 0, y: 500, width: 390, height: 344 } },
-      });
+    const SUBMIT_BEHIND_KEYBOARD = {
+      nodes: [{ depth: 0, role: 'Application' }, { depth: 1, role: 'Button', label: 'Submit', hittable: false, rect: { x: 0, y: 700, width: 390, height: 44 } }],
+      keyboard: { state: 'visible' as const, frame: { x: 0, y: 500, width: 390, height: 344 } },
+    };
+
+    it.each([true, false])('refuses to scroll to a node behind the iOS keyboard that nothing can scroll (enabled: %s)', async (enabled) => {
+      const [root, submit] = SUBMIT_BEHIND_KEYBOARD.nodes;
+      const h = await listHarness({ ...SUBMIT_BEHIND_KEYBOARD, nodes: [root!, { ...submit!, enabled }] });
       await expect(h.handle.perform!((await observed(h, 'Submit')).ref, { kind: 'scrollIntoView' }, operation())).rejects.toMatchObject({
         code: 'NOT_ACTIONABLE',
         message: expect.stringContaining('under the soft keyboard'),
       });
+    });
+
+    it('leaves a node behind the Android keyboard that nothing can scroll where it is', async () => {
+      const h = harness({ settle: false, transition: 0, platform: 'android' });
+      h.fake.respond('snapshot', () => ({ ...LIST_SNAPSHOT, ...SUBMIT_BEHIND_KEYBOARD, nodes: SUBMIT_BEHIND_KEYBOARD.nodes.map((node) => ({ ...node, role: 'android.widget.Button' })) }));
+      await openHandle(h);
+      await h.handle.perform!((await observed(h, 'Submit')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toEqual([]);
     });
 
     it('reads its scroll container from a full capture when snapshots keep interactive nodes only', async () => {

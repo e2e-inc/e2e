@@ -110,7 +110,7 @@ export class NativeMobileSurface {
     const { options, link } = this;
     const read = (operation: Operation, input: InputBudget): Promise<Screen> => this.readScreen(operation, input);
     this.rest = new ScreenRest(options.platform, settings, link, read);
-    const host = { options, settings, link, rest: this.rest, readScreen: read };
+    const host = { options, settings, link, rest: this.rest, readScreen: read, checkKeyboard: (operation: Operation, input: InputBudget) => this.checkKeyboard(operation, input) };
     this.apps = new SurfaceApps({
       options,
       link,
@@ -398,6 +398,12 @@ export class NativeMobileSurface {
     return this.project(await this.snapshot(operation.signal, interactiveOnly, input));
   }
 
+  private async checkKeyboard(operation: Operation, input: InputBudget): Promise<Screen> {
+    const screen = this.project(await this.snapshot(operation.signal, false, input), true);
+    this.rest.forgetUnchanged();
+    return screen;
+  }
+
   private project(capture: Capture, keyboardCheck = false): Screen {
     const screen = readScreen(capture, () => {
       this.idCounter += 1;
@@ -527,9 +533,7 @@ export class NativeMobileSurface {
         if (input.remainingMs() <= backoffMs + captureMs) break;
         await sleep(backoffMs, operation.signal);
       }
-      const capture = await this.snapshot(operation.signal, false, input);
-      this.project(capture, true);
-      this.rest.forgetUnchanged();
+      const { capture } = await this.checkKeyboard(operation, input);
       captureMs = capture.durationMs;
       const shown = keyboardShownIn(capture.raw);
       if (shown !== undefined) return shown;

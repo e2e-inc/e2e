@@ -4,7 +4,7 @@ import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
 import { isScrolledAway, isWithin, keyboardBand, mayTakeText, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
 import { centreOf, contains, sameRect } from './support.ts';
-import type { KeyboardInfo, NodeTarget, Point, RawSnapshot, Rect } from './wire.ts';
+import type { NodeTarget, Point, RawSnapshot, Rect } from './wire.ts';
 
 export interface Capture {
   readonly raw: RawSnapshot;
@@ -30,12 +30,16 @@ export interface Screen extends ProjectedSnapshot {
   readonly read: ScreenRead;
 }
 
+export function keyboardRect({ keyboard, nodes, viewport }: RawSnapshot): Rect | undefined {
+  if (keyboard.state === 'visible') return keyboard.frame;
+  return keyboard.state === 'unknown' ? keyboardBand(nodes, viewport) : undefined;
+}
+
 export function readScreen(capture: Capture, mintId: () => string): Screen {
   const { raw, startedAt, durationMs, action } = capture;
-  const { keyboard, viewport } = raw;
-  const drawn = keyboardBand(raw.nodes, viewport);
-  const frame = keyboard.state === 'visible' ? keyboard.frame : undefined;
-  const projection = projectSnapshot(raw.nodes, { mintId, viewport, keyboard: keyboard.state === 'unknown' ? drawn : frame });
+  const { viewport } = raw;
+  const keyboard = keyboardRect(raw);
+  const projection = projectSnapshot(raw.nodes, { mintId, viewport, keyboard });
   return {
     ...projection,
     capture,
@@ -47,7 +51,7 @@ export function readScreen(capture: Capture, mintId: () => string): Screen {
       layout: layoutOf(projection.index),
       stage: stageOf(raw),
       keyboardVisible: keyboardShownIn(raw) === true,
-      keyboardTop: (frame ?? drawn)?.y,
+      keyboardTop: keyboard?.y,
     },
   };
 }
@@ -213,10 +217,10 @@ function aimAt(entry: ProjectedNode, { index, viewport, capture }: Screen): Aim 
   if (rect === undefined) return undefined;
   const point = centreOf(rect);
   const { role, identifier, label } = raw;
-  return { point, target: obj({ role, identifier, label, rect: { ...rect } }), blocked: blockedAt(point, entry, index, viewport, capture.raw.keyboard) };
+  return { point, target: obj({ role, identifier, label, rect: { ...rect } }), blocked: blockedAt(point, entry, index, viewport, keyboardRect(capture.raw)) };
 }
 
-function blockedAt(point: Point, entry: ProjectedNode, index: readonly ProjectedNode[], viewport: ViewportSize, keyboard: KeyboardInfo): Aim['blocked'] {
+function blockedAt(point: Point, entry: ProjectedNode, index: readonly ProjectedNode[], viewport: ViewportSize, keyboard: Rect | undefined): Aim['blocked'] {
   if (!contains({ x: 0, y: 0, ...viewport }, point)) return isScrolledAway(point, entry) ? 'scrolled away' : 'off screen';
   const { raw } = entry;
   if (raw.hittable || !raw.enabled || raw.invisible) return undefined;
@@ -226,7 +230,7 @@ function blockedAt(point: Point, entry: ProjectedNode, index: readonly Projected
     if (inside.depth <= raw.depth) break;
     if (inside.hittable && contains(inside.rect, point)) return undefined;
   }
-  return !entry.onKeyboard && keyboard.state === 'visible' && contains(keyboard.frame, point) ? 'under the keyboard' : 'covered';
+  return !entry.onKeyboard && keyboard !== undefined && contains(keyboard, point) ? 'under the keyboard' : 'covered';
 }
 
 function depthBelow(entry: ProjectedNode, ancestor: ProjectedNode): number {

@@ -563,7 +563,20 @@ describe('nodes under the soft keyboard', () => {
       ]).length === 1;
     expect(covered('TextView', 400, 474)).toBe(false);
     expect(covered('TextView', 566, 400)).toBe(true);
+    expect(covered('TextView', 864, 52)).toBe(true);
+    expect(covered('TextView', 874, 52)).toBe(false);
     expect(covered('android.widget.EditText', 400, 474)).toBe(true);
+  });
+
+  it('keeps an iOS node visible while any of it shows beside a floating keyboard', () => {
+    const covered = (x: number, width: number) =>
+      hiddenNames({ x: 100, y: 566, width: 302, height: 250 }, [
+        { depth: 0, role: 'Application', label: 'Shop', rect: { x: 0, y: 0, width: 402, height: 874 } },
+        { depth: 1, role: 'Button', label: 'Buy', rect: { x, y: 600, width, height: 44 } },
+      ]).length === 1;
+    expect(covered(24, 354)).toBe(false);
+    expect(covered(120, 200)).toBe(true);
+    expect(covered(120, 400)).toBe(true);
   });
 
   it('keeps the keyboard\'s own dock and the focused field under it, beside app content it hides', () => {

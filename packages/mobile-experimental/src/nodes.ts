@@ -9,6 +9,7 @@ export interface ProjectedNode {
   readonly node: SemanticNode;
   readonly parent: ProjectedNode | undefined;
   readonly onKeyboard: boolean;
+  readonly behindKeyboard: boolean;
 }
 
 export interface ProjectedSnapshot {
@@ -332,8 +333,11 @@ function isSystemBar(node: RawNode, screen: ViewportSize, displayOnly: () => boo
 }
 
 function isBehind(keyboard: Rect | undefined, rect: Rect | undefined, screen: ViewportSize, android: boolean): boolean {
-  if (keyboard === undefined || rect === undefined || !contains(keyboard, centreOf(rect))) return false;
-  return android || (Math.max(rect.y, 0) >= keyboard.y && Math.min(rect.y + rect.height, screen.height) <= keyboard.y + keyboard.height);
+  if (keyboard === undefined || rect === undefined) return false;
+  if (android) return contains(keyboard, centreOf(rect));
+  const start = { x: Math.max(rect.x, 0), y: Math.max(rect.y, 0) };
+  const end = { x: Math.min(rect.x + rect.width, screen.width), y: Math.min(rect.y + rect.height, screen.height) };
+  return start.x < end.x && start.y < end.y && contains(keyboard, start) && contains(keyboard, end);
 }
 
 type MutableNode = { -readonly [Key in keyof SemanticNode]: SemanticNode[Key] };
@@ -387,7 +391,7 @@ export function projectSnapshot(
     const name = nonEmpty(source.contentDescription) ?? label;
     const placeholder = folded?.placeholder ?? nonEmpty(source.placeholder);
     const attributes = nodeAttributes(source, android, { identifier, placeholder });
-    const projected: { node: SemanticNode | undefined } = { node: undefined };
+    const projected: { node: SemanticNode | undefined; behindKeyboard: boolean } = { node: undefined, behindKeyboard: false };
     const entry: ProjectedNode = {
       id,
       kind,
@@ -397,17 +401,20 @@ export function projectSnapshot(
       get node(): SemanticNode {
         return projected.node as SemanticNode;
       },
+      get behindKeyboard(): boolean {
+        return projected.behindKeyboard;
+      },
     };
     index.push(entry);
     const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard));
-    const covered = !onKeyboard && !source.focused && isBehind(options.keyboard, rect, viewport, android) && childNodes.every((child) => child.states?.hidden === true);
+    projected.behindKeyboard = !onKeyboard && !source.focused && isBehind(options.keyboard, rect, viewport, android) && childNodes.every((child) => child.states?.hidden === true);
     const echoedText = echoes.get(position);
     const disabled = !source.enabled || (echoedText !== undefined && !(raw[echoedText] as RawNode).enabled);
     const states: MutableStates = {};
     if (disabled) states.disabled = true;
     if (source.selected) states.selected = true;
     if (source.focused) states.focused = true;
-    if (source.invisible || covered) states.hidden = true;
+    if (source.invisible || projected.behindKeyboard) states.hidden = true;
     if (secure) states.secure = true;
     if (checked !== undefined) states.checked = checked;
     if (spelled?.expanded !== undefined) states.expanded = spelled.expanded;

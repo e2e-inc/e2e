@@ -68,6 +68,7 @@ export interface SurfaceHost {
   readonly link: DriverLink;
   readonly rest: ScreenRest;
   readonly readScreen: ReadScreen;
+  readonly checkKeyboard: ReadScreen;
 }
 
 export class ScreenRest {
