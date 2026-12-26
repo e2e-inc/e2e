@@ -23,6 +23,9 @@ npm installs the native driver for your machine with it. There are builds for
 macOS (arm64 and x64), Linux x64 with glibc 2.28 or later, and Windows x64. No
 Rust toolchain is needed.
 
+If you build from a checkout, rebuild the native driver after switching
+revisions. The JavaScript package loads a local build before the installed driver.
+
 - **iOS** needs a Mac with Xcode, and a simulator runtime or a paired iPhone
   or iPad.
 - **Android** needs the Android SDK, on any of the three systems, and a device
