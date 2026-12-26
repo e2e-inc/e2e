@@ -510,7 +510,7 @@ export function scrollBoxOf(entry: ProjectedNode | undefined): (ScrollBox & { re
 
 export function scrollBoxBeside(point: Point, { parent }: ProjectedNode): Rect | undefined {
   for (let current = parent; current !== undefined; current = current.parent) {
-    const box = scrollBox(current);
+    const box = scrollsSideways(current) ? scrollBox(current) : undefined;
     if (box !== undefined && !contains(box, point) && contains(box, { ...point, x: box.x })) return box;
   }
   return undefined;
@@ -537,6 +537,14 @@ const SCROLL_KINDS: ReadonlySet<string> = new Set([
   'abs-list-view',
   'grid-view',
 ]);
+
+const VERTICAL_SCROLL_KINDS: ReadonlySet<string> = new Set(['nested-scroll-view', 'table', 'list-view', 'abs-list-view', 'grid-view']);
+
+function scrollsSideways({ kind, raw }: ProjectedNode): boolean {
+  if (kind === HORIZONTAL_SCROLL_KIND) return true;
+  if (VERTICAL_SCROLL_KINDS.has(kind)) return false;
+  return !isAndroidClass(raw.role) || (kind !== 'scroll-view' && !raw.hiddenAbove && !raw.hiddenBelow);
+}
 
 function scrollBox(entry: ProjectedNode): (ScrollBox & { readonly hittable: boolean }) | undefined {
   const rect = entry.node.rect;

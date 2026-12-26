@@ -8,6 +8,8 @@ import { centreOf, centringDrags, dragWithin, measuresInDp, notActionable, sameR
 import type { SurfaceHost } from './surface-rest.ts';
 import type { Rect } from './wire.ts';
 
+const LEAST_PROGRESS = 0.05;
+
 export type SwipeAction = Extract<LocatorAction, { kind: 'swipe' }>;
 
 interface EdgeDrag {
@@ -106,7 +108,7 @@ export class SurfaceScroll {
       const region = box === undefined ? undefined : above(clipTo(box, screen.viewport), screen.read.keyboardTop);
       if (region === undefined || region.width < 1 || region.height < 1) return;
       const offset = point.x - (region.x + region.width / 2);
-      if (Math.abs(offset) >= last) return;
+      if (last - Math.abs(offset) < region.width * LEAST_PROGRESS) return;
       last = Math.abs(offset);
       await this.pan(swipeDrags(region, offset > 0 ? 'right' : 'left', Math.min(last / region.width, 1)), SCROLL_STEP.durationMs, input, operation.signal);
       rest.noteGesture(operation);

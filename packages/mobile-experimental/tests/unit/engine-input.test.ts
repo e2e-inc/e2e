@@ -1716,13 +1716,13 @@ describe('deterministic actions', () => {
       expect(pans(h)).toEqual([]);
     });
 
-    it('drags a card whose middle is past the side of its scroll container to the middle, and stops when that no longer moves it', async () => {
+    it('drags a card whose middle is past the side of its scroll container to the middle, and stops when that hardly moves it', async () => {
       const row = { x: 0, y: 200, width: 390, height: 120 };
-      const cardAt = (x: number) => ({
+      const cardAt = (x: number, role = 'ScrollView') => ({
         ...LIST_SNAPSHOT,
         nodes: [
           { depth: 0, role: 'application', label: 'Shop', rect: { x: 0, y: 0, width: 390, height: 844 } },
-          { depth: 1, role: 'ScrollView', rect: row },
+          { depth: 1, role, rect: row, hiddenBelow: true },
           { depth: 2, role: 'button', label: 'Card', rect: { ...row, x, width: 120 } },
         ],
       });
@@ -1733,8 +1733,15 @@ describe('deterministic actions', () => {
       expect(pans(h)).toEqual([drag]);
 
       const last = await listHarness(cardAt(340));
+      last.fake.respond('snapshot', () => cardAt(340 - pans(last).length));
       await last.handle.perform!((await observed(last, 'Card')).ref, { kind: 'scrollIntoView' }, operation());
       expect(pans(last)).toEqual([drag]);
+
+      for (const role of ['Table', 'android.widget.ScrollView', 'androidx.recyclerview.widget.RecyclerView']) {
+        const vertical = await listHarness(cardAt(340, role));
+        await vertical.handle.perform!((await observed(vertical, 'Card')).ref, { kind: 'scrollIntoView' }, operation());
+        expect(pans(vertical), role).toEqual([]);
+      }
     });
 
     it('swipes the vertical scroll container under the screen centre on a vertical screen swipe, past a horizontal one', async () => {
