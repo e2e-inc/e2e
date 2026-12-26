@@ -234,7 +234,8 @@ const MIN_SHOWN_DIGITS = 5;
 
 function cutShortMatcher({ templates, params, instruction }: StepInputs): (text: string, whole: ReadonlySet<string>) => boolean {
   const fold = (text: string) => text.normalize('NFC').toLowerCase();
-  const joins = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
+  const joinsBefore = (text: string, at: number) => /[\p{L}\p{N}]$/u.test(text.slice(Math.max(0, at - 2), at));
+  const joinsAfter = (text: string, at: number) => /^[\p{L}\p{N}]/u.test(text.slice(at, at + 2));
   const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...literalLeaves(params, templates).map(({ value }) => value)].map(fold);
   const forms = templates.map((template) => ({
     pointer: template.pointer,
@@ -251,13 +252,16 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
       for (const { word, shown } of spelled) {
         for (let at = literal.indexOf(shown); at !== -1; at = literal.indexOf(shown, at + 1)) {
           let end = shown.length;
-          while (end < word.length && literal[at + end] === word[end]) end += 1;
+          for (const char of word.slice(end)) {
+            if (!literal.startsWith(char, at + end)) break;
+            end += char.length;
+          }
           ends.set(at, Math.max(ends.get(at) ?? 0, end));
         }
       }
       return [...ends].some(([at, end]) => {
         const echo = literal.slice(at, at + end).replace(/[^\p{L}\p{N}]+$/u, '');
-        return !joins(literal[at - 1]) && !joins(literal[at + end]) && !named.some((fixed) => hasWord(fixed, echo));
+        return !joinsBefore(literal, at) && !joinsAfter(literal, at + end) && !named.some((fixed) => hasWord(fixed, echo));
       });
     });
   };
