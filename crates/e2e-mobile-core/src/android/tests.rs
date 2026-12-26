@@ -488,7 +488,7 @@ fn a_field_under_the_keyboard_takes_a_text_only_where_the_device_finds_the_focus
         );
         let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
         let node = tree::nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
-        let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, secure: node.secure };
+        let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: node.secure };
         let fill = FillParams { point: node.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
         let outcome = session.fill(&fill, &call(if expected.len() == 2 { 5000 } else { 1000 }));
         let sent = sent.lock().unwrap();
@@ -522,7 +522,7 @@ fn a_secret_for_a_password_field_stays_out_of_a_plain_one_in_its_place() {
         );
         let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
         let node = tree::nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
-        let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, secure: node.secure };
+        let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: node.secure };
         let fill = FillParams { point: node.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
         plain.store(true, Ordering::SeqCst);
         let failure = session.fill(&fill, &call(5000)).unwrap_err();
@@ -628,7 +628,8 @@ fn a_tap_at_a_covered_element_waits_until_it_is_uncovered() {
     let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
     let nodes = tree::nodes(&tree, &session.geometry);
     let node = nodes.iter().find(|node| node.label.as_deref() == Some("Submit") || node.value.as_deref() == Some("Submit")).unwrap();
-    let target = NodeTarget { role: node.role.clone(), identifier: node.identifier.clone(), label: node.label.clone(), rect: node.rect, parent: None, secure: false };
+    let target =
+        NodeTarget { role: node.role.clone(), identifier: node.identifier.clone(), label: node.label.clone(), rect: node.rect, parent: None, secure: false };
     let tap = TapParams { point: node.rect.center(), target: Some(target) };
     let failure = session.tap(&tap, &call(200)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));

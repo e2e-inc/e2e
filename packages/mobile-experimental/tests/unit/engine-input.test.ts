@@ -42,7 +42,7 @@ describe('input freshness', () => {
 
   function form(y = 237, changes: Partial<NodeFixture> = {}) {
     const field: NodeFixture = {
-      depth: 1, role: 'secure-text-field',
+      depth: 1, role: 'secure-text-field', secure: changes.role === undefined,
       label: 'Account', identifier: 'account', rect: { x: 40, y, width: 322, height: 49 }, ...changes,
     };
     return {
@@ -68,6 +68,15 @@ describe('input freshness', () => {
     expect(h.fake.lastArgs('snapshot')).toEqual({ interactiveOnly: false });
     expect(h.fake.methods()).not.toContain('screenshot');
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(origin === 'test' ? 500 : 0);
+  });
+
+  it('fills an Android field that is only named like a password field', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    h.fake.respond('snapshot', () => form(237, { role: 'com.example.SecureTextField', editable: true }));
+    await h.handle.perform!((await observed(h, 'Account')).ref, { kind: 'fill', value: 'Ada', sensitive: false }, operation());
+    expect(h.fake.of('fill')).toHaveLength(1);
+    expect(h.fake.lastArgs('fill')).not.toHaveProperty('target.secure');
   });
 
   it('rejects an originally non-input target before waiting or capturing', async () => {

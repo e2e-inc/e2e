@@ -486,8 +486,8 @@ impl NodeTarget {
         node.role == self.role && node.identifier == self.identifier && node.label == self.label && (node.secure || !self.secure)
     }
 
-    /// The node that is this element in a newer snapshot: the same role, identifier, and label, a password field if it was one, and the nearest one when
-    /// several match, as the rows of a list do.
+    /// The node that is this element in a newer snapshot: the same role, identifier, and label, a password field if it was
+    /// one, and the nearest one when several match, as the rows of a list do.
     pub fn find<'a>(&self, nodes: &'a [RawNode]) -> Option<&'a RawNode> {
         let from = self.rect.center();
         let distance = |node: &RawNode| (node.rect.center().x - from.x).hypot(node.rect.center().y - from.y);

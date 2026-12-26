@@ -181,11 +181,10 @@ export class NodeAction {
   }
 
   private async fill(target: NodeBinding, text: string, marked: boolean): Promise<unknown> {
-    const secure = target.node.states?.secure === true;
-    const sensitive = secure || marked;
+    const sensitive = target.node.states?.secure === true || marked;
     const paced = this.host.options.platform === 'ios' && !sensitive && /^\d{2,}$/.test(text);
     const aim = await this.reach(target);
-    const params: FillParams = { point: aim.point, target: secure ? { ...aim.target, secure } : aim.target, text, sensitive, ...(paced ? { keyDelayMs: IOS_DIGIT_DELAY_MS } : {}) };
+    const params: FillParams = { point: aim.point, target: target.hidesText ? { ...aim.target, secure: true } : aim.target, text, sensitive, ...(paced ? { keyDelayMs: IOS_DIGIT_DELAY_MS } : {}) };
     // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- `driver.fill` types into a field, it is no array
     return this.input.send((call) => this.driver.fill(params, call), paced ? (text.length - 1) * IOS_DIGIT_DELAY_MS : 0);
   }
