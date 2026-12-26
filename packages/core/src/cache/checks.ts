@@ -45,7 +45,7 @@ function numericSlot(pattern: string): { prefix: string; suffix: string; positiv
   return { prefix, suffix, positive: slot === 'positive' };
 }
 
-export function matchesPattern(expected: string, text: string): boolean {
+function matchesPattern(expected: string, text: string): boolean {
   const slot = numericSlot(expected);
   const actual = normalizeText(text);
   if (!slot || !actual.startsWith(slot.prefix) || !actual.endsWith(slot.suffix)) return false;
@@ -301,6 +301,16 @@ export function unrelatedHeading(
 export function checksHold(checks: readonly ReplayCheck[], nodes: readonly RedactedNode[]): boolean {
   const outcomes = outcomeChecks(checks);
   return outcomes.length > 0 && outcomes.every((check) => evaluate(check, nodes, false, 'before') === true);
+}
+
+export function titleHolds(verify: readonly ReplayCheck[], recorded: string, live: string, nodes?: readonly RedactedNode[]): boolean {
+  const split = recorded.indexOf(' / ');
+  if (split <= 0 || !/^[\w.-]+$/u.test(recorded.slice(0, split)) || !live.startsWith(recorded.slice(0, split + 3))) return false;
+  const title = live.slice(split + 3);
+  return verify.some((check) =>
+    check.check === 'pattern' && check.expected?.includes('{integer}') &&
+    matchesPattern(check.expected, recorded.slice(split + 3)) && matchesPattern(check.expected, title) &&
+    (!nodes || checksHold([{ ...check, check: 'exact', expected: title }], nodes)));
 }
 
 function alerts(nodes: readonly RedactedNode[]) {

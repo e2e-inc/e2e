@@ -737,6 +737,28 @@ describe('StepTraceSession', () => {
 
   });
 
+  it('records an app screen title that cuts a unique() value short only when a pattern check reads that title', async () => {
+    const name = 'Order #1766530000001';
+    const field: SemanticNode = { ref: { id: 'f', revision: 'r1' }, role: 'textbox', name: 'Name' };
+    const create: SemanticNode = { ref: { id: 'c', revision: 'r1' }, role: 'button', name: 'Create' };
+    const record = async (heading: string) => {
+      const context = fakeContext(noEntry.store.read);
+      const screens = [[field, create], [{ ...savedMarker, role: 'heading', text: heading }]];
+      const session = makeSession(context, makeHost(['com.example / Cart', 'com.example / Order #17665'], screens), {
+        instruction: 'Create {name}',
+        params: { name },
+        templates: [{ pointer: '/name', value: name }],
+      });
+      await session.begin();
+      session.record({ name: 'type', node: redacted(field), source: { kind: 'param', pointer: '/name', value: name } });
+      session.record({ name: 'tap', node: redacted(create) });
+      await session.conclude('passed', 'created the order', undefined, [{ role: 'heading', check: 'pattern', expected: 'Order #{integer}' }]);
+      return [context.staged.length, session.cacheInfo?.notRecorded];
+    };
+    expect(await record('Order #17665')).toEqual([1, undefined]);
+    expect(await record('Order #4821')).toEqual([0, 'param-collision']);
+  });
+
   it('accepts the settled destination after a redirect between generated URLs', async () => {
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');

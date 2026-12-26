@@ -1,4 +1,5 @@
-import { readChecks } from './checks.ts';
+import { readChecks, titleHolds } from './checks.ts';
+import { sameRoute } from './route.ts';
 import { withinParts } from '../agent/container-label.ts';
 import { hasWord } from '../agent/reading.ts';
 import type { RedactedNode } from '../agent/observation.ts';
@@ -63,6 +64,7 @@ interface Spelling {
   readonly text: string;
   readonly placeholder: string;
   readonly pointer: string;
+  readonly encoding?: Encoding;
 }
 
 function spellings(templates: readonly ParamTemplate[]): readonly Spelling[] {
@@ -74,7 +76,7 @@ function spellings(templates: readonly ParamTemplate[]): readonly Spelling[] {
       const text = encode(encoding, template.value);
       if (text === undefined || text === '' || seen.has(text)) continue;
       seen.add(text);
-      out.push({ text, placeholder: placeholder(template.pointer, encoding), pointer: template.pointer });
+      out.push({ text, placeholder: placeholder(template.pointer, encoding), pointer: template.pointer, encoding });
     }
   }
   return out.toSorted((a, b) => b.text.length - a.text.length || a.pointer.localeCompare(b.pointer) || a.placeholder.localeCompare(b.placeholder));
@@ -132,7 +134,7 @@ export function templatesCollide(params: Readonly<Record<string, JsonValue>> | u
   return literal.some((plain) => marked.some((slot) => plain.text.includes(slot.text)));
 }
 
-type Segment = { readonly literal: boolean; readonly text: string };
+type Segment = { readonly literal: boolean; readonly text: string; readonly pointer?: string; readonly raw?: string };
 
 function templateSegments(text: string, forms: readonly Spelling[]): Segment[] {
   let segments: Segment[] = [{ literal: true, text }];
@@ -146,7 +148,7 @@ function templateSegments(text: string, forms: readonly Spelling[]): Segment[] {
       const parts = segment.text.split(spelling.text);
       parts.forEach((part, index) => {
         if (part !== '') next.push({ literal: true, text: part });
-        if (index < parts.length - 1) next.push({ literal: false, text: spelling.placeholder });
+        if (index < parts.length - 1) next.push({ literal: false, text: spelling.placeholder, pointer: spelling.pointer, raw: spelling.text });
       });
     }
     segments = next;
@@ -201,7 +203,7 @@ function bindingFailure(trace: ActionTrace, { templates, params, instruction }: 
   for (const action of trace.actions) {
     if (action.name !== 'type' && action.name !== 'typeSecret' && action.name !== 'select' && action.name !== 'tap') return 'Split this step into simple forms. Only fills, fixed selections and a final button tap can replay with unique().';
     const { target } = action;
-    if (target.position !== undefined || target.twinsWithoutTestId) return 'The field needs a distinct label or test ID.';
+    if (target.position !== undefined || target.twinsWithoutTestId) return `The ${action.name === 'tap' ? 'button' : 'field'} needs a distinct label or test ID.`;
     if (target.within !== undefined && !withinParts(target.within).some(namedInStep)) return 'Name the form or group in the instruction or a plain parameter.';
     const { role: _role, ...identity } = target;
     const texts = Object.values(identity).filter((field) => typeof field === 'string').flatMap(withinParts);
@@ -230,12 +232,70 @@ function inputMatcher(templates: readonly ParamTemplate[]): (text: string | unde
   };
 }
 
-function mapResult(trace: ActionTrace, map: (text: string) => string | undefined, checkCredentials: boolean): ActionTrace | undefined {
-  const mapPath = (path: string) => {
-    const mapped = path === trace.startPath ? path : map(path);
+const MIN_SHOWN_DIGITS = 5;
+
+type Compared = (literal: string, numbers: readonly number[]) => boolean;
+
+function cutShortMatcher({ templates, params, instruction }: StepInputs): (text: string, whole: ReadonlySet<string>, compared?: Compared) => boolean {
+  const fold = (text: string) => text.normalize('NFC').toLowerCase();
+  const joinsBefore = (before: string) => /^[\p{L}\p{N}]/u.test(Array.from(before.slice(-2)).at(-1) ?? '');
+  const joinsAfter = (after: string) => /^[\p{L}\p{N}]/u.test(after.slice(0, 2));
+  const typed = (text: string) => {
+    try {
+      return fold(decodeURIComponent(text));
+    } catch {
+      return text;
+    }
+  };
+  const plain = (text: string) => ENCODERS.flat(typed(text));
+  const named = [instruction.replaceAll(/\{[^{}]*\}/gu, ' '), ...literalLeaves(params, templates).map(({ value }) => value)].flatMap((text) => [ENCODERS.slug(text), ENCODERS.flat(text), plain(text)]).map(fold);
+  const forms = templates.map((template) => ({
+    pointer: template.pointer,
+    spelled: spellings([template]).flatMap(({ text, encoding }) => {
+      const form = fold(text);
+      const digits = encoding === 'uri' || encoding === 'form' ? form.replaceAll(/%[\da-f]{2}/gu, '%__') : form;
+      const numbers = Array.from(digits.matchAll(/\d{6,}/gu), (number) => number.index);
+      return Array.from(digits.matchAll(/\d{6,}\S*/gu), (number) => ({ word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS), numbers, plus: encoding === 'form' }));
+    }),
+  }));
+  return (text, whole, compared = () => true) => {
+    const literal = fold(text);
+    return forms.some(({ pointer, spelled }) => {
+      if (whole.has(pointer)) return false;
+      const cuts = new Map<number, { readonly end: number; readonly numbers: readonly number[]; readonly plus: boolean }>();
+      for (const { word, shown, numbers, plus } of spelled) {
+        for (let at = literal.indexOf(shown); at !== -1; at = literal.indexOf(shown, at + 1)) {
+          let end = shown.length;
+          for (const char of word.slice(end)) {
+            if (!literal.startsWith(char, at + end)) break;
+            end += char.length;
+          }
+          if (end > (cuts.get(at)?.end ?? 0)) cuts.set(at, { end, numbers: numbers.filter((from) => from + MIN_SHOWN_DIGITS <= end).map((from) => at + from), plus });
+        }
+      }
+      return [...cuts].some(([at, { end, numbers, plus }]) => {
+        const part = literal.slice(at, at + end);
+        const echo = plain(plus ? part.replaceAll('+', ' ') : part).replace(/[^\p{L}\p{N}]+$/u, '');
+        return !joinsBefore(typed(literal.slice(0, at))) && !joinsAfter(typed(literal.slice(at + end))) && !named.some((fixed) => hasWord(fixed, echo)) && compared(literal, numbers);
+      });
+    });
+  };
+}
+
+function comparedByRoute(shown: readonly string[], index: number): Compared {
+  return (literal, numbers) => {
+    const fresh = (at: number) => numbers.some((from) => from <= at && /^\d*$/u.test(literal.slice(from, at)));
+    const moved = literal.replace(/%[\da-f]{2}|\d/gu, (unit, at: number) => (unit.length === 1 && fresh(at) ? String(9 - Number(unit)) : unit));
+    return !sameRoute(shown.with(index, literal).join(''), shown.with(index, moved).join(''));
+  };
+}
+
+function mapResult(trace: ActionTrace, map: (text: string, byRoute?: boolean) => string | undefined, checkCredentials: boolean): ActionTrace | undefined {
+  const mapPath = (path: string, byRoute?: boolean) => {
+    const mapped = path === trace.startPath ? path : map(path, byRoute);
     return mapped === undefined || mapped.length > MAX_TRACE_INPUT_CHARS ? undefined : mapped;
   };
-  const endPath = trace.endPath === undefined ? undefined : mapPath(trace.endPath);
+  const endPath = trace.endPath === undefined ? undefined : mapPath(trace.endPath, true);
   if (trace.endPath !== undefined && endPath === undefined) return undefined;
   const actions = each(trace.actions, (action) => {
     if (action.onPath === undefined) return action;
@@ -257,7 +317,7 @@ function mapResult(trace: ActionTrace, map: (text: string) => string | undefined
   return { ...trace, actions, verify, ...(endPath === undefined ? {} : { endPath }) };
 }
 
-export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: ReadonlyMap<string, RedactedNode>): BindingResult {
+export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: ReadonlyMap<string, RedactedNode>, end: ReadonlyMap<string, RedactedNode> = new Map()): BindingResult {
   const detail = bindingFailure(trace, inputs);
   if (detail !== undefined) return { detail };
   if (JSON.stringify(trace).includes(PLACEHOLDER_PREFIX)) return { detail: 'The recording contains a reserved placeholder.' };
@@ -273,12 +333,20 @@ export function templateTrace(trace: ActionTrace, inputs: StepInputs, start: Rea
   });
   const allowed = spellings(echoes);
   const mentionsInput = inputMatcher(templates);
-  const result = mapResult(trace, (text) => {
+  const cutsInputShort = cutShortMatcher(inputs);
+  let cutShort = false;
+  const result = mapResult(trace, (text, byRoute = false) => {
     const segments = templateSegments(text, allowed);
-    if (segments.some((segment) => segment.literal && mentionsInput(segment.text))) return undefined;
-    return segments.map((segment) => segment.text).join('');
+    const literals = segments.filter((segment) => segment.literal);
+    if (literals.some((segment) => mentionsInput(segment.text))) return undefined;
+    const whole = new Set(segments.flatMap((segment) => segment.pointer ?? []));
+    const shown = segments.map((segment) => segment.raw ?? segment.text);
+    const titled = byRoute && titleHolds(trace.verify, text, text, [...end.values()]);
+    cutShort ||= !titled && segments.some((segment, at) => segment.literal && cutsInputShort(segment.text, whole, byRoute ? comparedByRoute(shown, at) : undefined));
+    return cutShort ? undefined : segments.map((segment) => segment.text).join('');
   }, true);
-  return result === undefined ? { detail: 'The confirmation is ambiguous or exceeds the recording limits.' } : { trace: result };
+  if (result !== undefined) return { trace: result };
+  return { detail: cutShort ? 'Only part of a unique() input shows after the step. To record the step, the app must show the value in full.' : 'The confirmation is ambiguous or exceeds the recording limits.' };
 }
 
 export function expandTrace(trace: ActionTrace, inputs: StepInputs): BindingResult {

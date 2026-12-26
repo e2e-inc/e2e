@@ -270,6 +270,72 @@ describe('templateTrace and expandTrace', () => {
     expect(templateTrace(leaked, inputs(first), new Map()).trace).toBeUndefined();
   });
 
+  it('skips a trace whose confirmation shows a fresh value cut short at its number, which the next run would not show', () => {
+    const records = (value: string, shown: Partial<ActionTrace>) => templateTrace({ ...trace(value), ...shown }, inputs(value), new Map()).trace;
+    const status = (expected: string): Partial<ActionTrace> => ({ verify: [{ role: 'status', check: 'exact', expected }] });
+    const company = 'E2E 2026 Co 1766530000001';
+    const visited = { actions: trace(company).actions.map((action) => ({ ...action, onPath: '/drafts/e2e-2026-co-1766530' })) };
+    expect(records(company, status('Created E2E 2026 Co 17665…'))).toBeUndefined();
+    expect(records('E2E 1766530000001 Company', status('E2E 1766530000001 created'))).toBeUndefined();
+    expect(records(company, visited)).toBeUndefined();
+    expect(records(company, status('Created E2E 2026 Co 1766…'))).toBeDefined();
+    const astral = [['INV-20261226-X7K2', 'INV-20261226\u{20BB7}田'], ['20261226-X7K2', '\u{20BB7}20261226'], ['INV-20261226\u{20BB7}田', 'INV-20261226\u{20B9F}田']] as const;
+    for (const [value, sibling] of [['INV-20261226-0002', 'INV-20261226-0001'], ['INV-20261226-X7K2', 'INV-20261226-A1B2'], ['report-20261226.0002.csv', 'report-20261226.0001.csv'], ...astral] as const) {
+      expect(records(value, status(`Copied from ${sibling}`)), sibling).toBeDefined();
+    }
+    expect(records('INV-20261226-0002', status('Copied from INV-20261226-0001 (100%)'))).toBeDefined();
+    expect(records('1766530000001', status('Invoice 8817665'))).toBeDefined();
+    expect(records('Room 12345 Sync', status('Room 12345 booked'))).toBeDefined();
+    const backup = 'report-20261226.csv.1766530000001.bak';
+    expect(records(backup, status(`Saved report-20261226.csv as ${backup}`))).toBeDefined();
+    for (const named of [{ params: { name: backup, source: 'report-20261226.csv' } }, { instruction: 'Back up report-20261226.csv as {name}' }]) {
+      const shown = [{ role: 'status', check: 'exact', expected: 'Created backup of report-20261226.csv.' }, { testId: 'backup-report-20261226-csv', check: 'visible' }] satisfies ActionTrace['verify'];
+      const sourced = templateTrace({ ...trace(backup), verify: shown }, { ...inputs(backup), ...named }, new Map());
+      expect(sourced.trace, JSON.stringify(named)).toBeDefined();
+    }
+    const escaped = '/files/r%C3%A9sum%C3%A9-20261226.pdf';
+    const decoded = '/files/résumé-20261226.pdf';
+    for (const [source, entered, folder] of [['École-20261226.pdf', 'École-20261226.pdf', `/files/${encodeURIComponent('École-20261226.pdf')}`], [escaped, escaped, escaped], [decoded, escaped, escaped], [escaped, decoded, decoded], [escaped, escaped, `/of/${encodeURIComponent(escaped)}`]] as const) {
+      const copy = `${entered}.1766530000001.bak`;
+      const listed = { ...trace(copy), endPath: `${folder}/backups` };
+      expect(templateTrace(listed, { ...inputs(copy), params: { name: copy, source } }, new Map()).trace, `${source} ${entered}`).toBeDefined();
+    }
+    const notes = 'C++ 20261226.csv';
+    const kept = trace(`${notes}.1766530000001.bak`);
+    const picked = { ...kept, actions: kept.actions.map((action) => ({ ...action, onPath: '/backups?source=C%2B%2B+20261226.csv' })) };
+    for (const shown of [picked, { ...kept, endPath: `com.example.app / ${notes}` }]) {
+      expect(templateTrace(shown, { ...inputs(`${notes}.1766530000001.bak`), params: { name: `${notes}.1766530000001.bak`, source: notes } }, new Map()).trace, JSON.stringify(shown)).toBeDefined();
+    }
+    const invoice = 'Facture n°\u00a020261226';
+    const spaced = 'Facture n° 20261226';
+    const archive = `${invoice}.1766530000001.bak`;
+    for (const [source, shown] of [[invoice, invoice], [invoice, spaced], [spaced, invoice]] as const) {
+      expect(templateTrace({ ...trace(archive), ...status(`Backed up ${shown}.`) }, { ...inputs(archive), params: { name: archive, source } }, new Map()).trace, JSON.stringify([source, shown])).toBeDefined();
+    }
+    const report = 'Report 20261226 1766530000001';
+    const dated = { ...inputs(report), params: { name: report, source: 'Report 20261226' } };
+    expect(templateTrace({ ...trace(report), ...status('Created Report 20261226 176653…') }, dated, new Map()).trace).toBeUndefined();
+    const email = 'user1766530000001@example.com';
+    const owned = { ...trace(company), ...status(`Created E2E 2026 Co 17665… for ${email}`) };
+    const fills = [...owned.actions, { name: 'type', summary: 'type param "/email"', target: { role: 'textbox', name: 'Email' }, value: { param: '/email' } }] satisfies ActionTrace['actions'];
+    const both = (first: string, second: string) => ({ templates: [...name(first), { pointer: '/email', value: second }], params: { name: first, email: second }, instruction: 'Create {name} for {email}' });
+    expect(templateTrace({ ...owned, actions: fills }, both(company, email), new Map()).trace).toBeUndefined();
+    const shot = 'run-20261226/shot.1766530000001.png';
+    for (const [value, endPath] of [['zip90210/report-1766530000001/page-2.html', '/v1/Pages/zip90210/report-1766530000001/page-2'], ['Co 1766530000001', '/c/Co%2017665'], [shot, '/f/run-20261226/shot.1766'], ['Issue#1234-mjj6cnlt', '/files/Issue%231234/copies'], ['Draft(1234)-mjj6cnlt', '/files?ref=Draft%281234%29'], ['INV-20261226-0002', '/invoices/INV-20261226%E7%94%B0']] as const) {
+      expect(records(value, { endPath }), endPath).toBeDefined();
+    }
+    const title = 'com.example.app / E2E 2026 Co 17665…';
+    for (const [value, endPath] of [[company, title], ['report-20261226.0002.csv', '/files/report-20261226.00'], [shot, '/f/run-20261226/shot.17665'], ['Order#1766530000001', '/o/Order%2317665'], ['user1766530000001', '/u/%40user17665']] as const) {
+      expect(records(value, { endPath }), endPath).toBeUndefined();
+    }
+    const heading = redacted({ ref: { id: 'h', revision: 'r' }, role: 'heading', text: 'E2E 2026 Co 17665…' });
+    const read = { ...trace(company), endPath: title, verify: [{ role: 'heading', check: 'pattern', expected: 'E2E 2026 Co {integer}…' }] } satisfies ActionTrace;
+    const typedThere = { ...read, actions: read.actions.map((action) => ({ ...action, onPath: title })) };
+    expect(templateTrace(typedThere, inputs(company), new Map(), new Map([['h', heading]])).trace).toBeUndefined();
+    const page = 'qa.1766530000001/index.html';
+    expect(templateTrace({ ...trace(page), actions: fills, endPath: `/files/${page}` }, both(page, 'qa.1766530000001 homepage'), new Map()).trace).toBeDefined();
+  });
+
   it('refuses to template a recording whose text already spells a placeholder', () => {
     const odd = { ...trace('Acme Corp'), summary: 'typed {{param:/name}} literally' };
     expect(templateTrace(odd, inputs('Acme Corp'), new Map()).trace).toBeUndefined();
