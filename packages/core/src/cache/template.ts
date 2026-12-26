@@ -233,7 +233,7 @@ function inputMatcher(templates: readonly ParamTemplate[]): (text: string | unde
 
 const MIN_SHOWN_DIGITS = 5;
 
-type Compared = (literal: string, from: number, to: number) => boolean;
+type Compared = (literal: string, numbers: readonly number[]) => boolean;
 
 function cutShortMatcher({ templates, params, instruction }: StepInputs): (text: string, whole: ReadonlySet<string>, compared?: Compared) => boolean {
   const fold = (text: string) => text.normalize('NFC').toLowerCase();
@@ -244,36 +244,38 @@ function cutShortMatcher({ templates, params, instruction }: StepInputs): (text:
     pointer: template.pointer,
     spelled: spellings([template]).flatMap(({ text }) => {
       const form = fold(text);
-      return Array.from(form.matchAll(/\d{6,}\S*/gu), (number) => ({ word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS) }));
+      const numbers = Array.from(form.matchAll(/\d{6,}/gu), (number) => number.index);
+      return Array.from(form.matchAll(/\d{6,}\S*/gu), (number) => ({ word: form.slice(0, number.index + number[0].length), shown: form.slice(0, number.index + MIN_SHOWN_DIGITS), numbers }));
     }),
   }));
   return (text, whole, compared = () => true) => {
     const literal = fold(text);
     return forms.some(({ pointer, spelled }) => {
       if (whole.has(pointer)) return false;
-      const ends = new Map<number, number>();
-      for (const { word, shown } of spelled) {
+      const cuts = new Map<number, { readonly end: number; readonly numbers: readonly number[] }>();
+      for (const { word, shown, numbers } of spelled) {
         for (let at = literal.indexOf(shown); at !== -1; at = literal.indexOf(shown, at + 1)) {
           let end = shown.length;
           for (const char of word.slice(end)) {
             if (!literal.startsWith(char, at + end)) break;
             end += char.length;
           }
-          ends.set(at, Math.max(ends.get(at) ?? 0, end));
+          if (end > (cuts.get(at)?.end ?? 0)) cuts.set(at, { end, numbers: numbers.filter((from) => from + MIN_SHOWN_DIGITS <= end).map((from) => at + from) });
         }
       }
-      return [...ends].some(([at, end]) => {
+      return [...cuts].some(([at, { end, numbers }]) => {
         const echo = literal.slice(at, at + end).replace(/[^\p{L}\p{N}]+$/u, '');
-        return !joinsBefore(literal, at) && !joinsAfter(literal, at + end) && !named.some((fixed) => hasWord(fixed, echo)) && compared(literal, at, at + end);
+        return !joinsBefore(literal, at) && !joinsAfter(literal, at + end) && !named.some((fixed) => hasWord(fixed, echo)) && compared(literal, numbers);
       });
     });
   };
 }
 
 function comparedByRoute(shown: readonly string[], index: number): Compared {
-  return (literal, from, to) => {
-    const moved = literal.slice(from, to).replace(/%[\da-f]{2}|\d/gu, (unit) => (unit.length === 1 ? String(9 - Number(unit)) : unit));
-    return !sameRoute(shown.with(index, literal).join(''), shown.with(index, `${literal.slice(0, from)}${moved}${literal.slice(to)}`).join(''));
+  return (literal, numbers) => {
+    const fresh = (at: number) => numbers.some((from) => from <= at && /^\d*$/u.test(literal.slice(from, at)));
+    const moved = literal.replace(/%[\da-f]{2}|\d/gu, (unit, at: number) => (unit.length === 1 && fresh(at) ? String(9 - Number(unit)) : unit));
+    return !sameRoute(shown.with(index, literal).join(''), shown.with(index, moved).join(''));
   };
 }
 
