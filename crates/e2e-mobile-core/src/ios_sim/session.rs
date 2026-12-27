@@ -1072,14 +1072,14 @@ impl State {
         }
     }
 
-    /// Whether the app that just started has no answer to a request for its elements, however long it gets.
+    /// Whether the app that just started answers nothing, however long it gets. A web page in it may take long for its elements.
     fn never_answers(&self, pid: i32, call: &Call) -> Outcome<bool> {
         let patience = call.capped(FIRST_ANSWER);
         loop {
             let Some(app) = self.accessibility.frontmost(&patience).or_else(|failure| timed_out(failure, call))?.filter(|app| app.pid == pid) else {
                 return Ok(false);
             };
-            if self.accessibility.elements(&app, &patience).or_else(|failure| timed_out(failure, call))?.is_some() {
+            if self.accessibility.answers(&app, &patience).map(Some).or_else(|failure| timed_out(failure, call))? == Some(true) {
                 return Ok(false);
             }
             if patience.wait(POLL).is_err() {
