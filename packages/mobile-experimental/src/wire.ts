@@ -170,7 +170,7 @@ viewId?: number, windowId?: string, windowTitle?: string,
 /**
  * The app that owns the node, when it is not the snapshot's: a system bar, an alert, the keyboard.
  */
-bundleId?: string, appName?: string,
+bundleId?: string,
 /**
  * Part of the software keyboard, its suggestion bar included.
  */
@@ -234,19 +234,9 @@ export type SnapshotParams = {
 /**
  * Leaves out nodes that only hold text or layout.
  */
-interactiveOnly: boolean, maxDepth?: number,
-/**
- * Children read per node. A node with more marks the snapshot `truncated`.
- */
-maxChildren?: number, };
+interactiveOnly: boolean, };
 
-export type ImageFormat = "png" | "jpeg";
-
-export type ScreenshotParams = { format: ImageFormat,
-/**
- * JPEG quality from 1 to 100.
- */
-quality?: number,
+export type ScreenshotParams = {
 /**
  * Shows a fixed time and full signal while the screen is captured, so two captures compare.
  */
@@ -266,11 +256,7 @@ export type NodeTargetParent = { role: string, identifier?: string, label?: stri
 
 export type TapParams = { point: Point, target?: NodeTarget, };
 
-export type MultiTapParams = { point: Point, count: number,
-/**
- * Between one tap and the next. Omitted, the taps are close enough to count as a double tap.
- */
-intervalMs?: number, target?: NodeTarget, };
+export type MultiTapParams = { point: Point, count: number, target?: NodeTarget, };
 
 export type LongPressParams = { point: Point, durationMs: number, target?: NodeTarget, };
 

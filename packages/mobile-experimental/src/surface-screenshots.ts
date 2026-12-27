@@ -81,7 +81,7 @@ export class SurfaceScreenshots {
     for (;;) {
       const secure = secureBounds(screen);
       if (secure === undefined) return { problem: 'unplaced' };
-      const shot = await runCommand('screenshot', () => budget.read((call) => this.link.requireDriver().screenshot({ format: 'png', normalizeStatusBar }, call)), operation.signal, this.link.where);
+      const shot = await runCommand('screenshot', () => budget.read((call) => this.link.requireDriver().screenshot({ normalizeStatusBar }, call)), operation.signal, this.link.where);
       const data = new Uint8Array(shot.data);
       if (secure.length > 0 && this.isAndroid && shot.scale !== screen.capture.raw.scale) return { problem: 'density-changed' };
       const after = await read();

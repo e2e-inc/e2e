@@ -319,8 +319,6 @@ pub struct RawNode {
     /// The app that owns the node, when it is not the snapshot's: a system bar, an alert, the keyboard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub app_name: Option<String>,
     /// Part of the software keyboard, its suggestion bar included.
     pub on_keyboard: bool,
 }
@@ -414,34 +412,17 @@ pub struct ForegroundAppInfo {
 pub struct SnapshotParams {
     /// Leaves out nodes that only hold text or layout.
     pub interactive_only: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_depth: Option<u32>,
-    /// Children read per node. A node with more marks the snapshot `truncated`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_children: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(TS))]
-#[serde(rename_all = "kebab-case")]
-pub enum ImageFormat {
-    Png,
-    Jpeg,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenshotParams {
-    pub format: ImageFormat,
-    /// JPEG quality from 1 to 100.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub quality: Option<u8>,
     /// Shows a fixed time and full signal while the screen is captured, so two captures compare.
     pub normalize_status_bar: bool,
 }
 
-/// A captured screen. It crosses to Node as a `Buffer`, never as JSON, so it has no wire form here.
+/// A captured screen, as a PNG. It crosses to Node as a `Buffer`, never as JSON, so it has no wire form here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScreenshotResult {
     pub data: Vec<u8>,
@@ -450,7 +431,6 @@ pub struct ScreenshotResult {
     pub height: u32,
     /// Pixels per unit of the session.
     pub scale: f64,
-    pub format: ImageFormat,
 }
 
 /// The element an action was aimed at, as the snapshot that resolved it read it. With it, a backend finds the element
@@ -530,9 +510,6 @@ pub struct TapParams {
 pub struct MultiTapParams {
     pub point: Point,
     pub count: u32,
-    /// Between one tap and the next. Omitted, the taps are close enough to count as a double tap.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub interval_ms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<NodeTarget>,
 }

@@ -116,7 +116,7 @@ fn device_checks(device: &Device, call: &Call, checks: &mut Vec<DoctorCheck>) ->
         let call = step();
         Accessibility::connect(device).and_then(|mut accessibility| {
             let app = accessibility.front(&call)?;
-            let elements = accessibility.elements(&app, None, &call)?.ok_or_else(|| DriverFailure::engine("the app in front did not answer"))?;
+            let elements = accessibility.elements(&app, &call)?.ok_or_else(|| DriverFailure::engine("the app in front did not answer"))?;
             let root = elements.list.first().map_or("nothing", |root| tree::name(root.kind));
             Ok(format!("read {} elements under {root} {}", elements.list.len(), timed(started)))
         })

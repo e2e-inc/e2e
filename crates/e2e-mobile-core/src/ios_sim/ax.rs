@@ -182,11 +182,10 @@ impl Accessibility {
     }
 
     /// The whole tree of the app, web pages included. `None` when the app did not answer, as when its main thread is busy.
-    pub fn elements(&self, app: &App, max_children: Option<u32>, call: &Call) -> Outcome<Option<Elements>> {
-        let max_children = max_children.unwrap_or(MAX_CHILDREN).clamp(1, 100_000);
-        let Some(mut elements) = self.tree(&app.element, max_children, call)? else { return Ok(None) };
+    pub fn elements(&self, app: &App, call: &Call) -> Outcome<Option<Elements>> {
+        let Some(mut elements) = self.tree(&app.element, call)? else { return Ok(None) };
         if elements.list.iter().any(is_remote) {
-            elements = self.with_remote(&app.element, elements, max_children, 0, call)?;
+            elements = self.with_remote(&app.element, elements, 0, call)?;
         }
         Ok(Some(elements))
     }
@@ -212,18 +211,18 @@ impl Accessibility {
         self.request(request::ATTRIBUTE, USER_TESTING_SNAPSHOT, Some(element), &dict(&[("parameter", &options)]), call)
     }
 
-    fn tree(&self, element: &AnyObject, max_children: u32, call: &Call) -> Outcome<Option<Elements>> {
-        let Some(root) = self.raw_tree(element, &attribute::ALL, MAX_DEPTH, max_children, call)? else { return Ok(None) };
+    fn tree(&self, element: &AnyObject, call: &Call) -> Outcome<Option<Elements>> {
+        let Some(root) = self.raw_tree(element, &attribute::ALL, MAX_DEPTH, MAX_CHILDREN, call)? else { return Ok(None) };
         guard("reading the accessibility tree", || {
             let mut read = Elements { list: Vec::with_capacity(256), truncated: false, keyboard_truncated: false };
             if let Some(root) = as_dict(&root) {
-                self.flatten(root, 0, max_children as usize, false, &mut read);
+                self.flatten(root, 0, false, &mut read);
             }
             Ok(Some(read).filter(|read| !read.list.is_empty()))
         })
     }
 
-    fn flatten(&self, from: &Dict, depth: u32, max_children: usize, in_keyboard: bool, into: &mut Elements) {
+    fn flatten(&self, from: &Dict, depth: u32, in_keyboard: bool, into: &mut Elements) {
         let mut in_keyboard = in_keyboard;
         if let Some(attributes) = from.objectForKey(&self.keys.attributes)
             && let Some(attributes) = as_dict(&attributes)
@@ -234,28 +233,28 @@ impl Accessibility {
         }
         let children = from.objectForKey(&self.keys.children);
         let children = children.as_ref().and_then(|children| children.downcast_ref::<NSArray>());
-        let cut = depth + 1 >= MAX_DEPTH || children.is_some_and(|children| children.len() > max_children);
+        let cut = depth + 1 >= MAX_DEPTH || children.is_some_and(|children| children.len() > MAX_CHILDREN as usize);
         into.truncated |= cut;
         into.keyboard_truncated |= cut && (depth <= 1 || in_keyboard);
         let Some(children) = children else { return };
-        for child in children.iter().take(max_children) {
+        for child in children.iter().take(MAX_CHILDREN as usize) {
             if let Some(child) = as_dict(&child) {
-                self.flatten(child, depth + 1, max_children, in_keyboard, into);
+                self.flatten(child, depth + 1, in_keyboard, into);
             }
         }
     }
 
     /// Puts what other processes draw under the elements that stand for it: a page is drawn by WebKit's own process, and its
     /// element has to be asked for its tree in turn.
-    fn with_remote(&self, from: &AnyObject, elements: Elements, max_children: u32, nesting: u32, call: &Call) -> Outcome<Elements> {
+    fn with_remote(&self, from: &AnyObject, elements: Elements, nesting: u32, call: &Call) -> Outcome<Elements> {
         // An element of the tree is no reference. Only the `children` attribute of its parent has one.
-        let Some(references) = self.raw_tree(from, &[attribute::CHILDREN, attribute::AUTOMATION_TYPE], MAX_DEPTH, max_children, call)? else {
+        let Some(references) = self.raw_tree(from, &[attribute::CHILDREN, attribute::AUTOMATION_TYPE], MAX_DEPTH, MAX_CHILDREN, call)? else {
             return Ok(Elements { truncated: true, ..elements });
         };
         let mut remotes = Vec::new();
         guard("reading the accessibility tree", || {
             if let Some(references) = as_dict(&references) {
-                self.remote_references(references, max_children as usize, &mut remotes);
+                self.remote_references(references, &mut remotes);
             }
             Ok(())
         })?;
@@ -273,7 +272,7 @@ impl Accessibility {
             let depth = element.depth;
             whole.list.push(element);
             let Some(reference) = is_remote.then(|| remotes.next()).flatten() else { continue };
-            let Some(mut inner) = self.tree(&reference, max_children, call)? else {
+            let Some(mut inner) = self.tree(&reference, call)? else {
                 whole.truncated |= !process_name(process_of(&reference)?).is_some_and(|name| draws_drags(&name));
                 continue;
             };
@@ -286,16 +285,12 @@ impl Accessibility {
                     break;
                 }
                 call.wait(Duration::from_millis(30))?;
-                if let Some(again) = self.tree(&reference, max_children, call)? {
+                if let Some(again) = self.tree(&reference, call)? {
                     inner = again;
                 }
             }
             if inner.list.iter().skip(1).any(self::is_remote) {
-                inner = if nesting < MAX_NESTING {
-                    self.with_remote(&reference, inner, max_children, nesting + 1, call)?
-                } else {
-                    Elements { truncated: true, ..inner }
-                };
+                inner = if nesting < MAX_NESTING { self.with_remote(&reference, inner, nesting + 1, call)? } else { Elements { truncated: true, ..inner } };
             }
             // Other processes report where their elements are in their own window.
             let own_window = web.is_none() && inner.list.first().is_some_and(|root| root.frame.x == 0.0 && root.frame.y == 0.0);
@@ -312,13 +307,13 @@ impl Accessibility {
     }
 
     /// References to the elements of other processes, in the order `flatten` lists them.
-    fn remote_references(&self, from: &Dict, max_children: usize, into: &mut Vec<Id>) {
+    fn remote_references(&self, from: &Dict, into: &mut Vec<Id>) {
         let Some(children) = from.objectForKey(&self.keys.children) else { return };
         let Some(children) = children.downcast_ref::<NSArray>() else { return };
         let references = from.objectForKey(&self.keys.attributes);
         let references = references.as_deref().and_then(as_dict).and_then(|attributes| attributes.objectForKey(&NSNumber::new_i64(attribute::CHILDREN)));
         let references = references.as_deref().and_then(|references| references.downcast_ref::<NSArray>());
-        for (at, child) in children.iter().take(max_children).enumerate() {
+        for (at, child) in children.iter().take(MAX_CHILDREN as usize).enumerate() {
             let Some(child) = as_dict(&child) else { continue };
             let automation = child.objectForKey(&self.keys.attributes);
             let automation =
@@ -329,7 +324,7 @@ impl Accessibility {
             {
                 into.push(reference);
             }
-            self.remote_references(child, max_children, into);
+            self.remote_references(child, into);
         }
     }
 }
