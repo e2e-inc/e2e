@@ -323,6 +323,25 @@ mod tests {
     }
 
     #[test]
+    fn the_signed_simulator_runner_has_a_launch_screen() {
+        // Command Line Tools alone do not include the simulator SDK.
+        if !Command::new("xcrun").args(["--sdk", "iphonesimulator", "--show-sdk-path"]).output().is_ok_and(|out| out.status.success()) {
+            return;
+        }
+        let cache = std::env::temp_dir().join(format!("e2e runner test {}", std::process::id()));
+        std::fs::create_dir(&cache).unwrap();
+        let call = Call::new("boot", Duration::from_secs(180), crate::call::CancelToken::default());
+        let (artifact, _installing) = ensure(&cache, "simulator".into(), None, None, &call).unwrap();
+        // Check the generated app, not the host or the .xctest plug-in inside it.
+        let app = artifact.app();
+        let info = Value::from_file(app.join("Info.plist")).unwrap();
+        let signature = Command::new("codesign").args(["--verify", "--strict"]).arg(&app).output().unwrap();
+        std::fs::remove_dir_all(cache).unwrap();
+        assert!(info.as_dictionary().unwrap().get("UILaunchScreen").and_then(Value::as_dictionary).is_some(), "missing UILaunchScreen");
+        assert!(signature.status.success(), "{}", String::from_utf8_lossy(&signature.stderr));
+    }
+
+    #[test]
     fn a_new_build_waits_for_the_installs_of_the_one_it_replaces() {
         let cache = std::env::temp_dir().join(format!("e2e-build-{}", std::process::id()));
         let artifact = Artifact::at(&cache, "iphoneos-1".into(), None);
