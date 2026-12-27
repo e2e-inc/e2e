@@ -8,6 +8,8 @@ import { centreOf, centringDrags, dragWithin, measuresInDp, notActionable, sameR
 import type { SurfaceHost } from './surface-rest.ts';
 import type { Rect } from './wire.ts';
 
+const ANDROID_VERTICAL_EDGE_DISTANCE = 0.63;
+
 const LEAST_PROGRESS = 0.05;
 
 export type SwipeAction = Extract<LocatorAction, { kind: 'swipe' }>;
@@ -175,7 +177,9 @@ export class SurfaceScroll {
     const bounds = entry === undefined ? { x: 0, y: 0, ...first.viewport } : edgeBounds(entry, first, recheck);
     const region = scrollRegion(bounds, first.viewport, first.read, entry === undefined ? 'the screen' : `node ${entry.id}`);
     const signature = ({ index, read }: Screen): string | undefined => (read.complete ? regionSignature(index, region) : undefined);
-    const { x, y, dx, dy } = dragWithin(region, EDGE_DIRECTION[edge], 0.5);
+    const vertical = edge === 'top' || edge === 'bottom';
+    const longStep = platform === 'android' && driver.session.device.kind === 'device' && vertical;
+    const { x, y, dx, dy } = dragWithin(region, EDGE_DIRECTION[edge], longStep ? ANDROID_VERTICAL_EDGE_DISTANCE : 0.5);
     const { seesFrames } = link;
     const { durationMs, gapMs } = seesFrames ? EDGE_DRAG[platform] : SLOW_EDGE_DRAG;
     const swipe = { from: { x, y }, to: { x: x + dx, y: y + dy }, durationMs };
