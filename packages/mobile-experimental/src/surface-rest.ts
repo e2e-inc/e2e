@@ -124,7 +124,13 @@ export class ScreenRest {
   }
 
   get continuesSwipe(): boolean {
-    return this.gestureAction === this.actions;
+    return this.gestureAction === this.actions && !this.hasNewDialog;
+  }
+
+  private get hasNewDialog(): boolean {
+    const { stageBefore: before, latestScreen } = this;
+    const now = latestScreen?.read.stage;
+    return before !== undefined && now?.presented === true && (!before.presented || before.controllers !== now.controllers);
   }
 
   private get scrolledInPlace(): boolean {

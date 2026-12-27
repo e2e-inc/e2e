@@ -1081,6 +1081,33 @@ describe('deterministic actions', () => {
     expect(actedAt - readAt).toBe(expected);
   });
 
+  it.each([
+    ['holds a swipe after one that brought in a sheet', staged(['a'], 'none'), 650],
+    ['swipes on within a sheet that was there before', staged(['a'], 'full'), 10],
+  ] as const)('%s', async (_name, before, expected) => {
+    const h = harness({ transition: 120 });
+    h.fake.respond('snapshot', () => before);
+    h.fake.respond('settle', async ({ quietMs }) => {
+      await sleep(quietMs);
+      return { settled: true, waitedMs: quietMs, frames: 0 };
+    });
+    await openHandle(h);
+    await sleep(150);
+    const swipe = async (): Promise<void> => h.handle.performAt!({ x: 130, y: 300 }, { kind: 'swipeTo', target: { x: 130, y: 700 } }, test());
+    await screenRootOf(h);
+    await swipe();
+    h.fake.respond('snapshot', () => staged(['a'], 'full', { depth: 3, role: 'Button', label: 'Later', rect: { x: 20, y: 700, width: 200, height: 48 } }));
+    await sleep(110);
+    const readAt = Date.now();
+    await screenRootOf(h);
+    let swipedAt = 0;
+    h.fake.respond('swipe', () => ((swipedAt = Date.now()), {}));
+
+    await swipe();
+
+    expect(swipedAt - readAt).toBe(expected);
+  });
+
   it('waits out the transition when a read right after the last action still listed the screen before it', async () => {
     const h = harness({ transition: 120 });
     await openHandle(h);
