@@ -39,7 +39,7 @@ fn virtual_devices_are_listed_with_the_reason_why_no_other_is() {
 }
 
 fn config(serial: &str) -> DeviceSessionConfig {
-    DeviceSessionConfig { platform: Platform::Android, device_id: serial.into(), backend: None, coordinates: None, adb_host: None, adb_port: None }
+    DeviceSessionConfig { platform: Platform::Android, device_id: serial.into(), backend: None, coordinates: None }
 }
 
 #[test]

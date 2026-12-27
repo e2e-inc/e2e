@@ -143,13 +143,13 @@ fn list_all(server: &Server, avds: &[emulator::Avd], call: &Call) -> Outcome<Dev
 
 impl MobileBackend for Android {
     fn list_devices(&self, call: &Call) -> Outcome<DeviceList> {
-        let server = Server::new(None, None);
+        let server = Server::new();
         let avds = if server.is_local() { emulator::avds() } else { Vec::new() };
         list_all(&server, &avds, call)
     }
 
     fn boot(&self, device_id: &str, call: &Call) -> Outcome<DeviceInfo> {
-        let server = Server::new(None, None);
+        let server = Server::new();
         let listed = server.devices(call)?;
         refuse_droidsim(&server, &listed, device_id, call)?;
         if listed.iter().any(|device| device.serial == device_id) {
@@ -171,18 +171,18 @@ impl MobileBackend for Android {
     }
 
     fn booted_from(&self, device_id: &str, call: &Call) -> Vec<String> {
-        if Server::new(None, None).is_local() { emulator::sources_of(device_id, &emulator::avds(), call) } else { Vec::new() }
+        if Server::new().is_local() { emulator::sources_of(device_id, &emulator::avds(), call) } else { Vec::new() }
     }
 
     fn open(&self, config: &DeviceSessionConfig, claim: &Claim, call: &Call) -> Outcome<OpenedSession> {
-        let server = claim.adb.clone().unwrap_or_else(|| Server::new(config.adb_host.as_deref(), config.adb_port));
+        let server = claim.adb.clone().unwrap_or_else(Server::new);
         refuse_droidsim(&server, &server.devices(call)?, &config.device_id, call)?;
         let session = AndroidSession::open(&server, config, call)?;
         Ok(OpenedSession { device: session.info.clone(), unit: session.geometry.unit(), scale: session.geometry.scale(), session: Box::new(session) })
     }
 
     fn doctor(&self, device_id: Option<&str>, call: &Call) -> Outcome<Vec<DoctorCheck>> {
-        doctor::examine(&Server::new(None, None), device_id, call)
+        doctor::examine(&Server::new(), device_id, call)
     }
 }
 

@@ -45,16 +45,7 @@ backend?: DeviceBackend,
 /**
  * Android only; `dp` when omitted.
  */
-coordinates?: AndroidCoordinates,
-/**
- * The ADB server that reaches an Android device. Omitted, it is the one `adb` itself would use, which is started when
- * it does not run yet.
- */
-adbHost?: string,
-/**
- * 5037 when omitted.
- */
-adbPort?: number, };
+coordinates?: AndroidCoordinates, };
 
 export type SessionInfo = { sessionId: string, device: DeviceInfo, backend: DeviceBackend, unit: CoordinateUnit,
 /**
