@@ -5,21 +5,6 @@
    <BuildAction
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES">
-      <PostActions>
-         <ExecutionAction ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
-            <ActionContent title = "Set runner launch screen" scriptText = "/bin/sh &quot;$SRCROOT/launch-screen.sh&quot;">
-               <EnvironmentBuildable>
-                  <BuildableReference
-                     BuildableIdentifier = "primary"
-                     BlueprintIdentifier = "B10000000000000000000016"
-                     BuildableName = "E2EMobileRunner.xctest"
-                     BlueprintName = "E2EMobileRunner"
-                     ReferencedContainer = "container:E2EMobileRunner.xcodeproj">
-                  </BuildableReference>
-               </EnvironmentBuildable>
-            </ActionContent>
-         </ExecutionAction>
-      </PostActions>
    </BuildAction>
    <TestAction
       buildConfiguration = "Release"
