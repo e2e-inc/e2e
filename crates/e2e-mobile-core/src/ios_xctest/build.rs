@@ -25,7 +25,7 @@ macro_rules! sources {
     };
 }
 
-const SOURCES: [(&str, &[u8]); 9] = sources![
+const SOURCES: [(&str, &[u8]); 10] = sources![
     "E2EMobileRunner.xcodeproj/project.pbxproj",
     "E2EMobileRunner.xcodeproj/xcshareddata/xcschemes/E2EMobileRunner.xcscheme",
     "Host/HostApp.swift",
@@ -35,6 +35,7 @@ const SOURCES: [(&str, &[u8]); 9] = sources![
     "Runner/Private.m",
     "Runner/Runner.swift",
     "Runner/Server.swift",
+    "launch-screen.sh",
 ];
 
 /// A built runner.
