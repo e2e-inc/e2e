@@ -84,8 +84,9 @@ fn an_emulator_that_booted_leaves_a_lock_screen_unless_it_has_a_credential() {
                 dismissed.fetch_add(1, Ordering::SeqCst);
             } else if asked.ends_with("dumpsys window policy") {
                 let showing = dismissed.load(Ordering::SeqCst) < 2;
-                let policy =
-                    format!("    showing=false\n    KeyguardServiceDelegate\n      showing={showing}\n      inputRestricted=false\n      secure={secure}\n");
+                let policy = format!(
+                    "    showing=false\n    KeyguardServiceDelegate\n      showing={showing}\n      inputRestricted=false\n      secure={secure}\n    Looper state:\n      secure=true\n"
+                );
                 let _ = stream.write_all(&[packet(1, policy.as_bytes()), packet(3, &[0])].concat());
             }
         });

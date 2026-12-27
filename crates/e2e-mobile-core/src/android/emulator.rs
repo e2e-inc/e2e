@@ -133,13 +133,15 @@ fn boot_on(server: &Server, avd: &str, port: u16, options: &[&str], call: &Call)
             .with_hint("install the Android emulator, and set ANDROID_HOME to the SDK that has it")
     })?;
     let serial = format!("emulator-{port}");
-    let booted = wait_until_booted(server, &serial, Some((&mut child, &log)), call);
+    let booted = wait_until_booted(server, &serial, Some((&mut child, &log)), call).and_then(|info| {
+        // The boot worked, and an app that is opened on a lock screen fails with a reason of its own.
+        let unlocking = call.capped(LOCK_LEAVES);
+        let _ = server.device(&serial, &unlocking).and_then(|device| leave_lock_screen(&device, &unlocking));
+        call.check()?;
+        Ok(info)
+    });
     match booted {
-        Ok(_) => {
-            drop(reap(child));
-            // The boot worked, and an app that is opened on a lock screen fails with a reason of its own.
-            let _ = server.device(&serial, call).and_then(|device| leave_lock_screen(&device, call));
-        }
+        Ok(_) => drop(reap(child)),
         Err(_) => end(&mut child, avd, port, call),
     }
     let _ = std::fs::remove_file(&log);
@@ -151,8 +153,11 @@ fn boot_on(server: &Server, avd: &str, port: u16, options: &[&str], call: &Call)
 fn leave_lock_screen(device: &Device, call: &Call) -> Outcome<bool> {
     let left = call.until(LOCK_LEAVES, POLL, || {
         let policy = device.shell("dumpsys window policy", call)?.text();
-        let keyguard = policy.split_once("KeyguardServiceDelegate").map_or("", |(_, keyguard)| keyguard);
-        let says = |flag: &str| keyguard.split_whitespace().find_map(|word| word.strip_prefix(flag)?.strip_prefix('=')) == Some("true");
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let mut lines = policy.lines().skip_while(|line| line.trim() != "KeyguardServiceDelegate");
+        let header = lines.next().map_or(0, indent);
+        let keyguard: Vec<&str> = lines.take_while(|line| indent(line) > header).map(str::trim).collect();
+        let says = |flag: &str| keyguard.iter().any(|line| line.strip_prefix(flag) == Some("=true"));
         if !says("showing") {
             return Ok(Some(true));
         }
