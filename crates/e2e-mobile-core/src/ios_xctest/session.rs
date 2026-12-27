@@ -337,7 +337,7 @@ impl Session {
 
     /// How many characters the password field holds, and `None` once it has no focus.
     fn secret_length(&mut self, field: &Filled, call: &Call) -> Outcome<Option<usize>> {
-        let capture: Capture = self.read(json!({ "op": "snapshot", "maxChildren": 0 }), call)?;
+        let capture: Capture = self.read(json!({ "op": "snapshot" }), call)?;
         let length = capture.secret_length(field.point);
         Ok(length.filter(|_| field.find(&capture.into_snapshot(0.0)).is_some()))
     }

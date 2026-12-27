@@ -241,7 +241,7 @@ export class SurfaceApps {
         instead = away = undefined;
         if (isAppNotOpen(cause)) until = Deadline.min(until, new Deadline(LAUNCH_READ_RETRY_CAP_MS));
       }
-      if (until.remaining() <= LAUNCH_READ_RETRY_MS) break;
+      if (Math.min(until.remaining(), away?.remaining() ?? Infinity) <= LAUNCH_READ_RETRY_MS) break;
       await sleep(LAUNCH_READ_RETRY_MS, signal);
     }
     sameHandle();

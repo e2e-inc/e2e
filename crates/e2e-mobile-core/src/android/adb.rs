@@ -151,7 +151,7 @@ impl Socket {
             b"OKAY" => Ok(Ok(())),
             b"FAIL" => Ok(Err(self.counted(call).map_or_else(|failure| failure, |reason| refused(&reason, call)))),
             other => Err(DriverFailure::engine(format!("{}: the ADB server answered {:?}", call.label(), String::from_utf8_lossy(other)))
-                .with_hint("check that ADB_SERVER_SOCKET and ANDROID_ADB_SERVER_PORT name an ADB server, not a device")),
+                .with_hint("check that ADB_SERVER_SOCKET, ANDROID_ADB_SERVER_ADDRESS, and ANDROID_ADB_SERVER_PORT name an ADB server, not a device")),
         }
     }
 
