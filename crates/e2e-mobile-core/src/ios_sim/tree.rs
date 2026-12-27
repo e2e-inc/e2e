@@ -108,6 +108,9 @@ const TALLEST_BAR: f64 = 0.4;
 /// above it. Beside it was not measured, and counts alike.
 const SEARCH_BAR_REACH: f64 = 30.0;
 
+/// The tabs at the top of an iPad. They float over the navigation bar of a pushed screen, which the system lists after them.
+const FLOATING_TAB_BAR: &str = "_UIFloatingTabBar";
+
 /// The least width and height of a clear part of an element that a tap aims for.
 const CLEAR_PART: f64 = 8.0;
 
@@ -626,6 +629,11 @@ impl Front<'_> {
         self.covers.iter().filter(takes).any(|cover| self.is_in_front(cover, at, on_keyboard))
     }
 
+    fn is_floating_tab(&self, at: usize) -> bool {
+        let bar = self.elements[..=at].iter().rposition(|element| element.class == FLOATING_TAB_BAR);
+        bar.is_some_and(|bar| at < self.ends[bar])
+    }
+
     fn is_in_front(&self, cover: &Cover, at: usize, on_keyboard: bool) -> bool {
         let Self { elements, ends, covers, .. } = self;
         let bar_of = covers.iter().find(|cover| matches!(cover.kind, CoverKind::Bar { .. }) && (cover.at..cover.end).contains(&at));
@@ -634,6 +642,7 @@ impl Front<'_> {
         let is_behind = match (&cover.kind, bar_of.map(|bar| (bar.end, &bar.kind))) {
             (CoverKind::Keyboard, _) => on_keyboard,
             (CoverKind::Bar { .. }, Some((end, CoverKind::Bar { above }))) => (end..*above).contains(&cover.at),
+            (CoverKind::Bar { .. }, None) => self.is_floating_tab(at),
             _ => false,
         };
         if inside || is_ancestor || is_behind || !cover.over.contains(&at) {
@@ -1206,6 +1215,26 @@ mod tests {
             elements[3] = shown;
             assert!(!node(&read(&elements, SCREEN, &ALL), "Open drawer menu").hittable, "{} is on the bar", elements[3].label);
         }
+    }
+
+    /// Frames and classes of an iPad Air on iOS 26.5, with a screen pushed in a tab of Router Tester.
+    #[test]
+    fn a_floating_tab_bar_is_in_front_of_the_navigation_bar_it_shares_the_top_with() {
+        let tablet = ViewportSize { width: 1024.0, height: 1366.0 };
+        let full = [0.0, 0.0, 1024.0, 1366.0];
+        let of = |class: &str, element: Element| Element { class: class.into(), ..element };
+        let elements = [
+            el(0, APPLICATION, "Router Tester", full),
+            el(1, WINDOW, "", full),
+            of(FLOATING_TAB_BAR, el(2, OTHER, "", [0.0, 32.0, 1024.0, 44.0])),
+            of("_UIFloatingTabBarItemCell", el(3, CELL, "Home", [429.25, 36.0, 78.5, 36.0])),
+            el(2, NAVIGATION_BAR, "Library details", [0.0, 32.0, 1024.0, 100.0]),
+            el(3, BUTTON, "Library root", [10.0, 32.0, 143.0, 44.0]),
+            el(2, SCROLL_VIEW, "", full),
+            el(3, CELL, "Row", [0.0, 80.0, 1024.0, 44.0]),
+        ];
+        let tree = read(&elements, tablet, &ALL);
+        assert_eq!(["Home", "Library root", "Row"].map(|label| node(&tree, label).hittable), [true, true, false]);
     }
 
     #[test]

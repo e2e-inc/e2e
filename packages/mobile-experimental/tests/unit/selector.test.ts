@@ -175,8 +175,8 @@ describe('the selector grammar', () => {
   });
 
   it('calls a button in a tab bar a tab, and still a button', () => {
-    const nodes = [node('TabBar'), node('Other', undefined, { depth: 1 }), node('Button', 'Home', { depth: 2 }), node('Cell', undefined, { depth: 1 }), node('Button', 'Badge', { depth: 2 }), node('Button', 'Compose'), node('Button', 'Search', { subrole: '_UITabButton' })];
-    expect(found('role=tab', nodes)).toEqual([2, 6]);
+    const nodes = [node('TabBar'), node('Other', undefined, { depth: 1 }), node('Button', 'Home', { depth: 2 }), node('Cell', undefined, { depth: 1 }), node('Button', 'Badge', { depth: 2 }), node('Button', 'Compose'), node('Button', 'Search', { subrole: '_UITabButton' }), node('Cell', 'Library', { subrole: '_UIFloatingTabBarItemCell' })];
+    expect(found('role=tab', nodes)).toEqual([2, 6, 7]);
     expect(found('role=button', nodes)).toEqual([2, 4, 5, 6]);
   });
 });

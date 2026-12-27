@@ -1,4 +1,5 @@
 import type { MobilePlatform } from './options.ts';
+import { FLOATING_TAB } from './nodes.ts';
 import type { RawNode } from './wire.ts';
 
 type TextKey = 'id' | 'role' | 'text' | 'label' | 'value' | 'placeholder' | 'appname' | 'windowtitle';
@@ -222,14 +223,14 @@ function kindOf(nodes: readonly RawNode[], position: number, platform: MobilePla
   return described ?? kind ?? plainSpelling(roleOrElement(node));
 }
 
-const TAB_SUBROLES: ReadonlySet<string | undefined> = new Set(['_UITabButton', 'UITabBarButton']);
+const TAB_SUBROLES: ReadonlySet<string | undefined> = new Set(['_UITabButton', 'UITabBarButton', FLOATING_TAB]);
 
 function classKind(nodes: readonly RawNode[], position: number, platform: MobilePlatform): string | undefined {
   const node = nodes[position] as RawNode;
   const full = foldedRole(roleOrElement(node));
   const name = platform === 'android' ? full.slice(full.lastIndexOf('.') + 1) : full;
   const kind = platform === 'android' && name === 'textview' ? 'text' : CLASS_KINDS.get(name);
-  return kind === 'button' && (TAB_SUBROLES.has(node.subrole) || sitsInTabs(nodes, position)) ? 'tab' : kind;
+  return TAB_SUBROLES.has(node.subrole) || (kind === 'button' && sitsInTabs(nodes, position)) ? 'tab' : kind;
 }
 
 function sitsInTabs(nodes: readonly RawNode[], position: number): boolean {
