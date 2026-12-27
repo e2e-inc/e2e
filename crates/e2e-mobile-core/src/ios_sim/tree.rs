@@ -111,6 +111,9 @@ const SEARCH_BAR_REACH: f64 = 30.0;
 /// The tabs at the top of an iPad. They float over the navigation bar of a pushed screen, which the system lists after them.
 const FLOATING_TAB_BAR: &str = "_UIFloatingTabBar";
 
+/// A column of a split view on iOS 26 and later. The last one fills the screen, and the columns before it float over it.
+const SPLIT_COLUMN: &str = "_UISplitViewControllerAdaptiveColumnView";
+
 /// The least width and height of a clear part of an element that a tap aims for.
 const CLEAR_PART: f64 = 8.0;
 
@@ -539,7 +542,8 @@ fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard
             NAVIGATION_BAR if elements[at + 1..end].iter().all(|part| part.frame.is_empty()) => (None, 0..0),
             NAVIGATION_BAR | TAB_BAR | TOOLBAR if rect.height <= viewport.height * TALLEST_BAR => {
                 let above = parent.filter(|_| element.kind == NAVIGATION_BAR).map_or(end, |parent| ends[parent]);
-                (Some(CoverKind::Bar { above }), 0..presentation_ends[at])
+                let column = open.iter().rev().copied().find(|holder| elements[*holder].class == SPLIT_COLUMN);
+                (Some(CoverKind::Bar { above }), column.unwrap_or(0)..presentation_ends[at])
             }
             _ if element.class == PRESENTED && parent.is_some_and(|parent| elements[parent].class == PRESENTATION) => {
                 // A page may embed another app's screen, as a contact does its poster. That one covers nothing outside it.
@@ -1235,6 +1239,28 @@ mod tests {
         ];
         let tree = read(&elements, tablet, &ALL);
         assert_eq!(["Home", "Library root", "Row"].map(|label| node(&tree, label).hittable), [true, true, false]);
+    }
+
+    /// Frames and classes of an iPad Air on iOS 26.5, with the split view of Expo Router.
+    #[test]
+    fn a_navigation_bar_in_a_split_view_covers_nothing_in_the_columns_that_float_over_its_own() {
+        let tablet = ViewportSize { width: 1024.0, height: 1366.0 };
+        let full = [0.0, 0.0, 1024.0, 1366.0];
+        let column = |frame| Element { class: SPLIT_COLUMN.into(), ..el(2, OTHER, "", frame) };
+        let elements = [
+            el(0, APPLICATION, "Router Tester", full),
+            el(1, WINDOW, "", full),
+            column([10.0, 32.0, 320.0, 1324.0]),
+            el(3, NAVIGATION_BAR, "Sidebar", [10.0, 32.0, 320.0, 54.0]),
+            el(4, BUTTON, "Hide Sidebar", [272.0, 36.0, 54.0, 36.0]),
+            el(3, CELL, "Sidebar row", [30.0, 40.0, 280.0, 38.0]),
+            column(full),
+            el(3, NAVIGATION_BAR, "Detail", [0.0, 32.0, 1024.0, 54.0]),
+            el(4, STATIC_TEXT, "Detail", [659.0, 44.0, 46.0, 21.0]),
+            el(3, CELL, "Detail row", [350.0, 54.0, 654.0, 17.0]),
+        ];
+        let tree = read(&elements, tablet, &ALL);
+        assert_eq!(["Hide Sidebar", "Sidebar row", "Detail row"].map(|label| node(&tree, label).hittable), [true, false, false]);
     }
 
     #[test]
