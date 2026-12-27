@@ -43,12 +43,14 @@ function fastPlainEquals(actual: unknown, expected: unknown, strict: boolean, de
     return false;
   }
   if (typeof actual === 'function' || typeof expected === 'function') return undefined;
+  if (actual === expected) return true;
   if (Array.isArray(actual) && Array.isArray(expected)) {
     if (Object.getPrototypeOf(actual) !== Array.prototype || Object.getPrototypeOf(expected) !== Array.prototype) return undefined;
     if (Object.getOwnPropertySymbols(actual).length !== 0 || Object.getOwnPropertySymbols(expected).length !== 0) return undefined;
     if (Object.keys(actual).length !== actual.length || Object.keys(expected).length !== expected.length) return undefined;
     if (actual.length !== expected.length) return false;
     for (let i = 0; i < actual.length; i += 1) {
+      if (!Object.hasOwn(actual, i) || !Object.hasOwn(expected, i)) return undefined;
       const eq = fastPlainEquals(actual[i], expected[i], strict, depth + 1);
       if (eq !== true) return eq;
     }

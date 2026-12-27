@@ -887,16 +887,7 @@ class Scheduler {
         break;
       }
       case 'result': {
-        const state = this.targetState(worker);
-        const key = pairKey(message.result.test.id, message.result.agent, message.result.repeat);
-        const result = decodeResult(message.result, state.target, worker.attempts.get(key)?.finished);
-        worker.reported.add(key);
-        worker.attempts.delete(key);
-        if (result.status !== 'passed' && result.status !== 'flaky' && result.status !== 'skipped') {
-          worker.sawFailure = true;
-        }
-        if (result.test.kind === 'setup') this.recordSetupOutcome(state, result);
-        if (this.report(result) && this.answersFailures) worker.runner.send({ type: 'continue' });
+        this.handleResult(worker, message);
         break;
       }
       case 'serial-group': {
@@ -982,6 +973,30 @@ class Scheduler {
     for (const session of result.test.sessions) {
       state.failedSessions.set(session, result.test.id);
     }
+  }
+
+  private handleResult(worker: SchedulerWorker, message: Extract<WorkerToMain, { type: 'result' }>): void {
+    const state = this.targetState(worker);
+    const key = pairKey(message.result.test.id, message.result.agent, message.result.repeat);
+    const delivered = worker.attempts.get(key)?.finished;
+    if (message.result.attempts === undefined && message.attemptCount !== undefined && (delivered?.length ?? 0) !== message.attemptCount) {
+      this.options.events.onRunError({
+        error: serializeError(
+          new InfrastructureError(
+            'WORKER_PROTOCOL',
+            `worker omitted ${String(message.attemptCount)} attempt(s) for "${message.result.test.id}" but only ${String(delivered?.length ?? 0)} arrived`,
+          ),
+        ),
+      });
+    }
+    const result = decodeResult(message.result, state.target, delivered);
+    worker.reported.add(key);
+    worker.attempts.delete(key);
+    if (result.status !== 'passed' && result.status !== 'flaky' && result.status !== 'skipped') {
+      worker.sawFailure = true;
+    }
+    if (result.test.kind === 'setup') this.recordSetupOutcome(state, result);
+    if (this.report(result) && this.answersFailures) worker.runner.send({ type: 'continue' });
   }
 
   private onExit(worker: SchedulerWorker, detail: string, signal: NodeJS.Signals | null, active: WatchedAttempt | undefined): void {

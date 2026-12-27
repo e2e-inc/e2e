@@ -483,6 +483,7 @@ function boundedLoadWarnings(warnings: readonly string[], budget: number): strin
   return blocks;
 }
 
+/** Renders the run as one markdown page: a pull request comment body, a job summary, or `summary.md`. */
 export function renderMarkdownReport(report: Report1Document, options: MarkdownReportOptions = {}): string {
   const run = report.run;
   const explore = run.explore;

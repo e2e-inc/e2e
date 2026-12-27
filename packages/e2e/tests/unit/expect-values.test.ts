@@ -373,3 +373,20 @@ describe('toMatchSchema', () => {
     );
   });
 });
+
+describe('toEqual and toStrictEqual fast path edge cases', () => {
+  it('rejects sparse arrays whose extra own property matches the array length', () => {
+    const sparse: unknown[] = [];
+    sparse.length = 1;
+    const sparseWithMeta = Object.assign(sparse, { meta: 1 });
+    failsWith(() => e2eExpect(sparseWithMeta).toEqual([undefined]), /to equal/);
+    failsWith(() => e2eExpect(sparseWithMeta).toStrictEqual([undefined]), /to strictly equal/);
+  });
+
+  it('short-circuits identical references on deep shared DAGs', () => {
+    let node: Record<string, unknown> = { value: 1 };
+    for (let depth = 0; depth < 31; depth += 1) node = { left: node, right: node };
+    e2eExpect(node).toEqual(node);
+    e2eExpect(node).toStrictEqual(node);
+  });
+});

@@ -257,6 +257,7 @@ export type WorkerWireResultRecord =
 export interface ResultMessage {
   readonly type: 'result';
   readonly result: WorkerWireResultRecord;
+  readonly attemptCount?: number;
 }
 
 export interface SerialGroupMessage {

@@ -96,7 +96,7 @@ export class TargetWorker {
             const wire = encodeResult(result);
             if (result.serialGroupId === undefined && result.attempts.length > 0 && sent === result.attempts.length) {
               const { attempts: _attempts, ...withoutAttempts } = wire;
-              this.host.emit({ type: 'result', result: withoutAttempts });
+              this.host.emit({ type: 'result', result: withoutAttempts, attemptCount: sent });
             } else {
               this.host.emit({ type: 'result', result: wire });
             }
