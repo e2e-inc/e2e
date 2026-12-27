@@ -648,9 +648,7 @@ impl State {
 
     /// Whether the screen shows anything of the web page at the point. True where there is none.
     fn draws_page(&self, elements: &[Element], point: Point, orientation: Orientation) -> Outcome<bool> {
-        let viewport = self.viewport(orientation);
-        let areas = tree::drawn_by_page(elements, point).into_iter().map(|area| {
-            let area = viewport.rect().clip(&area);
+        let areas = tree::drawn_by_page(elements, point, self.viewport(orientation).rect()).into_iter().map(|area| {
             let corner = |x, y| hid::upright(Point { x, y }, orientation, self.size);
             (corner(area.x, area.y), corner(area.x + area.width, area.y + area.height))
         });
