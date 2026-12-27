@@ -6,6 +6,7 @@ export interface ProjectedNode {
   readonly id: string;
   readonly kind: string;
   readonly raw: RawNode;
+  readonly appName: string | undefined;
   readonly node: SemanticNode;
   readonly parent: ProjectedNode | undefined;
   readonly onKeyboard: boolean;
@@ -362,6 +363,7 @@ export function projectSnapshot(
     readonly mintId: () => string;
     readonly viewport: ViewportSize;
     readonly keyboard?: Rect | undefined;
+    readonly appName?: string | undefined;
   },
 ): ProjectedSnapshot {
   const { viewport } = options;
@@ -409,6 +411,7 @@ export function projectSnapshot(
       id,
       kind,
       raw: source,
+      appName: source.bundleId === undefined ? options.appName : undefined,
       parent,
       onKeyboard,
       get node(): SemanticNode {
