@@ -72,29 +72,6 @@ pub trait Host: Send + Sync {
     fn uninstall(&self, bundle_id: &str, call: &Call) -> Outcome<bool>;
     fn list_apps(&self, call: &Call) -> Outcome<Vec<InstalledAppInfo>>;
 
-    fn clear_app_data(&self, _bundle_id: &str, call: &Call) -> Outcome<()> {
-        Err(unsupported(call, "an iPhone gives no access to an app's data; reinstall the app instead"))
-    }
-
-    fn set_permission(&self, _params: &PermissionParams, call: &Call) -> Outcome<()> {
-        Err(unsupported(call, "an iPhone's permissions change only in Settings, or by answering the prompt"))
-    }
-
-    fn clear_keychain(&self, call: &Call) -> Outcome<()> {
-        Err(unsupported(call, "an iPhone's keychain cannot be cleared"))
-    }
-
-    /// Fixes the time and signal in the status bar and waits until it shows them, or gives the real ones back. An iPhone has no
-    /// way to, and shows its own.
-    fn fix_status_bar(&self, _fixed: bool, _call: &Call) -> Outcome<()> {
-        Ok(())
-    }
-
-    /// `None` when the runner has to read it.
-    fn read_clipboard(&self, _call: &Call) -> Option<Outcome<String>> {
-        None
-    }
-
     fn is_locked(&self, call: &Call) -> Outcome<bool> {
         Err(unsupported(call, "a simulator has no lock state to read"))
     }
@@ -857,9 +834,8 @@ impl MobileSession for Session {
         self.host.list_apps(call)
     }
 
-    fn clear_app_data(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        let cleared = self.host.clear_app_data(bundle_id, call);
-        self.forget(bundle_id, cleared)
+    fn clear_app_data(&mut self, _bundle_id: &str, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "an iPhone gives no access to an app's data; reinstall the app instead"))
     }
 
     fn foreground_app(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
@@ -887,19 +863,9 @@ impl MobileSession for Session {
         Ok(screen)
     }
 
-    fn screenshot(&mut self, params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
-        let data = if params.normalize_status_bar {
-            let host = Arc::clone(&self.host);
-            let taken = host.fix_status_bar(true, call).and_then(|()| self.image(None, call));
-            // A call that was cancelled may have fixed it, and still has to give the real one back.
-            let restore = call.cleanup(Duration::from_secs(5));
-            let restored = host.fix_status_bar(false, &restore);
-            let data = taken?;
-            restored?;
-            data
-        } else {
-            self.image(None, call)?
-        };
+    /// An iPhone has no way to fix its status bar, and shows its own.
+    fn screenshot(&mut self, _params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
+        let data = self.image(None, call)?;
         let (width, height) = image_size(&data).ok_or_else(|| DriverFailure::engine(format!("{}: the runner sent no image", call.label())))?;
         Ok(ScreenshotResult { data, width, height, scale: self.scale })
     }
@@ -1081,8 +1047,8 @@ impl MobileSession for Session {
         self.host.is_locked(call)
     }
 
-    fn set_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {
-        self.host.set_permission(params, call)
+    fn set_permission(&mut self, _params: &PermissionParams, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "an iPhone's permissions change only in Settings, or by answering the prompt"))
     }
 
     fn set_location(&mut self, params: &LocationParams, call: &Call) -> Outcome<()> {
@@ -1108,13 +1074,10 @@ impl MobileSession for Session {
     }
 
     fn clear_keychain(&mut self, call: &Call) -> Outcome<()> {
-        self.host.clear_keychain(call)
+        Err(unsupported(call, "an iPhone's keychain cannot be cleared"))
     }
 
     fn read_clipboard(&mut self, call: &Call) -> Outcome<String> {
-        if let Some(read) = self.host.read_clipboard(call) {
-            return read;
-        }
         self.read(json!({ "op": "clipboard_read" }), call)
     }
 

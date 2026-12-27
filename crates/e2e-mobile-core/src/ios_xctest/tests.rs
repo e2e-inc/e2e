@@ -750,10 +750,6 @@ impl Host for Mac {
     fn list_apps(&self, _: &Call) -> Outcome<Vec<InstalledAppInfo>> {
         Ok(Vec::new())
     }
-
-    fn clear_app_data(&self, _: &str, _: &Call) -> Outcome<()> {
-        Ok(())
-    }
 }
 
 #[test]
@@ -768,12 +764,8 @@ fn a_runner_that_is_started_again_brings_back_only_an_app_that_was_not_left() {
         }
     }
     type Leave = fn(&mut Session) -> Outcome<()>;
-    let leaves: [(Leave, usize); 4] = [
-        (|_| Ok(()), 2),
-        (|session| session.home(&call(5000)), 1),
-        (|session| session.uninstall_app(APP, &call(5000)).map(drop), 1),
-        (|session| session.clear_app_data(APP, &call(5000)), 1),
-    ];
+    let leaves: [(Leave, usize); 3] =
+        [(|_| Ok(()), 2), (|session| session.home(&call(5000)), 1), (|session| session.uninstall_app(APP, &call(5000)).map(drop), 1)];
     for (at, (leave, starts)) in leaves.into_iter().enumerate() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let link = Link { route: Route::Tcp { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port() }, token: TOKEN.into() };
