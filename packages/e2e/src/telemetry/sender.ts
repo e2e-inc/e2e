@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { postBatch, type PostHogEvent } from './posthog.ts';
 import { gitProjectId, type ProjectIdentity } from './project.ts';
@@ -11,6 +11,14 @@ import { gitProjectId, type ProjectIdentity } from './project.ts';
 const SENDER_TIMEOUT_MS = 5_000;
 const PROJECT_SOURCES: ReadonlySet<string> = new Set(['root-commit', 'git-remote', 'ci-env']);
 const ENTRY = fileURLToPath(import.meta.url);
+
+function realPathOrSelf(filePath: string): string {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
 
 export interface BackgroundBatch {
   readonly events: readonly PostHogEvent[];
@@ -37,11 +45,12 @@ export function dispatchBatch(payload: BackgroundBatch): void {
   const filePath = path.join(tmpDir, `e2e-telemetry-${randomBytes(8).toString('hex')}.json`);
   try {
     writeFileSync(filePath, JSON.stringify(payload), { mode: 0o600, flag: 'wx' });
-  } catch {
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') removeQuietly(filePath);
     return;
   }
   try {
-    const child = spawn(process.execPath, [ENTRY, filePath], {
+    const child = spawn(process.execPath, [realPathOrSelf(ENTRY), filePath], {
       cwd: tmpDir,
       env: senderEnv(),
       detached: true,
@@ -118,7 +127,7 @@ async function deliver(filePath: string): Promise<void> {
   });
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] !== undefined && realPathOrSelf(process.argv[1]) === realPathOrSelf(ENTRY)) {
   const filePath = process.argv[2];
   if (filePath !== undefined && filePath !== '') {
     void deliver(filePath).catch(() => undefined);
