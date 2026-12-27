@@ -1025,8 +1025,10 @@ impl State {
         let mut pid = launch(self)?;
         if !warm {
             self.wait_for_launch(pid, bundle_id, call)?;
-            // On a busy Mac the request that found the app up can come too early for it, and then none gets an answer.
+            // On a busy Mac the request that found the app up can come too early for it, and then none gets an answer. Nor does
+            // one when a test runner of Xcode's ended just before the app started, and turned accessibility off.
             if params.relaunch && self.never_answers(pid, call)? {
+                self.device.keep_accessible(call)?;
                 pid = launch(self)?;
                 self.wait_for_launch(pid, bundle_id, call)?;
             }
