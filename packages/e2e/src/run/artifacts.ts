@@ -21,7 +21,6 @@ const REDACTION_BY_KIND: Readonly<Record<ArtifactRecord['kind'], ArtifactRecord[
 
 export interface AttemptArtifacts {
   readonly dir: string;
-  readonly path: string;
   readonly records: ArtifactRecord[];
   readonly sink: ArtifactSink;
   settle(): Promise<void>;
@@ -58,19 +57,10 @@ export function createAttemptArtifacts(options: {
   const filing = (context?: ContextArtifacts): ArtifactSink => {
     const segments = [...options.segments, ...(context?.segments ?? [])];
     const dir = path.join(options.artifactsRoot, ...segments);
-    let created = false;
-    const ensureDir = (): string => {
-      if (!created) {
-        mkdirSync(dir, { recursive: true });
-        created = true;
-      }
-      return dir;
-    };
+    mkdirSync(dir, { recursive: true });
     const currentStepId = context === undefined ? options.currentStepId : context.currentStepId;
     return {
-      get dir() {
-        return ensureDir();
-      },
+      dir,
       downloadSignal: downloads.signal,
       register: (kind, relativePath, registration?: ArtifactRegistration) => {
         const absolute = artifactFile(dir, relativePath);
@@ -168,18 +158,8 @@ export function createAttemptArtifacts(options: {
     };
   };
 
-  const rootPath = path.join(options.artifactsRoot, ...options.segments);
   const sink = filing();
-  return {
-    get dir() {
-      return sink.dir;
-    },
-    path: rootPath,
-    records,
-    sink,
-    settle,
-    forContext: filing,
-  };
+  return { dir: sink.dir, records, sink, settle, forContext: filing };
 }
 
 export async function writeAppLogFile(sink: ArtifactSink, name: string, lines: readonly AppLogLine[], registration?: ArtifactRegistration): Promise<void> {

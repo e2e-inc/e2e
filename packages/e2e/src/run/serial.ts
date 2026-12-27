@@ -315,7 +315,7 @@ async function runSerialAttempt(
   let shared: SharedSerialSession;
   try {
     shared = {
-      session: await host.launchSession({ attemptId, session: first.options.session, recordings }, artifacts.path, host.interruptSignal, record),
+      session: await host.launchSession({ attemptId, session: first.options.session, recordings }, artifacts.dir, host.interruptSignal, record),
       attemptId,
       artifactSegments,
       priorSteps: [],

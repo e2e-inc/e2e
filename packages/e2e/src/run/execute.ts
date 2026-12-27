@@ -687,7 +687,7 @@ export class TargetExecutor implements SerialHost {
       });
       const session =
         shared?.session ??
-        (await this.launchSession({ attemptId, session: pair.options.session, recordings }, artifacts.path, attemptAbort.signal, record));
+        (await this.launchSession({ attemptId, session: pair.options.session, recordings }, artifacts.dir, attemptAbort.signal, record));
       openSession = session;
       requireAppErrors(pair, this.target, session);
       if (inMemory === undefined && this.config.cache.mode !== 'off') {
