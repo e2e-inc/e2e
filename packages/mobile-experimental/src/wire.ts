@@ -376,7 +376,11 @@ export type DoctorCheck = { name: string, status: DoctorStatus, detail: string,
 /**
  * What to do about it.
  */
-hint?: string, };
+hint?: string,
+/**
+ * It is about the device that was asked for, and not about this machine.
+ */
+onDevice?: boolean, };
 
 export type DoctorReport = {
 /**

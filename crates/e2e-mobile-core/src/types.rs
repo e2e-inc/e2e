@@ -819,6 +819,16 @@ pub struct DoctorCheck {
     /// What to do about it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// It is about the device that was asked for, and not about this machine.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub on_device: bool,
+}
+
+impl DoctorCheck {
+    pub fn on_device(self) -> Self {
+        Self { on_device: true, ..self }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

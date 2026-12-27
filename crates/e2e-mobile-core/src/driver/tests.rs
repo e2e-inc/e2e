@@ -87,7 +87,7 @@ impl MobileBackend for Fake {
             // Its caller leaves meanwhile.
             call.token().cancel();
         }
-        Ok(vec![DoctorCheck { name: backend_name(self.backend).into(), status: DoctorStatus::Warn, detail: String::new(), hint: None }])
+        Ok(vec![DoctorCheck { name: backend_name(self.backend).into(), status: DoctorStatus::Warn, detail: String::new(), hint: None, on_device: false }])
     }
 }
 

@@ -399,9 +399,13 @@ impl SessionManager {
             ticket.call.check()?;
             match self.backends.get(*backend).doctor(device_id, &ticket.call) {
                 Ok(found) => checks.extend(found),
-                Err(failure) => {
-                    checks.push(DoctorCheck { name: backend_name(*backend).into(), status: DoctorStatus::Fail, detail: failure.message, hint: failure.hint })
-                }
+                Err(failure) => checks.push(DoctorCheck {
+                    name: backend_name(*backend).into(),
+                    status: DoctorStatus::Fail,
+                    detail: failure.message,
+                    hint: failure.hint,
+                    on_device: false,
+                }),
             }
         }
         // A backend may tell of a cancel as a check that failed.
