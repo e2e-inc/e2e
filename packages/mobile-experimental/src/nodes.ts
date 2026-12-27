@@ -411,7 +411,7 @@ export function projectSnapshot(
       id,
       kind,
       raw: source,
-      appName: source.bundleId === undefined ? options.appName : undefined,
+      appName: source.bundleId === undefined && !onKeyboard ? options.appName : undefined,
       parent,
       onKeyboard,
       get node(): SemanticNode {
