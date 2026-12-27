@@ -276,6 +276,15 @@ pub fn is_field_of_page(elements: &[Element], point: Point) -> bool {
     pages.any(|(page, _)| elements[page..ends[page]].iter().any(|element| element.is_field() && element.frame.contains(point)))
 }
 
+/// Where the web page at the point draws its texts and controls.
+pub fn drawn_by_page(elements: &[Element], point: Point) -> Vec<Rect> {
+    let ends = subtree_ends(elements);
+    let page = elements.iter().rposition(|element| element.kind == kind::WEB_VIEW && element.frame.contains(point));
+    let Some(page) = page else { return Vec::new() };
+    let within = (page + 1..ends[page]).filter(|at| ends[*at] == at + 1 && !elements[*at].label.is_empty());
+    within.map(|at| elements[page].frame.clip(&elements[at].frame)).filter(|area| !area.is_empty()).collect()
+}
+
 /// Which elements the user can see some of, or hold one that they can. A list keeps rows far beyond its edges, and a
 /// screen the ones behind it. One with no size says nothing itself, so it goes with what holds it.
 ///
@@ -816,6 +825,20 @@ mod tests {
         assert!(is_field_of_page(&elements, Point { x: 100.0, y: 140.0 }));
         assert!(!is_field_of_page(&elements, Point { x: 100.0, y: 300.0 }), "beside the field");
         assert!(!is_field_of_page(&elements, Point { x: 100.0, y: 520.0 }), "a field of the app");
+    }
+
+    #[test]
+    fn a_page_draws_its_texts_and_controls_where_it_is_not_scrolled_away() {
+        let mut elements = vec![el(0, APPLICATION, "App", [0.0, 0.0, 390.0, 844.0])];
+        elements.push(el(2, WEB_VIEW, "", [0.0, 100.0, 390.0, 300.0]));
+        elements.push(el(3, OTHER, "Main", [0.0, 100.0, 390.0, 900.0]));
+        elements.push(el(4, STATIC_TEXT, "Half", [20.0, 380.0, 200.0, 40.0]));
+        elements.push(el(4, STATIC_TEXT, "Below", [20.0, 700.0, 200.0, 40.0]));
+        elements.push(el(4, OTHER, "", [20.0, 200.0, 200.0, 40.0]));
+        elements.push(el(2, STATIC_TEXT, "Title", [20.0, 50.0, 200.0, 40.0]));
+        let drawn = |y| drawn_by_page(&elements, Point { x: 100.0, y });
+        assert_eq!(drawn(390.0), [Rect { x: 20.0, y: 380.0, width: 200.0, height: 20.0 }]);
+        assert_eq!(drawn(60.0), [], "a text of the app");
     }
 
     #[test]

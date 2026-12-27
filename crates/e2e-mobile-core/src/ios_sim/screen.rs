@@ -13,6 +13,7 @@ use objc2::runtime::{AnyObject, MessageReceiver, Sel};
 use objc2::{msg_send, sel};
 use objc2_foundation::{NSNumber, NSUUID};
 use std::ffi::{CStr, c_void};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -72,6 +73,13 @@ pub struct Frame {
     pub width: usize,
     pub height: usize,
     pub data: Vec<u8>,
+}
+
+/// Whether the pixels in an area are all the same, as where nothing was drawn.
+fn is_plain(screen: &Pixels<'_>, columns: Range<usize>, rows: Range<usize>) -> bool {
+    let columns = columns.start * 4..columns.end.min(screen.width) * 4;
+    let mut rows = screen.data.chunks_exact(screen.stride).take(rows.end).skip(rows.start).filter_map(|row| row.get(columns.clone()));
+    rows.next().is_none_or(|first| first.as_chunks::<4>().0.iter().all(|pixel| pixel == &first[..4]) && rows.all(|row| row == first))
 }
 
 fn raw(surface: &Id) -> *const c_void {
@@ -143,6 +151,12 @@ impl Screen {
             }
             Ok(())
         })
+    }
+
+    /// Whether anything is drawn in one of the areas, each between two corners in points of the upright screen.
+    pub fn draws_in(&self, areas: &[(Point, Point)], scale: f64) -> Outcome<bool> {
+        let pixels = |from: f64, to: f64| (from.min(to) * scale).ceil() as usize..(from.max(to) * scale).floor() as usize;
+        self.pixels(|screen| Ok(areas.iter().any(|(from, to)| !is_plain(&screen, pixels(from.x, to.x), pixels(from.y, to.y)))))
     }
 
     pub fn size(&self) -> Outcome<(usize, usize)> {
@@ -417,6 +431,18 @@ mod tests {
         assert_eq!(read(Orientation::PortraitUpsideDown), (2, 3, vec![5, 4, 3, 2, 1, 0]));
         assert_eq!(read(Orientation::LandscapeLeft), (3, 2, vec![1, 3, 5, 0, 2, 4]));
         assert_eq!(read(Orientation::LandscapeRight), (3, 2, vec![4, 2, 0, 5, 3, 1]));
+    }
+
+    #[test]
+    fn an_area_is_plain_until_a_pixel_in_it_differs() {
+        let mut data = vec![255; 5 * 4 * 4];
+        data[(2 * 5 + 1) * 4] = 0;
+        // The last column is padding, which holds anything.
+        data[4 * 4] = 7;
+        let screen = Pixels { data: &data, width: 4, height: 4, stride: 5 * 4, order: PixelOrder::Bgra };
+        assert!(!is_plain(&screen, 0..4, 0..4));
+        assert!(is_plain(&screen, 0..9, 0..2), "above it, and only as far as the screen goes");
+        assert!(is_plain(&screen, 2..4, 0..9), "beside it");
     }
 
     #[test]

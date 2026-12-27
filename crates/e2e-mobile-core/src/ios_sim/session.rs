@@ -89,6 +89,10 @@ const TAKES_FOCUS: Duration = Duration::from_secs(2);
 /// The same for a field of a web page, before it is tapped again. A page that still loads can ignore the first tap.
 const PAGE_TAKES_FOCUS: Duration = Duration::from_secs(1);
 
+/// How long a tap waits for a web page to be drawn. WebKit drops a tap on a page it did not draw yet, though its elements are
+/// there up to 400 ms before. A page may also hold only elements that look like nothing.
+const PAGE_DRAWN: Duration = Duration::from_secs(2);
+
 /// How long an app that just started may leave its first tree unanswered.
 const FIRST_ANSWER: Duration = Duration::from_secs(8);
 
@@ -620,13 +624,20 @@ impl State {
     fn aim(&mut self, point: Point, target: Option<&NodeTarget>, call: &Call) -> Outcome<Aim> {
         self.touch_screen_only("touch screen")?;
         let screen = self.screen.clone();
+        let started = Instant::now();
         let (orientation, (seen, look)) = facing_one_way(
             call,
             || screen.orientation(),
             |orientation| {
                 let viewport = self.viewport(orientation);
                 match target {
-                    Some(target) => Ok(self.locate(target, orientation, call)?.map(|(point, look)| (point, Some(look)))),
+                    Some(target) => loop {
+                        let Some((point, look)) = self.locate(target, orientation, call)? else { return Ok(None) };
+                        if started.elapsed() >= PAGE_DRAWN || self.draws_page(&look.list, point, orientation)? {
+                            return Ok(Some((point, Some(look))));
+                        }
+                        call.wait(POLL)?;
+                    },
                     None if viewport.contains(point) => Ok(Some((point, None))),
                     None => Err(DriverFailure::invalid_argument(format!(
                         "({}, {}) is outside the screen of {}x{} points",
@@ -636,6 +647,18 @@ impl State {
             },
         )?;
         Ok(Aim { seen, orientation, upright: hid::upright(seen, orientation, self.size), look })
+    }
+
+    /// Whether the screen shows anything of the web page at the point. True where there is none.
+    fn draws_page(&self, elements: &[Element], point: Point, orientation: Orientation) -> Outcome<bool> {
+        let viewport = self.viewport(orientation);
+        let areas = tree::drawn_by_page(elements, point).into_iter().map(|area| {
+            let area = viewport.rect().clip(&area);
+            let corner = |x, y| hid::upright(Point { x, y }, orientation, self.size);
+            (corner(area.x, area.y), corner(area.x + area.width, area.y + area.height))
+        });
+        let areas: Vec<_> = areas.collect();
+        Ok(areas.is_empty() || self.screen.draws_in(&areas, self.scale)?)
     }
 
     /// Where a tap reaches the target, and the look that found it there. `None` once the interface no longer faces `orientation`.
