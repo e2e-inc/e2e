@@ -229,31 +229,44 @@ fn a_locked_screen_refuses_an_app_relaunch_before_stopping_the_app() {
 }
 
 #[test]
-fn an_app_at_its_crash_dialog_starts_again_instead_of_coming_forward() {
+fn an_app_at_its_crash_dialog_is_left_for_a_relaunch_with_the_options_it_starts_with() {
     let bring_forward = AppOpenParams { relaunch: false, ..relaunch() };
-    for (crashed, stops) in [(true, 1), (false, 0)] {
+    for (crashed, opens) in [(Ok(vec![1]), false), (Ok(vec![0]), true), (Err(1), true)] {
         let service = |asked: &str, stream: &mut TcpStream| {
             words(asked).is_some_and(|command| command.starts_with("package resolve-activity")) && stream.write_all(b"dev.app/.Main").is_ok()
         };
-        let (adb, mut session) = phone(service, move |operation, _| match operation {
-            value if value == Operation::Foreground as u8 => front("dev.app", 7, false),
-            value if value == Operation::HasCrashed as u8 => vec![crashed.into()],
-            _ => Vec::new(),
+        let (adb, mut session) = served("R58M123", service, move |operation, _| match operation {
+            value if value == Operation::Foreground as u8 => Ok(front("dev.app", 7, false)),
+            value if value == Operation::HasCrashed as u8 => crashed.clone(),
+            _ => Ok(Vec::new()),
         });
-        session.open_app(&bring_forward, &call(5000)).unwrap();
-        assert_eq!(commands(&adb).iter().filter(|command| *command == "activity force-stop dev.app").count(), stops);
+        let failure = session.open_app(&bring_forward, &call(5000)).err().map(|failure| (failure.code, failure.delivered));
+        assert_eq!(failure, (!opens).then_some((DriverErrorCode::AppCrashed, false)));
+        let changes = |command: &&String| command.starts_with("activity force-stop ") || command.starts_with("activity start-activity ");
+        assert_eq!(commands(&adb).iter().filter(changes).count(), usize::from(opens));
     }
 }
 
-/// An app builds its screens from the link it starts with, so the link has to be what starts it.
+/// An app builds its screens from the link it starts with, so the link has to be what starts it, whatever its own arguments name.
 #[test]
 fn a_relaunch_on_a_link_starts_the_app_with_that_link_alone() {
     let (adb, mut session) = shows_after_a_start(false, |_| front("dev.app", 7, false));
-    session.open_app(&AppOpenParams { url: Some("app://orders/42".into()), ..relaunch() }, &call(5000)).unwrap();
+    let arguments = ["-d", "shop://welcome"].map(String::from).to_vec();
+    session.open_app(&AppOpenParams { url: Some("app://orders/42".into()), arguments, ..relaunch() }, &call(5000)).unwrap();
     let sent: Vec<_> =
         commands(&adb).into_iter().filter(|command| command.starts_with("activity force-stop ") || command.starts_with("activity start-activity ")).collect();
-    let link = "activity start-activity -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d app://orders/42 -p dev.app -f 0x10208000";
-    assert!(matches!(sent.as_slice(), [stop, start] if stop.starts_with("activity force-stop ") && start == link), "{sent:?}");
+    let link = "-a android.intent.action.VIEW -d app://orders/42";
+    let start = format!("activity start-activity -W {link} -c android.intent.category.BROWSABLE -p dev.app -f 0x10208000 -d shop://welcome {link}");
+    assert_eq!(sent, ["activity force-stop dev.app", &start]);
+}
+
+#[test]
+fn a_link_that_an_app_starts_with_and_does_not_survive_is_a_failure() {
+    let (_adb, mut session) = shows_after_a_start(false, |_| front("dev.launcher", 5, true));
+    let link = AppOpenParams { url: Some("app://orders/42".into()), ..relaunch() };
+    let failure = session.open_app(&link, &call(60_000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, true));
+    session.open_app(&AppOpenParams { relaunch: false, ..link }, &call(5000)).expect("a link may leave an app that ran for another one");
 }
 
 #[test]

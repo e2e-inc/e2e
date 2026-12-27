@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { LaunchArguments } from '@e2e-dev/core';
 import { ConfigurationError, Deadline, EngineError, OperationQueue, TestError, waitDeadline } from '@e2e-dev/core/engine';
 import type { MobileAppDeclaration } from './app.ts';
-import { answered, appNotInstalled, cancelled, DriverCallError, isAppNotInstalled, isAppNotOpen, isUnreadableScreen, message, runCommand, translateError } from './errors.ts';
+import { answered, appNotInstalled, cancelled, DriverCallError, isAppCrashed, isAppNotInstalled, isAppNotOpen, isUnreadableScreen, message, runCommand, translateError } from './errors.ts';
 import { launchArgumentList, launchArgumentsForOpen } from './launch-arguments.ts';
 import { assertAppId, linkLabel } from './links.ts';
 import type { DevicePermission, LaunchPermissions, MobileOptions } from './options.ts';
@@ -195,6 +195,7 @@ export class SurfaceApps {
   private async startApp(app: string, running: Running, options: StartAppOptions, operation: Operation): Promise<void> {
     const start = await this.prepareStart(app, running, options, operation);
     await this.link.timed('launch', this.launchApp(app, start, operation)).catch((cause: unknown) => {
+      if (!start.relaunch && isAppCrashed(cause)) return this.startApp(app, 'no', options, operation);
       throw cause instanceof EngineError ? this.startFailure(cause, start) : cause;
     });
   }
@@ -354,29 +355,39 @@ export class SurfaceApps {
         );
       }
       const running = target !== undefined && target === pinned ? await this.isRunning(target, operation) : 'yes';
-      const start = target === undefined || running === 'yes' ? undefined : await this.prepareStart(target, running, {}, operation);
+      let start = target === undefined || running === 'yes' ? undefined : await this.prepareStart(target, running, {}, operation);
       const bundleId = target === undefined ? undefined : await this.bundleIdOf(target, operation, 'open');
-      const params: AppOpenParams = {
-        ...(bundleId === undefined ? {} : { bundleId }),
-        url: url.href,
-        relaunch: start?.relaunch ?? false,
-        arguments: start?.arguments ?? [],
-        environment: {},
-      };
       const driver = this.link.requireDriver();
       let pending: Promise<Envelope<ForegroundAppInfo>> | undefined;
-      try {
-        const opened = await input.send((bounded) => (pending = driver.openApp(params, bounded)));
-        sameHandle();
+      const openLink = (): Promise<ForegroundAppInfo> => {
+        const params: AppOpenParams = {
+          ...(bundleId === undefined ? {} : { bundleId }),
+          url: url.href,
+          relaunch: start?.relaunch ?? false,
+          arguments: start?.arguments ?? [],
+          environment: {},
+        };
+        return input.send((bounded) => (pending = driver.openApp(params, bounded)));
+      };
+      const linked = (opened: ForegroundAppInfo): void => {
         this.launched(target, opened);
-        if (params.relaunch) this.host.rest.noteRelaunch();
+        if (start?.relaunch === true) this.host.rest.noteRelaunch();
+      };
+      try {
+        const opened = await openLink().catch(async (cause: unknown) => {
+          if (target === undefined || start?.relaunch === true || !isAppCrashed(cause)) throw cause;
+          start = await this.prepareStart(target, 'no', {}, operation);
+          return openLink();
+        });
+        sameHandle();
+        linked(opened);
       } catch (cause) {
-        const linked = linkFailure(translateError(cause, 'screen.navigate', this.link.where), url, target, this.link.where);
-        const failure = start !== undefined && linked instanceof EngineError ? this.startFailure(linked, start) : linked;
+        const refused = linkFailure(translateError(cause, 'screen.navigate', this.link.where), url, target, this.link.where);
+        const failure = start !== undefined && refused instanceof EngineError ? this.startFailure(refused, start) : refused;
         if (pending !== undefined && failure.code === 'ACTION_MAY_HAVE_COMMITTED') {
           timeout.abort(failure);
           const late = await pending;
-          if (late.ok && this.open === open) this.launched(target, late.value);
+          if (late.ok && this.open === open) linked(late.value);
         }
         throw failure;
       }

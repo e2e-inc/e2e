@@ -119,9 +119,11 @@ impl AndroidSession {
         let bundle_id = params.bundle_id.as_deref();
         let mut command = vec!["activity", "start-activity", "-W"];
         let (category, component);
-        match (params.url.as_deref(), bundle_id) {
-            (Some(url), _) => {
-                command.extend(["-a", "android.intent.action.VIEW", "-c", "android.intent.category.BROWSABLE", "-d", url]);
+        let link = params.url.as_deref().map(|url| ["-a", "android.intent.action.VIEW", "-d", url]);
+        match (link, bundle_id) {
+            (Some(link), _) => {
+                command.extend(link);
+                command.extend(["-c", "android.intent.category.BROWSABLE"]);
                 if let Some(package) = bundle_id {
                     self.require_installed(package, call)?;
                     command.extend(["-p", package]);
@@ -146,16 +148,20 @@ impl AndroidSession {
             (None, None) => return Err(DriverFailure::invalid_argument(format!("{}: name an app, a url, or both", call.label()))),
         }
         command.extend(params.arguments.iter().map(String::as_str));
+        // The app's own arguments may name another link, and the last one counts. Those that end the options end them before this.
+        command.extend(link.iter().flatten());
         if !self.is_tv() && self.lock_state(call)?.locked {
             return Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: the Android screen is locked", call.label()))
                 .with_hint("unlock the device before opening the app"));
         }
-        let mut ended = None;
-        if let Some(package) = bundle_id
-            && (params.relaunch || self.has_crashed(package, call)?)
-        {
+        let ended = bundle_id.filter(|_| params.relaunch);
+        if let Some(package) = ended {
             self.stop_app(package, call)?;
-            ended = Some(package);
+        } else if let Some(package) = bundle_id
+            && self.has_crashed(package, call)?
+        {
+            return Err(DriverFailure::new(DriverErrorCode::AppCrashed, format!("{}: {package} crashed, and its crash dialog is up", call.label()))
+                .with_hint("relaunch the app"));
         }
         let started = self.device.cmd(&command, call).and_then(|answer| {
             let started = started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;
@@ -163,7 +169,8 @@ impl AndroidSession {
             package.ok_or_else(|| said(call, "Android did not name the app it opened", &answer).delivered())
         });
         let package = started.map_err(|failure| if ended.is_some() { failure.delivered() } else { failure })?;
-        if params.url.is_none() {
+        // A link may leave an app that already ran for another one.
+        if params.url.is_none() || ended.is_some() {
             let front = self.wait_for_front(&package, call).map_err(DriverFailure::delivered)?;
             self.opened = Some(package);
             return Ok(front);
@@ -218,10 +225,10 @@ impl AndroidSession {
         Ok(())
     }
 
-    /// Whether the app sits at its crash dialog, where bringing it to the front does nothing.
+    /// Whether the app sits at its crash dialog, where bringing it to the front does nothing. A device that cannot tell, as for
+    /// an app of another user, does not keep the app from opening.
     fn has_crashed(&mut self, package: &str, call: &Call) -> Outcome<bool> {
-        let answer = self.agent.request(Operation::HasCrashed, &Arguments::default().text(package), call)?;
-        Reader::new(&answer).flag()
+        self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())
     }
 
     fn has_ended(&mut self, package: &str) {

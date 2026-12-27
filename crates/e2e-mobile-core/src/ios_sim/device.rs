@@ -946,9 +946,13 @@ pub fn bundle_info(bundle: &Path) -> Option<BundleInfo> {
     })
 }
 
-/// Whether an `.app` claims the scheme of a link, so that opening the link starts it.
+/// Whether an `.app` claims the scheme of a link, so that opening the link starts it. A web link opens in the browser, even
+/// when the app lists its scheme.
 pub fn claims_link(bundle: &Path, url: &str) -> bool {
     let Some((scheme, _)) = url.split_once(':') else { return false };
+    if ["", "http", "https"].iter().any(|other| scheme.eq_ignore_ascii_case(other)) {
+        return false;
+    }
     guarded(|| {
         let info = read_plist(&bundle.join("Info.plist"))?;
         let types = entry(as_dict(&info)?, "CFBundleURLTypes")?;
@@ -1008,11 +1012,12 @@ mod tests {
         std::fs::create_dir_all(&bundle).expect("a bundle");
         let info = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleURLTypes</key><array>
             <dict><key>CFBundleURLName</key><string>no schemes</string></dict>
-            <dict><key>CFBundleURLSchemes</key><array><string>shop</string><string>Shop-Beta</string></array></dict></array></dict></plist>"#;
+            <dict><key>CFBundleURLSchemes</key><array><string>shop</string><string>Shop-Beta</string><string>https</string><string></string></array></dict></array></dict></plist>"#;
         std::fs::write(bundle.join("Info.plist"), info).expect("its Info.plist");
-        let claimed = ["shop://orders/42", "SHOP://", "shop-beta://x", "shops://x", "https://shop.example", "shop"].map(|url| claims_link(&bundle, url));
+        let claimed = ["shop://orders/42", "SHOP://", "shop-beta://x", "shops://x", "https://shop.example", "HTTPS://shop.example", "://x", "shop"]
+            .map(|url| claims_link(&bundle, url));
         std::fs::remove_dir_all(&bundle).expect("no bundle left");
-        assert_eq!(claimed, [true, true, true, false, false, false]);
+        assert_eq!(claimed, [true, true, true, false, false, false, false, false]);
     }
 
     #[test]

@@ -1006,8 +1006,9 @@ impl State {
         let mut pid = launch(self)?;
         if !warm {
             self.wait_for_launch(pid, bundle_id, call)?;
-            // On a busy Mac the request that found the app up can come too early for it, and then none gets an answer.
-            if params.relaunch && self.never_answers(pid, call)? {
+            // On a busy Mac the request that found the app up can come too early for it, and then none gets an answer. A link
+            // may do something each time it opens, so an app that one started is not started again.
+            if params.relaunch && first_link.is_none() && self.never_answers(pid, call)? {
                 pid = launch(self)?;
                 self.wait_for_launch(pid, bundle_id, call)?;
             }
@@ -1025,7 +1026,9 @@ impl State {
     fn start_with_link(&mut self, bundle_id: &str, url: &str, call: &Call) -> Outcome<i32> {
         if let Some(pid) = self.device.app_pid(bundle_id, call)? {
             change(&self.touched, call, || self.device.terminate(bundle_id))?;
-            ends_within(pid, LINK_STARTS, call)?;
+            if !ends_within(pid, LINK_STARTS, call)? {
+                return Err(DriverFailure::engine(format!("{bundle_id} did not end, so the link was not opened")).delivered());
+            }
         }
         self.open_url(url, Some(bundle_id), call)?;
         call.until(LINK_STARTS, POLL, || self.device.app_pid(bundle_id, call))?.ok_or_else(|| {

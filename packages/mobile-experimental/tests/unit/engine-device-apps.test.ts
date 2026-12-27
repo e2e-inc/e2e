@@ -114,6 +114,26 @@ describe('context apps and settings', () => {
     expect(h.fake.of('foregroundApp', before)).toEqual([]);
   });
 
+  it('starts an app that crashed as a restart does, with its launch arguments and permissions', async () => {
+    const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE, launchArguments: { audit: true }, permissions: { camera: 'grant' } });
+    const handle = await openHandle(h);
+    h.fake.respond('openApp', ({ bundleId, relaunch }) => {
+      if (!relaunch) throw new Refusal('APP_CRASHED', `${bundleId} crashed`);
+      return { bundleId };
+    });
+    const url = 'myapp://orders/42';
+    const grant = ['setPermission', { bundleId: ANDROID_APP_PACKAGE, permission: 'camera', state: 'grant' }];
+    for (const [act, given] of [[() => handle.openApp!(undefined, operation()), {}], [() => navigatorFor(h)(url), { url }]] as const) {
+      const before = h.fake.calls.length;
+      await act();
+      expect(h.fake.sent(before)).toEqual([
+        opening(ANDROID_APP_PACKAGE, { relaunch: false, ...given }),
+        grant,
+        opening(ANDROID_APP_PACKAGE, { arguments: ['--ez', 'audit', 'true'], ...given }),
+      ]);
+    }
+  });
+
   it('closes only a pinned app the handle launched, once, even across an unfinished launch', async () => {
     const h = harness();
     await h.start();

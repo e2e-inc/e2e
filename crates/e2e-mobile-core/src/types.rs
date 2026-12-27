@@ -867,6 +867,8 @@ pub enum DriverErrorCode {
     /// One call's arguments cannot work, or name a session that is not open.
     InvalidArgument,
     AppNotOpen,
+    /// The app sits at the dialog of its crash, and only a relaunch opens it.
+    AppCrashed,
     AppNotInstalled,
     ElementNotFound,
     ElementNotActionable,
