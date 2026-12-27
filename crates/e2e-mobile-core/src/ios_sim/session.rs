@@ -58,6 +58,9 @@ const STATUS_BAR_QUIET: Duration = Duration::from_millis(200);
 /// How long a screenshot waits for that. A spinner in the app never lets the screen go quiet.
 const STATUS_BAR_LIMIT: Duration = Duration::from_millis(1500);
 
+/// How long after a tap the focus may still be where it was. A React Native app took about 100 ms.
+const MOVES_FOCUS: Duration = Duration::from_millis(300);
+
 /// The longest text that is typed as a code.
 const CODE_LENGTH: usize = 12;
 
@@ -793,10 +796,11 @@ impl State {
             self.paste(&text, None, call)
         } else {
             let pace = ms(params.key_delay_ms.unwrap_or(0)).max(BLIND_PACE);
+            let moves = MOVES_FOCUS.saturating_sub(self.acted.elapsed());
             // A code may have a field for each character.
             let is_code = !params.sensitive && (2..=CODE_LENGTH).contains(&text.len()) && text.chars().all(|char| char.is_ascii_alphanumeric());
             self.with_shift(needs_shift(&text), None, call, |state| {
-                if is_code { state.type_code(&text, pace, call) } else { state.hid.type_keys(text.chars(), pace, call) }
+                if is_code { state.type_code(&text, moves, pace, call) } else { state.hid.type_keys(text.chars(), pace, call) }
             })
         }
     }
