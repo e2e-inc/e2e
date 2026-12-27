@@ -130,7 +130,9 @@ export class ScreenRest {
   private get hasNewDialog(): boolean {
     const { stageBefore: before, latestScreen } = this;
     const now = latestScreen?.read.stage;
-    return before !== undefined && now?.presented === true && (!before.presented || before.controllers !== now.controllers);
+    if (now?.presented !== true) return false;
+    if (before === undefined) return this.wasReadSinceAction;
+    return !before.presented || before.controllers !== now.controllers;
   }
 
   private get scrolledInPlace(): boolean {

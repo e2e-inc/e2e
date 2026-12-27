@@ -1082,9 +1082,10 @@ describe('deterministic actions', () => {
   });
 
   it.each([
-    ['holds a swipe after one that brought in a sheet', staged(['a'], 'none'), 650],
-    ['swipes on within a sheet that was there before', staged(['a'], 'full'), 10],
-  ] as const)('%s', async (_name, before, expected) => {
+    ['holds a swipe after one that brought in a sheet', staged(['a'], 'none'), 'read', 650],
+    ['holds a swipe after one that brought in a sheet over a screen that was not read since the tap before it', staged(['a'], 'none'), 'tap', 650],
+    ['swipes on within a sheet that was there before', staged(['a'], 'full'), 'read', 10],
+  ] as const)('%s', async (_name, before, first, expected) => {
     const h = harness({ transition: 120 });
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
@@ -1095,6 +1096,7 @@ describe('deterministic actions', () => {
     await sleep(150);
     const swipe = async (): Promise<void> => h.handle.performAt!({ x: 130, y: 300 }, { kind: 'swipeTo', target: { x: 130, y: 700 } }, test());
     await screenRootOf(h);
+    if (first === 'tap') await h.handle.performAt!({ x: 130, y: 300 }, { kind: 'tap' }, test());
     await swipe();
     h.fake.respond('snapshot', () => staged(['a'], 'full', { depth: 3, role: 'Button', label: 'Later', rect: { x: 20, y: 700, width: 200, height: 48 } }));
     await sleep(110);
