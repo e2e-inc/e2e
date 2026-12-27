@@ -50,6 +50,7 @@ export interface WorkerBootstrap {
   readonly debug: boolean;
   readonly aiTrace: boolean;
   readonly holdSteps: boolean;
+  readonly streamProgress?: boolean;
   readonly services: Readonly<Record<string, ServiceWire>>;
 }
 
@@ -249,9 +250,13 @@ export interface StepCancelMessage {
   readonly holdId: string;
 }
 
+export type WorkerWireResultRecord =
+  | WireResultRecord
+  | (Omit<WireResultRecord, 'attempts'> & { readonly attempts?: undefined });
+
 export interface ResultMessage {
   readonly type: 'result';
-  readonly result: WireResultRecord;
+  readonly result: WorkerWireResultRecord;
 }
 
 export interface SerialGroupMessage {
@@ -344,6 +349,10 @@ export type WorkerToMain =
   | FatalMessage
   | RunAbortMessage;
 
-export function decodeResult(wire: WireResultRecord, target: ResolvedTarget): ResultRecord {
-  return { ...wire, target };
+export function decodeResult(
+  wire: WorkerWireResultRecord,
+  target: ResolvedTarget,
+  deliveredAttempts?: readonly AttemptRecord[],
+): ResultRecord {
+  return { ...wire, attempts: wire.attempts ?? [...(deliveredAttempts ?? [])], target };
 }

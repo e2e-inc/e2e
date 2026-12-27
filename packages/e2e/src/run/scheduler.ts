@@ -888,8 +888,8 @@ class Scheduler {
       }
       case 'result': {
         const state = this.targetState(worker);
-        const result = decodeResult(message.result, state.target);
-        const key = pairKey(result.test.id, result.agent, result.repeat);
+        const key = pairKey(message.result.test.id, message.result.agent, message.result.repeat);
+        const result = decodeResult(message.result, state.target, worker.attempts.get(key)?.finished);
         worker.reported.add(key);
         worker.attempts.delete(key);
         if (result.status !== 'passed' && result.status !== 'flaky' && result.status !== 'skipped') {

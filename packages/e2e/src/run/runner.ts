@@ -39,7 +39,7 @@ import type { ExploreProgress } from '../explore/progress.ts';
 import { statusOf, buildReport, projectSource, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter, type ReportSystemLoad } from '../report/build.ts';
 import { agentStepTable } from '../report/debug-steps.ts';
 import { writeTracePages, type TracePages } from '../report/traces.ts';
-import { builtinReporter } from '../report/builtin.ts';
+import { builtinReporter, preloadBuiltinReportersIfNeeded } from '../report/builtin.ts';
 import { builtinId } from '../report/builtin-id.ts';
 import { failureLine, noticeLine } from '../report/format.ts';
 import { foldLastRun } from '../report/fold.ts';
@@ -500,6 +500,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   };
   let gitPending: Promise<GitInfo | undefined> | undefined;
   const loadConfig = async (): Promise<ResolvedRunConfig> => {
+    await preloadBuiltinReportersIfNeeded();
     const config = await loadRunConfig(options, cwd, { env, cli: runCli }, graph);
     gitPending = detectGit(config.projectRoot, env);
     reserveStdoutFor(config.reporters);
@@ -512,6 +513,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       (cause: unknown) => ({ config: undefined, error: classifyError(cause) }),
     );
 
+  await preloadBuiltinReportersIfNeeded();
   const fallbackIds = [...new Set(options.reporters ?? ['list' as const])];
   const configured =
     loaded.config?.reporters ??
@@ -1032,8 +1034,19 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       const allocation = allocations.get(target);
       return { reservedResources: engines.reservedResources(engine), count: allocation?.workers ?? 0, limit: allocation?.limit };
     });
+    const NON_STEP_REPORTERS = new Set<BuiltinReporter>(['dot', 'line', 'json', 'junit', 'markdown', 'ctrf']);
+    const streamProgress =
+      options.onEvent !== undefined ||
+      options.hold?.steps === true ||
+      options.tests?.explore !== undefined ||
+      activeReporters.some((reporter) => {
+        if (reporter.onEvent === undefined) return false;
+        const id = builtinId(reporter);
+        return id === undefined || !NON_STEP_REPORTERS.has(id);
+      });
     const workerOptions = {
       runId, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
+      streamProgress,
       reserveHost: reservations.reserve,
       targetViews,
       resourceFor: (target: string, slot: number) => allocations.get(target)?.resources?.[slot],
@@ -1335,6 +1348,7 @@ async function loadRunConfig(
   overrides: { env: NodeJS.ProcessEnv; cli: RunCliOverrides; outputMode?: 'inspect' },
   graph?: string,
 ): Promise<ResolvedRunConfig> {
+  await preloadBuiltinReportersIfNeeded();
   validateRunOptions(options);
   if (options.rawConfig !== undefined) {
     return resolveConfig(options.rawConfig, {

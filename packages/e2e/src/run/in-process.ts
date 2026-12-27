@@ -14,7 +14,7 @@ import { outputLayout } from './output.ts';
 import { TargetWorker, type TargetWorkerDeps } from './worker/session.ts';
 
 export interface InProcessRunnerOptions extends Pick<ChildProcessSpawnOptions,
-  'runId' | 'rerunDir' | 'headed' | 'holdSteps' | 'reserveHost' | 'resourceFor' | 'targetViews'> {
+  'runId' | 'rerunDir' | 'headed' | 'holdSteps' | 'streamProgress' | 'reserveHost' | 'resourceFor' | 'targetViews'> {
   readonly config: ResolvedConfig;
   readonly selection: Selection;
   readonly inMemory?: (InMemoryAttempts & { readonly registration: ModuleRegistration }) | undefined;
@@ -133,6 +133,7 @@ class InProcessRunner implements UnitRunner {
       isolated: false,
       debug: this.options.debug,
       holdSteps: this.options.holdSteps,
+      ...(this.options.streamProgress === undefined ? {} : { streamProgress: this.options.streamProgress }),
       inMemory,
       servicesForTarget: serviceCopies((name) => this.options.targetViews.get(name)),
       loadTests: async (unit, reusable) => ({
