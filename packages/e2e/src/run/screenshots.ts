@@ -51,7 +51,12 @@ export function testArtifacts(config: ResolvedConfig, pair: TestTargetPair, writ
     testFile: pair.test.file, arg, target: pair.target.name,
   });
   return {
-    ...sink,
+    get dir() {
+      return sink.dir;
+    },
+    ...(sink.downloadSignal === undefined ? {} : { downloadSignal: sink.downloadSignal }),
+    register: (kind, relativePath, options) => sink.register(kind, relativePath, options),
+    link: (url, options) => sink.link(url, options),
     screenshots: {
       projectRoot: config.projectRoot,
       file: (stem) => path.join(config.projectRoot, ...file(stem).split('/')),

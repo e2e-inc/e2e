@@ -20,6 +20,54 @@ import { collectionEquality } from './collection-equality.ts';
 import { arrayBufferEquality } from './array-buffer-equality.ts';
 import { vitestExpect } from './vitest-expect.ts';
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  if (Object.getPrototypeOf(value) !== Object.prototype) return false;
+  if (typeof (value as { asymmetricMatch?: unknown }).asymmetricMatch === 'function') return false;
+  return Object.getOwnPropertySymbols(value).length === 0;
+}
+
+function fastPlainEquals(actual: unknown, expected: unknown, strict: boolean, depth = 0): boolean | undefined {
+  if (depth > 32) return undefined;
+  const actualPrim = actual === null || (typeof actual !== 'object' && typeof actual !== 'function');
+  const expectedPrim = expected === null || (typeof expected !== 'object' && typeof expected !== 'function');
+  if (actualPrim && expectedPrim) {
+    if (!strict && actual === 0 && expected === 0 && !Object.is(actual, expected)) return undefined;
+    return Object.is(actual, expected);
+  }
+  if (actualPrim || expectedPrim) {
+    const obj = actualPrim ? expected : actual;
+    if (typeof obj === 'object' && obj !== null && typeof (obj as { asymmetricMatch?: unknown }).asymmetricMatch === 'function') {
+      return undefined;
+    }
+    return false;
+  }
+  if (typeof actual === 'function' || typeof expected === 'function') return undefined;
+  if (Array.isArray(actual) && Array.isArray(expected)) {
+    if (Object.getPrototypeOf(actual) !== Array.prototype || Object.getPrototypeOf(expected) !== Array.prototype) return undefined;
+    if (Object.getOwnPropertySymbols(actual).length !== 0 || Object.getOwnPropertySymbols(expected).length !== 0) return undefined;
+    if (Object.keys(actual).length !== actual.length || Object.keys(expected).length !== expected.length) return undefined;
+    if (actual.length !== expected.length) return false;
+    for (let i = 0; i < actual.length; i += 1) {
+      const eq = fastPlainEquals(actual[i], expected[i], strict, depth + 1);
+      if (eq !== true) return eq;
+    }
+    return true;
+  }
+  if (isPlainObject(actual) && isPlainObject(expected)) {
+    const keysA = Object.keys(actual);
+    const keysB = Object.keys(expected);
+    if (keysA.length !== keysB.length) return strict ? false : undefined;
+    for (const key of keysA) {
+      if (!Object.hasOwn(expected, key)) return strict ? false : undefined;
+      const eq = fastPlainEquals(actual[key], expected[key], strict, depth + 1);
+      if (eq !== true) return eq;
+    }
+    return true;
+  }
+  return undefined;
+}
+
 function fail(message: string): never {
   throw new TestError('ASSERTION_FAILED', message);
 }
@@ -108,18 +156,26 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
   }
 
   toEqual(expected: unknown): void {
-    const { equals, iterableEquality } = vitestExpect();
+    const fast = fastPlainEquals(this.actual, expected, false);
+    const passed = fast ?? (() => {
+      const { equals, iterableEquality } = vitestExpect();
+      return equals(this.actual, expected, [collectionEquality, iterableEquality, arrayBufferEquality]);
+    })();
     this.check(
-      equals(this.actual, expected, [collectionEquality, iterableEquality, arrayBufferEquality]),
+      passed,
       () => `expected ${format(this.actual)} to equal ${format(expected)}`,
       () => `expected ${format(this.actual)} not to equal ${format(expected)}`,
     );
   }
 
   toStrictEqual(expected: unknown): void {
-    const { equals, iterableEquality, sparseArrayEquality, typeEquality } = vitestExpect();
+    const fast = fastPlainEquals(this.actual, expected, true);
+    const passed = fast ?? (() => {
+      const { equals, iterableEquality, sparseArrayEquality, typeEquality } = vitestExpect();
+      return equals(this.actual, expected, [collectionEquality, iterableEquality, typeEquality, sparseArrayEquality, arrayBufferEquality], true);
+    })();
     this.check(
-      equals(this.actual, expected, [collectionEquality, iterableEquality, typeEquality, sparseArrayEquality, arrayBufferEquality], true),
+      passed,
       () => `expected ${formatStrict(this.actual)} to strictly equal ${formatStrict(expected)}`,
       () => `expected ${formatStrict(this.actual)} not to strictly equal ${formatStrict(expected)}`,
     );
