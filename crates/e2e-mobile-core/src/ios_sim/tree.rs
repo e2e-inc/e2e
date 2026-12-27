@@ -355,7 +355,9 @@ pub fn read(elements: &[Element], viewport: ViewportSize, params: &SnapshotParam
     let on_keyboard = keyboard_parts(elements, &ends, &screen);
     let keyboard = keyboard(elements, &on_keyboard, &screen);
     let (on_screen, controls) = on_screen(elements, screen);
-    let front = Front { elements, ends: &ends, covers: covers(elements, &ends, viewport, &keyboard), controls };
+    let presentation_ends = presentation_ends(elements, &ends);
+    let covers = covers(elements, &ends, &presentation_ends, viewport, &keyboard);
+    let front = Front { elements, ends: &ends, covers, presentation_ends: &presentation_ends, controls };
 
     let mut taps: Vec<Point> = Vec::with_capacity(elements.len());
     let mut nodes: Vec<RawNode> = Vec::with_capacity(elements.len());
@@ -511,13 +513,14 @@ fn keyboard(elements: &[Element], on_keyboard: &[bool], screen: &Rect) -> Keyboa
     KeyboardInfo::Visible { frame: band.clip(screen) }
 }
 
-/// For each element, where the presentation it is in ends. The ones after it in the same window are in front of it.
+/// For each element, where the presentation it is in ends, or its window. The ones after that are in front of it.
 fn presentation_ends(elements: &[Element], ends: &[usize]) -> Vec<usize> {
     let mut within = vec![elements.len(); elements.len()];
     let mut window: Option<usize> = None;
     for (at, element) in elements.iter().enumerate() {
         if element.kind == WINDOW {
             window = Some(at);
+            within[at..ends[at]].fill(ends[at]);
         } else if let Some(window) = window.filter(|window| element.class == PRESENTATION && elements[*window].depth + 1 == element.depth) {
             within[window..at].iter_mut().for_each(|end| *end = (*end).min(at));
             within[at..ends[at]].fill(ends[at]);
@@ -526,8 +529,7 @@ fn presentation_ends(elements: &[Element], ends: &[usize]) -> Vec<usize> {
     within
 }
 
-fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard: &KeyboardInfo) -> Vec<Cover> {
-    let presentation_ends = presentation_ends(elements, ends);
+fn covers(elements: &[Element], ends: &[usize], presentation_ends: &[usize], viewport: ViewportSize, keyboard: &KeyboardInfo) -> Vec<Cover> {
     let screen = viewport.rect();
     let mut covers: Vec<Cover> = Vec::new();
     // The position of each open ancestor.
@@ -597,6 +599,7 @@ struct Front<'a> {
     elements: &'a [Element],
     ends: &'a [usize],
     covers: Vec<Cover>,
+    presentation_ends: &'a [usize],
     controls: Vec<(usize, Rect)>,
 }
 
@@ -646,7 +649,7 @@ impl Front<'_> {
         let is_behind = match (&cover.kind, bar_of.map(|bar| (bar.end, &bar.kind))) {
             (CoverKind::Keyboard, _) => on_keyboard,
             (CoverKind::Bar { .. }, Some((end, CoverKind::Bar { above }))) => (end..*above).contains(&cover.at),
-            (CoverKind::Bar { .. }, None) => self.is_floating_tab(at),
+            (CoverKind::Bar { .. }, None) => cover.at < self.presentation_ends[at] && self.is_floating_tab(at),
             _ => false,
         };
         if inside || is_ancestor || is_behind || !cover.over.contains(&at) {
@@ -1239,6 +1242,14 @@ mod tests {
         ];
         let tree = read(&elements, tablet, &ALL);
         assert_eq!(["Home", "Library root", "Row"].map(|label| node(&tree, label).hittable), [true, true, false]);
+
+        let window = || el(1, WINDOW, "", full);
+        let presentation = || of(PRESENTATION, el(2, OTHER, "", full));
+        for over in [vec![presentation()], vec![window(), presentation()], vec![window()]] {
+            let bar = [el(3, NAVIGATION_BAR, "Over it", [0.0, 32.0, 1024.0, 100.0]), el(4, BUTTON, "Done", [900.0, 36.0, 80.0, 36.0])];
+            let tree = read(&[&elements[..], &over, &bar].concat(), tablet, &ALL);
+            assert_eq!(["Home", "Done"].map(|label| node(&tree, label).hittable), [false, true]);
+        }
     }
 
     /// Frames and classes of an iPad Air on iOS 26.5, with the split view of Expo Router.

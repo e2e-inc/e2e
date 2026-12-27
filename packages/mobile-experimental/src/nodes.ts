@@ -208,7 +208,7 @@ const TAB_CONTAINER_KINDS = new Set(['tab-bar', 'segmented-control']);
 
 export const FLOATING_TAB = '_UIFloatingTabBarItemCell';
 
-const FLOATING_TAB_BAR = '_UIFloatingTabBar';
+export const FLOATING_TAB_BAR = '_UIFloatingTabBar';
 
 function roleOf(kind: string, android: boolean, subrole: string | undefined, parentKind: string | undefined): string | undefined {
   if (kind === '') return undefined;
