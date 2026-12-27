@@ -36,6 +36,9 @@ const MOTION_LIMIT: Duration = Duration::from_millis(400);
 /// ends must not hold up a test.
 const TRANSITION: Duration = Duration::from_secs(3);
 
+/// How long a swipe back waits for the screen to come in. A push takes about half a second.
+const PUSH_LIMIT: Duration = Duration::from_millis(1000);
+
 /// How long a list may coast on after a fling. A touch meanwhile only stops it, and WebKit reports where its elements are
 /// too seldom to tell from that whether they move.
 const COAST: Duration = Duration::from_millis(3000);
@@ -872,6 +875,9 @@ impl State {
         if let Some(button) = button {
             return self.hid.press(hid::upright(button.frame.center(), orientation, self.size), TAP, call);
         }
+        // While a screen comes in, a swipe from the edge can go to the navigation around it. The end of that moves too little to
+        // count as motion, but still draws frames.
+        self.until(PUSH_LIMIT, call, |state, _| Ok(state.quiet_for() >= AT_REST))?;
         let at = |x: f64| hid::upright(Point { x, y: height / 2.0 }, orientation, self.size);
         self.hid.drag(at(1.0), at(width * 0.8), Duration::ZERO, Duration::from_millis(200), Ending::Flung, call)
     }
