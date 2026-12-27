@@ -150,9 +150,12 @@ impl AndroidSession {
             return Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: the Android screen is locked", call.label()))
                 .with_hint("unlock the device before opening the app"));
         }
-        let ended = bundle_id.filter(|_| params.relaunch);
-        if let Some(package) = ended {
+        let mut ended = None;
+        if let Some(package) = bundle_id
+            && (params.relaunch || self.has_crashed(package, call)?)
+        {
             self.stop_app(package, call)?;
+            ended = Some(package);
         }
         let started = self.device.cmd(&command, call).and_then(|answer| {
             let started = started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;
@@ -213,6 +216,12 @@ impl AndroidSession {
         self.silent(&["activity", "force-stop", package], call)?;
         self.has_ended(package);
         Ok(())
+    }
+
+    /// Whether the app sits at its crash dialog, where bringing it to the front does nothing.
+    fn has_crashed(&mut self, package: &str, call: &Call) -> Outcome<bool> {
+        let answer = self.agent.request(Operation::HasCrashed, &Arguments::default().text(package), call)?;
+        Reader::new(&answer).flag()
     }
 
     fn has_ended(&mut self, package: &str) {

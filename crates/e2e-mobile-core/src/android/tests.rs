@@ -98,6 +98,9 @@ fn served(
                 if status == 0 && operation == Operation::LockState as u8 && answer.is_empty() {
                     answer = vec![0, 1, 0];
                 }
+                if status == 0 && operation == Operation::HasCrashed as u8 && answer.is_empty() {
+                    answer = vec![0];
+                }
                 server::answer(stream, id, status, false, &answer);
             }
         } else if service(asked, stream) {
@@ -223,6 +226,23 @@ fn a_locked_screen_refuses_an_app_relaunch_before_stopping_the_app() {
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, false));
     assert!(failure.hint.is_some_and(|hint| hint.contains("unlock")));
     assert!(commands(&adb).iter().all(|command| !command.starts_with("activity force-stop ") && !command.starts_with("activity start-activity ")));
+}
+
+#[test]
+fn an_app_at_its_crash_dialog_starts_again_instead_of_coming_forward() {
+    let bring_forward = AppOpenParams { relaunch: false, ..relaunch() };
+    for (crashed, stops) in [(true, 1), (false, 0)] {
+        let service = |asked: &str, stream: &mut TcpStream| {
+            words(asked).is_some_and(|command| command.starts_with("package resolve-activity")) && stream.write_all(b"dev.app/.Main").is_ok()
+        };
+        let (adb, mut session) = phone(service, move |operation, _| match operation {
+            value if value == Operation::Foreground as u8 => front("dev.app", 7, false),
+            value if value == Operation::HasCrashed as u8 => vec![crashed.into()],
+            _ => Vec::new(),
+        });
+        session.open_app(&bring_forward, &call(5000)).unwrap();
+        assert_eq!(commands(&adb).iter().filter(|command| *command == "activity force-stop dev.app").count(), stops);
+    }
 }
 
 /// An app builds its screens from the link it starts with, so the link has to be what starts it.
