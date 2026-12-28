@@ -1736,10 +1736,13 @@ describe('deterministic actions', () => {
       expect(pans(h)).toHaveLength(1);
     });
 
-    it('scrolls until an Android control is in view though more of its text came into view first and another one has the name it had', async () => {
-      const button = (viewId: number, y: number, ...texts: readonly string[]) => [
-        { depth: 2, role: 'android.widget.Button', viewId, rect: { x: 0, y, width: 390, height: 40 } },
-        ...texts.map((label) => ({ depth: 3, role: 'android.widget.TextView', label, rect: { x: 0, y, width: 390, height: 20 } })),
+    it.each([
+      { though: 'more of its text came into view first and another one has the name it had', viewId: 7, texts: ['Save', 'Changes'] },
+      { though: 'another one has the same name and view ID', viewId: 0, texts: ['Save'] },
+    ])('scrolls until an Android control is in view though $though', async ({ viewId, texts }) => {
+      const button = (view: number, y: number, ...shown: readonly string[]) => [
+        { depth: 2, role: 'android.widget.Button', viewId: view, rect: { x: 0, y, width: 390, height: 40 } },
+        ...shown.map((label) => ({ depth: 3, role: 'android.widget.TextView', label, rect: { x: 0, y, width: 390, height: 20 } })),
       ];
       const h = harness({ platform: 'android', settle: false, transition: 0 });
       h.fake.respond('snapshot', () => {
@@ -1749,8 +1752,8 @@ describe('deterministic actions', () => {
           nodes: [
             { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
             { depth: 1, role: 'android.widget.ScrollView', hiddenAbove: true, hiddenBelow: true, rect: { x: 0, y: 100, width: 390, height: 600 } },
-            ...button(8, 400 - 10 * drags, 'Save'),
-            ...(drags === 0 ? button(7, 720, 'Save') : button(7, drags > 1 ? 380 : 710, 'Save', 'Changes')),
+            ...button(0, 400 - 10 * drags, 'Save'),
+            ...(drags === 0 ? button(viewId, 720, 'Save') : button(viewId, drags > 1 ? 380 : 710, ...texts)),
           ],
         };
       });

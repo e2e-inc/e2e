@@ -407,7 +407,8 @@ export function scrolledTo(entry: NodeBinding, index: readonly ProjectedNode[]):
     return candidates.length === count ? candidates.slice(ordinal, ordinal + 1) : [];
   };
   const others = alikeButForContent(entry, index);
-  const view = entry.viewId === undefined ? undefined : others.find(({ raw }) => raw.viewId === entry.viewId);
+  const views = entry.viewId === undefined ? [] : others.filter(({ raw }) => raw.viewId === entry.viewId);
+  const view = views.length === 1 ? views[0] : undefined;
   if (view !== undefined && sharesContent(entry, view)) return [view];
   const candidates = entry.node.name === undefined ? [] : alike(entry, index);
   if (candidates.length > 0) return inPlace(candidates, entry.ordinal, entry.lookalikes);
