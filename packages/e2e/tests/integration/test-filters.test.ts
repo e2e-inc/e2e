@@ -187,7 +187,7 @@ describe('test filters on a run', () => {
 
   it('checks even a known marker for a second secret before passing tags to a filter', async () => {
     const value = 'synthetic-tag-value';
-    const secrets = { 'qa,prod': value, 'qa%2Cprod': 'another-synthetic-value', other: 'qa%2cprod' };
+    const secrets = { 'qa,prod': value, 'qa%2Cprod': 'another-synthetic-value', other: 'qa%2Cprod' };
     const project = fixture({ 'tests/alpha.e2e.ts': testFile('alpha', `{ tags: ['smoke', '${value}'] }`) });
     const { filter, calls } = recording(keepOnly('areas', ['alpha']));
     const listed = await listExisting(project, { config: { secrets, filters: [filter] }, tags: [value] });
