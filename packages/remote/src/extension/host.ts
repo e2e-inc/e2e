@@ -167,7 +167,7 @@ export class HostExtension {
           controller.signal.throwIfAborted();
           const engineCall: EngineCall = {
             signal: controller.signal,
-            timeoutMs: budget,
+            timeoutMs: call.timeoutMs,
             origin: call.origin,
             ...(call.screenId === undefined ? {} : { screenId: call.screenId }),
           };
