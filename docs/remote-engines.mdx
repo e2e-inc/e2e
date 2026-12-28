@@ -76,7 +76,8 @@ bun add -d @e2e-dev/remote
 
 Tests don't change. `remote()` has the types of the engine you pass it, so
 `screen`, `context`, and the engine's own members work as they do locally.
-`e2e run --headed` and `--device` reach the host's engine too. `e2e doctor`
+`e2e run --headed` and `--device` (or `E2E_DEVICE`) reach the host's engine
+too. `e2e doctor`
 checks that the host answers and runs the hosted engine's own checks there;
 while the host serves a run, it reports the host as busy instead.
 
@@ -171,6 +172,10 @@ await serveEngine({
 });
 ```
 
+A secret that function sets, such as `app.basicAuth`, has to be in the
+runner's `options` too. The runner redacts only the secrets it knows, so a run
+whose host has another one fails before any test with `INVALID_CONFIG`.
+
 ## Same engine on both sides
 
 A remote target keeps the hosted engine's name and version, so cached
@@ -242,9 +247,9 @@ is sent again on its own. A proxy with a lower limit fails the step with
 
 Two requests aren't split: the one that opens a run and the one `e2e doctor`
 sends. Each carries the options you gave `remote()`, so keep those under the
-proxy's limit. One call's arguments can't exceed 16 MiB, and bytes passed
-inline, such as a `Buffer`, grow by a third on the way. Pass a large file by
-path instead.
+proxy's limit. One call's arguments can't exceed 16 MiB, or 64 MiB for saved
+storage, and bytes passed inline, such as a `Buffer`, grow by a third on the
+way. Pass a large file by path instead.
 
 Every request of one run carries the same `x-e2e-lease` header. To put
 several hosts behind a load balancer, route on that header so a run stays on
@@ -273,7 +278,8 @@ an error that names the member and what the value is.
 An agent tool crosses with its description, input schema, and `execute`, and
 with its `needsApproval` and `toModelOutput` functions, which run on the
 host. Its other function fields are left out, and the runner prints a
-warning that names them.
+warning that names them. The `messages` a tool is given are empty: the
+conversation stays on the runner.
 
 ## Files and builds
 
@@ -282,7 +288,8 @@ Files a test passes by path, such as
 Downloads come back the other way, to the runner. For members an engine adds, a file crosses only when the
 engine lists the member in its [`files`](/reference/engine#engine) field.
 The web, Electron and mobile engines list theirs. A directory, such as an
-iOS `.app`, crosses whole.
+iOS `.app`, crosses whole. A name Windows doesn't allow, such as one with a
+`:`, fails on a Windows host.
 
 `app.appPath` in the engine's `options` names an app on the host: an
 absolute path such as `/Applications/Notes.app`, or one relative to the
@@ -318,9 +325,10 @@ skips its own checks on the host, and `e2e doctor` says so.
 
 The host keeps the builds and files it has received for as long as it runs,
 and the runner skips sending one the host already has. A build that did not
-change crosses once, however many runs and workers use it. Past 8 GiB the
-host drops the ones it used least recently, and it deletes all of them when
-it stops.
+change crosses once, however many runs and workers use it. Each run gets its
+own copy, so what an app writes into its build is gone with the run. Past
+8 GiB the host drops the ones it used least recently, and it deletes all of
+them when it stops.
 
 ## Run the host in Docker
 

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { callAborted, EngineError, raceAbort, TestError, type EngineCall, type EngineSessionHandle } from '@e2e-dev/core/engine';
+import { callAborted, EngineError, isSecret, raceAbort, TestError, type EngineCall, type EngineSessionHandle } from '@e2e-dev/core/engine';
 import type { SessionFiles } from './channel.ts';
 
 const methods = [
@@ -88,6 +88,29 @@ export function expose(handle: EngineSessionHandle) {
   return { manifest, calls };
 }
 
+function uncrossable(value: unknown, name: string, path: readonly object[] = []): string | undefined {
+  if (typeof value === 'function' || typeof value === 'symbol') return `${name}: a ${typeof value}`;
+  if (typeof value !== 'object' || value === null || isSecret(value)) return undefined;
+  if (path.includes(value)) return `${name}: an object that contains itself`;
+  if ([Blob, Uint8Array, Date, RegExp, URL, Error].some((kind) => value instanceof kind)) return undefined;
+  const within = [...path, value];
+  const inner = (entries: Iterable<readonly [string | number, unknown]>) => {
+    for (const [key, item] of entries) {
+      const found = uncrossable(item, typeof key === 'number' ? `${name}[${key}]` : `${name}.${key}`, within);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  if (Array.isArray(value)) return inner(value.entries());
+  if (value instanceof Map) return inner([...value].flat().entries());
+  if (value instanceof Set) return inner([...value].entries());
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return `${name}: a ${(prototype as { constructor?: { name?: string } }).constructor?.name ?? 'class'} instance`;
+  }
+  return inner(Object.entries(value));
+}
+
 export function proxy(
   manifest: Manifest,
   files: SessionFiles,
@@ -109,8 +132,14 @@ export function proxy(
       throw new EngineError('INVALID_STATE', 'Invalid remote capability', { retryable: false });
     }
     const owner = root ? result : ((result[group] ??= {}) as Record<string, unknown>);
-    owner[second ?? method] = (...args: unknown[]) => {
+    owner[second ?? method] = async (...args: unknown[]) => {
       const call = args.pop() as EngineCall;
+      for (const [index, arg] of args.entries()) {
+        const found = uncrossable(arg, `${method}(argument ${index + 1})`);
+        if (found !== undefined) {
+          throw new EngineError('UNSUPPORTED_CAPABILITY', `${found} cannot cross to a remote target`, { retryable: false });
+        }
+      }
       return invoke(method, args, call, !reads.has(method));
     };
   }

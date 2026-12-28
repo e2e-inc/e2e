@@ -197,6 +197,12 @@ only when the test passed its path to a member the runner's own copy of the
 engine lists as taking one (`files`), so a host cannot ask for a file the
 test did not send. A run's uploaded builds and files are capped at 8 GiB.
 
+The runner redacts the secrets its own copy of the engine declares. A host
+whose engine has one the runner does not (`serveEngine()` was given a function
+that sets `app.basicAuth`) refuses the run and `e2e doctor`, naming the secret
+and never its value. The runner shows which it knows with an HMAC-SHA-256 of
+each, keyed with the token.
+
 The host sees what a local engine would: test data files, typed secret
 values, pages, and screenshots. Model calls, secret redaction, reports, and
 the cache stay on the runner. A host serves one run at a time and refuses a

@@ -1,7 +1,7 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineEngine, type Engine } from '@e2e-dev/core/engine';
 import { afterEach, expect, it } from 'vitest';
@@ -96,4 +96,21 @@ it.skipIf(process.platform === 'win32')('sweeps the files of a host that died, w
   }
   await serve();
   expect(existsSync(dir)).toBe(false);
+});
+
+it.skipIf(process.platform === 'win32')('sweeps the files of a dead host that had no room for a socket, and no live one', async () => {
+  const owned = (name: string, pid: number) => {
+    const dir = join(tmpdir(), `e2e-remote-${process.getuid!()}-${name}`);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'lock'), `${pid} ${hostname()}`);
+    return dir;
+  };
+  const dead = owned('file-lock-dead', spawnSync(process.execPath, ['-e', '']).pid);
+  const live = owned('file-lock-live', process.pid);
+  try {
+    await serve();
+    expect([existsSync(dead), existsSync(live)]).toEqual([false, true]);
+  } finally {
+    for (const dir of [dead, live]) rmSync(dir, { recursive: true, force: true });
+  }
 });

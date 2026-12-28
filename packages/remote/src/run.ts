@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { rm } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import {
@@ -19,15 +19,14 @@ import { exportExtension, startInOrder } from './extension/index.ts';
 import { Peer } from './peer.ts';
 import { expose, readAhead } from './operations.ts';
 import { unpackOptions } from './options.ts';
-import { buildPath, scratch, sessionFiles } from './uploads.ts';
+import { buildPath, copyTree, scratch, sessionFiles } from './uploads.ts';
 import type { Cache } from './cache.ts';
 import { Parts } from './parts.ts';
 import { Log, type Urgency } from './log.ts';
-import { failure, encode, type Batch, type Command, type Frame } from './wire.ts';
+import { blobBytes, failure, encode, requestBytes, type Batch, type Command, type Frame } from './wire.ts';
 
 const operationScope = new AsyncLocalStorage<string>();
 const receiveBytes = 8 * 1024 ** 3;
-export const requestBytes = 16 * 1024 * 1024;
 const settleMs = 5000;
 const disposeMs = 10_000;
 
@@ -86,7 +85,7 @@ export class Run {
   capacity = 0;
   private provisioned?: EngineProvisionResult<unknown>;
   private build?: { name: string; digest: string; path: string };
-  private extraction: Promise<string> | undefined;
+  private extraction: Promise<string | undefined> | undefined;
   private closing?: Promise<void>;
   private readonly parts: Parts;
   private readonly consumed = new Map<string, Command>();
@@ -174,7 +173,8 @@ export class Run {
       const event: EngineEvent = { type: 'notice', message: 'Remote event encoding failed' };
       line = this.envelope({ kind: 'event', id: frame.id, event });
     }
-    if (!this.log.push(line, urgency, frame.kind === 'event' || frame.kind === 'timing')) this.overflow();
+    const droppable = frame.kind === 'timing' || (frame.kind === 'event' && frame.event.type !== 'error');
+    if (!this.log.push(line, urgency, droppable)) this.overflow();
   }
 
   private answer(id: string, frame: Frame) {
@@ -251,7 +251,7 @@ export class Run {
   async command(sent: string, parse: (bytes: Buffer<ArrayBuffer>) => Command): Promise<Command> {
     try {
       const body = await this.parts.open(sent);
-      if (body.bytes > requestBytes) {
+      if (body.bytes > requestBytes + blobBytes) {
         await this.parts.drop(body.id);
         throw new Error('Remote request exceeds 16 MiB');
       }
@@ -340,18 +340,32 @@ export class Run {
     }
   }
 
-  private publish(name: string, digest: string, path: string) {
-    if (name !== buildPath(this.appPath) || basename(path) !== name.split('/').at(-1)) throw new Error('Mismatched app upload');
-    this.engine = this.withBuild(path);
-    this.build = { name, digest, path };
-    return path;
+  private publish(name: string, digest: string, find: (signal: AbortSignal) => Promise<string | undefined>) {
+    this.admit();
+    const { signal } = this.lifetime;
+    const task = (async () => {
+      const kept = await find(signal);
+      if (kept === undefined) return undefined;
+      const leaf = basename(kept);
+      if (name !== buildPath(this.appPath) || leaf !== name.split('/').at(-1)) throw new Error('Mismatched app upload');
+      const path = join(await mkdtemp(join(await this.root, 'build-')), leaf);
+      await copyTree(kept, path, signal);
+      this.engine = this.withBuild(path);
+      this.build = { name, digest, path };
+      return path;
+    })().finally(() => {
+      this.extraction = undefined;
+      this.work.delete(task);
+    });
+    this.extraction = task;
+    this.work.add(task);
+    return task;
   }
 
-  haveBuild(digest: string, name: string) {
+  async haveBuild(digest: string, name: string) {
+    await this.extraction?.catch(() => {});
     if (this.build?.digest === digest && this.build.name === name) return this.build.path;
-    this.admit();
-    const path = this.cache.acquire(digest, this);
-    return path === undefined ? undefined : this.publish(name, digest, path);
+    return this.publish(name, digest, () => this.cache.acquire(digest, this));
   }
 
   upload(source: IncomingMessage, sent: string | undefined, digest: string, name: string) {
@@ -361,17 +375,9 @@ export class Run {
         source.resume();
         return;
       }
-      this.admit();
-      const { signal } = this.lifetime;
-      const task = this.incoming(source, sent, signal, (chunks) => this.cache.store(digest, this, chunks, signal));
-      this.extraction = task;
-      this.work.add(task);
-      try {
-        this.publish(name, digest, await task);
-      } finally {
-        this.extraction = undefined;
-        this.work.delete(task);
-      }
+      await this.publish(name, digest, (signal) =>
+        this.incoming(source, sent, signal, (chunks) => this.cache.store(digest, this, chunks, signal)),
+      );
     });
   }
 

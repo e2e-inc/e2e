@@ -273,20 +273,19 @@ export class HostExtension {
     const members: Record<string, Wire> = {};
     for (const key of Object.keys(object)) {
       const descriptor = Object.getOwnPropertyDescriptor(object, key)!;
-      this.peer.own(descriptor.value, object);
-      defineField(members, key, this.shapeMember(descriptor, `${name}.${key}`, path));
+      defineField(members, key, this.shapeMember(descriptor, `${name}.${key}`, path, object));
     }
     path.delete(object);
     const held = Object.getOwnPropertySymbols(object).map((symbol) => Symbol.keyFor(symbol)).filter((key) => key !== undefined);
     return { $t: 'shape', members, ...(held.length === 0 ? {} : { held }) };
   }
 
-  private shapeMember(descriptor: PropertyDescriptor, member: string, path: Set<object>): Wire {
+  private shapeMember(descriptor: PropertyDescriptor, member: string, path: Set<object>, owner: object): Wire {
     if (descriptor.get !== undefined || descriptor.set !== undefined) return { $t: 'data' };
     const value: unknown = descriptor.value;
     if (typeof value === 'function') {
       this.place(value, member);
-      return this.peer.encode(value, member);
+      return this.peer.encode(value, member, owner);
     }
     if (isPlainObject(descriptor.value)) return this.shape(descriptor.value, member, path);
     return { $t: 'data' };

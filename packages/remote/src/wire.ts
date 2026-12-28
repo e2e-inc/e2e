@@ -11,6 +11,7 @@ import {
   isTimeoutReason,
   type Engine,
 } from '@e2e-dev/core/engine';
+import { createHmac } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
@@ -27,6 +28,8 @@ export const partsHeader = 'x-e2e-parts';
 export const digestHeader = 'x-e2e-digest';
 export const buildHeader = 'x-e2e-build';
 export const partBytes = 512 * 1024;
+export const requestBytes = 16 * 1024 * 1024;
+export const blobBytes = 64 * 1024 * 1024;
 
 export function packages() {
   return {
@@ -58,16 +61,20 @@ export function bearer(token: string) {
   return 'Bearer ' + token;
 }
 
+export function secretProofs(engine: Engine, token: string): { name: string; proof: string }[] {
+  return (engine.redactions?.() ?? []).flatMap(({ name, values }) =>
+    values.map((value) => ({ name, proof: createHmac('sha256', token).update(value).digest('hex') })),
+  );
+}
+
 export function failure(reason: unknown) {
   if (reason instanceof Error && (reason.name === 'EngineError' || isE2EError(reason))) return reason;
   if (isTimeoutReason(reason)) return new EngineError('OPERATION_TIMEOUT', 'Timed out', { retryable: false });
   return reason instanceof Error ? reason : new Error(String(reason));
 }
 
-const UNSAFE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
-
 export function isUnsafeKey(key: string): boolean {
-  return UNSAFE_KEYS.has(key);
+  return key === '__proto__';
 }
 
 function record(entries: readonly (readonly [string, unknown])[]): Record<string, unknown> {
@@ -167,6 +174,7 @@ function named(name: string, code: string | undefined, message: string, cause: u
 function pack(value: unknown, token: string, register?: (blob: Blob) => string): unknown {
   if (value === undefined) return { $: 'undefined' };
   if (typeof value === 'number' && !Number.isFinite(value)) return { $: 'number', value: String(value) };
+  if (typeof value === 'bigint') return { $: 'bigint', value: String(value) };
   if (!value || typeof value !== 'object') return value;
   if (isSecret(value)) throw new ConfigurationError('POLICY_DENIED', 'a secret cannot be sent to a remote host');
   if (value instanceof Blob) {
@@ -176,6 +184,11 @@ function pack(value: unknown, token: string, register?: (blob: Blob) => string):
   if (value instanceof Uint8Array) return { $: 'bytes', bytes: Buffer.from(value).toString('base64') };
   if (value instanceof Error) return { $: 'error', ...errorFields(value, (text) => text.replaceAll(token, '[redacted]')) };
   if (Array.isArray(value)) return value.map((item) => pack(item, token, register));
+  if (value instanceof Date) return { $: 'date', value: Number.isNaN(value.getTime()) ? null : value.getTime() };
+  if (value instanceof RegExp) return { $: 'regexp', source: value.source, flags: value.flags };
+  if (value instanceof URL) return { $: 'url', href: value.href };
+  if (value instanceof Map) return { $: 'map', entries: [...value].map((entry) => pack(entry, token, register)) };
+  if (value instanceof Set) return { $: 'set', values: [...value].map((item) => pack(item, token, register)) };
   const entries = Object.entries(value).map(([key, item]) => [key, pack(item, token, register)]);
   return Object.hasOwn(value, '$') ? { $: 'entries', entries } : Object.fromEntries(entries);
 }
@@ -193,6 +206,18 @@ function unpack(value: unknown, binary?: (id: string, type: string, size: number
       return undefined;
     case 'number':
       return Number(item.value);
+    case 'bigint':
+      return BigInt(String(item.value));
+    case 'date':
+      return new Date(item.value === null ? Number.NaN : Number(item.value));
+    case 'regexp':
+      return new RegExp(String(item.source), String(item.flags));
+    case 'url':
+      return new URL(String(item.href));
+    case 'map':
+      return new Map((item.entries as unknown[]).map((entry) => unpack(entry, binary) as [unknown, unknown]));
+    case 'set':
+      return new Set((item.values as unknown[]).map((entry) => unpack(entry, binary)));
     case 'blob':
       if (!binary) throw new Error('Unexpected remote binary');
       return binary(String(item.id), String(item.type), Number(item.size));
@@ -233,6 +258,7 @@ export interface Batch {
 
 export interface Ready {
   at: number;
+  hostId: string;
   host: Hello;
   leaseMs: number;
   holdMs: number;
@@ -243,6 +269,9 @@ export interface Ticket {
   index: number;
   route: string;
   run?: string;
+  readonly retryMs?: number;
+  readonly silentMs?: number;
+  readonly lost?: string | undefined;
 }
 
 export interface Command {

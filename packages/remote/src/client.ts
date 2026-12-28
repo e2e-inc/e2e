@@ -24,7 +24,9 @@ import {
   leaseHeader,
   maxHoldMs,
   openMs,
+  blobBytes,
   partBytes,
+  requestBytes,
   partsHeader,
   digestHeader,
   buildHeader,
@@ -36,6 +38,7 @@ import {
   encode,
   failure,
   hello,
+  secretProofs,
   type Batch,
   type Command,
   type Frame,
@@ -65,6 +68,10 @@ function sendable<T extends { overrides?: object | undefined; services?: object 
   };
 }
 
+function runDevice({ device = process.env['E2E_DEVICE'] }: { device?: string | undefined }) {
+  return device === undefined ? {} : { device };
+}
+
 function bounded(signal: AbortSignal, timeoutMs?: number) {
   if (timeoutMs === undefined) return signal;
   const ms = Math.max(0, Math.min(2147483647, Math.ceil(timeoutMs)));
@@ -76,10 +83,9 @@ class TransferError extends Error {}
 
 class Interrupted extends Error {}
 
-export class Unavailable extends Interrupted {}
+class Unavailable extends Interrupted {}
 
 const maxAnswerBytes = 64 * 1024 * 1024;
-const maxMemoryBlobBytes = 64 * 1024 * 1024;
 const maxBacklogBytes = 32 * 1024 * 1024;
 
 const partsAtOnce = 4;
@@ -253,9 +259,9 @@ export class Transport {
   }
 
   async download(lease: Lease, id: string, file: string | undefined, type: string, size: number, signal?: AbortSignal) {
-    if (!file && !(size <= maxMemoryBlobBytes)) {
+    if (!file && !(size <= blobBytes)) {
       throw this.issue(
-        `sent ${mebibytes(size)} of saved storage, and the runner holds at most ${mebibytes(maxMemoryBlobBytes)} of it in memory`,
+        `sent ${mebibytes(size)} of saved storage, and the runner holds at most ${mebibytes(blobBytes)} of it in memory`,
       );
     }
     const res = await this.binary(lease, id, signal);
@@ -281,6 +287,10 @@ export class Transport {
     return openAsBlob(file, { type });
   }
 
+  proofs(engine: Engine) {
+    return secretProofs(engine, this.token).map(({ proof }) => proof);
+  }
+
   body(data: unknown): Body {
     const attachments: Blob[] = [];
     let offset = 0;
@@ -290,9 +300,10 @@ export class Transport {
       offset += blob.size;
       return String(start);
     });
-    const size = Buffer.byteLength(text) + offset;
-    if (size > 16 * 1024 * 1024) throw new Error('Remote request exceeds 16 MiB');
-    return { text, attachments, size };
+    const length = Buffer.byteLength(text);
+    if (length > requestBytes) throw new Error('Remote request exceeds 16 MiB');
+    if (offset > blobBytes) throw new Error(`Remote request holds ${mebibytes(offset)} of saved storage, and a host accepts at most ${mebibytes(blobBytes)}`);
+    return { text, attachments, size: length + offset };
   }
 
   async exchange(
@@ -399,6 +410,7 @@ function head(line: string | undefined): Batch {
 export class Client {
   private readonly id = randomUUID();
   private route: string = this.id;
+  private hostId = '';
   private readonly lifetime = new AbortController();
   private readonly peers = new Map<string, Peer>();
   private readonly calls = new Map<string, Listener>();
@@ -474,19 +486,22 @@ export class Client {
 
   async open(
     signal: AbortSignal,
-    { route, ...membership }: { runId: string; owner?: string | undefined; route?: string | undefined; options: unknown },
+    { ticket, ...membership }: { runId: string; ticket?: Ticket | undefined; options: unknown },
   ) {
-    this.run = membership.owner ?? this.id;
+    const route = ticket?.route;
+    this.run = ticket?.owner ?? this.id;
+    if (ticket?.retryMs !== undefined) this.link.retryMs = ticket.retryMs;
     try {
       this.link.join(this, this.run);
+      if (ticket?.lost !== undefined) throw this.lose(new ConnectionError(ticket.lost));
     } catch (error) {
       this.stop();
       throw error;
     }
-    const opening = bounded(signal, route === undefined ? openMs : this.link.retryMs);
+    const opening = bounded(signal, route === undefined ? openMs : this.link.retryMs - (ticket?.silentMs ?? 0));
     this.route = route ?? membership.runId;
     try {
-      await raceAbort(() => this.handshake(opening, membership, route !== undefined), opening, 'Opening remote connection');
+      await raceAbort(() => this.handshake(opening, { ...membership, owner: ticket?.owner }, route !== undefined), opening, 'Opening remote connection');
     } catch (error) {
       if (route !== undefined && !signal.aborted) {
         if (opening.aborted) throw this.lose(this.silent(this.link.retryMs));
@@ -537,7 +552,7 @@ export class Client {
   }
 
   private async handshake(signal: AbortSignal, membership: object, known: boolean) {
-    const data = { ...hello(this.engine), ...membership, id: this.id };
+    const data = { ...hello(this.engine), ...membership, id: this.id, secrets: this.http.proofs(this.engine) };
     this.opened = true;
     const ready = await this.http.ask<Ready>('/run', data, this.lease, {
       signal,
@@ -545,6 +560,7 @@ export class Client {
         known || (cause.cause as NodeJS.ErrnoException | undefined)?.code === 'ECONNRESET' || (cause instanceof Unavailable && failures < 5),
     });
     check(this.engine, ready.host, true);
+    this.hostId = ready.hostId;
     this.sync(ready.at);
     this.leaseMs = ready.leaseMs;
     this.holdMs = ready.holdMs;
@@ -972,8 +988,14 @@ export class Client {
     }
   }
 
-  async provision(input: EngineProvisionOptions) {
-    const { onEvent, signal, projectRoot: _projectRoot, ...options } = input;
+  private ownReservations(ids: readonly string[]) {
+    const prefix = this.hostId + '/';
+    return ids.filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length));
+  }
+
+  async provision({ run, ...input }: EngineProvisionOptions & { run: string }) {
+    const { onEvent, signal, projectRoot: _projectRoot, reservedResources, ...asked } = input;
+    const options = { ...asked, ...runDevice(input), ...(reservedResources && { reservedResources: this.ownReservations(reservedResources) }) };
     await this.upload(input);
     const id = randomUUID();
     this.events.set(id, {
@@ -983,16 +1005,40 @@ export class Client {
     });
     const result = await this.call<EngineProvisionResult<number>>('/provision', { id, options: sendable(options) }, signal);
     const count = result.resources?.length ?? Math.min(input.demand, result.limit ?? input.demand);
-    const resources: Ticket[] = Array.from({ length: count }, (_, index) => ({ owner: this.id, index, route: this.route }));
-    return { ...result, resources };
+    const now = {
+      retryMs: () => this.retryMs,
+      silentMs: () => (this.closed.aborted ? 0 : Math.max(0, performance.now() - this.heard - this.holdMs)),
+      lost: () => this.reason?.message,
+    };
+    const resources: Ticket[] = Array.from({ length: count }, (_, index) => ({
+      owner: this.id,
+      index,
+      route: this.route,
+      run,
+      get retryMs() {
+        return now.retryMs();
+      },
+      get silentMs() {
+        return now.silentMs();
+      },
+      get lost() {
+        return now.lost();
+      },
+    }));
+    return {
+      ...result,
+      ...(result.reservedResources && { reservedResources: result.reservedResources.map((held) => `${this.hostId}/${held}`) }),
+      resources,
+    };
   }
 
   async start(input: EngineStartOptions<unknown>, index?: number): Promise<EngineRuntime> {
-    const { onEvent, signal, projectRoot: _projectRoot, getReservedResources, ...options } = input;
+    const { onEvent, signal, projectRoot: _projectRoot, getReservedResources, ...asked } = input;
+    const options = { ...asked, ...runDevice(input) };
     if (index === undefined) await this.upload(input);
     const id = randomUUID();
     if (getReservedResources) {
-      this.callbacks.handle(id, async (_, ctx) => [...(await getReservedResources(ctx.signal))]);
+      this.callbacks.handle(id, async (_, ctx) => this.ownReservations(await getReservedResources(ctx.signal)));
     }
     this.events.set(id, {
       onEvent: (event) => {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineEngine, type Engine, type EngineDoctorCheck, type EngineExtension, type EngineService } from '@e2e-dev/core/engine';
-import { Client, Link, Transport, Unavailable } from './client.ts';
+import { Client, Link, Transport } from './client.ts';
 import { appPathOf, packOptions } from './options.ts';
 import { check, hello, type Ticket } from './wire.ts';
 
@@ -73,7 +73,7 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
           host: ReturnType<typeof hello>;
           checks: EngineDoctorCheck[];
           notices: string[];
-        }>('/doctor', { ...hello(engine), id, headed, options: sent, sendsBuild: build !== undefined }, { id, route: id }, { signal, again: (cause, failures) => cause instanceof Unavailable && failures < 5 });
+        }>('/doctor', { ...hello(engine), id, headed, options: sent, sendsBuild: build !== undefined, secrets: http.proofs(engine) }, { id, route: id }, { signal, again: (_, failures) => failures < 5 });
         check(engine, reply.host, true);
         for (const message of reply.notices) onEvent({ type: 'notice', message });
         return [{ id: 'remote', status: 'pass' }, ...here, ...reply.checks];
@@ -86,10 +86,8 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
       const run = sharedRun();
       await client.open(input.signal, { runId: run, options: sent });
       try {
-        const resources = await client.provision(input);
         return {
-          ...resources,
-          resources: resources.resources.map((ticket) => ({ ...ticket, run })),
+          ...(await client.provision({ ...input, run })),
           async dispose(cleanup) {
             await client.release(cleanup);
           },
@@ -102,7 +100,7 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
     async start(input) {
       const client = new Client(http, engine, build, link);
       const ticket = input.resource;
-      await client.open(input.signal, { runId: sharedRun(ticket?.run), owner: ticket?.owner, route: ticket?.route, options: sent });
+      await client.open(input.signal, { runId: sharedRun(ticket?.run), ticket, options: sent });
       try {
         return await client.start(input, ticket?.index);
       } catch (error) {

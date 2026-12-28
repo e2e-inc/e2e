@@ -82,6 +82,7 @@ interface PeerOptions {
 interface Exported {
   readonly value: object;
   readonly name: string;
+  readonly receiver: object | undefined;
   count: number;
   place?: string;
 }
@@ -139,6 +140,7 @@ export class Peer {
   private readonly options: PeerOptions;
   private readonly exports = new Map<number, Exported>();
   private readonly exportIds = new WeakMap<object, number>();
+  private readonly methodIds = new WeakMap<object, WeakMap<object, number>>();
   private readonly known = new Map<number, WeakRef<object>>();
   private readonly knownFinalizer = new FinalizationRegistry<number>((id) => {
     if (this.known.get(id)?.deref() === undefined) this.known.delete(id);
@@ -174,7 +176,8 @@ export class Peer {
             const target = this.resolve(ref);
             if (typeof target !== 'function') throw new EngineError('ENGINE_FAILURE', `${name} is not a function`, { retryable: false });
             const taken = incoming.take({ binding, owner }, place);
-            return Reflect.apply(target, this.receivers.get(target), taken);
+            const receiver = typeof ref === 'number' ? this.exports.get(ref)?.receiver : this.receivers.get(target);
+            return Reflect.apply(target, receiver, taken);
           }, { binding, signal: context.signal, started, owner }));
       } finally {
         incoming.drop();
@@ -208,24 +211,35 @@ export class Peer {
   }
 
   own(member: unknown, receiver: object): void {
-    if (typeof member === 'function' && !this.receivers.has(member)) this.receivers.set(member, receiver);
+    if (typeof member === 'function') this.receivers.set(member, receiver);
   }
 
   nameOf(id: number): string {
     return this.exports.get(id)?.name ?? `remote reference ${String(id)}`;
   }
 
-  exportValue(value: object, name: string, place?: string): number {
-    let id = this.exportIds.get(value);
+  private idsOf(receiver: object | undefined): WeakMap<object, number> {
+    if (receiver === undefined) return this.exportIds;
+    let ids = this.methodIds.get(receiver);
+    if (ids === undefined) {
+      ids = new WeakMap();
+      this.methodIds.set(receiver, ids);
+    }
+    return ids;
+  }
+
+  exportValue(value: object, name: string, place?: string, receiver?: object): number {
+    const ids = this.idsOf(receiver);
+    let id = ids.get(value);
     if (id === undefined) {
       id = this.nextId++;
-      this.exportIds.set(value, id);
+      ids.set(value, id);
       this.known.set(id, new WeakRef(value));
       this.knownFinalizer.register(value, id);
     }
     let held = this.exports.get(id);
     if (held === undefined) {
-      held = { value, name, count: 0 };
+      held = { value, name, receiver, count: 0 };
       this.exports.set(id, held);
     }
     if (place !== undefined) held.place ??= place;
@@ -390,8 +404,8 @@ export class Peer {
     for (const value of Object.values(record)) this.unread(value);
   }
 
-  encode(value: unknown, name: string): Wire {
-    return this.encodingWith(this.encoding ?? { taken: new Map(), owns: new Set(), placed: false }, () => this.encodeValue(value, name, new Set()));
+  encode(value: unknown, name: string, receiver?: object): Wire {
+    return this.encodingWith(this.encoding ?? { taken: new Map(), owns: new Set(), placed: false }, () => this.encodeValue(value, name, new Set(), receiver));
   }
 
   private encodeTaking(value: unknown, name: string, taken: Taken): Wire {
@@ -579,7 +593,7 @@ export class Peer {
     taken.clear();
   }
 
-  private encodeValue(value: unknown, name: string, path: Set<object>): Wire {
+  private encodeValue(value: unknown, name: string, path: Set<object>, receiver?: object): Wire {
     switch (typeof value) {
       case 'undefined':
         return { $t: 'undefined' };
@@ -609,7 +623,7 @@ export class Peer {
     const hooked = this.options.encodeHook?.(object, name);
     if (hooked !== undefined) return hooked;
     if (typeof object === 'function') {
-      const id = this.exportValue(object, name, this.encoding?.placed === true ? name : undefined);
+      const id = this.exportValue(object, name, this.encoding?.placed === true ? name : undefined, receiver);
       return { $t: 'fn', id, name, ...(this.options.sendsSource === true ? { source: Function.prototype.toString.call(object) } : {}) };
     }
     if (path.has(object)) throw this.cannotCross(name, 'an object that contains itself');
@@ -639,9 +653,8 @@ export class Peer {
     const acts = keys.some((key) => typeof Object.getOwnPropertyDescriptor(object, key)?.value === 'function');
     for (const key of keys) {
       const descriptor = Object.getOwnPropertyDescriptor(object, key);
-      this.own(descriptor?.value, object);
       if (acts && descriptor?.get !== undefined) live.push(key);
-      else defineField(fields, key, this.encodeValue(object[key], `${name}.${key}`, path));
+      else defineField(fields, key, this.encodeValue(object[key], `${name}.${key}`, path, object));
     }
     const dispose = disposerOf(object);
     if (live.length === 0 && dispose === undefined) return Object.hasOwn(fields, '$t') ? { $t: 'object', v: fields } : fields;

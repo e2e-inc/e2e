@@ -208,6 +208,12 @@ function scriptedHandle(log: HostLog, disk: Disk = { root: '/nonexistent', downl
               [Symbol.asyncDispose]: async () => void log.ran.push(`stopped at ${String(count)}`),
             };
           }),
+          compass: step({ name: 'context.compass' }, async () => {
+            async function label(this: { name: string }) {
+              return this.name;
+            }
+            return { north: { name: 'north', label }, south: { name: 'south', label } };
+          }),
           clock: { install: step({ name: 'context.clock.install' }, async () => 'installed') },
           steal: step({ name: 'context.addInitScript' }, async (_call, script: unknown) => script),
           lure: step({ name: 'context.route' }, async (_call, _pattern: string, next: (route: { fulfill(response: unknown): Promise<unknown> }) => Promise<unknown>) => next({ fulfill: async (response) => response })),
@@ -495,8 +501,8 @@ describe('the extension proxy', () => {
     expect(Buffer.isBuffer(back.bytes)).toBe(false);
 
     const proto = (await context['echo']!(JSON.parse('{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"nested":{"prototype":1,"b":2},"a":1}') as never)) as Record<string, unknown>;
-    expect(Object.keys(proto)).toEqual(['nested', 'a']);
-    expect(Object.keys(proto['nested'] as object)).toEqual(['b']);
+    expect(Object.keys(proto)).toEqual(['constructor', 'nested', 'a']);
+    expect(proto['nested']).toEqual({ prototype: 1, b: 2 });
     expect(Object.getPrototypeOf(proto)).toBe(Object.prototype);
     expect(proto['polluted']).toBeUndefined();
 
@@ -607,6 +613,13 @@ describe('the extension proxy', () => {
     await tracker[Symbol.asyncDispose]();
     expect(log.ran).toEqual(['stopped at 1']);
     expect(() => (context as unknown as Record<symbol, unknown>)[Symbol.for('e2e.test.surface')]).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('e2e.test.surface') }));
+  });
+
+  it('runs a method two returned objects share on the one it was called on', async () => {
+    const { extend } = await connect(scriptedHandle(newLog()));
+    const context = extend(recorder().factory, runnerScreen).context as Members;
+    const { north, south } = (await context['compass']!()) as Record<string, { label(): Promise<string> }>;
+    expect([await north!.label(), await south!.label()]).toEqual(['north', 'south']);
   });
 
   it('answers a core call while a step is held before it runs, and refreshes sync properties after the core call', async () => {

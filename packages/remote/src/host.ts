@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { once } from 'node:events';
 import { ConfigurationError, type Engine } from '@e2e-dev/core/engine';
-import { Quota, requestBytes, Run } from './run.ts';
+import { Quota, Run } from './run.ts';
 import { appPathOf, unpackOptions, withAppPath } from './options.ts';
 import { sweep } from './uploads.ts';
 import { Cache } from './cache.ts';
@@ -22,6 +22,8 @@ import {
   bearer,
   check,
   hello,
+  requestBytes,
+  secretProofs,
   decode,
   encode,
   failure,
@@ -131,7 +133,37 @@ export async function serveEngine({
   let active: string | undefined;
   let closed = false;
 
-  const doctors = new Map<string, Promise<unknown>>();
+  const hostId = randomUUID();
+
+  interface Checkup {
+    readonly value: Promise<unknown>;
+    readonly gone: AbortController;
+    waiting: number;
+    timer?: NodeJS.Timeout;
+  }
+  const doctors = new Map<string, Checkup>();
+
+  function attend(checkup: Checkup, left: AbortSignal) {
+    checkup.waiting += 1;
+    clearTimeout(checkup.timer);
+    const leave = () => {
+      checkup.waiting -= 1;
+      if (checkup.waiting === 0) checkup.timer = setTimeout(() => checkup.gone.abort(), holdMs).unref();
+    };
+    if (left.aborted) leave();
+    else left.addEventListener('abort', leave, { once: true });
+    return checkup.value;
+  }
+
+  function vouch(engine: Engine, secrets: readonly string[] | undefined) {
+    const unknown = secretProofs(engine, token).find(({ proof }) => !secrets?.includes(proof));
+    if (unknown === undefined) return;
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `The host's engine has a secret the runner does not know, ${unknown.name}, so the runner could not redact it. Give remote() the same value in its options`,
+    );
+  }
+
   async function release(run: Run, timeoutMs?: number) {
     const budget =
       timeoutMs !== undefined && Number.isFinite(timeoutMs)
@@ -207,12 +239,13 @@ export async function serveEngine({
       options?: unknown;
       headed: boolean;
       sendsBuild?: boolean;
+      secrets?: readonly string[];
     };
     const unpack = () => (client.options === undefined ? undefined : unpackOptions(client.options));
     const busy = () => new Refusal(409, 'Remote host busy with another run');
     if (path === '/doctor') {
       const key = typeof client.id === 'string' ? client.id : undefined;
-      const examine = async () => {
+      const examine = async (gone: AbortSignal) => {
         if (active !== undefined) throw busy();
         const options = unpack();
         const notices: string[] = [];
@@ -228,36 +261,39 @@ export async function serveEngine({
         if (!engine) {
           const named = create(options);
           check(named, client);
+          vouch(named, client.secrets);
           return { host: hello(named), checks: [], notices };
         }
         check(engine, client);
+        vouch(engine, client.secrets);
         const checks =
           (await engine.doctor?.({
             headed: client.headed,
             projectRoot,
-            signal: left,
+            signal: gone,
             onEvent: (event) => notices.push(event.message),
           })) ?? [];
         return { host: hello(engine), checks, notices };
       };
-      let value = key === undefined ? undefined : doctors.get(key);
-      if (!value) {
-        value = examine();
+      let checkup = key === undefined ? undefined : doctors.get(key);
+      if (!checkup) {
+        const gone = new AbortController();
+        checkup = { value: examine(gone.signal), gone, waiting: 0 };
         if (key !== undefined) {
-          doctors.set(key, value);
-          value.catch(() => doctors.delete(key));
+          doctors.set(key, checkup);
+          checkup.value.catch(() => doctors.delete(key));
           for (const old of doctors.keys()) {
             if (doctors.size <= 16) break;
             doctors.delete(old);
           }
         }
       }
-      res.end(encode({ value: await value }, token));
+      res.end(encode({ value: await attend(checkup, left) }, token));
       return;
     }
     const owner = client.owner && connections.get(client.owner);
     const known = typeof client.id === 'string' ? connections.get(client.id) : undefined;
-    const ready = (engine: Engine): Ready => ({ at: Date.now(), host: hello(engine), leaseMs, holdMs });
+    const ready = (engine: Engine): Ready => ({ at: Date.now(), hostId, host: hello(engine), leaseMs, holdMs });
     if (known && !known.releasing) {
       check(known.engine, client);
       res.end(encode({ value: ready(known.engine) }, token));
@@ -271,6 +307,7 @@ export async function serveEngine({
     const options = unpack();
     const engine = (owner || known || undefined)?.engine ?? create(options);
     check(engine, client);
+    vouch(engine, client.secrets);
     if (typeof client.id !== 'string' || !/^[\w-]{16,64}$/.test(client.id)) throw new Error('Invalid lease id');
     const run = new Run(client.id, engine, owner || undefined, token, projectRoot, () => expire(run), cache, quota, appPathOf(options), (built) => create(withAppPath(options, built)), (held) => release(held));
     active ??= client.runId ?? run.id;
@@ -373,7 +410,7 @@ export async function serveEngine({
     const have = /^\/have\/(?:upload|files\/([^/]+))$/.exec(path);
     if (have) {
       if (req.method !== 'POST') throw new Error('Invalid remote method');
-      const held = have[1] === undefined ? run.haveBuild(claimed, build()) : run.haveFile(have[1], claimed);
+      const held = have[1] === undefined ? await run.haveBuild(claimed, build()) : await run.haveFile(have[1], claimed);
       res.end(encode({ path: held }, token));
       return;
     }

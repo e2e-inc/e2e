@@ -1,9 +1,9 @@
-import { lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
-import { createReadStream, rmSync } from 'node:fs';
+import { copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { constants, createReadStream, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { connect, createServer } from 'node:net';
 import { once } from 'node:events';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TestError } from '@e2e-dev/core/engine';
 import type { SessionFiles } from './channel.ts';
@@ -16,6 +16,17 @@ function lockAddress(dir: string) {
   return process.platform === 'win32' ? '\\\\.\\pipe\\' + basename(dir) : join(dir, 'lock');
 }
 
+function processState(lock: string): 'live' | 'dead' | 'unknown' {
+  const [, pid, machine] = /^(\d+) (.+)$/.exec(lock) ?? [];
+  if (pid === undefined || machine !== hostname()) return 'unknown';
+  try {
+    process.kill(Number(pid), 0);
+    return 'live';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'dead' : 'live';
+  }
+}
+
 async function ownerState(dir: string): Promise<'live' | 'dead' | 'unknown'> {
   const info = await lstat(dir).catch(() => undefined);
   if (!info?.isDirectory()) return 'unknown';
@@ -23,7 +34,7 @@ async function ownerState(dir: string): Promise<'live' | 'dead' | 'unknown'> {
   if (process.platform !== 'win32') {
     const lock = await lstat(lockAddress(dir)).catch(() => undefined);
     if (!lock) return young ? 'unknown' : 'dead';
-    if (!lock.isSocket()) return 'unknown';
+    if (!lock.isSocket()) return processState(await readFile(lockAddress(dir), 'utf8').catch(() => ''));
   }
   const code = await new Promise<string | undefined>((done) => {
     const socket = connect(lockAddress(dir));
@@ -56,7 +67,7 @@ async function claim() {
   } catch {
     if (process.platform !== 'win32') {
       await rm(lockAddress(dir), { force: true });
-      await writeFile(lockAddress(dir), '');
+      await writeFile(lockAddress(dir), `${process.pid} ${hostname()}`);
     }
   }
   process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
@@ -73,28 +84,23 @@ export async function scratch(kind = 'run-') {
   return mkdtemp(join(await home, kind));
 }
 
-function safe(name: string) {
-  if (
-    typeof name !== 'string' ||
-    name.split('/').some((part) => !part || part === '.' || part === '..' || /[\\:\0]|[. ]$/.test(part))
-  ) {
-    throw new Error('Unsafe upload path');
+function safe(name: string, windows = false) {
+  if (name.split('/').some((part) => !part || part === '.' || part === '..' || part.includes('\0'))) {
+    throw new Error(`Unsafe upload path ${JSON.stringify(name)}`);
+  }
+  if (windows && name.split('/').some((part) => /[\\:]|[. ]$/.test(part))) {
+    throw new Error(`Windows cannot hold a file named ${JSON.stringify(name)}`);
   }
   return name;
 }
 
 export function buildPath(path: string | undefined) {
   if (path === undefined) return undefined;
-  const parts = path.split(/[\\/]/);
+  const parts = path.split(/[\\/]/).filter((part) => part !== '' && part !== '.');
   const rooted = isAbsolute(path) || /^[a-zA-Z]:[\\/]|^\\\\/.test(path);
-  const name =
-    rooted || parts.includes('..')
-      ? (parts.findLast((part) => part !== '') ?? '')
-      : parts
-          .join('/')
-          .replace(/^(\.\/)+/, '')
-          .replace(/\/$/, '');
-  return safe(name === '' || name === '.' ? 'app' : name);
+  const last = parts.at(-1);
+  if (last === undefined || last === '..') return 'app';
+  return safe(rooted || parts.includes('..') ? last : parts.join('/'));
 }
 
 function descends(link: string) {
@@ -171,6 +177,7 @@ async function* lines(source: AsyncIterable<Buffer>) {
 }
 
 export async function extract(root: string, source: AsyncIterable<Buffer>, signal: AbortSignal) {
+  const windows = process.platform === 'win32';
   let path: string | undefined;
   let output: Awaited<ReturnType<typeof open>> | undefined;
   const links: Entry[] = [];
@@ -198,7 +205,7 @@ export async function extract(root: string, source: AsyncIterable<Buffer>, signa
         if (typeof header.mode !== 'number') throw new Error('Invalid upload mode');
         entry.mode = header.mode;
       }
-      const name = safe(entry.name);
+      const name = safe(entry.name, windows);
       path ??= name;
       if (name !== path && !name.startsWith(path + '/')) throw new Error('Entry outside uploaded build');
       const file = join(root, name);
@@ -207,7 +214,7 @@ export async function extract(root: string, source: AsyncIterable<Buffer>, signa
         times.set(file, header.mtime / 1000);
       }
       if (entry.link !== undefined) {
-        if (entry.link === '' || isAbsolute(entry.link) || /[\\:\0]/.test(entry.link)) throw new Error('Unsafe upload link');
+        if (entry.link === '' || isAbsolute(entry.link) || (windows ? /[\\:\0]/ : /\0/).test(entry.link)) throw new Error('Unsafe upload link');
         if (name === path || relative(join(root, path), resolve(dirname(file), entry.link)).startsWith('..')) {
           throw new Error('Unsafe upload link');
         }
@@ -246,6 +253,39 @@ export async function extract(root: string, source: AsyncIterable<Buffer>, signa
     await utimes(file, time, time);
   }
   return path;
+}
+
+export async function fingerprint(path: string) {
+  const hash = createHash('sha256');
+  const visit = async (file: string, name: string): Promise<void> => {
+    const info = await lstat(file);
+    if (info.isDirectory()) {
+      hash.update(JSON.stringify([name]));
+      for (const child of (await readdir(file)).toSorted()) await visit(join(file, child), name + '/' + child);
+    } else if (info.isSymbolicLink()) {
+      hash.update(JSON.stringify([name, await readlink(file)]));
+    } else {
+      hash.update(JSON.stringify([name, info.size, info.mtimeMs, info.mode]));
+    }
+  };
+  await visit(path, '');
+  return hash.digest('hex');
+}
+
+export async function copyTree(from: string, to: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const info = await lstat(from);
+  if (info.isSymbolicLink()) {
+    await symlink(await readlink(from), to);
+    return;
+  }
+  if (info.isDirectory()) {
+    await mkdir(to);
+    for (const child of await readdir(from)) await copyTree(join(from, child), join(to, child), signal);
+  } else {
+    await copyFile(from, to, constants.COPYFILE_FICLONE);
+  }
+  await utimes(to, info.mtimeMs / 1000, info.mtimeMs / 1000);
 }
 
 export function sessionFiles(

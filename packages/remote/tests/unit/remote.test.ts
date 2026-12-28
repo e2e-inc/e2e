@@ -762,6 +762,38 @@ it('reports a refused endpoint to doctor and quietly releases a lost host', asyn
   await runtime.dispose({ signal });
 });
 
+it('sends a doctor request again when its connection breaks, and the host checks once', async () => {
+  let checks = 0;
+  const running = new AbortController();
+  const answer = new AbortController();
+  const { options } = await setup(undefined, {
+    async doctor({ signal: gone }) {
+      checks += 1;
+      running.abort();
+      await once(answer.signal, 'abort');
+      return [{ id: 'toolchain', status: gone.aborted ? 'fail' : 'pass' }];
+    },
+  });
+  let requests = 0;
+  const endpoint = await listen((req, res) => {
+    requests += 1;
+    const first = requests === 1;
+    const upstream = request(options.endpoint + req.url, { method: req.method, headers: req.headers }, (response) => {
+      res.writeHead(response.statusCode!, response.headers);
+      response.pipe(res);
+    });
+    upstream.on('error', () => res.destroy());
+    req.pipe(upstream);
+    if (first) running.signal.addEventListener('abort', () => (upstream.destroy(), req.socket.destroy()));
+    else req.on('end', () => answer.abort());
+  });
+  expect(await remote({ ...options, endpoint }).doctor!(input)).toEqual([
+    { id: 'remote', status: 'pass' },
+    { id: 'toolchain', status: 'pass' },
+  ]);
+  expect(checks).toBe(1);
+});
+
 it('does not retry a keyboard mutation after losing its response', async () => {
   let typed = '';
   const { host, start } = await setup(() => ({
@@ -904,7 +936,7 @@ it('stops an in-flight upload and removes its partial copy without closing the s
   }
 });
 
-it('keeps opaque reservations until provision disposal and an uploaded app bundle for later runs', async () => {
+it('keeps opaque reservations and the copy of an uploaded app bundle until provision disposal', async () => {
   const root = await mkdtemp(join(tmpdir(), 'remote-test-'));
   const app = { appPath: 'build/Test.app' };
   const settings = { ...input, projectRoot: root };
@@ -962,21 +994,23 @@ it('keeps opaque reservations until provision disposal and an uploaded app bundl
     expect(notices).toEqual(['reserved', 'started']);
     expect(existsSync(scratch)).toBe(true);
     await lease.dispose!({ signal });
-    expect(existsSync(scratch)).toBe(true);
-    await host.close();
     expect(existsSync(scratch)).toBe(false);
+    await host.close();
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-it('sends a build or a file the host has received only once, and again when its content changes', async () => {
+it('sends a build or a file the host has received only once, gives each run the build as sent, and sends changed content again', async () => {
   const builds: string[] = [];
   const { options } = await setup(
     undefined,
     {
       async start() {
-        builds.push(String(hostAppPath()));
+        const build = String(hostAppPath());
+        builds.push(await readFile(build, 'utf8'));
+        expect(basename(build)).toBe('app.apk');
+        await writeFile(build, 'changed by the app');
         return { launch: async () => ({ dispose: async () => {} }), dispose: async () => {} };
       },
     },
@@ -1001,15 +1035,14 @@ it('sends a build or a file the host has received only once, and again when its 
   try {
     await mkdir(dirname(file));
     await writeFile(file, 'first build');
-    expect(await run()).toBe(builds[0]);
-    expect(basename(builds[0]!)).toBe('app.apk');
-    expect(sent).toEqual(['upload']);
-    expect(await run()).toBe(builds[0]);
+    const first = await run();
+    expect(await run()).toBe(first);
     expect(sent).toEqual(['upload']);
     await writeFile(file, 'second build, of another size');
     expect(await readFile(await run(), 'utf8')).toBe('second build, of another size');
     expect(sent).toEqual(['upload', 'upload']);
-    expect(await readFile(builds[0]!, 'utf8')).toBe('first build');
+    expect(await readFile(first, 'utf8')).toBe('first build');
+    expect(builds).toEqual(['first build', 'first build', 'second build, of another size']);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -1400,6 +1433,159 @@ it('starts no replacement on a ticket whose runtime fails a disposal the replace
   await lease.dispose!({ signal });
 });
 
+it('keeps the reservations of separate hosts apart, and tells each host only its own', async () => {
+  const told: (readonly string[] | undefined)[] = [];
+  const desk: Partial<Engine> = {
+    async provision({ reservedResources }) {
+      told.push(reservedResources);
+      return { resources: ['desk'], reservedResources: ['desktop'] };
+    },
+    async start({ getReservedResources }) {
+      told.push(await getReservedResources?.(signal));
+      return { launch: async () => ({ dispose: async () => {} }), dispose: async () => {} };
+    },
+  };
+  const [one, two] = [await setup(undefined, desk), await setup(undefined, desk)];
+  const first = await one.client.provision!(provision);
+  const second = await two.client.provision!({ ...provision, reservedResources: first.reservedResources! });
+  const held = [...first.reservedResources!, ...second.reservedResources!, 'local'];
+  expect(new Set(held).size).toBe(3);
+  const again = await one.client.provision!({ ...provision, targetName: 'other', reservedResources: held });
+  expect(again.reservedResources).toEqual(first.reservedResources);
+  const runtime = await two.client.start!({ ...input, resource: second.resources![0], getReservedResources: async () => held });
+  expect(told).toEqual([undefined, [], ['desktop'], ['desktop']]);
+  await runtime.dispose({ signal });
+  for (const lease of [first, second, again]) await lease.dispose!({ signal });
+});
+
+it('asks the host for the device E2E_DEVICE names, unless the run names one', async () => {
+  const asked: unknown[] = [];
+  const { client } = await setup(undefined, {
+    async provision({ device }) {
+      asked.push(device);
+      return {};
+    },
+  });
+  vi.stubEnv('E2E_DEVICE', 'from the environment');
+  try {
+    for (const named of [{}, { device: 'from the flag' }]) await (await client.provision!({ ...provision, ...named })).dispose!({ signal });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(asked).toEqual(['from the environment', 'from the flag']);
+});
+
+it('refuses a run whose host holds a secret the runner cannot redact', async () => {
+  const secret = 'only-the-host-knows';
+  const redactions = () => [{ name: 'basicAuth.password', values: [secret] }];
+  const { options } = await setup();
+  const own = options.engine();
+  const host = await serveEngine({ engine: () => ({ ...own, redactions }), token });
+  hosts.push(host);
+  const unaware = remote({ ...options, endpoint: host.endpoint });
+  const refused = (await unaware.start!(input).then(() => undefined, (cause: unknown) => cause)) as Error;
+  expect(refused).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('basicAuth.password') });
+  expect(refused.message).not.toContain(secret);
+  expect(await unaware.doctor!(input)).toMatchObject([{ status: 'fail', message: expect.stringContaining('basicAuth.password') }]);
+  const aware = await remote({ ...options, endpoint: host.endpoint, engine: () => ({ ...own, redactions }) }).start!(input);
+  await aware.dispose({ signal });
+});
+
+it('gives a worker that starts after the host was lost the same error, without another wait', async () => {
+  const { host, client, options } = await setup(undefined, { provision: async () => ({ resources: ['desk', 'desk'] }) }, false, 1500);
+  const lease = await client.provision!({ ...provision, demand: 2 });
+  await host.close();
+  const [ticket, other] = lease.resources as { lost?: string; silentMs: number }[];
+  await vi.waitFor(() => expect(ticket!.lost).toContain('no longer holds this run'), 5000);
+  const late = JSON.parse(JSON.stringify(other)) as unknown;
+  await expect(remote(options).start!({ ...input, resource: late })).rejects.toThrow(ticket!.lost);
+  await lease.dispose!({ signal });
+});
+
+it('delivers an engine failure whatever the log has dropped', async () => {
+  const { options } = await setup(({ onEvent }) => ({
+    async flush() {
+      for (const size of [2 ** 20, 2 ** 14, 2 ** 8]) {
+        for (let sent = 0; sent < 70; sent += 1) onEvent?.({ type: 'console', level: 'info', text: 'x'.repeat(size) });
+      }
+      onEvent?.({ type: 'error', error: new EngineError('NODE_STALE', 'the route handler threw', { retryable: false }) });
+    },
+    async dispose() {},
+  }));
+  const events: EngineEvent[] = [];
+  const handle = await (await remote(options).start!(input)).launch({ signal, onEvent: (event) => events.push(event) });
+  await handle.flush!({ ...call, timeoutMs: 20_000 });
+  expect(events.filter((event) => event.type === 'console').length).toBeLessThan(210);
+  expect(events.find((event) => event.type === 'error')).toMatchObject({ error: { code: 'NODE_STALE' } });
+});
+
+it('restores saved storage larger than the arguments of a call may be', async () => {
+  let kept: Blob | undefined;
+  const { start } = await setup(() => ({
+    storage: {
+      get: async () => ({ data: kept! }),
+      async set({ data }) {
+        kept = data;
+      },
+    },
+    async dispose() {},
+  }));
+  const handle = await (await start()).launch({ signal });
+  const bytes = randomBytes(20 * 1024 * 1024);
+  const patient = { ...call, timeoutMs: 20_000 };
+  await handle.storage!.set({ data: new Blob([bytes]) }, patient);
+  const { data } = await handle.storage!.get(patient);
+  expect(Buffer.from(await data.arrayBuffer()).equals(bytes)).toBe(true);
+  await expect(handle.storage!.set({ data: new Blob([Buffer.alloc(65 * 1024 * 1024)]) }, patient)).rejects.toThrow('at most 64.0 MiB');
+});
+
+it('sends the values a core call takes as they are, and names one that cannot cross', async () => {
+  const opened: unknown[] = [];
+  const { start } = await setup(() => ({
+    async openApp(options) {
+      opened.push(options);
+    },
+    async dispose() {},
+  }));
+  const handle = await (await start()).launch({ signal });
+  const options = { when: new Date(5), match: /a+/gi, seen: new Map([['a', new Set([1n])]]), link: new URL('https://e2e.com/a'), constructor: 'own', prototype: 'own' };
+  await handle.openApp!(options as never, call);
+  expect(opened).toStrictEqual([options]);
+  await expect(handle.openApp!({ nested: { run() {} } } as never, call)).rejects.toMatchObject({
+    code: 'UNSUPPORTED_CAPABILITY',
+    message: expect.stringContaining('openApp(argument 1).nested.run: a function'),
+  });
+});
+
+it('uploads a build at any path that names one, and a file with any name the host can hold', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'runner-'));
+  try {
+    await mkdir(join(root, 'build/e2e'), { recursive: true });
+    await writeFile(join(root, 'build/main'), 'the app');
+    const { options } = await setup(undefined, {}, true);
+    for (const [projectRoot, appPath, name] of [
+      ['build/e2e', '..', 'app'],
+      ['build/e2e', '../', 'app'],
+      ['.', 'build/.', 'build'],
+      ['.', './/build', 'build'],
+      ['build/e2e', '../../build//.', 'build'],
+    ] as const) {
+      const runtime = await remote({ ...options, options: { app: { appPath } } }).start!({ ...input, projectRoot: join(root, projectRoot) });
+      expect(basename(hostAppPath()!)).toBe(name);
+      expect(await readFile(join(hostAppPath()!, 'main'), 'utf8')).toBe('the app');
+      await runtime.dispose({ signal });
+    }
+    if (process.platform === 'win32') return;
+    const plain = await setup();
+    await (await plain.start()).launch({ signal });
+    const log = join(root, 'log-2026-12-28T10:00:00.txt');
+    await writeFile(log, 'a log');
+    expect(basename(await runnerFiles.send(log))).toBe('log-2026-12-28T10:00:00.txt');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('keeps unreserved worker capacity and the hosted limit', async () => {
   const { client } = await setup(undefined, {
     async provision() {
@@ -1539,12 +1725,18 @@ it('creates the hosted engine from the options the runner config gave the factor
   };
   const { options } = await setup(undefined, {}, false, undefined, scripted);
   const script = () => 'runs in the app';
-  const services = { kiosk: { url: 'http://kiosk', since: new Date(5), key: new Uint8Array([1, 2]), down: new Error('offline'), stop() {} } };
+  const loop: Record<string, unknown> = { id: 2n ** 70n, list: [] };
+  loop['self'] = loop;
+  (loop['list'] as unknown[]).push(loop);
+  const services = { loop, kiosk: { url: 'http://kiosk', since: new Date(5), key: new Uint8Array([1, 2]), down: new Error('offline'), stop() {} } };
   const runtime = await remote({ ...options, engine: scripted, options: { locale: 'pl-PL', sizes: [1, undefined], script, since: new Date(5), match: /a+/gi } }).start!({ ...input, services });
   await runtime.launch({ signal, overrides: { until: new Date(9) } });
   expect(created.pop()).toEqual({ until: new Date(9) });
   const served = created.pop() as typeof services;
-  expect(served).toEqual({ kiosk: { url: 'http://kiosk', since: new Date(5), key: new Uint8Array([1, 2]), down: expect.any(Error), stop: expect.any(Function) } });
+  expect(served.loop).toMatchObject({ id: 2n ** 70n });
+  expect(served.loop['self']).toBe(served.loop);
+  expect((served.loop['list'] as unknown[])[0]).toBe(served.loop);
+  expect(served).toEqual({ loop: expect.anything(), kiosk: { url: 'http://kiosk', since: new Date(5), key: new Uint8Array([1, 2]), down: expect.any(Error), stop: expect.any(Function) } });
   expect((served.kiosk.down as Error).message).toBe('offline');
   expect(() => served.kiosk.stop()).toThrow('services.kiosk.stop');
   expect(created).toEqual([{ locale: 'pl-PL', sizes: [1, undefined], script: expect.any(Function), since: new Date(5), match: /a+/gi }]);
