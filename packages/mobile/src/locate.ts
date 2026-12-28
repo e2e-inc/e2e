@@ -6,7 +6,7 @@ import {
   type SemanticQuery,
   type TextPattern,
 } from '@e2e-dev/core/engine';
-import { isWithin, type ProjectedNode } from './nodes.ts';
+import { EDGE_TOLERANCE, isWithin, type ProjectedNode } from './nodes.ts';
 import type { MobilePlatform } from './options.ts';
 import { compileSelector } from './selector.ts';
 
@@ -63,7 +63,7 @@ export function resolveExpression(
         const targets = resolve(expression.scope);
         const top = keyboardTop();
         return targets.filter(({ node: { rect } }) =>
-          rect !== undefined && rect.width > 0 && rect.height > 0 && rect.y + rect.height <= top,
+          rect !== undefined && rect.width > 0 && rect.height > 0 && rect.y + rect.height <= top + EDGE_TOLERANCE,
         );
       }
       if (expression.type !== 'selector' || typeof expression.value !== 'string' || expression.source !== undefined) {

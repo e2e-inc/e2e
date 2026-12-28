@@ -1,9 +1,11 @@
 import { EngineError, type ViewportSize } from '@e2e-dev/core/engine';
 import { ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING } from './errors.ts';
 import { keyboardShownIn, type KeyboardCapture, type KeyboardUnknown } from './keyboard.ts';
-import { keyboardElements, screenOf } from './nodes.ts';
+import { EDGE_TOLERANCE, keyboardElements, screenOf } from './nodes.ts';
 import { clipTo } from './scroll-to.ts';
 import { unsupported, type Rect } from './support.ts';
+
+const OFF_SCREEN: KeyboardUnknown = { code: 'ENGINE_FAILURE', message: 'the soft keyboard is still off screen', settling: true };
 
 function keyboardFrame({ keyboard }: KeyboardCapture): Rect | undefined {
   return keyboard?.kind === 'visible' || keyboard?.kind === 'derived' ? keyboard.frame : undefined;
@@ -28,10 +30,9 @@ export function keyboardForBounds(raw: KeyboardCapture, truncated: boolean): boo
   if (truncated && raw.keyboard?.kind === 'derived') {
     return { code: 'ENGINE_FAILURE', message: 'cannot measure the soft keyboard from an incomplete accessibility tree' };
   }
-  return keyboardShownIn(raw, truncated);
+  const shown = keyboardShownIn(raw, truncated);
+  return shown === true && offScreen(raw) ? OFF_SCREEN : shown;
 }
-
-const OFF_SCREEN: KeyboardUnknown = { code: 'ENGINE_FAILURE', message: 'the soft keyboard is still off screen', settling: true };
 
 export type LocatorKeyboard = number | null | KeyboardUnknown;
 
@@ -47,8 +48,7 @@ export function locatorKeyboardTop(raw: KeyboardCapture, truncated: boolean): ()
   let keyboard: LocatorKeyboard | undefined;
   return () => {
     if (keyboard === undefined) {
-      const shown = keyboardForBounds(raw, truncated);
-      const reading = shown === true && offScreen(raw) ? OFF_SCREEN : shown;
+      const reading = keyboardForBounds(raw, truncated);
       const unsettled = typeof reading !== 'boolean' && reading.code === 'ENGINE_FAILURE';
       keyboard = unsettled ? reading : keyboardBoundsIn(raw, reading)?.y ?? null;
     }
@@ -68,6 +68,7 @@ export function requireKeyboardTop(reading: LocatorKeyboard, waiting: boolean): 
 }
 
 export function keyboardBoundsIn(raw: KeyboardCapture, reading: boolean | KeyboardUnknown): Rect | null {
+  if (reading === OFF_SCREEN) throw unsupported('the device reported the soft keyboard outside the screen');
   if (!requireKeyboardVisibility(reading)) return null;
   if (raw.warnings?.includes(ORIGIN_WARNING)) throw unsupported(`cannot measure the keyboard against a control: the ${ORIGIN_UNKNOWN_BOUNDS}`);
   const nodes = raw.nodes ?? [];
@@ -77,13 +78,12 @@ export function keyboardBoundsIn(raw: KeyboardCapture, reading: boolean | Keyboa
     throw unsupported('the soft keyboard is shown but the device did not report its bounds in screen coordinates');
   }
   const frame = clipTo(measured, screen);
-  if (offScreen(raw)) throw unsupported('the device reported the soft keyboard outside the screen');
   let left = frame.x;
   let right = frame.x + frame.width;
   let top = frame.y;
   for (const rect of keyboardElements(nodes, screen, true)) {
-    if (rect.y >= frame.y || rect.y + rect.height < frame.y) continue;
-    if (rect.x >= frame.x + frame.width || rect.x + rect.width <= frame.x) continue;
+    if (rect.y >= frame.y - EDGE_TOLERANCE || rect.y + rect.height < frame.y - EDGE_TOLERANCE) continue;
+    if (rect.x >= frame.x + frame.width - EDGE_TOLERANCE || rect.x + rect.width <= frame.x + EDGE_TOLERANCE) continue;
     left = Math.min(left, rect.x);
     right = Math.max(right, rect.x + rect.width);
     top = Math.min(top, rect.y);

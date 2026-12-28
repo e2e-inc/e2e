@@ -4,6 +4,8 @@ import type { MobilePlatform } from './options.ts';
 import { clipTo } from './scroll-to.ts';
 import { contains, type Point, type Rect, type ScrollBox } from './support.ts';
 
+export const EDGE_TOLERANCE = 1e-6;
+
 export type RawNode = Readonly<Partial<SnapshotNode>>;
 
 export interface ProjectedNode {
@@ -505,7 +507,7 @@ function isSystemBar(node: RawNode, screen: ViewportSize | undefined, displayOnl
   const inEdgeBand = y + height <= band || y >= screen.height - band;
   if (inEdgeBand && width < screen.width * STATUS_ICON_MAX_WIDTH_SHARE && displayOnly()) return true;
   if (height >= screen.height * SYSTEM_BAR_MAX_SHARE || width < screen.width * SYSTEM_BAR_MIN_WIDTH_SHARE) return false;
-  return y <= 0 || y + height >= screen.height - 1e-6;
+  return y <= 0 || y + height >= screen.height - EDGE_TOLERANCE;
 }
 
 function keyboardCoverage(rect: Rect | undefined, keyboard: KeyboardRegions | undefined, viewport: ViewportSize | undefined): 'centre' | 'node' | undefined {

@@ -107,11 +107,15 @@ describe('screen.keyboard.bounds', () => {
     const keys = keyboardOn(await openHandle(h));
     const strip = { type: 'Other', identifier: 'SystemInputAssistantView' };
     const floating = { x: 100, y: 300, width: 180, height: 200 };
+    const roundingError = 1e-9;
     for (const accessory of [
       { rect: { x: 100, y: 200, width: 180, height: 44 } },
       { rect: { x: 0, y: 256, width: 100, height: 44 } },
       { rect: { x: 280, y: 256, width: 100, height: 44 } },
       { rect: { x: 80, y: 300, width: 220, height: 44 } },
+      { rect: { x: 0, y: 256, width: 100 + roundingError, height: 44 } },
+      { rect: { x: 280 - roundingError, y: 256, width: 100, height: 44 } },
+      { rect: { x: 80, y: 300 - roundingError, width: 220, height: 44 } },
       { rect: { x: 100, y: 256, width: 180, height: 44 }, visibleToUser: false },
     ]) {
       const nodes = [...SETTINGS_NODES, { ...strip, ...accessory }];
@@ -122,7 +126,20 @@ describe('screen.keyboard.bounds', () => {
     expect(await keys.bounds()).toEqual({ ...floating, x: 300, width: 90 });
   });
 
+  it('waits for a keyboard still below the screen to slide in', async () => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 0 });
+    const keys = keyboardOn(await openHandle(h));
+    const belowScreen = { ...frame, y: 844 };
+    const slidingReads = 2;
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame: ++reads <= slidingReads ? belowScreen : frame } }));
+    expect(await keys.bounds()).toEqual(frame);
+    expect(reads).toBe(slidingReads + 1);
+  });
+
   it('refuses to guess a frame when the keyboard is shown but cannot be placed', async () => {
+    autoAdvanceTimers();
     const h = harness();
     await openHandle(h);
     const keys = keyboardOn(h.handle);
@@ -187,6 +204,33 @@ describe('screen.aboveKeyboard', () => {
       expect(await row.count(), role).toBe(matches);
       expect((await screen.keyboard.bounds())?.y, role).toBe(top);
     }
+  });
+
+  it('matches a control and joins a strip whose edges meet the keyboard only after rounding', async () => {
+    const h = harness({ device: 'iPhone', transition: 0 });
+    await using context = await launch(h.engine);
+    await context.app.open();
+    const { screen } = context;
+    const keyboardY = 500.6666666666667;
+    const flush = { x: 0, y: 460.3333333333333, width: 390, height: 40.333333333333336 };
+    expect(flush.y + flush.height).toBeLessThan(keyboardY);
+    const keyboard = { kind: 'visible', frame: { x: 0, y: keyboardY, width: 390, height: 844 - keyboardY } };
+    const strip = { type: 'Other', identifier: 'SystemInputAssistantView', rect: flush };
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport, keyboard, nodes: [...SETTINGS_NODES, strip] }));
+    expect((await screen.keyboard.bounds())?.y).toBe(flush.y);
+
+    const roundedUp = { ...flush, y: 300.6666666666667, height: 20.666666666666668 };
+    const top = 321.3333333333333;
+    expect(roundedUp.y + roundedUp.height).toBeGreaterThan(top);
+    const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT, viewport,
+      keyboard: { kind: 'visible', frame: { x: 0, y: top, width: 390, height: 844 - top } },
+      nodes: SETTINGS_NODES.map((node) => node.identifier === 'ABOUT' ? { ...node, rect: roundedUp } : node),
+    }));
+    expect(await row.count()).toBe(1);
+    await row.tap();
+    expect(h.fake.methods()).toContain('interactions.press');
   });
 
   it('checks Send again when tapping after a visibility check', async () => {
