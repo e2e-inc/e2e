@@ -5,6 +5,7 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.text.TextUtils;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;
@@ -230,7 +231,8 @@ final class Input {
 
   /**
    * Taps the point unless the field there has the focus already, and returns once a field has it. For a secret that is the
-   * field at the point and no other, and it is remembered.
+   * field at the point and no other, and it is remembered. A field of another app that came to the front has nothing to do
+   * with the tap, but a search bar that is no field itself may open the search of another app.
    */
   void focus(float x, float y, int timeout, boolean sensitive) throws Exception {
     handed = null;
@@ -241,11 +243,14 @@ final class Input {
     }
     AccessibilityNodeInfo wanted = null;
     for (AccessibilityNodeInfo field : nodes.fields()) if (field.isVisibleToUser() && covers(field, x, y)) wanted = field;
+    AccessibilityNodeInfo tapped = wanted == null && sensitive ? ui.getRootInActiveWindow() : wanted;
+    CharSequence app = tapped == null ? null : tapped.getPackageName();
     touch(x, y, 1, 0, 0);
     long deadline = SystemClock.uptimeMillis() + timeout;
     while (true) {
       AccessibilityNodeInfo now = field();
-      if (now != null && (covers(now, x, y) || now.equals(wanted) || !sensitive && !now.equals(before) && !isThere(wanted))) {
+      boolean isOfApp = now != null && (app == null || TextUtils.equals(app, now.getPackageName()));
+      if (isOfApp && (covers(now, x, y) || now.equals(wanted) || !sensitive && !now.equals(before) && !isThere(wanted))) {
         if (sensitive) handed = now;
         return;
       }
