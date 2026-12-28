@@ -76,7 +76,7 @@ function framesInWindow(times: readonly number[], start: number, end: number): {
   for (let from = start; from < end; from += FRAME_MS) {
     const found = times.filter(time => time >= from && time < from + FRAME_MS).length;
     if (found !== 1) {
-      throw invalid(`needs one recorded frame every ${FRAME_MS} ms of each window, and the recording has ${found} from ${from} to ${from + FRAME_MS} ms. Record the action again.`);
+      throw invalid(`needs a 25 fps recording, one frame every ${FRAME_MS} ms of each window, and the recording has ${found} from ${from} to ${from + FRAME_MS} ms.`);
     }
   }
   const first = times.findIndex(time => time >= start);

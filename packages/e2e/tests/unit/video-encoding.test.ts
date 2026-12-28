@@ -130,9 +130,10 @@ describe.skipIf(!supported)('source frames in the comparison clip', () => {
     await expect(preparePair(side(gap, 0), side(plain, 0), 200)).rejects.toThrow(message);
   });
 
-  it('keeps the clip on a 40 ms clock when a hosted browser recorded at 24 fps', async () => {
+  it('reviews a 24 fps recording only in a window where every 40 ms has a frame', async () => {
     const hosted = side(record('hosted', '', 24), 0);
     expect(read(await preparePair(hosted, hosted, 200)).times).toEqual([0, 40, 80, 120, 160]);
+    await expect(preparePair(hosted, hosted, 1000)).rejects.toThrow('needs a 25 fps recording, one frame every 40 ms of each window, and the recording has 0 from 960 to 1000 ms');
   });
 
   it('accepts missing frames outside the window', async () => {

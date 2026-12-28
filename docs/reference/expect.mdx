@@ -569,7 +569,8 @@ Before the first run:
   password: `e2e run --config video.config.ts tests/motion.e2e.ts`. Once a
   config declares an app secret or e2e learns one, used or not, e2e refuses
   uploads until the process ends. A value passed only through a `server()`
-  `env` does not count as an app secret. Declare it under `secrets` too.
+  `env` or `app.headers` does not count as an app secret. Declare it under
+  `secrets` too.
 
 <Accordion title="Video assertion limits, errors and cleanup">
 
@@ -584,7 +585,8 @@ Before the first run:
   outside the window.
 - Each window needs exactly one recorded frame every 40 ms, which is how the
   web engine records. The matcher refuses a recording with missing or extra
-  frames there before it uploads anything.
+  frames there, such as a hosted browser's at another frame rate, before it
+  uploads anything.
 - The window starts at the first frame recorded at or after `start`, so a
   reported time can be up to 39 ms early.
 - When the browser sends no new image, the recorder repeats the last one. The
