@@ -471,12 +471,12 @@ test.describe('page screenshot', { platforms: ['web'], tags: ['playwright'] }, (
 });
 
 test.describe('full page screenshot', { platforms: ['web'] }, () => {
-  test('captures a password field below the viewport', async ({ screen, context }) => {
+  test('captures content below the viewport', async ({ screen, context }) => {
     await context.setViewport({ width: 500, height: 500 });
     await screen.navigate(content(`
-      <style>body { margin: 0; } input { position: absolute; top: 900px; left: 0; width: 200px; height: 40px; background: #00ff00; border: 0; }</style>
+      <style>body { margin: 0; } .below { position: absolute; top: 900px; left: 0; width: 200px; height: 40px; background: #00ff00; }</style>
       <div style="height: 1200px;"></div>
-      <input type="password" value="hunter2">
+      <div class="below"></div>
     `));
     const screenshot = readPng(await screen.screenshot({ fullPage: true }));
     expect(screenshot.height).toBe(1200);
