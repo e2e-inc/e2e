@@ -29,7 +29,7 @@ export interface TargetWorkerDeps extends Pick<TargetExecutorOptions,
 type CleanupErrorMessage = Extract<WorkerToMain, { type: 'cleanup-error' }>;
 
 export interface TargetWorkerHost {
-  emit(message: Exclude<WorkerToMain, CleanupErrorMessage>): void;
+  emit(message: Exclude<WorkerToMain, CleanupErrorMessage>): boolean;
   emitCleanupError(message: CleanupErrorMessage): void | Promise<void>;
   fatal(cause: unknown): void;
   finished(): void;
@@ -106,8 +106,8 @@ export class TargetWorker {
             this.host.emit({ type: 'attempt-start', testId: pair.test.id, agent: pair.agent, repeat: pair.repeat, index }),
           onAttempt: (pair, attempt) => {
             const key = pairKey(pair.test.id, pair.agent, pair.repeat);
-            this.sentAttempts.set(key, (this.sentAttempts.get(key) ?? 0) + 1);
-            this.host.emit({ type: 'attempt', testId: pair.test.id, agent: pair.agent, repeat: pair.repeat, attempt });
+            const sent = this.host.emit({ type: 'attempt', testId: pair.test.id, agent: pair.agent, repeat: pair.repeat, attempt });
+            if (sent) this.sentAttempts.set(key, (this.sentAttempts.get(key) ?? 0) + 1);
           },
           onSerialMember: (groupId, attempt, member) => this.host.emit({ type: 'serial-member', groupId, attempt, member }),
           onSerialAttempt: (groupId, attempt) => this.host.emit({ type: 'serial-attempt', groupId, attempt }),

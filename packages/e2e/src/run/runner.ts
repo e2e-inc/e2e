@@ -500,7 +500,6 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   };
   let gitPending: Promise<GitInfo | undefined> | undefined;
   const loadConfig = async (): Promise<ResolvedRunConfig> => {
-    await preloadBuiltinReportersIfNeeded();
     const config = await loadRunConfig(options, cwd, { env, cli: runCli }, graph);
     gitPending = detectGit(config.projectRoot, env);
     reserveStdoutFor(config.reporters);

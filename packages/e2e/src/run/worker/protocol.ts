@@ -250,15 +250,13 @@ export interface StepCancelMessage {
   readonly holdId: string;
 }
 
-export type WorkerWireResultRecord =
-  | WireResultRecord
-  | (Omit<WireResultRecord, 'attempts'> & { readonly attempts?: undefined });
-
-export interface ResultMessage {
-  readonly type: 'result';
-  readonly result: WorkerWireResultRecord;
-  readonly attemptCount?: number;
-}
+export type ResultMessage =
+  | { readonly type: 'result'; readonly result: WireResultRecord; readonly attemptCount?: undefined }
+  | {
+    readonly type: 'result';
+    readonly result: Omit<WireResultRecord, 'attempts'> & { readonly attempts?: undefined };
+    readonly attemptCount: number;
+  };
 
 export interface SerialGroupMessage {
   readonly type: 'serial-group';
@@ -351,7 +349,7 @@ export type WorkerToMain =
   | RunAbortMessage;
 
 export function decodeResult(
-  wire: WorkerWireResultRecord,
+  wire: ResultMessage['result'],
   target: ResolvedTarget,
   deliveredAttempts?: readonly AttemptRecord[],
 ): ResultRecord {

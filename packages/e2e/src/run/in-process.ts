@@ -49,8 +49,9 @@ class InProcessRunner implements UnitRunner {
     this.worker = new TargetWorker(
       {
         emit: (message) => {
-          if (this.exited || (this.crashed && message.type !== 'shutdown-done')) return;
+          if (this.exited || (this.crashed && message.type !== 'shutdown-done')) return false;
           this.events.onMessage(message);
+          return true;
         },
         emitCleanupError: (message) => {
           if (!this.exited) this.events.onMessage(message);

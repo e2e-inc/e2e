@@ -41,13 +41,15 @@ function onSent(): void {
   }
 }
 
-function sendAsync(message: ChildProcessOutbound): void {
-  if (process.send === undefined || !process.connected) return;
+function sendAsync(message: ChildProcessOutbound): boolean {
+  if (process.send === undefined || !process.connected) return false;
   pendingSends += 1;
   try {
     process.send(message, undefined, undefined, onSent);
+    return true;
   } catch {
     onSent();
+    return false;
   }
 }
 
@@ -264,7 +266,7 @@ export function startWorkerProcess(bufferedMessages: readonly ChildProcessInboun
     if (message.type === 'bootstrap') {
       const debug = new DebugTrace(message.bootstrap.debug);
       let aiTrace: AiTraceRecorder | undefined;
-      const emit = (outbound: Exclude<WorkerToMain, { type: 'cleanup-error' }>): void => {
+      const emit = (outbound: Exclude<WorkerToMain, { type: 'cleanup-error' }>): boolean => {
         if (
           outbound.type === 'pair-start' ||
           outbound.type === 'result' ||
@@ -274,10 +276,9 @@ export function startWorkerProcess(bufferedMessages: readonly ChildProcessInboun
           flushOutput();
         }
         if (outbound.type !== 'unit-done' && outbound.type !== 'shutdown-done') {
-          sendAsync(outbound);
-          return;
+          return sendAsync(outbound);
         }
-        sendAsync({
+        return sendAsync({
           ...outbound,
           ...(debug.enabled ? { debug: debug.drain() } : {}),
           ...(aiTrace === undefined

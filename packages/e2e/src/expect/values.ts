@@ -23,12 +23,30 @@ import { vitestExpect } from './vitest-expect.ts';
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   if (Object.getPrototypeOf(value) !== Object.prototype) return false;
-  if (typeof (value as { asymmetricMatch?: unknown }).asymmetricMatch === 'function') return false;
+  if (Object.hasOwn(value, 'asymmetricMatch')) return false;
   return Object.getOwnPropertySymbols(value).length === 0;
 }
 
-function fastPlainEquals(actual: unknown, expected: unknown, strict: boolean, depth = 0): boolean | undefined {
-  if (depth > 32) return undefined;
+function plainProperty(owner: object, key: PropertyKey): PropertyDescriptor | undefined {
+  const property = Object.getOwnPropertyDescriptor(owner, key);
+  return property?.enumerable === true && property.get === undefined && property.set === undefined ? property : undefined;
+}
+
+function isPlainArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value)
+    && Object.getPrototypeOf(value) === Array.prototype
+    && Object.getOwnPropertySymbols(value).length === 0
+    && Object.getOwnPropertyNames(value).length === value.length + 1;
+}
+
+function fastPlainEquals(
+  actual: unknown,
+  expected: unknown,
+  strict: boolean,
+  stackA: unknown[] = [],
+  stackB: unknown[] = [],
+): boolean | undefined {
+  if (stackA.length > 32) return undefined;
   const actualPrim = actual === null || (typeof actual !== 'object' && typeof actual !== 'function');
   const expectedPrim = expected === null || (typeof expected !== 'object' && typeof expected !== 'function');
   if (actualPrim && expectedPrim) {
@@ -37,35 +55,52 @@ function fastPlainEquals(actual: unknown, expected: unknown, strict: boolean, de
   }
   if (actualPrim || expectedPrim) {
     const obj = actualPrim ? expected : actual;
-    if (typeof obj === 'object' && obj !== null && typeof (obj as { asymmetricMatch?: unknown }).asymmetricMatch === 'function') {
-      return undefined;
-    }
+    if (typeof obj === 'object' && obj !== null && 'asymmetricMatch' in obj) return undefined;
     return false;
   }
   if (typeof actual === 'function' || typeof expected === 'function') return undefined;
-  if (actual === expected) return true;
-  if (Array.isArray(actual) && Array.isArray(expected)) {
-    if (Object.getPrototypeOf(actual) !== Array.prototype || Object.getPrototypeOf(expected) !== Array.prototype) return undefined;
-    if (Object.getOwnPropertySymbols(actual).length !== 0 || Object.getOwnPropertySymbols(expected).length !== 0) return undefined;
-    if (Object.keys(actual).length !== actual.length || Object.keys(expected).length !== expected.length) return undefined;
+  if (types.isProxy(actual) || types.isProxy(expected)) return undefined;
+  if (stackA.includes(actual) || stackB.includes(expected)) return undefined;
+  if (isPlainArray(actual) && isPlainArray(expected)) {
+    if (actual === expected) return true;
     if (actual.length !== expected.length) return false;
-    for (let i = 0; i < actual.length; i += 1) {
-      if (!Object.hasOwn(actual, i) || !Object.hasOwn(expected, i)) return undefined;
-      const eq = fastPlainEquals(actual[i], expected[i], strict, depth + 1);
-      if (eq !== true) return eq;
+    stackA.push(actual);
+    stackB.push(expected);
+    try {
+      for (let i = 0; i < actual.length; i += 1) {
+        const actualItem = plainProperty(actual, i);
+        const expectedItem = plainProperty(expected, i);
+        if (actualItem === undefined || expectedItem === undefined) return undefined;
+        const eq = fastPlainEquals(actualItem.value, expectedItem.value, strict, stackA, stackB);
+        if (eq !== true) return eq;
+      }
+      return true;
+    } finally {
+      stackA.pop();
+      stackB.pop();
     }
-    return true;
   }
   if (isPlainObject(actual) && isPlainObject(expected)) {
+    if (actual === expected) return true;
+    if (strict && (Object.hasOwn(actual, 'constructor') || Object.hasOwn(expected, 'constructor'))) return undefined;
     const keysA = Object.keys(actual);
     const keysB = Object.keys(expected);
     if (keysA.length !== keysB.length) return strict ? false : undefined;
-    for (const key of keysA) {
-      if (!Object.hasOwn(expected, key)) return strict ? false : undefined;
-      const eq = fastPlainEquals(actual[key], expected[key], strict, depth + 1);
-      if (eq !== true) return eq;
+    stackA.push(actual);
+    stackB.push(expected);
+    try {
+      for (const key of keysA) {
+        const actualProperty = plainProperty(actual, key);
+        const expectedProperty = plainProperty(expected, key);
+        if (actualProperty === undefined || expectedProperty === undefined) return undefined;
+        const eq = fastPlainEquals(actualProperty.value, expectedProperty.value, strict, stackA, stackB);
+        if (eq !== true) return eq;
+      }
+      return true;
+    } finally {
+      stackA.pop();
+      stackB.pop();
     }
-    return true;
   }
   return undefined;
 }
