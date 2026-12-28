@@ -2,7 +2,7 @@ import { EngineError, SCROLL_STEP, type EngineCall, type LocatorAction, type Scr
 import { cancelled } from './errors.ts';
 import { scrollBoxAt, scrollBoxOf, scrollerBeside, type ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
-import { bindNode, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
+import { alike, bindNode, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature, showsEdge } from './scroll-to.ts';
 import { centreOf, centringDrags, dragWithin, measuresInDp, notActionable, sameRect, sleep, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -142,7 +142,7 @@ export class SurfaceScroll {
       const places = scrolledTo(entry, screen.index);
       if (places.some((place) => isInView(place, region))) return;
       [found] = places;
-      if (found === undefined && !screen.read.complete) return;
+      if (found === undefined && (!screen.read.complete || alike(entry, screen.index).length > 0)) return;
       centring = found === undefined ? undefined : this.centring(found, screen);
       if (centring === undefined || regionSignature(screen.index, region) === before) {
         throw notActionable(`node ${target.id} is still out of view after its container was scrolled`);

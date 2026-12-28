@@ -1700,6 +1700,21 @@ describe('deterministic actions', () => {
       expect(drags.every(({ from, to }) => Math.sign(to.y - from.y) === Math.sign(dy))).toBe(true);
     });
 
+    it('trusts the drag when rows that look like the target came in and left with it', async () => {
+      const rows = (...tops: readonly number[]) => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          ...LIST_SNAPSHOT.nodes.slice(0, 2),
+          ...tops.map((y) => ({ depth: 2, role: 'button', label: 'Add', rect: { x: 0, y, width: 390, height: 40 } })),
+        ],
+      });
+      const h = await listHarness(rows(100, 300, 500, 680));
+      h.fake.respond('snapshot', () => (pans(h).length === 0 ? rows(100, 300, 500, 680) : rows(100, 390)));
+      const node = [...walk((await h.handle.observe!({}, operation())).root)].findLast(({ name }) => name === 'Add');
+      await h.handle.perform!(node!.ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toHaveLength(1);
+    });
+
     it('drags every part of a move longer than one drag', async () => {
       const h = await listHarness();
       await h.handle.perform!((await observed(h, 'Card')).ref, { kind: 'scrollIntoView' }, operation());

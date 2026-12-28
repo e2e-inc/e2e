@@ -308,7 +308,7 @@ export function wasOn({ node }: ProjectedNode, { index }: ProjectedSnapshot): bo
   return lookalikesIn(index).groups.has(lookalikeKey(node));
 }
 
-function alike({ node }: NodeBinding, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
+export function alike({ node }: NodeBinding, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
   return lookalikesIn(index).groups.get(lookalikeKey(node)) ?? [];
 }
 
