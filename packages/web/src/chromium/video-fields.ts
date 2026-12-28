@@ -219,8 +219,14 @@ export async function recordMaskedFields(
   const invalidate = (reason: string) => { failure = invalidated(reason, failure); };
   let context: number | undefined;
   let retired = false;
+  let objectId: string | undefined;
   const detach = [
     session.onDetach(() => { retired = true; }),
+    session.on('Inspector.targetCrashed', () => {
+      retired = true;
+      objectId = undefined;
+      fail(new EngineError('ENGINE_FAILURE', 'The page crashed during a masked recording.', { retryable: false }));
+    }),
     session.on('Runtime.executionContextDestroyed', ({ executionContextId }) => {
       if (executionContextId === context) retired = true;
     }),
@@ -228,7 +234,6 @@ export async function recordMaskedFields(
     session.on('Page.frameAttached', () => invalidate('An embedded frame was attached')),
     session.on('Page.frameNavigated', () => invalidate('The document changed')),
   ];
-  let objectId: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: Promise<void> | undefined;
   let stopping = false;
@@ -263,7 +268,7 @@ export async function recordMaskedFields(
   }
 
   async function restore(): Promise<void> {
-    if (!objectId) return;
+    if (!objectId) return releaseMask();
     const id = objectId;
     try {
       await check(id, 'remove');

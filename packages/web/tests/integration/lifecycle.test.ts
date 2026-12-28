@@ -1701,6 +1701,21 @@ describe('web engine lifecycle', () => {
     });
   });
 
+  it('ends a masked recording when the page crashes', async () => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      await handle.artifacts.startVideo!(operation());
+      const { session } = chromiumOf(handle).target(undefined).page;
+      const crashed = new Promise<void>((resolve) => { session.on('Inspector.targetCrashed', () => resolve()); });
+      void session.send('Page.crash').catch(() => undefined);
+      await crashed;
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({ videoDiscarded: true, message: expect.stringContaining('The page crashed') });
+      await expect(handle.artifacts.stopVideo!(operation())).resolves.toEqual([]);
+      expect(existsSync(path.join(handle.dir, 'video.webm'))).toBe(false);
+    });
+  });
+
   it('withholds masked video when a form that hides querySelectorAll drops a shadow tree during capture', async () => {
     const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
     await withHandle(engine, async (handle) => {
