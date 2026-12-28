@@ -33,8 +33,7 @@ const runtimes = new WeakMap<Engine, MobileRuntime>();
 export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform> {
   const { app, options: { platform } } = runtime;
   const engine = defineEngine<MobileResource, Platform, MobileExtension, MobileLaunchOptions>({
-    name: 'mobile',
-    version: ownVersion(),
+    ...identity,
     replayProfile: () => undefined,
     platform,
     appIdentity: ({ projectRoot }) => app.bundleId === undefined ? portableAppPath(app.appPath, projectRoot) : app.bundleId,
@@ -80,6 +79,9 @@ export function mobile<Platform extends MobilePlatform>(options: MobileOptions<P
   }
   return buildEngine(mobileRuntime(options, nativeDriver()));
 }
+
+const identity = { name: 'mobile', version: ownVersion() };
+mobile.identity = identity;
 
 export function mobileRuntime<Platform extends MobilePlatform>(
   options: MobileOptions<Platform>,
