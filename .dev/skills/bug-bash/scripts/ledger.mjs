@@ -248,12 +248,12 @@ function exportResults(run, state) {
   const list = (heading, items, note) => {
     if (items.length === 0) return;
     summary.push(`## ${heading}`, '');
-    const redact = (text) => String(text).replace(new RegExp(privateText.source, 'gimu'), '[redacted]');
-    for (const row of items) summary.push(`- \`${row.ref}\` ${redact(row.title ?? row.invalid ?? 'untitled')}${redact(note(row))}`);
+    const redact = (text) => (privateText.test(String(text)) ? '[redacted]' : String(text));
+    for (const row of items) summary.push(`- \`${row.ref}\` ${redact(row.title ?? row.invalid ?? 'untitled')}: ${redact(note(row))}`);
     summary.push('');
   };
-  list('Rejected candidates', rejected, (row) => `: ${state.reviewed[row.ref].reason}`);
-  list('Unreviewed candidates', unreviewed, () => '');
+  list('Rejected candidates', rejected, (row) => state.reviewed[row.ref].reason);
+  list('Unreviewed candidates', unreviewed, () => 'unreviewed');
   write(join(run, 'findings.md'), summary.join('\n'));
 }
 
