@@ -143,11 +143,11 @@ describe('explainModuleError', () => {
     it('names the workspace package manager for a test file inside a member', () => {
       const app = path.join(dir, 'apps', 'web');
       mkdirSync(path.join(app, 'tests'), { recursive: true });
-      writeFileSync(path.join(dir, 'package.json'), '{}');
-      writeFileSync(path.join(dir, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+      writeFileSync(path.join(dir, 'bun.lock'), '');
       writeFileSync(path.join(app, 'package.json'), '{}');
       const cause = missingExport('@e2e-dev/web', '@e2e-dev/core/engine', 'obj');
-      expect(explainModuleError(cause, path.join(app, 'tests', 'cart.e2e.ts'))).toContain(`update them together: pnpm exec e2e upgrade ${version} updates`);
+      expect(explainModuleError(cause, path.join(app, 'tests', 'cart.e2e.ts'))).toContain(`update them together: bunx e2e upgrade ${version} updates`);
     });
 
     it('keeps the typo hint for a project file whose package name starts with @e2e-dev/', () => {
