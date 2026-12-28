@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TRACE_SCHEMA_VERSION } from '@e2e-dev/core/lib/cache/trace';
 import { withHint } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { addDevDependencyCommand, detectPackageManager } from '../internal/package-manager.ts';
@@ -34,7 +35,7 @@ const REMOVED_EXPORTS: Readonly<Record<string, Readonly<Record<string, string>>>
     RUNTIME_CODES:
       "RUNTIME_CODES was removed from e2e: STEP_BUDGET_EXHAUSTED, STEP_TIMEOUT, and CANCELLED are the runtime's own codes, which an executor carries but never assigns",
     buildTraceEntry:
-      'buildTraceEntry was removed from e2e: a CacheStore stores the entry it is handed as is, the runner frames and validates it',
+      `buildTraceEntry was removed from e2e: a CacheStore's read returns the trace its write received as entry: { schemaVersion: '${TRACE_SCHEMA_VERSION}', createdAt, payload }, with a UTC ISO timestamp in createdAt; the runner validates it`,
     readTraceEntry:
       'readTraceEntry was removed from e2e: a CacheStore returns the entry it stored as is, the runner validates it',
   },
@@ -85,6 +86,9 @@ function moduleErrorHint(message: string, cause: unknown, importer: string): str
   if (code === 'ERR_MODULE_NOT_FOUND') {
     const missing = /Cannot find (?:package|module) '([^']+)'/.exec(message)?.[1];
     if (missing?.startsWith('#') === true) return packageImportHint(typeof specifier === 'string' ? specifier : missing, importer);
+    if (missing !== undefined && /^[@~](?:\/|$)/.test(missing)) {
+      return `${missing} looks like a tsconfig path alias: e2e applies "compilerOptions.paths" to TypeScript/JSX files only; check the mapping and that the target file exists, or use a relative import`;
+    }
     if (missing !== undefined && !missing.startsWith('.') && !path.isAbsolute(missing)) {
       return missingPackageHint(packageNameOf(missing), importer);
     }
@@ -94,10 +98,39 @@ function moduleErrorHint(message: string, cause: unknown, importer: string): str
     const match = /Package subpath '([^']+)' is not defined by "exports" in (.+?package\.json)/.exec(message);
     return match === null ? '' : subpathHint(match[1]!, match[2]!);
   }
+  if (code === 'ERR_UNSUPPORTED_DIR_IMPORT') {
+    return 'import a file directly (such as `./dir/index.ts`) instead of the directory';
+  }
+  if (code === 'ERR_UNSUPPORTED_ESM_URL_SCHEME') {
+    if (/Received protocol '[a-z]:'/i.test(message)) {
+      return 'on Windows, convert file paths with `pathToFileURL(filePath).href` from `node:url` before calling `import()`';
+    }
+    return '';
+  }
+  const cjsHint = commonJsErrorHint(message, cause);
+  if (cjsHint !== '') return cjsHint;
   const missingExport = /The requested module '([^']+)' does not provide an export named '([^']+)'/.exec(message);
   if (missingExport !== null) return missingExportHint(missingExport[1]!, missingExport[2]!);
   const bunMissingExport = /^Export named '([^']+)' not found in module '([^']+)'/.exec(message);
   return bunMissingExport === null ? '' : missingExportHint(ownEntrySpecifier(bunMissingExport[2]!) ?? bunMissingExport[2]!, bunMissingExport[1]!);
+}
+
+function commonJsErrorHint(message: string, cause: unknown): string {
+  if (cause instanceof ReferenceError) {
+    if (/\b(?:module|exports) is not defined\b/.test(message)) {
+      return 'e2e runs configs and tests as ES modules: use `export default ...` or `export ...` instead of `module.exports`';
+    }
+    if (/\brequire is not defined\b/.test(message)) {
+      return 'e2e runs files as ES modules: use `import ... from \'...\'` instead of `require(...)`';
+    }
+    if (/\b__(?:dirname|filename) is not defined\b/.test(message)) {
+      return 'use `import.meta.dirname` (or `import.meta.filename`) in ES modules instead of `__dirname` / `__filename`';
+    }
+  }
+  if (cause instanceof SyntaxError && (message.includes('Cannot use import statement outside a module') || message.includes("Unexpected token 'export'"))) {
+    return 'add `"type": "module"` to package.json, or rename the file to `.ts` or `.mjs`';
+  }
+  return '';
 }
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));

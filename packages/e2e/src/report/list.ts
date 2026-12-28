@@ -10,7 +10,7 @@ import { cleanupErrorsOf, expectedFailureOf, failureBeforeSkip, type ArtifactRec
 import type { Reporter, ReporterSummary } from '../run-types.ts';
 import { builtin } from './builtin-id.ts';
 import { projectSource } from './build.ts';
-import { codeFrame, userFrame } from './code-frame.ts';
+import { codeFrame, userFrame, type StackFrame } from './code-frame.ts';
 import { appErrorsOf, type AppErrors } from './failure-text.ts';
 import {
   addCacheTally,
@@ -225,11 +225,6 @@ interface Failure {
   readonly skipReason?: string | undefined;
 }
 
-const DEFAULT_OUTPUT: ListReporterOutput = {
-  write: (line) => process.stdout.write(`${line}\n`),
-  raw: (text) => process.stdout.write(text),
-};
-
 /** Options of the built-in `list` reporter. */
 export interface ListReporterOptions {
   /** The terminal stream it prints to; without it, `stdout`, or `stderr` beside `json`, as the `list` id. */
@@ -301,6 +296,7 @@ export class ListReporter {
   private readonly inFlight = new Map<string, { readonly step: SetupStep; readonly verb: string; readonly subject: string; readonly startedMs: number; narrated: boolean }>();
   private startupMs = 0;
   private section: 'idle' | 'setup' | 'tests' = 'idle';
+  private startupSince = 0;
   private readonly runUsage = emptyUsage();
   private readonly runModels: ModelTally = new Map();
   private readonly runCache = emptyCacheTally();
@@ -313,7 +309,7 @@ export class ListReporter {
   private readonly pendingOutput = new Map<string, { readonly heading: string; readonly pair: string | undefined; fragment: string }>();
 
   constructor(
-    private readonly output: ListReporterOutput = DEFAULT_OUTPUT,
+    private readonly output: ListReporterOutput,
     options: ListViewOptions = {},
   ) {
     this.progress = options.progress;
@@ -552,15 +548,23 @@ export class ListReporter {
     const { pc } = this;
     const { rowSubject, verb, subject, done } = setupWording(event.step);
     const key = JSON.stringify(event.step.kind === 'service' ? { kind: event.step.kind, label: event.step.label } : event.step);
+    const process = event.step.kind === 'service';
+    const now = Date.now();
     if (event.state === 'started') {
-      this.inFlight.set(key, { step: event.step, verb, subject, startedMs: Date.now(), narrated: false });
+      if (process && ![...this.inFlight.values()].some(({ step }) => step.kind === 'service')) {
+        this.startupSince = now;
+      }
+      this.inFlight.set(key, { step: event.step, verb, subject, startedMs: now, narrated: false });
       this.window.redraw();
       return;
     }
-    const narrated = this.inFlight.get(key)?.narrated ?? false;
+    const started = this.inFlight.get(key);
+    const narrated = started?.narrated ?? false;
     this.inFlight.delete(key);
-    const process = event.step.kind === 'service';
-    if (process) this.startupMs += event.durationMs;
+    if (process) {
+      this.startupMs += started === undefined ? event.durationMs : Math.max(0, now - this.startupSince);
+      this.startupSince = now;
+    }
     if (!process && !narrated && event.outcome === undefined) {
       this.window.redraw();
       return;
@@ -1085,7 +1089,7 @@ export class ListReporter {
       const [first = '', ...rest] = bounded(error.message).split('\n');
       this.print(pc.red(`${pc.bold(bounded(error.code))}: ${first}`));
       for (const line of rest) this.print(pc.red(line));
-      this.printFailureLocation(error.stack);
+      this.printFailureLocation(error);
     }
     if (skipReason !== undefined) this.print(pc.yellow(` ${pc.dim(F_POINTER)} ${pc.dim('skipped')} ${bounded(skipReason)}`));
     this.printEvidence(failure, screenPath, page, appLog);
@@ -1147,14 +1151,19 @@ export class ListReporter {
     }
   }
 
-  private printFailureLocation(stack: string | undefined): void {
+  private printFailureLocation(error: Pick<SerializedError, 'stack' | 'source'>): void {
     const { pc } = this;
-    const frame = userFrame(stack, this.projectRoot);
+    const frame = userFrame(error.stack, this.projectRoot) ?? this.sourceFrame(error.source);
     if (frame === undefined) return;
     this.print(
       pc.cyan(` ${pc.dim(F_POINTER)} ${bounded(this.displayPath(frame.file))}:${pc.dim(`${frame.line}:${frame.column}`)}`),
     );
     for (const line of codeFrame(frame, pc)) this.print(`    ${line}`);
+  }
+
+  private sourceFrame(source: SerializedError['source']): StackFrame | undefined {
+    if (source === undefined || this.projectRoot === undefined || path.isAbsolute(source.file)) return undefined;
+    return { file: path.join(this.projectRoot, ...source.file.split('/')), line: source.line, column: source.column };
   }
 
   private printErrors(): void {
@@ -1169,7 +1178,7 @@ export class ListReporter {
         `${pc.bold(pc.bgRed(' ERROR '))} ${bounded(error.category)} error ${pc.dim(bounded(error.code))}${phase}`,
       );
       for (const line of bounded(error.message).split('\n')) this.print(pc.red(line));
-      this.printFailureLocation(error.stack);
+      this.printFailureLocation(error);
       this.print('');
     }
   }

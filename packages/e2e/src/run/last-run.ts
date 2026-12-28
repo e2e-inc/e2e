@@ -29,6 +29,10 @@ export function isSuiteHookFailure(error: ReportError): boolean {
   return error.phase === 'beforeAll' || error.phase === 'afterAll';
 }
 
+function isStrayRejection(error: ReportError): boolean {
+  return error.code === 'UNHANDLED_REJECTION';
+}
+
 export function isUnreached(result: ReportResult): boolean {
   return result.status === 'interrupted' || (result.status === 'skipped' && result.skip !== undefined && UNDELIVERED_SKIPS.has(result.skip.cause));
 }
@@ -134,8 +138,10 @@ function isFoldableGroup(group: unknown): boolean {
 
 export function lastFailedIds(document: Report1Document): ReadonlySet<string> {
   const hookFailures = document.run.errors.filter(isSuiteHookFailure);
+  const stray = document.run.errors.some(isStrayRejection);
   const rerun = (result: ReportResult): boolean =>
-    didNotPass(result) || (result.selected !== false && hookFailures.some((error) => inHookScope(result, error)));
+    didNotPass(result) ||
+    (result.selected !== false && ((stray && result.kind !== 'setup') || hookFailures.some((error) => inHookScope(result, error))));
   const ids = new Set(document.run.results.filter(rerun).map(rerunId));
   for (const result of document.run.carried?.results ?? []) ids.add(rerunId(result));
   return ids;
@@ -256,17 +262,24 @@ export function carryForward(lastRun: Report1Document, current: Report1Document,
   const notRun = (result: ReportResult): boolean => !selected.has(rerunId(result)) && stillRunnable(result, collected);
 
   const failedAgain = current.run.errors.filter(isSuiteHookFailure);
-  const hooks = [...lastRun.run.errors.filter(isSuiteHookFailure), ...(lastRun.run.carried?.errors ?? [])];
+  const hooks = [...lastRun.run.errors, ...(lastRun.run.carried?.errors ?? [])].filter(isSuiteHookFailure);
   const reportedAgain = (error: ReportError): boolean => failedAgain.some((again) => sameHook(again, error));
   const passedAgain = (error: ReportError): boolean =>
     !reportedAgain(error) &&
     current.run.results.some((result) => result.selected !== false && result.status !== 'skipped' && inHookScope(result, error));
   const unresolved = hooks.filter((error) => !passedAgain(error));
 
-  const history = [...lastRun.run.results.filter((result) => result.selected !== false), ...(lastRun.run.carried?.results ?? [])];
-  const results = history.filter(
-    (result) => notRun(result) && (didNotPass(result) || unresolved.some((error) => inHookScope(result, error))),
-  );
+  const owed = [lastRun.run, ...(lastRun.run.carried === undefined ? [] : [lastRun.run.carried])].map((part) => {
+    const strays = part.errors.filter(isStrayRejection);
+    const results = part.results.filter(
+      (result) =>
+        result.selected !== false &&
+        notRun(result) &&
+        ((strays.length > 0 && result.kind !== 'setup') || didNotPass(result) || unresolved.some((error) => inHookScope(result, error))),
+    );
+    return { results, strays: results.length > 0 ? strays : [] };
+  });
+  const results = owed.flatMap((part) => part.results);
   if (results.length === 0) return undefined;
 
   const groupIds = new Set(results.flatMap((result) => (result.serialGroupId === undefined ? [] : [result.serialGroupId])));
@@ -275,8 +288,9 @@ export function carryForward(lastRun: Report1Document, current: Report1Document,
   const serialGroups: ReportSerialGroup[] = [...pruned.serialGroups, ...(pruned.carried?.serialGroups ?? [])].filter(
     (group) => groupIds.has(group.id) && !currentGroupIds.has(group.id),
   );
-  const errors = unresolved.filter((error) => !reportedAgain(error) && results.some((result) => inHookScope(result, error)));
-  return { results, serialGroups, errors };
+  const hookErrors = unresolved.filter((error) => !reportedAgain(error) && results.some((result) => inHookScope(result, error)));
+  const strays = new Map(owed.flatMap((part) => part.strays).map((error) => [error.message, error]));
+  return { results, serialGroups, errors: [...hookErrors, ...strays.values()] };
 }
 
 export function reportArtifactPaths(document: Report1Document): ReadonlySet<string> {

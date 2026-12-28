@@ -64,7 +64,7 @@ You can omit the key if every `agent.act` replays from the
 [committed cache](/cache#commit-the-replay-cache) and all checks use locators.
 Use [`--no-model`](/cache#run-without-a-model) to enforce this split even
 when a key is available.
-A missing or stale recording that falls back to live execution, `agent.assert`,
+A missing or stale recording that falls back to calling the model, `agent.assert`,
 and `agent.waitFor` need an explicit `model`. Without one, the call fails with
 `MODEL_UNAVAILABLE`. With `--no-cache`, the built-in agent checks for a model
 before the first step.
@@ -294,7 +294,8 @@ pass `--last-failed --output` with that directory's path to the run command.
 ## Rerunning failures
 
 `--last-failed` reruns only the tests that failed in the previous run (read
-from `.e2e/report.json`). You can chain it in the same CI step:
+from `.e2e/report.json`), or every test that run selected when it reported
+`UNHANDLED_REJECTION`. You can chain it in the same CI step:
 
 ```yaml
       - run: npx e2e run || npx e2e run --last-failed

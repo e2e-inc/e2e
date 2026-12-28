@@ -22,21 +22,4 @@ function stopButton(remove) {
   if (remove)
     button.remove();
 }
-
-let x = 0;
-function jump() {
-  x += 300;
-  const button = document.querySelector('button');
-  button.style.marginLeft = x + 'px';
-}
-
-function startJumping() {
-  x = 0;
-  const moveIt = () => {
-    jump();
-    requestAnimationFrame(moveIt);
-  };
-  setInterval(jump, 0);
-  moveIt();
-}
 </script>

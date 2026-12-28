@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SemanticNode } from '@e2e-dev/core/engine';
+import { flatten } from '../helpers/dom-page.ts';
 import { web } from '../../src/index.ts';
 import { decodePng } from '../helpers/png.ts';
 import { chromiumOf, testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
@@ -12,10 +12,6 @@ function interceptDocumentReads(handle: AnySurface, wait: () => Promise<void> | 
     if (method === 'Runtime.callFunctionOn' && typeof params === 'object' && params !== null && (params as { returnByValue?: unknown }).returnByValue === false) await wait();
     return response;
   });
-}
-
-function nodes(node: SemanticNode): SemanticNode[] {
-  return [node, ...(node.children ?? []).flatMap(nodes)];
 }
 
 describe('masked fallback after a stalled semantic reader', () => {
@@ -103,7 +99,7 @@ describe('masked fallback after a stalled semantic reader', () => {
       });
       await expect.poll(() => page.evaluate(() => frames[0]!.document.querySelector('button')?.textContent)).toBe('Button D');
       const fresh = await handle.observe({}, operation);
-      const observed = nodes(fresh.root);
+      const observed = flatten(fresh.root);
       const ids = observed.map((node) => node.ref.id);
       expect(new Set(ids).size).toBe(ids.length);
       expect(located).toBeDefined();

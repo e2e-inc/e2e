@@ -1,13 +1,10 @@
 import { test } from '@e2e-dev/electron';
 import type { ElectronApp, ElectronMenuItem } from '@e2e-dev/electron';
 import { expect } from 'e2e';
+import { failure } from './helpers.ts';
 
 interface TestbedState {
   readonly menuCounts: number;
-}
-
-function failure(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(() => undefined, (error: unknown) => error);
 }
 
 function counts(app: Pick<ElectronApp, 'evaluate'>): Promise<TestbedState> {

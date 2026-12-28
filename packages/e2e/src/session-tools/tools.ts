@@ -128,11 +128,14 @@ export function catalogLine(
   return `- ${redact(toolSignature(name, tool))}: ${firstSentence(redact(toolDescription(name, tool)))}${readOnly ? ' [read-only]' : ''}`;
 }
 
-export function toolSignature(name: string, tool: ToolSet[string]): string {
-  const schema = toolJsonSchema(tool);
+function formatSignature(name: string, schema: ReturnType<typeof toolJsonSchema>): string {
   const required = new Set(schema.required ?? []);
   const args = Object.keys(schema.properties ?? {}).map((key) => (required.has(key) ? key : `${key}?`));
   return args.length === 0 ? name : `${name} {${args.join(', ')}}`;
+}
+
+export function toolSignature(name: string, tool: ToolSet[string]): string {
+  return formatSignature(name, toolJsonSchema(tool));
 }
 
 export function catalogTool(catalog: { readonly tools: ToolSet }, name: string): ToolSet[string] | undefined {
@@ -163,13 +166,10 @@ export function toolContract(
   redact: (text: string) => string = (text) => text,
 ): ToolContract {
   const schema = toolJsonSchema(tool);
-  const required = new Set(schema.required ?? []);
-  const args = Object.keys(schema.properties ?? {}).map((key) => (required.has(key) ? key : `${key}?`));
-  const signature = args.length === 0 ? name : `${name} {${args.join(', ')}}`;
   return {
     name: redact(name),
     description: redact(toolDescription(name, tool)),
-    signature: redact(signature),
+    signature: redact(formatSignature(name, schema)),
     readOnly,
     project,
     inputSchema: redactSchema(schema, redact) as JSONSchema7,

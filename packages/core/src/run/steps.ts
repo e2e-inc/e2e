@@ -93,7 +93,7 @@ export interface StepCacheInfo {
   notRecorded?: 'param-collision';
   replayedActions: number;
   totalActions: number;
-  /** The step's cache key, which names its entry file (`<cache.dir>/<entry>.json` in the file store). */
+  /** The full key digest. Its first 16 characters identify the YAML file. */
   entry?: string;
   /**
    * Why the replay missed or handed off, past what the reason token says:
@@ -210,6 +210,7 @@ export type StepProgressFact =
       readonly api: string;
       readonly label: string;
       readonly status: StepRecord['status'];
+      readonly verifies?: true;
       readonly durationMs: number;
       readonly modelCalls: number;
       /** How the trace cache took part, as the finished step records it; absent when the cache was not consulted. */
@@ -417,6 +418,7 @@ function isWeakKey(value: unknown): value is object {
 
 interface ActiveStep {
   readonly record: StepRecord;
+  readonly verifies?: true;
   completion?: TraceStep;
   readonly group: ActiveGroup | undefined;
   readonly owner: string;
@@ -539,7 +541,7 @@ export class StepRecorder {
       step.record.status = 'cancelled';
       this.finalizeAgentRecord(step.record, `${step.record.api} cancelled`);
       step.record.durationMs = Math.max(0, Date.now() - Date.parse(step.record.startedAt));
-      this.publishEnd(step.record);
+      this.publishEnd(step.record, step.verifies);
     }
   }
 
@@ -572,7 +574,18 @@ export class StepRecorder {
   trackCompletion(): Readonly<TraceStep> | undefined {
     const step = this.currentStep();
     if (step === undefined) return undefined;
-    step.completion ??= { index: step.record.index, firstCheck: Infinity, completionOrder: Infinity };
+    step.completion ??= {
+      index: step.record.index,
+      firstCheck: Infinity,
+      completionOrder: Infinity,
+      reportWriteFailure: (detail) => {
+        const cache = step.record.cache;
+        if (cache !== undefined) {
+          const message = this.redactText(detail);
+          cache.detail = bound(cache.detail === undefined ? message : `${message.replace(/\.$/u, '')}. ${cache.detail}`, 600);
+        }
+      },
+    };
     return step.completion;
   }
 
@@ -760,7 +773,7 @@ export class StepRecorder {
     group: ActiveGroup | undefined,
   ): Promise<T> {
     const step = this.open(kind, api, label, stack, options, group);
-    const promise = this.execute(step, body, options);
+    const promise = this.execute(step, body);
     step.pending = promise;
     this.runsInside(group, promise);
     return promise;
@@ -797,7 +810,7 @@ export class StepRecorder {
 
   private open(kind: StepKind, api: string, label: string, stack: string | undefined, options: StepRunOptions, group: ActiveGroup | undefined): ActiveStep {
     const record = this.file({ kind, api, label, source: sourceLocation(stack, this.projectRoot), agent: options.agent, parent: group?.record.index });
-    const step: ActiveStep = { record, group, owner: this.owner, ...(stack === undefined ? {} : { stack }) };
+    const step: ActiveStep = { record, group, owner: this.owner, ...(options.verifies === true ? { verifies: true } : {}), ...(stack === undefined ? {} : { stack }) };
     this.active.set(record.id, step);
     while (this.retainSteps !== undefined && this.steps.length > this.retainSteps && !this.active.has(this.steps[0]!.id)) this.steps.shift();
     this.publishStart(record);
@@ -831,7 +844,7 @@ export class StepRecorder {
     }
   }
 
-  private async execute<T>(step: ActiveStep, body: () => Promise<T>, options: StepRunOptions): Promise<T> {
+  private async execute<T>(step: ActiveStep, body: () => Promise<T>): Promise<T> {
     const { record } = step;
     const startedMs = Date.now();
     const reading = readSignal();
@@ -848,7 +861,7 @@ export class StepRecorder {
         this.report.completedAgents += 1;
         step.completion.completionOrder = this.report.completedAgents;
       }
-      if (options.verifies === true) this.report.lastVerified = Math.max(this.report.lastVerified, record.index);
+      if (step.verifies === true) this.report.lastVerified = Math.max(this.report.lastVerified, record.index);
       return result;
     } catch (thrown) {
       registerProviderKeys(process.env);
@@ -879,7 +892,7 @@ export class StepRecorder {
       if (!step.abandoned) {
         this.finalizeAgentRecord(record, record.error?.message ?? `${record.api} ${record.status}`);
         this.settleScreen(record, step.seenScreen);
-        this.publishEnd(record);
+        this.publishEnd(record, step.verifies);
       }
     }
   }
@@ -931,7 +944,7 @@ export class StepRecorder {
         step.pending.catch(() => undefined);
         this.abandonedPromises.push(step.pending);
       }
-      this.publishEnd(record);
+      this.publishEnd(record, step.verifies);
     }
     for (const { record } of held) this.active.delete(record.id);
     return first;
@@ -971,13 +984,14 @@ export class StepRecorder {
     }
   }
 
-  private publishEnd(record: StepRecord): void {
+  private publishEnd(record: StepRecord, verifies?: true): void {
     this.onProgress?.({
       phase: 'end',
       kind: record.kind,
       api: record.api,
       label: record.label,
       status: record.status,
+      ...(verifies === true ? { verifies } : {}),
       durationMs: record.durationMs,
       modelCalls: record.metrics?.modelCalls ?? record.events.filter((event) => event.kind === 'model').length,
       ...(record.cache === undefined ? {} : { cache: { mode: record.cache.mode, ...(record.cache.reason === undefined ? {} : { reason: record.cache.reason }) } }),
@@ -1282,7 +1296,6 @@ export class StepRecorder {
       target.events.splice(oldestInfoIndex, 1);
       this.report.networkCounts.info = Math.max(0, this.report.networkCounts.info - 1);
     }
-    if (target.events.length >= this.maxEventsPerStep) return;
 
     this.report.networkBodyChars += bodyCharsCharged;
     this.report.networkCounts[bucket] += 1;

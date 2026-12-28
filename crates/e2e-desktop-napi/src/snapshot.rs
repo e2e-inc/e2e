@@ -14,7 +14,7 @@ use std::time::Instant;
 
 mod chrome;
 mod deferred;
-use chrome::{system_title_bar_control, title_bar_band, window_chrome};
+use chrome::{system_title_bar_control, title_bar_band};
 use deferred::Deferred;
 
 /// The most nodes one snapshot reads; a window with more is read in part (`truncated`).
@@ -46,6 +46,11 @@ const ATTRIBUTES: [&str; 19] = [
     "AXHeadingLevel",
     "AXDisclosing",
 ];
+
+/// What one request reads of the window itself: its frame and title, then the title-bar buttons it names as its own,
+/// from `WINDOW_BUTTONS` on.
+const WINDOW_ATTRIBUTES: [&str; 7] = ["AXPosition", "AXSize", "AXTitle", "AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"];
+const WINDOW_BUTTONS: usize = 3;
 
 #[derive(Serialize)]
 pub struct NativeId {
@@ -182,6 +187,9 @@ pub(crate) struct Walk {
     content: Vec<String>,
     /// The children of long lists left for the end of the read, in the order the walk met the lists.
     deferred: Vec<Deferred>,
+    /// A test's stand-in for the error a node's read answers with, so a walk can take a failed read without an app.
+    #[cfg(test)]
+    failed: Option<ax::AXError>,
 }
 
 /// Whether a failed read leaves a hole: the app did not answer in time (it stalled), so an element that is there was
@@ -189,6 +197,13 @@ pub(crate) struct Walk {
 /// `kAXErrorFailure`), which a read of it again would give too, so it is left out as before.
 fn missed(error: ax::AXError) -> bool {
     error == ax::AX_CANNOT_COMPLETE
+}
+
+/// Whether a failed read of the window's own root means the window was not read: every error but a closed window,
+/// which has no tree. A window whose root answered with an error (a stall, a `kAXErrorFailure`, an unsupported
+/// attribute) is a bare window the snapshot calls incomplete, never an empty window that reads as complete.
+fn root_unread(error: ax::AXError) -> bool {
+    error != ax::AX_INVALID_ELEMENT
 }
 
 fn label(value: Option<String>) -> Option<String> {
@@ -218,10 +233,22 @@ struct Read {
     /// A horizontal scroll bar, listed as an attribute.
     horizontal_bar: bool,
     heading_level: Option<u32>,
+    /// The node's children, when the request that read its attributes asked for them too; `Err` when the app gave an
+    /// error in their place.
+    children: Option<ax::Listed>,
 }
 
-fn read(element: &Element) -> Result<Read, ax::AXError> {
-    let mut values = element.attributes(&ATTRIBUTES)?;
+/// Reads a node's attributes, and `with_children` its children in the same request: one request fewer for every node
+/// the walk goes into.
+fn read(element: &Element, with_children: bool, retry: bool) -> Result<Read, ax::AXError> {
+    let (mut values, children) = match with_children.then(|| element.attributes_and_children(&ATTRIBUTES)) {
+        Some(Ok((values, children))) => (values, Some(children)),
+        // A request that stalled may have stalled on the children alone, as a list of very many rows can: `retry`
+        // asks for the attributes again without them, so the node stays and its children are read in parts.
+        Some(Err(ax::AX_CANNOT_COMPLETE)) if retry => (element.attributes(&ATTRIBUTES)?, None),
+        Some(Err(error)) => return Err(error),
+        None => (element.attributes(&ATTRIBUTES)?, None),
+    };
     let mut take = |index: usize| values[index].take();
     let ax_role = take(0).and_then(|value| value.text().map(str::to_owned)).unwrap_or_default();
     let subrole = take(1).and_then(|value| value.text().map(str::to_owned));
@@ -266,6 +293,7 @@ fn read(element: &Element) -> Result<Read, ax::AXError> {
         vertical_bar,
         horizontal_bar,
         heading_level,
+        children,
     })
 }
 
@@ -598,8 +626,23 @@ impl Walk {
         (out, axes)
     }
 
-    /// The children of an element, at most `MAX_CHILDREN`, and how many it has.
-    fn children(&mut self, element: &Element, role: &str) -> (Vec<Element>, usize) {
+    /// The children of an element, at most `MAX_CHILDREN`, and how many it has. `listed` is what the node's own read
+    /// got of them, which then needs no request here.
+    fn children(&mut self, element: &Element, role: &str, listed: Option<ax::Listed>) -> (Vec<Element>, usize) {
+        match listed {
+            Some(Ok(children)) => {
+                let count = children.len();
+                return (children.into_iter().take(MAX_CHILDREN).collect(), count);
+            }
+            // A long list that gave an error in their place is asked again below, for its count first.
+            Some(Err(error)) if !roles::large(role) => {
+                if missed(error) {
+                    self.lose();
+                }
+                return (Vec::new(), 0);
+            }
+            _ => {}
+        }
         if roles::large(role) {
             let count = match element.count("AXChildren") {
                 Ok(count) => count,
@@ -636,15 +679,29 @@ impl Walk {
         (children.into_iter().take(MAX_CHILDREN).collect(), count)
     }
 
+    /// A node's read. A test sets `failed` to make it answer with an AX error without asking an app.
+    fn read_node(&self, element: &Element, with_children: bool, retry: bool) -> Result<Read, ax::AXError> {
+        #[cfg(test)]
+        if let Some(error) = self.failed {
+            return Err(error);
+        }
+        read(element, with_children, retry)
+    }
+
     /// Reads one node and the levels under it. `None` for a node an interactive read leaves out, or one that is gone.
     /// `clip` is the part of the screen the node can show in: the window, cut by every scroll area above it.
-    pub(crate) fn node(&mut self, element: &Element, level: usize, root: bool, clip: Option<Rect>) -> Option<RawNode> {
+    /// `apart` asks for the node's children in a request of their own, as the node of a long list needs. An item of one
+    /// (`roles::large`) is asked for them only once it is known to be drawn, since an undrawn row builds its cells when
+    /// they are read (`undrawn_row`). What a scroll area holds is most often the long list itself, whose children are
+    /// counted first and read in part: all of a table of 100,000 rows in one answer takes half as long again.
+    pub(crate) fn node(&mut self, element: &Element, level: usize, root: bool, clip: Option<Rect>, apart: bool) -> Option<RawNode> {
         if self.nodes >= MAX_NODES {
             self.truncated = true;
             return None;
         }
         self.nodes += 1;
-        let read = match read(element) {
+        // Once the app has left a request unanswered a stall is the app's, not one node's children: no second try.
+        let mut read = match self.read_node(element, level < self.max_depth && !apart, self.lost == 0) {
             Ok(read) => read,
             // Still there, but the app did not answer: the read has a hole.
             Err(error) if !root && missed(error) => {
@@ -654,12 +711,11 @@ impl Walk {
             // Gone since its parent listed it, or an element that refuses reads: nothing a later read would find.
             Err(_) if !root => return None,
             // The window closed after it was found: no tree, rather than an empty one that reads as complete.
-            Err(ax::AX_INVALID_ELEMENT) => return None,
-            Err(error) => {
-                if missed(error) {
-                    self.lose();
-                    self.root_unread = true;
-                }
+            Err(error) if !root_unread(error) => return None,
+            // The window's own root did not answer: a bare window, never an empty one that reads as complete.
+            Err(_) => {
+                self.lose();
+                self.root_unread = true;
                 Read {
                     role: "window",
                     ax_role: "AXWindow".into(),
@@ -680,6 +736,7 @@ impl Walk {
                     vertical_bar: false,
                     horizontal_bar: false,
                     heading_level: None,
+                    children: None,
                 }
             }
         };
@@ -825,7 +882,7 @@ impl Walk {
             node.subtree_truncated = element.count("AXChildren").unwrap_or(0) > 0;
         } else {
             let lost = self.lost;
-            let (mut children, mut count) = self.children(element, role);
+            let (mut children, mut count) = self.children(element, role, read.children.take());
             if !self.left_out.is_empty() {
                 let listed = children.len();
                 children.retain(|child| !self.left_out.contains(child));
@@ -851,7 +908,7 @@ impl Walk {
                     node.subtree_truncated = true;
                     break;
                 }
-                if let Some(child) = self.node(child, level + 1, false, inner) {
+                if let Some(child) = self.node(child, level + 1, false, inner, roles::large(role) || role == "scrollarea") {
                     node.children.push(child);
                     listed.push(index);
                 }
@@ -936,6 +993,8 @@ impl Walk {
             refs: Vec::new(),
             content: Vec::new(),
             deferred: Vec::new(),
+            #[cfg(test)]
+            failed: None,
         }
     }
 
@@ -968,23 +1027,29 @@ pub(crate) fn still_trusted(what: &str) -> Outcome<()> {
 /// Reads window `id` of a process.
 pub fn snapshot(request: Request, id: u32) -> Outcome<RawSnapshot> {
     let window = windows::find(request.pid, id)?;
-    let window_bounds = window.frame().map(|(x, y, width, height)| Rect { x, y, width, height });
-    let title = window.text("AXTitle");
-    let mut walk = Walk::begin(&request, Home::Window(id));
-    walk.chrome = window_chrome(&window);
-    walk.title_bar = walk.chrome.as_deref().and_then(title_bar_band);
     // The window must answer: one that does not is gone, or its app is.
-    match window.attribute("AXRole") {
-        Ok(_) => {}
+    // One of them left unanswered is only missing, as when each was a request of its own.
+    let mut own: Vec<Option<Value>> = match window.batch(WINDOW_ATTRIBUTES.iter().copied()) {
+        Ok(values) => values.into_iter().map(Result::ok).collect(),
         Err(ax::AX_INVALID_ELEMENT) => return Err(Failure::refused(codes::WINDOW_NOT_FOUND, format!("window {id} closed"))),
         Err(ax::AX_CANNOT_COMPLETE) => {
             return Err(Failure::refused(codes::APP_UNRESPONSIVE, "the app did not answer in time").with_details(serde_json::json!({ "retryable": true })));
         }
         Err(ax::AX_API_DISABLED) => return Err(Failure::refused(codes::PERM_DENIED, "this process has no Accessibility permission")),
-        Err(_) => {}
-    }
+        Err(_) => vec![None; WINDOW_ATTRIBUTES.len()],
+    };
+    // The title-bar buttons the window names as its own; none when it names none, so the walk falls back to their subrole.
+    let buttons: Vec<Element> = own.drain(WINDOW_BUTTONS..).flatten().filter_map(|value| value.element().cloned()).collect();
+    let window_bounds = match (&own[0], &own[1]) {
+        (Some(Value::Point(x, y)), Some(Value::Size(width, height))) => Some(Rect { x: *x, y: *y, width: *width, height: *height }),
+        _ => None,
+    };
+    let title = own[2].as_ref().and_then(|value| value.text().map(str::to_owned));
+    let mut walk = Walk::begin(&request, Home::Window(id));
+    walk.chrome = (!buttons.is_empty()).then_some(buttons);
+    walk.title_bar = walk.chrome.as_deref().and_then(title_bar_band);
     let tree = walk
-        .node(&window, 1, true, window_bounds)
+        .node(&window, 1, true, window_bounds, false)
         .map(|mut tree| {
             walk.fill(&mut tree);
             tree
@@ -1073,6 +1138,26 @@ mod tests {
         for error in [ax::AX_INVALID_ELEMENT, ax::AX_NO_VALUE, ax::AX_ATTRIBUTE_UNSUPPORTED, ax::AX_FAILURE, ax::AX_NOT_IMPLEMENTED] {
             assert!(!missed(error), "{error}");
         }
+    }
+
+    #[test]
+    fn leaves_the_window_bare_and_unread_for_a_failed_root_read_that_is_not_a_closed_window() {
+        let pid = std::process::id() as i32;
+        let request = || Request { pid, max_depth: 8, interactive: false, offscreen_items: false, deadline: Instant::now() + Duration::from_secs(60) };
+        let window = ax::Element::application(pid);
+        window.set_timeout(0.05);
+        for error in [ax::AX_CANNOT_COMPLETE, ax::AX_FAILURE, ax::AX_NO_VALUE, ax::AX_ATTRIBUTE_UNSUPPORTED, ax::AX_NOT_IMPLEMENTED] {
+            let mut walk = Walk::focused_on(&request(), Home::Window(1), None, false);
+            walk.failed = Some(error);
+            let node = walk.node(&window, 1, true, None, false).unwrap_or_else(|| panic!("{error} left no window"));
+            assert_eq!(node.role, "window", "{error}");
+            assert!(!walk.complete, "{error}");
+            assert!(walk.root_unread, "{error}");
+        }
+        let mut closed = Walk::focused_on(&request(), Home::Window(1), None, false);
+        closed.failed = Some(ax::AX_INVALID_ELEMENT);
+        assert!(closed.node(&window, 1, true, None, false).is_none());
+        assert!(!closed.root_unread);
     }
 
     #[test]

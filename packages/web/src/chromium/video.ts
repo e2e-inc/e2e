@@ -2,8 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, openAsBlob, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { EngineError, withTimeout, type VideoSegment, type ViewportSize } from '@e2e-dev/core/engine';
+import type { Session } from '@e2e-dev/dom/cdp';
 import type { WebScreencastOptions } from '../options.ts';
-import type { Session } from './cdp/connection.ts';
 import type { Ffmpeg } from './ffmpeg.ts';
 
 const FPS = 25;
@@ -21,7 +21,7 @@ interface Segment {
 }
 
 function bounded<T>(answer: Promise<T>): Promise<T> {
-  return withTimeout(answer, CDP_TIMEOUT_MS, () => new Error('Chromium did not answer a screencast command'));
+  return withTimeout(answer, CDP_TIMEOUT_MS, () => new Error('the browser did not answer a screencast command'));
 }
 
 export class VideoRecorder {

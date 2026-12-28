@@ -8,7 +8,7 @@ import type { E2EConfig } from '../../src/index.ts';
 import { loopCalls } from '../helpers/fake-loop-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { createProject, runExisting, webTarget, type FixtureProject } from '../helpers/run-project.ts';
-import { cacheConfig, entriesFor, expectReplayed, FLOWS, flowsModel, flowsSuite, onlyActStep, readEntries } from '../helpers/trace-cache.ts';
+import { cacheConfig, entriesFor, expectReplayed, FLOWS, flowsModel, flowsSuite, onlyActStep, readEntries, replaceRecording } from '../helpers/trace-cache.ts';
 
 const sessionModule = new URL('../../dist/session/host.js', import.meta.url).href;
 const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/session/host.ts');
@@ -245,6 +245,21 @@ test('counts past a pause', async ({ screen }) => {
   await screen.getByRole('button', { name: 'Increment' }).tap();
   await expect(screen.getByRole('status', { name: 'Counter' })).toHaveText('1');
 });
+`;
+
+const POLL_READS = 'poll-reads.txt';
+const POLL_INTERVALS = `import { appendFileSync } from 'node:fs';
+import { expect, test } from 'e2e';
+
+async function logReads(phase: string): Promise<void> {
+  let reads = 0;
+  await expect.poll(() => { reads += 1; return false; }, { timeout: 300 }).toBe(true).catch(() => undefined);
+  appendFileSync(new URL('../${POLL_READS}', import.meta.url), phase + ' ' + reads + '\\n');
+}
+
+test.afterEach(() => logReads('afterEach'));
+
+test('polls', () => logReads('body'));
 `;
 
 const lineOf = (source: string, fragment: string): number => source.split('\n').findIndex((line) => line.includes(fragment)) + 1;
@@ -628,6 +643,25 @@ test('blocked setup', () => test.setTimeout(10_000));
       log: () => undefined,
     });
 
+  describe('the poll intervals of the config', () => {
+    let project: FixtureProject;
+
+    beforeAll(() => {
+      project = createProject({ 'tests/poll-intervals.e2e.ts': POLL_INTERVALS });
+    });
+
+    afterAll(() => {
+      project?.cleanup();
+    });
+
+    it('apply in the body and in afterEach', async () => {
+      const sessions = inProcessHost(project, { expect: { poll: { intervals: [5_000] } } });
+      expect((await sessions.open({ test: 'tests/poll-intervals.e2e.ts' })).text).toMatch(/^Test "polls" .* passed/);
+      await sessions.close('done');
+      expect(readFileSync(path.join(project.dir, POLL_READS), 'utf8')).toBe('body 1\nafterEach 1\n');
+    });
+  });
+
   describe('the replay cache', () => {
     const counter = FLOWS.find((flow) => flow.title === 'increments the counter')!;
     let project: FixtureProject;
@@ -647,9 +681,10 @@ test('blocked setup', () => test.setTimeout(10_000));
       try {
         const config = cacheConfig(flowsModel([counter]));
         expect((await runExisting(isolated, { appUrl: app.url, config })).exitCode).toBe(0);
-        const { file: entryFile, entry } = readEntries(isolated)[0]!;
-        const stale = JSON.stringify({ ...entry, payload: { ...entry.payload, startPath: '/previous' } });
-        writeFileSync(entryFile, stale);
+        const recording = (await readEntries(isolated))[0]!;
+        const entryFile = recording.file;
+        await replaceRecording(recording, { ...recording.entry.payload, startPath: '/previous' });
+        const stale = readFileSync(entryFile, 'utf8');
         writeFileSync(path.join(isolated.dir, file), source.replace('test(', 'test.fail('));
 
         const sessions = inProcessHost(isolated, config);
@@ -673,7 +708,7 @@ test('blocked setup', () => test.setTimeout(10_000));
       const modelCalls = loopCalls.length;
       expect(modelCalls).toBeGreaterThan(before);
       expect(loopCalls[before]!.prompt).toContain('Test: increments the counter');
-      expect(entriesFor(project, counter.title)).toHaveLength(1);
+      expect(await entriesFor(project, counter.title)).toHaveLength(1);
 
       expect((await sessions.open({ test: 'tests/flows.e2e.ts' })).text).toMatch(/^Test "increments the counter" \(tests\/flows\.e2e\.ts:\d+\) passed/);
       await sessions.close('done');
@@ -726,7 +761,7 @@ test('blocked setup', () => test.setTimeout(10_000));
       const sessions = inProcessHost(project, cacheConfig(flowsModel([counter])));
       expect((await sessions.open({ test: 'tests/flows.e2e.ts' })).text).toContain('ASSERTION_FAILED');
       await sessions.close('done');
-      expect(entriesFor(project, counter.title)).toHaveLength(0);
+      expect(await entriesFor(project, counter.title)).toHaveLength(0);
     });
   });
 
@@ -787,8 +822,7 @@ test('marks', async ({ screen }) => {
       project?.cleanup();
     });
 
-    it('runs none of a test whose open was cancelled while it waited for its turn', async () => {
-      const sessions = inProcessHost(project);
+    const gate = () => {
       const shared = globalThis as unknown as { f1Held: () => void; f1Gate: Promise<void> };
       let release = (): void => undefined;
       const held = new Promise<void>((resolve) => {
@@ -797,6 +831,12 @@ test('marks', async ({ screen }) => {
       shared.f1Gate = new Promise<void>((resolve) => {
         release = resolve;
       });
+      return { held, release: () => release() };
+    };
+
+    it('runs none of a test whose open was cancelled while it waited for its turn', async () => {
+      const sessions = inProcessHost(project);
+      const { held, release } = gate();
       const holding = sessions.open({ test: 'tests/held.e2e.ts' });
       await held;
       const cancel = new AbortController();
@@ -809,18 +849,6 @@ test('marks', async ({ screen }) => {
       await sessions.closeAll('done');
       expect(existsSync(path.join(project.dir, 'marked.txt'))).toBe(false);
     });
-
-    const gate = () => {
-      const shared = globalThis as unknown as { f1Held: () => void; f1Gate: Promise<void> };
-      let release = (): void => undefined;
-      const held = new Promise<void>((resolve) => {
-        shared.f1Held = resolve;
-      });
-      shared.f1Gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      return { held, release: () => release() };
-    };
 
     const textOf = (result: { readonly content: readonly { readonly type: string; readonly text?: string }[] }): string =>
       result.content.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('\n');

@@ -31,7 +31,6 @@ interface Manifest {
   readonly name?: string;
   readonly private?: boolean;
   readonly exports?: Record<string, string | { readonly types?: string }>;
-  readonly bin?: string | Record<string, string>;
 }
 
 const IDENTIFIER = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/gu;
