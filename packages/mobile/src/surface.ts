@@ -55,6 +55,7 @@ import {
   screenTitle,
   scrollBoxAt,
   scrollBoxOf,
+  showsCrashDialog,
   withEmptyState,
   type ProjectedNode,
   type ProjectedSnapshot,
@@ -1229,10 +1230,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   openApp(app: string, options: StartAppOptions, signal: AbortSignal): Promise<void> {
-    return this.lifecycle(signal, async () => {
-      await this.startApp(app, options, signal);
-      await this.ensureReadable(app, signal);
-    });
+    return this.lifecycle(signal, () => this.openReadable(app, options, signal));
+  }
+
+  private async openReadable(app: string, options: StartAppOptions, signal: AbortSignal, budget?: InputBudget): Promise<void> {
+    await this.startApp(app, options, signal);
+    const opened = await this.ensureReadable(app, signal, budget);
+    if (options.relaunch === true || this.options.platform !== 'android' || !showsCrashDialog(opened.nodes ?? [])) return;
+    await this.startApp(app, { ...options, relaunch: true }, signal);
+    await this.ensureReadable(app, signal, budget);
   }
 
   private async lifecycle<T>(signal: AbortSignal, work: () => Promise<T>, beforeOpen = false): Promise<T> {
@@ -1282,7 +1288,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.launched(result.appBundleId ?? result.appName ?? app);
   }
 
-  private async ensureReadable(app: string, signal: AbortSignal, budget?: InputBudget): Promise<void> {
+  private async ensureReadable(app: string, signal: AbortSignal, budget?: InputBudget): Promise<Capture> {
     const label = `open ${app}`;
     const handle = this.handle;
     const deadline = budget === undefined ? new Deadline(LAUNCH_READ_RETRY_CAP_MS) : waitDeadline(budget.remainingMs());
@@ -1293,8 +1299,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (signal.aborted) throw cancelled(`${label} cancelled`);
       const reads = this.inputBudget(label, { signal, timeoutMs: until.remaining() });
       try {
-        await this.snapshot(signal, true, reads);
-        return;
+        return await this.snapshot(signal, true, reads);
       } catch (cause) {
         if (signal.aborted) throw cause;
         if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') break;
@@ -1442,8 +1447,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         const hint = app === this.pinnedApp && this.device?.attached !== true ? ' or call app.close() first' : '';
         throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
       }
-      await this.startApp(app, obj({ relaunch: !running || options.restart === true, launchArguments: options.launchArguments, permissions: options.permissions }), signal);
-      await this.ensureReadable(app, signal, budget);
+      await this.openReadable(app, obj({ relaunch: !running || options.restart === true, launchArguments: options.launchArguments, permissions: options.permissions }), signal, budget);
     });
   }
 

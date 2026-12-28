@@ -588,6 +588,25 @@ describe('context apps and settings', () => {
     expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'com.example.app', relaunch: true });
   });
 
+  it.each([
+    ['restarts an Android app that stays behind its crash dialog', ['aerr_app_info', 'aerr_close'], [undefined, true]],
+    ['leaves an Android app that may still answer as it is', ['aerr_close', 'aerr_wait'], [undefined]],
+  ])('%s', async (_name, buttons, relaunches) => {
+    const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE, launchArguments: { deviceId: 'default' } });
+    await h.start();
+    const handle = await h.open();
+    await handle.openApp!(undefined, operation());
+    const before = h.fake.calls.length;
+    h.fake.respond('capture.snapshot', () => {
+      const restarted = h.fake.calls.slice(before).some((call) => call.method === 'apps.open' && (call.args as { relaunch?: boolean }).relaunch === true);
+      return restarted ? SETTINGS_SNAPSHOT : { nodes: buttons.map((id, position) => ({ ref: `@e${position + 1}`, type: 'android.widget.Button', label: id, identifier: `android:id/${id}` })) };
+    });
+    await handle.openApp!(undefined, operation());
+    const opens = h.fake.calls.slice(before).filter((call) => call.method === 'apps.open').map((call) => call.args as { relaunch?: boolean; launchArgs?: string[] });
+    expect(opens.map((open) => open.relaunch)).toEqual(relaunches);
+    expect(opens.map((open) => open.launchArgs !== undefined)).toEqual(relaunches.map((relaunch) => relaunch === true));
+  });
+
   it('leaves the first Android launch after a storage clear to the test, with its own extras', async () => {
     const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE, launchArguments: { deviceId: 'default' } });
     await h.start();
