@@ -127,12 +127,6 @@ export async function browserLibraryGaps(name: BrowserName, env: NodeJS.ProcessE
   return hostLibraryGaps(name === 'firefox' ? [path.join(directory, 'e2e-cdp'), path.join(directory, 'build', 'engines', 'gecko', 'firefox')] : [executable], env, probe);
 }
 
-export async function requireSupportedLibraries(name: BrowserName, env: NodeJS.ProcessEnv, headed: boolean, probe: HostLibraryProbe): Promise<HostLibraryGaps> {
-  const gaps = await browserLibraryGaps(name, env, headed, probe);
-  if (gaps.outdated.length > 0) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', libraryGapsMessage(name, gaps)!);
-  return gaps;
-}
-
 async function webkitSandboxProblem(executable: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
   const root = path.join(path.dirname(executable), 'rootfs');
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
