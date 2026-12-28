@@ -751,6 +751,59 @@ fn a_field_that_gets_the_focus_in_another_app_gets_neither_a_key_nor_a_second_ta
     }
 }
 
+/// The shop with a field that has the focus, and an alert of the system over it with one that any tap gives the focus.
+fn a_shop_under_an_alert(kind: u32) -> (Runner, Session) {
+    let (mut focused, mut held) = ("shop", 3);
+    let runner = Runner::start(move |request, _| {
+        let row = |name: &str, depth: u32, top: u32, held: usize| {
+            json!([depth, kind, if focused == name { 4 } else { 0 }, 80, top, 240, 40, "password", "", "\u{2022}".repeat(held)])
+        };
+        let is_front = request["app"].is_null();
+        match request["op"].as_str().unwrap() {
+            "snapshot" if is_front => {
+                let alert = vec![json!([2, 7, 0, 60, 300, 280, 180, "", "Sign in"]), row("alert", 3, 360, held)];
+                return Answer::Json(screen("com.apple.springboard", alert));
+            }
+            "snapshot" => return Answer::Json(screen("com.example.shop", vec![row("shop", 2, 100, 0)])),
+            "foreground_app" => {
+                let front = if is_front { "com.apple.springboard" } else { "com.example.shop" };
+                return Answer::Json(json!({ "bundleId": front, "pid": 42 }));
+            }
+            "tap" => focused = "alert",
+            "type_text" => {
+                for key in request["text"].as_str().unwrap().chars() {
+                    held = if key == '\u{8}' { held.saturating_sub(1) } else { held + 1 };
+                }
+            }
+            _ => {}
+        }
+        Answer::Json(Value::Null)
+    });
+    let mut session = runner.session();
+    let open = AppOpenParams { bundle_id: Some("com.example.shop".into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(10_000)).unwrap();
+    runner.requests();
+    (runner, session)
+}
+
+#[test]
+fn a_password_field_of_a_system_alert_is_emptied_and_filled() {
+    let (runner, mut session) = a_shop_under_an_alert(50);
+    let secret = FillParams { point: Point { x: 200.0, y: 380.0 }, sensitive: true, ..fill("1234") };
+    session.fill(&secret, &call(20_000)).unwrap();
+    let typed: Vec<_> = runner.requests().into_iter().filter(|request| request["op"] == "type_text").map(|request| request["text"].clone()).collect();
+    assert_eq!(typed, [json!("\u{8}\u{8}\u{8}"), json!("1234")]);
+}
+
+#[test]
+fn a_text_for_an_app_never_goes_to_a_field_of_the_alert_over_it() {
+    let (runner, mut session) = a_shop_under_an_alert(49);
+    let failure = session.fill(&FillParams { point: Point { x: 200.0, y: 250.0 }, ..fill("1234") }, &call(20_000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+    let inputs: Vec<_> = runner.ops().into_iter().filter(|op| op == "tap" || op == "type_text").collect();
+    assert_eq!(inputs, ["tap"]);
+}
+
 /// Counts how often an app was started.
 #[derive(Default)]
 struct Mac(AtomicUsize);
