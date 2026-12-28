@@ -813,7 +813,7 @@ fn hidden(elements: &[Element], at: usize, end: usize) -> (bool, bool) {
 /// Where the secure fields are that a read of everything has and `shown` lacks.
 pub fn secure_left_out(shown: &[Element], everything: &[Element]) -> Vec<Rect> {
     let is_shown = |field: &Element| shown.iter().any(|other| other.is_secure() && other.address == field.address && other.frame == field.frame);
-    everything.iter().filter(|field| field.is_secure() && !field.frame.is_empty() && !is_shown(field)).map(|field| field.frame).collect()
+    everything.iter().filter(|field| field.is_secure() && !is_shown(field)).map(|field| field.frame).collect()
 }
 
 /// Turns the frames of the home screen's process into the interface's, as an app's are.
@@ -1365,7 +1365,7 @@ mod tests {
         let secure = |address: &str, y: f64, height: f64| Element { address: address.into(), ..el(2, SECURE_TEXT_FIELD, "", [20.0, y, 300.0, height]) };
         let (behind, front) = (secure("behind", 80.0, 44.0), secure("front", 400.0, 44.0));
         let plain = el(2, TEXT_FIELD, "", [20.0, 200.0, 300.0, 44.0]);
-        let everything = [app(), vec![behind.clone(), secure("empty", 80.0, 0.0), front.clone(), plain]].concat();
+        let everything = [app(), vec![behind.clone(), front.clone(), plain]].concat();
         assert_eq!(secure_left_out(&[app(), vec![front.clone()]].concat(), &everything), [behind.frame]);
         assert_eq!(secure_left_out(&[app(), vec![behind, secure("front", 410.0, 44.0)]].concat(), &everything), [front.frame], "it moved in between");
     }
