@@ -1,5 +1,5 @@
 import { currentAttempt } from '../expect/attempt.ts';
-import { leftRunning } from '@e2e-dev/core/lib/run/operation-scope';
+import { currentOperationScope, leftRunning } from '@e2e-dev/core/lib/run/operation-scope';
 import { outlivesTest } from '../expect/poll-scope.ts';
 import { markAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { CollectionError, TestError } from '@e2e-dev/core/lib/internal/errors';
@@ -12,6 +12,8 @@ export async function runTestStep<T>(title: string, body: () => T | Promise<T>):
   if (typeof body !== 'function') {
     throw new TestError('INVALID_ARGUMENT', `test.step() takes a function after the title, got ${typeof body}`);
   }
+  const wait = currentOperationScope()?.fixture?.wait;
+  if (wait !== undefined) await wait;
   if (leftRunning()) {
     const error = new TestError('CANCELLED', 'test.step() was called after its test ended');
     markAbandonedRejection(error);

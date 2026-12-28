@@ -36,6 +36,7 @@ import type {
   TextMatch,
   TextMatchOptions,
 } from '../types.ts';
+import { currentOperationScope } from '../run/operation-scope.ts';
 import type { StepRecorder } from '../run/steps.ts';
 import { attributeOf, denySecureRead, isNodeVisible, locatorDetails, translateLocatorError, type LocatorEngine } from './engine.ts';
 import { createKeyboard } from './keyboard.ts';
@@ -650,7 +651,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
   }
 
   async isVisible(): Promise<boolean> {
-    return isNodeVisible(await this.context.engine.readNow(this.expression));
+    return isNodeVisible(await readAfterHandover(() => this.context.engine.readNow(this.expression)));
   }
 
   async isHidden(): Promise<boolean> {
@@ -691,7 +692,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
   }
 
   async count(): Promise<number> {
-    return (await this.context.engine.readAllNow(this.expression)).length;
+    return (await readAfterHandover(() => this.context.engine.readAllNow(this.expression))).length;
   }
 
   async all(): Promise<Locator[]> {
@@ -700,7 +701,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
   }
 
   async allTextContents(): Promise<string[]> {
-    const nodes = await this.context.engine.readAllNow(this.expression);
+    const nodes = await readAfterHandover(() => this.context.engine.readAllNow(this.expression));
     denySecureRead(nodes, this.label);
     return nodes.map((node) => normalizeText(node.text ?? ''));
   }
@@ -777,10 +778,15 @@ class LocatorImpl extends QueriesImpl implements Locator {
   }
 
   private async readGuarded(guardSecure = true): Promise<SemanticNode> {
-    const node = await this.context.engine.read(this.expression);
+    const node = await readAfterHandover(() => this.context.engine.read(this.expression));
     if (guardSecure) denySecureRead([node], this.label);
     return node;
   }
+}
+
+function readAfterHandover<T>(read: () => Promise<T>): Promise<T> {
+  const wait = currentOperationScope()?.fixture?.wait;
+  return wait === undefined ? read() : wait.then(read);
 }
 
 function requireScrollEdge(edge: unknown): asserts edge is ScrollEdge {

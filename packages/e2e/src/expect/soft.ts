@@ -1,6 +1,6 @@
 import type { SurvivedFailure } from '@e2e-dev/core/lib/cache/context';
 import { classifyError, E2EError, TestError } from '@e2e-dev/core/lib/internal/errors';
-import { leftRunning } from '@e2e-dev/core/lib/run/operation-scope';
+import { currentOperationScope, leftRunning } from '@e2e-dev/core/lib/run/operation-scope';
 import type { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { currentAttempt } from './attempt.ts';
 
@@ -53,6 +53,11 @@ function keepOrThrow(error: unknown, soft: Pick<SoftFailures, 'keep'> | undefine
 
 const LEFT_BEHIND: Pick<SoftFailures, 'keep'> = { keep: (error) => KEPT_CODES.has(error.code) };
 
+function softCollector(): Pick<SoftFailures, 'keep'> | undefined {
+  if (currentOperationScope()?.fixture?.wait !== undefined) return undefined;
+  return leftRunning() ? LEFT_BEHIND : currentAttempt()?.soft;
+}
+
 const CHAINS: ReadonlySet<string | symbol> = new Set(['not', 'resolves', 'rejects']);
 
 export function soften<E extends object>(expectation: E): E {
@@ -62,7 +67,7 @@ export function soften<E extends object>(expectation: E): E {
       if (CHAINS.has(key) && typeof value === 'object' && value !== null) return soften(value);
       if (typeof value !== 'function') return value;
       return (...args: unknown[]): unknown => {
-        const soft = leftRunning() ? LEFT_BEHIND : currentAttempt()?.soft;
+        const soft = softCollector();
         let result: unknown;
         try {
           result = (value as (...args: unknown[]) => unknown).apply(target, args);

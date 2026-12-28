@@ -705,6 +705,41 @@ describe('hold.ask ending a hold', () => {
     expect(outcome.exitCode).not.toBe(0);
   }, 60_000);
 
+  it.each(['step', 'pause'])('interrupts an awaited %s in fixture setup without reporting a missing await', async (kind) => {
+    const interrupt = new AbortController();
+    const file = `import { test as base } from 'e2e';
+const test = base.extend({
+  row: async ({ screen }, use) => {
+    await ${kind === 'pause' ? 'screen.pause()' : "screen.navigate('/held')"};
+    await use('row');
+  },
+});
+test('held fixture', async ({ row }) => {});
+`;
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'tests/stop.e2e.ts': file },
+      {
+        configSource: workerFakeConfigSource(1),
+        runOptions: {
+          interruptSignal: interrupt.signal,
+          hold: {
+            ask: () => {
+              interrupt.abort();
+              return new Promise<void>(() => {});
+            },
+            steps: kind === 'step',
+          },
+        },
+      },
+    );
+    project.cleanup();
+    expect(outcome.exitCode).toBe(130);
+    const attempt = resultByTitle(outcome, 'held fixture').attempts[0]!;
+    expect(attempt.error?.code).toBe('INTERRUPTED');
+    expect(attempt.steps).toEqual([]);
+    expect(attempt.secondaryErrors).toEqual([]);
+  }, 60_000);
+
   it('ends a held step as interrupted when the run is interrupted', async () => {
     const interrupt = new AbortController();
     const signals: AbortSignal[] = [];

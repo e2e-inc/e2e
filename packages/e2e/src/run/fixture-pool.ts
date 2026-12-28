@@ -4,7 +4,7 @@ import { HELD_FIXTURES, type BuiltInTarget } from '../collect/built-ins.ts';
 import { compose } from '@e2e-dev/core/lib/run/context';
 import type { HeldOverrides } from './test-context.ts';
 import { pollLineage, type PollLineage } from '../expect/poll-scope.ts';
-import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, isE2EError } from '@e2e-dev/core/lib/internal/errors';
 
 export type BuiltInReader = (name: string) => unknown;
 
@@ -22,15 +22,16 @@ export function attemptlessBuiltIns(target: BuiltInTarget, services: Readonly<Re
 
 export interface FixtureTeardown {
   readonly name: string;
-  readonly run: () => Promise<void>;
+  readonly signal?: AbortSignal;
+  readonly run: (signal?: AbortSignal) => Promise<void>;
 }
 
 function startFixture(
   definition: FixtureDefinition,
   fixtures: object,
   accept: (value: unknown, teardown: FixtureTeardown) => boolean,
-  outlivesTest = false,
-): Promise<void> {
+  polls: PollLineage,
+): { provided: Promise<void>; teardown: FixtureTeardown; interrupt: (cause: Error) => void; finishSetup: PollLineage['finishSetup'] } {
   const { name } = definition;
   let ready!: () => void;
   let failed!: (cause: unknown) => void;
@@ -44,7 +45,6 @@ function startFixture(
   });
   let used = false;
   let misuse: ConfigurationError | undefined;
-  const polls: PollLineage = pollLineage({ outlivesTest });
   const use = (value: unknown): Promise<void> => {
     if (used) {
       misuse = new ConfigurationError(
@@ -56,15 +56,6 @@ function startFixture(
       return rejected;
     }
     used = true;
-    const teardown: FixtureTeardown = {
-      name,
-      run: async () => {
-        polls.handOver();
-        release();
-        await run;
-        if (misuse !== undefined) throw misuse;
-      },
-    };
     if (!accept(value, teardown)) {
       release();
     }
@@ -86,11 +77,28 @@ function startFixture(
       },
       (cause: unknown) => {
         failed(cause);
-        throw cause;
+        if (used || !isE2EError(cause) || cause.code !== 'CANCELLED') throw cause;
       },
     );
   run.catch(() => undefined);
-  return provided;
+  const teardown: FixtureTeardown = {
+    name,
+    run: async (signal) => {
+      polls.handOver(signal);
+      release();
+      await run;
+      if (misuse !== undefined) throw misuse;
+    },
+  };
+  return {
+    provided,
+    teardown,
+    finishSetup: polls.finishSetup,
+    interrupt: (cause) => {
+      polls.interrupt(released);
+      failed(cause);
+    },
+  };
 }
 
 interface WorkerInstance {
@@ -120,7 +128,7 @@ export class WorkerFixturePool {
       value = provided;
       this.active.push(teardown);
       return true;
-    }, true).then(() => ({ value }));
+    }, pollLineage({ outlivesTest: true })).provided.then(() => ({ value }));
     const entry: WorkerInstance = { inputs, instance };
     this.instances.set(key, [...known, entry]);
     instance.catch(() => {
@@ -153,10 +161,12 @@ export interface BindOptions {
   readonly builtIns: BuiltInReader;
   readonly pool: WorkerFixturePool;
   readonly signal?: AbortSignal | undefined;
+  readonly interruption?: () => Error | undefined;
+  readonly sessionSignal?: AbortSignal | undefined;
 }
 
 export function bindFixtures(options: BindOptions): BoundFixtures {
-  const { plan, builtIns, pool, signal } = options;
+  const { plan, builtIns, pool, signal, interruption } = options;
   const provided = new Map<FixtureDefinition, unknown>();
   const workerInstances = new Map<FixtureDefinition, Promise<unknown>>();
   const contexts: { readonly held: readonly (FixtureDefinition | undefined)[]; readonly context: object }[] = [];
@@ -193,9 +203,20 @@ export function bindFixtures(options: BindOptions): BoundFixtures {
   };
 
   const active: FixtureTeardown[] = [];
+  let pending: ReturnType<typeof startFixture> | undefined;
+  let interrupted = false;
   let abandoned = signal?.aborted === true;
   const abandon = (): void => {
+    if (abandoned) return;
     abandoned = true;
+    if (pending === undefined) return;
+    const cause = interruption?.();
+    if (cause === undefined) return pending.finishSetup();
+    interrupted = true;
+    const cleanup = new AbortController();
+    const { name, run } = pending.teardown;
+    active.push({ name, signal: cleanup.signal, run: (phaseSignal) => run(phaseSignal).finally(() => cleanup.abort()) });
+    pending.interrupt(cause);
   };
   if (!abandoned) signal?.addEventListener('abort', abandon, { once: true });
   const requireActive = (): void => {
@@ -214,12 +235,20 @@ export function bindFixtures(options: BindOptions): BoundFixtures {
       if (!abandoned) provided.set(definition, value);
       return;
     }
-    await startFixture(definition, receive(inputs, builtIns), (value, teardown) => {
-      if (abandoned) return false;
+    const setup = startFixture(definition, receive(inputs, builtIns), (value, teardown) => {
+      if (abandoned) return interrupted;
+      pending = undefined;
       provided.set(definition, value);
       active.push(teardown);
       return true;
-    });
+    }, pollLineage({ sessionSignal: options.sessionSignal }));
+    pending = setup;
+    try {
+      await setup.provided;
+    } finally {
+      if (!interrupted) setup.finishSetup();
+      pending = undefined;
+    }
   };
 
   return {
@@ -251,6 +280,8 @@ export interface AttemptFixturesOptions {
   readonly builtIns: object;
   readonly pool: WorkerFixturePool;
   readonly signal: AbortSignal;
+  readonly interruption: () => Error | undefined;
+  readonly sessionSignal?: AbortSignal | undefined;
 }
 
 export interface AttemptHooks {
@@ -263,8 +294,9 @@ function fixtureSetup(fixture: string): string {
 }
 
 export interface AttemptCleanup {
+  readonly signal?: AbortSignal;
   readonly label: string;
-  readonly run: () => void | Promise<void>;
+  readonly run: (signal: AbortSignal) => void | Promise<void>;
 }
 
 export interface TestAttemptFixtures {
@@ -279,8 +311,8 @@ export function planAttemptFixtures(
 ): { open(options: AttemptFixturesOptions): TestAttemptFixtures } {
   const plan = planAttempt(target, test, [...hooks.beforeEach, ...hooks.afterEach]);
   return {
-    open({ builtIns, pool, signal }) {
-      const bound = bindFixtures({ plan, builtIns: attemptBuiltIns(builtIns), pool, signal });
+    open({ builtIns, pool, signal, interruption, sessionSignal }) {
+      const bound = bindFixtures({ plan, builtIns: attemptBuiltIns(builtIns), pool, signal, interruption, sessionSignal });
       return {
         async run(running, stop) {
           running('beforeEach', 'the beforeEach hook');
@@ -296,7 +328,7 @@ export function planAttemptFixtures(
         },
         cleanup: () => [
           ...hooks.afterEach.filter((hook) => bound.ready(hook)).map((hook) => ({ label: `${hook.kind} hook`, run: () => bound.call(hook) })),
-          ...bound.teardowns().map((teardown) => ({ label: `fixture "${teardown.name}" teardown`, run: teardown.run })),
+          ...bound.teardowns().map((teardown) => ({ label: `fixture "${teardown.name}" teardown`, ...teardown })),
         ],
       };
     },

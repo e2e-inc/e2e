@@ -18,7 +18,7 @@ import type { AppEvent, AppLogEntry, AppLogSource, AppNetworkEvent } from '../en
 import { APP_LOG_LIMITS, CUT_MARKERS, isNetworkErrorOrWarning, NETWORK_LOG_LIMITS, networkUrlLabel } from '../engine/session-routes.ts';
 import { MAX_EVENT_DETAIL_CHARS, type STEP_KINDS, type StepEvent, type StepEventNetwork } from './step-event.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
-import { readSignal } from './operation-scope.ts';
+import { currentOperationScope, readSignal, type OperationScope } from './operation-scope.ts';
 import { processSecrets, redactError, registerProviderKeys } from './secrecy.ts';
 import { redactedCopy } from './redact-opening.ts';
 import { AppLogStore } from './log-stream.ts';
@@ -279,6 +279,7 @@ export interface StepHoldRequest {
 }
 
 interface HeldCall {
+  readonly operation: OperationScope | undefined;
   readonly group: ActiveGroup | undefined;
   readonly kind: StepKind;
   readonly api: string;
@@ -290,6 +291,7 @@ interface HeldCall {
 }
 
 interface HeldPause {
+  readonly operation: OperationScope | undefined;
   readonly api: string;
   readonly owner: string;
   readonly stack: string | undefined;
@@ -416,6 +418,7 @@ function isWeakKey(value: unknown): value is object {
 }
 
 interface ActiveStep {
+  readonly operation: OperationScope | undefined;
   readonly record: StepRecord;
   readonly verifies?: true;
   completion?: TraceStep;
@@ -553,6 +556,8 @@ export class StepRecorder {
   }
 
   async unrecorded<T>(read: () => Promise<T>): Promise<T> {
+    const wait = currentOperationScope()?.fixture?.wait;
+    if (wait !== undefined) await wait;
     try {
       return await read();
     } catch (cause) {
@@ -605,12 +610,14 @@ export class StepRecorder {
   ): Promise<T> {
     const refused = this.refuseInAbortedRead();
     if (refused !== undefined) return refused;
+    const wait = currentOperationScope()?.fixture?.wait;
+    if (wait !== undefined) return wait.then(() => this.run(kind, api, rawLabel, body, options));
     if (this.cut) return Promise.reject(new TestError('CANCELLED', `${api} cancelled`));
     const label = this.redact?.(rawLabel) ?? rawLabel;
     const group = this.report.enclosingGroup();
     const stack = stepStack(this.projectRoot);
     if (this.hold?.steps === true && this.holdable && this.current() === undefined && readSignal() === undefined) {
-      return this.runHeld(this.hold.ask, { group, kind, api, label, stack, options, cancel: new AbortController(), promise: Promise.resolve() }, body);
+      return this.runHeld(this.hold.ask, { operation: currentOperationScope(), group, kind, api, label, stack, options, cancel: new AbortController(), promise: Promise.resolve() }, body);
     }
     return this.start(kind, api, label, stack, body, options, group);
   }
@@ -673,8 +680,21 @@ export class StepRecorder {
 
   private cutAfterCallsInside(group: ActiveGroup, signal: AbortSignal | undefined): { readonly signal: AbortSignal; release(): void } | undefined {
     if (signal === undefined) return undefined;
+    const owner = currentOperationScope();
+    const fixture = owner?.readSignal === undefined ? this.ownFixture(owner) : undefined;
+    let parent: AbortSignal | undefined = signal;
     const after = new AbortController();
     const drain = async (): Promise<void> => {
+      const wait = fixture?.wait;
+      if (wait !== undefined) {
+        await wait;
+        if (parent === undefined) return;
+        parent = fixture?.signal;
+        if (parent !== undefined && !parent.aborted) {
+          parent.addEventListener('abort', cut, { once: true });
+          return;
+        }
+      }
       const cancelled = new TestError('CANCELLED', `${group.record.api} cancelled`);
       if (group.inside.size > 0) group.rethrown.add(cancelled);
       while (group.inside.size > 0) await Promise.allSettled(group.inside);
@@ -683,7 +703,13 @@ export class StepRecorder {
     const cut = (): void => void drain();
     if (signal.aborted) cut();
     else signal.addEventListener('abort', cut, { once: true });
-    return { signal: after.signal, release: () => signal.removeEventListener('abort', cut) };
+    return {
+      signal: after.signal,
+      release: () => {
+        parent?.removeEventListener('abort', cut);
+        parent = undefined;
+      },
+    };
   }
 
   private runsInside(group: ActiveGroup | undefined, call: Promise<unknown>): void {
@@ -701,7 +727,7 @@ export class StepRecorder {
     const request: StepHoldRequest = { kind: 'pause', number: 0, api: 'screen.pause', label: '' };
     const stack = stepStack(this.projectRoot);
     const source = sourceLocation(stack, this.projectRoot);
-    const pause: HeldPause = { api: request.api, owner: this.owner, stack, cancel: new AbortController(), promise: Promise.resolve() };
+    const pause: HeldPause = { operation: currentOperationScope(), api: request.api, owner: this.owner, stack, cancel: new AbortController(), promise: Promise.resolve() };
 
     try {
       if (!this.holdable) {
@@ -809,7 +835,7 @@ export class StepRecorder {
 
   private open(kind: StepKind, api: string, label: string, stack: string | undefined, options: StepRunOptions, group: ActiveGroup | undefined): ActiveStep {
     const record = this.file({ kind, api, label, source: sourceLocation(stack, this.projectRoot), agent: options.agent, parent: group?.record.index });
-    const step: ActiveStep = { record, group, owner: this.owner, ...(options.verifies === true ? { verifies: true } : {}), ...(stack === undefined ? {} : { stack }) };
+    const step: ActiveStep = { record, group, owner: this.owner, operation: currentOperationScope(), ...(options.verifies === true ? { verifies: true } : {}), ...(stack === undefined ? {} : { stack }) };
     this.active.set(record.id, step);
     while (this.retainSteps !== undefined && this.steps.length > this.retainSteps && !this.active.has(this.steps[0]!.id)) this.steps.shift();
     this.publishStart(record);
@@ -818,8 +844,14 @@ export class StepRecorder {
     return step;
   }
 
+  private ownFixture(operation: OperationScope | undefined): OperationScope['fixture'] {
+    const fixture = operation?.fixture;
+    return fixture?.session === this.signal ? fixture : undefined;
+  }
+
   private cutSignal(reading: AbortSignal | undefined, also?: AbortSignal): AbortSignal | undefined {
-    const signals = [reading, this.signal, also].filter((signal) => signal !== undefined);
+    const session = this.ownFixture(currentOperationScope())?.signal ?? this.signal;
+    const signals = [reading, session, also].filter((signal) => signal !== undefined);
     return signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   }
 
@@ -897,30 +929,35 @@ export class StepRecorder {
   }
 
   abandonRunning(): TestError | undefined {
-    const held = [...this.held].map((call) => {
+    const held: ActiveStep[] = [];
+    for (const call of this.held) {
+      if (call.operation?.fixture?.wait !== undefined) continue;
       this.held.delete(call);
       call.cancel.abort();
       const step = this.open(call.kind, call.api, call.label, call.stack, call.options, call.group);
       step.pending = call.promise;
-      return step;
-    });
-    const pauses = [...this.pauses];
-    for (const pause of pauses) {
+      held.push(step);
+    }
+    let firstPause: HeldPause | undefined;
+    let pauseCount = 0;
+    for (const pause of this.pauses) {
+      if (pause.operation?.fixture?.wait !== undefined) continue;
+      firstPause ??= pause;
+      pauseCount++;
       this.pauses.delete(pause);
       pause.cancel.abort();
       this.abandonedPromises.push(pause.promise);
     }
-    const running = [...this.active.values()].filter((step) => step.abandoned === undefined);
-    const count = running.length + pauses.length;
-    const [pause] = pauses;
+    const running = [...this.active.values()].filter((step) => step.abandoned === undefined && step.operation?.fixture?.wait === undefined);
+    const count = running.length + pauseCount;
     let first: TestError | undefined;
-    if (pause !== undefined) {
+    if (firstPause !== undefined) {
       const more = count > 1 ? ` and ${count - 1} more` : '';
       first = new TestError(
         'STEP_NOT_AWAITED',
-        withHint(`${pause.owner} returned before ${pause.api}()${more} finished`, 'put `await` in front of screen.pause()'),
+        withHint(`${firstPause.owner} returned before ${firstPause.api}()${more} finished`, 'put `await` in front of screen.pause()'),
       );
-      relocateStack(first, pause.stack);
+      relocateStack(first, firstPause.stack);
     }
     for (const step of running) {
       const { record } = step;

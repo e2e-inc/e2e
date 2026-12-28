@@ -4,6 +4,7 @@ import { operationSlot, type OperationScope } from '@e2e-dev/core/lib/run/operat
 import { TestError, withHint } from '@e2e-dev/core/lib/internal/errors';
 
 interface RunningPoll {
+  readonly owner: PollOwner | undefined;
   readonly label: string;
   readonly stack: string | undefined;
   readonly controller: AbortController;
@@ -22,7 +23,7 @@ export class PollScope {
   }
 
   track<T>(label: string, stack: string | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const poll: RunningPoll = { label, stack, controller: new AbortController(), promise: Promise.resolve(), abandoned: false };
+    const poll: RunningPoll = { label, stack, owner: slot.get(globalThis)?.getStore(), controller: new AbortController(), promise: Promise.resolve(), abandoned: false };
     if (this.closed) this.cancel(poll);
     const promise = (async () => {
       try {
@@ -43,10 +44,11 @@ export class PollScope {
   close(): TestError | undefined {
     this.closed = true;
     const polls = [...this.running];
-    const [first] = polls;
-    if (first === undefined) return undefined;
+    const unfinished = polls.filter((poll) => poll.owner?.fixture?.wait === undefined);
     for (const poll of polls) this.cancel(poll);
-    const more = polls.length > 1 ? ` and ${polls.length - 1} more` : '';
+    const [first] = unfinished;
+    if (first === undefined) return undefined;
+    const more = unfinished.length > 1 ? ` and ${unfinished.length - 1} more` : '';
     const error = new TestError(
       'STEP_NOT_AWAITED',
       withHint(`${this.owner} returned before ${first.label}${more} finished`, 'put `await` in front of every expect.poll, resolves, rejects, and toPass matcher'),
@@ -65,6 +67,7 @@ export class PollScope {
 
 interface PollOwner extends OperationScope {
   scope: PollScope | undefined;
+  fixture?: NonNullable<OperationScope['fixture']>;
 }
 
 const slot = operationSlot<PollOwner>();
@@ -83,15 +86,35 @@ export function runInPollScope<T>(scope: PollScope, run: () => T): T {
 
 export interface PollLineage {
   run<T>(run: () => T): T;
-  handOver(): void;
+  interrupt(wait: Promise<void>): void;
+  readonly finishSetup: () => void;
+  handOver(signal?: AbortSignal): void;
 }
 
-export function pollLineage(options: { readonly outlivesTest?: boolean } = {}): PollLineage {
-  const owner: PollOwner = { scope: currentPollScope(), ...(options.outlivesTest === true ? { outlives: true } : {}) };
+export function pollLineage(options: { readonly outlivesTest?: boolean; readonly sessionSignal?: AbortSignal | undefined } = {}): PollLineage {
+  const setup = new AbortController();
+  const follow = (signal?: AbortSignal): void => {
+    if (signal?.aborted) setup.abort();
+    else signal?.addEventListener('abort', () => setup.abort(), { once: true });
+  };
+  const fixture: NonNullable<OperationScope['fixture']> = { session: options.sessionSignal, signal: setup.signal };
+  const owner: PollOwner = { scope: currentPollScope(), ...(options.outlivesTest === true ? { outlives: true } : { fixture }) };
   return {
     run: (run) => storage().run(owner, run),
-    handOver: () => {
+    interrupt: (wait) => {
+      fixture.wait = wait;
+    },
+    finishSetup: () => {
+      if (owner.fixture === undefined) return;
+      delete owner.fixture;
+      follow(fixture.session);
+    },
+    handOver: (signal) => {
       owner.scope = currentPollScope();
+      if (fixture.wait === undefined) return;
+      delete fixture.wait;
+      fixture.signal = signal;
+      follow(signal);
     },
   };
 }

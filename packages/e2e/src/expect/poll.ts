@@ -1,5 +1,6 @@
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { errorMessage, isE2EError } from '@e2e-dev/core/lib/internal/errors';
+import { currentOperationScope } from '@e2e-dev/core/lib/run/operation-scope';
 import { runningSuiteHook } from '../internal/test-timeout.ts';
 import type { PollExpectation, PollOptions, ValueMatcherName } from '../types/expect.ts';
 import { currentAttempt } from './attempt.ts';
@@ -20,6 +21,8 @@ function pollMatcher(
   name: ValueMatcherName,
   args: unknown[],
 ): Promise<unknown> {
+  const wait = currentOperationScope()?.fixture?.wait;
+  if (wait !== undefined) return wait.then(() => pollMatcher(read, options, negated, name, args));
   const context = currentAttempt() ?? runningSuiteHook();
   return retry(read, (result) => {
     if ('error' in result) return { last: errorMessage(result.error) };

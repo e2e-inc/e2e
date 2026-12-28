@@ -6,6 +6,7 @@ export interface OperationScope {
   readonly scope: { readonly over: boolean } | undefined;
   readonly readSignal?: AbortSignal;
   readonly outlives?: true;
+  readonly fixture?: { readonly session: AbortSignal | undefined; wait?: Promise<void>; signal: AbortSignal | undefined };
 }
 
 export function operationSlot<T extends OperationScope>() {
@@ -15,10 +16,14 @@ export function operationSlot<T extends OperationScope>() {
 const slot = operationSlot<OperationScope>();
 
 export function readSignal(): AbortSignal | undefined {
-  return slot.get(globalThis)?.getStore()?.readSignal;
+  return currentOperationScope()?.readSignal;
+}
+
+export function currentOperationScope(): OperationScope | undefined {
+  return slot.get(globalThis)?.getStore();
 }
 
 export function leftRunning(): boolean {
-  const owner = slot.get(globalThis)?.getStore();
+  const owner = currentOperationScope();
   return owner?.scope?.over === true && !owner.outlives;
 }
