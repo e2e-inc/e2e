@@ -249,6 +249,8 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
   `screen.startRecording()`. For attempt videos, this check runs after
   the first successful navigation. Fields that scroll into view or are
   inserted later stay hidden, but overlapping controls can miss clicks.
+  Opacity transitions on masked controls don't run, so the page gets no
+  `transitionend` event for them.
 - A provider that [records](#recording-on-the-provider) records in the
   screencast's place and ignores `size` and `quality`. Providers reject `maskFields: true`.
 - Which attempts record is the config's [`video`](/reference/config#video)
@@ -263,7 +265,8 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
 For a masked recording, open the page before
 [`screen.startRecording()`](/reference/screen#screen-startrecording) and
 stop recording before navigating. Masked attempt videos start after the
-first successful navigation. If the first page appears and navigation times
+first successful navigation. That navigation waits for the first capture,
+which counts toward its timeout. If the first page appears and navigation times
 out, a successful navigation retry starts recording. Calling `app.open()`
 again only activates the existing tab. Stopping before you retry navigation
 saves only the final masked view.
