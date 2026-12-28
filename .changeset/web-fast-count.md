@@ -2,4 +2,4 @@
 '@e2e-dev/web': patch
 ---
 
-Speed up `locator.count()` and `expect(locator).toHaveCount()` on pages with many matches: they count the matches without reading each one in full, about 4x faster for 5,000 matches.
+Speed up `locator.count()` and `expect(locator).toHaveCount()` on pages with many matches. For CSS selectors, test ids, placeholders, and text locators without `visible`, the count no longer reads each match in full, about 4x faster for 5,000 matches. Role, label, and `visible` locators get a smaller gain.
