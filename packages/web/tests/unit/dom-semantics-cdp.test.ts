@@ -3,7 +3,6 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall } from '@e2e-dev/core/engine';
-import { readSemanticsFunction } from '@e2e-dev/dom';
 import { captureScreenshot } from '../../src/chromium/capture.ts';
 import { launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
 import { locate } from '../../src/chromium/locate.ts';
@@ -223,15 +222,12 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
       expect((await locate(own, byContentsForm, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       expect((await locate(own, byBtn, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       for (const [text, testId] of [['Go', 'go'], ['After form', 'after']] as const) {
-        const textRead = await own.evaluateMainWorld<{ nodes: { testId: string | null }[] }>(
-          own.mainFrame,
-          `(${readSemanticsFunction.toString()})(document.documentElement, {
-            testIdAttribute: 'data-testid',
-            secureFieldSelector: 'input[type="password"]',
-            mode: { kind: 'all', maxNodes: 50, idSeed: 1, filter: { kind: 'text', pattern: { kind: 'string', value: ${JSON.stringify(text)}, exact: true } } },
-          })`,
+        const { nodes } = await locate(
+          own,
+          { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: text, exact: true } } },
+          { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal },
         );
-        expect(textRead.nodes.map((node) => node.testId).filter((id) => id !== null)).toEqual([testId]);
+        expect(nodes.map((node) => node.testId)).toEqual([testId]);
       }
       expect((await locate(own, byAfter, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       expect((await locate(own, { kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'ref', exact: true } } }, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]?.name).toBe('Loose text');

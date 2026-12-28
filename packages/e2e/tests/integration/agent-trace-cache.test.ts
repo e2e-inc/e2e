@@ -386,7 +386,7 @@ describe('trace cache: edited checks guard the original actions', () => {
         },
       });
       expect(actStep(outcome).error?.code).toBe('POLICY_DENIED');
-      expect(actStep(outcome).cache?.detail).toContain('Edited recording preserved.');
+      expect(actStep(outcome).cache?.detail).toContain('Edited recording preserved');
       expect(dispatched).toBe(taps);
       expect(readFileSync(file, 'utf8')).toBe(edited);
     } finally {
@@ -410,7 +410,7 @@ describe('trace cache: edited checks guard the original actions', () => {
 
       const step = actStep(await run(true));
       expect(step.error).toMatchObject({ code: 'REPLAY_STALE', message: expect.stringContaining('fix or delete the edited recording') });
-      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'invalid-entry', detail: expect.stringContaining('Edited recording preserved.') });
+      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'invalid-entry', detail: expect.stringContaining('Edited recording preserved') });
 
       expect((await run(false)).exitCode).toBe(0);
       expect(readFileSync(file, 'utf8')).toBe(edited);

@@ -120,8 +120,7 @@ export interface RegistryObservation extends ObservedDocument {
 
 export type RawObservation = HandleObservation | RegistryObservation;
 
-/** Pattern used by a page-side `text` candidate filter. */
-export type TextFilterPattern =
+type TextFilterPattern =
   | { readonly kind: 'string'; readonly value: string; readonly exact: boolean }
   | { readonly kind: 'regexp'; readonly source: string; readonly flags: string };
 
@@ -136,7 +135,6 @@ export type AllCandidateFilter =
   | { readonly kind: 'testId'; readonly pattern?: TextFilterPattern }
   | { readonly kind: 'placeholder' }
   | { readonly kind: 'displayValue' }
-  | { readonly kind: 'text'; readonly pattern: TextFilterPattern }
   | { readonly kind: 'keep' }
   | { readonly kind: 'any'; readonly filters: readonly AllCandidateFilter[] };
 
