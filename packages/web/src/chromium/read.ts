@@ -992,7 +992,14 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
       throw cause;
     });
     if (masks === null) return undefined;
-    return capturePixels(page, { ...call, timeoutMs: Math.max(1, until - Date.now()) }, { ...pixelOptions, masks }).catch(() => undefined);
+    const captured = await capturePixels(page, { ...call, timeoutMs: Math.max(1, until - Date.now()) }, { ...pixelOptions, masks }).catch(() => undefined);
+    if (captured === undefined || findMasks === undefined || masks === undefined) return captured;
+    const now = await findMasks(until).catch(() => {
+      if (call.signal.aborted) throw callAborted(call.signal, 'observe');
+      return undefined;
+    });
+    const covered = new Set(masks.homes.map((home) => `${home.frameId} ${home.registryId}`));
+    return now?.homes.every((home) => covered.has(`${home.frameId} ${home.registryId}`)) === true ? captured : undefined;
   };
   const pixels = options?.pixels === true ? shoot(semanticDeadline) : Promise.resolve(undefined);
   pixels.catch(() => undefined);
