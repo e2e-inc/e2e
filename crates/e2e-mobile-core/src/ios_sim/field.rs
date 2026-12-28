@@ -105,12 +105,16 @@ fn after_box<'a>(rest: &'a str, value: &str) -> Option<&'a str> {
     })
 }
 
-/// Whether a code goes on beside the first field: a box of the same size has the focus, or holds some of the rest.
+/// The boxes of a code, which all have the size of the first field.
+fn boxes<'a>(fields: &'a [&'a Element]) -> impl Iterator<Item = &'a Element> {
+    let Rect { width, height, .. } = fields.first().map_or_else(Rect::default, |first| first.frame);
+    row(fields).take_while(move |field| (field.frame.width - width).abs() < 1.0 && (field.frame.height - height).abs() < 1.0)
+}
+
+/// Whether a code goes on in a box beside the first field, which has the focus or holds some of the rest.
 fn goes_on(fields: &[&Element], rest: &str) -> bool {
-    let Rect { width, height, .. } = fields[0].frame;
-    let is_box = |field: &Element| (field.frame.width - width).abs() < 1.0 && (field.frame.height - height).abs() < 1.0;
     let holds_some = |field: &Element| held_by(field).chars().next().is_some_and(|char| rest.contains(char));
-    row(fields).skip(1).any(|field| is_box(field) && (field.is_focused() || holds_some(field)))
+    boxes(fields).skip(1).any(|field| field.is_focused() || holds_some(field))
 }
 
 /// Looks for the text in its field and those beside it, since a code may have a field for each digit.
@@ -120,16 +124,17 @@ fn spread(text: &str, named: &Naming, elements: &[Element]) -> Spread {
     // An app that sent the text off may have emptied all of them.
     let is_in_use = row(&fields[first..]).any(|field| field.is_focused() || field.is_filled());
     let value = if is_in_use { held_in_row(fields[first], text).trim_end_matches('\n') } else { "" };
+    let mut count = fields.len();
     match kept(value, "", text) {
         _ if value.is_empty() => return Spread::Unknown,
         Kept::Whole => return Spread::Whole,
         Kept::Start(_) | Kept::Part => {}
         // A box with the letter of `A12` says nothing about the digits, but those after it do once the focus or a digit is there.
-        Kept::Unsure if after_box(text, value).is_some_and(|rest| goes_on(&fields[first..], rest)) => {}
+        Kept::Unsure if after_box(text, value).is_some_and(|rest| goes_on(&fields[first..], rest)) => count = boxes(&fields[first..]).count(),
         Kept::Unsure | Kept::Old => return Spread::Unknown,
     }
     let (mut rest, mut takes_keys, mut shows_rest) = (text, false, false);
-    for field in row(&fields[first..]) {
+    for field in row(&fields[first..]).take(count) {
         takes_keys = field.is_focused();
         let value = held_in_row(field, rest);
         if value.is_empty() {
@@ -1318,7 +1323,20 @@ mod tests {
         let form = Form { focus: 1, in_a_row: true, values: ["A".into(), "1".into()], ..Form::holding("") };
         let mut elements = form.elements();
         assert_eq!(spread("A12", &named, &elements), Spread::Lacks("2".into()));
-        elements[1].frame.width *= 2.0;
+        // The code ends there, whatever comes after it.
+        let next = Element {
+            traits: EDITING,
+            address: "0x2".into(),
+            identifier: "2".into(),
+            value: String::new(),
+            frame: Rect { x: 600.0, ..elements[1].frame },
+            ..elements[1].clone()
+        };
+        elements.push(next);
+        (elements[1].traits, elements[2].frame.width) = (0, 400.0);
+        assert_eq!(spread("A12", &named, &elements), Spread::Lost);
+        elements[1].frame.width = 400.0;
+        elements[2].frame.width = 200.0;
         assert_eq!(spread("A12", &named, &elements), Spread::Unknown);
     }
 
