@@ -37,7 +37,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isKeyboardStatusUnavailable, isNoActiveRecording, isNoSession, isProviderRefusal, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
+import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isKeyboardStatusUnavailable, isNoActiveRecording, isNoSession, isProviderRefusal, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, refusesArguments, runCommand, staleOr, translateError } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -1382,16 +1382,21 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         "screen.navigate() needs an app on iOS: pass { app }, or pin one with the engine's app.bundleId or app.appPath; the session observes the app a link is opened into",
       );
     }
-    const result = await this.appCommand(
+    const send = (selection: StartSelection) => this.appCommand(
       'screen.navigate',
       (client) => client.apps.open({
         ...this.selection(),
         snapshot: false,
         ...(target === undefined ? { app: url.href } : { app: target, url: url.href }),
-        ...launch,
+        ...selection,
       }),
       signal,
-    ).catch((cause: unknown) => {
+    );
+    const result = await send(launch).catch(async (cause: unknown) => {
+      if (target === undefined || launch.launchArgs === undefined || !refusesArguments(cause)) throw cause;
+      await this.launchApp(target, launch, signal);
+      return send({});
+    }).catch((cause: unknown) => {
       if (target !== undefined) {
         const failure = appNotInstalled(cause, target, this.where);
         if (failure !== cause && failure instanceof ConfigurationError) throw new ConfigurationError('TEST_SETUP_FAILED', failure.message);

@@ -275,6 +275,11 @@ export function dismissalRefused(error: unknown, signal: AbortSignal): boolean {
   return true;
 }
 
+export function refusesArguments(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return isAgentDeviceError(cause) && cause.code === 'INVALID_ARGS' && cause.details?.dispatched === 'no';
+}
+
 export function isNoActiveRecording(error: unknown): boolean {
   if (!(error instanceof Error) || !isAgentDeviceError(error.cause)) return false;
   const { code, message: text } = normalizeAgentDeviceError(error.cause);
