@@ -19,7 +19,7 @@ import {
   type TraceCallSignature,
 } from './identity.ts';
 import type { StoredRecordings } from './rekeyed.ts';
-import { FileCacheStore, MAX_CACHE_WIRE_BYTES, readRecording, type CacheStore } from './store.ts';
+import { FileCacheStore, MAX_CACHE_WIRE_BYTES, type CacheStore } from './store.ts';
 import type { ActionTrace, TraceKeyContext, TraceProvenance } from './trace.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import type { JsonValue } from '../types.ts';
@@ -39,7 +39,7 @@ export type StagedTrace = {
 } & (
   | { readonly kind: 'write'; readonly trace: ActionTrace }
   | { readonly kind: 'keep'; readonly recordedFor: TraceProvenance }
-  | { readonly kind: 'decided'; readonly outcome: 'evicted' | 'no-change' | 'kept' }
+  | { readonly kind: 'decided'; readonly outcome: 'evicted' | 'no-change' | 'kept' | 'gap' | 'truncated' }
 );
 
 export interface ClaimedKey {
@@ -69,7 +69,8 @@ export interface AgentCacheContext {
  * is. `unconfirmed`: withheld because the attempt failed before confirmation.
  * `evicted`: the entry was deleted, since it replayed into a failure or a
  * repair. `no-change`: the step passed but changed nothing a replay could
- * check, so there was nothing to record. `not-written`: confirmed, but the
+ * check, or the engine gave no complete accessibility tree to check against,
+ * so there was nothing to record. `not-written`: confirmed, but the
  * store did not write it (the file store, for one, refuses a recording past
  * its size limit). `gap` and `truncated`: the store holds the recording, but
  * it never replays in full. A `gap` recording stops at an action that cannot
@@ -120,13 +121,8 @@ async function completeProvenance(store: CacheStore, entry: Extract<StagedTrace,
   if (!complete) await writeRecording(store, entry, { ...held, recordedFor });
 }
 
-async function heldRecording(store: CacheStore, keyHash: string): Promise<ActionTrace | undefined> {
-  const held = await readRecording(store, keyHash);
-  return held?.status === 'hit' ? held.entry.payload : undefined;
-}
-
-function keptAs(held: Pick<ActionTrace, 'actions' | 'truncated'> | undefined): CacheWrite {
-  return (held && partialRecording(held)) ?? 'kept';
+function keptAs(held: Pick<ActionTrace, 'actions' | 'truncated'>): CacheWrite {
+  return partialRecording(held) ?? 'kept';
 }
 
 export interface AttemptSettlement {
@@ -166,7 +162,7 @@ export async function settleStagedTraces(
       outcomes.set(at, write);
     };
     if (entry.kind === 'decided') {
-      tell(entry.outcome === 'kept' ? keptAs(await heldRecording(context.store, entry.keyHash)) : entry.outcome);
+      tell(entry.outcome);
       continue;
     }
     if (settlement === undefined || context.mode !== 'read-write') continue;

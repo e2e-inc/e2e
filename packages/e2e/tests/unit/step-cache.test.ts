@@ -184,6 +184,7 @@ describe('StepTraceSession', () => {
   it('does not replay, stage or evict after an observation loses semantic evidence, and still reports a kept recording that never replays', async () => {
     for (const [stored, write] of [[{}, 'kept'], [{ truncated: true, verify: [] }, 'truncated']] as const) {
       const cache = entryContext(stored);
+      const read = vi.spyOn(cache.store, 'read');
       const evict = vi.fn(async () => undefined);
       cache.store.delete = evict;
       let eligible = true;
@@ -202,9 +203,9 @@ describe('StepTraceSession', () => {
       expect(captures).toBe(1);
       session.record({ name: 'navigate', url: '/customers' });
       await session.conclude('passed', 'read screenshot', undefined, [savedCheck]);
-      expect(cache.staged).toMatchObject([{ kind: 'decided', outcome: 'kept' }]);
       expect(evict).not.toHaveBeenCalled();
       expect((await settleStagedTraces(cache, { passed: true, lastVerifiedStepIndex: 2, implicatesUnconfirmed: true })).get(1)).toBe(write);
+      expect(read).toHaveBeenCalledTimes(1);
     }
   });
 
@@ -237,7 +238,7 @@ describe('StepTraceSession', () => {
     liveSession.record({ name: 'navigate', url: '/end' });
     liveEligible = false;
     await liveSession.conclude('passed', 'finished from pixels', undefined, [savedCheck]);
-    expect(missCache.staged.filter((entry) => entry.kind !== 'decided')).toHaveLength(0);
+    expect(missCache.staged).toMatchObject([{ kind: 'decided', outcome: 'no-change' }]);
     expect(liveSession.cacheInfo?.detail).toContain('complete accessibility tree');
 
     const replayCache = entryContext({ actions: [

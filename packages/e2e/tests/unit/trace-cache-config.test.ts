@@ -268,7 +268,7 @@ describe('settleStagedTraces', () => {
     }
   });
 
-  it('isolates custom store read, write and delete rejections without failing sibling entries', async () => {
+  it('isolates custom store write and delete rejections without failing sibling entries', async () => {
     const writeStore = memoryStore();
     const rejectingWrite: CacheStore = {
       ...writeStore,
@@ -297,19 +297,6 @@ describe('settleStagedTraces', () => {
     expect(deleteStore.entries.get(KEY_B)).toBe(stored);
     expect([...deleteResults]).toEqual([[1, 'saved'], [3, 'unconfirmed'], [4, 'unconfirmed']]);
     expect(deleteStore.entries.has(KEY_A)).toBe(true);
-
-    const readStore = memoryStore();
-    const readCtx = contextWith({
-      ...readStore,
-      read: async (keyHash) => {
-        if (keyHash === KEY_A) throw new Error('store unavailable');
-        return readStore.read(keyHash);
-      },
-    });
-    readCtx.staged.push({ kind: 'decided', outcome: 'kept', keyHash: KEY_A, step: completed(1) });
-    readCtx.staged.push({ kind: 'write', keyHash: KEY_B, trace: trace('healthy'), step: completed(2) });
-    const readResults = await settleStagedTraces(readCtx, { lastVerifiedStepIndex: 3, implicatesUnconfirmed: true });
-    expect([...readResults]).toEqual([[1, 'kept'], [2, 'saved']]);
   });
 
   it('completes kept provenance when occurrence fields or identityDigest differ, and skips writing when already complete', async () => {

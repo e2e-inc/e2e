@@ -1,6 +1,6 @@
 import { alertDigest, bindRowChecks, checkFailure, checksHold, matchesPattern, readChecks, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
-import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
+import { decideTraceReplay, opensWithNavigate, partialRecording, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
 import { keyContextChanges, type CacheAgentIdentity } from '../cache/identity.ts';
 import { recordedProvenance, TraceRecorder, type CompletedToolCall } from '../cache/recorder.ts';
@@ -136,6 +136,7 @@ export class StepTraceSession {
   private navigated = false;
   private edited = false;
   private locked = false;
+  private heldPartial: ReturnType<typeof partialRecording>;
 
   private correctingVerdict = false;
 
@@ -413,7 +414,7 @@ export class StepTraceSession {
     if (recorder === undefined) return;
     const settledUntouched = !this.consumedReplay && this.info?.reason === 'end-mismatch' && !recorder.recordedCount;
     if (this.unreadableScreen || this.preservesRecording || settledUntouched) {
-      this.cache.staged.push({ kind: 'decided', outcome: 'kept', keyHash: this.keyHash, step: this.options.step });
+      this.cache.staged.push({ kind: 'decided', outcome: this.heldPartial ?? 'kept', keyHash: this.keyHash, step: this.options.step });
       return;
     }
     switch (outcome) {
@@ -453,6 +454,7 @@ export class StepTraceSession {
     this.edited = read.edited === true;
     if (read.status === 'invalid') return { status: 'miss', reason: 'invalid-entry', detail: this.reportable(read.reason) };
     const { entry } = read;
+    this.heldPartial = partialRecording(entry.payload);
     if (entry.payload.assertionDigest) return { status: 'miss', reason: 'invalid-entry' };
     const { trace: payload, detail } = expandTrace(entry.payload, this.options);
     if (!payload) return { status: 'miss', reason: 'invalid-entry', detail };
@@ -662,7 +664,9 @@ export class StepTraceSession {
   }
 
   private async stage(recorder: TraceRecorder, verdictSummary: string | undefined, recordedBy: RecordedModel | undefined, verify: readonly ReplayCheck[] | undefined): Promise<StageOutcome> {
-    if (!this.host.traceEligible || this.startNodes === undefined || recorder.recordedCount === 0) return 'skipped';
+    if (recorder.recordedCount === 0) return 'skipped';
+    if (!this.host.traceEligible) return 'no-change';
+    if (this.startNodes === undefined) return 'skipped';
     const noChange = (reason: string): StageOutcome => {
       if (this.info && !this.info.detail) this.info = { ...this.info, detail: this.reportable(reason) };
       return 'no-change';
@@ -671,7 +675,8 @@ export class StepTraceSession {
     if (!verify?.length) return noChange('the agent returned no valid replay checks');
     const latest = this.host.latest?.();
     const observation = await probeScreen(this.host, 'held-still');
-    if (!this.host.traceEligible || observation?.kind !== 'semantic') return 'skipped';
+    if (!this.host.traceEligible) return 'no-change';
+    if (observation?.kind !== 'semantic') return 'skipped';
     const { nodes: endNodes, path: endPath } = observation;
     if (latest?.kind === 'semantic' && unexpectedAlert(verify, this.beforeActionNodes(this.startNodes), [...redactNodesAgain(latest.nodes, this.redaction).values()])) {
       return noChange('unexpected-alert on the last observation before settlement');
