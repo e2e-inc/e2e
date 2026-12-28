@@ -989,9 +989,9 @@ File arguments and `--selection` narrow the files and lines before e2e checks
 `--tag`, `--exclude-tag`, `--grep`, `--grep-invert`, `--last-failed`,
 the platform and capability rules, then `--shard`. When they leave
 nothing to run, `NO_TESTS` counts the tests each filter removed and names the
-tags and patterns. It marks each tag no test declares and names the nearest
-declared one. With `--changed-since`, the configured [test filters](/filters)
-run last.
+tags and patterns. It marks each tag no test declares and suggests a nearby
+declared tag when neither tag is masked. With `--changed-since`, the configured
+[test filters](/filters) run last.
 
 <a id="debug-output" />
 

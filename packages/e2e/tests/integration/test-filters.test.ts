@@ -176,6 +176,15 @@ function cli(project: FixtureProject, args: readonly string[], env: NodeJS.Proce
 }
 
 describe('test filters on a run', () => {
+  it('passes masked tags to a change filter after selecting by the original tag', async () => {
+    const value = 'synthetic-tag-value';
+    const project = fixture({ 'tests/alpha.e2e.ts': testFile('alpha', `{ tags: ['smoke', '${value}'] }`) });
+    const { filter, calls } = recording(keepOnly('areas', ['alpha']));
+    const listed = await listExisting(project, { config: { secrets: { probe: value }, filters: [filter] }, tags: [value] });
+    expect(calls[0]?.tests.map((test) => test.tags)).toEqual([['smoke', '<secret:probe>']]);
+    expect(listed.pairs[0]?.disposition).toBe('run');
+  });
+
   it('runs every configured filter on a change, leaving out the tests it names with its reasons, after collection and before the plan', async () => {
     const project = fixture(THREE_TESTS);
     const { filter, calls } = recording({
