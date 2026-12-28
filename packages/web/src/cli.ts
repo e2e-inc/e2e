@@ -1,6 +1,7 @@
 import os from 'node:os';
 import { BROWSER_NAMES, BROWSER_TITLES, isBrowserName, type BrowserName } from './browser-connection.ts';
-import { installBrowsers, installedExecutable, requireHostSupport } from './install.ts';
+import { libraryGapsMessage } from './host-libraries.ts';
+import { installBrowsers, installedExecutable, requireHostSupport, requireSupportedLibraries } from './install.ts';
 import { installLinuxDependencies } from './linux-dependencies.ts';
 import { message } from './support.ts';
 
@@ -63,8 +64,9 @@ async function runInstall({ browsers, withDeps, onlyShell }: InstallRequest): Pr
         const present = await installedExecutable(name, process.env, headed);
         if (present === false) await installBrowsers([name], { log, signal: cancel.signal, env: process.env, headed });
         const executable = present || await installedExecutable(name, process.env, headed);
+        const gaps = libraryGapsMessage(name, await requireSupportedLibraries(name, process.env, headed));
         cancel.signal.throwIfAborted();
-        log(`${BROWSER_TITLES[name]}${name === 'chromium' && !headed ? ' headless shell' : ''} is ${present === false ? '' : 'already '}installed at ${String(executable)}`);
+        log(`${BROWSER_TITLES[name]}${name === 'chromium' && !headed ? ' headless shell' : ''} is ${present === false ? '' : 'already '}installed at ${String(executable)}${gaps === undefined ? '' : `, but ${gaps}`}`);
       }
     }
     return 0;
