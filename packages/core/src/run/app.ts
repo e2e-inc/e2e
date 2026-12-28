@@ -69,7 +69,7 @@ function echoesNavigation(message: string, input: string): boolean {
 
 const SETUP_DIAGNOSTICS = new Set(['APP_URL_REQUIRED', 'TEST_SETUP_FAILED', 'POLICY_DENIED', 'INVALID_ARGUMENT']);
 
-const BROWSER_ERROR_TEXT = /^[\w:. ()-]{1,80}$/;
+const BROWSER_ERROR_TEXT = /^(?:net::ERR_[A-Z0-9_]{1,64}|Download is starting|Navigation failed \([A-Z0-9_]{1,64}\))$/;
 
 function navigationReason(cause: unknown): string | undefined {
   if (asEngineError(cause)?.code === 'OPERATION_TIMEOUT') return classifyError(cause).message;
