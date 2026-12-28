@@ -752,21 +752,13 @@ fn answer(labels: &[&str], action: AlertAction) -> Option<usize> {
     }))
 }
 
-/// The size of an image, from its header.
+/// The size of a PNG, from its header.
 fn image_size(data: &[u8]) -> Option<(u32, u32)> {
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let word = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
-        return Some((word(16)?, word(20)?));
+    if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
     }
-    let mut at = 2;
-    loop {
-        let [0xFF, marker, high, low] = *data.get(at..at + 4)? else { return None };
-        if matches!(marker, 0xC0..=0xC3) {
-            let half = |at: usize| Some(u32::from(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?)));
-            return Some((half(at + 7)?, half(at + 5)?));
-        }
-        at += 2 + usize::from(u16::from_be_bytes([high, low]));
-    }
+    let word = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    Some((word(16)?, word(20)?))
 }
 
 /// A free point to start a drag from that pushes the keyboard down: in a scroller, above the keyboard, on no control.
@@ -1126,9 +1118,7 @@ mod tests {
     fn the_size_of_an_image_is_in_its_header() {
         let png = [b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".as_slice(), &1206u32.to_be_bytes(), &2622u32.to_be_bytes()].concat();
         assert_eq!(image_size(&png), Some((1206, 2622)));
-        let jpeg = b"\xff\xd8\xff\xe0\0\x04ab\xff\xc0\0\x11\x08\x0a\x3e\x04\xb6\x03";
-        assert_eq!(image_size(jpeg), Some((1206, 2622)));
-        assert_eq!(image_size(&jpeg[..12]), None);
+        assert_eq!(image_size(&png[..20]), None);
         assert_eq!(image_size(b""), None);
     }
 }
