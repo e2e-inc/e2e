@@ -1494,11 +1494,13 @@ it('refuses a run whose host holds a secret the runner cannot redact', async () 
 it('gives a worker that starts after the host was lost the same error, without another wait', async () => {
   const { host, client, options } = await setup(undefined, { provision: async () => ({ resources: ['desk', 'desk'] }) }, false, 1500);
   const lease = await client.provision!({ ...provision, demand: 2 });
+  const [ticket, other] = lease.resources as { lost: string | null; silentMs: number }[];
+  const healthy = { ...ticket! };
+  expect(JSON.parse(JSON.stringify(healthy))).toStrictEqual(healthy);
   await host.close();
-  const [ticket, other] = lease.resources as { lost?: string; silentMs: number }[];
   await vi.waitFor(() => expect(ticket!.lost).toContain('no longer holds this run'), 5000);
   const late = JSON.parse(JSON.stringify(other)) as unknown;
-  await expect(remote(options).start!({ ...input, resource: late })).rejects.toThrow(ticket!.lost);
+  await expect(remote(options).start!({ ...input, resource: late })).rejects.toThrow(ticket!.lost!);
   await lease.dispose!({ signal });
 });
 

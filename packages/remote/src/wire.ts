@@ -271,7 +271,7 @@ export interface Ticket {
   run?: string;
   readonly retryMs?: number;
   readonly silentMs?: number;
-  readonly lost?: string | undefined;
+  readonly lost?: string | null;
 }
 
 export interface Command {

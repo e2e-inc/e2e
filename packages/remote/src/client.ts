@@ -493,7 +493,7 @@ export class Client {
     if (ticket?.retryMs !== undefined) this.link.retryMs = ticket.retryMs;
     try {
       this.link.join(this, this.run);
-      if (ticket?.lost !== undefined) throw this.lose(new ConnectionError(ticket.lost));
+      if (typeof ticket?.lost === 'string') throw this.lose(new ConnectionError(ticket.lost));
     } catch (error) {
       this.stop();
       throw error;
@@ -1008,7 +1008,7 @@ export class Client {
     const now = {
       retryMs: () => this.retryMs,
       silentMs: () => (this.closed.aborted ? 0 : Math.max(0, performance.now() - this.heard - this.holdMs)),
-      lost: () => this.reason?.message,
+      lost: () => this.reason?.message ?? null,
     };
     const resources: Ticket[] = Array.from({ length: count }, (_, index) => ({
       owner: this.id,

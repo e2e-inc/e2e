@@ -363,14 +363,14 @@ export class Run {
   }
 
   async haveBuild(digest: string, name: string) {
-    await this.extraction?.catch(() => {});
+    while (this.extraction) await this.extraction.catch(() => {});
     if (this.build?.digest === digest && this.build.name === name) return this.build.path;
     return this.publish(name, digest, () => this.cache.acquire(digest, this));
   }
 
   upload(source: IncomingMessage, sent: string | undefined, digest: string, name: string) {
     return this.once(sent, async () => {
-      await this.extraction?.catch(() => {});
+      while (this.extraction) await this.extraction.catch(() => {});
       if (this.build?.digest === digest && this.build.name === name) {
         source.resume();
         return;
