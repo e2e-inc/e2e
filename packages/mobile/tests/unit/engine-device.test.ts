@@ -62,7 +62,8 @@ describe('context device members', () => {
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['interactions.type', { text: 'hello' }],
       ['interactions.type', { text: '\b' }],
-      ['interactions.type', { text: '\n' }],
+      ['command.keyboard', { action: 'status' }],
+      ['command.keyboard', { action: 'enter' }],
     ]);
   });
 

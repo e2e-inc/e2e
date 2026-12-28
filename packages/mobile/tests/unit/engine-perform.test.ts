@@ -57,7 +57,8 @@ describe('perform', () => {
       ['interactions.press', { ref: '@e6', settle: true, settleQuietMs: 150 }],
       ['capture.snapshot', { interactiveOnly: false }],
       ['interactions.press', { ref: '@e7', settle: true, settleQuietMs: 150 }],
-      ['interactions.type', { text: '\n' }],
+      ['command.keyboard', { action: 'status' }],
+      ['command.keyboard', { action: 'enter' }],
       ['interactions.press', { ref: '@e7', settle: true, settleQuietMs: 150 }],
       ['interactions.type', { text: 'a' }],
       ['interactions.press', { ref: '@e7', settle: true, settleQuietMs: 150 }],
@@ -93,6 +94,7 @@ describe('perform', () => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({
       ...SETTINGS_SNAPSHOT,
+      keyboard: { kind: 'visible', frame: { x: 0, y: 550, width: 390, height: 294 } },
       nodes: SETTINGS_NODES.map((node) => (node.label === 'Search' ? { ...node, focused: true } : node)),
     }));
     await openHandle(h);
@@ -189,7 +191,11 @@ describe('perform', () => {
     const account = await observed(h, 'Account');
     let before = h.fake.calls.length;
     await h.handle.perform!(account.ref, { kind: 'press', key: 'Enter' }, operation());
-    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', 'interactions.type']);
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['interactions.press', { ref: '@e2', settle: true, settleQuietMs: 150 }],
+      ['command.keyboard', { action: 'status' }],
+      ['command.keyboard', { action: 'enter' }],
+    ]);
     before = h.fake.calls.length;
     await expect(h.handle.perform!(account.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
@@ -240,6 +246,7 @@ describe('perform', () => {
   it('sends Enter on a disabled button to the focused field, as before, since it is no field', async () => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({
+      keyboard: { kind: 'visible', frame: { x: 0, y: 550, width: 390, height: 294 } },
       nodes: [
         { ref: 'e1', index: 0, depth: 0, type: 'Application' },
         { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Search', value: 'abc', focused: true },
@@ -271,6 +278,7 @@ describe('perform', () => {
   it('sends Enter to a disabled field that already holds focus, as before', async () => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({
+      keyboard: { kind: 'visible', frame: { x: 0, y: 550, width: 390, height: 294 } },
       nodes: [
         { ref: 'e1', index: 0, depth: 0, type: 'Application' },
         { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Code', value: '42', enabled: false, focused: true },
@@ -284,16 +292,16 @@ describe('perform', () => {
   });
 
   it.each([
-    ['Enter', 'interactions.type', { text: '\n' }],
-    ['Backspace', 'interactions.type', { text: '\b' }],
-    ['Space', 'interactions.type', { text: ' ' }],
-    ['a', 'interactions.type', { text: 'a' }],
-  ] as const)('presses %s on the focused field through %s', async (key, method, args) => {
+    ['Enter', [['command.keyboard', { action: 'status' }], ['command.keyboard', { action: 'enter' }]]],
+    ['Backspace', [['interactions.type', { text: '\b' }]]],
+    ['Space', [['interactions.type', { text: ' ' }]]],
+    ['a', [['interactions.type', { text: 'a' }]]],
+  ] as const)('presses %s on the focused field', async (key, expected) => {
     const h = harness();
     await openHandle(h);
     const before = h.fake.calls.length;
     await h.handle.keyboard!.press({ key: key }, operation());
-    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([[method, args]]);
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual(expected);
   });
 
   it('refuses keys without a soft-keyboard equivalent on the focused field before any device call', async () => {
