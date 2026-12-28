@@ -163,15 +163,14 @@ describe.skipIf(process.platform === 'win32')('install on Linux with an installe
       for (const file of ['INSTALLATION_COMPLETE', 'build/e2e-browser-cdp', 'build/e2e-cdp']) writeFileSync(path.join(directory, file), '');
     }
     writeFileSync(path.join(bin, 'ldd'), `#!/bin/sh\n[ "$1" = --version ] && echo 'ldd (GNU libc) 2.36' && exit\n[ "\${1##*/}" = e2e-cdp ] && printf '%s\\n' "${listing}"\nexit 0\n`, { mode: 0o755 });
-    let output = '';
-    const write = (text: unknown) => {
-      output += String(text);
+    const output = { stdout: '', stderr: '' };
+    const streams = (['stdout', 'stderr'] as const).map((name) => vi.spyOn(process[name], 'write').mockImplementation((text) => {
+      output[name] += String(text);
       return true;
-    };
-    const streams = [process.stdout, process.stderr].map((stream) => vi.spyOn(stream, 'write').mockImplementation(write));
+    }));
     try {
       const code = await main(['install', ...browsers]);
-      return { code, output };
+      return { code, ...output };
     } finally {
       for (const stream of streams) stream.mockRestore();
       for (const [index, browser] of browsers.entries()) {
@@ -194,11 +193,12 @@ describe.skipIf(process.platform === 'win32')('install on Linux with an installe
     rmSync(bin, { recursive: true, force: true });
   });
 
-  it('fails where glibc is too old for Firefox, and still installs WebKit, which bundles its own', async () => {
+  it('fails where glibc is too old for Firefox, and still reports an installed WebKit, which bundles its own', async () => {
     const listing = "./e2e-cdp: /lib/libc.so.6: version \\`GLIBC_2.39' not found (required by ./e2e-cdp)";
     expect(await install(['firefox', 'webkit'], listing)).toEqual({
       code: 1,
-      output: expect.stringMatching(/^firefox cannot launch: it needs glibc 2\.39 or newer \(this system has glibc 2\.36\)(?!.*--with-deps).*\nWebKit is already installed at \S+\n$/),
+      stdout: expect.stringMatching(/^WebKit is already installed at \S+\n$/),
+      stderr: expect.stringMatching(/^firefox cannot launch: it needs glibc 2\.39 or newer \(this system has glibc 2\.36\)(?!.*--with-deps).*\n$/),
     });
     expect((await install(['webkit'], listing)).code).toBe(0);
   });
@@ -206,7 +206,8 @@ describe.skipIf(process.platform === 'win32')('install on Linux with an installe
   it('says a browser that only lacks system libraries cannot launch yet', async () => {
     expect(await install(['firefox'], '\tlibgtk-3.so.0 => not found')).toEqual({
       code: 0,
-      output: expect.stringMatching(/^Firefox is already installed at \S+, but firefox cannot launch: a system library is missing \(libgtk-3\.so\.0\); run .*--with-deps/),
+      stderr: '',
+      stdout: expect.stringMatching(/^Firefox is already installed at \S+, but firefox cannot launch: a system library is missing \(libgtk-3\.so\.0\); run .*--with-deps/),
     });
   });
 });
