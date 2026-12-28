@@ -1,6 +1,5 @@
 import {
   EngineError,
-  isE2EError,
   keyLabel,
   rejectUnknownOptions,
   TestError,
@@ -17,7 +16,7 @@ import type { WebExtension, WebKeyboard, WebMouse, WebScreenMembers, WebTypeOpti
 import { waitForUrlStep } from '../page-reads.ts';
 import { selectorQueries } from '../page-members.ts';
 import { askModelContext, webMcpAnswer, webMcpOf, type PageCall, type ReadyAnswer } from '../webmcp.ts';
-import { classifyCdpInputError, isDisconnectedError, isNavigationRaceError, PageScriptError, translateCdpError } from './errors.ts';
+import { isDisconnectedError, isNavigationRaceError, PageScriptError, translateCdpError } from './errors.ts';
 import type { CdpPage } from './page.ts';
 import type { ChromiumSurface, ChromiumTabTarget } from './surface.ts';
 
@@ -28,7 +27,6 @@ function raced(cause: unknown, page: CdpPage, generation: number): boolean {
 }
 
 function evaluationFailure(cause: unknown, label: string): Error {
-  if (cause instanceof EngineError || isE2EError(cause)) return translateCdpError(cause, label);
   if (isDisconnectedError(cause)) return new EngineError('ENGINE_FAILURE', `${label} failed: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause });
   if (isNavigationRaceError(cause)) return new EngineError('ENGINE_FAILURE', `${label} failed: the page navigated during evaluation`, { retryable: false, cause });
   return translateCdpError(cause, label);
@@ -89,7 +87,7 @@ function tabInput(surface: ChromiumSurface, step: EngineStepFactory) {
       await surface.acted(call, surface.guard(call, name, (operation) => surface.onTab(operation, (tab) => {
         tab.page.throwIfCrashed();
         return send(tab, operation.signal, ...args);
-      }), (cause, failed) => classifyCdpInputError(cause, failed, true)));
+      }), (cause, failed) => translateCdpError(cause, failed, true)));
     });
 }
 

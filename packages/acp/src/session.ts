@@ -27,7 +27,7 @@ type AcpMethods = typeof import('@agentclientprotocol/sdk/unstable').methods;
 
 const AUTH_REQUIRED = -32000;
 
-const SECRET_VARIABLE = /^E2E_(?:SECRET|USER)_/i;
+const SECRET_VARIABLE = /^E2E_(?:(?:SECRET|USER)_|OAUTH_CREDENTIALS$)/i;
 
 const STDERR_KEPT = 65_536;
 const EXIT_GRACE_MS = 1_000;
@@ -40,6 +40,7 @@ export interface AgentLaunch {
   readonly effort?: string | undefined;
   readonly mode?: string | undefined;
   readonly sessionMeta?: Readonly<Record<string, unknown>> | undefined;
+  readonly toolMeta?: Readonly<Record<string, unknown>>;
   readonly signIn?: string | undefined;
   readonly isSignInError?: (error: Error) => boolean;
   readonly toolIdentity?: ToolIdentity;
@@ -88,7 +89,7 @@ export async function startSession(
   const env = agentEnvironment(process.env, launch.env);
   let server: ToolServer | undefined;
   const serverName = `e2e${randomBytes(8).toString('hex')}`;
-  const serving = serveTools(tools, serverName);
+  const serving = serveTools(tools, serverName, launch.toolMeta);
   serving.catch(() => undefined);
   const toolServerFailed = serving.then(started => started.failed);
   toolServerFailed.catch(() => undefined);

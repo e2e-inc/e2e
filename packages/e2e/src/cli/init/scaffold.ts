@@ -38,11 +38,10 @@ const CI_CONSTANT = `// e2e reads CI the same way: unset, '', '0', and 'false' m
 const ci = !['', '0', 'false'].includes(process.env.CI?.trim().toLowerCase() ?? '');`;
 
 const APP_SERVICE = 'app';
+const APP_TARGET = ['{', `  engine: web({ app: { service: '${APP_SERVICE}' } }),`, '}'].join('\n');
 
 function scriptServer(manager: PackageManager, script: string, url: URL, reuse: boolean): string {
-  const host = url.hostname === '127.0.0.1' ? '' : `, host: '${url.hostname}'`;
-  const readyPath = url.pathname === '/' ? '' : `, readyPath: '${url.pathname}'`;
-  return `{ executable: '${manager}', args: ['run', '${script}'], port: ${url.port || '80'}${host}${readyPath}${reuse ? ', reuseExisting: true' : ''}, autoStart: false }`;
+  return `{ executable: '${manager}', args: ['run', '${script}'], port: ${url.port || '80'}, host: '${url.hostname}'${reuse ? ', reuseExisting: true' : ''}, autoStart: false }`;
 }
 
 function appServices({ app, manager }: ScaffoldApp): string {
@@ -63,16 +62,12 @@ function appServices({ app, manager }: ScaffoldApp): string {
   return ['  services: {', ...service, '  },'].join('\n');
 }
 
-function appTarget(): string {
-  return ['{', `  engine: web({ app: { service: '${APP_SERVICE}' } }),`, '}'].join('\n');
-}
-
 function indentTail(text: string, prefix: string): string {
   return text.replaceAll('\n', `\n${prefix}`);
 }
 
 function targetsConfig(engines: NonEmpty<EnginePreset>, app: ScaffoldApp | undefined): string {
-  const target = (preset: EnginePreset): string => (preset.id === 'web' && app !== undefined ? appTarget() : preset.target);
+  const target = (preset: EnginePreset): string => (preset.id === 'web' && app !== undefined ? APP_TARGET : preset.target);
   const [engine, ...others] = engines;
   const settings = [...new Set(engines.flatMap((preset) => preset.settings))];
   if (others.length === 0) {

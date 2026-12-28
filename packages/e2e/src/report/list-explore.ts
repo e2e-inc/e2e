@@ -23,16 +23,11 @@ import {
 import type { ShownEvent } from './list-model.ts';
 import { eventLine } from './list-steps.ts';
 import { WIDTH_MARGIN } from './live-window.ts';
-import { FRAME_ROWS, padToScreen } from './running-tree.ts';
-import { waitingRow } from './running-tree.ts';
+import { CHROME_ROWS, F_DOWN_RIGHT, FRAME_ROWS, MAX_EVENTS, padToScreen, RESERVED_ROWS, waitingRow } from './running-tree.ts';
 
 const F_FINDING = '⚑';
-const F_DOWN_RIGHT = '↳';
 const ROW_INDENT = '   ';
 const LIVE_INDENT = '       ';
-const MAX_EVENTS = 6;
-const CHROME_ROWS = 6;
-const RESERVED_ROWS = 14;
 const FINDING_TOOL_EVENT = 'tool:report_finding';
 const DETAIL_LABEL_WIDTH = 8;
 const DETAIL_INDENT = '    ';

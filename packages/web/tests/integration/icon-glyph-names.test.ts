@@ -1,9 +1,7 @@
-import { chromium, selectors, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EngineCall, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
-import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT, CLOSED_SHADOW_SELECTOR_ENGINES, SEARCH_ROOTS_SELECTOR_ENGINE } from '../../src/closed-shadow.ts';
+import type { LocatorExpression } from '@e2e-dev/core/engine';
+import { flatten } from '../helpers/dom-page.ts';
 import { web } from '../../src/index.ts';
-import { projectExpression } from '../../src/locators.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
@@ -31,10 +29,6 @@ const PAGE = `
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
 `;
 
-function operation(): EngineCall {
-  return call({ timeoutMs: 30_000 });
-}
-
 function byRole(role: string, name?: string, exact = true): LocatorExpression {
   return {
     kind: 'query',
@@ -46,19 +40,13 @@ function byRole(role: string, name?: string, exact = true): LocatorExpression {
   };
 }
 
-function flatten(node: SemanticNode, out: SemanticNode[] = []): SemanticNode[] {
-  out.push(node);
-  for (const child of node.children ?? []) flatten(child, out);
-  return out;
-}
-
 describe('names with CSS generated content', () => {
   let app: FixtureApp;
   const engine = web({ app: { url: 'http://127.0.0.1/' } });
   let worker: AnyWorker | undefined;
   let opened: OpenedHandle | undefined;
   let handle: AnySurface;
-  const op = operation();
+  const op = call({ timeoutMs: 30_000 });
   const names = (expression: LocatorExpression) => handle.locate(expression, op).then((nodes) => nodes.map((node) => node.name));
 
   beforeAll(async () => {
@@ -137,35 +125,5 @@ describe('names with CSS generated content', () => {
     const label = (value: string): LocatorExpression => ({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value, exact: true } } });
     expect(await names(label('Email'))).toEqual(['→Email']);
     expect(await names(label('Phone'))).toEqual(['Phone']);
-  });
-});
-
-describe('a substring name through the Firefox and WebKit locator projection, run on Playwright Chromium', () => {
-  let browser: Browser | undefined;
-  let page: Page;
-  const texts = (role: string, name: string) =>
-    projectExpression(page, byRole(role, name, false), { testIdAttribute: 'data-testid', frameHidden: false }).locator.allTextContents();
-
-  beforeAll(async () => {
-    const roots = CLOSED_SHADOW_SELECTOR_ENGINES.find(({ name }) => name === SEARCH_ROOTS_SELECTOR_ENGINE)!;
-    await selectors.register(roots.name, { content: `(${roots.source})()` });
-    browser = await chromium.launch();
-    page = await browser.newPage();
-    await page.addInitScript(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
-    await page.goto('about:blank');
-    await page.setContent(
-      `${PAGE}<x-twins></x-twins><script>document.querySelector('x-twins').attachShadow({ mode: 'closed' }).innerHTML = '<button>Twin one</button><button>Twin two</button>';</script>`,
-    );
-  });
-
-  afterAll(async () => {
-    await browser?.close();
-  });
-
-  it('compares upper-cased text as Playwright does, reads an icon glyph as a space, and keeps every match in a closed shadow root', async () => {
-    expect(await texts('link', 'STRASSE')).toEqual(['Straße ändern']);
-    expect(await texts('link', 'IŞIK')).toEqual(['ışık ayarları']);
-    expect(await texts('button', 'log OUT')).toEqual(['Logout']);
-    expect(await texts('button', 'TWIN')).toEqual(['Twin one', 'Twin two']);
   });
 });

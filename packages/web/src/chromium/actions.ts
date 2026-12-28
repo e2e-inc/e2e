@@ -1,10 +1,11 @@
 import { statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { CLOSED_SHADOW_ROOTS_KEY } from '../closed-shadow.ts';
+import { BROWSER_TITLES } from '../browser-connection.ts';
 import { scrollTimeout } from '../scroll-to.ts';
 import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
+import { CLOSED_SHADOW_ROOTS_KEY } from '@e2e-dev/dom';
 import {
   CallBudget,
   EngineError,
@@ -29,10 +30,10 @@ import {
   type ViewportPoint,
   withTimeout,
 } from '@e2e-dev/core/engine';
+import type { Session } from '@e2e-dev/dom/cdp';
 import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
-import type { Session } from './cdp/connection.ts';
 import type { MouseButton } from './cdp/input.ts';
-import { classifyCdpActionError, classifyCdpInputError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
+import { classifyCdpActionError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale, translateCdpError } from './errors.ts';
 import { nextFrame, reportChecked, type NodeOps, type PressVerdict } from './in-page/node-ops.ts';
 import { locate } from './locate.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
@@ -63,12 +64,15 @@ type SwipePath = { readonly from: ViewportPoint; readonly to: ViewportPoint };
 
 type Touch = (at: ViewportPoint, held?: (move: (to: ViewportPoint, at?: number) => Promise<void>) => Promise<void>, startAt?: number) => Promise<void>;
 
+type StageUpload = (paths: readonly string[]) => Promise<readonly string[]>;
+
 interface Step extends NodeTarget {
   readonly registry: CdpRefRegistry;
   readonly home: RefHome;
   readonly budget: CallBudget;
   readonly remote: boolean;
   readonly touchscreen: boolean;
+  readonly stageUpload: StageUpload | undefined;
 }
 
 function gesture(budget: CallBudget): { readonly signal: AbortSignal; readonly check: () => void } {
@@ -125,13 +129,13 @@ async function verifyUnique(page: CdpPage, registry: CdpRefRegistry, home: RefHo
   if (match.frameId !== home.frameId || match.registryId !== home.registryId) throw stale('the located element changed before the action ran');
 }
 
-export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean }): Promise<void> {
+export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean; readonly stageUpload?: StageUpload }): Promise<void> {
   const budget = new TabBudget(page, call, action.kind, (cause, _label, committed) => classifyCdpActionError(cause, action, committed));
   const touchscreen = options?.touchscreen === true;
   return budget.run(async () => {
     if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) return touchscreen ? touchSwipePage(page, budget, action) : swipeViewport(page, budget, action);
     const home = registry.lookup(ref);
-    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen };
+    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen, stageUpload: options?.stageUpload };
     if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) return scrollTo(step, action, true);
     if (FRAME_SHOWN_ACTIONS.has(action.kind) && home.frameId !== page.mainFrame) {
       await waitFrameShown(step, () => verifyUnique(page, registry, home, budget.waits, budget.call.signal));
@@ -156,7 +160,7 @@ async function withHandle(step: Step, run: (objectId: string) => Promise<void>, 
 
 async function sendOp<K extends keyof NodeOps>(
   budget: CallBudget,
-  target: Pick<NodeTarget, 'page' | 'frameId' | 'registryId'> | { readonly page: CdpPage; readonly frameId: string; readonly objectId: string },
+  target: Pick<NodeTarget, 'page' | 'frameId' | 'registryId'> | { readonly page: CdpPage; readonly frameId: string; readonly objectId: string; readonly world?: 'main' },
   name: K,
   ...args: Parameters<NodeOps[K]>
 ): Promise<Awaited<ReturnType<NodeOps[K]>>> {
@@ -164,7 +168,7 @@ async function sendOp<K extends keyof NodeOps>(
   try {
     const dispatch = <T>(input: () => Promise<T>): Promise<T> => budget.send(input);
     return 'objectId' in target
-      ? await target.page.callNodeOp(target.frameId, target.objectId, name, args, dispatch)
+      ? await target.page.callNodeOp(target.frameId, target.objectId, name, args, dispatch, target.world)
       : await target.page.callRegistryOp(target.frameId, target.registryId, name, args, dispatch);
   } catch (cause) {
     if (!alreadySent && isPreMutationDetached(cause)) budget.withdraw();
@@ -205,7 +209,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
     case 'selectOption':
       return selectOption(step, action);
     case 'setInputFiles':
-      return step.remote ? readForRemote(resolvePaths(action.paths)).then((upload) => setInputFiles(step, upload)) : setInputFiles(step, resolvePaths(action.paths));
+      return carryPaths(step, resolvePaths(action.paths)).then((upload) => setInputFiles(step, upload));
     case 'setInputFilePayloads':
       return setInputFiles(step, { kind: 'payloads', files: action.files.map((file) => ({ name: file.name, mimeType: file.mimeType || (uploadMimeTypeForName(file.name) ?? 'application/octet-stream'), base64: Buffer.from(file.buffer).toString('base64') })) });
     case 'dragTo':
@@ -219,7 +223,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
 
 export function performAtPoint(page: CdpPage, at: ViewportPoint, action: PointerAction, call: EngineCall, touchscreen = false): Promise<void> {
   const label = `${action.kind} at point`;
-  const budget = new TabBudget(page, call, label, classifyCdpInputError);
+  const budget = new TabBudget(page, call, label, translateCdpError);
   return budget.run(async () => {
     switch (action.kind) {
       case 'tap':
@@ -249,7 +253,7 @@ export function performAtPoint(page: CdpPage, at: ViewportPoint, action: Pointer
 }
 
 export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOptions, call: EngineCall): Promise<void> {
-  const budget = new TabBudget(page, call, 'keyboard.type', classifyCdpInputError);
+  const budget = new TabBudget(page, call, 'keyboard.type', translateCdpError);
   return budget.run(async () => {
     const objectGroup = newObjectGroup();
     const focused = await requireEditableFocus(page, objectGroup, replace === true);
@@ -266,7 +270,7 @@ export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOpt
 }
 
 export function pressKey(page: CdpPage, { key, modifiers = [] }: EnginePressOptions, call: EngineCall): Promise<void> {
-  const budget = new TabBudget(page, call, 'keyboard.press', classifyCdpInputError);
+  const budget = new TabBudget(page, call, 'keyboard.press', translateCdpError);
   return budget.run(() => budget.send(() => page.keyboard.press(chord(key, modifiers), gesture(budget))));
 }
 
@@ -636,13 +640,13 @@ async function collectDirectoryFiles(rootDir: string): Promise<{ readonly file: 
   return out;
 }
 
-async function readForRemote(upload: Upload & { readonly kind: 'paths' }): Promise<Upload> {
+async function readForRemote({ remote, page: { browser } }: Step, upload: Upload & { readonly kind: 'paths' }): Promise<Upload> {
   const entries: { readonly file: string; readonly relativePath?: string }[] = upload.directory
     ? await collectDirectoryFiles(upload.paths[0]!)
     : upload.paths.map((file) => ({ file }));
   let bytes = 0;
   const carried: FilePayload[] = [];
-  const tooLarge = (): TestError => new TestError('INVALID_ARGUMENT', `setInputFiles: the files are larger than the ${MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024)} MB one upload carries to a browser on another machine`);
+  const tooLarge = (): TestError => new TestError('INVALID_ARGUMENT', `setInputFiles: the files are larger than the ${MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024)} MB one upload carries to ${remote ? 'a browser on another machine' : `${BROWSER_TITLES[browser]} in a folder`}`);
   for (const { file, relativePath } of entries) {
     let info: Awaited<ReturnType<typeof stat>>;
     let content: Buffer;
@@ -667,6 +671,17 @@ async function readForRemote(upload: Upload & { readonly kind: 'paths' }): Promi
   return { ...upload, carried };
 }
 
+async function carryPaths(step: Step, upload: Upload & { readonly kind: 'paths' }): Promise<Upload> {
+  if (step.remote || (upload.directory && step.page.browser !== 'chromium')) return readForRemote(step, upload);
+  if (step.stageUpload === undefined || upload.paths.length === 0) return upload;
+  try {
+    return { ...upload, paths: await step.stageUpload(upload.paths) };
+  } catch (cause) {
+    if (cause instanceof EngineError) throw cause;
+    throw new TestError('INVALID_ARGUMENT', `setInputFiles could not copy the files for the browser: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
 async function setInputFiles(step: Step, upload: Upload): Promise<void> {
   const count = upload.kind === 'paths' ? upload.paths.length : upload.files.length;
   const labelled = await followLabel(step);
@@ -675,24 +690,9 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
     const labelledState = await op(labelled, 'fileInputState', count);
     if (labelledState.kind !== 'chooser') target = labelled;
   }
-  let reason = '';
-  let state: 'chooser' | 'ready' | undefined;
-  await pollCondition({
-    deadline: step.deadline,
-    signal: step.call.signal,
-    negated: false,
-    evaluate: async () => {
-      const checked = await op(target, 'fileInputState', count);
-      if (checked.kind === 'notReady') {
-        reason = checked.reason;
-        return false;
-      }
-      if (checked.kind === 'invalid') throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${checked.reason}`);
-      state = checked.kind;
-      return true;
-    },
-    onTimeout: () => notActionable(`the element cannot take the action: ${reason}`),
-  });
+  const checked = await op(target, 'fileInputState', count);
+  if (checked.kind === 'invalid') throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${checked.reason}`);
+  const state = checked.kind;
   if (state === 'chooser') {
     return step.page.withFileChooser(
       () => primaryTap(step),
@@ -743,6 +743,10 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
   const { carried } = upload;
   if (carried !== undefined) {
     const inDirectory = input.page.isolatedEngine && carried.some((file) => file.relativePath !== undefined);
+    if (inDirectory && input.page.browser === 'webkit') {
+      await sendOp(budget, { ...input, world: 'main' }, 'setFiles', carried, inDocument);
+      return;
+    }
     const attached = await sendOp(budget, input, 'setFiles', carried, inDocument, !inDirectory);
     if (attached === undefined) return;
     const stamped = await input.page.callOnMainWorldNode<boolean>(input.frameId, input.objectId, SET_RELATIVE_PATHS, [attached], (send) => budget.send(send));
@@ -822,7 +826,7 @@ async function untilMatched<T>(step: Step, home: RefHome, use: (node: NodeTarget
 
 async function dropTarget(step: Step, home: RefHome, scroll = true): Promise<DropTarget> {
   try {
-    return await untilMatched(step, home, async (node) => ({ node, found: await unrounded(node, await actionableTarget(node, false, { scroll })) }));
+    return await untilMatched(step, home, async (node) => ({ node, found: await actionableTarget(node, false, { scroll }) }));
   } catch (cause) {
     if (!(cause instanceof EngineError)) throw cause;
     const reason = `the drop target ${cause.message.replace(/^the element /, '')}`;
@@ -832,16 +836,6 @@ async function dropTarget(step: Step, home: RefHome, scroll = true): Promise<Dro
     if (cause.code === 'NOT_ACTIONABLE') throw new EngineError('NOT_ACTIONABLE', reason, { retryable: false, cause });
     throw cause;
   }
-}
-
-async function unrounded(node: NodeTarget, found: ActionableTarget): Promise<ActionableTarget> {
-  const box = found.ownBox;
-  if (box === null) return found;
-  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  if (Math.abs(centre.x - found.local.x) > 0.5 || Math.abs(centre.y - found.local.y) > 0.5) return found;
-  if (!(await op(node, 'hitTest', centre.x, centre.y)).ok) return found;
-  const placed = await toPage(node.page, node.frameId, centre);
-  return placed.hit ? { ...found, point: placed.point, local: centre } : found;
 }
 
 async function dropTargetShown(step: Step, home: RefHome): Promise<boolean> {
@@ -1020,7 +1014,7 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
     let at = target;
     for (;;) {
       let missed = inMainFrame || page.mouse.isAt(at.point.x, at.point.y) ? undefined : await moveOnto(step, at);
-      missed ??= await missedUnderPointer(step, at, true, true);
+      missed ??= await missedUnderPointer(step, at, false, true);
       if (missed === undefined) {
         const settledBefore = page.mouse.pressInputsSettled;
         const guarded = await guardPress(step);

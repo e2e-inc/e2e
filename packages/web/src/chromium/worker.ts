@@ -1,4 +1,5 @@
 import {
+  ConfigurationError,
   EngineError,
   raceAbort,
   type EngineDisposeOptions,
@@ -6,11 +7,12 @@ import {
   type EngineRuntime,
   type EngineStartOptions,
 } from '@e2e-dev/core/engine';
+import type { CdpEndpointResolver } from '../browser-connection.ts';
 import type { ResolvedWebApp } from '../definition.ts';
 import type { WebExtension } from '../fixtures.ts';
 import { missingLibrariesMessage } from '../host-libraries.ts';
 import { ConfiguredInitScripts } from '../init-scripts.ts';
-import { installedExecutable, missingBrowserLibraries } from '../install.ts';
+import { missingBrowserLibraries } from '../install.ts';
 import { contextSettings, isPersistent, type WebLaunchOptions } from '../options.ts';
 import { credentialOrigins } from '../protected-app.ts';
 import { WorkerLeases, type BrowserLease } from '../provider.ts';
@@ -19,7 +21,6 @@ import type { WebSettings } from '../worker.ts';
 import { translateCdpError } from './errors.ts';
 import { Ffmpeg } from './ffmpeg.ts';
 import { connectChromium, launchChromium, type LaunchedChromium } from './launch.ts';
-import type { CdpEndpointResolver } from './recovery.ts';
 import { ChromiumConnection } from './shared-browser.ts';
 import { ChromiumSurface } from './surface.ts';
 
@@ -39,7 +40,7 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
   readonly credentialScope: ReadonlySet<string>;
   readonly leases: WorkerLeases | undefined;
   readonly ffmpeg = new Ffmpeg();
-  private readonly connection = new ChromiumConnection();
+  private readonly connection: ChromiumConnection;
   private readonly initScripts: ConfiguredInitScripts;
   private readonly usedContexts = new Set<string>();
   private readonly handles = new Set<ChromiumSurface>();
@@ -50,6 +51,7 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
     this.app = app;
     this.projectRoot = options.projectRoot;
     this.headed = options.headed;
+    this.connection = new ChromiumConnection(settings.viewport);
     this.credentialScope = credentialOrigins(app.origin, settings.credentialOrigins);
     this.initScripts = new ConfiguredInitScripts(settings.initScripts);
     this.leases = settings.provider === undefined ? undefined : new WorkerLeases(settings.provider, options.resource, (line) => options.onEvent({ type: 'notice', message: line }));
@@ -60,10 +62,11 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
   }
 
   static async start(settings: WebSettings, options: EngineStartOptions<unknown>, app: ResolvedWebApp): Promise<ChromiumWorker> {
-    const worker = new ChromiumWorker(settings, options, app);
+    const resolved = contextSettings(settings, options.overrides);
+    const worker = new ChromiumWorker(resolved, options, app);
     const settled = await Promise.allSettled([
       worker.initScripts.load(options.projectRoot),
-      isPersistent(settings) || contextSettings(settings, options.overrides).dedicatedProcess ? undefined : worker.acquireBrowser(options.signal),
+      isPersistent(resolved) || resolved.dedicatedProcess ? undefined : worker.acquireBrowser(options.signal),
     ]);
     const failed = settled.find((outcome) => outcome.status === 'rejected');
     if (failed !== undefined) {
@@ -135,26 +138,30 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
     const verb = source === undefined ? 'launch' : 'connect';
     if (signal.aborted) throw cancelled(`browser ${verb} cancelled`);
     try {
-      return await connection.acquire((shared) => source === undefined ? this.launchLocal(shared) : this.connectRemote(source, shared), signal);
+      return await connection.acquire((shared) => source === undefined ? this.launchLocal(connection, shared) : this.connectRemote(source, shared), signal);
     } catch (cause) {
-      if (verb === 'connect' && isClassified(cause)) throw cause;
+      if (cause instanceof ConfigurationError || (verb === 'connect' && isClassified(cause))) throw cause;
       if (cause instanceof EngineError && (verb !== 'launch' || cause.code !== 'ENGINE_FAILURE' || cause.message.includes('web({ chromiumSandbox: false })'))) {
         throw cause;
       }
-      let missing: string[] = [];
-      if (verb === 'launch') {
-        const fullBuild = this.headed || !await installedExecutable(settings.browserName, process.env, false);
-        missing = await missingBrowserLibraries(settings.browserName, process.env, fullBuild, { signal }).catch(() => []);
-      }
+      const missing = verb === 'launch' ? await missingBrowserLibraries(settings.browserName, process.env, this.headed, { signal }).catch(() => []) : [];
       if (!missing.length && cause instanceof EngineError) throw cause;
       const reason = missing.length > 0 ? `${missingLibrariesMessage(settings.browserName, missing)}\nlaunch error: ${message(cause)}` : message(cause);
       throw new EngineError('ENGINE_FAILURE', `browser ${verb} failed: ${reason}`, { retryable: false, cause });
     }
   }
 
-  private launchLocal(signal: AbortSignal): Promise<LaunchedChromium> {
+  private launchLocal({ viewport }: ChromiumConnection, signal: AbortSignal): Promise<LaunchedChromium> {
     const { settings } = this;
-    return launchChromium({ headed: this.headed, chromiumSandbox: settings.chromiumSandbox, launch: settings.launch, timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS, signal });
+    return launchChromium({
+      browserName: settings.browserName,
+      headed: this.headed,
+      chromiumSandbox: settings.chromiumSandbox,
+      deviceScaleFactor: viewport === null ? undefined : (settings.deviceScaleFactor ?? 1),
+      launch: settings.launch,
+      timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS,
+      signal,
+    });
   }
 
   private async connectRemote(source: { readonly name: string; readonly resolve: CdpEndpointResolver }, signal: AbortSignal): Promise<LaunchedChromium> {

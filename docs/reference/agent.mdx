@@ -22,7 +22,7 @@ test('invite a teammate', async ({ app, agent }) => {
 ```
 
 The built-in agent can replay recorded `act` steps without a model. The first
-call that needs a live model stops the run with `MODEL_UNAVAILABLE` (exit 2)
+call that needs a model stops the run with `MODEL_UNAVAILABLE` (exit 2)
 if none is configured. With caching off, the check runs at agent selection.
 [Custom executors](/executors) can run `act` and
 `assert` without a model; `waitFor` and `extract` still need one unless
@@ -76,7 +76,7 @@ const { summary, cache } = await agent.act('Sign in', {
 | `notRecorded` | `param-collision` when a fresh input overlaps another param or e2e cannot safely associate a fill or its confirmation with that input. |
 | `replayedActions` | How many recorded actions the replay ran before finishing or handing off. |
 | `totalActions` | How many recorded actions the consulted cache entry holds. |
-| `entry` | The step's cache key, which names its entry file (`<cache.dir>/<entry>.json` in the file store). |
+| `entry` | The step's cache key, whose first 16 hex characters are in its filename (`<name>.<16 characters>.replay.yaml` under `cache.dir` in the file store). |
 | `detail` | The recorded action the replay stopped at and what went wrong there, or the screen the recording started on against the one the step did. |
 | `recordedBy` | The configured model when the consulted entry was recorded. Absent on older entries. |
 
@@ -193,6 +193,9 @@ The runner's own stops, and the checks on the call itself:
 ### `agent.assert`
 
 Checks one fresh observation without polling by default.
+The built-in judge can [reuse recorded checks](/cache#assertion-checks)
+when the observation matches. A cache miss calls the judge even under
+`--strict-cache`.
 
 ```ts
 await agent.assert('the dashboard shows a trial badge');
@@ -481,7 +484,9 @@ The built-in agent offers these tools:
 
 - Coordinates refer to the latest screenshot. The model must take a
   screenshot before it uses a point tool, and should prefer node ids for
-  listed controls.
+  listed controls. If the keyboard blocks a tap by id and dismissal or
+  scrolling cannot clear the control, the agent can use `tap_at` on a part
+  clearly visible in a fresh screenshot. This requires bare-point taps.
 - `type_at`, `press_at`, and `select_at` check each point against the tree.
   A point on a listed control gets the same policy checks and
   [replay cache](/cache) recording as an action by id. A `tap_at` or
@@ -577,8 +582,8 @@ frequency, `Saved Daily` could refer to either one.
 
 Re-record older steps that used `unique()`. Steps that copy inputs, use
 keyboard fallback, press Enter, navigate, upload, check a box, tap more
-than once or call project tools run live. These steps and ambiguous
-targets fail under `--strict-cache` even after re-recording.
+than once or call project tools can't replay and call the model on every run.
+These steps and ambiguous targets fail under `--strict-cache` even after re-recording.
 
 ```ts
 import { unique } from 'e2e';

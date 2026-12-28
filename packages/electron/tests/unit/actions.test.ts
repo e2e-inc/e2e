@@ -1,10 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { EngineError } from '@e2e-dev/core/engine';
 import { afterEach, describe, expect, it } from 'vitest';
 import { performOnNode, pressKey, type ActionContext } from '../../src/actions.ts';
-import { Budget } from '../../src/budget.ts';
-import { Connection } from '../../src/cdp/connection.ts';
+import { Budget, withBudget } from '../../src/budget.ts';
+import { Connection } from '@e2e-dev/dom/cdp';
 import { DevTools } from '../../src/devtools.ts';
 import type { NodeOps } from '../../src/in-page/node-ops.ts';
 import { PageTarget } from '../../src/page.ts';
@@ -93,15 +94,40 @@ describe('fill', () => {
   });
 });
 
+describe('selectOption', () => {
+  it('says why an option could not be selected when the call ends during a later check', async () => {
+    const ending = new AbortController();
+    const called: (keyof NodeOps)[] = [];
+    const devtools = new (class extends DevTools {
+      override callOn<K extends keyof NodeOps>(_page: PageTarget, _backendNodeId: number, name: K, ..._args: Parameters<NodeOps[K]>): Promise<ReturnType<NodeOps[K]>> {
+        called.push(name);
+        if (called.length === 1) return Promise.resolve({ ok: false, reason: 'the option is not enabled' } as ReturnType<NodeOps[K]>);
+
+        ending.abort(new EngineError('OPERATION_TIMEOUT', 'the call ran out of time', { retryable: false }));
+
+        return new Promise(() => undefined);
+      }
+    })();
+    const window = { page: new PageTarget('1', answeringSession(), 'file:///1.html'), serial: 1 };
+    const context: ActionContext = { devtools, windows: new Windows(), projectRoot: '/', screen: undefined, touchscreen: false, chromiumMajor: undefined };
+
+    const selected = withBudget({ timeoutMs: 10_000, signal: ending.signal, origin: 'test' }, 'selectOption', (budget) =>
+      performOnNode(context, window, 1, { kind: 'selectOption', value: 'Rush' }, budget));
+
+    await expect(selected).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('the option is not enabled') });
+    expect(called).not.toContain('selectOption');
+  });
+});
+
 describe('pressKey', () => {
   it('fails at once when the browser connection drops after a navigation while the key is sent, not at its deadline', async () => {
-    let receive: (message: string) => void = () => undefined;
+    let receive: (message: unknown) => void = () => undefined;
     let drop: () => void = () => undefined;
     let page: PageTarget | undefined;
     const connection = new Connection({
       send: (message) => {
-        const { id, method }: { readonly id: number; readonly method: string } = JSON.parse(message);
-        if (method === 'Runtime.evaluate') queueMicrotask(() => receive(JSON.stringify({ id, result: { result: { value: true } } })));
+        const { id, method }: { readonly id: number; readonly method: string } = message;
+        if (method === 'Runtime.evaluate') queueMicrotask(() => receive({ id, result: { result: { value: true } } }));
         if (method === 'Input.dispatchKeyEvent') queueMicrotask(() => {
           page?.navigatedToDocument();
           drop();
@@ -122,16 +148,16 @@ describe('pressKey', () => {
   });
 
   it('fails at once when the browser connection drops after the key\'s session detached, not at its deadline', async () => {
-    let receive: (message: string) => void = () => undefined;
+    let receive: (message: unknown) => void = () => undefined;
     let drop: () => void = () => undefined;
     let page: PageTarget | undefined;
     const connection = new Connection({
       send: (message) => {
-        const { id, method }: { readonly id: number; readonly method: string } = JSON.parse(message);
-        if (method === 'Runtime.evaluate') queueMicrotask(() => receive(JSON.stringify({ id, result: { result: { value: true } } })));
+        const { id, method }: { readonly id: number; readonly method: string } = message;
+        if (method === 'Runtime.evaluate') queueMicrotask(() => receive({ id, result: { result: { value: true } } }));
         if (method === 'Input.dispatchKeyEvent') queueMicrotask(() => {
           page?.navigatedToDocument();
-          receive(JSON.stringify({ method: 'Target.detachedFromTarget', params: { sessionId: 'S1' } }));
+          receive({ method: 'Target.detachedFromTarget', params: { sessionId: 'S1' } });
           setImmediate(drop);
         });
       },

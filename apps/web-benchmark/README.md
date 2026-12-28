@@ -61,26 +61,38 @@ pnpm --filter @e2e-dev/web-benchmark dev             # browse the scenarios on :
 
 ### Writing tests
 
-`test` rebuilds the production app on every run. While authoring, keep the dev
-server up instead: the config sets `reuseExisting`, so outside CI a server
-already answering on port 4280 is used as is and nothing is started or
-stopped. Run one file at a time from the package directory:
+Every run starts its own server on a free port and stops it when the run
+ends, so two checkouts never share one. `test` also rebuilds the production
+app first. While authoring, keep the dev server up and name its port in
+`E2E_WEB_BENCHMARK_PORT`. Outside CI the runner then uses the server that
+answers on that port, and starts and stops nothing. Run one file at a time
+from the package directory:
 
 ```bash
 pnpm --filter @e2e-dev/web-benchmark dev
 cd apps/web-benchmark
-node node_modules/e2e/dist/cli/bin.js run tests/login-form.e2e.ts --headed
+E2E_WEB_BENCHMARK_PORT=4280 node node_modules/e2e/dist/cli/bin.js run tests/login-form.e2e.ts --headed
 ```
 
-Two things bite here:
+The app is the `app` service either way, so the recordings in `.e2e/cache/`
+replay in both.
+
+Three things bite here:
 
 - Role names match exactly by default. The home page links are named after the
   scenario name and its description, so `getByRole('link', { name: 'Login
   Form', exact: false })` is the query that finds one. See `tests/smoke.e2e.ts`.
   Elsewhere a partial text match is a RegExp, `getByText(/Order #10482/)`, and
   `selectOption` names its option by `{ value }`, one spelling across the suite.
-- `reuseExisting` trusts whatever answers on the port. A dev server left
-  running from another checkout serves that checkout's scenarios.
+- The runner trusts whatever answers on the port you name. A dev server left
+  running from another checkout serves that checkout's scenarios. `dev` fails
+  when 4280 is taken, so start it on another port from the package directory,
+  `pnpm exec next dev app --port 4281`, and name that one. If nothing answers
+  on the port, the runner serves the last production build there for the run.
+- `next dev` blocks its dev resources for any host but `localhost` unless
+  `allowedDevOrigins` in `app/next.config.ts` lists it. The runner opens
+  `127.0.0.1`, so the config lists that host. Without the entry a page renders
+  but never hydrates, and no click does anything.
 
 Reports land in `.e2e/report.json`, artifacts and trace pages under `.e2e/results/`, both
 ignored.

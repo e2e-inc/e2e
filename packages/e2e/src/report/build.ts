@@ -459,10 +459,10 @@ export interface ReportSummary {
 /**
  * What earlier runs left unresolved that a `--last-failed` rerun did not run
  * again, because another filter left it out: the results as those runs
- * reported them, the serial groups their members' attempts live on, and the
- * suite hook failures whose scope still holds a carried test. The next
- * `--last-failed` selects these tests too, so a test that never ran again
- * stays owed until it does.
+ * reported them, the serial groups their members' attempts live on, the
+ * suite hook failures whose scope still holds a carried test, and the
+ * rejections no test carries. The next `--last-failed` selects these tests
+ * too, so a test that never ran again stays owed until it does.
  */
 export interface ReportCarried {
   results: readonly ReportResult[];

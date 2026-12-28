@@ -15,12 +15,7 @@ interface StorageFacts {
 const storageFactsSlot = realmSlot<WeakMap<Blob, StorageFacts>>('e2e.storageBlobs.v1');
 
 function storageFactsMap(): WeakMap<Blob, StorageFacts> {
-  let map = storageFactsSlot.get(globalThis);
-  if (map === undefined) {
-    map = new WeakMap();
-    storageFactsSlot.set(globalThis, map);
-  }
-  return map;
+  return storageFactsSlot.getOrCreate(globalThis, () => new WeakMap());
 }
 
 function storageIdentity(target: ResolvedTarget): string {
