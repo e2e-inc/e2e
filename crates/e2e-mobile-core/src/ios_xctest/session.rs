@@ -13,6 +13,7 @@ use crate::types::*;
 use crate::typing::{Kept, incomplete, kept};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -316,14 +317,20 @@ impl Session {
         let wanted = field_at(before, point).map(|at| Naming::of(&before.nodes, at));
         // The app may hand the focus to another field than the one at the point, as a search bar does. A field that had it
         // all along got it from no tap.
+        let is_away = Cell::new(false);
         let focused = |screen: &RawSnapshot| {
+            is_away.set(screen.app_bundle_id != before.app_bundle_id);
+            if is_away.get() {
+                return None;
+            }
             let has = in_focus(screen).map(|at| Naming::of(&screen.nodes, at))?;
             let right = wanted.as_ref() == Some(&has);
             (had.as_ref() != Some(&has) || right).then(|| (right, screen.clone()))
         };
         self.touch(point, call)?;
         let mut found = after_input(self.watch(FOCUS, call, focused))?;
-        if found.is_none() {
+        // Another app that came to the front gets no tap that is not for it.
+        if found.is_none() && !is_away.get() {
             after_input(self.touch(point, call))?;
             found = after_input(self.watch(FOCUS, call, focused))?;
         }

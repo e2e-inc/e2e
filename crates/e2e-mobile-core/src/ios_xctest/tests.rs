@@ -733,6 +733,23 @@ fn a_secret_is_typed_only_while_its_own_field_is_there_and_hides_it() {
     }
 }
 
+#[test]
+fn a_field_that_gets_the_focus_in_another_app_gets_neither_a_key_nor_a_second_tap() {
+    let password = |state: u32| vec![json!([2, 50, state, 20, 100, 360, 40, "password", ""])];
+    for sensitive in [false, true] {
+        let mut is_tapped = false;
+        let runner = Runner::start(move |request, _| {
+            is_tapped |= request["op"] == "tap";
+            let (app, state) = if is_tapped { ("com.example.other", 4) } else { ("com.example.shop", 0) };
+            Answer::Json(if request["op"] == "snapshot" { screen(app, password(state)) } else { Value::Null })
+        });
+        let failure = runner.session().fill(&FillParams { sensitive, ..fill("1234") }, &call(20_000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+        let inputs: Vec<_> = runner.ops().into_iter().filter(|op| op != "snapshot").collect();
+        assert_eq!(inputs, ["tap"]);
+    }
+}
+
 /// Counts how often an app was started.
 #[derive(Default)]
 struct Mac(AtomicUsize);
