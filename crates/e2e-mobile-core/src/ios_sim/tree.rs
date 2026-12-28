@@ -576,7 +576,9 @@ impl Modals {
         for (window, held) in presentations(elements, &subtree_ends(elements)) {
             let Some(first) = held.first().filter(|at| **at == window + 1 && !elements[**at].address.is_empty()) else { continue };
             let (window, modal) = (&elements[window].address, &elements[*first].address);
-            let mut modals = known.remove(window).unwrap_or_default();
+            // The first presentation of a window dims nothing. A new one means that the app replaced its screens.
+            let is_first = elements.get(first + 1).is_some_and(|part| part.class == PRESENTED && part.depth > elements[*first].depth);
+            let mut modals = known.remove(window).filter(|_| !is_first).unwrap_or_default();
             modals.truncate(modals.iter().position(|address| address == modal).unwrap_or(modals.len()));
             modals.retain(|address| held.iter().all(|at| elements[*at].address != *address));
             modals.push(modal.clone());
@@ -587,7 +589,22 @@ impl Modals {
         }
     }
 
-    /// Takes what is behind the modal screens that stay out of a read of everything.
+    /// Lists the first presentation of a window again, with nothing in it, where a modal screen hides it. That there is one
+    /// more tells a screen that is presented from the first one.
+    pub fn stand_in_for_first(&self, pid: i32, elements: &mut Vec<Element>) {
+        let Some(windows) = self.0.get(&pid) else { return };
+        let ends = subtree_ends(elements);
+        let hidden = presentations(elements, &ends).filter_map(|(window, held)| {
+            let (first, modal) = (windows.get(&elements[window].address)?.first()?, *held.first()?);
+            let is_hidden = held.iter().all(|at| elements[*at].address != *first);
+            is_hidden.then(|| (modal, Element { address: first.clone(), ..elements[modal].clone() }))
+        });
+        for (at, first) in hidden.collect::<Vec<_>>().into_iter().rev() {
+            elements.insert(at, first);
+        }
+    }
+
+    /// Takes what is behind the modal screens that stay out of a read of everything, but for the first presentation itself.
     pub fn leave_out_what_is_behind(&self, pid: i32, elements: &mut Vec<Element>) {
         let (Some(windows), Some(screen)) = (self.0.get(&pid), elements.first().map(|app| app.frame)) else { return };
         let ends = subtree_ends(elements);
@@ -597,6 +614,7 @@ impl Modals {
             let stays = |at: &&usize| modals.contains(&elements[**at].address) && !has_left(&elements[**at + 1..ends[**at]], screen);
             if let Some(modal) = held.iter().rev().find(stays) {
                 behind[window + 1..*modal].fill(true);
+                behind[held[0]] = false;
             }
         }
         let mut behind = behind.into_iter();
@@ -1328,6 +1346,10 @@ mod tests {
         modals.note(front, &screen(&[&page]));
         modals.note(front, &screen(&[&held("closing", 62.0)]));
         assert_eq!(left(&modals, front), ["page", "closing"]);
+        let mut elements = screen(&[&root, &page, &closing]);
+        modals.leave_out_what_is_behind(front, &mut elements);
+        let listed: Vec<_> = elements.iter().filter(|element| element.class == PRESENTATION).map(|element| element.address.as_str()).collect();
+        assert_eq!((listed, elements.len()), (vec!["root", "page", "closing"], app().len() + 1 + page.len() + closing.len()));
         // An alert of SpringBoard, which runs beside the app.
         modals.note(springboard, &screen(&[&held("alert", 0.0)]));
         assert_eq!(left(&modals, front), ["page", "closing"]);
@@ -1346,6 +1368,33 @@ mod tests {
         let everything = [app(), vec![behind.clone(), secure("empty", 80.0, 0.0), front.clone(), plain]].concat();
         assert_eq!(secure_left_out(&[app(), vec![front.clone()]].concat(), &everything), [behind.frame]);
         assert_eq!(secure_left_out(&[app(), vec![behind, secure("front", 410.0, 44.0)]].concat(), &everything), [front.frame], "it moved in between");
+    }
+
+    #[test]
+    fn the_first_presentation_is_listed_again_without_what_it_holds_while_a_modal_screen_hides_it() {
+        let full = [0.0, 0.0, 390.0, 844.0];
+        let held = |address: &str, class: &str| {
+            let part = |class: &str, address: &str, depth: u32| Element { class: class.into(), address: address.into(), ..el(depth, OTHER, "", full) };
+            vec![part(PRESENTATION, address, 2), part(class, "", 3)]
+        };
+        let pid = std::process::id() as i32;
+        let mut modals = Modals::default();
+        for (listed, read) in [
+            (vec![held("root", PRESENTED)], vec!["root"]),
+            (vec![held("page", DIMMING)], vec!["root", "page"]),
+            (vec![held("over", "UIView")], vec!["root", "over"]),
+            (vec![held("root", PRESENTED), held("undimmed", DIMMING)], vec!["root", "undimmed"]),
+            // The app shows its home screen in place of the login screen.
+            (vec![held("page", DIMMING)], vec!["root", "page"]),
+            (vec![held("home", PRESENTED)], vec!["home"]),
+        ] {
+            let mut elements = [app(), listed.concat()].concat();
+            let count = elements.len();
+            modals.note(pid, &elements);
+            modals.stand_in_for_first(pid, &mut elements);
+            let shown: Vec<_> = elements.iter().filter(|element| element.class == PRESENTATION).map(|element| element.address.as_str()).collect();
+            assert_eq!((shown, elements.len()), (read.clone(), count + read.len() - listed.len()));
+        }
     }
 
     /// UIKit gives the address of a view that is gone to the next one, and that one need not be modal.

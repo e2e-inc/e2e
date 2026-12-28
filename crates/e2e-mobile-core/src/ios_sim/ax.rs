@@ -185,10 +185,13 @@ impl Accessibility {
         let front = Extent { max_children, behind_modals: false };
         let Some(elements) = self.tree(&app.element, front, call)? else { return Ok(None) };
         if !shows_what_is_behind(&elements.list) {
-            if !elements.truncated {
+            // A long list that was cut says as much of the presentations. One that was cut above them does not.
+            if !elements.keyboard_truncated {
                 self.modals.note(app.pid, &elements.list);
             }
-            return self.whole(app, elements, front, call).map(Some);
+            let mut whole = self.whole(app, elements, front, call)?;
+            self.modals.stand_in_for_first(app.pid, &mut whole.list);
+            return Ok(Some(whole));
         }
         let all = Extent { behind_modals: true, ..front };
         let Some(elements) = self.tree(&app.element, all, call)? else { return Ok(None) };
