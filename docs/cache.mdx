@@ -59,9 +59,10 @@ existing recording untouched; delete the file to record a new baseline.
 
 e2e calls the judge model for visual and exploratory assertions, assertions with
 `unique()` parameters, incomplete observations, and claims it can't express
-with these checks. Custom executors also call their judge on every run. Even under
-`--strict-cache`, an assertion that can't reuse its recording calls the
-judge. Strict mode only requires `agent.act()` to replay without a model.
+with these checks. Custom executors don't reuse assertion recordings and handle
+assertions on every run. Even under `--strict-cache`, an assertion that can't
+reuse its recording calls the judge. Strict mode only requires `agent.act()` to
+replay without a model.
 
 ## When a recording is written
 
