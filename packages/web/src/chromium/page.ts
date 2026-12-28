@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Protocol } from 'devtools-protocol';
-import { callAborted, EngineError, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
+import { callAborted, EngineError, navigationLabel, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
 import { isolatedReaderScripts, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason } from '@e2e-dev/dom';
 import { ProtocolError, type Connection, type Session } from '@e2e-dev/dom/cdp';
 import type { ClockCall } from '../clock.ts';
@@ -35,6 +35,7 @@ const SHOWN = Symbol('shown');
 
 const UNSPECIFIED_FAILURE = 'Navigation failed';
 const CONNECTION_PROBE_MS = 2_000;
+const REPLACEMENT_PROBE_MS = 500;
 
 const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
@@ -423,9 +424,14 @@ export interface NavigateOptions {
   readonly referrer?: string;
 }
 
+interface DocumentRequests {
+  readonly latest: () => string | undefined;
+  readonly off: () => void;
+}
+
 export class NavigationError extends Error {
-  constructor(readonly errorText: string, readonly url: string) {
-    super(`${errorText} at ${url}`);
+  constructor(readonly errorText: string, readonly url: string, replacement?: string) {
+    super(`${errorText} at ${url}${replacement === undefined ? '' : `: the page replaced it with its own navigation to ${navigationLabel(replacement)}`}`);
     this.name = 'NavigationError';
   }
 }
@@ -1566,9 +1572,9 @@ export class CdpPage {
     }
   }
 
-  private navigationFailure(errorText: string, url: string, options: NavigateOptions): Error {
+  private navigationFailure(errorText: string, url: string, options: NavigateOptions, replacement?: string): Error {
     const aborted = options.checkRouteAbort?.();
-    const failure = new NavigationError(errorText, url);
+    const failure = new NavigationError(errorText, url, aborted === undefined ? replacement : undefined);
     if (aborted !== undefined) return new TestError('ACTION_FAILED', `navigation failed: a route aborted the request for ${aborted}: ${failure.message}`, { cause: failure });
     if (errorText === 'net::ERR_ABORTED' || errorText === 'Download is starting') {
       return new TestError('ACTION_FAILED', `navigation failed: ${failure.message}`, { cause: failure });
@@ -1591,6 +1597,32 @@ export class CdpPage {
     return problem.unreachable && cause instanceof NavigationError ? new EngineError('APP_UNREACHABLE', problem.code, { retryable: false, cause }) : cause;
   }
 
+  private watchDocumentRequests(): DocumentRequests {
+    const requests: { readonly requestId: string; readonly url: string }[] = [];
+    const offSent = this.session.on('Network.requestWillBeSent', ({ type, frameId, requestId, request, redirectResponse }) => {
+      if (type === 'Document' && frameId === this.mainFrameId && redirectResponse === undefined) requests.push({ requestId, url: request.url });
+    });
+    const offFailed = this.session.on('Network.loadingFailed', ({ requestId }) => {
+      const failed = requests.findIndex((request) => request.requestId === requestId);
+      if (failed !== -1) requests.splice(failed, 1);
+    });
+    return {
+      latest: () => requests.at(-1)?.url,
+      off: () => {
+        offSent();
+        offFailed();
+      },
+    };
+  }
+
+  private async replacementUrl(documents: DocumentRequests, deadline: number, signal: AbortSignal | undefined): Promise<string | undefined> {
+    const announced = this.session.send('Runtime.evaluate', { expression: '0' })
+      .catch(() => undefined)
+      .then(() => this.session.send('Page.getNavigationHistory'));
+    await this.raceWait(announced, Math.max(1, Math.min(REPLACEMENT_PROBE_MS, deadline - Date.now())), signal, 'navigation').catch(() => undefined);
+    return documents.latest();
+  }
+
   async navigate(url: string, options: NavigateOptions): Promise<void> {
     const deadline = Date.now() + options.timeoutMs;
     const frame = this.live(this.mainFrameId);
@@ -1599,8 +1631,16 @@ export class CdpPage {
     const beforeWithin = this.withinDocument;
     const crashesBefore = this.crashes;
     options.signal?.throwIfAborted();
-    const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
-    const answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+    const documents = this.watchDocumentRequests();
+    let answer: Protocol.Page.NavigateResponse;
+    let replacement: string | undefined;
+    try {
+      const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
+      answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+      if (answer.errorText === 'net::ERR_ABORTED') replacement = await this.replacementUrl(documents, deadline, options.signal);
+    } finally {
+      documents.off();
+    }
     if (answer.isDownload === true) throw this.navigationFailure('Download is starting', url, options);
     if (answer.errorText !== undefined && answer.errorText !== '') {
       this.pendingErrorNavigation = answer.errorText !== 'net::ERR_ABORTED' && answer.loaderId !== undefined
@@ -1608,7 +1648,7 @@ export class CdpPage {
         : undefined;
       throw answer.errorText === UNSPECIFIED_FAILURE
         ? await this.unspecifiedNavigationFailure(url, options, deadline)
-        : this.navigationFailure(answer.errorText, url, options);
+        : this.navigationFailure(answer.errorText, url, options, replacement);
     }
     this.pendingErrorNavigation = undefined;
     if (answer.loaderId === undefined) {
@@ -1710,6 +1750,7 @@ export class CdpPage {
     let wasErrorPage = current.unreachableUrl !== undefined || current.url.startsWith('chrome-error://');
     let beforeCommit = this.documents;
     options.signal?.throwIfAborted();
+    const documents = this.watchDocumentRequests();
     await this.abortOnBeforeUnloadDismissed(
       () => current.url,
       () => this.documents !== beforeCommit || this.frameStates.get(this.mainFrameId)?.loaderId !== before,
@@ -1730,7 +1771,10 @@ export class CdpPage {
         await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'reload', undefined, beforeCommit, crashesBefore);
       },
       options.signal,
-    );
+    ).catch(async (cause: unknown) => {
+      if (!(cause instanceof NavigationError)) throw cause;
+      throw new NavigationError(cause.errorText, cause.url, await this.replacementUrl(documents, deadline, options.signal));
+    }).finally(documents.off);
     const ended = this.frameStates.get(this.mainFrameId);
     if (ended?.unreachableUrl !== undefined && this.documents === beforeCommit + 1) {
       const stayedOffline = wasErrorPage && ended.loadError === 'net::ERR_INTERNET_DISCONNECTED';
