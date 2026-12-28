@@ -269,6 +269,32 @@ fn a_link_that_an_app_starts_with_and_does_not_survive_is_a_failure() {
     session.open_app(&AppOpenParams { relaunch: false, ..link }, &call(5000)).expect("a link may leave an app that ran for another one");
 }
 
+/// Android ends an app whose permission is taken away, and the link that comes next starts it again.
+#[test]
+fn a_link_that_starts_an_app_that_was_open_before_waits_for_it() {
+    for (pid, opens) in [("", false), ("7", true)] {
+        let service = move |asked: &str, stream: &mut TcpStream| {
+            let answer = match words(asked) {
+                Some(command) if command.starts_with("package resolve-activity") => b"dev.app/.Main".to_vec(),
+                Some(command) if command.starts_with("package path") => b"package:/data/app/dev.app/base.apk".to_vec(),
+                None if asked.contains("pidof 'dev.app'") => [packet(1, pid.as_bytes()), packet(3, &[0])].concat(),
+                _ => return false,
+            };
+            stream.write_all(&answer).is_ok()
+        };
+        let looks = AtomicUsize::new(0);
+        let (_adb, mut session) = phone(service, move |operation, _| match operation {
+            value if value == Operation::Foreground as u8 && looks.fetch_add(1, Ordering::SeqCst) == 0 => front("dev.app", 7, false),
+            value if value == Operation::Foreground as u8 => front("dev.launcher", 5, true),
+            _ => Vec::new(),
+        });
+        session.open_app(&relaunch(), &call(5000)).unwrap();
+        let link = AppOpenParams { url: Some("app://orders/42".into()), relaunch: false, ..relaunch() };
+        let failure = session.open_app(&link, &call(60_000)).err().map(|failure| failure.code);
+        assert_eq!(failure, (!opens).then_some(DriverErrorCode::AppNotOpen));
+    }
+}
+
 #[test]
 fn an_app_with_two_launcher_activities_starts_with_the_first_one() {
     for category in ["android.intent.category.LAUNCHER", "android.intent.category.LEANBACK_LAUNCHER"] {

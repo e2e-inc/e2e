@@ -163,6 +163,8 @@ impl AndroidSession {
             return Err(DriverFailure::new(DriverErrorCode::AppCrashed, format!("{}: {package} crashed, and its crash dialog is up", call.label()))
                 .with_hint("relaunch the app"));
         }
+        let starts =
+            ended.is_some() || bundle_id.is_some_and(|package| link.is_some() && self.opened.as_deref() == Some(package) && self.is_gone(package, call));
         let started = self.device.cmd(&command, call).and_then(|answer| {
             let started = started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;
             let package = bundle_id.or(started).map(str::to_owned);
@@ -170,7 +172,7 @@ impl AndroidSession {
         });
         let package = started.map_err(|failure| if ended.is_some() { failure.delivered() } else { failure })?;
         // A link may leave an app that already ran for another one.
-        if params.url.is_none() || ended.is_some() {
+        if params.url.is_none() || starts {
             let front = self.wait_for_front(&package, call).map_err(DriverFailure::delivered)?;
             self.opened = Some(package);
             return Ok(front);
@@ -229,6 +231,11 @@ impl AndroidSession {
     /// an app of another user, does not keep the app from opening.
     fn has_crashed(&mut self, package: &str, call: &Call) -> Outcome<bool> {
         self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())
+    }
+
+    /// Whether an app that was opened runs no more, as after a permission was taken from it.
+    fn is_gone(&self, package: &str, call: &Call) -> bool {
+        self.device.shell(&format!("pidof {}", quote(package)), call).is_ok_and(|answer| answer.text().is_empty())
     }
 
     fn has_ended(&mut self, package: &str) {

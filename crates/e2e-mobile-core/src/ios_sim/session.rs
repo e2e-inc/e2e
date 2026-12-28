@@ -1090,7 +1090,7 @@ impl State {
     }
 
     /// Opens a link, and answers the question whether to leave the app in front for the one that handles it. An app the link
-    /// `starts` is up only after that question, so it ends the wait for one.
+    /// `starts` is up only after that question, so it ends the wait for one, also when it asks for a permission first.
     fn open_url(&mut self, url: &str, starts: Option<&str>, call: &Call) -> Outcome<()> {
         change(&self.touched, call, || self.device.open_url(url))?;
         if url.starts_with("https:") || url.starts_with("http:") {
@@ -1104,8 +1104,9 @@ impl State {
             }
             let asked = state.look(None, call)?.list;
             // Another prompt that came up just then is the test's to answer.
+            let alert = asked.iter().any(|element| element.kind == tree::kind::ALERT);
             found = tree::link_button(&asked, state.link_prompts()).map(|button| (button, asked));
-            Ok(found.is_some())
+            Ok(found.is_some() || (alert && starts.map_or(Ok(None), |app| state.device.app_pid(app, call))?.is_some()))
         })?;
         found.map_or(Ok(()), |(button, asked)| self.answer(&button, &asked, call))
     }
