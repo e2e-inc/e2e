@@ -838,14 +838,14 @@ describe('ListReporter', () => {
       const told = (label: string, cache: Record<string, unknown>) =>
         ({ ...cacheStep(label, 'saved'), label, cache }) as unknown as AttemptRecord['steps'][number];
       const entry = 'ab'.repeat(32);
-      const lock = 'Found a writer lock .abababababababab.lock. After all writers exit, recover any edits and remove the leftover lock to resume writes.';
-      const noTree = 'Replay needs a complete accessibility tree. The engine truncated it or returned no tree.';
+      const lock = 'Found a writer lock .abababababababab.lock. After all writers exit, recover any edits and remove the leftover lock to resume writes';
+      const noTree = 'Replay needs a complete accessibility tree. The engine truncated it or returned no tree';
       const denied = "EACCES: permission denied, open './.e2e/cache/save-it.abababababababab.replay.yaml.0123456789abcdef.tmp'";
       const steps = [
         told('replay it', { mode: 'self-finalized', write: 'kept' }),
-        told('say nothing', { mode: 'missed', reason: 'no-entry', entry, write: 'no-change', detail: `${lock} the agent returned no valid replay checks` }),
+        told('say nothing', { mode: 'missed', reason: 'no-entry', entry, write: 'no-change', detail: `the agent returned no valid replay checks. ${lock}` }),
         told('fix the edit', { mode: 'missed', reason: 'invalid-entry', write: 'no-change', detail: 'verify[0].check: unknown check' }),
-        told('check a stale result', { mode: 'missed', reason: 'no-entry', write: 'no-change', detail: 'already-showing' }),
+        told('check a stale result', { mode: 'missed', reason: 'no-entry', entry, write: 'no-change', detail: `already-showing. ${lock}` }),
         told('read a long page', { mode: 'missed', reason: 'no-entry', write: 'no-change', detail: noTree }),
         told('save twice', { mode: 'agent-concluded', reason: 'end-mismatch', write: 'unconfirmed', detail: 'at action 2 of 3, tap button "Save"' }),
         told('call my tool', { mode: 'missed', reason: 'no-entry', write: 'gap' }),

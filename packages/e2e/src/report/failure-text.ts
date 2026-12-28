@@ -263,8 +263,9 @@ const NO_CHANGE_TEXT: ReadonlyMap<string, string> = new Map([
 ]);
 
 function noChangeReason(cache: StepCacheRecord): string | undefined {
-  const lock = cache.entry === undefined ? undefined : lockNotice(cache.entry);
-  const own = (lock === undefined ? cache.detail : cache.detail?.replace(lock, ''))?.trim();
+  const lock = cache.entry === undefined ? undefined : lockNotice(cache.entry).replace(/\.$/u, '');
+  const kept = lock === undefined ? cache.detail : cache.detail?.replace(lock, '');
+  const own = kept?.replace(/^[.\s]+/u, '').replace(/\s+/gu, ' ').trim().replace(/\.$/u, '');
   return own ? NO_CHANGE_TEXT.get(own) ?? own : undefined;
 }
 
