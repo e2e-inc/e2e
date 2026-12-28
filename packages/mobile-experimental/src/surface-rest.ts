@@ -276,13 +276,11 @@ export class ScreenRest {
   }
 
   get swipeWait(): number {
-    const inDialog = !this.continuesSwipe && this.latestScreen?.read.stage?.presented === true;
-    return Math.max(this.settings.transitionMs, this.lateDialogWait(inDialog));
+    return Math.max(this.settings.transitionMs, this.lateDialogWait(this.hasNewDialog));
   }
 
   pointWait(action: PointerAction): number {
-    if (action.kind === 'swipeTo') return this.swipeWait;
-    return this.lateDialogWait(this.latestScreen?.read.stage?.presented === true);
+    return action.kind === 'swipeTo' ? this.swipeWait : this.lateDialogWait(this.hasNewDialog);
   }
 
   private transitionWait(entry: NodeBinding): number {

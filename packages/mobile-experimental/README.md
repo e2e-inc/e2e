@@ -242,9 +242,10 @@ covers them. These parts differ:
   something the keyboard now covers.
 - **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to
   stop moving, for up to `transition`, also when a step read the screen since the
-  last action. Within 650 ms of a sheet coming in on an iOS simulator, it and
-  `screen.tapAt()` wait for that time to pass, because iOS drops touches on a
-  sheet that is moving in.
+  last action. When a step read a sheet that just came in on an iOS simulator, it
+  and `screen.tapAt()` wait until 650 ms after that read, because iOS drops
+  touches on a sheet that is moving in. Without such a read they wait only for
+  `transition`.
 - **`context.foregroundApp()` on iOS** reads the device, so after
   `context.home()` it fails with `APP_NOT_OPEN` instead of naming the app the
   test opened.
