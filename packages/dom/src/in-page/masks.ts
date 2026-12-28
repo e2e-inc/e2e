@@ -24,7 +24,10 @@ export interface ExtraMasks {
  * progress its scroller gives it. Removing the masks lets an endless one go on
  * from where it was, still under the page's `animation-play-state`. Each of
  * `extra`'s elements still in this document is covered in its color too,
- * measured the same way.
+ * measured the same way. A box over an element in a fixed-position subtree is
+ * fixed to the viewport, and any other box sits on the document, cut to the
+ * part of it the page can scroll to, so it stays over its element in a capture
+ * that reaches past the viewport.
  */
 export function placeMasks(selector: string, extra?: ExtraMasks): MaskState {
   const earlier = (globalThis as { e2eRemoveMasks?: () => boolean }).e2eRemoveMasks;
@@ -39,6 +42,8 @@ export function placeMasks(selector: string, extra?: ExtraMasks): MaskState {
   const rawShadowRoot: ((this: Element) => ShadowRoot | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
   const rawRect = Element.prototype.getBoundingClientRect;
   const rawGetAttribute = Element.prototype.getAttribute;
+  const rawParentNode: ((this: Node) => ParentNode | null) | undefined = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode')?.get;
+  const rawAssignedSlot: ((this: Element) => HTMLSlotElement | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot')?.get;
   const rawSetAttribute = Element.prototype.setAttribute;
   const shadowOf = (el: Element): ShadowRoot | null => (rawShadowRoot !== undefined ? rawShadowRoot.call(el) : el.shadowRoot) ?? closed?.get(el) ?? null;
   const styleOf = (el: Element): CSSStyleDeclaration | undefined => {
@@ -134,23 +139,10 @@ export function placeMasks(selector: string, extra?: ExtraMasks): MaskState {
       layer.popover = 'manual';
       layer.setAttribute('data-e2e-mask', '');
     }
-    layer.style.cssText = important([
-      'all: initial',
-      'display: block',
-      'position: fixed',
-      'inset: 0',
-      'width: 100%',
-      'height: 100%',
-      'margin: 0',
-      'border: 0',
-      'padding: 0',
-      'background: transparent',
-      'overflow: visible',
-      'opacity: 1',
-      'visibility: visible',
-      'z-index: 2147483647',
-      'pointer-events: none',
-    ]);
+    const plain = ['all: initial', 'display: block', 'margin: 0', 'border: 0', 'padding: 0', 'opacity: 1', 'visibility: visible'];
+    layer.style.cssText = important([...plain, 'position: absolute', 'left: 0', 'top: 0', 'width: 100%', 'height: 100%', 'background: transparent', 'overflow: visible', 'z-index: 2147483647', 'pointer-events: none']);
+    const page = document.createElement('div');
+    layer.append(page);
     document.documentElement.append(layer);
     let covered = true;
     if (popover) {
@@ -163,17 +155,73 @@ export function placeMasks(selector: string, extra?: ExtraMasks): MaskState {
       }
     }
     const zoom = (layer as { readonly currentCSSZoom?: number }).currentCSSZoom ?? 1;
-    const boxes: string[] = [];
-    const cover = (element: Element, color: string): string => {
+    const root = document.scrollingElement ?? document.documentElement;
+    const { clientWidth, clientHeight, scrollWidth, scrollHeight } = root;
+    const span = { left: clientWidth - scrollWidth, top: clientHeight - scrollHeight, width: 2 * scrollWidth - clientWidth, height: 2 * scrollHeight - clientHeight };
+    page.style.cssText = important([...plain, 'position: absolute', `left: ${span.left / zoom}px`, `top: ${span.top / zoom}px`, `width: ${span.width / zoom}px`, `height: ${span.height / zoom}px`, 'overflow: clip']);
+    const clip = page.getBoundingClientRect();
+    covered &&= !covers || clip.width >= span.width - 1 && clip.height >= span.height - 1 && clip.left <= 1 && clip.top <= 1 && clip.right >= clientWidth - 1 && clip.bottom >= clientHeight - 1;
+    const rawStyle = getComputedStyle;
+    const rawMatches = Element.prototype.matches;
+    const inTopLayer = (node: Element): boolean => [':modal', ':popover-open', ':fullscreen'].some((pseudo) => {
+      try {
+        return rawMatches.call(node, pseudo);
+      } catch {
+        return false;
+      }
+    });
+    const fixesDescendants = (node: Element, style: CSSStyleDeclaration): boolean => {
+      const isRoot = node === document.documentElement;
+      const values = [style.transform, style.translate, style.rotate, style.scale, style.perspective, style.getPropertyValue('offset-path'), ...(isRoot ? [] : [style.filter, style.getPropertyValue('backdrop-filter')])];
+      return values.some((value) => typeof value === 'string' && value !== '' && value !== 'none')
+        || /\b(?:layout|paint|strict|content)\b/.test(style.contain)
+        || /^(?:auto|hidden)$/.test(style.getPropertyValue('content-visibility'))
+        || (isRoot ? /\b(?:transform|translate|rotate|scale|perspective|offset-path)\b/ : /\b(?:transform|translate|rotate|scale|perspective|offset-path|filter|backdrop-filter)\b/).test(style.willChange)
+        || /size/.test(style.getPropertyValue('container-type'));
+    };
+    const layoutParent = (node: Element): Element | null => {
+      const parent = rawParentNode === undefined ? node.parentNode : rawParentNode.call(node);
+      const hidden = parent instanceof Element ? closed?.get(parent) : undefined;
+      const slot = (rawAssignedSlot === undefined ? node.assignedSlot : rawAssignedSlot.call(node))
+        ?? (hidden === undefined ? undefined : [...hidden.querySelectorAll('slot')].find((each) => each.assignedNodes().includes(node)));
+      if (slot !== undefined && slot !== null) return slot;
+      if (parent instanceof ShadowRoot) return parent.host;
+      return parent instanceof Element ? parent : null;
+    };
+    const pinned = (element: Element): boolean => {
+      let fixed = false;
+      for (let node: Element | null = element; node !== null; node = layoutParent(node)) {
+        const style = rawStyle(node);
+        if (node !== element && fixesDescendants(node, style)) fixed = false;
+        if (style.position === 'fixed') fixed = true;
+        if (inTopLayer(node)) return fixed;
+      }
+      return fixed;
+    };
+    const rectOf = (element: Element): string => {
       const { x, y, width, height } = rawRect.call(element);
-      const box = document.createElement('div');
-      box.style.cssText = important(['all: initial', 'display: block', 'position: fixed', `left: ${x / zoom}px`, `top: ${y / zoom}px`, `width: ${width / zoom}px`, `height: ${height / zoom}px`, `background: ${color}`, 'opacity: 1', 'visibility: visible']);
-      layer.append(box);
-      const drawn = box.getBoundingClientRect();
-      covered &&= drawn.left <= x + 1 && drawn.top <= y + 1 && drawn.right >= x + width - 1 && drawn.bottom >= y + height - 1;
       return [x, y, width, height].map(Math.round).join(',');
     };
-    for (const element of elements) boxes.push(cover(element, '#000000'));
+    const boxes: string[] = [];
+    const cover = (element: Element, color: string): void => {
+      const rect = rawRect.call(element);
+      const fixed = pinned(element);
+      const left = fixed ? rect.left : Math.max(rect.left, clip.left);
+      const top = fixed ? rect.top : Math.max(rect.top, clip.top);
+      const right = fixed ? rect.right : Math.min(rect.right, clip.right);
+      const bottom = fixed ? rect.bottom : Math.min(rect.bottom, clip.bottom);
+      if (right <= left || bottom <= top) return;
+      const origin = fixed ? { left: 0, top: 0 } : clip;
+      const box = document.createElement('div');
+      box.style.cssText = important([...plain, `position: ${fixed ? 'fixed' : 'absolute'}`, `left: ${(left - origin.left) / zoom}px`, `top: ${(top - origin.top) / zoom}px`, `width: ${(right - left) / zoom}px`, `height: ${(bottom - top) / zoom}px`, `background: ${color}`]);
+      (fixed ? layer : page).append(box);
+      const drawn = box.getBoundingClientRect();
+      covered &&= drawn.left <= left + 1 && drawn.top <= top + 1 && drawn.right >= right - 1 && drawn.bottom >= bottom - 1;
+    };
+    for (const element of elements) {
+      boxes.push(rectOf(element));
+      cover(element, '#000000');
+    }
     const color = extra !== undefined && /^#[0-9a-f]{6}$/i.test(extra.color) ? extra.color : '#000000';
     for (const element of extras) cover(element, color);
     const painted = layer.outerHTML;

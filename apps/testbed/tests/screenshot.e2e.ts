@@ -512,6 +512,28 @@ test.describe('full page screenshot', { platforms: ['web'] }, () => {
     });
   });
 
+  test('masks a fixed element where a scrolled full-page capture draws it', async ({ context, screen }) => {
+    await context.setViewport({ width: 500, height: 500 });
+    await screen.navigate(content(`
+      <style>body { margin: 0; } #pin { position: fixed; top: 10px; left: 10px; width: 50px; height: 50px; background: #0000ff; }</style>
+      <div style="height: 1500px;"></div>
+      <div id="pin"></div>
+    `));
+    await screen.evaluate('() => window.scrollTo(0, 300)');
+    await screen.evaluate(`() => {
+      const box = document.createElement('div');
+      box.setAttribute('data-test-mask', '');
+      box.style.cssText = 'position: fixed; top: 10px; left: 10px; width: 50px; height: 50px; z-index: 2147483647; background: #ff00ff;';
+      document.documentElement.appendChild(box);
+    }`);
+    const file = storedPath('full-page-fixed-mask');
+    mkdirSync(path.dirname(file), { recursive: true });
+    stored.add(file);
+    copyFileSync(await screen.screenshot({ fullPage: true }), file);
+    await screen.evaluate("() => { for (const box of document.querySelectorAll('[data-test-mask]')) box.remove(); }");
+    await expect(screen).toHaveScreenshot('full-page-fixed-mask', { fullPage: true, mask: [screen.locator('#pin')] });
+  });
+
   test('refuses a clip past the end of the page', async ({ screen, context }) => {
     await context.setViewport({ width: 500, height: 500 });
     await screen.navigate('/grid.html');

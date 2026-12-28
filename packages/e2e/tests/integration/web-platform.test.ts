@@ -779,7 +779,7 @@ export default { targets: [{ name: 'scaled', engine: web({ browser: 'chromium', 
     }
   }, 60_000);
 
-  it('masks a frame element inside its frame and an animated element where the capture draws it', async () => {
+  it('masks a frame element inside its frame, an animated element where the capture draws it, and a wide element without widening the page', async () => {
     const masked = await runProjectWithConfigFile({
       'tests/layers.e2e.ts': `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
@@ -792,11 +792,13 @@ test('layers', async ({ app, screen }) => {
     document.body.innerHTML = '<style>@keyframes slide { from { transform: translateX(130px); } to { transform: translateX(260px); } }</style>'
       + '<section data-testid="widget" style="position: relative; width: 240px; height: 100px"><iframe srcdoc="<body style=&quot;margin: 0&quot;><div id=&quot;feed&quot; style=&quot;height: 100px; background: rgb(0, 0, 255)&quot;></div></body>" style="display: block; width: 240px; height: 100px; border: 0"></iframe>'
       + '<span style="position: absolute; top: 10px; left: 10px; width: 60px; height: 25px; background: rgb(255, 0, 0)"></span></section>'
-      + '<div id="ticker" style="position: absolute; top: 150px; left: 0; width: 90px; height: 25px; background: rgb(0, 0, 255); animation: slide 60s linear infinite"></div>';
+      + '<div id="ticker" style="position: absolute; top: 150px; left: 0; width: 90px; height: 25px; background: rgb(0, 0, 255); animation: slide 60s linear infinite"></div>'
+      + '<div style="position: absolute; top: 200px; left: 0; width: 200px; overflow: hidden"><div id="wide" style="width: 3000px; height: 25px; background: rgb(0, 0, 255)"></div></div>';
   });
   const options = { maskColor: '#00ff00' };
   await expect(screen.getByTestId('widget')).toHaveScreenshot('frame', { ...options, mask: [screen.frameLocator('iframe').locator('#feed')] });
   await expect(screen).toHaveScreenshot('ticker', { ...options, mask: [screen.locator('#ticker')], clip: { x: 0, y: 150, width: 400, height: 25 } });
+  await expect(screen).toHaveScreenshot('wide', { ...options, mask: [screen.locator('#wide')], fullPage: true });
 });`,
     }, {
       appUrl: app.url,
@@ -821,6 +823,7 @@ export default { targets: [{ name: 'chromium', engine: web({ browser: 'chromium'
       };
       expect(colors('frame')).toEqual({ size: [240, 100], count: { '0,255,0': 240 * 100 - 60 * 25, '255,0,0': 60 * 25 }, green: 0 });
       expect(colors('ticker')).toEqual({ size: [400, 25], count: { '0,255,0': 90 * 25, '255,255,255': 310 * 25 }, green: 0 });
+      expect(colors('wide')).toMatchObject({ size: [1280, 720], count: { '0,255,0': 1280 * 25 } });
     } finally {
       masked.project.cleanup();
     }
