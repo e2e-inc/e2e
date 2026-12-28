@@ -186,15 +186,15 @@ fn names_role(nodes: &[Node], at: usize, parent: usize) -> bool {
 
 /// The nodes of a snapshot, which are the ones the user sees something of.
 pub fn shown_nodes(tree: &Tree, geometry: &Geometry) -> Vec<RawNode> {
-    judged(tree, geometry).filter_map(|(node, _, seen)| seen.then_some(node)).collect()
+    shown(tree, geometry).map(|(node, _)| node).collect()
 }
 
-/// Every node with what the server said of it, and whether the user sees something of it.
-fn judged<'a>(tree: &'a Tree, geometry: &Geometry) -> impl Iterator<Item = (RawNode, &'a Node, bool)> {
+/// The nodes the user sees something of, each with what the server said of it.
+fn shown<'a>(tree: &'a Tree, geometry: &Geometry) -> impl Iterator<Item = (RawNode, &'a Node)> {
     let nodes = nodes(tree, geometry);
     let seen = seen(&nodes, &keyboard(tree, geometry));
     let sources = back_to_front(tree).into_iter().flat_map(|window| &window.nodes);
-    nodes.into_iter().zip(sources).zip(seen).map(|((node, source), seen)| (node, source, seen))
+    nodes.into_iter().zip(sources).zip(seen).filter_map(|(node, seen)| seen.then_some(node))
 }
 
 /// The nodes of every window, the app's first and the ones in front of it after it, and which of them a tap reaches.
@@ -299,10 +299,7 @@ pub enum Gap {
 
 pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_names: &HashMap<String, Option<String>>, capture_ms: f64) -> RawSnapshot {
     let app = app_of(&tree.windows);
-    let (shown, hidden): (Vec<_>, Vec<_>) = judged(tree, geometry).partition(|(_, _, seen)| *seen);
-    let shown = shown.into_iter().map(|(node, source, _)| (node, source));
-    let mut nodes = if params.interactive_only { interactive(shown) } else { shown.map(|(node, _)| node).collect() };
-    let hidden_secure: Vec<_> = hidden.into_iter().filter(|(node, ..)| node.secure).map(|(node, ..)| node.rect).collect();
+    let mut nodes = if params.interactive_only { interactive(shown(tree, geometry)) } else { shown_nodes(tree, geometry) };
     (0..).zip(&mut nodes).for_each(|(index, node)| node.index = index);
     let is_whole = tree.windows.iter().any(holds_content) && gaps(tree).is_empty();
     let mut warnings: Vec<String> = unanswered(tree).map(str::to_owned).into_iter().collect();
@@ -311,7 +308,7 @@ pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_n
     }
     RawSnapshot {
         nodes,
-        hidden_secure: Some(hidden_secure).filter(|fields| !fields.is_empty()),
+        hidden_secure: None,
         viewport: geometry.viewport(),
         scale: geometry.scale(),
         unit: geometry.unit(),
