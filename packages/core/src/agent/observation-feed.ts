@@ -2,16 +2,15 @@ import { diagnosticCall, EngineError, type SemanticNode } from '../engine/surfac
 import { hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import { withAbort } from '../internal/time.ts';
 import { TestError } from '../internal/errors.ts';
-import { collapseText } from '../internal/text.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
 import type { TraceTargetDescriptor } from '../cache/trace.ts';
-import { containerKey, describeTarget, recordingTarget, type Placement } from './actions.ts';
-import { enclosingRow, ownLabel, rowTitle, withinParts } from './container-label.ts';
+import { describeTarget, recordingTarget, type Placement } from './actions.ts';
 import type { StepEvidence } from './derived.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
+import { isPositional, isSameNumberedRow, numberedRow, remintsTestIds } from './numbered-row.ts';
 import {
   changeShape,
   isTransitionalObservation,
@@ -38,24 +37,7 @@ import type { StepAccounting } from './step-accounting.ts';
 const MAX_RECENT_OBSERVATIONS = 8;
 const MAX_SHOWN_TEXTS = 4_096;
 
-const POSITIONAL_CONTAINER_KEY = /^(?:(?:rank|row|line|pos(?:ition)?|no\.?)\s+)?#?\d+(?:st|nd|rd|th)?[.)]?$/iu;
-const TOTALLED_CONTAINER_KEY =
-  /^(?:(?:(?:rank|row|line|pos(?:ition)?|no\.?|item)\s+)?#?(?:\d{1,3}(?:,\d{3})+|\d+)(?:st|nd|rd|th)?\s+of\s+|(?:rank|row|line|pos(?:ition)?|no\.?|item)\s+#?(?:\d{1,3}(?:,\d{3})+|\d+)\s*\/\s*)(?:\d{1,3}(?:,\d{3})+|\d+)[.)]?$/iu;
-
-const BARE_COUNT = /^#?\d/u;
-
 type PastScreen = Pick<SemanticAgentObservation, 'nodes' | 'viewport'>;
-
-function inTotalledRow(id: string, { nodes, parents }: SemanticAgentObservation, parts: readonly string[]): boolean {
-  const row = enclosingRow(id, nodes, parents);
-  if (row === undefined) return false;
-  const label = collapseText(rowTitle(row) ?? ownLabel(row) ?? '');
-  if (!TOTALLED_CONTAINER_KEY.test(label) || !parts.some((part) => collapseText(part) === label)) return false;
-  if (row.role === 'article' && BARE_COUNT.test(label)) return false;
-  const name = collapseText(ownLabel(row) ?? '');
-  const named = !name.includes(label) && parts.some((part) => collapseText(part) === name);
-  return !named || [...nodes.values()].some((node) => node !== row && node.role === row.role && collapseText(ownLabel(node) ?? '') === name);
-}
 
 export interface Resolved {
   readonly node: RedactedNode;
@@ -234,14 +216,14 @@ export class ObservationFeed {
     const wasUniqueGlobal =
       relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
     const rawWithin = placement?.within;
-    const parts = rawWithin === undefined ? [] : withinParts(rawWithin);
-    const totalled = inTotalledRow(stale.ref.id, previous, parts);
+    const row = rawWithin === undefined ? undefined : numberedRow(stale.ref.id, previous, rawWithin);
+    const totalled = row?.totalled === true && row.name === undefined;
     const scope = placement?.idScope;
     const rowTestId = scope === 'ambiguous' ? undefined : scope?.withinTestId;
     const replaysTotalled =
       totalled && this.accounting.replayingTrace && (rowTestId !== undefined || (base.testId !== undefined && wasUniqueGlobal));
-    const positional = (totalled && !replaysTotalled) || parts.some((part) => POSITIONAL_CONTAINER_KEY.test(part));
-    const within = positional ? undefined : rawWithin;
+    const positional = rawWithin !== undefined && isPositional(rawWithin);
+    const within = positional || (totalled && !replaysTotalled) ? undefined : rawWithin;
     const scopedBase: TraceTargetDescriptor = within === undefined ? base : { ...base, within };
     const wasUniqueScoped =
       within !== undefined &&
@@ -257,6 +239,12 @@ export class ObservationFeed {
     );
     this.publish(observation);
     if (observation.kind === 'pixels') return undefined;
+    const accept = (id: string): Resolved | undefined => {
+      const node = observation.nodes.get(id);
+      if (node === undefined) return undefined;
+      const same = row === undefined || isSameNumberedRow(row, stale, node, previous, observation, !allowGlobalStrict);
+      return same ? { node, observation } : undefined;
+    };
     if (this.accounting.replayingTrace) {
       if (!this.traceEligible || observation.path !== previous.path || scope === 'ambiguous') return undefined;
       const target = recordingTarget(scopedBase, scope, this.runtime);
@@ -269,20 +257,15 @@ export class ObservationFeed {
         const sole = relocateDescriptor(allowGlobalStrict && base.testId !== undefined ? { testId: base.testId } : base, observation.nodes);
         if (sole.kind !== 'found' || sole.id !== match.id) return undefined;
       }
-      const node = observation.nodes.get(match.id);
-      return node && { node, observation };
+      return accept(match.id);
     }
     if (base.testId !== undefined && wasUniqueGlobal) {
       const globalRank = matchedTierRank(base, observation.nodes);
       if (globalRank === 0) {
         const strictGlobal = relocateDescriptor(base, observation.nodes);
         if (strictGlobal.kind !== 'found') return undefined;
-        if (allowGlobalStrict || totalled) {
-          if (!allowGlobalStrict && containerKey(strictGlobal.id, observation.nodes, observation.parents) !== rawWithin) return undefined;
-          const node = observation.nodes.get(strictGlobal.id);
-          return node === undefined ? undefined : { node, observation };
-        }
-      } else if (rawWithin !== undefined && within === undefined) {
+        if (allowGlobalStrict || totalled) return accept(strictGlobal.id);
+      } else if (rawWithin !== undefined && within === undefined && !(row && remintsTestIds(stale, previous, observation))) {
         return undefined;
       }
     }
@@ -295,16 +278,12 @@ export class ObservationFeed {
       ...(twinsWithoutTestId ? { twinsWithoutTestId: true } : {}),
     };
     const relocated = relocateDescriptor(descriptor, observation.nodes);
-    if (relocated.kind === 'found') {
-      const node = observation.nodes.get(relocated.id);
-      return node === undefined ? undefined : { node, observation };
-    }
+    if (relocated.kind === 'found') return accept(relocated.id);
     if (relocated.failure !== 'target-not-found' || base.testId !== undefined || within === undefined) return undefined;
     if (!wasUniqueGlobal || !allowGlobalStrict) return undefined;
     const globalStrict = relocateDescriptor(base, observation.nodes);
     if (globalStrict.kind !== 'found' || matchedTierRank(base, observation.nodes) !== 0) return undefined;
-    const node = observation.nodes.get(globalStrict.id);
-    return node === undefined ? undefined : { node, observation };
+    return accept(globalStrict.id);
   }
 
   async look(mode: SettleMode, settledWhen?: (observation: AgentObservation) => boolean): Promise<AgentObservation> {
