@@ -36,6 +36,9 @@ const MOTION_LIMIT: Duration = Duration::from_millis(400);
 /// ends must not hold up a test.
 const TRANSITION: Duration = Duration::from_secs(3);
 
+/// How long a swipe back waits for the screen to come in. A push takes about half a second.
+const PUSH_LIMIT: Duration = Duration::from_millis(1000);
+
 /// How long a list may coast on after a fling. A touch meanwhile only stops it, and WebKit reports where its elements are
 /// too seldom to tell from that whether they move.
 const COAST: Duration = Duration::from_millis(3000);
@@ -54,6 +57,12 @@ const STATUS_BAR_QUIET: Duration = Duration::from_millis(200);
 
 /// How long a screenshot waits for that. A spinner in the app never lets the screen go quiet.
 const STATUS_BAR_LIMIT: Duration = Duration::from_millis(1500);
+
+/// How long after a tap the focus may still be where it was. A React Native app took about 100 ms.
+const MOVES_FOCUS: Duration = Duration::from_millis(300);
+
+/// The longest text that is typed as a code.
+const CODE_LENGTH: usize = 12;
 
 /// How long an app may take to answer when nothing holds it up.
 const AT_ONCE: Duration = Duration::from_millis(50);
@@ -83,6 +92,10 @@ const TAKES_FOCUS: Duration = Duration::from_secs(2);
 /// The same for a field of a web page, before it is tapped again. A page that still loads can ignore the first tap.
 const PAGE_TAKES_FOCUS: Duration = Duration::from_secs(1);
 
+/// How long a tap waits for a web page to be drawn. WebKit drops a tap on a page it did not draw yet, though its elements are
+/// there up to 400 ms before. A page may also hold only elements that look like nothing.
+const PAGE_DRAWN: Duration = Duration::from_secs(2);
+
 /// How long an app that just started may leave its first tree unanswered.
 const FIRST_ANSWER: Duration = Duration::from_secs(8);
 
@@ -98,8 +111,6 @@ const RESTORE_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long an app that a link opens gets to start, or the one before it to end.
 const LINK_STARTS: Duration = Duration::from_secs(5);
-
-const DEFAULT_QUALITY: u8 = 80;
 
 pub fn boot(udid: &str, call: &Call) -> Outcome<DeviceInfo> {
     let device = Simulators::connect()?.find(udid)?;
@@ -486,9 +497,9 @@ impl State {
     }
 
     /// The app in front and all its elements, with the way the interface faced while they were read.
-    fn look(&mut self, max_children: Option<u32>, call: &Call) -> Outcome<Look> {
+    fn look(&mut self, call: &Call) -> Outcome<Look> {
         let screen = self.screen.clone();
-        let (orientation, (app, mut elements)) = facing_one_way(call, || screen.orientation(), |_| self.elements(max_children, call).map(Some))?;
+        let (orientation, (app, mut elements)) = facing_one_way(call, || screen.orientation(), |_| self.elements(call).map(Some))?;
         if is_home(app.pid) {
             tree::face_user(&mut elements.list, orientation, self.size);
         }
@@ -506,7 +517,7 @@ impl State {
     fn look_to_touch(&mut self, call: &Call) -> Outcome<Look> {
         let started = Instant::now();
         loop {
-            let look = self.look(None, call)?;
+            let look = self.look(call)?;
             if !tree::drops_touches(&look.list) || started.elapsed() >= TRANSITION {
                 return Ok(look);
             }
@@ -515,10 +526,10 @@ impl State {
     }
 
     /// An app that is busy gets until the end of the call.
-    fn elements(&mut self, max_children: Option<u32>, call: &Call) -> Outcome<(App, super::ax::Elements)> {
+    fn elements(&mut self, call: &Call) -> Outcome<(App, super::ax::Elements)> {
         loop {
             let app = self.accessibility.front(call)?;
-            let answer = self.answers_at_once(&app, call).and_then(|_| self.accessibility.elements(&app, max_children, call));
+            let answer = self.answers_at_once(&app, call).and_then(|_| self.accessibility.elements(&app, call));
             let elements = answer.and_then(|elements| match elements {
                 None => call.wait(POLL).map(|()| None),
                 elements => Ok(elements),
@@ -528,7 +539,7 @@ impl State {
                     match self.app.as_ref().map(|(pid, _)| *pid).filter(|pid| is_running(*pid)) {
                         Some(pid) => {
                             if let Some(app) = self.accessibility.application(pid, call)?
-                                && let Some(elements) = self.accessibility.elements(&app, max_children, call)?
+                                && let Some(elements) = self.accessibility.elements(&app, call)?
                             {
                                 return Ok((app, elements));
                             }
@@ -569,15 +580,15 @@ impl State {
         let started = Instant::now();
         let frames = self.screen.frames();
         let holds = |seen: &LastLook| seen.frames == frames && seen.at.elapsed() < SAME_MOMENT && seen.at.saturating_duration_since(self.acted) >= REACTION;
-        let known = self.seen.take().filter(|seen| params.max_children.is_none() && holds(seen));
+        let known = self.seen.take().filter(holds);
         let (look, at) = match known {
             Some(seen) => (seen.look, seen.at),
-            None => (self.look(params.max_children, call)?, started),
+            None => (self.look(call)?, started),
         };
         let Look { orientation, viewport, .. } = look;
-        let tree = tree::read(&look.list, viewport, params);
+        let tree = tree::read(&look.list, viewport, params.interactive_only);
         let info = self.describe(look.app.pid);
-        let mut truncated = look.truncated || tree.truncated;
+        let mut truncated = look.truncated;
         let mut hidden_secure = Vec::new();
         if params.for_screenshot == Some(true) {
             let everything = call.until(Duration::MAX, POLL, || self.accessibility.everything(&look.app, call))?;
@@ -589,7 +600,7 @@ impl State {
             hidden_secure = tree::secure_left_out(&look.list, &everything);
         }
         let keyboard = if look.keyboard_truncated && tree.keyboard == KeyboardInfo::Absent { KeyboardInfo::Unknown } else { tree.keyboard };
-        self.seen = params.max_children.is_none().then_some(LastLook { look, at, frames });
+        self.seen = Some(LastLook { look, at, frames });
         Ok(RawSnapshot {
             nodes: tree.nodes,
             hidden_secure: Some(hidden_secure).filter(|fields| !fields.is_empty()),
@@ -608,7 +619,7 @@ impl State {
 
     fn screenshot(&mut self, params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
         let fixed = params.normalize_status_bar && !self.tv;
-        let taken = self.show_status_bar(fixed, call).and_then(|()| self.capture(params, call));
+        let taken = self.show_status_bar(fixed, call).and_then(|()| self.capture(call));
         taken.map_err(|failure| also(failure, self.status_bar.free().err()))
     }
 
@@ -622,15 +633,11 @@ impl State {
         Ok(())
     }
 
-    fn capture(&self, params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
+    fn capture(&self, call: &Call) -> Outcome<ScreenshotResult> {
         let frame = self.screen.frame()?;
         call.check()?;
         let frame = frame.turned(self.screen.orientation());
-        let data = match params.format {
-            ImageFormat::Png => frame.png()?,
-            ImageFormat::Jpeg => frame.jpeg(params.quality.unwrap_or(DEFAULT_QUALITY))?,
-        };
-        Ok(ScreenshotResult { data, width: frame.width as u32, height: frame.height as u32, scale: self.scale, format: params.format })
+        Ok(ScreenshotResult { data: frame.png()?, width: frame.width as u32, height: frame.height as u32, scale: self.scale })
     }
 
     // Touching.
@@ -640,13 +647,20 @@ impl State {
     fn aim(&mut self, point: Point, target: Option<&NodeTarget>, call: &Call) -> Outcome<Aim> {
         self.touch_screen_only("touch screen")?;
         let screen = self.screen.clone();
+        let started = Instant::now();
         let (orientation, (seen, look)) = facing_one_way(
             call,
             || screen.orientation(),
             |orientation| {
                 let viewport = self.viewport(orientation);
                 match target {
-                    Some(target) => Ok(self.locate(target, orientation, call)?.map(|(point, look)| (point, Some(look)))),
+                    Some(target) => loop {
+                        let Some((point, look)) = self.locate(target, orientation, call)? else { return Ok(None) };
+                        if started.elapsed() >= PAGE_DRAWN || self.draws_page(&look.list, point, orientation)? {
+                            return Ok(Some((point, Some(look))));
+                        }
+                        call.wait(POLL)?;
+                    },
                     None if viewport.contains(point) => Ok(Some((point, None))),
                     None => Err(DriverFailure::invalid_argument(format!(
                         "({}, {}) is outside the screen of {}x{} points",
@@ -658,9 +672,18 @@ impl State {
         Ok(Aim { seen, orientation, upright: hid::upright(seen, orientation, self.size), look })
     }
 
+    /// Whether the screen shows anything of the web page at the point. True where there is none.
+    fn draws_page(&self, elements: &[Element], point: Point, orientation: Orientation) -> Outcome<bool> {
+        let areas = tree::drawn_by_page(elements, point, self.viewport(orientation).rect()).into_iter().map(|area| {
+            let corner = |x, y| hid::upright(Point { x, y }, orientation, self.size);
+            (corner(area.x, area.y), corner(area.x + area.width, area.y + area.height))
+        });
+        let areas: Vec<_> = areas.collect();
+        Ok(areas.is_empty() || self.screen.draws_in(&areas, self.scale)?)
+    }
+
     /// Where a tap reaches the target, and the look that found it there. `None` once the interface no longer faces `orientation`.
     fn locate(&mut self, target: &NodeTarget, orientation: Orientation, call: &Call) -> Outcome<Option<(Point, Look)>> {
-        const ALL: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None, for_screenshot: None };
         let viewport = self.viewport(orientation);
         let started = Instant::now();
         let (mut last, mut tap, mut turned) = (None, None, false);
@@ -674,14 +697,14 @@ impl State {
         let mut read = |state: &mut Self| {
             let look = match known.take() {
                 Some(look) => look,
-                None => state.look(None, call)?,
+                None => state.look(call)?,
             };
             turned = look.orientation != orientation;
             if turned {
                 return Err(DriverFailure::engine("the device turned"));
             }
             let dropped = tree::drops_touches(&look.list) && started.elapsed() < TRANSITION;
-            let tree = tree::read(&look.list, viewport, &ALL);
+            let tree = tree::read(&look.list, viewport, false);
             let app = target.bundle_id.as_ref().and_then(|_| state.describe(look.app.pid)).map(|app| app.bundle_id);
             let found = target.find(&tree.nodes, app.as_deref());
             tap = found.map(|node| tree.taps[node.index as usize]);
@@ -786,7 +809,7 @@ impl State {
         let Aim { seen, upright, look, .. } = self.aim(params.point, params.target.as_ref(), call)?;
         let look = match look {
             Some(look) => look,
-            None => self.look(None, call)?,
+            None => self.look(call)?,
         };
         Ok((look, seen, upright))
     }
@@ -810,7 +833,12 @@ impl State {
             self.paste(&text, None, call)
         } else {
             let pace = ms(params.key_delay_ms.unwrap_or(0)).max(BLIND_PACE);
-            self.with_shift(needs_shift(&text), None, call, |state| state.hid.type_keys(text.chars(), pace, call))
+            let moves = MOVES_FOCUS.saturating_sub(self.acted.elapsed());
+            // A code may have a field for each character.
+            let is_code = !params.sensitive && (2..=CODE_LENGTH).contains(&text.len()) && text.chars().all(|char| char.is_ascii_alphanumeric());
+            self.with_shift(needs_shift(&text), None, call, |state| {
+                if is_code { state.type_code(&text, moves, pace, call) } else { state.hid.type_keys(text.chars(), pace, call) }
+            })
         }
     }
 
@@ -836,7 +864,7 @@ impl State {
     /// Brings the software keyboard back while a hardware one is attached, if a field is there to type into, and answers
     /// whether it did.
     fn call_keyboard(&mut self, call: &Call) -> Outcome<bool> {
-        let look = self.look(None, call)?;
+        let look = self.look(call)?;
         let calls = focused(&look.list).is_some() && !look.shows_keyboard();
         if calls {
             self.hid.click(hid::TOGGLE_KEYBOARD, call)?;
@@ -851,10 +879,10 @@ impl State {
         if self.tv {
             return Ok(());
         }
-        let look = self.look(None, call)?;
+        let look = self.look(call)?;
         if !look.shows_keyboard() {
             let on_its_way = CALLS_KEYBOARD.saturating_sub(self.acted.elapsed());
-            if focused(&look.list).is_none() || !self.until(on_its_way, call, |state, call| Ok(state.look(None, call)?.shows_keyboard()))? {
+            if focused(&look.list).is_none() || !self.until(on_its_way, call, |state, call| Ok(state.look(call)?.shows_keyboard()))? {
                 return Ok(());
             }
         }
@@ -864,7 +892,7 @@ impl State {
         // The key toggles, and in a web page the first press can go to a keyboard that counts as hidden.
         for _ in 0..3 {
             self.hid.click(hid::TOGGLE_KEYBOARD, call)?;
-            if self.until(Duration::from_millis(800), call, |state, call| Ok(!state.look(None, call)?.shows_keyboard()))? {
+            if self.until(Duration::from_millis(800), call, |state, call| Ok(!state.look(call)?.shows_keyboard()))? {
                 return Ok(());
             }
         }
@@ -882,7 +910,7 @@ impl State {
         if let Some(field) = focused(&look.list).filter(|_| tree::shows_number_popover(&look.list, look.viewport)) {
             self.hid.press(hid::upright(field.frame.center(), look.orientation, self.size), TAP, call)?;
             self.until(Duration::from_millis(1000), call, |state, call| {
-                let look = state.look(None, call)?;
+                let look = state.look(call)?;
                 Ok(tree::hides_keyboard(&look.list, look.viewport).is_some())
             })?;
             self.screen.settle(&SettleParams { quiet_ms: 50, timeout_ms: 600 }, Duration::ZERO, call)?;
@@ -890,7 +918,7 @@ impl State {
         }
         let Some(point) = tree::hides_keyboard(&look.list, look.viewport) else { return Ok(!look.shows_keyboard()) };
         self.hid.press(hid::upright(point, look.orientation, self.size), TAP, call)?;
-        self.until(Duration::from_millis(1500), call, |state, call| Ok(!state.look(None, call)?.shows_keyboard()))
+        self.until(Duration::from_millis(1500), call, |state, call| Ok(!state.look(call)?.shows_keyboard()))
     }
 
     // Going places.
@@ -899,11 +927,14 @@ impl State {
         if self.tv {
             return self.press_remote(RemoteKey::Menu, call);
         }
-        let Look { list, orientation, viewport: ViewportSize { width, height }, .. } = self.look(None, call)?;
+        let Look { list, orientation, viewport: ViewportSize { width, height }, .. } = self.look(call)?;
         let button = list.iter().rfind(|element| element.kind == tree::kind::BUTTON && element.identifier == "BackButton" && !element.frame.is_empty());
         if let Some(button) = button {
             return self.hid.press(hid::upright(button.frame.center(), orientation, self.size), TAP, call);
         }
+        // While a screen comes in, a swipe from the edge can go to the navigation around it. The end of that moves too little to
+        // count as motion, but still draws frames.
+        self.until(PUSH_LIMIT, call, |state, _| Ok(state.quiet_for() >= AT_REST))?;
         let at = |x: f64| hid::upright(Point { x, y: height / 2.0 }, orientation, self.size);
         self.hid.drag(at(1.0), at(width * 0.8), Duration::ZERO, Duration::from_millis(200), Ending::Flung, call)
     }
@@ -928,7 +959,7 @@ impl State {
     fn alert(&mut self, action: AlertAction, call: &Call) -> Outcome<()> {
         let mut found = None;
         self.until(Duration::from_secs(2), call, |state, call| {
-            let asked = state.look(None, call)?.list;
+            let asked = state.look(call)?.list;
             found = tree::alert_button(&asked, action).map(|button| (button, asked));
             Ok(found.is_some())
         })?;
@@ -942,7 +973,7 @@ impl State {
     fn answer(&mut self, button: &Element, asked: &[Element], call: &Call) -> Outcome<()> {
         // It takes no touch while it still grows into place.
         self.screen.settle(&SettleParams { quiet_ms: 50, timeout_ms: 600 }, Duration::ZERO, call)?;
-        let mut look = self.look(None, call)?;
+        let mut look = self.look(call)?;
         // The alert may have moved, or turned with the device, since it was found.
         if tree::same_button(&look.list, asked, button).is_none() {
             return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("the alert went away before \"{}\" was tapped", button.label)).retryable());
@@ -953,7 +984,7 @@ impl State {
             let Some(at) = tree::same_button(&look.list, asked, button).map(|now| now.frame.center()) else { break };
             self.hid.press(hid::upright(at, look.orientation, self.size), TAP, call)?;
             gone = self.until(limit, call, |state, call| {
-                look = state.look(None, call)?;
+                look = state.look(call)?;
                 // Another alert may have waited behind it.
                 Ok(!tree::same_alert(&look.list, asked))
             })?;
@@ -1042,9 +1073,11 @@ impl State {
         let mut pid = launch(self)?;
         if !warm {
             self.wait_for_launch(pid, bundle_id, call)?;
-            // On a busy Mac the request that found the app up can come too early for it, and then none gets an answer. A link
-            // may do something each time it opens, so an app that one started is not started again.
+            // On a busy Mac the request that found the app up can come too early for it, and then none gets an answer. Nor does
+            // one when a test runner of Xcode's ended just before the app started, and turned accessibility off. A link may do
+            // something each time it opens, so an app that one started is not started again.
             if params.relaunch && first_link.is_none() && self.never_answers(pid, call)? {
+                self.device.keep_accessible(call)?;
                 pid = launch(self)?;
                 self.wait_for_launch(pid, bundle_id, call)?;
             }
@@ -1103,14 +1136,14 @@ impl State {
         }
     }
 
-    /// Whether the app that just started has no answer to a request for its elements, however long it gets.
-    fn never_answers(&mut self, pid: i32, call: &Call) -> Outcome<bool> {
+    /// Whether the app that just started answers nothing, however long it gets. A web page in it may take long for its elements.
+    fn never_answers(&self, pid: i32, call: &Call) -> Outcome<bool> {
         let patience = call.capped(FIRST_ANSWER);
         loop {
             let Some(app) = self.accessibility.frontmost(&patience).or_else(|failure| timed_out(failure, call))?.filter(|app| app.pid == pid) else {
                 return Ok(false);
             };
-            if self.accessibility.elements(&app, Some(1), &patience).or_else(|failure| timed_out(failure, call))?.is_some() {
+            if self.accessibility.answers(&app, &patience).map(Some).or_else(|failure| timed_out(failure, call))? == Some(true) {
                 return Ok(false);
             }
             if patience.wait(POLL).is_err() {
@@ -1121,7 +1154,7 @@ impl State {
     }
 
     fn shows_alert(&mut self, app: &App, call: &Call) -> Outcome<bool> {
-        let elements = self.accessibility.elements(app, None, call)?;
+        let elements = self.accessibility.elements(app, call)?;
         Ok(elements.is_some_and(|elements| elements.list.iter().any(|element| element.kind == tree::kind::ALERT)))
     }
 
@@ -1138,7 +1171,7 @@ impl State {
             if !is_home(front.pid) {
                 return Ok(starts.is_some_and(|app| state.describe(front.pid).is_some_and(|front| front.bundle_id == app)));
             }
-            let asked = state.look(None, call)?.list;
+            let asked = state.look(call)?.list;
             // Another prompt that came up just then is the test's to answer.
             let alert = asked.iter().any(|element| element.kind == tree::kind::ALERT);
             found = tree::link_button(&asked, state.link_prompts()).map(|button| (button, asked));
@@ -1158,7 +1191,7 @@ impl State {
         }
         // A system alert and the sheet of Face ID belong to SpringBoard, and the app behind is still the one that is open.
         let Some((_, info)) = self.app.clone().filter(|(pid, _)| is_running(*pid)) else { return Ok(None) };
-        let elements = self.accessibility.elements(&front, None, call)?;
+        let elements = self.accessibility.elements(&front, call)?;
         let covers = |list: &[Element]| list.iter().any(|element| element.kind == tree::kind::ALERT) || tree::only_authenticates(list);
         Ok(elements.is_some_and(|elements| covers(&elements.list)).then_some(info))
     }
@@ -1285,7 +1318,7 @@ impl State {
 impl Keyboard for State {
     /// Nothing once another app is in front, whose field may be called the same.
     fn shown(&mut self, call: &Call) -> Outcome<Vec<Element>> {
-        let look = self.look(None, call)?;
+        let look = self.look(call)?;
         Ok(if self.filled.is_none_or(|app| app == look.app.pid) { look.list } else { Vec::new() })
     }
 
@@ -1320,14 +1353,14 @@ impl Keyboard for State {
         let mut focus = false;
         // It may still be on its way in for a field that just got the focus.
         let shown = self.until(Duration::from_millis(300), call, |state, call| {
-            let look = state.look(None, call)?;
+            let look = state.look(call)?;
             focus = focused(&look.list).is_some();
             Ok(look.shows_keyboard())
         })?;
         self.device.set_hardware_keyboard(true)?;
         self.attached = true;
         // The software keyboard leaves once the app knows about the other one, and takes its keys from then on.
-        let known = self.until(Duration::from_millis(600), call, |state, call| Ok(!state.look(None, call)?.shows_keyboard()));
+        let known = self.until(Duration::from_millis(600), call, |state, call| Ok(!state.look(call)?.shows_keyboard()));
         let left = matches!(known, Ok(true));
         let done = known.and_then(|_| work(self));
         // By itself the software keyboard comes back a second after the other one left, and at once when this key calls it.
@@ -1341,7 +1374,7 @@ impl Keyboard for State {
         let called = called?;
         if shown {
             let back = self.until(Duration::from_secs(2), call, |state, call| {
-                let look = state.look(None, call)?;
+                let look = state.look(call)?;
                 Ok(look.shows_keyboard() || (focus && focused(&look.list).is_none()))
             })?;
             if back && !called {
@@ -1353,7 +1386,7 @@ impl Keyboard for State {
 
     /// Command+V works only while a hardware keyboard is attached.
     fn paste(&mut self, text: &str, target: Option<&Target>, call: &Call) -> Outcome<()> {
-        let before = self.look(None, call)?;
+        let before = self.look(call)?;
         let clipboard = self.pasteboard()?.read(call)?;
         let pasted = self.write_clipboard(text, call).and_then(|()| {
             self.switched(target, call, |state| {
@@ -1361,7 +1394,7 @@ impl Keyboard for State {
                 let read_by = Instant::now() + Duration::from_millis(400);
                 // The app reads the clipboard when it handles the keys, so it has to hold the text until then.
                 let landed = state.until(Duration::from_secs(2), call, |state, call| {
-                    let now = state.look(None, call)?;
+                    let now = state.look(call)?;
                     Ok(took_paste(focused(&before.list), focused(&now.list), text, Instant::now() > read_by))
                 })?;
                 if landed { Ok(()) } else { Err(DriverFailure::engine("the field did not take the text")) }
@@ -1532,13 +1565,13 @@ impl MobileSession for Session {
     }
 
     fn multi_tap(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
-        const DOUBLE_TAP: u32 = 60;
+        const DOUBLE_TAP: Duration = Duration::from_millis(60);
         let params = params.clone();
         act!(self, call, |state, call| {
             let aim = state.aim(params.point, params.target.as_ref(), call)?;
             for tap in 0..params.count {
                 if tap > 0 {
-                    call.wait(ms(params.interval_ms.unwrap_or(DOUBLE_TAP)))?;
+                    call.wait(DOUBLE_TAP)?;
                 }
                 state.hid.press(aim.upright, TAP, call)?;
             }
