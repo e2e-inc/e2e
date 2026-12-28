@@ -607,7 +607,7 @@ describe('StepTraceSession', () => {
     latest = await host.observe('raw');
     await session.conclude('passed', 'saved', undefined, [savedCheck]);
     expect(cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
-    expect(session.cacheInfo?.detail).toContain('an alert that no check matches');
+    expect(session.cacheInfo?.detail).toContain('an alert that no check matches: "Save failed"');
   });
 
   it.each([
@@ -753,9 +753,18 @@ describe('StepTraceSession', () => {
       expect(await raised.begin()).toBeUndefined();
       expect(raised.cacheInfo).toMatchObject({
         reason: 'end-mismatch',
-        detail: expect.stringContaining('an alert that no check matches'),
+        detail: expect.stringContaining('an alert that no check matches: "Card declined"'),
       });
     }
+
+    const loading = makeHost(['/pricing', '/customers'], [[], [{ ...savedMarker, text: 'Loading' }], []]);
+    const left = makeSession(entryContext({ endPath: '/customers', verify: [savedCheck] }), {
+      ...loading,
+      observe: async (...look) => ({ path: '/login', ...(await loading.observe(...look)) }),
+      remainingMs: () => 30_000,
+    });
+    expect(await left.begin()).toBeUndefined();
+    expect(left.cacheInfo?.detail).toBe('every recorded action ran, but the recorded end state did not show on /customers: the app is on /login');
   });
 
   it('stops before dispatch when the outcome already holds, but replays a change to the same status', async () => {

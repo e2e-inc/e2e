@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parentsOf } from '../../src/agent/actions.ts';
 import { resultLocator } from '../../src/cache/relocate.ts';
 import { redactNode, type RedactedNode } from '../../src/agent/observation.ts';
-import { bindRowChecks, checkFailure, checksHold, readChecks } from '../../src/cache/checks.ts';
+import { bindRowChecks, checkFailure, checksHold, failureText, readChecks, rejectionText } from '../../src/cache/checks.ts';
 import type { SemanticNode } from '../../src/engine/contract.ts';
 
 function node(id: string, fields: Omit<SemanticNode, 'ref'>): RedactedNode {
@@ -149,6 +149,23 @@ describe('replay checks', () => {
     expect(checkFailure([{ testId: 'result', check: 'contains', expected: 'Saved' }], [], [denied])).toBe('missing-positive-result');
   });
 
+  it('advises only checks that prove a result beside contains', () => {
+    const total = node('total', { testId: 'total', text: 'Saved 3 items' });
+    const after = [total, node('field', { testId: 'title', value: 'Plan' }), node('gift', { role: 'checkbox', name: 'Gift', states: { checked: true } })];
+    const contains = { testId: 'total', check: 'contains', expected: 'Saved' } as const;
+    for (const input of [{ testId: 'title', check: 'value', expected: 'Plan' }, { role: 'checkbox', name: 'Gift', check: 'checked' }] as const) {
+      expect(checkFailure([contains, input], [], after)).toBe('missing-positive-result');
+    }
+    expect(rejectionText('missing-positive-result', [contains])).toContain('Add exact, pattern or visible on what the step produced');
+    for (const advised of [
+      { testId: 'total', check: 'exact', expected: 'Saved 3 items' },
+      { testId: 'total', check: 'pattern', expected: 'Saved {positive} items' },
+      { text: 'Saved 3 items', check: 'visible' },
+    ] as const) {
+      expect(checkFailure([contains, advised], [], after), advised.check).toBeUndefined();
+    }
+  });
+
   it('does not credit typing when the saved message already showed', () => {
     const checks = [saved, { testId: 'title', check: 'value', expected: 'Plan' }] as const;
     const title = node('field', { testId: 'title', value: 'Plan' });
@@ -157,9 +174,16 @@ describe('replay checks', () => {
     expect(checkFailure(checks, [], [title, node('status', { testId: 'result', text: 'Not Saved' })])).toBe('check 1 (exact) failed: the element shows "Not Saved", not "Saved"');
     const padded = node('field', { testId: 'title', value: 'Plan ' });
     expect(checkFailure(checks, [], [padded, result])).toBe('check 2 (value) failed: the element holds "Plan ", not "Plan"');
+    const price = { testId: 'title', check: 'value', expected: '1 000' } as const;
+    expect(checkFailure([saved, price], [], [node('field', { testId: 'title', value: '1\u00a0000' }), result])).toBe(String.raw`check 2 (value) failed: the element holds "1\u00a0000", not "1 000"`);
+    expect(checkFailure([{ ...saved, testId: 'result ' }], [], [result])).toBe('check 1 (exact) failed: no element matches testId "result "');
     const shared = 'a'.repeat(150);
     const long = node('status', { testId: 'result', text: `${shared} one` });
     expect(checkFailure([{ ...saved, expected: `${shared} two` }], [], [long])).toBe(`check 1 (exact) failed: the element shows "…${'a'.repeat(39)} one", not "…${'a'.repeat(39)} two"`);
+    const buried = node('status', { testId: 'result', text: `${'x'.repeat(150)} ${shared} one` });
+    expect(checkFailure([{ ...saved, check: 'contains', expected: `${shared} two` }], [], [buried])).toBe(`check 1 (contains) failed: the element shows "…${'a'.repeat(39)} one", which does not contain "…${'a'.repeat(39)} two"`);
+    const reading = node('status', { testId: 'result', text: `${shared} 0 Mbps` });
+    expect(checkFailure([{ ...saved, check: 'pattern', expected: `${shared} {positive} Mbps` }], [], [reading])).toBe(`check 1 (pattern) failed: the element shows "…${'a'.repeat(39)} 0 Mbps", which does not match "…${'a'.repeat(39)} {positive} Mbps"`);
     const edge = 'a'.repeat(118);
     const emoji = node('status', { testId: 'result', text: `${edge}😀 done` });
     expect(checkFailure([{ ...saved, expected: `${edge}🦄 done` }], [], [emoji])).toBe(`check 1 (exact) failed: the element shows "…${'a'.repeat(40)}😀 done", not "…${'a'.repeat(40)}🦄 done"`);
@@ -179,11 +203,27 @@ describe('replay checks', () => {
     expect(checkFailure([{ role: 'row', check: 'count', expected: '0' }], [node('r', { role: 'row' })], [])).toBe('missing-positive-result');
   });
 
+  it('does not call a count already true when its container was absent before', () => {
+    const item = node('item', { role: 'listitem', text: 'Mug' });
+    const cart = [node('cart', { testId: 'cart', children: [item] }), item];
+    const count = { withinTestId: 'cart', role: 'listitem', check: 'count', expected: '1' } as const;
+    const unjudged = checkFailure([count], [], cart)!;
+    expect(unjudged).toBe('unjudged-count: check 1 (count), because there the container "cart" is not on screen');
+    expect(rejectionText(unjudged, [count])).toContain('Add exact, pattern or visible on what the step produced');
+    expect(checkFailure([count, { withinTestId: 'cart', text: 'Mug', check: 'visible' }], [], cart)).toBeUndefined();
+    expect(checkFailure([count], [node('cart', { testId: 'cart' })], cart)).toBeUndefined();
+    expect(checkFailure([count], cart, cart)).toBe('already-showing');
+    expect(checkFailure([{ ...count, expected: '2' }], [], cart)).toBe('check 1 (count) failed: 1 element matches role "listitem" inside the container "cart", not 2');
+  });
+
   it('rejects an extra alert even when the expected result appears', () => {
     const alert = node('alert', { role: 'alert', text: 'Write failed' });
     const namedAlert = node('notice', { role: 'alert', name: 'Result', text: 'Save failed' });
-    expect(checkFailure([{ role: 'alert', name: 'Result', check: 'visible' }], [], [namedAlert])).toBe('unexpected-alert');
-    expect(checkFailure([saved], [], [result, alert])).toBe('unexpected-alert');
+    expect(checkFailure([{ role: 'alert', name: 'Result', check: 'visible' }], [], [namedAlert])).toContain('unexpected-alert: "Save failed"');
+    expect(checkFailure([saved], [], [result, alert])).toBe('unexpected-alert: "Write failed"');
+    const added = { role: 'alert', check: 'exact', expected: 'Added Delta' } as const;
+    const refused = checkFailure([added], [], [node('toast', { role: 'alert', text: 'Could not add Delta' })])!;
+    expect(failureText(refused, [added])).toBe('the screen shows an alert that no check matches: "Could not add Delta", and check 1 (exact) failed: the element shows "Could not add Delta", not "Added Delta"');
     expect(checkFailure([saved], [alert], [result, alert])).toBeUndefined();
     const ticking = (text: string) => node('clock', { role: 'alert', text });
     for (const [then, now] of [
@@ -194,7 +234,7 @@ describe('replay checks', () => {
     ] as const) {
       expect(checkFailure([saved], [ticking(then)], [result, ticking(now)]), now).toBeUndefined();
     }
-    expect(checkFailure([saved], [ticking('Offline since 11:59')], [result, ticking('Write failed at 12:00')])).toBe('unexpected-alert');
+    expect(checkFailure([saved], [ticking('Offline since 11:59')], [result, ticking('Write failed at 12:00')])).toBe('unexpected-alert: "Write failed at 12:00"');
     expect(checkFailure([saved], [], [node('notice', { role: 'alert', testId: 'result', text: 'Saved' })])).toBeUndefined();
   });
 });

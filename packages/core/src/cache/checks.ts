@@ -256,26 +256,47 @@ function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting
 const MAX_SHOWN_CHARS = 120;
 const SHARED_CHARS = 40;
 
-function quoted(text: string): string {
-  return JSON.stringify(boundText(normalizeText(text), MAX_SHOWN_CHARS));
+function escaped(text: string): string {
+  return JSON.stringify(text).replace(/[^\S ]/gu, (space) => String.raw`\u${space.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
-function contrast(shown: string, expected: string): string {
+function verbatim(text: string): string {
+  return escaped(boundText(text, MAX_SHOWN_CHARS));
+}
+
+function quoted(text: string): string {
+  return verbatim(normalizeText(text));
+}
+
+function nearest(text: string, expected: string): number {
+  let at = 0;
+  let longest = 0;
+  for (let start = 0; start + longest < text.length; start += 1) {
+    let same = 0;
+    while (same < expected.length && text[start + same] === expected[same]) same += 1;
+    if (same > longest) [at, longest] = [start, same];
+  }
+  return at;
+}
+
+function contrast(shown: string, expected: string, start = 0): readonly [shown: string, expected: string] {
   let same = 0;
-  while (same < shown.length && shown[same] === expected[same]) same += 1;
+  while (start + same < shown.length && shown[start + same] === expected[same]) same += 1;
   let from = same < MAX_SHOWN_CHARS - 2 ? 0 : same - SHARED_CHARS;
-  const code = shown.charCodeAt(from);
+  const code = expected.charCodeAt(from);
   if (from > 0 && code >= 0xdc00 && code <= 0xdfff) from -= 1;
-  const part = (text: string) => JSON.stringify(`${from ? '…' : ''}${boundText(text.slice(from), MAX_SHOWN_CHARS)}`);
-  return `${part(shown)}, not ${part(expected)}`;
+  const part = (text: string, at: number) => escaped(`${at ? '…' : ''}${boundText(text.slice(at), MAX_SHOWN_CHARS)}`);
+  return [part(shown, start + from), part(expected, from)];
 }
 
 function locatorText(check: ReplayCheck): string {
-  const scope = check.withinTestId === undefined ? '' : ` inside the container ${quoted(check.withinTestId)}`;
-  if (check.testId !== undefined) return `testId ${quoted(check.testId)}${scope}`;
+  const scope = check.withinTestId === undefined ? '' : ` inside the container ${verbatim(check.withinTestId)}`;
+  if (check.testId !== undefined) return `testId ${verbatim(check.testId)}${scope}`;
   if (check.text !== undefined) return `text ${quoted(check.text)}${scope}`;
-  return `role ${quoted(check.role ?? '')}${check.name === undefined ? '' : ` named ${quoted(check.name)}`}${scope}`;
+  return `role ${verbatim(check.role ?? '')}${check.name === undefined ? '' : ` named ${quoted(check.name)}`}${scope}`;
 }
+
+const MISMATCH = { exact: 'not', contains: 'which does not contain', pattern: 'which does not match' } as const;
 
 function whyFailed(check: ReplayCheck, nodes: readonly RedactedNode[]): string {
   const matches = candidates(check, nodes);
@@ -283,64 +304,84 @@ function whyFailed(check: ReplayCheck, nodes: readonly RedactedNode[]): string {
   const containers = within === undefined ? [] : nodes.filter((node) => node.testId === within && !node.states?.hidden);
   if (within !== undefined && containers.length !== 1) {
     return containers.length
-      ? `${containers.length} containers with testId ${quoted(within)} are on screen, and the check needs one`
-      : `the container ${quoted(within)} is not on screen`;
+      ? `${containers.length} containers with testId ${verbatim(within)} are on screen, and the check needs one`
+      : `the container ${verbatim(within)} is not on screen`;
   }
   if (!matches) {
     const [container] = containers;
     if (!container) return 'part of the screen is out of view, so the check cannot be judged';
     const exhaustive = check.check === 'hidden' || check.check === 'count';
     if (exhaustive && (container.childrenOutOfView || descendantsOf(container).some((node) => node.childrenOutOfView))) {
-      return `part of the container ${quoted(container.testId ?? '')} is out of view, so the check cannot be judged`;
+      return `part of the container ${verbatim(container.testId ?? '')} is out of view, so the check cannot be judged`;
     }
-    return `the container ${quoted(container.testId ?? '')} does not show the label ${quoted(check.withinLabel ?? '')}`;
+    return `the container ${verbatim(container.testId ?? '')} does not show the label ${verbatim(check.withinLabel ?? '')}`;
   }
   if (matches.some((node) => node.states?.secure || (node.inputPurpose && node.inputPurpose !== 'none'))) {
     return 'the element is a secure or sensitive field, which a check cannot read';
   }
   if (check.check === 'hidden') return `${locatorText(check)} is still on screen`;
-  if (check.check === 'count') return `${matches.length} elements match ${locatorText(check)}, not ${check.expected ?? ''}`;
+  if (check.check === 'count') {
+    return `${matches.length === 1 ? '1 element matches' : `${matches.length} elements match`} ${locatorText(check)}, not ${check.expected ?? ''}`;
+  }
   if (matches.length > 1) return `${matches.length} elements match ${locatorText(check)}, and the check needs one`;
   const node = matches[0];
   if (!node) return `no element matches ${locatorText(check)}`;
-  const expected = quoted(check.expected ?? '');
   if (check.check === 'checked' || check.check === 'unchecked') {
     return node.states?.checked === undefined ? 'the element reports no checked state' : `the element is ${node.states.checked ? 'checked' : 'unchecked'}`;
   }
-  if (check.check === 'value') return node.value === undefined ? 'the element holds no value' : `the element holds ${contrast(node.value, check.expected ?? '')}`;
+  if (check.check === 'value') {
+    if (node.value === undefined) return 'the element holds no value';
+    const [held, expected] = contrast(node.value, check.expected ?? '');
+    return `the element holds ${held}, not ${expected}`;
+  }
   if (incompleteText(node)) return 'part of the element is out of view, so its text cannot be judged';
   const text = normalizeText(resultText(node));
-  const shows = text === '' ? 'the element shows no text' : `the element shows ${quoted(text)}`;
-  if (check.check === 'exact') return text === '' ? `${shows}, not ${expected}` : `the element shows ${contrast(text, normalizeText(check.expected ?? ''))}`;
-  if (check.check === 'contains') return `${shows}, which does not contain ${expected}`;
-  if (check.check === 'pattern') return `${shows}, which does not match ${expected}`;
+  if (check.check === 'exact' || check.check === 'contains' || check.check === 'pattern') {
+    const wanted = normalizeText(check.expected ?? '');
+    if (text === '') return `the element shows no text, ${MISMATCH[check.check]} ${verbatim(wanted)}`;
+    const [shown, expected] = contrast(text, wanted, check.check === 'contains' && text.length > MAX_SHOWN_CHARS ? nearest(text, wanted) : 0);
+    return `the element shows ${shown}, ${MISMATCH[check.check]} ${expected}`;
+  }
+  const shows = text === '' ? 'the element shows no text' : `the element shows ${verbatim(text)}`;
   if (check.testId === undefined) return `${shows}, which is not its name ${quoted(check.name ?? '')}`;
-  return text === '' ? `the element holds ${quoted(node.value ?? '')}, which value must check` : `${shows}, which exact must check`;
+  return text === '' ? `the element holds ${verbatim(node.value ?? '')}, which value must check` : `${shows}, which exact must check`;
 }
 
 const FAILURE_TEXT: Readonly<Record<string, string>> = {
   'missing-checks': 'the recording has no checks',
   'unexpected-alert': 'the screen shows an alert that no check matches',
   'ambiguous-baseline': 'a check cannot be judged on the screen before the last action, so nothing shows that its result is new',
-  'missing-positive-result': 'no check proves a result alone: hidden, contains, and a count that is zero or has no withinTestId only support another check',
+  'unjudged-count': 'a count cannot be judged on the screen before the last action, so nothing shows that the step changed it',
+  'missing-positive-result':
+    'no check proves a result alone: hidden, contains, and a count that is zero or has no withinTestId only support another check, and value, checked and unchecked count only when every check is one of them',
 };
+
+const ADD_POSITIVE = 'Add exact, pattern or visible on what the step produced';
 
 const FAILURE_ADVICE: Readonly<Record<string, string>> = {
   'unexpected-alert': 'Add an exact check with the text of the alert when the step should raise it',
   'ambiguous-baseline': 'Use a locator that matches one element before and after the action, such as a testId or a role with its name inside withinTestId',
-  'missing-positive-result': 'Add exact, pattern, value, checked or visible on what the step produced',
+  'unjudged-count': ADD_POSITIVE,
+  'missing-positive-result': ADD_POSITIVE,
   'already-showing':
     'Drop a check the step did not change, or replace it with one on what the last action changed: the whole text of the list or region it changed, a count inside withinTestId, or the value of the field it filled',
 };
 
+function failureCode(failure: string): string {
+  return failure.split(': ', 1)[0] ?? failure;
+}
+
 export function failureText(failure: string, checks: readonly ReplayCheck[]): string {
-  if (failure !== 'already-showing') return FAILURE_TEXT[failure] ?? failure;
+  const code = failureCode(failure);
+  const text = FAILURE_TEXT[code];
+  if (text !== undefined) return `${text}${failure.slice(code.length)}`;
+  if (failure !== 'already-showing') return failure;
   const stale = outcomeChecks(checks).map((check) => `${checks.indexOf(check) + 1} (${check.check})`);
   return `${stale.length === 1 ? 'check' : 'checks'} ${stale.join(', ')} already held earlier in the step, so nothing shows what the step changed`;
 }
 
 export function rejectionText(failure: string, checks: readonly ReplayCheck[]): string {
-  const advice = FAILURE_ADVICE[failure];
+  const advice = FAILURE_ADVICE[failureCode(failure)];
   return advice === undefined ? failureText(failure, checks) : `${failureText(failure, checks)}. ${advice}`;
 }
 
@@ -423,7 +464,7 @@ export function alertDigest(nodes: readonly RedactedNode[], map?: (text: string)
   return keys.length ? canonicalDigest(keys.toSorted()) : undefined;
 }
 
-export function unexpectedAlert(checks: readonly ReplayCheck[], before: readonly RedactedNode[], after: readonly RedactedNode[], targeted?: RedactedNode): boolean {
+function strayAlert(checks: readonly ReplayCheck[], before: readonly RedactedNode[], after: readonly RedactedNode[], targeted?: RedactedNode): RedactedNode | undefined {
   const remaining = new Map<string, number>();
   for (const node of alerts(before)) remaining.set(alertKey(node), (remaining.get(alertKey(node)) ?? 0) + 1);
   const expected = new Set(
@@ -432,11 +473,27 @@ export function unexpectedAlert(checks: readonly ReplayCheck[], before: readonly
       .filter((check) => evaluate(check, after))
       .map((check) => candidates(check, after)?.[0]),
   );
-  return alerts(after).some((node) => {
+  return alerts(after).find((node) => {
     const count = remaining.get(alertKey(node)) ?? 0;
     remaining.set(alertKey(node), count - 1);
     return count <= 0 && node !== targeted && !expected.has(node);
   });
+}
+
+export function unexpectedAlert(checks: readonly ReplayCheck[], before: readonly RedactedNode[], after: readonly RedactedNode[], targeted?: RedactedNode): boolean {
+  return strayAlert(checks, before, after, targeted) !== undefined;
+}
+
+export function alertFailure(checks: readonly ReplayCheck[], before: readonly RedactedNode[], after: readonly RedactedNode[]): string | undefined {
+  const alert = strayAlert(checks, before, after);
+  if (!alert) return undefined;
+  const text = normalizeText(resultText(alert));
+  const inside = new Set([alert, ...descendantsOf(alert)].map((node) => node.ref.id));
+  const outcomes = outcomeChecks(checks);
+  const failed = checks.findIndex((check) => candidates(check, after)?.some((node) => inside.has(node.ref.id)) && !evaluate(check, after, !outcomes.includes(check)));
+  const check = checks[failed];
+  const why = check === undefined ? '' : `, and check ${failed + 1} (${check.check}) failed: ${whyFailed(check, after)}`;
+  return `unexpected-alert: ${text === '' ? 'it shows no text' : verbatim(text)}${why}`;
 }
 
 export function assertionHolds(checks: readonly ReplayCheck[], nodes: readonly RedactedNode[]): boolean {
@@ -450,17 +507,23 @@ export function checkFailure(
   beforeAction: readonly RedactedNode[] = before,
 ): string | undefined {
   if (checks.length === 0) return 'missing-checks';
-  if (unexpectedAlert(checks, beforeAction, after)) return 'unexpected-alert';
+  const alert = alertFailure(checks, beforeAction, after);
+  if (alert !== undefined) return alert;
   const outcomes = outcomeChecks(checks);
   let fresh = false;
+  let unjudged: string | undefined;
   for (const [index, check] of checks.entries()) {
     const supporting = !outcomes.includes(check);
-    if (!evaluate(check, after, supporting)) return `check ${index + 1} (${check.check}) failed: ${whyFailed(check, after)}`;
+    const label = `check ${index + 1} (${check.check})`;
+    if (!evaluate(check, after, supporting)) return `${label} failed: ${whyFailed(check, after)}`;
     const prior = evaluate(check, before, supporting, 'before');
-    const exhaustive = check.check === 'hidden' || check.check === 'count';
-    if (prior === undefined && !exhaustive) return 'ambiguous-baseline';
+    if (prior === undefined) {
+      if (check.check !== 'hidden' && check.check !== 'count') return 'ambiguous-baseline';
+      if (!supporting) unjudged ??= `unjudged-count: ${label}, because there ${whyFailed(check, before)}`;
+    }
     if (prior === false && !supporting) fresh = true;
   }
   if (outcomes.length === 0) return 'missing-positive-result';
-  return fresh ? undefined : 'already-showing';
+  if (fresh) return undefined;
+  return unjudged ?? 'already-showing';
 }

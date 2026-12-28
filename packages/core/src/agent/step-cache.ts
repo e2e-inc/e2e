@@ -1,4 +1,4 @@
-import { alertDigest, bindRowChecks, checkFailure, checksHold, failureText, matchesPattern, readChecks, rejectionText, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
+import { alertDigest, alertFailure, bindRowChecks, checkFailure, checksHold, failureText, matchesPattern, readChecks, rejectionText, type ReplayCheck, type RowTap, unexpectedAlert, unrelatedHeading } from '../cache/checks.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
@@ -302,7 +302,8 @@ export class StepTraceSession {
     if (!checks) return 'ambiguous-baseline';
     if (this.startNodes) {
       const opening = [...redactNodesAgain(this.startNodes, this.redaction).values()];
-      if (unexpectedAlert(checks, opening, nodes)) return 'unexpected-alert';
+      const alert = alertFailure(checks, opening, nodes);
+      if (alert !== undefined) return alert;
       const destination: Destination = {
         startPath: this.startPath,
         endPath: path,
@@ -593,26 +594,23 @@ export class StepTraceSession {
     if (!this.host.traceEligible) return { matches: false };
     const prior = [...redactNodesAgain(last.nodes, this.redaction).values()];
     const opening = [...redactNodesAgain(start.nodes, this.redaction).values()];
+    const alertOn = (after: readonly RedactedNode[]) => alertFailure(trace.verify, opening, after) ?? alertFailure(trace.verify, prior, after);
     const shown = this.takeShownToHook();
-    if (shown && [opening, prior].some((before) => unexpectedAlert(trace.verify, before, [...shown.nodes.values()]))) {
-      return { matches: false, failure: 'unexpected-alert' };
-    }
+    const raised = shown && alertOn([...shown.nodes.values()]);
+    if (raised !== undefined) return { matches: false, failure: raised };
     let mismatch: string | undefined;
     const holds = (screen: SemanticScreen) => {
       const after = [...screen.nodes.values()];
-      if (unexpectedAlert(trace.verify, opening, after)) {
-        mismatch = 'unexpected-alert';
-        return 'reject' as const;
-      }
+      mismatch = alertOn(after);
+      if (mismatch !== undefined) return 'reject' as const;
       if (!destinationMatches(trace, screen.path)) {
-        if (!unexpectedAlert(trace.verify, prior, after)) return false;
-        mismatch = 'unexpected-alert';
-        return 'reject' as const;
+        if (screen.path !== undefined) mismatch = `the app is on ${screen.path}`;
+        return false;
       }
       const before = last.path === screen.path ? prior : opening;
       const checks = bindRowChecks(trace.verify, this.rowTaps, this.redaction, screen.path, after);
       mismatch = checks ? checkFailure(checks, before, after, prior) : 'ambiguous-baseline';
-      if (!checks || mismatch === 'unexpected-alert') return 'reject' as const;
+      if (!checks) return 'reject' as const;
       if (checksHold(trace.verify, before)) {
         mismatch = 'already-showing';
         return 'reject' as const;
@@ -676,9 +674,8 @@ export class StepTraceSession {
     const observation = await probeScreen(this.host, 'held-still');
     if (!this.host.traceEligible || observation?.kind !== 'semantic') return 'skipped';
     const { nodes: endNodes, path: endPath } = observation;
-    if (latest?.kind === 'semantic' && unexpectedAlert(verify, this.beforeActionNodes(this.startNodes), [...redactNodesAgain(latest.nodes, this.redaction).values()])) {
-      return noChange('an alert that no check matches showed on the last observation before settlement');
-    }
+    const raised = latest?.kind === 'semantic' ? alertFailure(verify, this.beforeActionNodes(this.startNodes), [...redactNodesAgain(latest.nodes, this.redaction).values()]) : undefined;
+    if (raised !== undefined) return noChange(`on the last observation before settlement, ${failureText(raised, verify)}`);
     const checks = this.resultChecks(verify, endPath, endNodes);
     if (typeof checks === 'string') return noChange(failureText(checks, verify));
     const trace = recorder.finalize({
