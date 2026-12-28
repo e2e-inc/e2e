@@ -3,12 +3,12 @@ import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, existsSync, fstatSync, linkSync, openSync, renameSync, rmSync, statSync, type Stats } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { ConfigurationError, EngineError, InfrastructureError, raceAbort, sleep, type EngineDoctorCheck } from '@e2e-dev/core/engine';
+import { browserCacheDirectory } from '@e2e-dev/dom';
 import { BROWSER_TITLES, type BrowserName } from './browser-connection.ts';
-import { missingHostLibraries, missingLibrariesMessage, type HostLibraryProbe } from './host-libraries.ts';
+import { hostLibraryGaps, libraryGapsMessage, type HostLibraryGaps, type HostLibraryProbe } from './host-libraries.ts';
 import { message } from './support.ts';
 import { extractZip } from './zip.ts';
 
@@ -45,14 +45,6 @@ const DOWNLOAD_PLATFORMS: Readonly<Record<string, string>> = {
   'win32-arm64': 'win64',
   'win32-ia32': 'win32',
 };
-
-export function browserCacheDirectory(env: Env): string {
-  const configured = env['E2E_BROWSERS_PATH'];
-  if (configured) return path.resolve(configured);
-  if (process.platform === 'win32') return path.join(env['LOCALAPPDATA'] || path.join(os.homedir(), 'AppData', 'Local'), 'e2e', 'browsers');
-  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'e2e', 'browsers');
-  return path.join(env['XDG_CACHE_HOME'] || path.join(os.homedir(), '.cache'), 'e2e', 'browsers');
-}
 
 interface BrowserBuild {
   readonly title: string;
@@ -127,12 +119,12 @@ export async function runnableExecutable(name: BrowserName, env: Env, headed: bo
   return undefined;
 }
 
-export async function missingBrowserLibraries(name: BrowserName, env: NodeJS.ProcessEnv, headed: boolean, probe?: HostLibraryProbe): Promise<string[]> {
-  if (name === 'webkit') return [];
-  const runnable = await runnableExecutable(name, env, headed);
-  if (runnable === undefined) return [];
+export async function browserLibraryGaps(name: BrowserName, env: NodeJS.ProcessEnv, headed: boolean, probe?: HostLibraryProbe): Promise<HostLibraryGaps> {
+  const runnable = name === 'webkit' ? undefined : await runnableExecutable(name, env, headed);
+  if (runnable === undefined) return { missing: [], outdated: [] };
   const { executable } = runnable;
-  return missingHostLibraries(name === 'firefox' ? path.join(path.dirname(executable), 'build', 'engines', 'gecko', 'firefox') : executable, env, probe);
+  const directory = path.dirname(executable);
+  return hostLibraryGaps(name === 'firefox' ? [path.join(directory, 'e2e-cdp'), path.join(directory, 'build', 'engines', 'gecko', 'firefox')] : [executable], env, probe);
 }
 
 async function webkitSandboxProblem(executable: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
@@ -157,7 +149,7 @@ export async function browserCheck(
   env: NodeJS.ProcessEnv,
   headed: boolean,
   isInstalled: (name: BrowserName) => boolean | Promise<boolean> = async (browser) => await runnableExecutable(browser, env, headed) !== undefined,
-  missingLibraries: (name: BrowserName) => readonly string[] | Promise<readonly string[]> = (browser) => missingBrowserLibraries(browser, env, headed),
+  libraryGaps: (name: BrowserName) => HostLibraryGaps | Promise<HostLibraryGaps> = (browser) => browserLibraryGaps(browser, env, headed),
 ): Promise<EngineDoctorCheck[]> {
   const problem = launchSupportProblem(name, headed);
   if (problem !== undefined) return [{ id: 'browser', status: 'fail', message: problem }];
@@ -176,8 +168,8 @@ export async function browserCheck(
     const sandbox = await webkitSandboxProblem(build.executable, env);
     if (sandbox !== undefined) return [{ id: 'browser', status: 'fail', message: sandbox }];
   }
-  const missing = await missingLibraries(name);
-  if (missing.length > 0) return [{ id: 'browser', status: 'fail', message: missingLibrariesMessage(name, missing) }];
+  const gaps = libraryGapsMessage(name, await libraryGaps(name));
+  if (gaps !== undefined) return [{ id: 'browser', status: 'fail', message: gaps }];
   return [{ id: 'browser', status: 'pass', message: `${name} is installed` }];
 }
 

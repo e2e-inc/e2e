@@ -147,6 +147,19 @@ describe('scrollTo on the device surface', () => {
     expect(swipe.durationMs).toBe(300);
   });
 
+  it('keeps the shorter stroke when a bar moves the start on a physical Android device', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    h.fake.respond('openSession', () => ({ kind: 'device' }));
+    await openHandle(h);
+    screens(h, [{ nodes: [
+      { role: 'ScrollView', scrollable: true, rect: { x: 0, y: 0, ...PHONE } },
+      { role: 'Toolbar', rect: { x: 0, y: 520, width: PHONE.width, height: 120 } },
+    ] }]);
+    const { root } = await h.handle.observe!({}, operation());
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    expect(h.fake.lastArgs('swipe')).toEqual({ from: { x: 195, y: 512 }, to: { x: 195, y: 90 }, durationMs: 300 });
+  });
+
   it('waits out the bounce at the edge, so reads that catch it at different heights still end the scroll', async () => {
     const h = await opened();
     const { root } = await h.handle.observe!({}, operation());

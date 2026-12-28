@@ -7,9 +7,9 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { EngineError, TestError, withTimeout, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
+import type { Connection, Session } from '@e2e-dev/dom/cdp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CdpPageLogTracker, installCdpAppLog } from '../../src/chromium/app-log.ts';
-import type { Connection, Session } from '../../src/chromium/cdp/connection.ts';
 import { clearCookies, getCookies, setCookies } from '../../src/chromium/cookies.ts';
 import { CdpDownloadManager, downloadCancelSignal } from '../../src/chromium/downloads.ts';
 import { isNavigationRaceError } from '../../src/chromium/errors.ts';
@@ -252,7 +252,7 @@ describe('direct Chromium services', () => {
   it('probes the headless build that failed to launch', async () => {
     const cause = new EngineError('ENGINE_FAILURE', 'Chromium exited before it answered', { retryable: false });
     using start = vi.spyOn(launch, 'launchChromium').mockRejectedValueOnce(cause);
-    using probe = vi.spyOn(install, 'missingBrowserLibraries').mockResolvedValueOnce(['libnss3.so']);
+    using probe = vi.spyOn(install, 'browserLibraryGaps').mockResolvedValueOnce({ missing: ['libnss3.so'], outdated: [] });
     await expect(startWorker()).rejects.toMatchObject({
       cause, code: 'ENGINE_FAILURE',
       message: expect.stringMatching(/libnss3\.so.*npx @e2e-dev\/web install chromium --with-deps.*\nlaunch error: Chromium exited/),

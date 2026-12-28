@@ -7,7 +7,7 @@ import path from 'node:path';
 import { launch } from '@e2e-dev/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { web } from '../../src/engine.ts';
-import { browserCacheDirectory, browserCheck, ensureBrowsersInstalled, installBrowsers, installedExecutable, missingBrowserLibraries } from '../../src/install.ts';
+import { browserCheck, ensureBrowsersInstalled, installBrowsers, installedExecutable, browserLibraryGaps } from '../../src/install.ts';
 import { onHost } from '../helpers/host.ts';
 import { browserArchive, zipOf } from '../helpers/zip.ts';
 
@@ -50,25 +50,18 @@ function archiveFor(url: URL): Response {
 
 const retryAtOnce = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true, advanceTimeDelta: 1_000 });
 
-describe('browserCacheDirectory', () => {
-  it('takes E2E_BROWSERS_PATH, resolved, before the default for the system', () => {
-    expect(browserCacheDirectory({ E2E_BROWSERS_PATH: 'browsers' })).toBe(path.resolve('browsers'));
-    expect(browserCacheDirectory({ E2E_BROWSERS_PATH: '' })).toMatch(/e2e[\\/]browsers$/);
-  });
-});
-
 describe('browserCheck', () => {
   it('passes an installed browser and warns of a first-run download, without looking for its libraries', async () => {
-    const missingLibraries = vi.fn(() => ['libnss3.so']);
-    expect(await browserCheck('chromium', {}, false, () => true, () => [])).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
-    expect(await browserCheck('chromium', {}, false, () => false, missingLibraries)).toEqual([
+    const libraryGaps = vi.fn(() => ({ missing: ['libnss3.so'], outdated: [] }));
+    expect(await browserCheck('chromium', {}, false, () => true, () => ({ missing: [], outdated: [] }))).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
+    expect(await browserCheck('chromium', {}, false, () => false, libraryGaps)).toEqual([
       { id: 'browser', status: 'warn', message: 'chromium is not installed; the first run downloads it, or run "npx @e2e-dev/web install chromium" now' },
     ]);
-    expect(missingLibraries).not.toHaveBeenCalled();
+    expect(libraryGaps).not.toHaveBeenCalled();
   });
 
   it('fails an installed browser whose system libraries do not resolve, with the install that adds them', async () => {
-    expect(await browserCheck('chromium', {}, false, () => true, () => ['libnss3.so', 'libgbm.so.1'])).toEqual([
+    expect(await browserCheck('chromium', {}, false, () => true, () => ({ missing: ['libnss3.so', 'libgbm.so.1'], outdated: [] }))).toEqual([
       {
         id: 'browser',
         status: 'fail',
@@ -360,17 +353,21 @@ describe('installBrowsers with a pinned build', () => {
     expect(download).not.toHaveBeenCalled();
   });
 
-  it('looks for the system libraries of the Firefox binary behind the launcher scripts', async () => {
+  it('checks the launcher and the Firefox binary behind the launcher script', async () => {
     pin('');
     const root = path.join(cache, 'firefox-v9', 'build');
     const gecko = path.join(root, 'build', 'engines', 'gecko');
     mkdirSync(gecko, { recursive: true });
     for (const file of [path.join(cache, 'firefox-v9', 'INSTALLATION_COMPLETE'), path.join(root, 'e2e-browser-cdp'), path.join(gecko, 'firefox'), path.join(gecko, 'libxul.so')]) writeFileSync(file, '');
-    const missing = await missingBrowserLibraries('firefox', env, false, {
-      platform: 'linux',
-      ldd: async (file) => (file === path.join(gecko, 'libxul.so') ? '\tlibgtk-3.so.0 => not found\n' : ''),
+    const listings: Record<string, string> = {
+      [path.join(gecko, 'libxul.so')]: '\tlibgtk-3.so.0 => not found\n',
+      [path.join(root, 'e2e-cdp')]: "./e2e-cdp: /lib/libc.so.6: version `GLIBC_2.39' not found (required by ./e2e-cdp)\n",
+      '--version': 'ldd (Ubuntu GLIBC 2.35-0ubuntu3.19) 2.35\n',
+    };
+    expect(await browserLibraryGaps('firefox', env, false, { platform: 'linux', ldd: async (file) => listings[file] })).toEqual({
+      missing: ['libgtk-3.so.0'],
+      outdated: [{ library: 'glibc', needed: '2.39', present: '2.35' }],
     });
-    expect(missing).toEqual(['libgtk-3.so.0']);
   });
 });
 
@@ -429,16 +426,16 @@ describe('ensureBrowsersInstalled', () => {
   });
 });
 
-describe('missingBrowserLibraries', () => {
+describe('browserLibraryGaps', () => {
   it('checks the build the run launches, and none when nothing is installed', async () => {
     const asked: string[] = [];
-    const missing = (headed: boolean) => missingBrowserLibraries('chromium', env, headed, {
+    const missing = async (headed: boolean) => (await browserLibraryGaps('chromium', env, headed, {
       platform: 'linux',
       ldd: async (file) => {
         asked.push(file);
         return '\tlibnss3.so => not found\n';
       },
-    });
+    })).missing;
     expect(await missing(false)).toEqual([]);
     expect(asked).toEqual([]);
 

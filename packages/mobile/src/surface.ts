@@ -37,7 +37,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isNoActiveRecording, isNoSession, isProviderRefusal, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
+import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isKeyboardStatusUnavailable, isNoActiveRecording, isNoSession, isProviderRefusal, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -48,12 +48,14 @@ import {
   keyboardBand,
   keyboardOnScreen,
   mayTakeText,
+  menuTriggerOf,
   projectSnapshot,
   ROOT_ID,
   screenRoot,
   screenTitle,
   scrollBoxAt,
   scrollBoxOf,
+  showsCrashDialog,
   withEmptyState,
   type ProjectedNode,
   type ProjectedSnapshot,
@@ -1228,10 +1230,35 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   openApp(app: string, options: StartAppOptions, signal: AbortSignal): Promise<void> {
-    return this.lifecycle(signal, async () => {
-      await this.startApp(app, options, signal);
-      await this.ensureReadable(app, signal);
+    return this.lifecycle(signal, () => this.openReadable(app, options, signal));
+  }
+
+  private async openReadable(app: string, options: StartAppOptions, signal: AbortSignal, budget?: InputBudget): Promise<void> {
+    const resumes = options.relaunch !== true;
+    const android = this.options.platform === 'android';
+    const before = resumes && android ? await this.frontPackage(signal) : undefined;
+    await this.startApp(app, options, signal);
+    let opened = await this.ensureReadable(app, signal, budget);
+    if (!android || !showsCrashDialog(opened.nodes ?? [])) return;
+    const id = this.handle?.launched.get(app) ?? app;
+    if (resumes) {
+      if (before === undefined || before === id) return;
+      await this.startApp(app, { ...options, relaunch: true }, signal);
+      opened = await this.ensureReadable(app, signal, budget);
+    }
+    const front = await this.frontPackage(signal);
+    const crashed = showsCrashDialog(opened.nodes ?? []) ? front !== undefined || resumes : front !== undefined && front === before;
+    if (front !== id && crashed) {
+      throw new EngineError('ENGINE_FAILURE', `open ${app} failed: the app crashed as it started`, { retryable: false });
+    }
+  }
+
+  private async frontPackage(signal: AbortSignal): Promise<string | undefined> {
+    const front = await this.command('foreground app', (client) => client.command.appState({}), signal).catch((cause: unknown) => {
+      if (signal.aborted) throw cause;
+      return undefined;
     });
+    return front !== undefined && 'package' in front ? front.package : undefined;
   }
 
   private async lifecycle<T>(signal: AbortSignal, work: () => Promise<T>, beforeOpen = false): Promise<T> {
@@ -1281,7 +1308,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.launched(result.appBundleId ?? result.appName ?? app);
   }
 
-  private async ensureReadable(app: string, signal: AbortSignal, budget?: InputBudget): Promise<void> {
+  private async ensureReadable(app: string, signal: AbortSignal, budget?: InputBudget): Promise<Capture> {
     const label = `open ${app}`;
     const handle = this.handle;
     const deadline = budget === undefined ? new Deadline(LAUNCH_READ_RETRY_CAP_MS) : waitDeadline(budget.remainingMs());
@@ -1292,8 +1319,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (signal.aborted) throw cancelled(`${label} cancelled`);
       const reads = this.inputBudget(label, { signal, timeoutMs: until.remaining() });
       try {
-        await this.snapshot(signal, true, reads);
-        return;
+        return await this.snapshot(signal, true, reads);
       } catch (cause) {
         if (signal.aborted) throw cause;
         if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') break;
@@ -1441,8 +1467,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         const hint = app === this.pinnedApp && this.device?.attached !== true ? ' or call app.close() first' : '';
         throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
       }
-      await this.startApp(app, obj({ relaunch: !running || options.restart === true, launchArguments: options.launchArguments, permissions: options.permissions }), signal);
-      await this.ensureReadable(app, signal, budget);
+      await this.openReadable(app, obj({ relaunch: !running || options.restart === true, launchArguments: options.launchArguments, permissions: options.permissions }), signal, budget);
     });
   }
 
@@ -1826,7 +1851,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   private controlOf(entry: ProjectedNode, snapshot: readonly ProjectedNode[]): ProjectedNode {
     const role = entry.node.role;
-    if (role !== 'switch' && role !== 'checkbox') return entry;
+    if (role !== 'switch' && role !== 'checkbox') return menuTriggerOf(entry, snapshot) ?? entry;
     let control = entry;
     let depth = 0;
     for (const candidate of snapshot) {
@@ -2434,6 +2459,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return region;
   }
 
+  private localIos(): boolean {
+    return this.options.platform === 'ios' && this.device?.leaseId === undefined;
+  }
+
+  private async softKeyboardVisibleForEnter(client: AgentDeviceClient, input: InputBudget, signal: AbortSignal, read?: ScreenRead): Promise<boolean> {
+    if (!this.localIos()) return false;
+    if (read !== undefined && read.action === this.actions && read.keyboardVisible !== undefined) return read.keyboardVisible;
+    try {
+      const status = await input.read((readSignal) => client.command.keyboard({ action: 'status', signal: readSignal }));
+      return status.visible === true;
+    } catch (error) {
+      if (!signal.aborted && isKeyboardStatusUnavailable(error)) return false;
+      throw error;
+    }
+  }
+
   private softKey(key: string): SoftKey {
     const sent = softKey(key);
     const provider = this.device?.client?.leaseProvider;
@@ -2452,13 +2493,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const instead = field && entry.node.role === 'other' ? '; an unclassified element may hold text without being a field, so use fill() or clear() on it' : '';
       throw unsupported(`agent-device can only press Backspace on an enabled, editable field; node ${entry.id} is ${describeField(entry.node)}${instead}`);
     }
+    let tapped = false;
     if (field && entry.node.states?.focused !== true) {
       if (entry.node.states?.disabled === true) {
         throw notActionable(`node ${entry.id} is ${describeField(entry.node)}, which a tap does not focus, so the key would not reach it; nothing was sent. Wait until it is enabled (expect(locator).toBeEnabled()) before pressing`);
       }
       await input.press(client, { ...await this.tapTarget(entry, operation, input, 'press'), ...settle });
+      tapped = true;
     }
-    return input.send(() => sendSoftKey(client, sent));
+    const newlineEnter = sent.kind === 'enter'
+      && await this.softKeyboardVisibleForEnter(client, input, operation.signal, tapped ? undefined : entry.read);
+    return input.send((signal) => sendSoftKey(client, sent, newlineEnter, signal));
   }
 
   private async tapTarget(target: NodeBinding, operation: EngineCall, input: InputBudget, method: TapMethod, control = false): Promise<{ ref: string }> {
@@ -2526,7 +2571,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.requireApp();
     const sent = this.softKey(key);
     const before = this.latestScreen;
-    await this.command('keyboard.press', (client) => input.send(() => sendSoftKey(client, sent)), operation.signal);
+    await this.command('keyboard.press', async (client) => {
+      const newlineEnter = sent.kind === 'enter' && await this.softKeyboardVisibleForEnter(client, input, operation.signal);
+      return input.send((signal) => sendSoftKey(client, sent, newlineEnter, signal));
+    }, operation.signal);
     this.markAction(before);
   }
 
