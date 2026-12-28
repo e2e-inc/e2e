@@ -913,6 +913,63 @@ describe('deterministic actions', () => {
     expect(Date.now() - tappedAt).toBe(expected);
   });
 
+  const STEP = { kind: 'swipe', direction: 'down', distance: 0.65, durationMs: 800 } as const;
+
+  async function scrollHarness(): Promise<Harness> {
+    const h = harness({ transition: 1_500 });
+    h.fake.respond('snapshot', () => staged(['a'], 'none', { ...SHEET_BUTTON, label: 'Row', rect: { x: 0, y: 700 - 10 * h.fake.of('swipe').length, width: 390, height: 44 } }));
+    h.fake.respond('settle', async ({ quietMs }) => {
+      await sleep(quietMs);
+      return { settled: true, waitedMs: quietMs, frames: 0 };
+    });
+    await openHandle(h);
+    await sleep(1_600);
+    return h;
+  }
+
+  const scrollers = {
+    list: (h: Harness) => observed(h, 'Scroller'),
+    screen: screenRootOf,
+  };
+
+  it.each(['list', 'screen'] as const)('sends repeat swipes of a %s search on the read before each, and taps after them once frames stop', async (scope) => {
+    const h = await scrollHarness();
+    await h.handle.perform!((await scrollers[scope](h)).ref, STEP, test());
+    const scrolledAt = Date.now();
+    const reads = h.fake.of('snapshot').length;
+
+    for (let repeat = 0; repeat < 3; repeat += 1) {
+      await h.handle.perform!((await scrollers[scope](h)).ref, { ...STEP, continuation: true }, test());
+    }
+
+    expect(Date.now()).toBe(scrolledAt);
+    expect(h.fake.of('snapshot')).toHaveLength(reads + 3);
+    expect(h.fake.of('swipe')).toHaveLength(4);
+
+    await h.handle.perform!((await observed(h, 'Row')).ref, { kind: 'tap' }, test());
+    expect(Date.now() - scrolledAt).toBe(100);
+    expect(h.fake.lastArgs('tap')).toMatchObject({ point: { x: 195, y: 682 } });
+  });
+
+  it.each([
+    ['a sheet came in', STEP, staged(['a'], 'full')],
+    ['the read left nodes out', STEP, { ...staged(['a'], 'none'), truncated: true }],
+    ['the swipe is short enough to fling the list', { ...STEP, durationMs: 150 }, staged(['a'], 'none')],
+  ])('waits for the screen to rest before a repeat swipe when %s', async (_name, step, shown) => {
+    for (const scope of ['list', 'screen'] as const) {
+      const h = await scrollHarness();
+      await h.handle.perform!((await scrollers[scope](h)).ref, step, test());
+      h.fake.respond('snapshot', () => shown);
+      const target = await scrollers[scope](h);
+      const before = h.fake.calls.length;
+
+      await h.handle.perform!(target.ref, { ...step, continuation: true }, test());
+
+      expect(h.fake.methods(before), scope).toContain('settle');
+      expect(h.fake.methods(before).slice(-2), scope).toEqual(['snapshot', 'swipe']);
+    }
+  });
+
   const LIST: Rect = { x: 0, y: 100, width: 390, height: 700 };
 
   function androidStage(views: Readonly<Record<number, Rect>>, windowId = 'app', ...content: NodeFixture[]) {
@@ -945,6 +1002,26 @@ describe('deterministic actions', () => {
     expect(Date.now() - tappedAt).toBe(expected);
   });
 
+  it.each([
+    ['at once after a swipe of 800 ms, which the driver slows to a stop', 800, []],
+    ['only after a wait and another read when longer swipes may fling the list', 1_000, ['settle', 'snapshot']],
+  ])('sends a repeat swipe on an Android emulator %s', async (_name, durationMs, waits) => {
+    for (const scope of ['list', 'screen'] as const) {
+      const h = harness({ platform: 'android', transition: 1_500 });
+      h.fake.respond('snapshot', () => androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! }));
+      h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+      await openHandle(h);
+      await sleep(1_600);
+      await h.handle.perform!((await scrollers[scope](h)).ref, { ...STEP, durationMs }, test());
+      const target = await scrollers[scope](h);
+      const before = h.fake.calls.length;
+
+      await h.handle.perform!(target.ref, { ...STEP, durationMs, continuation: true }, test());
+
+      expect(h.fake.methods(before), scope).toEqual([...waits, 'swipe']);
+    }
+  });
+
   it('finds a control of the screen a push leaves only until the push ends, and one of the next screen at once', async () => {
     const h = harness({ transition: 2_000 });
     const page = (identifier: string): NodeFixture => ({ depth: 5, role: 'Button', label: identifier, identifier, rect: { x: 0, y: 200, width: 390, height: 44 } });
@@ -966,10 +1043,13 @@ describe('deterministic actions', () => {
   });
 
   it.each([
-    ['holds a tap in a dialog that came in after the transition until 650 ms after it was read', 'Sheet', SETTINGS_SNAPSHOT, 650],
-    ['holds a tap in a dialog that came in after the transition in a window that was there before', 'Sheet', staged(['a'], 'none'), 650],
-    ['taps at once on other content that came in after the transition', 'Other', SETTINGS_SNAPSHOT, 0],
-  ] as const)('%s', async (_name, container, before, expected) => {
+    ['holds a tap in a dialog that came in after the transition until 650 ms after it was read', 'Sheet', SETTINGS_SNAPSHOT, 'control', 650],
+    ['holds a tap in a dialog that came in after the transition in a window that was there before', 'Sheet', staged(['a'], 'none'), 'control', 650],
+    ['holds a swipe between points over a dialog that came in after the transition', 'Sheet', staged(['a'], 'none'), 'swipeTo', 650],
+    ['holds a tap at a point over a dialog that came in after the transition', 'Sheet', staged(['a'], 'none'), 'tap', 650],
+    ['taps at once on other content that came in after the transition', 'Other', SETTINGS_SNAPSHOT, 'control', 0],
+    ['taps at once at a point over other content that came into a sheet that was there before', 'Other', staged(['a'], 'full'), 'tap', 0],
+  ] as const)('%s', async (_name, container, before, act, expected) => {
     const h = harness({ transition: 120 });
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
@@ -990,10 +1070,45 @@ describe('deterministic actions', () => {
     const readAt = Date.now();
     const notNow = await observed(h, 'Not Now');
 
-    await h.handle.perform!(notNow.ref, { kind: 'tap' }, test());
+    let actedAt = 0;
+    const noted = (): object => ((actedAt = Date.now()), {});
+    h.fake.respond('tap', noted);
+    h.fake.respond('swipe', noted);
+    const point = { x: 130, y: 544 };
 
-    expect(Date.now() - readAt).toBe(expected);
-    expect(h.fake.tapped().at(-1)).toBe('Not Now');
+    if (act === 'control') await h.handle.perform!(notNow.ref, { kind: 'tap' }, test());
+    else await h.handle.performAt!(point, act === 'tap' ? { kind: 'tap' } : { kind: 'swipeTo', target: { x: 130, y: 800 } }, test());
+
+    expect(actedAt - readAt).toBe(expected);
+  });
+
+  it.each([
+    ['holds a swipe after one that brought in a sheet', staged(['a'], 'none'), 'read', 650],
+    ['holds a swipe after one that brought in a sheet over a screen that was not read since the tap before it', staged(['a'], 'none'), 'tap', 650],
+    ['swipes on within a sheet that was there before', staged(['a'], 'full'), 'read', 10],
+  ] as const)('%s', async (_name, before, first, expected) => {
+    const h = harness({ transition: 120 });
+    h.fake.respond('snapshot', () => before);
+    h.fake.respond('settle', async ({ quietMs }) => {
+      await sleep(quietMs);
+      return { settled: true, waitedMs: quietMs, frames: 0 };
+    });
+    await openHandle(h);
+    await sleep(150);
+    const swipe = async (): Promise<void> => h.handle.performAt!({ x: 130, y: 300 }, { kind: 'swipeTo', target: { x: 130, y: 700 } }, test());
+    await screenRootOf(h);
+    if (first === 'tap') await h.handle.performAt!({ x: 130, y: 300 }, { kind: 'tap' }, test());
+    await swipe();
+    h.fake.respond('snapshot', () => staged(['a'], 'full', { depth: 3, role: 'Button', label: 'Later', rect: { x: 20, y: 700, width: 200, height: 48 } }));
+    await sleep(110);
+    const readAt = Date.now();
+    await screenRootOf(h);
+    let swipedAt = 0;
+    h.fake.respond('swipe', () => ((swipedAt = Date.now()), {}));
+
+    await swipe();
+
+    expect(swipedAt - readAt).toBe(expected);
   });
 
   it('waits out the transition when a read right after the last action still listed the screen before it', async () => {
@@ -1652,6 +1767,138 @@ describe('deterministic actions', () => {
       expect(h.fake.lastArgs('swipe')).toEqual({ from: { x: 195, y: 700 }, to: { x: 195, y: 500 }, durationMs: 400 });
     });
 
+    it('starts a drag past a header that is in front of the scroll container, which takes the touch there', async () => {
+      const header = { depth: 1, role: 'View', label: 'Today', rect: { x: 0, y: 100, width: 390, height: 160 } };
+      const overlay = { depth: 1, role: 'View', label: 'Overlay', rect: { x: 0, y: 0, width: 390, height: 844 } };
+      const [app, list, ...rows] = rowAt('Row 1', { y: 110 }).map((node) => (node.label === 'Row 1' ? { ...node, hittable: false } : node));
+      const nodes = [app, list, ...[list, ...rows, header, overlay].map((node) => ({ ...node, depth: node!.depth + 1 }))];
+      const h = await listHarness({ ...LIST_SNAPSHOT, nodes });
+      await h.handle.perform!((await screenRootOf(h)).ref, { kind: 'swipe', direction: 'up', distance: 0.5, durationMs: 400 }, operation());
+      await h.handle.perform!((await observed(h, 'Row 1')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toEqual([
+        { from: { x: 195, y: 268 }, to: { x: 195, y: 568 }, durationMs: 400 },
+        { from: { x: 195, y: 268 }, to: { x: 195, y: 538 }, durationMs: 800 },
+      ]);
+    });
+
+    const LONG_LIST = { depth: 1, role: 'ScrollView', label: 'Feed', rect: { x: 0, y: 100, width: 390, height: 600 } };
+
+    const behind = (...nodes: readonly object[]) => listHarness({ ...LIST_SNAPSHOT, nodes: [LIST_SNAPSHOT.nodes[0], LONG_LIST, ...nodes] });
+
+    it.each(['screen', 'Feed'])('moves the content of %s by the whole distance when a header leaves less room for a drag, and starts past a nested list', async (target) => {
+      const nested = { depth: 2, role: 'ScrollView', label: 'Nested', rect: { x: 0, y: 340, width: 390, height: 20 } };
+      const header = { depth: 1, role: 'View', label: 'Today', rect: { x: 0, y: 100, width: 390, height: 240 } };
+      const h = await behind(nested, header);
+      const { ref } = target === 'screen' ? await screenRootOf(h) : await observed(h, target);
+      await h.handle.perform!(ref, { kind: 'swipe', direction: 'up', distance: 0.65, durationMs: 400 }, operation());
+      const half = { from: { x: 195, y: 368 }, to: { x: 195, y: 563 }, durationMs: 400 };
+      expect(pans(h)).toEqual([half, half]);
+    });
+
+    it.each(['screen', 'Feed'])('scrolls %s to its top with drags that start past a header', async (target) => {
+      const h = await behind({ depth: 1, role: 'View', label: 'Today', rect: { x: 0, y: 100, width: 390, height: 160 } });
+      const { ref } = target === 'screen' ? await screenRootOf(h) : await observed(h, target);
+      await h.handle.perform!(ref, { kind: 'scrollTo', edge: 'top' }, operation());
+      expect(new Set(pans(h).map((pan) => (pan as { from: { y: number } }).from.y))).toEqual(new Set([268]));
+    });
+
+    it.each([
+      { what: 'an iOS label', label: { role: 'StaticText' } },
+      { what: 'an Android view that takes no touches', label: { role: 'android.view.View', touchable: false } },
+    ])('starts a drag on $what in front of the list, since it lets the touch through', async ({ label }) => {
+      const h = await behind({ ...label, depth: 1, label: 'Today', rect: { x: 0, y: 100, width: 390, height: 160 } });
+      await h.handle.perform!((await screenRootOf(h)).ref, { kind: 'swipe', direction: 'up', distance: 0.5, durationMs: 400 }, operation());
+      expect(pans(h)).toEqual([{ from: { x: 195, y: 250 }, to: { x: 195, y: 550 }, durationMs: 400 }]);
+    });
+
+    interface Other {
+      readonly y: number;
+      readonly height: number;
+      readonly text?: string;
+      readonly gone?: boolean;
+    }
+
+    const ICON: Other = { y: 100, height: 0 };
+    const UNDO: Other = { y: 200, height: 40, text: 'Undo' };
+
+    it.each<{ readonly found: string; readonly identifier?: string; readonly viewId?: number; readonly others: readonly Other[] }>([
+      { found: 'its test ID', identifier: 'control', others: [] },
+      { found: 'its place', others: [ICON, UNDO] },
+      { found: 'its view', viewId: 7, others: [ICON, { ...UNDO, gone: true }] },
+    ])('scrolls to an Android control that gets its name from what comes into view, found again by $found', async ({ identifier, viewId, others }) => {
+      const screenAt = (y: number) => {
+        const button = (top: number, height: number, text: string | undefined, invisible: boolean, view?: number) => [
+          { depth: 2, role: 'android.widget.Button', identifier, viewId: view, rect: { x: 0, y: top, width: 390, height } },
+          ...(text === undefined ? [] : [{ depth: 3, role: 'android.widget.TextView', label: text, invisible, rect: { x: 0, y: top, width: 390, height } }]),
+        ];
+        return {
+          ...LIST_SNAPSHOT,
+          nodes: [
+            { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
+            { depth: 1, role: 'android.widget.ScrollView', hiddenBelow: y > 600, rect: { x: 0, y: 100, width: 390, height: 600 } },
+            ...others.filter((other) => y > 600 || other.gone !== true).flatMap((other) => button(other.y, other.height, other.text, false)),
+            ...button(y, y > 600 ? 0 : 40, 'Save', y > 600, viewId),
+          ],
+        };
+      };
+      const h = harness({ platform: 'android', settle: false, transition: 0 });
+      h.fake.respond('snapshot', () => screenAt(pans(h).length === 0 ? 700 : 380));
+      await openHandle(h);
+      const { root } = await h.handle.observe!({}, operation());
+      const control = [...walk(root)].findLast((node) => node.role === 'button');
+      expect(control?.name).toBeUndefined();
+      await h.handle.perform!(control!.ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toHaveLength(1);
+    });
+
+    it.each([
+      { though: 'more of its text came into view first and another one has the name it had', viewId: 7, texts: ['Save', 'Changes'] },
+      { though: 'another one has the same name and view ID', viewId: 0, texts: ['Save'] },
+    ])('scrolls until an Android control is in view though $though', async ({ viewId, texts }) => {
+      const button = (view: number, y: number, ...shown: readonly string[]) => [
+        { depth: 2, role: 'android.widget.Button', viewId: view, rect: { x: 0, y, width: 390, height: 40 } },
+        ...shown.map((label) => ({ depth: 3, role: 'android.widget.TextView', label, rect: { x: 0, y, width: 390, height: 20 } })),
+      ];
+      const h = harness({ platform: 'android', settle: false, transition: 0 });
+      h.fake.respond('snapshot', () => {
+        const drags = pans(h).length;
+        return {
+          ...LIST_SNAPSHOT,
+          nodes: [
+            { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
+            { depth: 1, role: 'android.widget.ScrollView', hiddenAbove: true, hiddenBelow: true, rect: { x: 0, y: 100, width: 390, height: 600 } },
+            ...button(0, 400 - 10 * drags, 'Save'),
+            ...(drags === 0 ? button(viewId, 720, 'Save') : button(viewId, drags > 1 ? 380 : 710, ...texts)),
+          ],
+        };
+      });
+      await openHandle(h);
+      const { root } = await h.handle.observe!({}, operation());
+      const control = [...walk(root)].findLast((node) => node.role === 'button');
+      await h.handle.perform!(control!.ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toHaveLength(2);
+    });
+
+    it('tells the driver what is in an Android control that has no label and no test ID of its own, which tells it from one that looks the same', async () => {
+      const button = (y: number, text: string, identifier?: string) => [
+        { depth: 1, role: 'android.widget.Button', ...(identifier === undefined ? {} : { identifier }), rect: { x: 0, y, width: 390, height: 40 } },
+        { depth: 2, role: 'android.widget.TextView', label: text, rect: { x: 0, y, width: 390, height: 40 } },
+        { depth: 2, role: 'android.widget.TextView', label: 'Hidden', invisible: true, rect: { x: 0, y, width: 390, height: 40 } },
+      ];
+      const h = harness({ platform: 'android', settle: false, transition: 0 });
+      h.fake.respond('snapshot', () => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
+          ...button(200, 'Save'), ...button(300, 'Discard'), ...button(400, 'Send', 'send'),
+        ],
+      }));
+      await openHandle(h);
+      for (const name of ['Discard', 'Send']) await h.handle.perform!((await observed(h, name)).ref, { kind: 'tap' }, operation());
+      const targets = h.fake.of('tap').map((tap) => (tap as { readonly target: object }).target);
+      expect(targets).toEqual([expect.objectContaining({ content: ['Discard'] }), expect.not.objectContaining({ content: expect.anything() })]);
+    });
+
     it('does not drag a node inside its scroll container (a row flush with an edge included) or a node outside any container', async () => {
       const h = await listHarness();
       for (const name of ['Row 9', 'Row 5', 'Row 1', 'Row 12', 'Continue']) {
@@ -1700,6 +1947,93 @@ describe('deterministic actions', () => {
       expect(drags.every(({ from, to }) => Math.sign(to.y - from.y) === Math.sign(dy))).toBe(true);
     });
 
+    const scrollMatch = async (h: Awaited<ReturnType<typeof listHarness>>, expression: LocatorExpression) => {
+      const [node] = await h.handle.locate!(expression, operation());
+      return h.handle.perform!(node!.ref, { kind: 'scrollIntoView' }, operation());
+    };
+
+    const labelled = (value: string, scope?: LocatorExpression): LocatorExpression => ({
+      kind: 'query', query: { kind: 'text', value: { kind: 'string', value, exact: true } }, ...(scope === undefined ? {} : { scope }),
+    });
+
+    it('scrolls to an Android row under the keyboard while rows that look like it come in and leave', async () => {
+      const h = harness({ platform: 'android', settle: false, transition: 0 });
+      const offset = () => 20 + (pans(h) as { readonly from: { readonly y: number }; readonly to: { readonly y: number } }[]).reduce((sum, { from, to }) => sum + from.y - to.y, 0);
+      const topOf = (row: number) => 100 + row * 60 - offset();
+      h.fake.respond('snapshot', () => ({
+        ...LIST_SNAPSHOT,
+        keyboard: { state: 'visible', frame: { x: 0, y: 500, width: 390, height: 344 } },
+        nodes: [
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
+          { depth: 1, role: 'android.widget.ScrollView', hiddenAbove: true, hiddenBelow: true, rect: { x: 0, y: 100, width: 390, height: 600 } },
+          ...Array.from({ length: 30 }, (_, row) => ({ depth: 2, role: 'android.widget.Button', label: 'Remove', viewId: row + 1, rect: { x: 0, y: topOf(row), width: 390, height: 60 } }))
+            .filter(({ rect }) => rect.y > 40 && rect.y < 700),
+        ],
+      }));
+      await openHandle(h);
+      await scrollMatch(h, { kind: 'index', source: labelled('Remove'), index: 8 });
+      expect(topOf(8)).toBeGreaterThanOrEqual(100);
+      expect(topOf(8)).toBeLessThanOrEqual(440);
+    });
+
+    it.each([
+      { it: 'fails when the target stays under the keyboard at the end of its list, though look-alikes are in view', products: 4, scrolled: 55, code: 'NOT_ACTIONABLE' },
+      { it: 'finds the target by its locator once the drag changed how many look-alikes there are', products: 5, scrolled: 300, code: undefined },
+    ])('$it', async ({ products, scrolled, code }) => {
+      const shop = (shift: number) => ({
+        ...LIST_SNAPSHOT,
+        keyboard: { state: 'visible', frame: { x: 0, y: 500, width: 390, height: 344 } },
+        nodes: [
+          LIST_SNAPSHOT.nodes[0],
+          { depth: 1, role: 'ScrollView', rect: { x: 0, y: 100, width: 390, height: 600 } },
+          ...Array.from({ length: products }, (_, n) => ({ id: n + 1, y: 100 + n * 150 - shift })).filter(({ y }) => y > 60 && y < 700).flatMap(({ id, y }) => [
+            { depth: 2, role: 'other', identifier: `product-${id}`, rect: { x: 0, y, width: 390, height: 140 } },
+            { depth: 3, role: 'button', label: 'Add', rect: { x: 300, y: y + 10, width: 80, height: 30 } },
+          ]),
+        ],
+      });
+      const h = await listHarness(shop(0));
+      h.fake.respond('snapshot', () => shop(pans(h).length === 0 ? 0 : scrolled));
+      const outcome = await scrollMatch(h, labelled('Add', testIdQuery('product-4'))).then(() => undefined, (error: EngineError) => error.code);
+      expect(outcome).toBe(code);
+    });
+
+    it.each([
+      { it: 'locator stops matching once it is in view', selector: 'id=save hittable=false', label: 'Save' },
+      { it: 'locator matches another control once it is in view', selector: 'text=Save hittable=false', label: 'Save' },
+      { it: 'label changes once it is in view', selector: 'id=save', label: 'Save all' },
+    ])('scrolls to a control whose $it', async ({ selector, label }) => {
+      const form = (scrolled: number) => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          ...LIST_SNAPSHOT.nodes.slice(0, 2),
+          ...[{ identifier: 'save-draft', y: 300 - scrolled }, { identifier: 'save', y: 720 - scrolled }].map(({ identifier, y }) => (
+            { depth: 2, role: 'button', identifier, label: scrolled === 0 ? 'Save' : label, hittable: y > 100 && y < 700, rect: { x: 0, y, width: 390, height: 40 } })),
+        ],
+      });
+      const h = await listHarness(form(0));
+      h.fake.respond('snapshot', () => form(pans(h).length === 0 ? 0 : 340));
+      await scrollMatch(h, { kind: 'custom', type: 'selector', value: selector });
+      expect(pans(h)).toHaveLength(1);
+    });
+
+    it('does not take a row of the list beside it for the target that scrolled away', async () => {
+      const lists = (...tops: readonly number[]) => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          LIST_SNAPSHOT.nodes[0],
+          ...[0, 195].flatMap((x) => [
+            { depth: 1, role: 'ScrollView', identifier: x === 0 ? 'left' : 'right', rect: { x, y: 100, width: 195, height: 600 } },
+            ...(x === 0 ? [300] : tops).map((y) => ({ depth: 2, role: 'button', label: 'Add', rect: { x, y, width: 195, height: 40 } })),
+          ]),
+        ],
+      });
+      const h = await listHarness(lists(680));
+      h.fake.respond('snapshot', () => (pans(h).length === 0 ? lists(680) : lists()));
+      await expect(scrollMatch(h, labelled('Add', testIdQuery('right')))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(pans(h)).toHaveLength(1);
+    });
+
     it('drags every part of a move longer than one drag', async () => {
       const h = await listHarness();
       await h.handle.perform!((await observed(h, 'Card')).ref, { kind: 'scrollIntoView' }, operation());
@@ -1723,6 +2057,70 @@ describe('deterministic actions', () => {
         await h.handle.perform!((await observed(h, name)).ref, { kind: 'scrollIntoView' }, operation());
       }
       expect(pans(h)).toEqual([]);
+    });
+
+    const bar = { role: 'ScrollView', rect: { x: 20, y: 60, width: 200, height: 80 }, scrollable: true, overflows: true };
+
+    it('leaves visible buttons hanging outside an overflowing bar in place', async () => {
+      const h = await listHarness({
+        ...LIST_SNAPSHOT,
+        keyboard: { state: 'visible', frame: { x: 230, y: 500, width: 160, height: 250 } },
+        nodes: [
+          SETTINGS_NODES[0]!,
+          { depth: 1, ...bar },
+          { depth: 2, role: 'button', label: 'Below', rect: { x: 30, y: 180, width: 160, height: 40 } },
+          { depth: 2, role: 'button', label: 'Disabled', enabled: false, rect: { x: 30, y: 240, width: 160, height: 40 } },
+          { depth: 2, role: 'button', label: 'Beside keyboard', rect: { x: 30, y: 540, width: 160, height: 40 } },
+          { depth: 2, role: 'button', label: 'Right', enabled: false, rect: { x: 240, y: 80, width: 120, height: 40 } },
+        ],
+      });
+      for (const name of ['Below', 'Disabled', 'Beside keyboard', 'Right']) {
+        await h.handle.perform!((await observed(h, name)).ref, { kind: 'scrollIntoView' }, operation());
+      }
+      expect(pans(h)).toEqual([]);
+    });
+
+    it('drags the outer list only for clipped buttons hanging outside an overflowing bar', async () => {
+      const h = await listHarness({
+        ...LIST_SNAPSHOT,
+        keyboard: { state: 'visible', frame: { x: 230, y: 500, width: 160, height: 250 } },
+        nodes: [
+          SETTINGS_NODES[0]!,
+          { depth: 1, role: 'ScrollView', rect: SCROLLER_RECT, hiddenAbove: true },
+          { depth: 2, ...bar },
+          { depth: 3, role: 'button', label: 'Inside', rect: { x: 30, y: 80, width: 160, height: 40 } },
+          { depth: 3, role: 'button', label: 'Beside keyboard', rect: { x: 30, y: 540, width: 160, height: 40 } },
+          { depth: 3, role: 'button', label: 'Clipped', rect: { x: 30, y: 820, width: 160, height: 40 } },
+          { depth: 3, role: 'button', label: 'Right', rect: { x: 360, y: 90, width: 50, height: 40 } },
+        ],
+      });
+      await h.handle.perform!((await observed(h, 'Inside')).ref, { kind: 'scrollIntoView' }, operation());
+      await h.handle.perform!((await observed(h, 'Beside keyboard')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toEqual([]);
+      await h.handle.perform!((await observed(h, 'Clipped')).ref, { kind: 'scrollIntoView' }, operation());
+      await h.handle.perform!((await observed(h, 'Right')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toMatchObject([{ from: { x: 115, y: 653 } }, { from: { x: 292.5, y: 290 } }]);
+    });
+
+    it('finishes when dragging an overflowing scroller brings its hanging button onto the screen', async () => {
+      let revealed = false;
+      const h = harness({ settle: false, transition: 0 });
+      h.fake.respond('snapshot', () => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          SETTINGS_NODES[0]!,
+          { depth: 1, role: 'ScrollView', rect: { x: 20, y: 680, width: 200, height: 60 }, scrollable: true, overflows: true, hiddenBelow: !revealed },
+          { depth: 2, role: 'button', label: 'Hanging', rect: { x: 30, y: revealed ? 743 : 823, width: 160, height: 40 } },
+        ],
+      }));
+      h.fake.respond('swipe', () => {
+        revealed = true;
+        return {};
+      });
+      await openHandle(h);
+      await h.handle.perform!((await observed(h, 'Hanging')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(revealed).toBe(true);
+      expect(pans(h)).toHaveLength(2);
     });
 
     it('drags a card whose middle is past the side of its scroll container to the middle, and stops when that hardly moves it', async () => {

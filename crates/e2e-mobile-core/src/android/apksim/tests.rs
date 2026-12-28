@@ -138,7 +138,7 @@ fn texts(snapshot: &RawSnapshot) -> String {
     serde_json::to_string(&snapshot.nodes).unwrap()
 }
 
-const WHOLE: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None };
+const WHOLE: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None, for_screenshot: None };
 
 #[test]
 fn an_answer_is_read_whole_however_it_is_cut() {
@@ -240,7 +240,8 @@ fn an_engine_that_takes_no_connection_holds_no_call() {
     assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
     let control = instance.control();
     // Each leaves a connection behind that nobody takes, until the queue is full and the command does not go out.
-    let full = (0..50).map(|_| control.act("back", &call(50)).unwrap_err()).find(|failure| !failure.delivered).unwrap();
+    let budget = if cfg!(target_os = "linux") { 50 } else { 1_000 };
+    let full = (0..50).map(|_| control.act("back", &call(budget)).unwrap_err()).find(|failure| !failure.delivered).unwrap();
     assert_eq!(full.code, if cfg!(target_os = "linux") { DriverErrorCode::Timeout } else { DriverErrorCode::AppNotOpen });
     assert_eq!(control.answers(&call(60_000)), Ok(false));
     // macOS does not tell a full queue from no engine at all.
@@ -418,7 +419,7 @@ fn a_field_after_a_compose_button_is_still_found_in_the_tree() {
 }
 
 #[test]
-fn a_compose_switch_has_its_role_and_other_controls_keep_theirs() {
+fn a_compose_switch_and_tab_have_their_role_and_other_controls_keep_theirs() {
     let element = |id: i64, class: &str, checked: Option<bool>, children: Vec<Value>| {
         let mut element = json!({ "class": class, "virtualId": id, "bounds": [0, 0, 100, 100], "shown": true, "enabled": true, "children": children });
         if let Some(checked) = checked {
@@ -427,6 +428,11 @@ fn a_compose_switch_has_its_role_and_other_controls_keep_theirs() {
         element
     };
     let named = |id: i64, class: &str, checked| element(id, "android.view.View", checked, vec![element(id + 1_000_000_000, class, None, vec![])]);
+    let tab = |id: i64, how: &str| {
+        let mut tab = named(id, "android.view.View", None);
+        tab[how] = true.into();
+        tab
+    };
     let root = element(
         1,
         "android.view.ViewGroup",
@@ -436,6 +442,8 @@ fn a_compose_switch_has_its_role_and_other_controls_keep_theirs() {
             named(3, "android.widget.CheckBox", Some(false)),
             named(4, "android.view.View", None),
             element(5, "android.view.View", Some(true), vec![element(6, "android.view.View", None, vec![])]),
+            tab(7, "clickable"),
+            tab(8, "selected"),
         ],
     );
     let screen = json!({ "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 0 });
@@ -443,7 +451,8 @@ fn a_compose_switch_has_its_role_and_other_controls_keep_theirs() {
     let views = read(dump.to_string().as_bytes(), Limits::default(), &call(5000)).unwrap();
     let roles: Vec<_> = views.tree.windows[0].nodes[1..].iter().map(|node| (node.class.as_deref().unwrap(), node.role_description.as_deref())).collect();
     const VIEW: (&str, Option<&str>) = ("android.view.View", None);
-    assert_eq!(roles, [("android.view.View", Some("Switch")), ("android.widget.CheckBox", None), VIEW, VIEW, VIEW, VIEW]);
+    const TAB: (&str, Option<&str>) = ("android.view.View", Some("Tab"));
+    assert_eq!(roles, [("android.view.View", Some("Switch")), ("android.widget.CheckBox", None), VIEW, VIEW, VIEW, VIEW, TAB, TAB]);
 }
 
 #[test]

@@ -377,13 +377,13 @@ export class NativeMobileSurface {
     return this.apps.reset(operation);
   }
 
-  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<Capture> {
+  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget, forScreenshot = false): Promise<Capture> {
     const { rest } = this;
     const sameHandle = this.apps.sameHandle();
     if (signal.aborted) throw cancelled('snapshot cancelled');
     const startedAt = Date.now();
     const { action } = rest;
-    const raw = await this.link.timed('snapshot', runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly }, call)), signal, this.link.where));
+    const raw = await this.link.timed('snapshot', runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly, ...(forScreenshot ? { forScreenshot } : {}) }, call)), signal, this.link.where));
     sameHandle();
     if (!(raw.viewport.width > 0) || !(raw.viewport.height > 0)) {
       throw new EngineError('ENGINE_FAILURE', 'the device reported no screen size, so nothing on it can be placed', { retryable: false });
@@ -399,8 +399,8 @@ export class NativeMobileSurface {
     };
   }
 
-  private async readScreen(operation: Operation, input: InputBudget, interactiveOnly = false): Promise<Screen> {
-    return this.project(await this.snapshot(operation.signal, interactiveOnly, input));
+  private async readScreen(operation: Operation, input: InputBudget, interactiveOnly = false, forScreenshot = false): Promise<Screen> {
+    return this.project(await this.snapshot(operation.signal, interactiveOnly, input, forScreenshot));
   }
 
   private async checkKeyboard(operation: Operation, input: InputBudget): Promise<Screen> {
@@ -436,17 +436,14 @@ export class NativeMobileSurface {
   async observe(operation: EngineCall, options: EngineObserveOptions | undefined, budget: InputBudget): Promise<EngineSnapshot> {
     this.apps.requireApp();
     if (options?.pixels === true && options.fullPage === true) throw unsupported('a device observation captures the screen; there is no page beyond it to capture');
-    const read = (): Promise<Screen> => this.readScreen(operation, budget, this.settings.interactiveSnapshots);
-    const first = await read();
-    const pixels = options?.pixels === true ? await this.screenshots.pixels(first, read, options.comparable === true, operation, budget) : undefined;
-    const screen = pixels?.screen ?? first;
+    const screen = await this.readScreen(operation, budget, this.settings.interactiveSnapshots);
+    const pixels = options?.pixels === true ? await this.screenshots.pixels(screen, options.comparable === true, operation, budget) : undefined;
     this.generation = new Map(screen.index.map((entry) => [entry.id, bindNode(entry, screen)]));
     const { state } = screen.capture.raw.keyboard;
     return {
       ...this.describeScreen(screen),
       ...(state === 'unknown' ? {} : { keyboardVisible: state === 'visible' }),
-      ...(pixels?.pixels === undefined ? {} : { pixels: pixels.pixels }),
-      ...(pixels === undefined ? {} : { maskedRegionCount: pixels.masked }),
+      ...(pixels === undefined ? {} : { pixels }),
     };
   }
 
@@ -573,6 +570,6 @@ export class NativeMobileSurface {
   async screenshot(options: EngineScreenshotOptions, operation: EngineCall, budget: InputBudget): Promise<Blob> {
     this.apps.requireApp();
     rejectPartialScreenshot(options);
-    return this.screenshots.image(() => this.readScreen(operation, budget), operation, budget);
+    return this.screenshots.image(operation, budget);
   }
 }

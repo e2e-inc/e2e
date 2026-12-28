@@ -124,6 +124,46 @@ pub fn fold_roles(mut tree: Tree) -> Tree {
     tree
 }
 
+/// Hides the drawings of react-native-svg that are in a faded view. They call themselves visible for where they are, whatever
+/// the opacity of the views around them, unlike every view that leaves this to Android.
+pub fn hide_faded_drawings(mut tree: Tree) -> Tree {
+    for window in &mut tree.windows {
+        let mut faded: Vec<bool> = Vec::with_capacity(window.nodes.len());
+        let parents = parents(&window.nodes);
+        for (node, parent) in window.nodes.iter_mut().zip(parents) {
+            let Bounds { left, top, right, bottom } = node.bounds;
+            let in_faded = parent.is_some_and(|parent| faded[parent]);
+            let is_drawing = node.class.as_deref().is_some_and(|class| class.starts_with("com.horcrux.svg."));
+            // One without a size, as the group of a drawing has none, says nothing of what is in it.
+            let says_nothing = is_drawing || !node.has(bits::VISIBLE) && (left >= right || top >= bottom);
+            faded.push(if says_nothing { in_faded } else { !node.has(bits::VISIBLE) });
+            if is_drawing && in_faded {
+                node.bits &= !bits::VISIBLE;
+            }
+        }
+    }
+    tree
+}
+
+/// Which nodes the user sees something of, or would without the keyboard. The others are the pages beside the one that shows,
+/// the screens behind it, and the second copy of a label that an app fades in. The root of a window always counts.
+fn seen(nodes: &[RawNode], keyboard: &KeyboardInfo) -> Vec<bool> {
+    let is_under_keyboard = |node: &RawNode| matches!(keyboard, KeyboardInfo::Visible { frame } if frame.overlaps(&node.rect));
+    // How deep the seen node after this one is. It is in this one if it is deeper.
+    let mut next = 0;
+    let mut seen: Vec<bool> = nodes
+        .iter()
+        .rev()
+        .map(|node| {
+            let seen = !node.invisible || node.depth == 0 || next > node.depth || is_under_keyboard(node);
+            next = if seen { node.depth } else { next };
+            seen
+        })
+        .collect();
+    seen.reverse();
+    seen
+}
+
 /// Whether a node is there only to name the role of its parent, by a class or, as for a switch and a tab, in words. A scroll
 /// container or a neighbour cuts the box of the control and not the one of the child.
 /// A tab that is selected takes no click.
@@ -138,14 +178,27 @@ fn names_role(nodes: &[Node], at: usize, parent: usize) -> bool {
         && (class.is_some_and(|class| COMPOSE_ROLES.contains(&class)) || class == Some(PLAIN_VIEW) && node.role_description.is_some())
         && nodes.get(at + 1).is_none_or(|next| next.depth <= node.depth)
         && node.has(bits::VISIBLE)
-        && !node.has(acts | bits::EDITABLE | bits::PARTIAL)
-        && [&node.text, &node.description, &node.resource_id].iter().all(|text| text.as_deref().unwrap_or_default().is_empty())
+        && !node.has(acts | bits::PARTIAL | bits::SELECTED | bits::CHECKED | bits::HEADING | bits::EDITABLE)
+        && [&node.text, &node.description, &node.resource_id, &node.state, &node.hint].iter().all(|text| text.as_deref().unwrap_or_default().is_empty())
         && inner.left.max(outer.left) < inner.right.min(outer.right)
         && inner.top.max(outer.top) < inner.bottom.min(outer.bottom)
 }
 
+/// The nodes of a snapshot, which are the ones the user sees something of.
+pub fn shown_nodes(tree: &Tree, geometry: &Geometry) -> Vec<RawNode> {
+    shown(tree, geometry).map(|(node, _)| node).collect()
+}
+
+/// The nodes the user sees something of, each with what the server said of it.
+fn shown<'a>(tree: &'a Tree, geometry: &Geometry) -> impl Iterator<Item = (RawNode, &'a Node)> {
+    let nodes = nodes(tree, geometry);
+    let seen = seen(&nodes, &keyboard(tree, geometry));
+    let sources = back_to_front(tree).into_iter().flat_map(|window| &window.nodes);
+    nodes.into_iter().zip(sources).zip(seen).filter_map(|(node, seen)| seen.then_some(node))
+}
+
 /// The nodes of every window, the app's first and the ones in front of it after it, and which of them a tap reaches.
-pub fn nodes(tree: &Tree, geometry: &Geometry) -> Vec<RawNode> {
+fn nodes(tree: &Tree, geometry: &Geometry) -> Vec<RawNode> {
     let app = app_of(&tree.windows);
     let mut nodes = Vec::with_capacity(tree.windows.iter().map(|window| window.nodes.len()).sum());
     for window in back_to_front(tree) {
@@ -200,6 +253,7 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         scrollable: node.has(bits::SCROLLABLE),
         hidden_above: node.has(bits::MORE_ABOVE),
         hidden_below: node.has(bits::MORE_BELOW),
+        touchable: Some(takes_touches(node)),
         invisible: !node.has(bits::VISIBLE),
         actions: node.actions.clone(),
         view_id: Some(node.view),
@@ -245,17 +299,16 @@ pub enum Gap {
 
 pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_names: &HashMap<String, Option<String>>, capture_ms: f64) -> RawSnapshot {
     let app = app_of(&tree.windows);
-    let mut nodes = nodes(tree, geometry);
+    let mut nodes = if params.interactive_only { interactive(shown(tree, geometry)) } else { shown_nodes(tree, geometry) };
+    (0..).zip(&mut nodes).for_each(|(index, node)| node.index = index);
     let is_whole = tree.windows.iter().any(holds_content) && gaps(tree).is_empty();
     let mut warnings: Vec<String> = unanswered(tree).map(str::to_owned).into_iter().collect();
     if tree.content_hidden {
         warnings.push("a window on the screen forbids captures (FLAG_SECURE), so a screenshot shows it black".to_owned());
     }
-    if params.interactive_only {
-        nodes = interactive(nodes, tree);
-    }
     RawSnapshot {
         nodes,
+        hidden_secure: None,
         viewport: geometry.viewport(),
         scale: geometry.scale(),
         unit: geometry.unit(),
@@ -315,6 +368,10 @@ fn center(Bounds { left, top, right, bottom }: &Bounds) -> (i32, i32) {
     (left + (right - left) / 2, top + (bottom - top) / 2)
 }
 
+fn takes_touches(node: &Node) -> bool {
+    node.has(bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE)
+}
+
 /// What takes the touches meant for the views of a window: other windows, and views of its own.
 struct Front<'a> {
     nodes: &'a [Node],
@@ -326,11 +383,10 @@ struct Front<'a> {
 impl<'a> Front<'a> {
     fn of(tree: &'a Tree, window: &'a Window, counts: fn(&Window) -> bool) -> Self {
         let nodes = &window.nodes;
-        let takes_touches = |node: &Node| node.has(bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE) && node.has(bits::VISIBLE);
         Self {
             nodes,
             parents: parents(nodes),
-            touched: (0..nodes.len()).filter(|at| takes_touches(&nodes[*at])).collect(),
+            touched: (0..nodes.len()).filter(|at| takes_touches(&nodes[*at]) && nodes[*at].has(bits::VISIBLE)).collect(),
             above: tree.windows.iter().filter(|other| other.layer > window.layer && counts(other)).collect(),
         }
     }
@@ -379,24 +435,42 @@ fn is_drawn_over(a: usize, b: usize, nodes: &[Node], parents: &[Option<usize>]) 
     nodes[a].drawing_order > nodes[b].drawing_order
 }
 
-/// Keeps what a user can act on, each under the nearest ancestor that was kept.
-fn interactive(nodes: Vec<RawNode>, tree: &Tree) -> Vec<RawNode> {
-    let acts = bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE | bits::CHECKABLE | bits::SCROLLABLE | bits::FOCUSABLE;
-    let sources = back_to_front(tree).into_iter().flat_map(|window| &window.nodes);
+/// Whether the engine names a node by what is in it, which are the roles in its `NAMED_BY_CONTENT`.
+fn is_named_by_content(node: &RawNode) -> bool {
+    const CONTROLS: [&str; 8] = ["Button", "CheckBox", "Switch", "SwitchCompat", "SwitchMaterial", "Spinner", "TabView", "BottomNavigationItemView"];
+    const IN_WORDS: [&str; 7] = ["checkbox", "combo box", "link", "menu item", "radio button", "switch", "tab"];
+    let is_empty = |text: &Option<String>| text.as_deref().unwrap_or_default().is_empty();
+    let words = node.role_description.as_deref().unwrap_or_default();
+    is_empty(&node.label)
+        && is_empty(&node.content_description)
+        && (IN_WORDS.iter().any(|role| words.eq_ignore_ascii_case(role)) || CONTROLS.iter().any(|control| node.role.ends_with(control)))
+}
+
+/// Keeps what a user can act on, each under the nearest ancestor that was kept, and what is shown in a control named by it.
+fn interactive<'a>(nodes: impl Iterator<Item = (RawNode, &'a Node)>) -> Vec<RawNode> {
+    let acts = bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE | bits::CHECKABLE | bits::SCROLLABLE | bits::FOCUSABLE | bits::SELECTED;
     let mut kept: Vec<RawNode> = Vec::new();
     // The depths, before and after, of the kept ancestors.
     let mut path: Vec<(u32, u32)> = Vec::new();
-    for (mut node, source) in nodes.into_iter().zip(sources) {
+    // The depth of the control whose content is kept.
+    let mut named: Option<u32> = None;
+    // The depth of a hidden part of that control, which gives nothing to the name.
+    let mut hidden: Option<u32> = None;
+    for (mut node, source) in nodes {
+        named = named.filter(|depth| *depth < node.depth);
+        hidden = hidden.filter(|depth| *depth < node.depth).or_else(|| (named.is_some() && node.invisible).then_some(node.depth));
         while path.last().is_some_and(|(depth, _)| *depth >= node.depth) {
             path.pop();
         }
-        if !source.has(acts) && source.actions.is_empty() {
+        if (named.is_none() || hidden.is_some()) && !source.has(acts) && source.actions.is_empty() {
             continue;
+        }
+        if named.is_none() && is_named_by_content(&node) {
+            named = Some(node.depth);
         }
         let depth = path.last().map_or(0, |(_, depth)| depth + 1);
         path.push((node.depth, depth));
         node.depth = depth;
-        node.index = kept.len() as u32;
         kept.push(node);
     }
     kept

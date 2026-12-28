@@ -580,7 +580,7 @@ impl Session {
 }
 
 /// A snapshot with nothing left out.
-const WHOLE: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None };
+const WHOLE: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None, for_screenshot: None };
 
 /// The text field at a point: the innermost, or the one with the focus around it.
 fn field_at(screen: &RawSnapshot, point: Point) -> Option<usize> {
@@ -1079,6 +1079,7 @@ impl MobileSession for Session {
             rect: buttons[chosen].rect,
             parent: None,
             secure: false,
+            content: None,
         };
         let shown = alert_text(&screen);
         // An alert grows as it appears, and a tap on its first frame misses the button.
