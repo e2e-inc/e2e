@@ -334,6 +334,9 @@ impl RawNode {
 #[serde(rename_all = "camelCase")]
 pub struct RawSnapshot {
     pub nodes: Vec<RawNode>,
+    /// Where the secure fields are that `nodes` leaves out as hidden. A screenshot can still show one, so it is masked there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_secure: Option<Vec<Rect>>,
     pub viewport: ViewportSize,
     /// Screenshot pixels per unit of `rect`.
     pub scale: f64,

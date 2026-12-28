@@ -567,6 +567,7 @@ impl State {
         self.seen = params.max_children.is_none().then_some(LastLook { look, at, frames });
         Ok(RawSnapshot {
             nodes: tree.nodes,
+            hidden_secure: None,
             viewport,
             scale: self.scale,
             unit: CoordinateUnit::Pt,

@@ -609,6 +609,19 @@ describe('Android coordinates', () => {
     }
   });
 
+  it('masks a secure field that the tree leaves out as hidden', async () => {
+    const h = harness({ platform: 'android' });
+    screenshotOf(h, 1080, 2400, 2.625);
+    await openHandle(h);
+    const hiddenSecure = [dp({ x: 0, y: 2100, width: 1080, height: 150 }, 2.625)];
+    h.fake.respond('snapshot', () => ({ ...screen(1080, 2400, 2.625, []), hiddenSecure }));
+
+    const shot = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
+
+    expect(pixelAt(shot, 540, 2175)).toEqual([0, 0, 0]);
+    expect(pixelAt(shot, 540, 2090)).toEqual([255, 255, 255]);
+  });
+
   it('reads a landscape screenshot at the display density when the window beside a side navigation bar is narrower than the image', async () => {
     const h = harness({ platform: 'android' });
     screenshotOf(h, 2400, 1080, 2.625);

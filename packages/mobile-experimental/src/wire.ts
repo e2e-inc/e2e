@@ -172,7 +172,11 @@ bundleId?: string, appName?: string,
  */
 onKeyboard: boolean, };
 
-export type RawSnapshot = { nodes: Array<RawNode>, viewport: ViewportSize,
+export type RawSnapshot = { nodes: Array<RawNode>,
+/**
+ * Where the secure fields are that `nodes` leaves out as hidden. A screenshot can still show one, so it is masked there.
+ */
+hiddenSecure?: Array<Rect>, viewport: ViewportSize,
 /**
  * Screenshot pixels per unit of `rect`.
  */
