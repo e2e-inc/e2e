@@ -246,7 +246,7 @@ export class SurfaceApps {
       sameHandle();
       if (signal.aborted) throw cancelled(`${label} cancelled`);
       try {
-        const read = { signal, timeoutMs: until.remaining() };
+        const read = boundedCall({ signal, timeoutMs: until.remaining() });
         const { raw } = await this.host.readInteractive(read, this.host.rest.inputBudget(label, read));
         instead = await this.inFrontInstead(app, raw, read);
         sameHandle();

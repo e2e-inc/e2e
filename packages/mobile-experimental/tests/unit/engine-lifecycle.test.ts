@@ -783,16 +783,28 @@ describe('lifecycle', () => {
     vi.useFakeTimers();
     const h = harness({ launchArguments: ['-Mode', 'audit'] });
     let front: { bundleId: string } | null = null;
-    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: ' ', appBundleId: 'com.apple.springboard' }));
-    h.fake.respond('foregroundApp', () => front);
+    let readMs = 1_000;
+    h.fake.respond('snapshot', () => {
+      vi.setSystemTime(Date.now() + readMs);
+      return { ...SETTINGS_SNAPSHOT, appName: ' ', appBundleId: 'com.apple.springboard' };
+    });
+    const pastTimeout: number[] = [];
+    let endsAt = Infinity;
+    h.fake.respond('foregroundApp', (_args, call) => {
+      pastTimeout.push(Math.max(0, Date.now() + call.timeoutMs - endsAt));
+      return front;
+    });
     await h.start();
     await h.open();
-    const rejected = expect(h.handle.openApp!(undefined, operation())).rejects.toMatchObject({
+    endsAt = Date.now() + 10_000;
+    const rejected = expect(h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 })).rejects.toMatchObject({
       code: 'INVALID_STATE',
       message: expect.stringContaining('the home screen is in front now'),
     });
     await vi.advanceTimersByTimeAsync(5_000);
     await rejected;
+    expect(pastTimeout[0], 'the slow screen read uses up the same timeout').toBe(0);
+    readMs = 0;
 
     const reopened = h.handle.openApp!(undefined, operation());
     await vi.advanceTimersByTimeAsync(500);
