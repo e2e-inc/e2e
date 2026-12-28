@@ -187,11 +187,14 @@ describe('debugging pipe', () => {
     transport.close();
   });
 
-  it('closes the connection on a JSON frame that does not parse', async () => {
+  it.each([
+    ['does not parse', '{"id":1,"result"\0'],
+    ['has an error message that cannot become a string', '{"id":1,"error":{"message":{"toString":1}}}\0'],
+  ])('closes the connection on a JSON frame that %s', async (_, frame) => {
     const input = new PassThrough();
     const connection = new Connection(pipeTransport(input, new PassThrough(), 'json'));
     const pending = connection.root.send('Browser.getVersion');
-    input.write('{"id":1,"result"\0');
+    input.write(frame);
     await expect(pending).rejects.toThrow('connection closed');
     expect(connection.isClosed()).toBe(true);
   });
