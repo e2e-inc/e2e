@@ -115,27 +115,19 @@ describe('lifecycle', () => {
     expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', relaunch: true });
   });
 
-  it('screen.navigate() starts the app before its first link on a device that refuses launch arguments with a link', async () => {
-    const h = harness({ platform: 'android', bundleId: 'com.example.app', launchArguments: { audit: true } });
-    h.fake.respond('apps.open', (args) => {
-      const { url, launchArgs } = args as { url?: string; launchArgs?: string[] };
-      if (url !== undefined && launchArgs !== undefined) {
-        throw new AppError('INVALID_ARGS', 'apksim intent extras cannot be combined with a link.', { dispatched: 'no' });
-      }
-      return { session: 's', appName: 'com.example.app', appBundleId: 'com.example.app', identifiers: {} };
-    });
+  it('screen.navigate() starts an app that has launch arguments before it sends the first link', async () => {
+    const h = harness({ launchArguments: ['--fresh'] });
     await h.start();
     const handle = await h.open();
     await handle.navigate!({ url: 'myapp://orders/42' }, { ...operation(), origin: 'test' });
-    const launch = { snapshot: false, app: 'com.example.app', platform: 'android' };
-    expect(h.fake.calls.filter((call) => call.method === 'apps.open').map((call) => call.args).slice(1)).toEqual([
-      { ...launch, relaunch: true, launchArgs: ['--ez', 'audit', 'true'] },
-      { ...launch, url: 'myapp://orders/42' },
+    expect(h.fake.calls.filter((call) => call.method === 'apps.open').map((call) => call.args)).toEqual([
+      { snapshot: false, app: 'Settings', platform: 'ios', relaunch: true, launchArgs: ['--fresh'] },
+      { snapshot: false, app: 'Settings', platform: 'ios', url: 'myapp://orders/42' },
     ]);
   });
 
-  it('screen.navigate() starts a closed pinned app with its first link, launch arguments, and permissions, then delivers links to it as it runs', async () => {
-    const h = harness({ launchArguments: ['--fresh'], permissions: { camera: 'grant' } });
+  it('screen.navigate() starts a closed pinned app with its first link and permissions, then delivers links to it as it runs', async () => {
+    const h = harness({ permissions: { camera: 'grant' } });
     await h.start();
     const handle = await h.open();
     const navigate = (url: string, options?: object) =>
@@ -145,7 +137,7 @@ describe('lifecycle', () => {
     expect(h.fake.methods()).not.toContain('capture.snapshot');
     await navigate('https://example.com/verify');
     expect(h.fake.calls.filter((call) => call.method === 'apps.open').map((call) => call.args)).toEqual([
-      { snapshot: false, app: 'Settings', platform: 'ios', url: 'myapp://orders/42', relaunch: true, launchArgs: ['--fresh'] },
+      { snapshot: false, app: 'Settings', platform: 'ios', url: 'myapp://orders/42', relaunch: true },
       { snapshot: false, app: 'Settings', platform: 'ios', url: 'https://example.com/verify' },
     ]);
     for (const refused of ['file:///etc/passwd', 'intent://scan#Intent;end', 'content://contacts/people/1', 'javascript:alert(1)']) {
