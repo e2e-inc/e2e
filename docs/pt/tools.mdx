@@ -271,7 +271,7 @@ ao modelo como texto puro.
 
 Uma ferramenta somente leitura pode observar a tela com dados sensíveis
 ocultados por meio de `getToolContext`. Este exemplo salva uma captura de tela
-mascarada como evidência no relatório quando há pixels disponíveis:
+como evidência no relatório quando há pixels disponíveis:
 
 ```ts
 import { defineTool, getToolContext } from 'e2e/agent';
@@ -298,8 +298,8 @@ const captureEvidence = defineTool(
 ```
 
 - `observe()` retorna um snapshot em texto com dados sensíveis ocultados.
-  `tree: true` adiciona a árvore de nós e `pixels: true` uma captura de tela
-  mascarada, sob as regras do agente embutido.
+  `tree: true` adiciona a árvore de nós e `pixels: true` uma captura de tela,
+  sob as regras do agente embutido.
 - Em uma ferramenta `mutates: true`, `observe()` falha com `POLICY_DENIED`.
   Observe em uma ferramenta somente leitura separada.
 - `attachScreenshot(pixels, label)` adiciona a imagem aos artefatos do passo

@@ -110,10 +110,10 @@ engine: web({
 }),
 ```
 
-O navegador envia `app.headers` apenas em requisições que começam na origem de
-`app.url`, e mantém esses cabeçalhos nos redirecionamentos para qualquer
-origem. Para incluir outra origem, como um host de API atrás da mesma
-proteção, liste-a em `app.credentialOrigins` (veja
+O navegador envia `app.headers` apenas para a origem de `app.url`, e descarta
+esses cabeçalhos quando um redirecionamento sai dela. Para incluir outra origem,
+como um host de API ou o destino de um redirecionamento atrás da mesma proteção,
+liste-a em `app.credentialOrigins` (veja
 [credenciais de requisição](/reference/security#request-credentials)). Para o
 ngrok, use `'ngrok-skip-browser-warning': '1'`. Defina a `appIdentity` do
 alvo para reutilizar as gravações quando as URLs de preview mudarem.

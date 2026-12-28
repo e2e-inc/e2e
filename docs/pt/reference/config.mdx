@@ -342,7 +342,9 @@ failOnSkippedFailure: true, // default: false
 - As falhas dele continuam no relatório, e a CLI as mostra em
   `Skipped After Failure` com qualquer um dos dois valores.
 - Pulos sem falha anterior, novas tentativas bem-sucedidas e diagnósticos da
-  limpeza da engine não acionam essa opção.
+  limpeza da engine não acionam essa opção. Uma nova tentativa serial que nunca
+  chega aos testes, por exemplo porque a sessão dela falhou ao iniciar, não
+  conta contra um membro.
 
 <Note>
 Um pulo depois de um `expect.soft` que falhou não precisa de opção: ele
@@ -1185,8 +1187,8 @@ async put(artifact, { signal }) {
   na primeira vez que você acessa a propriedade. Ele será removido não antes
   de 1º de abril de 2027.
 - `artifact.redaction` é o rótulo do relatório. Um armazenamento que só
-  exporta o que o runner garante retém um artefato `incomplete`: um vídeo ou
-  um download que o runner não reescreveu.
+  exporta o que o runner garante retém um artefato `incomplete`: uma captura
+  de tela, um vídeo ou um download que o runner não reescreveu.
 - `artifact.path` é relativo ao relatório, com separadores `/`, e estável
   entre execuções do mesmo teste. `stepId` é o passo que produziu o artefato,
   quando havia um rodando, e `startedAt` é quando um artefato baseado em tempo,
@@ -1229,7 +1231,7 @@ serial compartilham um diretório.
 
 | Artefato | Quando |
 | --- | --- |
-| Capturas de tela | Uma tentativa que falhou captura uma quando a engine consegue. O `agent.assert` embutido captura uma depois de qualquer um dos vereditos, a menos que `screenshot: false`. `screen.screenshot('label')` captura uma sob demanda, e `locator.screenshot('label')`, uma de um elemento. Elas mascaram só campos seguros. Veja [capturas de tela depois de um preenchimento de segredo](/reference/security#screenshots-after-a-secret-fill). |
+| Capturas de tela | Uma tentativa que falhou captura uma quando a engine consegue. O `agent.assert` embutido captura uma depois de qualquer um dos vereditos, a menos que `screenshot: false`. `screen.screenshot('label')` captura uma sob demanda, e `locator.screenshot('label')`, uma de um elemento. Elas não são mascaradas. Veja [capturas de tela depois de um preenchimento de segredo](/reference/security#screenshots-after-a-secret-fill). |
 | Downloads | Arquivos salvos por `context.waitForDownload`, do tipo `download`, como o app os serviu. [Downloads](/reference/security#downloads) diz quando o runner mascara segredos neles. |
 | Vídeos | Quando um modo de [`video`](#video) grava a tentativa. Vídeos não mascaram nada. Veja [onde a ocultação termina](/reference/security#where-redaction-stops). |
 | Transcrições do agente | Com [`--debug`](/reference/cli#debug-output), uma por passo planejado do agente. |
@@ -1747,7 +1749,7 @@ para ele:
 | `TestFilterCandidate.id` | O `testId` do relatório, e a chave que `exclude` e `relevance` usam. |
 | `TestFilterCandidate.file` | Caminho do arquivo de teste, relativo ao projeto. |
 | `TestFilterCandidate.titlePath` | Os títulos dos describes, depois o título do teste. |
-| `TestFilterCandidate.tags` | As tags da cadeia de describes, depois as do próprio teste. |
+| `TestFilterCandidate.tags` | As tags da cadeia de describes, depois as do próprio teste, com os segredos registrados mascarados. |
 | `TestFilterCandidate.setupFile` | Caminho, relativo ao projeto, do arquivo do teste de preparação que salva a sessão do teste. Ausente quando não há um. |
 | `TestFilterCandidate.setupFiles` | Caminhos, relativos ao projeto, dos arquivos dos testes de preparação que salvam a `session` do teste e cada uma das suas [`sessions`](/reference/test#sessions). Ausente quando não há nenhum. |
 | `TestFilterContext.projectRoot` | Raiz absoluta do projeto, escrita como no disco, assim como `changes.root`. |
@@ -2170,10 +2172,10 @@ await screen.getByLabel('API key').fill(secrets.get('apiKey'));
 - Ela não tem acessor de texto puro e é aceita apenas pelos parâmetros de
   `locator.fill`, `agent.act`, `agent.assert` e `agent.waitFor`.
 - `locator.fill` e `agent.act` resolvem a referência
-  contra o `config.secrets` da execução ativa, mascarando o valor em toda
-  observação e ocultando-o dos logs, dos traces e do relatório. Os parâmetros
-  de `agent.assert` e `agent.waitFor` só verificam se o nome está configurado;
-  os segredos deles nunca são preenchidos.
+  contra o `config.secrets` da execução ativa, mascarando o valor nas
+  observações em texto e ocultando-o dos logs, dos traces e do relatório. Os
+  parâmetros de `agent.assert` e `agent.waitFor` só verificam se o nome está
+  configurado; os segredos deles nunca são preenchidos.
 - Um nome não configurado (incluindo a senha de uma credencial, que é
   `credentials.user(name).password`) lança `SECRET_UNAVAILABLE` quando usado
   em um passo de teste.

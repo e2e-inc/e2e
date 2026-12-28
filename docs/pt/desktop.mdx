@@ -248,7 +248,7 @@ item recebe o nome e o que não funciona sem uma janela.
 | Rolagem | `scrollTo(edge)` não é suportado. Use `scrollUntilVisible` em vez disso. |
 | Estado | `context.storage.clear()` e `screen.back()` ainda não são suportados, nem uma sessão de `test.setup` nem `video: 'on'`. |
 | Não suportado | `getByPlaceholder`, `toBeInViewport`, `toBeEmpty`, `blur`, `longPress`, `dragTo`, `setInputFiles`, `modifiers` em toques e `selectOption({ index })` falham com uma mensagem que diz isso. |
-| Segredos | Campos de senha nunca expõem o valor e aparecem pintados de preto nas capturas de tela. Uma captura de tela que não consegue cobrir um desses campos falha em vez de ser salva. |
+| Segredos | Campos de senha nunca expõem o valor na árvore. As capturas de tela mostram esses campos como o app os desenha. |
 
 `desktop()` recebe o app em `app` e as opções `snapshot`, `physicalInput`,
 `settle`, `maxDepth` e `attach`. Veja [Opções](/reference/desktop#options).

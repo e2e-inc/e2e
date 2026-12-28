@@ -456,7 +456,6 @@ captura em uma única captura de tela (16.384 pixels de lado no Electron).
 | `INVALID_ARGUMENT` | Antes de a tela ser lida: um nome com separador de caminho, uma opção que o matcher não aceita (`animations`, `caret` do Playwright), `fullPage` ou `clip` em um localizador, ou um valor fora da faixa. Depois da primeira leitura: um `clip` sem nenhuma parte do viewport dentro dele |
 | `UNSUPPORTED_CAPABILITY` | `fullPage` em uma engine que não consegue capturar além do viewport, como a mobile e a desktop |
 | `ASSERTION_FAILED` | Uma captura de tela armazenada ausente, diferente ou da mesma execução, como na tabela acima |
-| `POLICY_DENIED` | A engine não consegue provar que todo campo seguro na tela está mascarado |
 
 #### Opções de captura de tela
 
@@ -524,10 +523,8 @@ O tipo das opções é `ScreenshotOptions`.
   da correspondência em que a região cai depende do tamanho do viewport e do
   conteúdo acima da correspondência. Um localizador de `mask` acompanha o nó
   dele onde quer que o nó esteja.
-- A engine mascara os campos seguros antes de aplicar qualquer `clip`, `mask`
-  ou `maskRegions`. Uma região sobre um campo seguro não substitui essa
-  máscara: quando a engine não consegue provar que todo campo seguro está
-  mascarado, a chamada é `POLICY_DENIED` mesmo assim.
+- Só o que está em `mask` e `maskRegions` é pintado por cima. Um campo de senha
+  é armazenado como o app o desenha.
 
 </Fold>
 

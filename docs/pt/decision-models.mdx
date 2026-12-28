@@ -140,8 +140,9 @@ novo.
 O ponto final que encerra uma instrução não é digitado, então
 `Add a todo named Buy coffee.` digita `Buy coffee`. Para digitar um valor que
 termina com ponto, coloque-o entre aspas, como em
-`Type "Done." into the note field`, coloque-o depois de dois-pontos ou passe-o
-em `params`.
+`Type "Done." into the note field`, coloque-o depois de dois-pontos e um
+espaço, como em `Type exactly: Done.`, ou passe-o em `params`. Dois-pontos de
+largura total (`：`) não precisam de espaço.
 
 Para `upload`, o modelo de texto lista os caminhos relativos ao projeto que o
 objetivo ou os parâmetros citam, e o runner autoriza cada um. A saída do modelo
@@ -184,11 +185,11 @@ nos seus próprios testes antes de definir um limiar.
 
 ## Visão
 
-`vision: true` adiciona uma captura de tela mascarada a cada observação. As
-asserções e as verificações de conclusão a veem, então o modelo pode avaliar
-conteúdo desenhado que a árvore não mostra. As perguntas de operação e de alvo
-leem somente a árvore. `agent.assert(..., { vision: true })` e
-`vision: 'only'` também funcionam.
+`vision: true` adiciona uma captura de tela a cada observação. As asserções e as
+verificações de conclusão a veem, então o modelo pode avaliar conteúdo desenhado
+que a árvore não mostra. As perguntas de operação e de alvo leem somente a
+árvore. `agent.assert(..., { vision: true })` e `vision: 'only'` também
+funcionam.
 
 O modelo precisa aceitar imagens e responder a perguntas `score`. O TypeSafe
 Jev faz isso com o `@ai-sdk/typesafe-ai` 3.0.19 ou posterior e uma chave de

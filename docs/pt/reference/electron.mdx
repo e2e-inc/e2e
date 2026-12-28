@@ -334,7 +334,7 @@ Nenhuma das duas camadas pode definir `ELECTRON_RUN_AS_NODE` nem
 | `locate` | Toda consulta de `screen`, e seletores CSS por [`screen.locator()`](/reference/context#screen-locator). |
 | `measureViewportIntersection` | [`toBeInViewport`](/reference/expect#tobeinviewport). |
 | `back`, `openApp`, `closeApp`, `reset` | `app.open()` inicia o app. `app.open({ restart: true })` inicia o app do zero. `app.close()` encerra o app. O agente pode alternar entre janelas e fechar todas menos a última. |
-| `artifacts` | Capturas de tela da janela, ou, com `fullPage`, da página inteira, com os campos de senha pintados de preto, e vídeo como `video/video.webm`. Uma gravação que um teste inicia depois, na mesma tentativa, é `video/video-part<n>.webm`. |
+| `artifacts` | Capturas de tela da janela, ou, com `fullPage`, da página inteira, e vídeo como `video/video.webm`. Uma gravação que um teste inicia depois, na mesma tentativa, é `video/video-part<n>.webm`. |
 | `storage` | Não declarado. `test.setup` e `session:` não estão disponíveis. |
 
 </Fold>
@@ -1017,14 +1017,11 @@ e `screen.errors`](/reference/context#screen-logs-and-screen-errors).
 - **Ambiente isolado:** o app recebe só as variáveis listadas em
   [Ambiente](#environment). Passe o que o seu app precisar com
   [`env`](#env).
-- **Campos de senha:** os valores de senha não podem ser lidos e aparecem
-  pintados de preto nas capturas de tela, inclusive abaixo da borda da janela
-  em uma captura `fullPage`. Se um campo de senha fica dentro de
-  um shadow root fechado, onde as máscaras não chegam, as capturas de tela
-  dessa janela são retidas com `POLICY_DENIED`. Um script da página que
-  substitui uma função nativa que o leitor chama, como
-  `Element.prototype.matches`, pode esconder um campo de senha do e2e, que
-  então lê o valor dele como o de um campo comum. Veja
+- **Campos de senha:** os valores de senha não podem ser lidos. As capturas de
+  tela mostram o campo como o app o desenha. Um script da página que substitui
+  uma função nativa que o leitor chama, como `Element.prototype.matches`, pode
+  esconder um campo de senha do e2e, que então lê o valor dele como o de um
+  campo comum. Veja
   [onde a ocultação termina](/reference/security#where-redaction-stops).
 - **Fronteira de arquivos locais:** se uma janela navega para um caminho `file:`
   fora do diretório do seu app, o agente não recebe nenhuma observação, as

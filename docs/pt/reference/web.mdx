@@ -276,9 +276,9 @@ do Firefox ou do WebKit, ou outro navegador compatível, como o
 web({ connect: { cdpEndpoint: async () => 'ws://127.0.0.1:9222' } });
 ```
 
-Para usar localizadores e o mascaramento de senhas dentro de [shadow roots
-fechados](#shadow-dom), rode um build compatível do WebKit no endpoint remoto.
-Instalar o WebKit localmente não atualiza esse endpoint.
+Para usar localizadores dentro de [shadow roots fechados](#shadow-dom), rode um
+build compatível do WebKit no endpoint remoto. Instalar o WebKit localmente não
+atualiza esse endpoint.
 
 `reconnectEndpoint` ativa um contexto persistente; veja
 [Recuperar um transporte CDP](#recovering-a-cdp-transport).
@@ -384,14 +384,16 @@ contexto em vez disso. `app.open({ restart: true })` continua disponível.
 
 #### `headers`
 
-Cabeçalhos declarados em `app.headers` e adicionados a toda requisição que
-começa na origem do app: o esquema, o host e a porta de `app.url`. Uma
-requisição que começa em outra porta, em um subdomínio ou em qualquer outro host
-não recebe nenhum, e um handshake de WebSocket também não, mesmo para a origem
-do app. Um redirecionamento mantém os cabeçalhos com que a requisição começou,
-para qualquer origem. Quando um redirecionamento transforma um POST em um GET, o
-navegador pode remover cabeçalhos de corpo, como `Content-Type`, mesmo que você
-os defina em `app.headers`.
+Cabeçalhos declarados em `app.headers` e adicionados a toda requisição para a
+origem do app: o esquema, o host e a porta de `app.url`. Uma requisição para
+outra porta, um subdomínio ou qualquer outro host não recebe nenhum, e um
+handshake de WebSocket também não, mesmo para a origem do app. Cada
+redirecionamento é verificado de novo: um que sai da origem do app descarta os
+cabeçalhos, e um que chega a ela os recebe. Para enviá-los ao destino de um
+redirecionamento em outra origem, liste essa origem em
+[`app.credentialOrigins`](#credentialorigins). Quando um redirecionamento
+transforma um POST em um GET, o navegador pode remover cabeçalhos de corpo, como
+`Content-Type`, mesmo que você os defina em `app.headers`.
 
 ```ts
 web({
@@ -459,8 +461,8 @@ configuração.
 </Note>
 
 <Warning>
-A proteção do segredo vale só para texto. Uma página que renderiza a senha na
-tela não é mascarada nas capturas de tela nem nos pixels do modelo
+A proteção do segredo vale só para texto. As capturas de tela e os pixels do
+modelo mostram a senha quando uma página a renderiza
 ([Regras de segurança](/reference/security#secrets-in-app-basicauth)).
 </Warning>
 
@@ -468,7 +470,8 @@ tela não é mascarada nas capturas de tela nem nos pixels do modelo
 
 Outras origens, declaradas em `app.credentialOrigins`, que recebem
 [`app.headers`](#headers) e [`app.basicAuth`](#basicauth) além da origem do
-próprio app, como uma API em outro host atrás da mesma proteção.
+próprio app, como uma API ou o destino de um redirecionamento em outro host
+atrás da mesma proteção.
 
 ```ts
 web({
@@ -1259,15 +1262,16 @@ definam um. O `body()` dela vem decodificado, enquanto `headers` mantém o
   manter o esquema da requisição. Os cabeçalhos de `continue` substituem todos os
   cabeçalhos da requisição, com os `headers` configurados adicionados por
   cima. Um cabeçalho de `continue` definido como `undefined` é descartado,
-  também nos redirecionamentos. Quando a URL de `continue` sai das origens
-  permitidas, um cabeçalho igual a um valor de `headers` configurado também é
-  descartado; liste a origem em [`credentialOrigins`](#credentialorigins) para
-  enviá-lo.
+  também nos redirecionamentos. Quando a URL de `continue` ou um
+  redirecionamento sai das origens permitidas, um cabeçalho igual a um valor de
+  `headers` configurado também é descartado; liste a origem em
+  [`credentialOrigins`](#credentialorigins) para enviá-lo.
 - Quando um redirecionamento transforma um POST em um GET, o e2e descarta os
   cabeçalhos `Content-Type`, `Content-Encoding`, `Content-Language` e
   `Content-Location` copiados sem alteração de `route.request.headers`. Ele
-  mantém os valores novos ou alterados e reaplica os [`app.headers`](#headers)
-  da requisição inicial. Mesmo assim, o navegador pode remover esses cabeçalhos.
+  mantém os valores novos ou alterados e adiciona os [`app.headers`](#headers)
+  se o redirecionamento chega a uma origem permitida. Mesmo assim, o navegador
+  pode remover esses cabeçalhos.
 - Um `fulfill` aceita um entre `json`, `body` ou `path`, ou nenhum para um
   corpo vazio. Um `body` é uma string ou bytes (`Buffer`, `Uint8Array`),
   enviado como está. Um `path` nomeia um arquivo relativo à raiz do projeto, e
@@ -1973,13 +1977,17 @@ e2e-web install [chromium|firefox|webkit ...] [--with-deps] [--only-shell]
 | `--only-shell` | Limita o Chromium ao headless shell. Por padrão, instalar o Chromium traz tanto o headless shell quanto o build completo. |
 
 O comando sai com código `0` quando o navegador está instalado, `1` quando a
-instalação falha e `2` para um argumento desconhecido.
+instalação falha ou a glibc do sistema é antiga demais para o navegador, e `2`
+para um argumento desconhecido.
 
 No Linux, `--with-deps` exige `apt-get` quando instala pacotes de sistema. Para
 o Chromium, a flag também instala `xvfb` e fontes extras para capturas de tela.
 Se o Chromium é instalado sem as bibliotecas de sistema dele,
 [`e2e doctor`](/reference/cli#e2e-doctor) falha na verificação `browser`, e a
 inicialização do navegador falha. Os dois erros citam as bibliotecas ausentes.
+Se a glibc é antiga demais para o navegador, `e2e doctor` informa a versão
+necessária e a que você tem, e uma execução falha com `UNSUPPORTED_CAPABILITY`.
+Use uma versão mais recente do Linux ou uma imagem de contêiner mais recente.
 Para um build do WebKit instalado, `e2e doctor` verifica se o `bwrap` consegue
 criar um user namespace sem privilégios e montar `/proc`.
 
@@ -2407,14 +2415,11 @@ engine remove esses caracteres de todos os nomes:
 Quando o leitor semântico excede o tempo limite, as observações do agente
 podem se recuperar com uma captura de tela nova do viewport.
 
-- A captura de tela mascara os campos seguros em todo frame alcançável,
-  incluindo shadow roots abertos e fechados.
 - A observação informa que a semântica está indisponível e descarta as
   referências de nós anteriores.
 - A recuperação exige tempo restante no orçamento da operação. `act` a
   permite; os julgamentos exigem `vision: true` ou `'only'`.
-- Uma falha de mascaramento, um cancelamento e erros graves da engine
-  encerram a observação mesmo assim.
+- Um cancelamento e erros graves da engine encerram a observação mesmo assim.
 
 ## surfaceOf
 

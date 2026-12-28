@@ -193,6 +193,11 @@ export const tuned = {
 } satisfies TestFilter;
 ```
 
+Nos testes que precisam rodar sempre, use uma tag como `smoke`, que não contenha
+o valor de um segredo estático registrado. Os filtros veem as tags mascaradas,
+então procurar nelas o valor original do segredo pode deixar de fora um teste
+obrigatório. Confira a seleção com `e2e list --changed-since origin/main`.
+
 Coloque `tuned` em `filters` no lugar de `decisionFilter(...)`. Para rodar
 todos os testes em um pull request específico, omita `--changed-since` quando
 ele tiver a label `all-tests`. Adicione `labeled` aos eventos, para que
