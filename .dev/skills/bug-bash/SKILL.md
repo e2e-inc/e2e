@@ -55,7 +55,7 @@ Split web by feature, not by browser: every web worker runs each scenario on **C
 
 Drop an area the machine cannot run and list it as not covered. Add an opt-in area only when the human asks for it; never use real keys or paid accounts without the human's consent.
 
-Fill in `<run>`, `<area>`, `<owns>`, `<browser side>`, `<version>`, and `<deadline>` in [references/worker-prompt.md](references/worker-prompt.md). **Launch the workers in the background** (subagents that return immediately), so that you can verify while they work. If the harness has only blocking subagents, launch them all in one batch, verify after they return, and say so in the report. Workers never spawn subagents, edit tracked files, call cloud services, use real LLM API keys, or file issues.
+Fill in `<run>`, `<area>`, `<owns>`, `<browser side>`, `<version>`, and `<deadline>` in [references/worker-prompt.md](references/worker-prompt.md). **Launch the workers in the background** (subagents that return immediately), so that you can verify while they work. Run every worker on **Claude Sonnet 5.6** (`claude-sonnet-5-6`) at high effort unless the human names another model; select it explicitly, because subagents otherwise inherit the coordinator's model. If the harness has only blocking subagents, launch them all in one batch, verify after they return, and say so in the report. Workers never spawn subagents, edit tracked files, call cloud services, use real LLM API keys, or file issues.
 
 ## 4. Verify and admit as candidates arrive
 
