@@ -578,7 +578,9 @@ impl Modals {
             let (window, modal) = (&elements[window].address, &elements[*first].address);
             // The first presentation of a window dims nothing. A new one means that the app replaced its screens.
             let is_first = elements.get(first + 1).is_some_and(|part| part.class == PRESENTED && part.depth > elements[*first].depth);
-            let mut modals = known.remove(window).filter(|_| !is_first).unwrap_or_default();
+            // An app can come up with a modal screen. What that one hides has no address yet, so its window gives it one.
+            let unseen = || if is_first { Vec::new() } else { vec![window.clone()] };
+            let mut modals = known.remove(window).filter(|_| !is_first).unwrap_or_else(unseen);
             modals.truncate(modals.iter().position(|address| address == modal).unwrap_or(modals.len()));
             modals.retain(|address| held.iter().all(|at| elements[*at].address != *address));
             modals.push(modal.clone());
@@ -1400,15 +1402,30 @@ mod tests {
             let shown: Vec<_> = elements.iter().filter(|element| element.class == PRESENTATION).map(|element| element.address.as_str()).collect();
             assert_eq!((shown, elements.len()), (read.clone(), count + read.len() - listed.len()));
         }
+
+        let mut elements = [app(), held("login", DIMMING)].concat();
+        elements[1].address = "window".into();
+        let mut modals = Modals::default();
+        modals.note(pid, &elements);
+        modals.stand_in_for_first(pid, &mut elements);
+        let shown: Vec<_> = elements[2..].iter().map(|element| (element.class.as_str(), element.address.as_str())).collect();
+        assert_eq!(shown, [(PRESENTATION, "window"), (PRESENTATION, "login"), (DIMMING, "")], "the app came up with a modal screen");
     }
 
     /// UIKit gives the address of a view that is gone to the next one, and that one need not be modal.
     #[test]
     fn a_dismissed_modal_screen_and_an_app_that_ended_are_forgotten() {
-        let held = |address: &&str| Element { class: PRESENTATION.into(), address: (*address).into(), ..el(2, OTHER, "", [0.0, 0.0, 390.0, 844.0]) };
+        let held = |address: &&str| {
+            let part = |class: &str, address: &str, depth: u32| Element {
+                class: class.into(),
+                address: address.into(),
+                ..el(depth, OTHER, "", [0.0, 0.0, 390.0, 844.0])
+            };
+            vec![part(PRESENTATION, address, 2), part(if *address == "root" { PRESENTED } else { DIMMING }, "", 3)]
+        };
         let (ended, running) = (i32::MAX, std::process::id() as i32);
         let mut modals = Modals::default();
-        modals.note(ended, &[app(), vec![held(&"root")]].concat());
+        modals.note(ended, &[app(), held(&"root")].concat());
         assert!(modals.0.contains_key(&ended));
         for (listed, left) in [
             (vec!["root"], vec!["root"]),
@@ -1419,7 +1436,7 @@ mod tests {
             (vec!["page"], vec!["root", "page"]),
             (vec![], vec![]),
         ] {
-            modals.note(running, &[app(), listed.iter().map(held).collect()].concat());
+            modals.note(running, &[app(), listed.iter().flat_map(held).collect()].concat());
             let known: Vec<_> = modals.0.iter().flat_map(|(pid, windows)| windows.values().flatten().map(|address| (*pid, address.as_str()))).collect();
             assert_eq!(known, left.into_iter().map(|address| (running, address)).collect::<Vec<_>>(), "{listed:?}");
         }
