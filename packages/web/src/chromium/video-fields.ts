@@ -112,8 +112,29 @@ function installFieldMask() {
       window.addEventListener(name, changed, { capture: true, signal: events.signal });
     }
   }
+  let paintChecked = true;
+  const checkBeforePaint = new ResizeObserver(() => {
+    paintChecked = true;
+    check();
+  });
+  const requirePaintCheck = () => {
+    if (!paintChecked) failure ??= 'A frame was painted without a check';
+  };
+  let watchedFrames = 0;
   const watch = () => {
-    if (check() === null) animation = requestAnimationFrame(watch);
+    watchedFrames += 1;
+    checkBeforePaint.disconnect();
+    requirePaintCheck();
+    if (failure !== null) return;
+    paintChecked = false;
+    if (document.documentElement) checkBeforePaint.observe(document.documentElement);
+    animation = requestAnimationFrame(watch);
+  };
+  const requireRunningWatch = () => {
+    const before = watchedFrames;
+    requestAnimationFrame(() => {
+      if (watchedFrames === before) failure ??= 'A frame was painted without a check';
+    });
   };
   let removed: Set<Element> | undefined;
   const observer = new MutationObserver((changes) => {
@@ -133,11 +154,14 @@ function installFieldMask() {
   changed();
   let animation = requestAnimationFrame(watch);
   return (stop: boolean, capturing: boolean) => {
+    requirePaintCheck();
     check();
+    if (capturing) requireRunningWatch();
     const detached = removed;
     removed = capturing ? new Set() : undefined;
     if (stop) {
       cancelAnimationFrame(animation);
+      checkBeforePaint.disconnect();
       observer.disconnect();
       events.abort();
       for (const layer of layers) layer.cancel();

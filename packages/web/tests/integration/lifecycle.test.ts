@@ -1562,6 +1562,67 @@ describe('web engine lifecycle', () => {
     });
   });
 
+  it.each(['focus', 'stylesheet'] as const)('withholds masked video when a %s change shows a field for one frame', async (trigger) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      await page.setContent(`<style>${trigger === 'focus' ? 'input:focus { opacity: 1 !important }' : ''}</style><input id="field">`);
+      await handle.artifacts.startVideo!(operation());
+      const shown = await page.evaluate((kind) => new Promise<string>((resolve) => {
+        const field = document.querySelector('input')!;
+        const sheet = document.styleSheets[0]!;
+        requestAnimationFrame(() => {
+          if (kind === 'focus') field.focus();
+          else sheet.insertRule('input#field { opacity: 1 !important }');
+          const { opacity } = getComputedStyle(field);
+          setTimeout(() => {
+            if (kind === 'focus') field.blur();
+            else sheet.deleteRule(0);
+            resolve(opacity);
+          });
+        });
+      }), trigger);
+      expect(shown).toBe('1');
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('A form control overrides the mask') });
+      expect(existsSync(path.join(handle.dir, 'video.webm'))).toBe(false);
+    });
+  });
+
+  it('withholds masked video when the page removes its root element for a frame', async () => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      await handle.artifacts.startVideo!(operation());
+      await page.evaluate(() => new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          const root = document.documentElement;
+          root.remove();
+          requestAnimationFrame(() => {
+            document.append(root);
+            requestAnimationFrame(() => setTimeout(resolve));
+          });
+        });
+      }));
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('without a check') });
+    });
+  });
+
+  it('withholds masked video when the page cancels every pending animation frame', async () => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      await handle.artifacts.startVideo!(operation());
+      await page.evaluate(() => {
+        const latest = requestAnimationFrame(() => {});
+        for (let id = 0; id <= latest; id += 1) cancelAnimationFrame(id);
+      });
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('without a check') });
+    });
+  });
+
   it('withholds masked video when a form that hides querySelectorAll drops a shadow tree during capture', async () => {
     const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
     await withHandle(engine, async (handle) => {
