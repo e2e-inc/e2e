@@ -1365,9 +1365,14 @@ mod tests {
         let secure = |address: &str, y: f64, height: f64| Element { address: address.into(), ..el(2, SECURE_TEXT_FIELD, "", [20.0, y, 300.0, height]) };
         let (behind, front) = (secure("behind", 80.0, 44.0), secure("front", 400.0, 44.0));
         let plain = el(2, TEXT_FIELD, "", [20.0, 200.0, 300.0, 44.0]);
-        let everything = [app(), vec![behind.clone(), front.clone(), plain]].concat();
-        assert_eq!(secure_left_out(&[app(), vec![front.clone()]].concat(), &everything), [behind.frame]);
-        assert_eq!(secure_left_out(&[app(), vec![behind, secure("front", 410.0, 44.0)]].concat(), &everything), [front.frame], "it moved in between");
+        let unplaced = secure("unplaced", 80.0, 0.0);
+        let everything = [app(), vec![behind.clone(), front.clone(), plain, unplaced.clone()]].concat();
+        assert_eq!(secure_left_out(&[app(), vec![front.clone()]].concat(), &everything), [behind.frame, unplaced.frame]);
+        assert_eq!(
+            secure_left_out(&[app(), vec![behind, secure("front", 410.0, 44.0)]].concat(), &everything),
+            [front.frame, unplaced.frame],
+            "it moved in between"
+        );
     }
 
     #[test]

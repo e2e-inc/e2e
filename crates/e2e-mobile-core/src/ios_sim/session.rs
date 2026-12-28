@@ -1,6 +1,6 @@
 //! One open simulator: every operation of the driver, made of the parts beside this file.
 
-use super::ax::{Accessibility, App};
+use super::ax::{Accessibility, App, draws_home};
 use super::device::{
     Build, Device, Family, Keyboards, LinkPrompt, LocaleSetting, Simulators, bundle_info, bundle_of_process, ends_within, is_running, privacy_services,
     process_name,
@@ -1361,7 +1361,7 @@ fn drops_shift(os_version: &str) -> bool {
 
 /// Whether the process is the one that draws the home screen.
 fn is_home(pid: i32) -> bool {
-    process_name(pid).is_some_and(|name| matches!(name.as_str(), "SpringBoard" | "PineBoard" | "HeadBoard"))
+    process_name(pid).is_some_and(|name| draws_home(&name))
 }
 
 /// Runs `read` until the interface faces the same way before and after it, since frames that were read while the device

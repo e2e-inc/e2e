@@ -182,8 +182,11 @@ impl Accessibility {
     /// The whole tree of the app, web pages included. `None` when the app did not answer, as when its main thread is busy.
     pub fn elements(&mut self, app: &App, max_children: Option<u32>, call: &Call) -> Outcome<Option<Elements>> {
         let max_children = max_children.unwrap_or(MAX_CHILDREN).clamp(1, 100_000);
-        let front = Extent { max_children, behind_modals: false };
+        let front = Extent::of_front(process_name(app.pid).as_deref(), max_children);
         let Some(elements) = self.tree(&app.element, front, call)? else { return Ok(None) };
+        if front.behind_modals {
+            return self.whole(app, elements, front, call).map(Some);
+        }
         if !shows_what_is_behind(&elements.list) {
             // A long list that was cut says as much of the presentations. One that was cut above them does not.
             if !elements.keyboard_truncated {
@@ -392,6 +395,13 @@ struct Extent {
     behind_modals: bool,
 }
 
+impl Extent {
+    /// VoiceOver also leaves out the sheet of Face ID, which the home screen's process draws, so all of that one is read.
+    fn of_front(process: Option<&str>, max_children: u32) -> Self {
+        Self { max_children, behind_modals: process.is_some_and(draws_home) }
+    }
+}
+
 fn is_remote(element: &Element) -> bool {
     element.kind == kind::REMOTE
 }
@@ -471,6 +481,11 @@ fn serves_the_dock(process: &str) -> bool {
     process == "DockFolderViewService"
 }
 
+/// Whether the process draws the home screen, and what the system shows over an app.
+pub fn draws_home(process: &str) -> bool {
+    matches!(process, "SpringBoard" | "PineBoard" | "HeadBoard")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,6 +512,12 @@ mod tests {
     fn only_the_service_of_the_dock_gives_way_to_the_home_screen() {
         assert!(serves_the_dock("DockFolderViewService"));
         assert!(!["SpringBoard", "Preferences", "SafariViewService"].into_iter().any(serves_the_dock));
+    }
+
+    #[test]
+    fn only_the_home_screen_is_read_with_what_is_behind_a_modal_screen() {
+        assert!(Extent::of_front(Some("SpringBoard"), MAX_CHILDREN).behind_modals, "the sheet of Face ID is among it");
+        assert!(![Some("Preferences"), None].into_iter().any(|process| Extent::of_front(process, MAX_CHILDREN).behind_modals));
     }
 
     #[test]
