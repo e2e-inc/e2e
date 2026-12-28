@@ -332,6 +332,46 @@ test('interrupted', async ({ row }) => log('body'));
     });
   }, 60_000);
 
+  it('releases a pending screen callback in time for fixture cleanup on interrupt', async () => {
+    const file = `import { appendFileSync } from 'node:fs';
+import { test as base } from 'e2e';
+${LOG_HELPER}
+const test = base.extend({
+  connection: async ({}, use) => {
+    await use('open');
+    log('connection.closed');
+  },
+  row: async ({ connection, context }, use) => {
+    try {
+      await context.waitForScreen(async () => {
+        log('waiting');
+        await new Promise(() => {});
+      });
+      await use(connection);
+    } finally {
+      await context.waitForScreen({ title: 'Home' });
+      await test.step('delete row', async () => log('row.deleted'));
+    }
+  },
+});
+test('interrupted', async ({ row }) => log('body'));
+`;
+    await withRunningCli({ files: { 'e2e.config.ts': config(), 'tests/wait.e2e.ts': file }, until: 'waiting' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      const attempt = report.run.results[0]?.attempts[0];
+      expect(attempt?.error?.code).toBe('INTERRUPTED');
+      expect(attempt?.secondaryErrors).toEqual([]);
+      expect(attempt?.steps).toMatchObject([
+        { api: 'context.waitForScreen', status: 'cancelled', error: { code: 'CANCELLED' } },
+        { api: 'context.waitForScreen', status: 'passed' },
+        { api: 'test.step', status: 'passed' },
+      ]);
+      expect(run.events().filter((event) => ['row.deleted', 'connection.closed', 'body'].includes(event))).toEqual(['row.deleted', 'connection.closed']);
+    });
+  }, 60_000);
+
   it.each(['fixture', 'dependency', 'body'])('reports an unfinished screen wait on interrupt (%s)', async (owner) => {
     const wait = `await Promise.all([
       ${owner === 'dependency' ? 'page.pending' : 'watch(context)'},
@@ -376,9 +416,15 @@ test('fixture', async ({ row }) => log('body'));`}`;
     });
   }, 60_000);
 
-  it.each(['step', 'expected rejection', 'cleanup failure'])('keeps a cancelled setup poll out of teardown errors (%s)', async (cleanup) => {
+  it.each([
+    ['step', 'passed'],
+    ['expected rejection', 'passed'],
+    ['cleanup failure', 'failed'],
+    ['cancelled cleanup', 'cancelled'],
+  ])('keeps a cancelled setup poll out of teardown errors (%s)', async (cleanup, status) => {
     const file = `import { appendFileSync } from 'node:fs';
 import { expect, test as base } from 'e2e';
+import { TestError } from 'e2e/engine';
 ${LOG_HELPER}
 const release = Promise.withResolvers<void>();
 const pollDone = Promise.withResolvers<void>();
@@ -412,6 +458,7 @@ const test = base.extend({
         await new Promise((resolve) => setImmediate(resolve));
         log('setup.finished');
         ${cleanup === 'cleanup failure' ? "throw new Error('row cleanup failed');" : ''}
+        ${cleanup === 'cancelled cleanup' ? "throw new TestError('CANCELLED', 'row cleanup cancelled');" : ''}
       });
     }
   },
@@ -430,12 +477,12 @@ test('interrupted', async ({ row }) => log('body'));
       const attempt = report.run.results[0]?.attempts[0];
       expect(attempt?.error).toMatchObject({ code: 'INTERRUPTED', phase: 'beforeEach' });
       expect(attempt?.steps.filter((step) => step.api === 'test.step').map((step) => step.status)).toEqual([
-        'cancelled', 'cancelled',
-        cleanup === 'cleanup failure' ? 'failed' : 'passed',
+        'cancelled', 'cancelled', status,
       ]);
-      expect(attempt?.secondaryErrors.map((error) => [error.phase, error.message])).toEqual([
-        ...(cleanup === 'cleanup failure' ? [['afterEach', 'row cleanup failed']] : []),
-        ['afterEach', 'connection cleanup failed'],
+      expect(attempt?.secondaryErrors.map((error) => [error.phase, error.code, error.message])).toEqual([
+        ...(cleanup === 'cleanup failure' ? [['afterEach', 'ERROR', 'row cleanup failed']] : []),
+        ...(cleanup === 'cancelled cleanup' ? [['afterEach', 'CANCELLED', 'row cleanup cancelled']] : []),
+        ['afterEach', 'ERROR', 'connection cleanup failed'],
       ]);
       expect(run.events().filter((event) => ['after.finished', 'cleanup.started', 'setup.finished', 'connection.closed', 'body'].includes(event))).toEqual([
         'after.finished', 'cleanup.started', 'setup.finished', 'connection.closed',

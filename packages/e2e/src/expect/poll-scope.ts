@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { markAbandonedRejection, relocateStack } from '@e2e-dev/core/lib/internal/abandoned';
 import { operationSlot, type OperationScope } from '@e2e-dev/core/lib/run/operation-scope';
-import { TestError, withHint } from '@e2e-dev/core/lib/internal/errors';
+import { isE2EError, TestError, withHint } from '@e2e-dev/core/lib/internal/errors';
 
 interface RunningPoll {
   readonly owner: PollOwner | undefined;
@@ -29,7 +29,8 @@ export class PollScope {
       try {
         return await work(poll.controller.signal);
       } catch (cause) {
-        if (poll.abandoned) markAbandonedRejection(cause);
+        const interrupted = poll.owner?.fixture?.wait !== undefined && isE2EError(cause) && cause.code === 'CANCELLED';
+        if (poll.abandoned || interrupted) markAbandonedRejection(cause);
         throw cause;
       } finally {
         this.running.delete(poll);

@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { pollLineage } from '../../src/expect/poll-scope.ts';
 import { AttemptTimeout } from '../../src/run/attempt-timeout.ts';
 import { AttemptHolds } from '../../src/run/step-hold.ts';
+import { gate } from '../helpers/gate.ts';
 
 const never = (): Promise<never> => new Promise<never>(() => {});
 
@@ -45,6 +48,25 @@ describe('AttemptTimeout', () => {
 });
 
 describe('AttemptHolds', () => {
+  it.each(['step', 'pause'])('ignores a late approval for an interrupted fixture %s', async (kind) => {
+    const answer = gate();
+    const recorder = new StepRecorder('attempt', { hold: { steps: true, ask: () => answer.promise } });
+    recorder.holdable = true;
+    const fixture = pollLineage();
+    const navigate = vi.fn(async () => {});
+    const pending = fixture.run(() => kind === 'pause' ? recorder.pause() : recorder.run('screen', 'screen.navigate', '/', navigate));
+    const cleanup = gate();
+    fixture.interrupt(cleanup.promise);
+    expect(recorder.abandonRunning()).toBeUndefined();
+    recorder.holdable = false;
+    fixture.handOver(new AbortController().signal);
+    cleanup.open();
+    answer.open();
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(recorder.all()).toEqual([]);
+  });
+
   it('times the body out at a hold that comes past the deadline, without asking', async () => {
     const signal = new AbortController().signal;
     const ask = vi.fn(never);

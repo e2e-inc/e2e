@@ -225,6 +225,7 @@ export type StepProgressFact =
 export interface StepRunOptions {
   readonly verifies?: boolean;
   readonly agent?: string | undefined;
+  readonly cancelOnInterrupt?: boolean;
 }
 
 function failedStatus(error: { readonly code: string }, cause: unknown): StepRecord['status'] {
@@ -419,6 +420,7 @@ function isWeakKey(value: unknown): value is object {
 
 interface ActiveStep {
   readonly operation: OperationScope | undefined;
+  interrupt?: AbortController;
   readonly record: StepRecord;
   readonly verifies?: true;
   completion?: TraceStep;
@@ -753,12 +755,13 @@ export class StepRecorder {
       this.pauses.add(pause);
       pause.promise = this.hold.ask(source === undefined ? request : { ...request, source }, pause.cancel.signal);
       await pause.promise;
+      pause.cancel.signal.throwIfAborted();
     } catch (cause) {
       if (cause instanceof Error) {
         relocateStack(cause, stack);
       }
 
-      if (pause.cancel.signal.aborted) {
+      if (pause.cancel.signal.aborted || pause.operation?.fixture?.wait !== undefined) {
         markAbandonedRejection(cause);
       }
 
@@ -777,7 +780,7 @@ export class StepRecorder {
         await ask({ kind: 'step', number, api: call.api, label: call.label, ...(source === undefined ? {} : { source }) }, call.cancel.signal);
         call.cancel.signal.throwIfAborted();
       } catch (cause) {
-        if (call.cancel.signal.aborted) markAbandonedRejection(cause);
+        if (call.cancel.signal.aborted || call.operation?.fixture?.wait !== undefined) markAbandonedRejection(cause);
         throw cause;
       } finally {
         this.held.delete(call);
@@ -798,6 +801,7 @@ export class StepRecorder {
     group: ActiveGroup | undefined,
   ): Promise<T> {
     const step = this.open(kind, api, label, stack, options, group);
+    if (options.cancelOnInterrupt && this.ownFixture(step.operation)) step.interrupt = new AbortController();
     const promise = this.execute(step, body);
     step.pending = promise;
     this.runsInside(group, promise);
@@ -879,7 +883,7 @@ export class StepRecorder {
     const { record } = step;
     const startedMs = Date.now();
     const reading = readSignal();
-    const signal = this.cutSignal(reading);
+    const signal = this.cutSignal(reading, step.interrupt?.signal);
     try {
       const result = await withAiTraceStep(record, () => {
         const work = this.inside({ record }, body);
@@ -913,9 +917,9 @@ export class StepRecorder {
       const safeFailure = needsRedaction ? redactedCopy(cut ?? cause, this.redact ?? redactError) : cut ?? failure;
       const onward = safeFailure ?? (asEngineError(cause) !== undefined ? error : cause);
       this.recordError(step, error, cause, onward);
-      if (reading?.aborted === true && (error.code === 'CANCELLED' || thrown === reading.reason)) {
-        markAbandonedRejection(onward);
-      }
+      const readCancelled = reading?.aborted === true && (error.code === 'CANCELLED' || thrown === reading.reason);
+      const setupCancelled = step.operation?.fixture?.wait !== undefined && error.code === 'CANCELLED';
+      if (readCancelled || setupCancelled) markAbandonedRejection(onward);
       step.group?.rethrown.add(onward);
       throw onward;
     } finally {
@@ -931,9 +935,9 @@ export class StepRecorder {
   abandonRunning(): TestError | undefined {
     const held: ActiveStep[] = [];
     for (const call of this.held) {
-      if (call.operation?.fixture?.wait !== undefined) continue;
       this.held.delete(call);
-      call.cancel.abort();
+      call.cancel.abort(cancelledError());
+      if (call.operation?.fixture?.wait !== undefined) continue;
       const step = this.open(call.kind, call.api, call.label, call.stack, call.options, call.group);
       step.pending = call.promise;
       held.push(step);
@@ -941,14 +945,19 @@ export class StepRecorder {
     let firstPause: HeldPause | undefined;
     let pauseCount = 0;
     for (const pause of this.pauses) {
+      this.pauses.delete(pause);
+      pause.cancel.abort(cancelledError());
       if (pause.operation?.fixture?.wait !== undefined) continue;
       firstPause ??= pause;
       pauseCount++;
-      this.pauses.delete(pause);
-      pause.cancel.abort();
       this.abandonedPromises.push(pause.promise);
     }
-    const running = [...this.active.values()].filter((step) => step.abandoned === undefined && step.operation?.fixture?.wait === undefined);
+    const running: ActiveStep[] = [];
+    for (const step of this.active.values()) {
+      if (step.abandoned) continue;
+      if (step.operation?.fixture?.wait === undefined) running.push(step);
+      else step.interrupt?.abort();
+    }
     const count = running.length + pauseCount;
     let first: TestError | undefined;
     if (firstPause !== undefined) {

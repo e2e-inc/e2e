@@ -5,6 +5,7 @@ import { compose } from '@e2e-dev/core/lib/run/context';
 import type { HeldOverrides } from './test-context.ts';
 import { pollLineage, type PollLineage } from '../expect/poll-scope.ts';
 import { ConfigurationError, isE2EError } from '@e2e-dev/core/lib/internal/errors';
+import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 
 export type BuiltInReader = (name: string) => unknown;
 
@@ -77,7 +78,8 @@ function startFixture(
       },
       (cause: unknown) => {
         failed(cause);
-        if (used || !isE2EError(cause) || cause.code !== 'CANCELLED') throw cause;
+        const setupCancelled = !used && isAbandonedRejection(cause) && isE2EError(cause) && cause.code === 'CANCELLED';
+        if (!setupCancelled) throw cause;
       },
     );
   run.catch(() => undefined);
