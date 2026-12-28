@@ -325,6 +325,8 @@ fn open_popup(entry: &Entry, deadline: Instant) -> Outcome<Element> {
     let has_fallback = should_fallback_to_show_menu("AXPopUpButton", primary, &names, false, false) && !in_web_area(element);
     let before = windows::open_menus(entry.pid);
     let before_regular = has_fallback.then(|| windows::menu_windows_and_regular(entry.pid).1.len());
+    go("open the list")?;
+    record_entry_action(entry, Some(element));
     perform(element, primary, "open the list")?;
     let first_wait = if has_fallback { deadline.min(Instant::now() + menu_clicks::MENU_FALLBACK_WAIT) } else { deadline };
     if let Some(menu) = wait_popup_menu(entry, before, first_wait) {
@@ -504,8 +506,11 @@ fn select_combo_box(entry: &Entry, label: &str, deadline: Instant) -> Outcome<()
     } else {
         if settable(element, "AXExpanded", "open the combo box")? {
             go("open the combo box")?;
+            record_entry_action(entry, Some(element));
             element.set_bool("AXExpanded", true).map_err(|error| write_failed(error, "open the combo box"))?;
         } else if let Some(button) = combo_toggle_button(element) {
+            go("open the combo box")?;
+            record_entry_action(entry, Some(element));
             perform(&button, "AXPress", "open the combo box")?;
         } else if editable {
             return Err(Failure::refused(codes::ACTION_FAILED, "this combo box has no dropdown list of options to select; use fill() to set its value"));
@@ -553,6 +558,8 @@ fn select_combo_box(entry: &Entry, label: &str, deadline: Instant) -> Outcome<()
             }));
         }
         let item = enabled_of(&found, deadline, label).map_err(unchosen)?;
+        go("choose the option").map_err(unchosen)?;
+        record_entry_action(entry, Some(element));
         perform(&item, "AXPress", "choose the option").map_err(|failure| match failure.delivery {
             Delivery::NotDelivered => unchosen(failure),
             Delivery::Unknown => failure,
@@ -600,6 +607,7 @@ fn select_combo_box(entry: &Entry, label: &str, deadline: Instant) -> Outcome<()
     let item = enabled_of(&found, deadline, label).map_err(unchosen)?;
     if settable(&list, "AXSelectedChildren", "select").map_err(unchosen)? {
         go("select").map_err(unchosen)?;
+        record_entry_action(entry, Some(element));
         list.set_elements("AXSelectedChildren", std::slice::from_ref(&item))
             .map_err(|error| if refuses(error) { unchosen(refused(error, "select")) } else { write_failed(error, "select") })?;
         // Only send AXConfirm when the combo box itself advertises it: AppKit forwards AXConfirm on a non-editable
@@ -657,12 +665,14 @@ fn select_combo_box(entry: &Entry, label: &str, deadline: Instant) -> Outcome<()
             }
             let _ = close_combo(element);
         }
-    } else if choose_row(Some(&list), &item, deadline, &format!("\"{label}\" did not become selected")).map_err(|failure| match failure.delivery {
+    } else if choose_row(entry, Some(&list), &item, deadline, &format!("\"{label}\" did not become selected")).map_err(|failure| match failure.delivery {
         Delivery::NotDelivered => unchosen(failure),
         Delivery::Unknown => failure,
     })? {
         let _ = close_combo(element);
     } else {
+        go("choose the option").map_err(unchosen)?;
+        record_entry_action(entry, Some(element));
         perform(&item, "AXPress", "choose the option").map_err(|failure| match failure.delivery {
             Delivery::NotDelivered => unchosen(failure),
             Delivery::Unknown => failure,
@@ -729,6 +739,8 @@ pub(super) fn select(entry: &Entry, label: &str, deadline: Instant) -> Outcome<(
         // takes the press and ignores it: every one of that title is waited for, and the select refused as disabled, not
         // as missing, only when none is enabled in time.
         let item = enabled_of(&found, deadline, label).map_err(unchosen)?;
+        go("choose the option").map_err(unchosen)?;
+        record_entry_action(entry, Some(element));
         perform(&item, "AXPress", "choose the option").map_err(|failure| match failure.delivery {
             // Refused before the press (out of time, cancelled, the item gone): nothing was chosen.
             Delivery::NotDelivered => unchosen(failure),
@@ -783,6 +795,8 @@ pub(super) fn select(entry: &Entry, label: &str, deadline: Instant) -> Outcome<(
             if !selected() {
                 // A disabled option takes the press and ignores it.
                 enabled(&row, deadline, "select")?;
+                go("choose the option")?;
+                record_entry_action(entry, Some(element));
                 perform(&row, "AXPress", "choose the option")?;
                 if !until(deadline, selected) {
                     return Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("\"{label}\" did not become selected")));
@@ -790,7 +804,7 @@ pub(super) fn select(entry: &Entry, label: &str, deadline: Instant) -> Outcome<(
             }
             return Ok(());
         }
-        if choose_row(Some(element), &row, deadline, &format!("\"{label}\" did not become selected"))? {
+        if choose_row(entry, Some(element), &row, deadline, &format!("\"{label}\" did not become selected"))? {
             return Ok(());
         }
         return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "the list takes no selection through accessibility"));
@@ -817,7 +831,7 @@ fn tabs_of(group: &Element) -> Outcome<Vec<Element>> {
 /// Selects `row`, through `list`'s `AXSelectedRows` when the list takes it, else through the row's own `AXSelected`, and
 /// waits for the row to show it is selected (`unselected` when it does not). `Ok(false)` when neither can be written:
 /// nothing was sent.
-pub(super) fn choose_row(list: Option<&Element>, row: &Element, deadline: Instant, unselected: &str) -> Outcome<bool> {
+pub(super) fn choose_row(entry: &Entry, list: Option<&Element>, row: &Element, deadline: Instant, unselected: &str) -> Outcome<bool> {
     let by_rows = match list {
         Some(list) => settable(list, "AXSelectedRows", "select")?,
         None => false,
@@ -827,6 +841,7 @@ pub(super) fn choose_row(list: Option<&Element>, row: &Element, deadline: Instan
     }
     // The reads before can take long on a slow app; the caller may have given up since.
     go("select")?;
+    record_entry_action(entry, Some(&entry.element));
     let written = match list {
         Some(list) if by_rows => list.set_elements("AXSelectedRows", std::slice::from_ref(row)),
         _ => row.set_bool("AXSelected", true),

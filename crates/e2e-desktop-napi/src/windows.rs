@@ -413,6 +413,10 @@ impl PopupOwnership {
         self.recent_action = Some((window_id, control, open_menu_ids, now));
     }
 
+    fn bind(&mut self, current_menu_ids: &[u32], now: Instant) {
+        let _ = self.resolve(current_menu_ids, now);
+    }
+
     fn resolve(&mut self, current_menu_ids: &[u32], now: Instant) -> HashMap<u32, (u32, Option<Element>)> {
         self.owners.retain(|mwid, _| current_menu_ids.contains(mwid));
         if let Some((window_id, control, pre_existing, at)) = &self.recent_action {
@@ -441,6 +445,17 @@ pub fn record_window_action(pid: i32, window_id: u32, control: Option<Element>) 
     let open_ids: Vec<u32> = menu_windows_in(pid, &server_windows()).into_iter().map(|win| win.id).collect();
     if let Ok(mut map) = popup_ownership().lock() {
         map.entry(pid).or_default().record_action(window_id, control, open_ids, Instant::now());
+    }
+}
+
+/// Binds any newly opened on-screen menu-layer windows of `pid` to the most recent recorded window action immediately,
+/// so the binding persists for the menu's lifetime even if the first later snapshot arrives after `POPUP_ACTION_WINDOW`.
+pub fn bind_open_menus(pid: i32) {
+    let current_ids: Vec<u32> = menu_windows_in(pid, &server_windows()).into_iter().map(|win| win.id).collect();
+    if let Ok(mut map) = popup_ownership().lock()
+        && let Some(entry) = map.get_mut(&pid)
+    {
+        entry.bind(&current_ids, Instant::now());
     }
 }
 
@@ -627,5 +642,32 @@ mod tests {
         assert_eq!(both.get(&102).map(|(wid, _)| *wid), Some(10));
         // Once menus close, their bindings are pruned.
         assert!(state.resolve(&[], later + Duration::from_millis(100)).is_empty());
+    }
+
+    #[test]
+    fn binds_opened_menu_at_action_so_late_first_snapshot_retains_owner() {
+        use super::{POPUP_ACTION_WINDOW, PopupOwnership};
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+        let after_window = t0 + POPUP_ACTION_WINDOW + Duration::from_secs(5);
+
+        // Without binding at the opening action, a first snapshot after POPUP_ACTION_WINDOW expires `recent_action`.
+        let mut unbound = PopupOwnership::default();
+        unbound.record_action(20, None, vec![], t0);
+        assert!(unbound.resolve(&[101], after_window).is_empty());
+
+        // Binding right after the menu opens preserves ownership for the menu's lifetime, even when the first snapshot
+        // comes well after POPUP_ACTION_WINDOW.
+        let mut bound = PopupOwnership::default();
+        bound.record_action(20, None, vec![], t0);
+        bound.bind(&[101], t0 + Duration::from_millis(80));
+        assert_eq!(bound.resolve(&[101], after_window).get(&101).map(|(wid, _)| *wid), Some(20));
+
+        // Binding while no menu is on screen yet does not discard a still-fresh `recent_action`.
+        let mut delayed = PopupOwnership::default();
+        delayed.record_action(30, None, vec![], t0);
+        delayed.bind(&[], t0 + Duration::from_millis(80));
+        assert_eq!(delayed.resolve(&[202], t0 + Duration::from_millis(500)).get(&202).map(|(wid, _)| *wid), Some(30));
     }
 }

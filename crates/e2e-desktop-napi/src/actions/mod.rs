@@ -509,6 +509,14 @@ fn fallback_show_menu_outcome(result: Outcome<()>, menu_shown: impl FnOnce() -> 
     }
 }
 
+/// Records that `entry`'s window (if any) is about to receive input, optionally on `control`, so any detached popup
+/// menu opened by that input is attributed to it.
+pub(super) fn record_entry_action(entry: &Entry, control: Option<&Element>) {
+    if let Home::Window(window_id) = entry.home {
+        windows::record_window_action(entry.pid, window_id, control.cloned());
+    }
+}
+
 /// `click` on an element that shows.
 fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
     let element = &entry.element;
@@ -516,7 +524,7 @@ fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
     // A tap on a text field puts the keyboard there. AppKit's password field also offers AXConfirm, which the action
     // choice below would send in its place, leaving the keyboard in the field before.
     if role == "textfield" && settable(element, "AXFocused", "click")? {
-        return focus(element, deadline);
+        return focus(entry, deadline);
     }
     let in_status_items = entry.home == Home::StatusItems;
     if in_status_items && ax_role == "AXMenuBarItem" {
@@ -536,6 +544,8 @@ fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
             let open = windows::open_menus(pid);
             (open > 0).then_some((pid, open))
         });
+        go("click")?;
+        record_entry_action(entry, Some(element));
         perform(element, action, "click")?;
         if let Some(before) = before {
             if allow_fallback {
@@ -552,6 +562,9 @@ fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
                 menu_clicks::shown(entry.pid, Some(element), before, deadline);
             }
         }
+        if matches!(entry.home, Home::Window(_)) {
+            windows::bind_open_menus(entry.pid);
+        }
         if let Some((pid, open)) = picked_from {
             menu_clicks::settled(pid, open, deadline);
         }
@@ -566,12 +579,13 @@ fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
     };
     if let Some(row) = row {
         let list = row.element("AXParent");
-        if choose_row(list.as_ref(), &row, deadline, "the row did not become selected")? {
+        if choose_row(entry, list.as_ref(), &row, deadline, "the row did not become selected")? {
             return Ok(());
         }
     }
     if matches!(role, "cell" | "option" | "tab") && settable(element, "AXSelected", "click")? {
         go("select")?;
+        record_entry_action(entry, Some(element));
         element.set_bool("AXSelected", true).map_err(|error| write_failed(error, "select"))?;
         if until(deadline, || element.boolean("AXSelected") == Some(true)) {
             return Ok(());
@@ -579,12 +593,13 @@ fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
         return Err(Failure::unconfirmed(codes::ACTION_FAILED, "the element did not become selected"));
     }
     if roles::takes_text(role) && settable(element, "AXFocused", "click")? {
-        return focus(element, deadline);
+        return focus(entry, deadline);
     }
     Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("this {role} takes no click through accessibility")))
 }
 
-fn focus(element: &Element, deadline: Instant) -> Outcome<()> {
+fn focus(entry: &Entry, deadline: Instant) -> Outcome<()> {
+    let element = &entry.element;
     // The app's focused element is the one source, as the snapshot reads it: a table's cell reports the table's focus as
     // its own `AXFocused`.
     let holds = || -> Result<bool, AXError> {
@@ -600,6 +615,7 @@ fn focus(element: &Element, deadline: Instant) -> Outcome<()> {
         return Ok(());
     }
     go("focus")?;
+    record_entry_action(entry, None);
     // A focus write that failed after the app took it (a focus handler that replaced the element) may have run its
     // handlers: only a refusal shows nothing was sent, as for `set_value`.
     element.set_bool("AXFocused", true).map_err(|error| write_failed(error, "focus"))?;
@@ -631,17 +647,6 @@ pub fn act(reference: &str, action: Action, input_id: Option<u32>, deadline: Ins
 
 fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
     let entry = resolve(reference)?;
-    if let Home::Window(window_id) = entry.home {
-        match &action {
-            Action::Click | Action::DoubleClick | Action::RightClick | Action::Select(_) => {
-                windows::record_window_action(entry.pid, window_id, Some(entry.element.clone()));
-            }
-            Action::Focus | Action::Type { .. } => {
-                windows::record_window_action(entry.pid, window_id, None);
-            }
-            _ => {}
-        }
-    }
     let element = &entry.element;
     match action {
         Action::Click => click(&entry, deadline),
@@ -659,13 +664,18 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
                 return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "this element has no context menu"));
             }
             let scrolled = reveal(element, deadline, "right click")?;
+            after_scroll(scrolled, go("right click"))?;
             let menu_pid = element.pid().unwrap_or(entry.pid);
             let before = windows::open_menus(menu_pid);
+            record_entry_action(&entry, Some(element));
             after_scroll(scrolled, perform(element, "AXShowMenu", "right click"))?;
             menu_clicks::shown(menu_pid, None, before, deadline);
+            if matches!(entry.home, Home::Window(_)) {
+                windows::bind_open_menus(entry.pid);
+            }
             Ok(())
         }
-        Action::Focus => focus(element, deadline),
+        Action::Focus => focus(&entry, deadline),
         Action::Clear => set_value(element, "", deadline),
         Action::Check(wanted) => check(element, wanted, deadline),
         Action::ScrollTo => reveal(element, deadline, "scroll into view").map(|_| ()),
