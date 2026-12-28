@@ -994,7 +994,7 @@ export class CdpNetworkManager {
         if (interception.announced) Object.assign(interception.announced, interception.continued);
       }
       if (networkId && merged) {
-        const overrides = { ...given };
+        const overrides = Object.fromEntries(Object.entries(given ?? {}).filter(([name, value]) => configured?.[name] !== value));
         const passedThrough = overrides['authorization'] !== undefined && overrides['authorization'] === request.headers['authorization'];
         if (passedThrough) delete overrides['authorization'];
         const dropOnGet = (changes.method ?? request.method) === 'GET' ? [] : BODY_HEADERS.filter((name) =>
