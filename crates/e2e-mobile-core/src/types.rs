@@ -300,6 +300,9 @@ pub struct RawNode {
     pub hidden_below: bool,
     /// A tap at the node's center reaches it: on screen, enabled, and with nothing in front.
     pub hittable: bool,
+    /// Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub touchable: Option<bool>,
     /// The system says the user cannot see the node.
     pub invisible: bool,
     /// The names of the accessibility actions the app defined on the node.
@@ -471,6 +474,9 @@ pub struct NodeTarget {
     /// The app the element is in. One that looks the same in another app is another element.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
+    /// The texts shown inside an element that nothing of its own tells from others. One that shows others is another element.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -491,15 +497,16 @@ impl NodeTarget {
         is_in_app && node.role == self.role && node.identifier == self.identifier && node.label == self.label && (node.secure || !self.secure)
     }
 
-    /// The node that is this element in a newer snapshot: the same app, role, identifier, and label, a password field if it
+    /// The node that is this element in a newer snapshot: the same app, role, identifier, label, and content, a password field if it
     /// was one, and the nearest one when several match, as the rows of a list do.
     pub fn find<'a>(&self, nodes: &'a [RawNode], app: Option<&str>) -> Option<&'a RawNode> {
         let from = self.rect.center();
         let distance = |node: &RawNode| (node.rect.center().x - from.x).hypot(node.rect.center().y - from.y);
         let nearest = |a: &&RawNode, b: &&RawNode| distance(a).total_cmp(&distance(b));
+        let shows_content = |at: usize| self.content.as_ref().is_none_or(|content| content.iter().map(String::as_str).eq(content_of(&nodes[at..])));
         let matches = |node: &&RawNode| self.is_like(node, app);
         let Some(parent) = &self.parent else {
-            return nodes.iter().filter(matches).min_by(nearest);
+            return nodes.iter().enumerate().filter(|(at, node)| self.is_like(node, app) && shows_content(*at)).map(|(_, node)| node).min_by(nearest);
         };
         let mut scopes = Vec::new();
         nodes
@@ -515,6 +522,19 @@ impl NodeTarget {
             .filter(matches)
             .min_by(nearest)
     }
+}
+
+/// The texts that the user can see inside the first of these nodes, without the ones of fields.
+fn content_of(nodes: &[RawNode]) -> impl Iterator<Item = &str> {
+    let depth = nodes.first().map_or(0, |node| node.depth);
+    let mut hidden: Option<u32> = None;
+    nodes.iter().skip(1).take_while(move |node| node.depth > depth).filter_map(move |node| {
+        hidden = hidden.filter(|depth| *depth < node.depth).or_else(|| node.invisible.then_some(node.depth));
+        if hidden.is_some() || node.secure || node.editable == Some(true) {
+            return None;
+        }
+        [&node.content_description, &node.label].into_iter().flatten().map(String::as_str).find(|text| !text.is_empty())
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -223,6 +223,7 @@ pub(super) trait Screen {
                 parent: None,
                 secure: false,
                 bundle_id: None,
+                content: None,
             }))
         })?;
         let button = button.ok_or_else(|| {

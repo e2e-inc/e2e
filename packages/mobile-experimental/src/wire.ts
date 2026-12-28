@@ -152,6 +152,10 @@ hiddenBelow: boolean,
  */
 hittable: boolean,
 /**
+ * Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
+ */
+touchable?: boolean,
+/**
  * The system says the user cannot see the node.
  */
 invisible: boolean,
@@ -260,7 +264,11 @@ secure?: boolean,
 /**
  * The app the element is in. One that looks the same in another app is another element.
  */
-bundleId?: string, };
+bundleId?: string,
+/**
+ * The texts shown inside an element that nothing of its own tells from others. One that shows others is another element.
+ */
+content?: Array<string>, };
 
 export type NodeTargetParent = { role: string, identifier?: string, label?: string, };
 

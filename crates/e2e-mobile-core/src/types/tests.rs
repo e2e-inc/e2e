@@ -82,6 +82,7 @@ fn a_target_is_found_again_as_the_nearest_of_the_rows_that_look_like_it() {
         parent: None,
         secure: false,
         bundle_id: None,
+        content: None,
     };
     assert_eq!(target("Delete", 170.0).find(&nodes, None).map(|node| node.index), Some(1));
     assert_eq!(target("Share", 0.0).find(&nodes, None), None);
@@ -98,11 +99,32 @@ fn an_element_that_looks_the_same_in_another_app_is_not_the_target() {
         parent: None,
         secure: true,
         bundle_id: Some("com.example.shop".into()),
+        content: None,
     };
     let target_in = |owner: Option<&str>, app: &str| target.find(&[RawNode { secure: true, ..field(owner) }], Some(app)).is_some();
     assert_eq!([target_in(None, "com.example.shop"), target_in(None, "com.example.bank")], [true, false]);
     // Android names the app of a window that is not the one in front.
     assert_eq!([target_in(Some("com.example.shop"), "com.example.bank"), target_in(Some("com.example.bank"), "com.example.shop")], [true, false]);
+}
+
+#[test]
+fn a_control_with_nothing_of_its_own_is_found_again_by_what_it_shows() {
+    let button = |index: u32, y: f64| RawNode { rect: Rect { x: 0.0, y, width: 100.0, height: 40.0 }, ..RawNode::new(index, 1, "android.widget.Button") };
+    let text = |index: u32, label: &str| RawNode { label: Some(label.into()), ..RawNode::new(index, 2, "android.widget.TextView") };
+    let hidden = |index: u32| RawNode { invisible: true, ..text(index, "Draft") };
+    let target = NodeTarget {
+        role: "android.widget.Button".into(),
+        identifier: None,
+        label: None,
+        rect: button(0, 100.0).rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: Some(vec!["Save".into()]),
+    };
+    let swapped = [button(0, 100.0), text(1, "Discard"), button(2, 200.0), text(3, "Save"), hidden(4)];
+    assert_eq!(target.find(&swapped, None).map(|node| node.index), Some(2));
+    assert_eq!(target.find(&swapped[..2], None), None);
 }
 
 #[test]
@@ -125,6 +147,7 @@ fn an_anonymous_trigger_follows_its_menu_when_rows_move() {
         parent: Some(NodeTargetParent { role: "PopUpButton".into(), identifier: Some("actions".into()), label: None }),
         secure: false,
         bundle_id: None,
+        content: None,
     };
     assert!(target.find(&wrong, None).is_none());
     assert_eq!(target.find(&[wrong.as_slice(), right.as_slice()].concat(), None).map(|node| node.index), Some(4));
@@ -144,6 +167,7 @@ fn a_more_menu_trigger_is_found_in_the_nearest_matching_row() {
         parent: Some(NodeTargetParent { role: "PopUpButton".into(), identifier: None, label: Some("More".into()) }),
         secure: false,
         bundle_id: None,
+        content: None,
     };
     assert_eq!(target.find(&nodes, None).map(|node| node.index), Some(6));
     let first = NodeTarget { rect: trigger(2, 104.0).rect, ..target };

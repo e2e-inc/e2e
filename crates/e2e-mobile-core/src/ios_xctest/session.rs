@@ -1088,6 +1088,7 @@ impl MobileSession for Session {
             parent: None,
             secure: false,
             bundle_id: None,
+            content: None,
         };
         let shown = alert_text(&screen);
         // An alert grows as it appears, and a tap on its first frame misses the button.
