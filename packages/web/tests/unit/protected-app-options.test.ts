@@ -248,6 +248,12 @@ describe('web({ screencast })', () => {
     expect(() => web({ screencast: { mode: 'on' } } as unknown as Parameters<typeof web>[0])).toThrow(/which attempts record is the config's video/);
   });
 
+  it('keeps a size and quality that are not enumerable', () => {
+    const size = { width: 192, height: 128 };
+    const screencast = Object.defineProperties({}, { size: { value: size }, quality: { value: 40 } });
+    expect(webSettings({ screencast }, {}, undefined).screencast).toEqual({ size, quality: 40, maskFields: false });
+  });
+
   it('refuses the old video key, naming screencast', () => {
     expect(() => web({ video: {} } as unknown as Parameters<typeof web>[0])).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('web({ video }) was renamed web({ screencast })') }),
