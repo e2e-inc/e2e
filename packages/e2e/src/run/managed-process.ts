@@ -333,7 +333,7 @@ export class ManagedProcess {
 }
 
 function outputTail(output: string, startsMidLine: boolean): string[] {
-  const lines = processSecrets.redact(stripVTControlCharacters(output).replace(/\r\n?/g, '\n')).split('\n');
+  const lines = processSecrets.redact(stripVTControlCharacters(output)).replace(/\r\n?/g, '\n').split('\n');
   if (startsMidLine && lines.length > 1) lines.shift();
   const tail: string[] = [];
   let chars = 0;

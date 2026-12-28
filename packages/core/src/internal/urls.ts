@@ -140,10 +140,15 @@ const URL_IN_TEXT = /[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"<>]+/gi;
 const USERINFO_WITHOUT_SCHEME = /(^|[\s"'`(,=<:])\/\/[^\s"<>/?#]{1,2048}@/g;
 const QUERY_OF_ROOTED_PATH = /((?:^|[\s"'`(,=<:])\.{0,2}\/[^\s"<>?#]{0,2048})([?#][\w%$~-][^\s"<>]*)/g;
 const NAMED_QUERY_VALUE = /[?#][\w%$~-][\w%$.~+-]{0,255}(?:\[[\w%-]{0,255}\]){0,8}=[^\s"<>]*/g;
-const TRAILING_PUNCTUATION = /[),.;:!?'`]+$/;
+const TRAILING_PUNCTUATION_CHARS = new Set([')', ',', '.', ';', ':', '!', '?', "'", '`']);
+
+function trailing(match: string): string {
+  let end = match.length;
+  while (end > 0 && TRAILING_PUNCTUATION_CHARS.has(match[end - 1]!)) end -= 1;
+  return match.slice(end);
+}
 
 export function redactUrlsInText(text: string): string {
-  const trailing = (match: string): string => TRAILING_PUNCTUATION.exec(match)?.[0] ?? '';
   return text
     .replace(URL_IN_TEXT, (match) => {
       const after = trailing(match);
