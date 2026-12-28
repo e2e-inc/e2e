@@ -51,7 +51,7 @@ const { rawJSON } = JSON as typeof JSON & { readonly rawJSON: (text: string) => 
 
 function numberForJson(value: number): unknown {
   if (Object.is(value, -0)) return rawJSON('-0');
-  return Number.isFinite(value) ? value : String(value);
+  return Number.isFinite(value) ? value : `[${value}]`;
 }
 
 export function format(value: unknown): string {
