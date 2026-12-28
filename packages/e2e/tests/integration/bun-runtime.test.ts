@@ -96,7 +96,8 @@ describe.runIf(bun !== undefined && (supported || Boolean(process.env['E2E_BUN']
     const entries = (process.env['PATH'] ?? '').split(path.delimiter).filter((entry) => entry !== '');
     const git = entries.map((entry) => path.join(entry, 'git')).find((file) => existsSync(file));
     if (git !== undefined) symlinkSync(git, path.join(bin, 'git'));
-    env = { ...process.env, PATH: [bin, ...entries.filter((entry) => !existsSync(path.join(entry, 'node')))].join(path.delimiter) };
+    const { NODE: _, npm_node_execpath: __, ...inherited } = process.env;
+    env = { ...inherited, PATH: [bin, ...entries.filter((entry) => !existsSync(path.join(entry, 'node')))].join(path.delimiter) };
   });
 
   afterEach(() => {
@@ -459,7 +460,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'default',
-    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', appIdentity: () => 'default', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
   }],
 });
 `,
@@ -490,7 +491,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'default',
-    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', appIdentity: () => 'default', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
   }],
 });
 `,
@@ -500,7 +501,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'other',
-    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
+    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', appIdentity: () => 'other', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
   }],
 });
 `,

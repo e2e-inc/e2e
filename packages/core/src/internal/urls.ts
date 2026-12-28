@@ -114,22 +114,10 @@ function fileScopeProblem(url: URL, base: NormalizedBaseUrl, what: string): stri
   return undefined;
 }
 
-/**
- * Why the screen at `location` is not one a file app may show, or undefined
- * when it is: a link or a script in a local page can take the browser to any
- * file the user can read, where a typed URL cannot. A session checks every captured or pushed screen.
- */
 export function leftFileApp(location: string | undefined, base: NormalizedBaseUrl | undefined): string | undefined {
   if (location === undefined || base === undefined || !isFileBase(base) || !URL.canParse(location)) return undefined;
   const url = new URL(location);
   return url.protocol === 'file:' ? fileScopeProblem(url, base, 'a file app') : undefined;
-}
-
-export function portOf(base: NormalizedBaseUrl): number | undefined {
-  if (isFileBase(base)) return undefined;
-  const url = new URL(base.href);
-  if (url.port !== '') return Number(url.port);
-  return url.protocol === 'https:' ? 443 : 80;
 }
 
 function withScheme(raw: string): string {
@@ -281,7 +269,6 @@ export function navigationLabel(input: unknown, base?: string): string {
   return trimmed.split(/[?#]/, 1)[0] ?? '';
 }
 
-/** True for loopback hosts where plain HTTP is allowed. */
 export function isLoopbackHost(hostname: string): boolean {
   const host = withoutRootDot(hostname);
   if (host === 'localhost' || host.endsWith('.localhost')) return true;
@@ -306,7 +293,7 @@ const BLANK_PAGE = 'about:blank';
  * a file in that file's directory or below it, never a directory. The agent
  * names navigation URLs too, and a page can tell it to: without the bound, a
  * local page could have it open any file the user can read and then carry
- * what it read to an http(s) address. `leftFileApp` holds the same
+ * what it read to an http(s) address. The session holds the same
  * bound over where the page itself goes.
  */
 export function resolveNavigationUrl(input: string, base: NormalizedBaseUrl | undefined): { url: string } {

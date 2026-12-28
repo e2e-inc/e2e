@@ -96,6 +96,11 @@ neither `expanded: true` nor `expanded: false`, though
 passes on it. A missing `checked`, `disabled`, `selected`, or `pressed`
 state counts as `false` (on the web engine, Playwright rejects `checked`,
 `selected`, or `pressed` on roles that do not support them).
+On the web and in Electron, role filters use the matched element's state.
+For example, an icon inside a disabled button matches
+`getByRole('img', { disabled: false })`. Calling `isDisabled()` on that
+locator reads the button and returns `true`.
+
 For visible content inside an unlabelled list item or status, filter by
 text, for example `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' })`.
 
@@ -186,10 +191,10 @@ Slate editor renders into, is a `textbox`.
   is never part of a value.
 - In observations, it is named by its `aria-label`, `placeholder`,
   `aria-placeholder`, or the `data-placeholder` its editor paints. Strict
-  `getByRole()` queries ignore `placeholder`, `aria-placeholder`, and
-  `data-placeholder` (matching Playwright), so they read only `aria-label`,
-  `aria-labelledby`, or `title`. The blocks inside it are content, not
-  textboxes.
+  `getByRole()` queries and `toHaveAccessibleName()` ignore `placeholder`,
+  `aria-placeholder`, and `data-placeholder` (matching Playwright), so they
+  read only `aria-label`, `aria-labelledby`, or `title`. The blocks inside it
+  are content, not textboxes.
 - The tag does not matter: an `<article contenteditable>` is the editor, not
   an article. A native control or a drawn surface made editable keeps its own
   role.
@@ -651,10 +656,11 @@ await screen.tapAt({ x: '50%', y: '50%' });
   same unit as [`boundingBox()`](#boundingbox), or a percentage of the
   viewport from `'0%'` through `'100%'`, rounded to a whole unit (`'100%'`
   is the last one). They may mix: `{ x: '50%', y: 120 }`.
-- Nothing is resolved; the page decides what the tap lands on. On a mobile
-  target a point given as numbers, with no read of the screen since the last
-  action, first waits out the remaining `transition` budget
-  ([mobile reference](/reference/mobile)), within `actionTimeout`.
+- The tap targets the point directly. On mobile, if both coordinates are
+  numbers and the screen hasn't been read since the last action, the tap
+  waits out the remaining [`transition` budget](/reference/mobile).
+- On iOS, the engine then checks whether the
+  [soft keyboard](/reference/mobile#visibility) covers the point.
 - Uses `config.actionTimeout`.
 - Prefer a locator when the tree lists the control, since a point moves with
   the layout. For a point inside a node, `tap({ position })` reads the node's
@@ -667,6 +673,8 @@ With touchscreen emulation on in the [web](/reference/web#touchscreen) or
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, or a string that is not a percentage from `'0%'` through `'100%'`. |
 | `UNSUPPORTED_CAPABILITY` | The engine does not list `tap` in its pointer actions. |
+| `ACTION_FAILED` | The iOS keyboard covers the point, was moving, or cannot be located on screen. The tap also fails if an incomplete capture cannot rule out keyboard coverage. |
+| `ENGINE_FAILURE` | The iOS runner cannot produce the [required snapshot](/reference/mobile#visibility). No tap is sent. |
 
 <Note>
 Only `screen` has `tapAt` and `doubleTapAt`. A locator and a frame don't:
@@ -695,6 +703,8 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, a string that is not a percentage from `'0%'` through `'100%'`, or an unknown option. |
 | `UNSUPPORTED_CAPABILITY` | The engine does not list `doubleTap` in its pointer actions. |
+| `ACTION_FAILED` | The iOS keyboard covers the point, was moving, or cannot be located on screen. The tap also fails if an incomplete capture cannot rule out keyboard coverage. |
+| `ENGINE_FAILURE` | The iOS runner cannot produce the [required snapshot](/reference/mobile#visibility). No tap is sent. |
 
 <Note>
 `doubleTapAt` is not scoped: on a locator it still double-taps a viewport point.
@@ -1155,8 +1165,8 @@ click in a browser and a tap on a device. The options are `TapOptions`:
 - `position`: an offset from the node's top-left corner, inside its border,
   in the same unit as [`boundingBox()`](#boundingbox). Without it the platform picks the point, usually the node's
   center. The engine scrolls the node into view when it lists
-  `scrollIntoView`. The platform's other actionability checks (enabled, not
-  covered) do not run.
+  `scrollIntoView`. The tap skips the node's other actionability checks.
+  On iOS, the engine still checks whether the keyboard covers the point.
 
 | Throws | When |
 | --- | --- |
@@ -1164,7 +1174,8 @@ click in a browser and a tap on a device. The options are `TapOptions`:
 | `UNSUPPORTED_CAPABILITY` | `modifiers` on an engine whose `actions` do not declare `modifiers`, the mobile engine among them; thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | A `count` of 3 or more on an engine without the `multiTap` action, or above the engine's limit (200 on the mobile engine); thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | `position` on an engine without the `tap` pointer action. |
-| `ACTION_FAILED` | `position` on a node the browser engine cannot bring into view; its scroll waits for visibility. Other engines fail as they report it. |
+| `ACTION_FAILED` | The iOS keyboard still covers the tap point after the timeout, or iOS reports a keyboard but cannot locate it. With `position`, the tap also fails if iOS cannot rule out keyboard coverage or the browser engine cannot bring the node into view. |
+| `ENGINE_FAILURE` | With `position`, the iOS runner cannot produce the [required snapshot](/reference/mobile#visibility). No tap is sent. |
 | `LOCATOR_NOT_FOUND` | `position` on a node that resolves but never shows a visible box within the timeout. |
 
 #### `doubleTap`
@@ -1297,15 +1308,13 @@ await screen.getByRole('textbox', 'Notes').press('ControlOrMeta+a');
 A key is zero or more modifiers and one key, joined with `+`, as the
 [key grammar](/reference/engine#keys) lists them. `Shift++` presses `+`.
 
-On the web engine, a character that is not on a US keyboard (`é`, `中`) is
-pressed in Chromium only. The page gets the same `keydown`, `input`, and
-`keyup` as for any key, with an empty `code` and a `keyCode` of 0. Enter it
-with [`fill`](#fill) or [`pressSequentially`](#presssequentially) in Firefox and
-WebKit.
+On the web engine, pressing a character that is not on a US keyboard (`é`, `中`)
+gives the page the same `keydown`, `input`, and `keyup` as any key, with an
+empty `code` and a `keyCode` of 0.
 
 | Throws | When |
 | --- | --- |
-| `UNSUPPORTED_CAPABILITY` | A key the platform lacks. On the web engine, a character that is not on a US keyboard, in Firefox or WebKit. |
+| `UNSUPPORTED_CAPABILITY` | A key the platform lacks. |
 
 #### `check`
 
@@ -1322,10 +1331,9 @@ Element Plus) is clicked through that label. Anything else on top of the
 point the click lands on still fails `ACTION_FAILED`.
 
 When checking or unchecking closes its own popup tab, `check()` and `uncheck()`
-succeed on Chromium and WebKit for a native checkbox or radio that ends in the
-wanted state. They fail with `ACTION_FAILED` when closing a popup tab on Firefox
-or on custom ARIA `checkbox`, `switch`, and `radio` controls in every browser,
-so use `click()` instead.
+succeed for a native checkbox or radio that ends in the wanted state. They fail
+with `ACTION_FAILED` for custom ARIA `checkbox`, `switch`, and `radio` controls,
+so use `click()` there.
 
 On a device, give a toggle whose label or bounds change with its state a unique
 test id so its new state can be confirmed, and `tap()` a toggle that asks for
@@ -1504,8 +1512,9 @@ On a secure field, `textContent`, `inputValue`, `getAttribute`, and
 
 On the web, `inputValue`, `isEnabled`, `isDisabled`, and `isChecked`, and the
 matching `expect` matchers, read a `<label>` as the control it labels and an
-element inside a button as that button, as actions and Playwright do. The
-label of a secure field has no value to read.
+element inside a button as that button. A widget with its own value, such
+as a meter inside a radio, keeps that value. The label of a secure field has
+no value to read.
 
 <Fold>
 
@@ -1543,6 +1552,8 @@ const message = await screen.getByRole('alert').textContent();
   a `<br>` reads as a space.
 - A node that is not rendered itself, such as a `display: none` one, reads
   its DOM text, as `innerText` does.
+- An `<input>` of type `submit`, `button`, or `reset` reads its `value`, the
+  caption it shows, as `getByText` and Playwright's `toHaveText` read it.
 - Text an open shadow root renders is included, after the host's own
   children, as Playwright's `toHaveText` reads it. A closed root's text is
   not.

@@ -96,6 +96,19 @@ describe('ManagedProcess', () => {
     await app.stop();
   }, 20_000);
 
+  it('finishes stopping when startup is cancelled as a missing executable fails to spawn', async () => {
+    const controller = new AbortController();
+    const app = new ManagedProcess('command', { executable: 'no-such-executable' }, process.cwd(), 'http://127.0.0.1:1/', {
+      get env() {
+        queueMicrotask(() => controller.abort());
+        return process.env;
+      },
+    });
+
+    await expect(app.start(controller.signal)).resolves.toBeUndefined();
+    await expect(stopsSettled()).resolves.toBeUndefined();
+  }, 5_000);
+
   it.skipIf(process.platform === 'win32')('keeps stopsSettled pending until a stop force-kills a process that ignores SIGTERM at shutdownTimeout', async () => {
     const port = await freePort();
     const app = new ManagedProcess(
@@ -790,7 +803,7 @@ describe('ManagedProcess reuseExisting', () => {
       reuseExisting: true,
       ci: true,
       suffix: 'stop that process (reuseExisting is ignored in CI)',
-      notices: ['reuseExisting is ignored in CI, starting the server'],
+      notices: ['warning: reuseExisting is ignored in CI, starting the server'],
     },
     {
       name: 'rejects an already-answering URL without reuseExisting',
@@ -808,7 +821,7 @@ describe('ManagedProcess reuseExisting', () => {
         serverApp(reuseExisting),
         dir,
         running.url,
-        { ci, notice: (message) => notices.push(message) },
+        { ci, notice: (message, level) => notices.push(`${level}: ${message}`) },
       );
       const failure = await app.start().catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(InfrastructureError);

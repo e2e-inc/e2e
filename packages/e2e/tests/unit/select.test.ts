@@ -46,6 +46,7 @@ const WEB_ENGINE = defineEngine({
   name: 'toy',
   version: '1.0.0',
   platform: 'web',
+  appIdentity: () => 'toy',
   start: startWith({ storage: { get: async () => ({ data: new Blob() }), set: async () => undefined } }),
 });
 
@@ -867,6 +868,15 @@ describe('select', () => {
     expect(() => select(emptyCollection(['tests/a.e2e.js', 'tests/b.e2e.js']), config())).toThrow(
       'found tests/a.e2e.js, tests/b.e2e.js, which the pattern does not match: set tests in the config to a glob such as "tests/**/*.e2e.js"',
     );
+    expect(() => select(emptyCollection(['e2e/login.e2e.js']), config())).toThrow(
+      'found e2e/login.e2e.js, which the pattern does not match: set tests in the config to a glob such as "e2e/**/*.e2e.js"',
+    );
+    expect(() => select(emptyCollection(['e2e/login.e2e.ts']), config())).toThrow(
+      'found e2e/login.e2e.ts, which the pattern does not match: set tests in the config to "e2e/**/*.e2e.ts"',
+    );
+    expect(() => select(emptyCollection(['e2e/login.e2e.mts']), config())).toThrow(
+      'found e2e/login.e2e.mts, which the pattern does not match: set tests in the config to "e2e/**/*.e2e.mts"',
+    );
     expect(() => select(emptyCollection(['tests/a.e2e.js', 'tests/b.e2e.mjs']), config())).toThrow('rename to *.e2e.ts');
     expect(() => select(emptyCollection(), config(), {}, { passWithNoTests: true })).not.toThrow();
   });
@@ -1110,6 +1120,23 @@ describe('positional file selection', () => {
     const neighbour = byTitle('an ordinary neighbour of the setup');
     expect(neighbour.disposition).toBe('filtered');
     expect(neighbour.skip).toEqual({ cause: 'filtered', reason: 'file not selected by a positional argument' });
+  });
+
+  it('keeps an explicit skip whose reason matches the internal target-grep text', async () => {
+    const col = await collectionOf([
+      {
+        file: 'tests/a.e2e.ts',
+        body: () => {
+          test('runs', noop);
+          test('skipped', { skip: 'excluded by target grep or grepInvert' }, noop);
+        },
+      },
+    ]);
+    const selection = select(col, config());
+    expect(selection.pairs.find((pair) => pair.test.title === 'skipped')).toMatchObject({
+      disposition: 'skip',
+      skip: { cause: 'explicit', reason: 'excluded by target grep or grepInvert' },
+    });
   });
 
   it('ignores a .only in a file no positional named, locally and in CI', async () => {

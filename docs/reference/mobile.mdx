@@ -329,17 +329,47 @@ readonly transition?: number | undefined;
 mobile({ platform: 'ios', transition: 800 }); // default: 500
 ```
 
-The wait, in milliseconds, before acting on a control that just appeared or
-moved. Raise it for slower transitions.
+How long, in milliseconds, a test step may wait after the last action for the
+screen to finish changing before acting on a control. Raise it for slower
+transitions, or set it to `0` to turn off transition waits. Setting `0` does
+not turn off the 2-second checks after Android launch or gestures below.
 
-- An unmoved control is acted on at once only when keyboard visibility is
-  unchanged. Opening or closing the keyboard also uses the remaining budget.
+- Once `transition` milliseconds have passed since the last action, a test acts
+  on a control right away, unless one of the 2-second checks below applies.
+- Within `transition`, a test acts right away only when the screen and the
+  control stay in the same place and keyboard visibility stays unchanged. Text
+  changes in place, such as a counter or status label, and changes inside the
+  keyboard don't count as a screen change. Because a transition can start
+  shortly after a tap, back-to-back actions wait about 100 ms after the
+  previous action and check the screen again before acting.
+- When the screen changes, such as on a pushed screen, a sheet, a dismissed
+  alert, or the keyboard opening or closing, the action waits out the rest of
+  `transition` and checks the screen again before acting. That applies even to
+  a control that stayed in place, like a tab bar button.
+- `fill`, `clear`, and swipes on a control always check the screen fresh before
+  acting.
 - On iOS, `focus()` and `pressSequentially()` can wait for the remaining
   transition time while focus settles, including on the same text field when
   it has not moved.
-- A screen swipe in a test waits out the remaining budget. Inside
-  `screen.scrollUntilVisible()`, repeat swipes cap that wait at 500 ms. Later
-  taps still use `transition`.
+- On Android, the first action on a control after `app.open()` or
+  `screen.navigate()` waits up to about 2 seconds for the screen to stop moving, then
+  goes ahead on the latest screen state if it is still moving. Any other action
+  first, including `fill`, `clear`, a screen swipe, or a point tap, skips this
+  check.
+- After a gesture that can leave the screen scrolling, the next action on a
+  control runs the same check for up to about 2 seconds. This applies after
+  `screen.swipe({ direction })`, `screen.swipe({ from, to })`,
+  `locator.swipe({ direction })`, `screen.scrollUntilVisible()`,
+  `locator.scrollIntoView()` when it scrolled, and `tap({ position })`,
+  `click({ position })`, or locator screenshots when they scrolled the target
+  into view. `screen.scrollTo()` and `locator.scrollTo()` don't trigger this
+  check.
+- Model-driven agent steps use [`settle`](#settle). Replayed actions use the same
+  `transition` waits as test actions.
+- A screen swipe in a test waits out the remaining budget. Repeat swipes in
+  `screen.scrollUntilVisible()` cap that wait at 500 ms. A replayed
+  `scroll_to({ text })` uses the same cap when the screen shows a new page
+  of content. Swipes on a specific list and later taps still use `transition`.
 - A test's action at a screen point (`screen.tapAt`, `screen.doubleTapAt`,
   `screen.swipe({ from, to })`) also waits out the remaining budget when
   nothing read the screen since the last action: the test chose the point
@@ -347,7 +377,10 @@ moved. Raise it for slower transitions.
   blind point actions wait between them even on a still screen.
 - A point placed from a read after the last action goes out at once: a
   percentage (it reads the viewport), `tap({ position })`, `click({ position })`,
-  and a replayed `tap_at` or `swipe_at`.
+  and a replayed `tap_at` or `swipe_at`. Point actions wait out `transition`
+  unless a screen read started after the last action.
+  `screen.keyboard.isShown()` doesn't count as a read, and point actions don't
+  compare layouts.
 - The wait counts against the action's timeout. A timeout too short for the
   rest of the budget, or for a swipe's `duration` after it, fails with
   `ACTION_FAILED` and sends nothing.
@@ -408,12 +441,11 @@ export default {
   the suite says so. A device provider installs it on the device it leases.
 - Without `bundleId`, the installed bundle id or package becomes the app
   the test launches.
-- Recordings and saved sessions key on the target's
-  [`identity`](/reference/config#identity), then `bundleId`, then the
-  normalized `appPath`. Set a target `identity` when the build path or the
-  bundle id changes per build (a version in the file name, a per-branch
-  bundle id suffix), so recordings survive the rename. It also names the
-  app in a step's location.
+- By default, `bundleId` (or `appPath` from the project root) names the app
+  for recordings and saved sessions. Set the target's
+  [`appIdentity`](/reference/config#appidentity) when that name changes
+  between builds, such as with versioned file names or per-branch bundle ids,
+  so recordings still replay.
 
 | Throws | When |
 | --- | --- |
@@ -426,7 +458,11 @@ export default {
 
 `app.launchArguments` and `app.permissions` ride every fresh launch of the
 pinned app: `app.open()` and the launch `screen.navigate()` makes.
-`context.storage.clear()` resets the permissions with the data.
+`context.storage.clear()` resets the permissions with the data. The next fresh
+launch applies `app.permissions` again, and the OS asks for the others. A local
+or Limrun iOS simulator keeps the notification permission, which `simctl` cannot
+reset. If the simulator's runtime cannot reset them, or Revyl declines the
+reset, it keeps them all and the clear still succeeds.
 
 ```ts title="e2e.config.ts"
 export default {
@@ -522,8 +558,8 @@ included: `boot`, and `iOS runner` (the automation runner's start, on iOS
 only). A cold iOS simulator:
 
 ```text
-ℹ booting E93FA5E5-1592-43C7-9149-F1B5FE0AD5F5 (1 of 1)
-ℹ E93FA5E5-1592-43C7-9149-F1B5FE0AD5F5: boot 36.3s, iOS runner 61.6s
+ prepare booting E93FA5E5-1592-43C7-9149-F1B5FE0AD5F5 (1 of 1)
+ prepare E93FA5E5-1592-43C7-9149-F1B5FE0AD5F5: boot 36.3s, iOS runner 61.6s
 ```
 
 <Note>
@@ -544,7 +580,7 @@ timeout; the next attempt waits for them to finish.
 | `locate` | Every `screen` query. Text and label queries answer with the innermost match. On Android a test id query, a string or a RegExp, also matches a resource id without its `<package>:id/` prefix, for any package but the framework's `android`, when nothing on the screen matches the full id. `screen.locator('id=…')` is agent-device's selector and takes the full id. |
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` opens a link in the pinned app. `openApp` launches or foregrounds it. With `{ restart: true }`, it starts a fresh process. `closeApp` quits the app and keeps its storage. `reset` clears storage. |
 | `artifacts` | Redacted screenshots under `screenshots/NNN-<label>.png`; a screenshot that cannot be redacted fails instead of being written. Video, when the attempt's [video mode](/reference/config#video) records, as `video/video.mp4`, or a device provider's own recording. |
-| `location` | `<bundle id> / <screen title>`, the replay cache's anchor. iOS uses the navigation bar title. Without a navigation bar, iOS uses the first drawn heading only if it starts in the top third of the screen. Android uses the toolbar title. |
+| `location` | `app / <screen title>` for the app under test, `<bundle id> / <screen title>` for any other app. Replays anchor on this value. iOS uses the navigation bar title, or, without one, the first heading that starts in the top third of the screen. Android uses the toolbar title. |
 | `storage` | Built in on supported local devices. Hosted providers opt in with `DeviceProvider.storage` (`get`, `set`, `clear`). |
 
 ### Session storage
@@ -637,7 +673,10 @@ await app.open(); // return to the pinned app
 - To open a path or deep link, use `screen.navigate(path)`. Passing a
   string to `app.open()` throws `INVALID_ARGUMENT`.
 - To start with cleared data, call `await context.storage.clear()`, then
-  `await app.open()`.
+  `await app.open()`. On a local iOS simulator this also empties the app's
+  App Groups, so other apps that share a group lose that data too. Leased and
+  remote iOS simulators can keep App Group data. On any iOS simulator, a
+  `UserDefaults` value the app wrote just before the call can remain.
 - Pass `app` as a bundle id, package, or display name to open another
   installed app for this call. The same restart rule applies to that app.
   It gets only the arguments and permissions you pass. `app.close()`,
@@ -928,12 +967,13 @@ await screen.keyboard.dismiss();
   can still be hit.
 - If the keyboard stays up, tap the app's Done or close control, or press
   Enter on the field if you want to submit it.
-- It does nothing when no keyboard is shown.
+- If the simulator shows a typing tip with several Continue buttons, close
+  the tip manually before dismissing the keyboard.
 
 | Throws | When |
 | --- | --- |
-| `ENGINE_FAILURE` | The keyboard is still moving or the screen capture is incomplete after the downward drag. Poll [`keyboard.isShown()`](#keyboard-isshown) to check again. |
-| `UNSUPPORTED_CAPABILITY` | There's no safe place to start above the keyboard (inside a scroll view when present), the keyboard is visible but its bounds are unknown, it stays up after the drags, or the device can't report its state after the downward drag. |
+| `ENGINE_FAILURE` | The keyboard is still moving, or an incomplete capture leaves its visibility unknown. A drag may already have moved the screen. Check the target again before tapping. |
+| `UNSUPPORTED_CAPABILITY` | There's no safe place to start above the keyboard (inside a scroll view when present), the keyboard stays up, iOS can't locate it, or iOS can't confirm dismissal after a downward pan. |
 
 <a id="iskeyboardshown" />
 #### `keyboard.isShown`
@@ -1676,7 +1716,8 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
 - Spread `selection` into a call so it reaches the worker's device even
   before the session has an app open, as the engine's own calls do.
 - Client calls are not steps: the report shows the tool call, not what the
-  client did, and a cache replay runs a `mutates: true` tool live.
+  client did, and a cache replay stops at a `mutates: true` tool and hands off
+  to the agent.
 - Client calls skip e2e's guards, as with `unstable_raw`. On Android, `client`
   uses the target's [`coordinates`](#coordinates) unit. A snapshot or
   screenshot a tool returns is not redacted or masked, even after a secret
@@ -1696,7 +1737,7 @@ to `combobox`.
 
 | Role | iOS | Android |
 | --- | --- | --- |
-| `button` | `Button` | `Button`, `ImageButton`, `MaterialButton` |
+| `button` | `Button`, `PopUpButton` (a SwiftUI `Menu`) | `Button`, `ImageButton`, `MaterialButton` |
 | `link` | `Link` | React Native's `role="link"`, see below |
 | `textbox` | `TextField`, `SearchField`, `TextView`, `SecureTextField` | `EditText`, `AutoCompleteTextView`, `TextInputEditText`, `SearchView` |
 | `combobox` | | `Spinner` |
@@ -1724,6 +1765,10 @@ to `combobox`.
 | `navigation` | `NavigationBar` | |
 | `group` | | `ScrollView`, `ViewGroup`, `View`, `ComposeView`, `ViewFactoryHolder`, `CardView`, and any other `*Layout` |
 
+A tap on a SwiftUI `Menu` presses the unnamed button inside it, which has the
+role `group`. On iOS 26, agent-device refuses that press for some menus, and
+the tap fails with `ACTION_FAILED`.
+
 React Native writes a role the platform has no type for into the
 accessibility value on iOS (`checkbox, unchecked`) and into the role
 description on Android (`Tab List`). A node with one of these descriptions
@@ -1750,18 +1795,38 @@ with `getByText`.
 
 ## Visibility
 
-A device node is hidden when the platform reports it off screen, or when the
-soft keyboard covers its centre. So `toBeVisible()`, `scrollUntilVisible`,
-and `getByRole` treat a field under the keyboard like a field scrolled out
-of view. The keyboard's own keys, suggestion bar, and dock stay visible, and
-so does the focused field.
+A device node is hidden when the platform reports it off screen. The soft
+keyboard also hides a control when it covers the entire on-screen part of the
+control on iOS or its centre on Android. `toBeVisible()`, `scrollUntilVisible`, and `getByRole`
+treat a hidden field like a field scrolled out of view. The keyboard's own
+keys, suggestion bar, and dock stay visible, and so does the focused field.
 
 - A container whose centre is under the keyboard stays visible while one of
   its children shows above it.
+- On iOS, if the keyboard covers the centre of a control, use
+  `locator.tap({ position })` to tap an exposed part of it.
 - A node under another view, such as a footer the keyboard lifts, is not
-  hidden. A tap on it fails with `ACTION_FAILED` when agent-device finds the
-  cover, and the message names the cover. A tap under the keyboard fails the
-  same way. Dismiss the cover, or scroll the target clear of it.
+  hidden. When agent-device finds the cover, locator actions such as `tap()`
+  and `fill()` wait and run once the cover is gone (as when a drawer closes),
+  up to `actionTimeout` or the call's `timeout`. If the cover is still there
+  when the time runs out, the action fails with `ACTION_FAILED`, and the
+  message names the cover. A tap or fill under the keyboard waits the same way.
+  For a cover that stays, dismiss it, or scroll the target clear of it.
+- On iOS, the keyboard includes the Globe and Dictate buttons. `fill()` and
+  `clear()` also check the field's centre because iOS can tap there to focus it.
+  To tap a keyboard key, locate the key itself.
+- If an incomplete iOS screen capture leaves keyboard visibility unknown,
+  `longPress()`, `fill()`, and `clear()` can fail even when a normal tap works.
+  Dismiss the keyboard or wait for a complete capture before retrying.
+
+On iOS, `screen.tapAt()`, `screen.doubleTapAt()`, and `locator.tap({ position })`
+fail with `ACTION_FAILED` if the keyboard covers the point or iOS can't tell
+whether it's clear. When iOS confirms the keyboard is absent, you can tap
+by coordinates even on a screen with no accessible controls.
+
+While the keyboard moves, `boundingBox()` returns `null`. Wait for it to settle
+or call `await screen.keyboard.dismiss()`, then read the point again before
+retrying. The control may have moved.
 
 ## Scrolling
 
@@ -1803,13 +1868,15 @@ failed stop callback does not confirm that the recording stopped.
 
 ## Replay cache on a device
 
-The replay cache anchors on the [`location`](#capabilities) a device reports,
-`<bundle id> / <screen title>`. A step recorded on
-`com.apple.Preferences / General` replays only when Settings is on General
-again. Where a simulator's tree is read through the accessibility service, as
-on [Revyl](/integrations/revyl), it has no navigation bar, and the screen
-title is its first drawn heading, when that heading starts in the top third
-of the screen.
+Each cached step anchors on the device's [`location`](#capabilities) and
+replays only on the screen you recorded it on. For example, a step from
+`app / General` replays only when your app is back on General. On
+[Revyl](/integrations/revyl) simulators, there's no navigation bar, so the
+screen title comes from the heading instead.
+
+When an action opens a new screen, a [replay check](/cache#replay-checks)
+such as `Order #{integer}` can match a newly generated number in both the
+title and the visible label. The app identity must still match.
 
 ```ts
 await screen.getByText('General').tap();
@@ -1822,10 +1889,9 @@ await agent.act('Open About and read the iOS version');
 - Switch apps between steps.
 - A step recorded after [`screen.navigate(url)`](#navigate) replays when the link
   lands on the same screen again.
-- With a target [`identity`](/reference/config#identity), the location names
-  the app under test by that identity instead of its bundle id, so a
-  recording replays on a build with another bundle id, such as
-  `com.example.app.pr123`. Any other app keeps its own bundle id.
+- To replay a recording on a build with another bundle id, such as
+  `com.example.app.pr123`, set the same target
+  [`appIdentity`](/reference/config#appidentity) for both builds.
 
 ## Related
 

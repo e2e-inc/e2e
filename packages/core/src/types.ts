@@ -316,6 +316,7 @@ export type AgentErrorCode =
   | 'ACTION_FAILED'
   | 'AUTOMATION_UNSUPPORTED'
   | 'POLICY_DENIED'
+  | 'INVALID_CONFIG'
   | 'STEP_BUDGET_EXHAUSTED'
   | 'STEP_TIMEOUT'
   | 'STEP_NO_CONCLUSION'
@@ -896,7 +897,7 @@ export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
   readonly errors: LogStream<AppError>;
 }
 
-/** A rectangle of a screenshot to keep, in CSS pixels from its top-left corner. */
+/** A rectangle of a screenshot, in CSS pixels from its top-left corner: the part `clip` keeps, or one of `maskRegions`. */
 export interface ScreenshotClip {
   x: number;
   y: number;
@@ -1104,7 +1105,15 @@ export interface ScreenshotOptions {
   scale?: ScreenshotScale;
   /** Locators painted over before comparing, for content that changes from run to run. */
   mask?: readonly Locator[];
-  /** Color of the `mask` boxes, `#rrggbb`. Default `#ff00ff`. */
+  /**
+   * Rectangles painted over before comparing, for content no locator reaches,
+   * such as a part of a canvas. Measured as `clip` is: in CSS pixels from the
+   * viewport's top-left corner, or the page's with `fullPage`, never from the
+   * clip's or the locator's box. Painted beside `mask`'s boxes, after the
+   * engine masks secure fields; the part outside the screenshot is left out.
+   */
+  maskRegions?: readonly ScreenshotClip[];
+  /** Color of the `mask` boxes and `maskRegions`, `#rrggbb`. Default `#ff00ff`. */
   maskColor?: string;
   /** Assertion budget in milliseconds. */
   timeout?: number;
@@ -1178,8 +1187,9 @@ export interface CacheConfig {
    * cache does not cover (never recorded, a `gap` or `truncated`
    * recording, an unreadable store) fails with `REPLAY_MISSING`. Retries
    * replay too, and the run never writes or deletes an entry, whatever
-   * the mode. `agent.assert`, `waitFor`, and `extract` still call their
-   * model. `--strict-cache` sets it for one run. Default `false`.
+   * the mode. `agent.assert` reuses a matching recording and calls its
+   * judge on a miss; `waitFor` and `extract` always call their model.
+   * `--strict-cache` sets it for one run. Default `false`.
    */
   strict?: boolean;
 }

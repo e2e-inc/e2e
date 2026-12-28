@@ -34,6 +34,14 @@ function refuses(fn: () => void, message: string): void {
   vexpect(fn).toThrow(vexpect.objectContaining({ code: 'INVALID_ARGUMENT', message }));
 }
 
+function bytes(...values: number[]): ArrayBuffer {
+  return new Uint8Array(values).buffer;
+}
+
+function view(values: number[], offset = 0, length = values.length): DataView {
+  return new DataView(new Uint8Array(values).buffer, offset, length);
+}
+
 describe('value matchers', () => {
   it('toBe uses Object.is, and a message opens the failure text, negated too', () => {
     e2eExpect(Number.NaN).toBe(Number.NaN);
@@ -46,8 +54,24 @@ describe('value matchers', () => {
   it('toEqual compares Map and Set entries, not only own keys', () => {
     e2eExpect({ a: [1, { b: 2 }] }).toEqual({ a: [1, { b: 2 }] });
     failsWith(() => e2eExpect({ a: 1 }).toEqual({ a: 2 }), /to equal/);
-    failsWith(() => e2eExpect(new Map([['k', 1]])).toEqual(new Map([['k', 2]])), /to equal/);
-    failsWith(() => e2eExpect(new Set([1])).toEqual(new Set([2])), /to equal/);
+    failsWith(() => e2eExpect(new Map([['k', 1]])).toEqual(new Map([['k', 2]])), /'k' => 1.*to equal.*'k' => 2/);
+    failsWith(() => e2eExpect(new Set([1])).toEqual(new Set([2])), /Set\(1\) \{ 1 \}.*to equal.*Set\(1\) \{ 2 \}/);
+  });
+
+  it('toEqual compares ArrayBuffer contents and DataView bytes', () => {
+    e2eExpect({ body: bytes(1, 2) }).toEqual({ body: bytes(1, 2) });
+    e2eExpect({ body: view([9, 1, 2], 1, 2) }).toEqual({ body: view([1, 2]) });
+    e2eExpect(bytes(1, 2)).not.toEqual(bytes(1, 3));
+    e2eExpect(bytes(1, 2)).not.toEqual(bytes(1, 2, 3));
+    e2eExpect(view([1, 2])).not.toEqual(view([1, 3]));
+    e2eExpect(bytes(1, 2)).not.toEqual(view([1, 2]));
+    e2eExpect(runInNewContext('new Uint8Array([1, 2]).buffer') as ArrayBuffer).toEqual(bytes(1, 2));
+    e2eExpect(runInNewContext('new Uint8Array([1, 2]).buffer') as ArrayBuffer).not.toEqual(bytes(1, 3));
+    e2eExpect(runInNewContext('new DataView(new Uint8Array([1, 2]).buffer)') as DataView).not.toEqual(view([1, 3]));
+    failsWith(() => e2eExpect(bytes(1, 2)).toEqual(bytes(1, 3)), /to equal/);
+    failsWith(() => e2eExpect(bytes(1, 2)).toEqual(bytes(1, 2, 3)), /to equal/);
+    failsWith(() => e2eExpect(view([1, 2])).toEqual(view([1, 3])), /to equal/);
+    failsWith(() => e2eExpect(bytes(1, 2)).not.toEqual(bytes(1, 2)), /not to equal/);
   });
 
   it('truthy, falsy, null, undefined, and defined', () => {
@@ -188,6 +212,14 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect({}).toMatchObject(null as unknown as object), /takes an object/);
   });
 
+  it('toMatchObject prints differing Map and Set entries', () => {
+    failsWith(() => e2eExpect(new Map([['sku', 1]])).toMatchObject(new Map([['sku', 2]])), /'sku' => 1.*to match object.*'sku' => 2/);
+    failsWith(
+      () => e2eExpect({ tags: new Set(['paid']) }).toMatchObject({ tags: new Set(['shipped']) }),
+      /Set\(1\) \{ 'paid' \}.*to match object.*Set\(1\) \{ 'shipped' \}/,
+    );
+  });
+
   it('toMatchObject compares a RegExp by source and flags, and a URL by its href', () => {
     const route = { path: /cart/i, method: 'GET' };
     e2eExpect(route).toMatchObject({ path: /cart/i });
@@ -201,7 +233,7 @@ describe('value matchers', () => {
     e2eExpect({ href: 'https://shop.test/cart' }).not.toMatchObject({ href: new URL('https://shop.test/cart') });
   });
 
-  it('toMatchObject compares a keyless Date, boxed number or boolean, URLSearchParams, Headers or FormData as toEqual does', () => {
+  it('toMatchObject compares a keyless Date, boxed number or boolean, URLSearchParams, Headers, FormData, ArrayBuffer or DataView as toEqual does', () => {
     const form = (name: string): FormData => { const data = new FormData(); data.set('name', name); return data; };
     const pairs: [same: () => object, other: object][] = [
       [() => runInNewContext('new Date(0)') as Date, new Date(1)],
@@ -210,12 +242,17 @@ describe('value matchers', () => {
       [() => new URLSearchParams('page=2'), new URLSearchParams('page=3')],
       [() => new Headers({ accept: 'text/html' }), new Headers({ accept: 'text/plain' })],
       [() => form('Ada'), form('Bob')],
+      [() => bytes(1, 2), bytes(1, 3)],
+      [() => view([1, 2]), view([1, 3])],
     ];
     for (const [same, other] of pairs) {
       e2eExpect({ value: same(), extra: 1 }).toMatchObject({ value: same() });
+      e2eExpect({ value: other }).not.toMatchObject({ value: same() });
       e2eExpect({ byKey: new Map([['a', other]]) }).not.toMatchObject({ byKey: new Map([['a', same()]]) });
       e2eExpect({ list: [null] }).not.toMatchObject({ list: [same()] });
     }
+    e2eExpect({ body: bytes(1, 2) }).not.toMatchObject({ body: bytes(1, 2, 3) });
+    e2eExpect({ body: view([1, 2]) }).not.toMatchObject({ body: view([1, 2, 3]) });
     e2eExpect({ query: { page: '2' } }).not.toMatchObject({ query: new URLSearchParams('page=2') });
     e2eExpect({ tag: 1, extra: true }).toMatchObject(Object.assign(new Number(3), { tag: 1 }));
     e2eExpect({ value: { other: 1 } }).toMatchObject({ value: {} });
@@ -247,6 +284,13 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect(user).not.toHaveProperty('name', 'Ada'), /not to equal "Ada"/);
     failsWith(() => e2eExpect(user).toHaveProperty(''), /dotted path/);
     failsWith(() => e2eExpect(null).toHaveProperty('a'), /to have property "a"/);
+    const buffers = { body: bytes(1, 2), view: view([1, 2]) };
+    e2eExpect(buffers).toHaveProperty('body', bytes(1, 2));
+    e2eExpect(buffers).toHaveProperty('view', view([1, 2]));
+    e2eExpect(buffers).not.toHaveProperty('body', bytes(1, 3));
+    e2eExpect(buffers).not.toHaveProperty('view', view([1, 3]));
+    failsWith(() => e2eExpect(buffers).toHaveProperty('body', bytes(1, 3)), /to equal/);
+    failsWith(() => e2eExpect(buffers).toHaveProperty('body', bytes(1, 2, 3)), /to equal/);
   });
 
   it('toHaveProperty reads a primitive on the path through its wrapper, as Jest does', () => {
@@ -327,5 +371,53 @@ describe('toMatchSchema', () => {
     vexpect(() => e2eExpect<unknown>('x').toMatchSchema(Async)).toThrow(
       vexpect.objectContaining({ code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('validates asynchronously') }),
     );
+  });
+});
+
+describe('toEqual and toStrictEqual fast path edge cases', () => {
+  it('rejects sparse arrays whose extra own property matches the array length', () => {
+    const sparse: unknown[] = [];
+    sparse.length = 1;
+    const sparseWithMeta = Object.assign(sparse, { meta: 1 });
+    failsWith(() => e2eExpect(sparseWithMeta).toEqual([undefined]), /to equal/);
+    failsWith(() => e2eExpect(sparseWithMeta).toStrictEqual([undefined]), /to strictly equal/);
+  });
+
+  it('rejects an array whose extra own property is masked by a non-enumerable index', () => {
+    const masked = Object.assign(Object.defineProperty([1], 0, { enumerable: false }), { meta: 1 });
+    failsWith(() => e2eExpect(masked).toEqual([1]), /to equal/);
+    failsWith(() => e2eExpect(masked).toStrictEqual([1]), /to strictly equal/);
+  });
+
+  it('toStrictEqual compares an own constructor key by identity, as a type', () => {
+    failsWith(() => e2eExpect({ constructor: { name: 'x' } }).toStrictEqual({ constructor: { name: 'x' } }), /to strictly equal/);
+  });
+
+  it('leaves getters and proxies to the full comparison, so a value that changes between reads cannot pass', () => {
+    let reads = 0;
+    const changing = { get id() { return ++reads === 1 ? 'bad' : 42; } };
+    failsWith(() => e2eExpect(changing).toStrictEqual({ id: e2eExpect.any(Number) }), /to strictly equal/);
+    e2eExpect(new Proxy({ id: 1 }, { get: (target, key) => (key === 'id' ? 2 : Reflect.get(target, key)) })).toEqual({ id: 2 });
+  });
+
+  it('short-circuits identical references on deep shared DAGs and bounds work on distinct DAGs', () => {
+    const dag = (depth: number): Record<string, unknown> => {
+      let node: Record<string, unknown> = { value: 1 };
+      for (let i = 0; i < depth; i += 1) node = { left: node, right: node };
+      return node;
+    };
+    const shared = dag(31);
+    e2eExpect(shared).toEqual(shared);
+    e2eExpect(shared).toStrictEqual(shared);
+    e2eExpect({ payload: dag(30), version: 1 }).not.toEqual({ payload: dag(30), version: 2 });
+    e2eExpect({ payload: dag(30), version: 1 }).not.toStrictEqual({ payload: dag(30), version: 2 });
+  });
+
+  it('rejects cyclic graphs that rejoin the same reference at different depths', () => {
+    const a: Record<string, unknown> = {};
+    a['self'] = a;
+    const b = { self: { self: a } };
+    failsWith(() => e2eExpect(a).toEqual(b), /to equal/);
+    failsWith(() => e2eExpect(a).toStrictEqual(b), /to strictly equal/);
   });
 });

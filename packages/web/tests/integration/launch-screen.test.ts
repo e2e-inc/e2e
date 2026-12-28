@@ -1,23 +1,14 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { firefox, webkit } from 'playwright-core';
 import { launch, prepare, secrets } from '@e2e-dev/core';
-import { missingBrowserLibraries } from '../../src/install.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { surfaceOf, web } from '../../src/engine.ts';
-
-let hasWebKit = existsSync(webkit.executablePath());
-if (hasWebKit && process.platform === 'linux') {
-  const missing = await missingBrowserLibraries('webkit', process.env, false);
-  const browser = missing.length === 0 ? await webkit.launch({ timeout: 10_000 }).catch(() => undefined) : undefined;
-  hasWebKit = browser !== undefined;
-  await browser?.close();
-}
+import { closeRemoteChrome, launchRemoteChrome } from '../helpers/cdp-host.ts';
 
 const TIMEOUT_MS = 1_500;
 const AT_TIMEOUT_MS = TIMEOUT_MS - 50;
@@ -28,8 +19,25 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     let loaded = false;
+    let releases = 0;
+    const held: ServerResponse[] = [];
+    const release = () => {
+      while (releases > 0 && held.length > 0) {
+        releases -= 1;
+        held.shift()!.end();
+      }
+    };
     server = createServer((request, response) => {
       if (request.url === '/empty') return void response.writeHead(204).end();
+      if (request.url === '/held') {
+        held.push(response);
+        return release();
+      }
+      if (request.url === '/release') {
+        releases += 1;
+        release();
+        return void response.writeHead(204).end();
+      }
       if (request.url === '/download') return void response.writeHead(200, { 'Content-Disposition': 'attachment; filename="report.csv"' }).end('a,b');
       if (request.url === '/hangs') return;
       if (request.url === '/hangs-on-reload') {
@@ -48,8 +56,8 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         </script>`);
         return;
       }
-      if (request.url === '/lazy-editor' || request.url === '/lazy-editor?microtask') {
-        response.end(`<!doctype html><label>Formula bar <input value="Total"></label><script>
+      if (request.url === '/lazy-editor' || request.url === '/lazy-editor?microtask' || request.url === '/lazy-editor?date') {
+        response.end(`<!doctype html><label>Formula bar <input ${request.url.endsWith('?date') ? 'type="date"' : 'value="Total"'}></label><script>
           const original = document.querySelector('input');
           const upgrade = () => {
             const upgraded = original.cloneNode();
@@ -59,6 +67,29 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
           };
           original.addEventListener('focus', ${request.url.endsWith('?microtask') ? '() => queueMicrotask(upgrade)' : 'upgrade'}, { once: true });
         </script>`);
+        return;
+      }
+      if (request.url === '/checkout') {
+        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="/pay"></iframe></div><script>
+          tip.onchange = () => { slot.innerHTML = '<iframe src="/pay"></iframe>'; };
+        </script>`);
+        return;
+      }
+      if (request.url === '/checkout?cross-site') {
+        const pay = `http://localhost:${request.socket.localPort}/pay`;
+        response.end(`<!doctype html><label>Tip <input id="tip"></label><div id="slot"><iframe src="${pay}?held"></iframe></div><script>
+          tip.onchange = () => { slot.innerHTML = '<iframe src="${pay}"></iframe>'; fetch('/release'); };
+        </script>`);
+        return;
+      }
+      if (request.url === '/pay' || request.url === '/pay?held') {
+        response.end(`<!doctype html><label>Card number <input></label><script>
+          if (location.search === '?held') addEventListener('focusin', () => { const held = new XMLHttpRequest(); held.open('GET', '/held', false); held.send(); });
+        </script>`);
+        return;
+      }
+      if (request.url === '/placeholder-field') {
+        response.end(`<!doctype html><input id="temp" placeholder="Add item" onfocus="const field = document.createElement('input'); field.id = 'sku'; this.replaceWith(field); field.focus();">`);
         return;
       }
       if (request.url === '/equation') {
@@ -179,21 +210,90 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(() => surfaceOf(engine)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('surfaceOf(context)') }));
     expect(surfaceOf({ ...engine, name: 'mobile' })).toBeUndefined();
     expect(surfaceOf(prepared)).toBeUndefined();
-    expect(surfaceOf(alice)).toBeUndefined();
-    expect(surfaceOf(bob)).toBeUndefined();
+    expect(surfaceOf(alice)!.contextId()).not.toBe(surfaceOf(bob)!.contextId());
     await alice.dispose();
     expect(await bob.screen.evaluate(profile)).toEqual(defaults);
   });
 
-  it.runIf(hasWebKit)('exposes the live Playwright page and context until the client closes', async () => {
-    await using client = await launch(web({ browser: 'webkit', app: { url } }));
-    await client.app.open();
+  it('exposes the live CDP page, browser, and ids until the client closes', async () => {
+    await using client = await launch(web({ app: { url } }));
     const live = surfaceOf(client)!;
-    expect(live.page().context()).toBe(live.context());
-    expect(await live.page().title()).toBe('Form');
+    const invalidState = expect.objectContaining({ code: 'INVALID_STATE' });
+    expect(() => live.page()).toThrow(invalidState);
+    expect(() => live.targetId()).toThrow(invalidState);
+
+    await client.app.open();
+
+    const { result } = await live.page().send<{ result: { value: unknown } }>('Runtime.evaluate', { expression: 'document.title', returnByValue: true });
+    expect(result.value).toBe('Form');
+    expect((await live.browser().send<{ product: string }>('Browser.getVersion')).product).toContain(client.metadata.version);
+    const { targetInfo } = await live.browser().send('Target.getTargetInfo', { targetId: live.targetId() });
+    expect(targetInfo).toMatchObject({ type: 'page', title: 'Form', browserContextId: live.contextId() });
+
     await client.dispose();
-    expect(() => live.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
-    expect(() => live.page()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    for (const read of [live.page, live.browser, live.contextId, live.targetId]) expect(read).toThrow(invalidState);
+  });
+
+  it('ends a held browser session with its own client while another client shares the browser', async () => {
+    await using prepared = prepare(web({ app: { url } }));
+    await using alice = await launch(prepared, { name: 'alice' });
+    await using bob = await launch(prepared, { name: 'bob' });
+    await Promise.all([alice.app.open(), bob.app.open()]);
+    const held = surfaceOf(alice)!.browser();
+    const watching = surfaceOf(bob)!.browser();
+    const seen = vi.fn();
+    held.on('Target.targetCreated', seen);
+    const pending = held.once('Target.targetCreated', () => false);
+    const invalidState = expect.objectContaining({ code: 'INVALID_STATE' });
+    const ended = expect(pending).rejects.toEqual(invalidState);
+
+    await held.send('Target.setDiscoverTargets', { discover: true });
+    expect(seen).toHaveBeenCalled();
+    await alice.dispose();
+    await ended;
+    seen.mockClear();
+    await expect(held.send('Browser.getVersion')).rejects.toEqual(invalidState);
+    await expect(held.once('Target.targetCreated')).rejects.toEqual(invalidState);
+    expect(() => held.on('Target.targetCreated', seen)).toThrow(invalidState);
+
+    const created = watching.once<{ targetInfo: { browserContextId?: string } }>('Target.targetCreated', ({ targetInfo }) => targetInfo.browserContextId === surfaceOf(bob)!.contextId());
+    await bob.newScreen();
+    await created;
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('delivers page events to surfaceOf(context).page() until the listener is removed', async () => {
+    await using client = await launch(web({ app: { url } }));
+    await client.app.open();
+    const page = surfaceOf(client)!.page();
+    const seen: string[] = [];
+    const stop = page.on('Page.navigatedWithinDocument', ({ url: shown }) => seen.push(new URL(String(shown)).hash));
+    const first = page.once('Page.navigatedWithinDocument');
+    await client.screen.evaluate("void (location.hash = 'first')");
+    await first;
+    stop();
+    const second = page.once('Page.navigatedWithinDocument');
+    await client.screen.evaluate("void (location.hash = 'second')");
+    await second;
+    expect(seen).toEqual(['#first']);
+  });
+
+  it('fails the next step and dispose() on an error a surfaceOf(context) listener throws, sync or async', async () => {
+    const errors: unknown[] = [];
+    const client = await launch(web({ app: { url } }), { onEvent: (event) => { if (event.type === 'error') errors.push(event.error); } });
+    try {
+      await client.app.open();
+      const page = surfaceOf(client)!.page();
+      page.on('Runtime.consoleAPICalled', () => { throw new Error('boom'); });
+      page.on('Runtime.consoleAPICalled', async () => { throw new Error('late boom'); });
+      await page.send('Runtime.evaluate', { expression: "console.log('hello')" });
+      await vi.waitFor(() => expect(errors).toEqual(['boom', 'late boom'].map((text) => (
+        expect.objectContaining({ code: 'ENGINE_FAILURE', message: `Runtime.consoleAPICalled listener failed: ${text}` })
+      ))));
+      await expect(client.screen.title()).rejects.toThrow('Runtime.consoleAPICalled listener failed: boom');
+    } finally {
+      await expect(client.dispose()).rejects.toThrow('Runtime.consoleAPICalled listener failed: late boom');
+    }
   });
 
   it('redacts configured secrets in override validation errors', async () => {
@@ -230,15 +330,39 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await expect(popup.url()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  for (const browser of ['chromium', 'firefox', 'webkit'] as const) {
-    const available = browser === 'chromium' || (browser === 'webkit' ? hasWebKit : existsSync(firefox.executablePath()));
-    it.runIf(available)(`reports navigations without a document as test failures in ${browser}`, async () => {
-      await using context = await launch(web({ browser, app: { url } }));
-      await context.app.open();
-      await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-      await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    });
-  }
+  it('reports navigations without a document as test failures', async () => {
+    await using context = await launch(web({ app: { url } }));
+    await context.app.open();
+    await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
+  it('taps from the border inset of SVG embedded HTML', async () => {
+    await using context = await launch(web({ app: { url } }));
+    await context.app.open();
+    for (const [caseZoom, caseViewBox, caseScale] of [[1, '0 0 200 100', 2], [2, '0 0 200 100', 1], [2, '0 0 400 200', 3]] as const) {
+      await context.screen.evaluate(({ zoom, viewBox, scale }) => {
+        document.body.style.margin = '80px';
+        document.body.innerHTML = `
+          <div style="zoom:${zoom}">
+            <svg width="200" height="100" viewBox="${viewBox}">
+              <g transform="scale(${scale})">
+                <foreignObject width="100" height="60">
+                  <div id="target" style="border:5px solid;width:30px;height:20px">
+                    <button id="inside" style="display:block;width:30px;height:20px;border:0;padding:0">OK</button>
+                  </div>
+                </foreignObject>
+              </g>
+            </svg>
+          </div>`;
+        document.body.dataset.clicked = '';
+        document.getElementById('inside')!.addEventListener('click', () => { document.body.dataset.clicked = 'inside'; });
+        return null;
+      }, { zoom: caseZoom, viewBox: caseViewBox, scale: caseScale });
+      await context.screen.locator('#target').tap({ position: { x: 2, y: 2 } });
+      expect(await context.screen.evaluate(() => document.body.dataset.clicked ?? ''), `zoom ${caseZoom}, viewBox ${caseViewBox}, scale ${caseScale}`).toBe('inside');
+    }
+  });
 
   it('retries the app URL after a failed first navigation and respects an explicit blank page', async () => {
     const context = await open();
@@ -354,7 +478,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.url()).toBe(`${url}/?step=pay`);
   });
 
-  it('reaches the copy the app swaps in for a field as it takes focus, for focus(), press() and fill()', async () => {
+  it('reaches the field the app swaps in as it takes focus, for focus(), press() and fill()', async () => {
     await using context = await open();
     const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
     const focusedSelection = () => context.screen.evaluate(() => {
@@ -373,6 +497,36 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/lazy-editor?microtask');
     await formula.fill('Sum');
     expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('Sum');
+    await context.screen.navigate('/lazy-editor?date');
+    await context.screen.getByLabel('Formula bar').fill('2027-04-14');
+    expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('2027-04-14');
+    await context.screen.navigate('/placeholder-field');
+    await context.screen.locator('#temp').fill('Coffee');
+    expect(await context.screen.locator('#sku').inputValue()).toBe('Coffee');
+  });
+
+  it('acts in the frame the page mounts again as focus moves into the old one, for fill() and press(), in and out of process', async () => {
+    const chrome = await launchRemoteChrome(['--site-per-process']);
+    try {
+      const isolated = web({ connect: { cdpEndpoint: () => chrome.endpoint }, app: { url } });
+      for (const checkout of ['/checkout', '/checkout?cross-site']) {
+        await using context = checkout === '/checkout' ? await open() : await launch(isolated, { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')) });
+        const frame = context.screen.frameLocator('iframe');
+        const card = frame.getByLabel('Card number');
+        const remountOnFocus = async () => {
+          await context.screen.navigate(checkout, { waitUntil: 'load' });
+          await context.screen.getByLabel('Tip').fill('5');
+        };
+        await remountOnFocus();
+        await card.fill('4242');
+        expect(await card.inputValue(), checkout).toBe('4242');
+        await remountOnFocus();
+        await card.press('4');
+        expect(await card.inputValue(), checkout).toBe('4');
+      }
+    } finally {
+      await closeRemoteChrome(chrome);
+    }
   });
 
   it('sends focus() and press() input to the field the focus handler hands focus to, even when it replaces the target', async () => {
@@ -391,7 +545,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.locator('input').inputValue()).toBe('5');
   });
 
-  it('focuses a focusable MathML formula for focus() and press(), as Playwright does', async () => {
+  it('focuses a focusable MathML formula for focus() and press()', async () => {
     await using context = await open();
     const formula = context.screen.locator('math');
     await context.screen.navigate('/equation');
@@ -402,7 +556,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.getByRole('textbox', { name: 'Formula input' }).isVisible()).toBe(true);
   });
 
-  it('presses Playwright key names and a character off the US layout on screen.keyboard', async () => {
+  it('presses named keys and a character off the US layout on screen.keyboard', async () => {
     const context = await open();
     try {
       await context.screen.navigate('/');

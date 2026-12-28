@@ -1,5 +1,3 @@
-/** Public sdk-0.1 entrypoint. */
-
 export { afterAll, afterEach, beforeAll, beforeEach, createTest, describe, test } from './collect/registry.ts';
 export { defineConfig, defineService } from './config/define.ts';
 export { server } from './config/server.ts';
@@ -60,5 +58,6 @@ export type {
   StepVerdict,
   StepVerdictStatus,
 } from '@e2e-dev/core/lib/agent/executor';
+export type { ReplayCheck } from '@e2e-dev/core/lib/cache/checks';
 export type { StepTurn, VisionDegradation } from '@e2e-dev/core/lib/run/steps';
-export type { CollectedTestInfo, PausedKey, PausedStep, RunEvent, RunEventOf, RunExitCode, RunStatus } from './run/events.ts';
+export type { CollectedTestInfo, NoticeLevel, NoticeSource, PausedKey, PausedStep, RunEvent, RunEventOf, RunExitCode, RunStatus } from './run/events.ts';

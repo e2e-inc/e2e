@@ -21,6 +21,7 @@ async function runStaleTap(options: StaleTapOptions) {
     name: 'fake',
     version: '1',
     platform: 'custom',
+    appIdentity: () => 'fake',
     start: startWith({
       observe: async () => {
         counts.observe += 1;
@@ -409,21 +410,28 @@ describe('agent action on a stale node', () => {
   });
 
   it('rejects positional row labels with or without totals when controls have no unique testId', async () => {
-    for (const [first, second] of [
-      ['1', '2'],
-      ['1st', '2nd'],
-      ['Rank 1', 'Rank 2'],
-      ['Row 1 of 2', 'Row 2 of 2'],
-      ['1st of 2', '2nd of 2'],
-      ['Row 1 of 1,000', 'Row 2 of 1,000'],
-      ['Row 1/2', 'Row 2/2'],
-      ['Item 1 of 2', 'Item 2 of 2'],
+    const plain = (row: SemanticNode): SemanticNode => row;
+    const withMenu = (row: SemanticNode): SemanticNode => ({
+      ...row,
+      children: [...row.children!, { ref: { id: `more-${row.ref.id}`, revision: '' }, role: 'button', name: 'More' }],
+    });
+    for (const [first, second, shape] of [
+      ['1', '2', plain],
+      ['1st', '2nd', plain],
+      ['Rank 1', 'Rank 2', plain],
+      ['Rank 1', 'Rank 2', withMenu],
+      ['Row 1 of 2', 'Row 2 of 2', plain],
+      ['Row 1 of 2', 'Row 2 of 2', withMenu],
+      ['1st of 2', '2nd of 2', plain],
+      ['Row 1 of 1,000', 'Row 2 of 1,000', plain],
+      ['Row 1/2', 'Row 2/2', plain],
+      ['Item 1 of 2', 'Item 2 of 2', plain],
     ] as const) {
       const result = await runStaleTap({
         observe: (gen, performs) =>
           performs > 0
-            ? [listRow(gen, 'beta', first), listRow(gen, 'alpha', second)]
-            : [listRow(gen, 'alpha', first), listRow(gen, 'beta', second)],
+            ? [shape(listRow(gen, 'beta', first)), shape(listRow(gen, 'alpha', second))]
+            : [shape(listRow(gen, 'alpha', first)), shape(listRow(gen, 'beta', second))],
         targetId: (gen) => `btn-alpha-${gen}`,
       });
       expect(result.failure, first).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { validateParams } from '@e2e-dev/core/lib/agent/act-validation';
+import { containerKey, parentsOf } from '@e2e-dev/core/lib/agent/actions';
 import { paramsDigest } from '@e2e-dev/core/lib/cache/identity';
+import { readChecks } from '@e2e-dev/core/lib/cache/checks';
 import {
   expandText,
   expandTrace,
@@ -13,6 +15,7 @@ import {
 } from '@e2e-dev/core/lib/cache/template';
 import type { ActionTrace } from '@e2e-dev/core/lib/cache/trace';
 import { unique } from '@e2e-dev/core/lib/params';
+import { redacted } from '../helpers/redacted.ts';
 
 const admin = { kind: 'secret', name: 'admin', purpose: 'password' } as const;
 
@@ -23,17 +26,14 @@ function values(templates: readonly ParamTemplate[]): ReadonlyMap<string, string
 function trace(name: string): ActionTrace {
   return {
     actions: [
-      { name: 'navigate', summary: 'navigate to "/companies/create"', url: '/companies/create' },
-      { name: 'type', summary: `type "${name}" into textbox "Name"`, target: { role: 'textbox', name: 'Name' }, value: name },
-      { name: 'typeSecret', summary: 'fill secret "admin" into textbox "Password"', target: { role: 'textbox', name: 'Password' }, secret: 'admin' },
-      { name: 'tap', summary: `tap option "${name}" in row "${name}"`, target: { role: 'option', name, within: name } },
-      { name: 'press', summary: 'press "Enter" on textbox "Name"', target: { role: 'textbox', name: 'Name' }, key: 'Enter' },
+      { name: 'type', summary: 'type param "/name"', target: { role: 'textbox', name: 'Name' }, value: { param: '/name' } },
+      { name: 'typeSecret', summary: 'fill secret "admin"', target: { role: 'textbox', name: 'Password' }, secret: 'admin' },
     ],
     executor: { name: 'test' },
     summary: `created ${name}`,
     startPath: '/companies',
     endPath: '/companies/123',
-    endAnchors: [{ role: 'heading', name }],
+    verify: [{ role: 'heading', name, check: 'visible' }],
   };
 }
 
@@ -86,10 +86,10 @@ describe('templateParams and the key', () => {
   it('puts a placeholder where each unique value was and leaves everything else literal', () => {
     const templates = [{ pointer: '/name', value: 'E2E abc' }, { pointer: '/owner/tags/1', value: 'new' }];
     expect(templateParams({ name: 'E2E abc', qty: 2, s: admin, owner: { tags: ['vip', 'new'] } }, templates)).toEqual({
-      name: '{{param:/name}}',
+      name: '{{param:fill:/name}}',
       qty: 2,
       s: admin,
-      owner: { tags: ['vip', '{{param:/owner/tags/1}}'] },
+      owner: { tags: ['vip', '{{param:fill:/owner/tags/1}}'] },
     });
     expect(templateParams(undefined, [])).toEqual({});
   });
@@ -98,6 +98,7 @@ describe('templateParams and the key', () => {
     const key = (name: string, plan: string) =>
       paramsDigest(templateParams({ name, plan }, [{ pointer: '/name', value: name }]));
     expect(key('E2E abc', 'pro')).toBe(key('E2E xyz', 'pro'));
+    expect(key('E2E abc', 'pro')).not.toBe(paramsDigest({ name: '{{param:/name}}', plan: 'pro' }));
     expect(key('E2E abc', 'pro')).not.toBe(key('E2E abc', 'starter'));
     expect(key('E2E abc', 'pro')).not.toBe(paramsDigest(templateParams({ name: 'E2E abc', plan: 'pro' }, [])));
   });
@@ -114,10 +115,10 @@ describe('templateParams and the key', () => {
         ],
       ),
     ).toEqual({
-      'x|slug': '{{param:/x~2slug}}',
-      'a|b': { name: '{{param:/a~2b/name}}' },
-      'p%25q': '{{param:/p%25q}}',
-      name: '{{param:/name}}',
+      'x|slug': '{{param:fill:/x~2slug}}',
+      'a|b': { name: '{{param:fill:/a~2b/name}}' },
+      'p%25q': '{{param:fill:/p%25q}}',
+      name: '{{param:fill:/name}}',
     });
   });
 });
@@ -184,7 +185,7 @@ describe('templateText and expandText', () => {
   it('keeps an ordinary internal brace and distinguishes a literal ~3 from an escaped brace', () => {
     const params = { 'a}b': unique('Internal'), 'a~3': unique('Tilde'), 'a}': unique('Brace') };
     const { projected, templates } = validateParams(params, 'agent.act');
-    expect(templateParams(projected, templates)).toEqual({ 'a}b': '{{param:/a}b}}', 'a~3': '{{param:/a~03}}', 'a}': '{{param:/a~3}}' });
+    expect(templateParams(projected, templates)).toEqual({ 'a}b': '{{param:fill:/a}b}}', 'a~3': '{{param:fill:/a~03}}', 'a}': '{{param:fill:/a~3}}' });
     expect(expandText(templateText('Brace / Tilde / Internal', templates), values(templates))).toBe('Brace / Tilde / Internal');
   });
 
@@ -203,101 +204,75 @@ describe('templateText and expandText', () => {
 describe('templateTrace and expandTrace', () => {
   const name = (value: string): ParamTemplate[] => [{ pointer: '/name', value }];
 
-  it('never replays a tool input whose keys would collide once a unique() value fills them', () => {
-    const recorded: ActionTrace = {
-      actions: [{ name: 'callTool', summary: 'tool lookup', tool: 'lookup', input: { 'acct-111': true, '{{param:/account}}': false }, outputDigest: 'a'.repeat(64) }],
-      executor: { name: 'test' },
-      summary: 'looked up',
-      startPath: '/',
+  const inputs = (value: string) => ({ templates: name(value), params: { name: value }, instruction: 'Create {name}' });
+
+  it('keeps the verdict literal and updates only new evidence for the bound input', () => {
+    const company = trace('Acme Corp');
+    const recorded = templateTrace(company, inputs('Acme Corp'), new Map()).trace!;
+    expect(recorded.actions).toEqual(company.actions);
+    expect(recorded.verify).toEqual([{ role: 'heading', name: '{{param:/name}}', check: 'visible' }]);
+    expect(expandTrace(recorded, inputs('Globex')).trace).toEqual({ ...trace('Globex'), summary: 'created Acme Corp' });
+    expect(expandTrace(recorded, { ...inputs('Globex'), templates: [] }).trace).toBeUndefined();
+  });
+
+  it('skips a trace when a fresh input was copied as a literal or used to decide a plan', () => {
+    const budget = (value: string) => ({ ...inputs(value), instruction: 'Enter {name} and choose the best plan within budget' });
+    const form = trace('20');
+    const copied = { name: 'type', summary: 'type 20', target: { role: 'textbox', name: 'Budget' }, value: '20' } as const;
+    const choice = { name: 'select', summary: 'choose Starter', target: { role: 'combobox', name: 'Plan' }, value: 'Starter' } as const;
+    expect(templateTrace({ ...form, actions: [copied] }, budget('20'), new Map()).trace).toBeUndefined();
+    expect(templateTrace({ ...form, actions: [...form.actions, choice] }, budget('20'), new Map()).trace).toBeUndefined();
+    expect(expandTrace({ ...form, actions: [...form.actions, choice] }, budget('40')).trace).toBeUndefined();
+  });
+
+  it('binds a form named in the step by its container label, heading or row text', () => {
+    const field = redacted({ ref: { id: 'f', revision: 'r' }, role: 'textbox', name: 'Name' });
+    const formIn = (container: 'region' | 'row', children: Parameters<typeof redacted>[0][], label?: string) => {
+      const parent = redacted({ ref: { id: 'p', revision: 'r' }, role: container, ...(label && { name: label }), children: [...children, field] });
+      const nodes = new Map([parent, field, ...children.map((child) => redacted(child))].map((node) => [node.ref.id, node]));
+      const within = containerKey('f', nodes, parentsOf(nodes))!;
+      const form = trace('Acme Corp');
+      return { ...form, actions: [{ name: 'type', summary: 'type', target: { role: 'textbox', name: 'Name', within }, value: { param: '/name' } }] } satisfies ActionTrace;
     };
-    expect(expandTrace(recorded, [{ pointer: '/account', value: 'acct-111' }])).toBeUndefined();
-  });
-
-  it('templates upload paths, so a file named through unique() is re-resolved from each run\'s value', () => {
-    const upload = (file: string): ActionTrace => ({
-      actions: [
-        {
-          name: 'upload',
-          summary: `upload "${file}", "fixtures/static.txt" to button "Attachment"`,
-          target: { role: 'button', name: 'Attachment' },
-          paths: [file, 'fixtures/static.txt'],
-        },
-      ],
-      executor: { name: 'test' },
-      summary: 'attached',
-      startPath: '/',
-    });
-    const file = (value: string): ParamTemplate[] => [{ pointer: '/file', value }];
-    const recorded = templateTrace(upload('fixtures/run-1.json'), file('fixtures/run-1.json'))!;
-    expect(recorded.actions[0]).toMatchObject({
-      paths: ['{{param:/file}}', 'fixtures/static.txt'],
-      summary: 'upload "{{param:/file}}", "fixtures/static.txt" to button "Attachment"',
-    });
-    expect(expandTrace(recorded, file('fixtures/run-2.json'))).toEqual(upload('fixtures/run-2.json'));
-    expect(expandTrace(recorded, [])).toBeUndefined();
-  });
-
-  it('round-trips a trace when both x and x|slug are marked and x appears in slug form', () => {
-    const recorded = templateTrace(
-      {
-        ...trace('Beta Original'),
-        endPath: '/companies/alpha-original',
-        endAnchors: [{ role: 'heading', name: 'Beta Original' }],
-      },
-      [
-        { pointer: paramPointer('', 'x|slug'), value: 'Beta Original' },
-        { pointer: paramPointer('', 'x'), value: 'Alpha Original' },
-      ],
-    )!;
-    expect(recorded.endPath).toBe('/companies/{{param:/x|slug}}');
-    expect(recorded.endAnchors).toEqual([{ role: 'heading', name: '{{param:/x~2slug}}' }]);
-    const expanded = expandTrace(recorded, [
-      { pointer: paramPointer('', 'x|slug'), value: 'Gamma Updated' },
-      { pointer: paramPointer('', 'x'), value: 'Delta Updated' },
+    const billing = formIn('region', [{ ref: { id: 'h', revision: 'r' }, role: 'heading', name: 'Billing Address' }], 'Billing');
+    const line = formIn('row', [
+      { ref: { id: 't', revision: 'r' }, role: 'text', text: 'Line 1' },
+      { ref: { id: 'b', revision: 'r' }, role: 'button', name: 'Remove' },
     ]);
-    expect(expanded?.endPath).toBe('/companies/delta-updated');
-    expect(expanded?.endAnchors).toEqual([{ role: 'heading', name: 'Gamma Updated' }]);
+    const naming = (instruction: string) => ({ ...inputs('Acme Corp'), instruction });
+    for (const [form, instruction] of [[billing, 'Enter {name} under Billing'], [line, 'Enter {name} on Line 1']] as const) {
+      const recorded = templateTrace(form, naming(instruction), new Map()).trace;
+      expect(recorded?.actions, instruction).toEqual(form.actions);
+      expect(templateTrace(form, naming('Enter {name}'), new Map()).trace, instruction).toBeUndefined();
+    }
   });
 
-  it('templates inputs, descriptors, anchors, and action summaries, and expands them with another run\'s value', () => {
-    const recorded = templateTrace(trace('E2E abc Company'), name('E2E abc Company'))!;
-    expect(recorded.actions[1]).toMatchObject({ value: '{{param:/name}}', summary: 'type "{{param:/name}}" into textbox "Name"' });
-    expect(recorded.actions[3]).toMatchObject({ target: { role: 'option', name: '{{param:/name}}', within: '{{param:/name}}' } });
-    expect(recorded.endAnchors).toEqual([{ role: 'heading', name: '{{param:/name}}' }]);
-    expect(recorded.actions[2]).toEqual(trace('E2E abc Company').actions[2]);
-    expect(recorded.actions[4]).toEqual(trace('E2E abc Company').actions[4]);
-
-    expect(expandTrace(recorded, name('E2E xyz Company'))).toEqual({ ...trace('E2E xyz Company'), summary: 'created E2E abc Company' });
-    expect(expandTrace(recorded, [{ pointer: '/title', value: 'E2E xyz Company' }])).toBeUndefined();
-    expect(expandTrace(recorded, [])).toBeUndefined();
-  });
-
-  it('keeps the verdict summary as recorded: prose about the recording run, not a replay input', () => {
-    const recorded = templateTrace({ ...trace('Daily'), summary: 'set the title to Daily and left the daily frequency unchanged' }, [{ pointer: '/title', value: 'Daily' }])!;
-    expect(recorded.summary).toBe('set the title to Daily and left the daily frequency unchanged');
-    expect(recorded.actions[1]).toMatchObject({ value: '{{param:/title}}' });
-    const older: ActionTrace = { ...recorded, summary: 'created {{param:/title}}' };
-    expect(expandTrace(older, [{ pointer: '/title', value: 'Weekly' }])?.summary).toBe('created Weekly');
-  });
-
-  it('leaves a trace without templates untouched and expands it as a no-op', () => {
-    const plain = trace('Acme');
-    expect(templateTrace(plain, [])).toEqual(plain);
-    expect(expandTrace(plain, [])).toEqual(plain);
-    expect(templateTrace(plain, name('Globex'))).toEqual(plain);
+  it.each([
+    ['User-9f3a1c2e', 'User-4b7d2e9a'],
+    ['Acme-3f9a2b1c', 'Acme-7c1d5e8f'],
+    ['Acme-1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed', 'Acme-7d444840-9dc0-41d1-b245-5ffdce74fad2'],
+  ])('replays a unique() value that looks like a token (%s)', (first, next) => {
+    const saved = (value: string): ActionTrace => {
+      const { actions, ...rest } = trace(value);
+      return {
+        ...rest,
+        actions: actions.map((action, index) => index ? { ...action, onPath: `/drafts/${value}` } : action),
+        verify: [{ role: 'status', check: 'exact', expected: `Created ${value}!` }],
+      };
+    };
+    const recorded = templateTrace(saved(first), inputs(first), new Map()).trace!;
+    expect(JSON.stringify([recorded.actions, recorded.verify])).not.toContain(first);
+    expect(readChecks(recorded.verify)).toEqual(recorded.verify);
+    const replayed = expandTrace(recorded, inputs(next)).trace!;
+    expect(replayed.actions).toEqual(saved(next).actions);
+    expect(replayed.verify).toEqual(saved(next).verify);
+    const leaked = { ...saved(first), verify: [{ text: `${first} aB3dE6gH9jK2`, check: 'visible' }] } satisfies ActionTrace;
+    expect(templateTrace(leaked, inputs(first), new Map()).trace).toBeUndefined();
   });
 
   it('refuses to template a recording whose text already spells a placeholder', () => {
-    const odd: ActionTrace = { ...trace('Acme Corp'), summary: 'typed {{param:/name}} literally' };
-    expect(templateTrace(odd, name('Acme Corp'))).toBeUndefined();
-    expect(templateTrace(odd, [])).toBeUndefined();
-  });
-
-  it('refuses to template when two marked params share a spelling, since the text cannot say which one it spelled', () => {
-    const shared = [...name('Acme Corp'), { pointer: '/slug', value: 'Acme Corp' }];
-    expect(templateTrace(trace('Acme Corp'), shared)).toBeUndefined();
-    const aliased = [...name('Acme Corp'), { pointer: '/slug', value: 'Acme%20Corp' }];
-    expect(templateTrace(trace('Acme Corp'), aliased)).toBeUndefined();
+    const odd = { ...trace('Acme Corp'), summary: 'typed {{param:/name}} literally' };
+    expect(templateTrace(odd, inputs('Acme Corp'), new Map()).trace).toBeUndefined();
   });
 
   it('reports a unique() value that another param spells, in any of its spellings, as a collision', () => {
@@ -327,9 +302,9 @@ describe('templateTrace and expandTrace', () => {
 
   it('templates the location paths too, in every spelling a URL gives the value, so a value in the URL follows the run', () => {
     const moved: ActionTrace = { ...trace('Acme & Co'), endPath: '/companies/Acme%20%26%20Co?search=Acme+%26+Co&name=Acme & Co' };
-    const recorded = templateTrace(moved, name('Acme & Co'))!;
+    const recorded = templateTrace(moved, inputs('Acme & Co'), new Map()).trace!;
     expect(recorded.endPath).toBe('/companies/{{param:/name|uri}}?search={{param:/name|form}}&name={{param:/name}}');
-    expect(expandTrace(recorded, name('Globex Inc'))?.endPath).toBe('/companies/Globex%20Inc?search=Globex+Inc&name=Globex Inc');
+    expect(expandTrace(recorded, inputs('Globex Inc')).trace?.endPath).toBe('/companies/Globex%20Inc?search=Globex+Inc&name=Globex Inc');
     expect(templateText('/tags/vip?q=vip', [{ pointer: '/tag', value: 'vip' }])).toBe('/tags/{{param:/tag}}?q={{param:/tag}}');
   });
 

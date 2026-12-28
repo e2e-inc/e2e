@@ -451,7 +451,7 @@ Add `--debug` to save the ACP transcript as a `log` artifact of the step, and
 | --- | --- |
 | e2e cannot start the agent | Install the CLI or adapter for your preset. For `acp()`, check `command` and `args` against the agent's ACP launch instructions. Try an absolute executable path if the runner uses a different `PATH`. |
 | The agent is signed out | Sign in with the agent's CLI as the account running e2e, or set the agent's API key variable in the runner environment. |
-| The agent does not offer the model | Use an ID listed in the error, or omit `model` and select it with the agent's own CLI options. |
+| `INVALID_CONFIG`: the agent does not offer the model or reasoning effort | Use a value listed in the error, or omit `model` or `effort` and select it with the agent's own CLI options. |
 | The agent cannot find the step tools | Check that the CLI version accepts MCP servers supplied by an ACP client. |
 | `POLICY_DENIED` | Check the reported tool. If it belongs to the agent, disable it in the agent's settings. If it belongs to e2e, the agent may report its identity in a form this version of e2e cannot recognize. |
 </Accordion>
@@ -482,12 +482,16 @@ e2e fails the step and closes the session.
 
 ### Secrets
 
+Each step lists its own [fresh inputs](/reference/agent#unique). When the
+agent fills a field by reference, replay uses that run's value, even if
+the first step in the session had no fresh inputs.
+
 A secret param reaches the agent by name only. When the target's engine can
 fill secrets, the agent calls `type_secret` and the runner types the value,
 as for the built-in agent.
 
-The agent's process gets your environment without the `E2E_SECRET_*` and
-`E2E_USER_*` variables.
+The agent's process gets your environment without the `E2E_SECRET_*`,
+`E2E_USER_*`, and `E2E_OAUTH_CREDENTIALS` variables.
 
 <Warning>
 A secret in any other variable reaches the agent. Examples are `API_KEY`
@@ -512,10 +516,9 @@ Each message carries the step, its non-secret params, the steps done so
 far, and the current screen. Action results say what changed on screen, and
 a `screenshot` reaches the agent as an image.
 
-An assertion can't change the screen. `observe`, `screenshot`, scrolling,
-and hovering still work. The agent ends every step with `complete_step`:
-`passed`, `failed`, or `blocked` with an error code, as the built-in agent
-does.
+An assertion can't change the screen. `observe`, `screenshot`, and scrolling
+still work. The agent ends every step with `complete_step`: `passed`,
+`failed`, or `blocked` with an error code, as the built-in agent does.
   </Accordion>
   <Accordion title="Limits">
   - The Agent Client Protocol doesn't report model requests. Each prompt

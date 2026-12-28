@@ -145,18 +145,13 @@ export function parseLine<T>(line: string, schema: z.ZodType<T>): T | undefined 
   }
 }
 
-export interface ReadSocketLinesOptions {
-  readonly maxBytes?: number | undefined;
-}
-
 export function readSocketLines(
   socket: Socket,
   receive: (line: string) => boolean,
-  options: ReadSocketLinesOptions = {},
 ): void {
   let chunks: Buffer[] = [];
   let pendingBytes = 0;
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_LINE_BYTES;
+  const maxBytes = DEFAULT_MAX_LINE_BYTES;
 
   const read = (raw: Buffer | string): void => {
     const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');

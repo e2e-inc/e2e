@@ -1,8 +1,9 @@
 
 import type { EngineEvent } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol';
+import type { Session } from '@e2e-dev/dom/cdp';
 import { BODY_READ_TIMEOUT_MS, createNetworkTrace, raceTimeout, type BodyRead, type NetworkTrace, type RequestTiming, type ResponseFacts } from '../network-trace.ts';
-import type { Session } from './cdp/connection.ts';
+import { lowercaseNames } from '../protected-app.ts';
 
 interface TracedRequest {
   readonly requestId: string;
@@ -23,10 +24,6 @@ function timingOf(request: TracedRequest): RequestTiming {
     startedAt: new Date(request.startedAtMs).toISOString(),
     durationMs: Math.max(0, Math.round((request.lastTimestamp - request.startTimestamp) * 1000)),
   };
-}
-
-function headersOf(headers: Protocol.Network.Headers): Record<string, string> {
-  return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
 }
 
 function startBoundedBodyRead(request: TracedRequest, maxBytes: number, declaredBytes: number | undefined): BodyRead {
@@ -112,11 +109,11 @@ export class CdpNetworkTrace {
         request.finishedOn = session;
         trace.finished(request);
       }),
-      session.on('Network.loadingFailed', ({ requestId, errorText, timestamp }) => {
+      session.on('Network.loadingFailed', ({ requestId, errorText, blockedReason, timestamp }) => {
         const request = forget(requestId);
         if (request === undefined) return;
         request.lastTimestamp = timestamp;
-        trace.failed(request, errorText || 'failed', { method: request.method, url: request.url, resourceType: request.resourceType });
+        trace.failed(request, errorText || blockedReason || 'failed', { method: request.method, url: request.url, resourceType: request.resourceType });
       }),
       session.onDetach(() => {
         for (const [requestId, request] of requests) {
@@ -142,7 +139,7 @@ export class CdpNetworkTrace {
       status: response.status,
       statusText: response.statusText,
       resourceType: request.resourceType,
-      headers: headersOf(response.headers),
+      headers: lowercaseNames(response.headers),
       readBody: (maxBytes, declaredBytes) => startBoundedBodyRead(request, maxBytes, declaredBytes),
     };
   }

@@ -1,3 +1,4 @@
+import type { ReplayCheck } from '../cache/checks.ts';
 import type { ScreenPixels, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import type { VisionDegradation, StepTurn } from '../run/steps.ts';
 import type {
@@ -29,6 +30,8 @@ export interface ExecutorStep {
    * reaches the executor; it fills fields only through `actions.typeSecret`.
    */
   readonly params: Readonly<Record<string, JsonValue>> | undefined;
+  /** JSON Pointers to fresh public strings for `actions.typeParam(target, path)`. */
+  readonly inputParams?: readonly string[];
   /** Secrets declared in the params, fillable via `actions.typeSecret`. */
   readonly secrets: readonly { readonly name: string; readonly purpose: Secret['purpose'] }[];
   /**
@@ -128,10 +131,9 @@ export interface ExecutorObservation {
   readonly truncated: boolean;
   readonly viewport: ViewportSize;
   /**
-   * Whether an on-screen keyboard is showing, as the engine measured it apart
-   * from the tree; `false` when it measured none. Absent only when the engine
-   * did not measure it; the tree's `keyboard` and `key` nodes, or a
-   * screenshot, are then the evidence.
+   * Whether an on-screen keyboard is showing. The engine can infer `true`
+   * from visible keys or dock buttons in the tree. Only a platform reading
+   * can establish `false`. When absent, visibility is unknown.
    */
   readonly keyboardVisible?: boolean;
   /**
@@ -186,7 +188,14 @@ export interface ExecutorActions {
   secondaryTap(target: ExecutorTarget, options?: Pick<ClickOptions, 'modifiers'>): Promise<void>;
   /** Moves the pointer over one node without pressing (`hover` in `target.verbs`). */
   hover(target: ExecutorTarget): Promise<void>;
+  /** Fill a literal string. */
   type(target: ExecutorTarget, value: string): Promise<void>;
+  /**
+   * Fill a fresh input by its JSON Pointer from `step.inputParams`.
+   * Requires the `type` verb. A live keyboard fallback returns `keyboard`
+   * and leaves the step uncached.
+   */
+  typeParam(target: ExecutorTarget, path: string): Promise<'filled' | 'keyboard'>;
   /**
    * Fills one secret declared in the step's params into an input. The
    * harness authorizes the fill (configured secret, an enabled editable
@@ -448,7 +457,7 @@ export interface ReplayedPrefix {
 }
 
 /** One verb of the action grammar. */
-export type ExecutorVerb = keyof ExecutorActions;
+export type ExecutorVerb = Exclude<keyof ExecutorActions, 'typeParam'>;
 
 export interface StepExecutorContext {
   readonly step: ExecutorStep;
@@ -472,6 +481,18 @@ export interface StepExecutorContext {
    * over. Absent on a cache miss or when caching is off.
    */
   readonly replayedPrefix?: ReplayedPrefix;
+  /**
+   * When recording, turn the model's observations into durable checks.
+   * A string explains a rejected proposal so the agent can correct it.
+   */
+  readonly recordChecks?: (proposal: unknown) => readonly ReplayCheck[] | string;
+  /**
+   * True when a cached replay already ran this step's actions and its checks
+   * did not confirm the outcome: the executor judges, without acting, whether
+   * the step's outcome holds on the current screen. The harness refuses
+   * every mutating action of such a step.
+   */
+  readonly verifyOnly?: boolean;
   /**
    * Aborts when the test is cancelled, when the step deadline expires, or on
    * any other hard stop. An executor must stop promptly on abort; the harness
@@ -531,9 +552,9 @@ export interface StepExecutorContext {
 }
 
 /** The part of an executor context required by grammar and project tools. */
-export type ActionContext = Pick<StepExecutorContext, 'target' | 'actions' | 'observe' | 'attachScreenshot'> & {
+export type ActionContext = Pick<StepExecutorContext, 'target' | 'actions' | 'observe' | 'attachScreenshot' | 'verifyOnly'> & {
   readonly budgets: Pick<ExecutorBudgets, 'runTool'>;
-  readonly step: Pick<ExecutorStep, 'kind' | 'vision' | 'secrets'>;
+  readonly step: Pick<ExecutorStep, 'kind' | 'vision' | 'secrets' | 'inputParams'>;
 };
 
 export type StepVerdictStatus = 'passed' | 'failed' | 'blocked';
@@ -548,6 +569,13 @@ export interface StepVerdict {
   readonly status: StepVerdictStatus;
   readonly summary: string;
   readonly errorCode?: AgentErrorCode;
+  /**
+   * Passed `act` verdicts on a step with `recordChecks` only: up to six checks
+   * of the screen the step ended on, which a cached replay of the step must
+   * pass. The harness validates them and caches no replay when they are
+   * missing or invalid; the verdict itself stands either way.
+   */
+  readonly verify?: readonly ReplayCheck[];
 }
 
 /**
@@ -603,7 +631,7 @@ export interface StepExecutor {
    * trace for the executor's steps and records none, so every step reaches
    * `runStep` — for a brain whose own history or memory is the source of
    * truth, or one that must see every step run. Under `cache.strict` its
-   * `act` steps fail with `REPLAY_MISSING` instead: strict runs no step live.
+   * `act` steps fail with `REPLAY_MISSING` instead of reaching `runStep`.
    */
   readonly cache?: 'inherit' | 'off';
   /**

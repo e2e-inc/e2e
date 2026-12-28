@@ -78,6 +78,31 @@ export default defineConfig({
 `;
 }
 
+it('names the executable when the OS rejects the server launch', async () => {
+  const port = await freePort();
+  const executable = process.platform === 'win32' ? '.\\invalid-app.exe' : './invalid-app.exe/app';
+  const project = createProject({
+    'invalid-app.exe': 'This file is not a Windows executable.',
+    'e2e.config.ts': `import { defineConfig, server } from 'e2e';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
+export default defineConfig({
+  services: { app: server({ executable: ${JSON.stringify(executable)}, port: ${port} }) },
+  targets: [{ name: 'local', engine: createFakeEngine().engine }],
+});`,
+    'tests/app.e2e.ts': `import { test } from 'e2e';
+test('app starts', async () => {});`,
+  });
+  try {
+    const outcome = await runExistingWithConfigFile(project, {});
+    expect(outcome.exitCode).toBe(3);
+    expect(outcome.report.run.errors).toEqual([
+      expect.objectContaining({ code: 'APP_UNREACHABLE', message: expect.stringContaining(`"${executable}"`) }),
+    ]);
+  } finally {
+    project.cleanup();
+  }
+});
+
 describe('server exits after readiness', () => {
   it('delivers an app exit buffered while another app is still starting', async () => {
     const portA = await freePort();
@@ -455,23 +480,36 @@ test('completes its target', async ({ context }) => {
 });
 
 describe('service failure after readiness', () => {
-  it('stops only the targets that need a service once it reports a failure', async () => {
+  it('stops only the targets that need a service, directly or through another one, once it reports a failure', async () => {
     const project = createProject({
       'e2e.config.ts': `import { defineConfig, defineService } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
+let used = () => {};
+const inUse = new Promise((resolve) => { used = () => resolve(undefined); });
 const queue = defineService({
   autoStart: false,
   async *start({ fail }) {
-    yield { crash: () => fail(new Error('the queue disconnected')) };
+    yield { crash: async () => {
+      await inUse;
+      fail(new Error('the queue disconnected'));
+    } };
+  },
+});
+const consumer = defineService({
+  autoStart: false,
+  needs: { queue },
+  async *start() {
+    yield { use: () => used() };
   },
 });
 export default defineConfig({
-  workers: 2,
+  workers: 3,
   timeout: 10000,
-  services: { queue },
+  services: { queue, consumer },
   targets: [
     { name: 'a', engine: createFakeEngine().engine, needs: { queue } },
     { name: 'b', engine: createFakeEngine().engine },
+    { name: 'c', engine: createFakeEngine().engine, needs: { consumer } },
   ],
 });
 `,
@@ -479,6 +517,10 @@ export default defineConfig({
 test('running test', async ({ context, services }) => {
   if (context.target === 'a') {
     await (services['queue'] as { crash(): Promise<void> }).crash();
+    await new Promise(() => {});
+  }
+  if (context.target === 'c') {
+    await (services['consumer'] as { use(): Promise<void> }).use();
     await new Promise(() => {});
   }
 });
@@ -493,6 +535,7 @@ test('queued test', async () => {});`,
       const status = (target: string) => outcome.results.filter((result) => result.target.name === target).map((result) => result.status);
       expect(status('a')).toEqual(['interrupted', 'skipped']);
       expect(status('b')).toEqual(['passed', 'passed']);
+      expect(status('c')).toEqual(['interrupted', 'skipped']);
       assertValidReport(outcome.report);
     } finally {
       project.cleanup();

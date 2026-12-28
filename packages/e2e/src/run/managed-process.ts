@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { DEFAULT_SHUTDOWN_TIMEOUT_MS, DEFAULT_STARTUP_TIMEOUT_MS, type SpawnedCommand } from '../config/command.ts';
-import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import type { NoticeLevel } from './events.ts';
+import { errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { SecretLedger, StreamRedactor, type SecretList } from '@e2e-dev/core/lib/internal/redact';
 import { sleep } from '@e2e-dev/core/lib/internal/time';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
@@ -77,8 +78,14 @@ export function killManagedProcessGroups(): void {
 
 const stopping = new Set<Promise<void>>();
 
+export function trackStop(work: Promise<void>): void {
+  stopping.add(work);
+  const settled = (): void => void stopping.delete(work);
+  void work.then(settled, settled);
+}
+
 export async function stopsSettled(): Promise<void> {
-  await Promise.allSettled(stopping);
+  while (stopping.size > 0) await Promise.allSettled(stopping);
 }
 
 interface ExitStatus {
@@ -103,7 +110,7 @@ async function answers(url: string, timeoutMs: number, signal?: AbortSignal): Pr
 interface ManagedProcessHooks {
   readonly ci?: boolean;
   readonly env?: NodeJS.ProcessEnv;
-  readonly notice?: ((message: string) => void) | undefined;
+  readonly notice?: ((message: string, level?: NoticeLevel) => void) | undefined;
   readonly unexpectedExit?: (cause: InfrastructureError) => void;
 }
 
@@ -130,7 +137,7 @@ export class ManagedProcess {
     const deadline = Date.now() + startupTimeout;
     const reuse = this.command.reuseExisting === true && this.hooks.ci !== true;
     if (this.command.reuseExisting === true && !reuse) {
-      this.hooks.notice?.('reuseExisting is ignored in CI, starting the server');
+      this.hooks.notice?.('reuseExisting is ignored in CI, starting the server', 'warning');
     }
     if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal)) {
       if (reuse) {
@@ -161,6 +168,12 @@ export class ManagedProcess {
         detached: process.platform !== 'win32',
         stdio: logFd === undefined ? 'ignore' : ['ignore', logFd, logFd],
       });
+    } catch (cause) {
+      throw new InfrastructureError(
+        'APP_UNREACHABLE',
+        `${this.label} failed to start "${this.command.executable}": ${errorMessage(cause)}`,
+        { cause },
+      );
     } finally {
       if (logFd !== undefined) fs.closeSync(logFd);
     }
@@ -299,16 +312,20 @@ export class ManagedProcess {
     if (child === null) return;
     const stopped = this.terminate(child, force);
     this.stopping = stopped;
-    stopping.add(stopped);
+    trackStop(stopped);
     try {
       await stopped;
     } finally {
-      stopping.delete(stopped);
       if (this.stopping === stopped) this.stopping = undefined;
     }
   }
 
   private async terminate(child: ChildProcess, force?: AbortSignal): Promise<void> {
+    if (child.pid === undefined) {
+      live.delete(child);
+      return;
+    }
+
     const shutdownTimeout = this.command.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     signalProcessGroup(child, 'SIGTERM');
     const exited = child.exitCode !== null || child.signalCode !== null
@@ -329,6 +346,8 @@ export class ManagedProcess {
         const poll = sleep(25, timer.signal);
         await (child.exitCode === null && child.signalCode === null ? Promise.race([exited, poll]) : poll);
       }
+
+      await exited;
     })().catch(() => undefined);
     const winner = await Promise.race([groupExited.then(() => 'exited' as const), timedOut, forced]);
     timer.abort();

@@ -3,10 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
-
-function failure(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(() => undefined, (error: unknown) => error);
-}
+import { failure } from './helpers.ts';
 
 test.describe('controls page', () => {
   test.beforeEach(async ({ app, screen }) => {
@@ -253,14 +250,18 @@ test.describe('controls page', () => {
     expect(await screen.title()).toBe('Controls');
   });
 
-  test('restarts promptly through a beforeunload guard, and the app runs its quit handlers', async ({ app, screen }) => {
-    const userData = await app.evaluate(({ app: main }) => main.getPath('userData'));
+  test('quits promptly through a beforeunload guard, runs its quit handlers, and reopens in a new process', async ({ app, screen }) => {
+    const userData = await app.evaluate(({ app: main }) => {
+      Object.assign(globalThis, { guardedLaunch: true });
+      return main.getPath('userData');
+    });
     await screen.getByRole('button', 'Guard unload').tap();
     const started = Date.now();
     await app.close();
-    await app.open();
     expect(Date.now() - started).toBeLessThan(4000);
     expect(existsSync(path.join(userData, 'quit-handled'))).toBe(true);
+    await app.open();
+    expect(await app.evaluate(() => 'guardedLaunch' in globalThis)).toBe(false);
   });
 });
 

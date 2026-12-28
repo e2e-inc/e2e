@@ -13,7 +13,7 @@ name: mobile
 # otherwise refreshes the cached build's JS bundle, so only a native change
 # rebuilds.
 #
-# One job per platform and suite, with two shards for Android deterministic.
+# One job per platform and suite, with three shards for Android deterministic.
 # Each runs `e2e run` on its own booted device and reruns failures with
 # `--last-failed` before the job goes red (agent-device's runtime has episodes
 # of its own on a shared machine, #502). The agentic suite replays the
@@ -35,7 +35,7 @@ name: mobile
 # Each job posts its run to the pull request as one comment through
 # @e2e-dev/github (hence pull-requests: write); on runs without a pull request,
 # the reporter writes the job summary instead. Named `ios`, `ios agent`,
-# `android 1/2`, `android 2/2`, `android agent`, or `android agent live` by
+# `android 1/3`, `android 2/3`, `android 3/3`, `android agent`, or `android agent live` by
 # E2E_MOBILE_BENCHMARK_COMMENT, the way benchmark.yml names the web ones. The
 # second pass over the failed tests updates the same comment: the reporter
 # folds the rerun into the first pass, so a test the rerun recovered reads as
@@ -71,13 +71,12 @@ on:
 env:
   # The repository's own runs are not usage: the CLI sends no telemetry from CI here.
   E2E_TELEMETRY_DISABLED: '1'
-  # Turborepo's remote cache on Vercel: the `TURBO_TEAM` variable here, and
-  # the `TURBO_TOKEN` secret only on the steps that run turbo, so installs and
-  # tests never see it. Runs here only read the remote cache (main's other
-  # push workflows write to it). A fork's pull request gets no token and keeps
-  # the runner's local cache.
+  # Turborepo's remote cache on Vercel: the `TURBO_TEAM` variable here, and a
+  # short-lived token from .github/actions/turbo-cache. Every later step can
+  # read the token, so the action runs after the workspace install.
   TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-  TURBO_CACHE: local:rw,remote:r
+  # A compatibility run neither reads nor writes the remote cache.
+  TURBO_CACHE: ${{ inputs.agent-device-version == '' && 'local:rw,remote:rw' || 'local:rw' }}
   TURBO_TELEMETRY_DISABLED: '1'
   # A pull request from a fork runs with no secrets and a read-only token, as
   # GitHub grants on `pull_request`: the agentic suite is skipped there and
@@ -147,13 +146,14 @@ jobs:
               fi
             fi
             if [ "$PLATFORM" = all ] || [ "$PLATFORM" = android ]; then
-              android_first='{"name":"deterministic 1/2","suite":"deterministic","shard":"1/2","comment":"android 1/2","artifact":"deterministic-1-of-2"}'
-              android_second='{"name":"deterministic 2/2","suite":"deterministic","shard":"2/2","comment":"android 2/2","artifact":"deterministic-2-of-2"}'
+              android_1='{"name":"deterministic 1/3","suite":"deterministic","shard":"1/3","comment":"android 1/3","artifact":"deterministic-1-of-3"}'
+              android_2='{"name":"deterministic 2/3","suite":"deterministic","shard":"2/3","comment":"android 2/3","artifact":"deterministic-2-of-3"}'
+              android_3='{"name":"deterministic 3/3","suite":"deterministic","shard":"3/3","comment":"android 3/3","artifact":"deterministic-3-of-3"}'
               if [ "$AGENTIC" = true ]; then
                 android_agentic='{"name":"agentic","suite":"agentic","shard":"","comment":"android agent","artifact":"agentic"}'
-                android_suites="[$android_first,$android_second,$android_agentic]"
+                android_suites="[$android_1,$android_2,$android_3,$android_agentic]"
               else
-                android_suites="[$android_first,$android_second]"
+                android_suites="[$android_1,$android_2,$android_3]"
               fi
             fi
           fi
@@ -170,6 +170,11 @@ jobs:
     if: ${{ needs.changes.outputs.suites != '[]' }}
     runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -187,11 +192,10 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
       - name: Build
-        run: pnpm run build
+        run: pnpm exec turbo run build --filter=@e2e-dev/mobile-benchmark^...
         working-directory: .
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       - name: Toolchain
         run: |
           xcodebuild -version
@@ -310,6 +314,11 @@ jobs:
     # GitHub-hosted x64 Linux runners expose KVM, which the emulator needs.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -333,10 +342,9 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
       - name: Build
-        run: pnpm run build
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+        run: pnpm exec turbo run build --filter=@e2e-dev/mobile-benchmark^...
       - name: Expo app
         id: app
         uses: ./.github/actions/expo-app

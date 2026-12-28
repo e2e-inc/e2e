@@ -9,6 +9,7 @@ import { createGrammarTools, createVerdictTool, grammarTools } from '@e2e-dev/co
 import { createBuiltInAgent, createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import type { StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { fakeExecutorContext, wholeVocabularyContexts } from '../helpers/fake-executor-context.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 
@@ -33,6 +34,7 @@ const ACCEPTED: Readonly<Record<string, Record<string, unknown>>> = {
   right_click: { target: 'n1' },
   hover: { target: 'n1' },
   type: { target: 'n1', value: 'ada' },
+  type_param: { target: 'n1', param: '/title' },
   type_secret: { target: 'n1', name: 'admin' },
   press: { target: 'n1', key: 'Shift+ArrowLeft', times: 8 },
   select: { target: 'n1', value: 'Pro' },
@@ -76,7 +78,9 @@ function expectClosed(schema: z.ZodType, accepted: Record<string, unknown>, name
 
 describe('the grammar tools have closed schemas', () => {
   it('offers the whole vocabulary over the full grammar; a tool with fields refuses one it does not declare, and a tool with none drops it', () => {
-    const tools = Object.assign({}, ...wholeVocabularyContexts().map((context) => createGrammarTools(context))) as ToolSet;
+    const tools = Object.assign({}, ...wholeVocabularyContexts().map((context) => createGrammarTools({
+      ...context, step: { ...context.step, inputParams: ['/title'] },
+    }))) as ToolSet;
     expect(Object.keys(createGrammarTools(fakeExecutorContext().context))).not.toContain('swipe_at');
     expect(Object.keys(tools).toSorted()).toEqual([...GRAMMAR_TOOL_NAMES].toSorted());
     for (const name of Object.keys(tools)) {
@@ -169,6 +173,14 @@ describe('the grammar tools have closed schemas', () => {
     expect(schema.safeParse({ status: 'blocked', summary: 'done', errorCode: 'ENVIRONMENT_UNAVAILABLE' }).success).toBe(true);
   });
 
+  it('offers verify only on a recorded step and refuses unknown fields that could drop a constraint', () => {
+    const verify = [{ testId: 'status', check: 'visible' }];
+    const recorded = schemaOf({ complete_step: createVerdictTool('act', { checks: true }).tool }, 'complete_step');
+    expect(recorded.parse({ status: 'passed', summary: 'done', verify })).toEqual({ status: 'passed', summary: 'done', verify });
+    expect(recorded.safeParse({ status: 'passed', summary: 'done', verify: [{ ...verify[0], withIn: 'invoice' }] }).success).toBe(false);
+    expect(schemaOf({ complete_step: createVerdictTool('act').tool }, 'complete_step').safeParse({ status: 'passed', summary: 'done', verify }).success).toBe(false);
+  });
+
   it('keeps the first verdict: a later complete_step in the same turn cannot turn a failure into a pass', async () => {
     const conclusion = createVerdictTool();
     const options = { toolCallId: 'verdict', messages: [], context: undefined };
@@ -225,6 +237,61 @@ it('offers read-only project tools alongside assertion exploration', () => {
   };
   expect(Object.keys(createProjectTools({ ...context, step: { ...context.step, kind: 'assert' } }, tools))).toEqual(['read_status']);
   expect(Object.keys(createProjectTools(context, tools))).toEqual(['read_status', 'write_status']);
+});
+
+it('offers a verify-only step its looks and read-only project tools, and tells it not to act even when no action was replayed', async () => {
+  await loadAiSdk();
+  const { context } = fakeExecutorContext({ secrets: [] });
+  const tool = { inputSchema: z.object({}), execute: async () => 'read' };
+  const tools = { read_status: defineTool(tool, { mutates: false }), write_status: defineTool(tool, { mutates: true }) };
+  const observe = async () => ({ revision: '1', text: '#n1 status "Counter" "1"', truncated: false, viewport: { width: 800, height: 600 } });
+  const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'the counter shows 1' } }]);
+  await expect(createBuiltInAgent({ tools }).runStep({ ...context, model, observe, verifyOnly: true })).resolves.toMatchObject({ status: 'passed' });
+  expect(loopCalls[0]!.toolNames).toEqual(['complete_step', 'observe', 'read_status', 'screenshot']);
+  expect(loopCalls[0]!.prompt).toContain('Judge, without acting, whether this test step took effect');
+  expect(loopCalls[0]!.prompt).toContain('Do not act');
+});
+
+describe('a same-turn pass on a step recorded for replay', () => {
+  beforeAll(() => loadAiSdk());
+
+  const viewport = { width: 800, height: 600 };
+  const guessed = [{ role: 'status', name: 'Counter', check: 'exact', expected: '5' }];
+
+  const counter = (budgets: Partial<StepExecutorContext['budgets']> = {}) => {
+    const { context } = fakeExecutorContext({ secrets: [] });
+    let count = 0;
+    const observe = async () => ({ revision: String(count), text: `#n1 button "Increment"\n#n2 status "Counter" "${String(count)}"`, truncated: false, viewport });
+    const tap = async () => {
+      count += 1;
+    };
+    const step = { ...context, observe, actions: { ...context.actions, tap }, budgets: { ...context.budgets, ...budgets }, recordChecks: () => 'not observed' };
+    return { step, taps: () => count };
+  };
+  const tapAndPass = [
+    { toolName: 'tap', input: { target: 'n1' } },
+    { toolName: 'complete_step', input: { status: 'passed', summary: 'tapped Increment', verify: guessed } },
+  ];
+
+  it('asks for observed results and discards checks sent alongside the action', async () => {
+    const { step, taps } = counter();
+    const model = installFakeLoopModel(() => tapAndPass);
+    await expect(createBuiltInAgent().runStep({ ...step, model })).resolves.toEqual({ status: 'passed', summary: 'tapped Increment' });
+    expect(taps()).toBe(1);
+    expect(loopCalls).toHaveLength(1);
+    expect(loopCalls[0]!.system).toContain('Read the result of the last action');
+    expect(loopCalls[0]!.system).not.toContain('conclude before seeing');
+  });
+});
+
+it('offers type_param only for a fresh field and keeps its reference separate from literal text', () => {
+  const { context } = fakeExecutorContext();
+  expect(createGrammarTools(context)).not.toHaveProperty('type_param');
+  const tools = createGrammarTools({ ...context, step: { ...context.step, inputParams: ['/title'] } });
+  expect(tools['type_param']?.description).toContain('/title');
+  const mixed = { target: 'n1', value: 'Daily', param: '/title' };
+  expect(schemaOf(tools, 'type').safeParse(mixed).success).toBe(false);
+  expect(schemaOf(tools, 'type_param').safeParse(mixed).success).toBe(false);
 });
 
 describe('type_secret leaves the act tool set the same across steps', () => {
@@ -440,6 +507,35 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     });
     await expect(executor.runStep({ ...context, model })).resolves.toMatchObject({ status: 'passed' });
     expect(rows).toBe(6);
+  });
+
+  it('tells the model which calls of a batched turn the limit skipped, in words the tool\'s own renderer never sees', async () => {
+    const { context } = fakeExecutorContext({ secrets: [] });
+    let reads = 0;
+    const executor = createToolLoopExecutor({
+      name: 'custom',
+      system: 'Read the rows.',
+      buildPrompt: () => 'go',
+      tools: () => ({
+        read_rows: {
+          description: 'Reads the rows.',
+          inputSchema: aiSdk().zodSchema(z.object({})),
+          execute: async () => {
+            reads += 1;
+            return { rows: ['Ada', 'Grace', 'Linus'] };
+          },
+          toModelOutput: ({ output }: { output: { rows: string[] } }) => ({ type: 'text', value: `${String(output.rows.length)} rows` }),
+        },
+      }) as ToolSet,
+    });
+    const model = installFakeLoopModel((call) => call.turn === 1
+      ? Array.from({ length: 13 }, () => ({ toolName: 'read_rows', input: {} }))
+      : [{ toolName: 'complete_step', input: { status: 'failed', summary: 'kept reading the same rows' } }]);
+    await expect(executor.runStep({ ...context, model })).resolves.toMatchObject({ status: 'failed', summary: 'kept reading the same rows' });
+    expect(reads).toBe(12);
+    const results = loopCalls[1]!.toolResults;
+    expect(results.slice(0, 12)).toEqual(Array.from({ length: 12 }, () => '3 rows'));
+    expect(results[12]).toContain('read_rows did not run');
   });
 
   type ExecutorOptions = Parameters<typeof createToolLoopExecutor>[0];

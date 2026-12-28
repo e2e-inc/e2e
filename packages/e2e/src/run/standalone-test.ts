@@ -160,7 +160,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
   const budget = new AttemptBudget(env.signal, new Deadline(test.pair.options.timeout));
   const recordings = config.cache.mode === 'off' ? undefined : new ContextRecordings({
     cache: config.cache, projectRoot: config.projectRoot, projectId: config.projectId, testId: test.pair.test.id,
-    target: replayIdentity(target, undefined, env.session.baseUrl), recordings: storedRecordingsFor(config.cache),
+    target: replayIdentity(target), recordings: storedRecordingsFor(config.cache),
   });
   const cache = recordings?.cache();
   const environment = {
@@ -207,6 +207,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     let skipped: CaughtRuntimeSkip | undefined;
     let expectedFailure = pair.options.expectedFailure;
     let timedOut = false;
+    const soft = new SoftFailures(steps);
     let lastVerifiedAtFailure = -1;
     let implicatesUnconfirmed = false;
     const fail = (cause: unknown, phase: RunPhase): void => {
@@ -239,7 +240,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         afterEach: realms.hooksFor(realm, registered, 'afterEach'),
       }).open({ builtIns, pool: workerFixtures, signal: budget.signal });
       fixtures = attemptFixtures;
-      const soft = new SoftFailures();
       const polls = new PollScope('the test body');
       const publication = new AbortController();
       publishAttempt(
@@ -248,6 +248,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
           testKind: 'test',
           assertionTimeout: config.assertionTimeout,
           toPass: config.toPass,
+          pollIntervals: config.pollIntervals,
           recordSecondaryError: (error) => { secondaryErrors.push(serialize(error, phase)); },
           step: attemptStep(steps, budget),
           budget,
@@ -355,16 +356,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         interrupt: env.signal,
       }).catch(() => undefined);
     }
-    if (recordings !== undefined) {
-      await recordings.settle(
-        status === 'interrupted'
-          ? undefined
-          : {
-              lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
-              implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-            },
-      );
-    }
     budget.end();
     const verdict: { status: StandaloneTestOutcome['status']; error?: SerializedError; skip?: string; secondaryErrors: SerializedError[]; expectedFailure?: ExpectedFailureInfo } = {
       status,
@@ -373,6 +364,16 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       secondaryErrors,
     };
     settleExpectedFailure(verdict, expectedFailure, { serialize: (error) => serialize(error, 'body'), redact: env.redact });
+    if (recordings !== undefined) {
+      await recordings.settle({
+        status: verdict.status,
+        failed: failure !== undefined,
+        lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
+        lastVerifiedAtFailure,
+        implicatesUnconfirmed,
+        survived: soft.survived,
+      });
+    }
     const outcome: StandaloneTestOutcome = {
       status: verdict.status,
       ...(verdict.error === undefined ? {} : { error: verdict.error }),
@@ -417,7 +418,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       try {
         publishAttempt({
           attemptId, testKind: 'test', assertionTimeout: config.assertionTimeout, toPass: config.toPass,
-          budget, soft, setTimeout: () => 'teardown',
+          pollIntervals: config.pollIntervals, budget, soft, setTimeout: () => 'teardown',
           expectFailure: () => { throw lateExpectedFailureError(); },
           step: attemptStep(steps, budget),
           recordSecondaryError: (error) => { retryErrors.push(serialize(error, 'afterEach')); },

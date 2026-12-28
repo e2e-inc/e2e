@@ -1,10 +1,8 @@
-import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { launch, prepare, type PreparedEngine } from '@e2e-dev/core';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
-import { web, type BrowserName } from '../../src/index.ts';
+import { web } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { call, openHandle, startWorker } from '../helpers/harness.ts';
 
@@ -25,11 +23,6 @@ function framed(style: string, wrap = (iframe: string) => iframe): string {
   return `${PAGE}${wrap(`<iframe style="display:block;border:0;width:200px;height:40px;margin:50px;${style}" srcdoc="${FRAME_DOCUMENT}"></iframe>`)}`;
 }
 
-const OTHER_BROWSERS: readonly { name: BrowserName; installed: boolean }[] = [
-  { name: 'firefox', installed: existsSync(firefox.executablePath()) },
-  { name: 'webkit', installed: existsSync(webkit.executablePath()) },
-];
-
 const ROUTES: Readonly<Record<string, string>> = {
   '/moved': framed('transform:translate(30px, 20px)'),
   '/mirrored': framed('transform:scaleX(-1)'),
@@ -39,6 +32,8 @@ const ROUTES: Readonly<Record<string, string>> = {
   '/unchanged': framed('scale:1;rotate:0deg'),
   '/in-inline': framed('', (iframe) => `<span style="transform:scale(2)">${iframe}</span>`),
   '/in-contents': framed('', (iframe) => `<div style="display:contents;transform:scale(2)">${iframe}</div>`),
+  '/in-perspective': framed('transform:rotateY(50deg)', (iframe) => `<div style="perspective:300px">${iframe}</div>`),
+  '/in-perspective-pushed': framed('translate:0 0 120px;transform:rotateY(30deg)', (iframe) => `<div style="perspective:300px">${iframe}</div>`),
   '/in-dialog': framed('', (iframe) => `<div style="transform:scaleX(-1)"><dialog style="margin:0;padding:0;border:0;width:300px;height:140px">${iframe}</dialog></div><script>document.querySelector('dialog').showModal()</script>`),
   '/offset-calc': framed('translate:calc(10% + 2px) 3px'),
   '/fractional': framed('width:33.3333%'),
@@ -87,6 +82,15 @@ describe('an iframe a CSS transform draws', () => {
     for (const route of ['/moved', '/scaled', '/pushed', '/offset-calc', '/dialog-tilted', '/flipped-twice', '/turned-back', '/bordered-perspective', '/bordered-scaled', '/full-turn']) {
       await session.screen.navigate(route);
       await session.screen.frameLocator('iframe').getByRole('button', 'Right').tap({ position: { x: 10, y: 10 } });
+      expect(await session.screen.evaluate<string[]>('window.clicked'), route).toEqual(['Right']);
+    }
+  }, 60_000);
+
+  it('taps an element of a frame in a modal dialog under a transformed ancestor, in an inline element a transform does not draw, and turned under a perspective', async () => {
+    await using session = await launch(prepared);
+    for (const route of ['/in-dialog', '/in-inline', '/in-perspective', '/in-perspective-pushed']) {
+      await session.screen.navigate(route);
+      await session.screen.frameLocator('iframe').getByRole('button', 'Right').tap({ timeout: 3000 });
       expect(await session.screen.evaluate<string[]>('window.clicked'), route).toEqual(['Right']);
     }
   }, 60_000);
@@ -155,6 +159,8 @@ describe('an iframe a CSS transform draws', () => {
         '/unchanged': { x: 50, y: 50, width: 100, height: 40 },
         '/in-inline': { x: 50, y: 50, width: 100, height: 40 },
         '/in-contents': { x: 50, y: 50, width: 100, height: 40 },
+        '/in-perspective': undefined,
+        '/in-perspective-pushed': undefined,
         '/in-dialog': { x: 50, y: 50, width: 100, height: 40 },
         '/offset-calc': { x: 72, y: 53, width: 100, height: 40 },
         '/fractional': { x: 50, y: 50, width: 100, height: 40 },
@@ -180,85 +186,24 @@ describe('an iframe a CSS transform draws', () => {
     }
   }, 60_000);
 
-  describe.each(OTHER_BROWSERS)('in $name', ({ name, installed }) => {
-    let other: PreparedEngine<ReturnType<typeof web>>;
-
-    beforeAll(() => {
-      if (installed) other = prepare(web({ browser: name, app: { url } }));
-    });
-
-    afterAll(async () => {
-      await other?.dispose();
-    });
-
-    it.skipIf(!installed)('taps a position in an element of a frame CSS alone places, inside another scaled frame too', async () => {
-      await using session = await launch(other);
-      for (const [route, depth, expected] of [
-        ['/unchanged', 1, { x: 150, y: 50, width: 100, height: 40 }],
-        ['/full-turn', 1, { x: 150, y: 50, width: 100, height: 40 }],
-        ['/bordered-scaled', 1, { x: 300, y: 100, width: 200, height: 80 }],
-        ['/nested-scaled', 2, { x: 510, y: 110, width: 400, height: 160 }],
-      ] as const) {
-        await session.screen.navigate(route);
-        const frame = depth === 1 ? session.screen.frameLocator('iframe') : session.screen.frameLocator('iframe').frameLocator('iframe');
-        const right = frame.getByRole('button', 'Right');
-        expect(await right.boundingBox(), route).toEqual(expected);
-        await right.tap({ position: { x: 10, y: 10 } });
-        expect(await session.screen.evaluate<string[]>('window.clicked'), route).toEqual(['Right']);
-      }
-    }, 60_000);
-
-    it.skipIf(!installed)('shows the agent the box of an element in a frame CSS alone places, and none in one only the drawing places', async () => {
-      const { worker } = await startWorker(web({ browser: name, app: { url } }));
-      const opened = await openHandle(worker);
-      try {
-        const boxes: Record<string, SemanticNode['rect']> = {};
-        for (const route of ['/moved', '/scaled', '/bordered-scaled', '/nested-scaled', '/unchanged', '/full-turn', '/upright-middle', '/turned', '/in-form', '/in-dialog']) {
-          await opened.handle.navigate({ url: `${url}${route}` }, call());
-          const left = await vi.waitFor(async () => {
-            const found = named((await opened.handle.observe({}, call())).root, 'Left');
-            if (found === undefined) throw new Error('the frame has not loaded');
-            return found;
-          });
-          boxes[route] = left.rect;
-        }
-        expect(boxes).toEqual({
-          '/moved': { x: 80, y: 70, width: 100, height: 40 },
-          '/scaled': { x: 50, y: 50, width: 200, height: 80 },
-          '/bordered-scaled': { x: 100, y: 100, width: 200, height: 80 },
-          '/nested-scaled': { x: 110, y: 110, width: 400, height: 160 },
-          '/unchanged': { x: 50, y: 50, width: 100, height: 40 },
-          '/full-turn': { x: 50, y: 50, width: 100, height: 40 },
-          '/upright-middle': undefined,
-          '/turned': undefined,
-          '/in-form': { x: 50, y: 50, width: 100, height: 40 },
-          '/in-dialog': { x: 50, y: 50, width: 100, height: 40 },
-        });
-      } finally {
-        await opened.close();
-        await worker.dispose({ signal: AbortSignal.timeout(30_000) });
-      }
-    }, 60_000);
-
-    it.skipIf(!installed)('locates an element the agent saw in a scaled frame at the box the agent saw', async () => {
-      const { worker } = await startWorker(web({ browser: name, app: { url } }));
-      const opened = await openHandle(worker);
-      try {
-        await opened.handle.navigate({ url: `${url}/scaled` }, call());
-        const seen = await vi.waitFor(async () => {
-          const found = named((await opened.handle.observe({}, call())).root, 'Left');
-          if (found?.framePath === undefined) throw new Error('the frame has not loaded');
-          return { node: found, framePath: found.framePath };
-        });
-        const left: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Left', exact: true } } };
-        const [located] = await opened.handle.locate({ kind: 'custom', type: 'observedTarget', value: [seen.node.ref.id, ...seen.framePath], source: left }, call());
-        expect(seen.node.rect).toEqual({ x: 50, y: 50, width: 200, height: 80 });
-        expect(located?.rect).toEqual(seen.node.rect);
-      } finally {
-        await opened.close();
-        await worker.dispose({ signal: AbortSignal.timeout(30_000) });
-      }
-    }, 60_000);
+  it('locates an element the agent saw in a scaled frame at the box the agent saw', async () => {
+    const { worker } = await startWorker(web({ app: { url } }));
+    const opened = await openHandle(worker);
+    try {
+      await opened.handle.navigate({ url: `${url}/scaled` }, call());
+      const seen = await vi.waitFor(async () => {
+        const found = named((await opened.handle.observe({}, call())).root, 'Left');
+        if (found?.framePath === undefined) throw new Error('the frame has not loaded');
+        return { node: found, framePath: found.framePath };
+      });
+      const left: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Left', exact: true } } };
+      const [located] = await opened.handle.locate({ kind: 'custom', type: 'observedTarget', value: [seen.node.ref.id, ...seen.framePath], source: left }, call());
+      expect(seen.node.rect).toEqual({ x: 50, y: 50, width: 200, height: 80 });
+      expect(located?.rect).toEqual(seen.node.rect);
+    } finally {
+      await opened.close();
+      await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+    }
   });
 });
 

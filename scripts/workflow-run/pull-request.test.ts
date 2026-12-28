@@ -13,7 +13,6 @@ const run = (overrides: Partial<WorkflowRun> = {}): WorkflowRun => ({
 const pr = (number: number, sha: string, headRepo: string | null): PullRequest => ({
   number,
   state: 'open',
-  draft: false,
   created_at: '2026-12-01T00:00:00Z',
   author_association: 'CONTRIBUTOR',
   user: { login: 'someone', type: 'User' },

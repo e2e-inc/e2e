@@ -9,6 +9,8 @@ export interface MobileAppDeclaration extends Omit<MobileAppOptions, 'launchArgu
   readonly launchArguments?: ResolvedLaunchArguments | undefined;
 }
 
+export type NamedMobileApp = MobileAppDeclaration & ({ readonly bundleId: string } | { readonly bundleId?: undefined; readonly appPath: string });
+
 const LOOPBACK_NOTES: Readonly<Record<MobilePlatform, string>> = {
   ios: "a simulator shares this machine's loopback, and a hosted device cannot reach it at all",
   android: "127.0.0.1 on an Android emulator is the emulator itself (this machine is 10.0.2.2), and a hosted device cannot reach this machine's loopback at all",
@@ -23,8 +25,13 @@ function nonBlank(declared: MobileAppOptions, field: keyof MobileAppDeclaration)
   }
 }
 
-export function validateApp(declared: MobileAppOptions, platform: MobilePlatform): MobileAppDeclaration {
-  if (typeof declared !== 'object' || declared === null || Array.isArray(declared)) throw new ConfigurationError('INVALID_CONFIG', 'mobile() needs an app object');
+export function validateApp(declared: MobileAppOptions, platform: MobilePlatform): NamedMobileApp {
+  if (typeof declared !== 'object' || declared === null || Array.isArray(declared)) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "mobile() needs app.bundleId or app.appPath in its options, such as mobile({ platform: 'ios', app: { bundleId: 'com.example.app' } }). If app is set in the target, move it into mobile().",
+    );
+  }
   const url = 'url' in declared ? declared.url : undefined;
   if (typeof url === 'string' && url.startsWith('file:')) {
     throw new ConfigurationError(
@@ -38,21 +45,28 @@ export function validateApp(declared: MobileAppOptions, platform: MobilePlatform
       `app.url is declared, but a mobile() target cannot open a website in the device's browser yet; test the installed app with app.bundleId or app.appPath. When it lands, note that ${LOOPBACK_NOTES[platform]}`,
     );
   }
-  const targetKey = ['identity', 'environment'].find((key) => Object.hasOwn(declared, key));
-  if (targetKey !== undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', `app.${targetKey} belongs on the target: { engine: mobile({ platform, app }), ${targetKey} }`);
+  for (const [appKey, targetKey] of Object.entries({ identity: 'appIdentity', appIdentity: 'appIdentity', environment: 'environment' })) {
+    if (Object.hasOwn(declared, appKey)) {
+      throw new ConfigurationError('INVALID_CONFIG', `app.${appKey} belongs on the target: { engine: mobile({ platform, app }), ${targetKey} }`);
+    }
+  }
+  if (Object.hasOwn(declared, 'command')) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      'app.command belongs in services: add services: { frontend: server({ executable, args, host, port }) } to the config, with server imported from e2e and the host and port from app.readyUrl.',
+    );
+  }
+  if (Object.hasOwn(declared, 'readyUrl')) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath }). If the runner does not start the app's server, remove app.readyUrl.",
+    );
   }
   rejectUnknownKeys('app', declared, APP_KEYS);
   nonBlank(declared, 'bundleId');
   nonBlank(declared, 'appPath');
   const { bundleId, appPath, linkBase, permissions } = declared;
   const launchArguments = checkLaunchArguments('app.launchArguments', declared.launchArguments);
-  if (bundleId === undefined && appPath === undefined) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      "mobile() needs app.bundleId or app.appPath: it launches an installed app, such as app: { bundleId: 'com.example.app' }",
-    );
-  }
   if (bundleId !== undefined && isLink(bundleId)) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
@@ -62,5 +76,13 @@ export function validateApp(declared: MobileAppOptions, platform: MobilePlatform
   checkLinkBase(linkBase);
   assertLaunchArgumentsFor(platform, 'app.launchArguments', launchArguments);
   if (permissions !== undefined) assertPermissions('app.permissions', permissions, 'INVALID_CONFIG');
-  return { bundleId, appPath, linkBase, launchArguments, permissions: typeof permissions === 'object' ? obj(permissions) : permissions };
+  const settings = { linkBase, launchArguments, permissions: typeof permissions === 'object' ? obj(permissions) : permissions };
+  if (bundleId !== undefined) return { bundleId, appPath, ...settings };
+  if (appPath === undefined) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "mobile() needs app.bundleId or app.appPath: it launches an installed app, such as app: { bundleId: 'com.example.app' }",
+    );
+  }
+  return { appPath, ...settings };
 }

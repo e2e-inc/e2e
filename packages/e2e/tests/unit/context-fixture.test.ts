@@ -13,6 +13,7 @@ import { expect as check } from '../../src/expect/index.ts';
 import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
+import { failure } from '../helpers/failure.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
 import { createFakeEngine, startWith, type FakeEngineBehavior, type FakeEngineHandle, type FakeHandle } from '../helpers/fake-engine.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
@@ -29,15 +30,6 @@ async function windowed(behavior: FakeEngineBehavior = {}) {
       return fixtures.context as WindowContext;
     },
   };
-}
-
-async function failure(act: () => unknown): Promise<unknown> {
-  try {
-    await act();
-    return undefined;
-  } catch (error) {
-    return error;
-  }
 }
 
 const screensNamed = (fake: FakeEngineHandle, method: string): (string | undefined)[] =>
@@ -69,6 +61,7 @@ describe('the context fixture', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
+      appIdentity: () => 'toy',
       start: startWith({ closeApp: async () => { closed = true; } }),
     });
     const { fixtures } = await attemptFixtures(engine);
@@ -645,19 +638,19 @@ describe('engine members', () => {
       connected = true;
       get metadata() { return { connected: this.connected }; }
     }
-    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith({ extend: () => new Extension() }) });
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', appIdentity: () => 'reader', start: startWith({ extend: () => new Extension() }) });
     const { fixtures } = await attemptFixtures(engine);
     expect(fixtures.context.metadata).toMatchObject({ connected: true });
   });
 
   it('names openApp when a handle still declares restart', async () => {
     const legacy = { restart: async () => undefined, closeApp: async () => undefined };
-    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith(legacy) });
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', appIdentity: () => 'reader', start: startWith(legacy) });
     await expect(attemptFixtures(engine)).rejects.toThrow(/restart.*openApp/);
   });
 
   it('bounds an open even if the handle ignores its signal', async () => {
-    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith({ openApp: async () => new Promise<void>(() => {}) }) });
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', appIdentity: () => 'reader', start: startWith({ openApp: async () => new Promise<void>(() => {}) }) });
     const { fixtures } = await attemptFixtures(engine);
     await expect(fixtures.app.open({ timeout: 25 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });

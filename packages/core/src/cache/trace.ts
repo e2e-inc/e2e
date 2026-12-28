@@ -1,3 +1,4 @@
+import type { ReplayCheck } from './checks.ts';
 import type { KeyModifier } from '../engine/contract.ts';
 import { timestamp } from '../internal/ids.ts';
 import type { JsonValue, ScrollDirection } from '../types.ts';
@@ -6,7 +7,7 @@ import type { RecordedModel } from './trace-fields.ts';
 
 export type { RecordedModel } from './trace-fields.ts';
 
-export const TRACE_SCHEMA_VERSION = 'trace-1';
+export const TRACE_SCHEMA_VERSION = 'trace-2';
 
 export const MAX_TRACE_ACTIONS = 50;
 
@@ -20,9 +21,6 @@ export function targetLabel(target: Pick<TraceTargetDescriptor, 'role' | 'name' 
   const role = target.role ?? 'node';
   return label === '' ? role : `${role} ${JSON.stringify(bound(label, 40))}`;
 }
-
-export const MAX_TRACE_ANCHORS = 8;
-export const MAX_TRACE_END_WAIT_MS = 120_000;
 
 export function oneOf<T extends string>(values: readonly T[]): (value: unknown) => value is T {
   const set: ReadonlySet<unknown> = new Set(values);
@@ -54,7 +52,7 @@ export interface TraceProvenance {
   readonly targetId: string;
   /** SHA-256 of the normalized instruction (`cache/identity.ts`). */
   readonly instructionDigest: string;
-  /** SHA-256/JCS of the step's params as the key digests them, a placeholder for each `unique()` value. */
+  /** SHA-256/JCS of the step's params as the key digests them, a placeholder for each fresh input. */
   readonly paramsDigest?: string;
   /** Zero-based occurrence of the step among its repeats in the attempt. */
   readonly callIndex?: number;
@@ -86,8 +84,16 @@ export interface TraceTargetDescriptor {
   readonly placeholder?: string;
   readonly selector?: string;
   readonly inputPurpose?: string;
+  /** A veto on a control found by ID, never a fallback locator. */
+  readonly actionLabel?: string;
+  /** Only a hand-authored pattern may vary the trailing counter. */
+  readonly actionLabelPattern?: string;
+  /** Require the app's exact message in a system dialog whose title varies across OS releases. */
+  readonly alertText?: string;
   /** Key of the container the target sat in (a row's first cell); relocation requires the same. */
   readonly within?: string;
+  /** A unique ancestor test ID scoping a repeated control. */
+  readonly withinTestId?: string;
   /**
    * Set only when the other fields matched several controls on the recording
    * screen (one unlabeled "Set up" per card): which of them the target was.
@@ -113,27 +119,12 @@ export interface TraceTargetDescriptor {
    * the count was trusted.
    */
   readonly countedOnEarlierLook?: true;
-  /**
-   * An anchor's states that were on, sorted; anchors only. A switch turned
-   * on is the same control before and after, so its state is what tells
-   * the step's effect from a tap that did nothing.
-   */
-  readonly states?: readonly TraceAnchorState[];
-  /**
-   * An anchor's current input value, redacted and bounded like its text;
-   * anchors only, and never a secure field's, which is never observed. A
-   * field typed into or an option selected is the same control before and
-   * after, so its value is the step's effect.
-   */
-  readonly value?: string;
 }
 
-/** The node states an anchor records: the ones a step sets on a control it leaves on screen. */
-export const TRACE_ANCHOR_STATES = ['checked', 'expanded', 'pressed', 'selected'] as const;
-
-export type TraceAnchorState = (typeof TRACE_ANCHOR_STATES)[number];
-
 interface ActionBase {
+  /** Exact location observed after navigation within the step, before dispatch. */
+  readonly onPath?: string;
+  readonly alertDigest?: string;
   /** One-line prose summary — the only view a mid-step hand-off notice shows. */
   readonly summary: string;
 }
@@ -163,7 +154,7 @@ export interface NodeAction extends ActionBase {
 export interface TypeAction extends ActionBase {
   readonly name: 'type';
   readonly target: TraceTargetDescriptor;
-  readonly value: string;
+  readonly value: string | { readonly param: string };
 }
 
 /** A secret fill, recorded by its stable name only — never the plaintext. */
@@ -282,7 +273,7 @@ export type PointPathActionName = 'dragAt' | 'swipeAt';
  * with a durable descriptor contained the point, the point's place inside
  * that node's box is kept too, and replay re-finds the node and acts at the
  * same place in its live box, so a layout shift moves the point with it.
- * The end anchors decide whether the action did what it did the first time.
+ * The replay checks decide whether the action did what it did the first time.
  */
 export interface PointAction extends ActionBase, TracePointEnd {
   readonly name: PointActionName;
@@ -315,7 +306,7 @@ export interface PointDragAction extends ActionBase {
 /**
  * Keyboard input to whatever held focus, replayed as given: the focus it
  * relies on is the effect of the recorded actions before it (a bare-point tap
- * on a drawn field), and the end anchors decide whether it landed.
+ * on a drawn field), and the replay checks decide whether it landed.
  */
 export interface TypeTextAction extends ActionBase {
   readonly name: 'typeText';
@@ -388,12 +379,23 @@ export type RecordedAction =
   | ToolGapAction
   | CallToolAction;
 
+/** The file store keeps the human labels and one lookup digest for strict misses. */
+export interface RecordingSource {
+  readonly testId: string;
+  readonly targetId: string;
+  readonly actor?: string;
+  readonly callIndex?: number;
+  readonly callDigest: string | null;
+}
+
 export interface ActionTrace {
+  /** A check-only assertion must see the same evidence the judge evaluated. */
+  readonly assertionDigest?: string;
   readonly actions: readonly RecordedAction[];
-  /** Executor that produced the trace: provenance, never part of the key, which names the agent instead. */
+  /** The executor for a live trace, or the step kind for a recording read from disk. */
   readonly executor: { readonly name: string; readonly version?: string };
   /** Which test, target, and instruction recorded it; absent on older entries. */
-  readonly recordedFor?: TraceProvenance;
+  readonly recordedFor?: TraceProvenance | RecordingSource;
   /** Configured model when recorded; absent on older or unattributed entries. */
   readonly recordedBy?: RecordedModel;
   /** The recorded run's verdict summary. */
@@ -411,30 +413,8 @@ export interface ActionTrace {
    * hands off instead of passing.
    */
   readonly endPath?: string;
-  /**
-   * Descriptors of nodes that were on screen when the step passed and were
-   * not there when it began — the recorded run's verification, made
-   * mechanical. A full replay self-finalizes only while every anchor is
-   * present again; a flow whose actions replayed but whose effect did not
-   * (a save that never committed, an unnamed form left behind) hands off
-   * instead of passing on mechanics alone.
-   */
-  readonly endAnchors?: readonly TraceTargetDescriptor[];
-  /**
-   * Descriptors of nodes that were on screen when the step began and were
-   * gone when it passed: a delete, a dismissed dialog, a cleared draft. A
-   * full replay self-finalizes only while every one of them is gone again,
-   * so a removal that did not happen hands off instead of passing with no
-   * anchor to check.
-   */
-  readonly goneAnchors?: readonly TraceTargetDescriptor[];
-  /**
-   * How long the recorded run took from its first action to its passing
-   * verdict, plus a margin. A replay waits up to this long for the anchors to
-   * appear: the recorded run waited for its effect too (a report that takes
-   * half a minute), and the click alone proves nothing.
-   */
-  readonly endWaitMs?: number;
+  /** Checks that must all pass before a complete replay can finish. */
+  readonly verify: readonly ReplayCheck[];
   /** Set when recording overflowed a cap; the trace documents, never replays. */
   readonly truncated?: boolean;
   /**
@@ -444,7 +424,7 @@ export interface ActionTrace {
    * (an engine minor, the replay policy, the app's identity); absent on older
    * entries.
    */
-  readonly keyedBy?: TraceKeyContext;
+  readonly keyedBy?: TraceKeyContext | string;
 }
 
 /**
@@ -487,150 +467,8 @@ export const DESCRIPTOR_FIELDS = [
   'selector',
   'inputPurpose',
   'within',
-  'value',
+  'withinTestId',
+  'actionLabel',
+  'actionLabelPattern',
+  'alertText',
 ] as const;
-
-const DESCRIPTOR_TEXT_FIELDS = ['name', 'text', 'testId', 'placeholder', 'within', 'value'] as const;
-
-export type TraceTextMap = (text: string) => string | undefined;
-
-function mapDescriptorText(descriptor: TraceTargetDescriptor, map: TraceTextMap): TraceTargetDescriptor | undefined {
-  const changes: Partial<Record<(typeof DESCRIPTOR_TEXT_FIELDS)[number], string>> = {};
-  for (const field of DESCRIPTOR_TEXT_FIELDS) {
-    const value = descriptor[field];
-    if (value === undefined) continue;
-    const mapped = map(value);
-    if (mapped === undefined) return undefined;
-    if (mapped !== value) changes[field] = mapped;
-  }
-  return Object.keys(changes).length === 0 ? descriptor : { ...descriptor, ...changes };
-}
-
-function mapPointEnd<E extends TracePointEnd>(end: E, map: TraceTextMap): E | undefined {
-  if (end.within === undefined) return end;
-  const target = mapDescriptorText(end.within.target, map);
-  return target === undefined ? undefined : { ...end, within: { ...end.within, target } };
-}
-
-export function mapJsonText(value: JsonValue, map: TraceTextMap): JsonValue | undefined {
-  if (typeof value === 'string') return map(value);
-  if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return each(value as readonly JsonValue[], (item) => mapJsonText(item, map));
-  const entries: [string, JsonValue][] = [];
-  const keys = new Set<string>();
-  for (const [key, item] of Object.entries(value)) {
-    const mappedKey = map(key);
-    const mapped = mapJsonText(item, map);
-    if (mappedKey === undefined || mapped === undefined || keys.has(mappedKey)) return undefined;
-    keys.add(mappedKey);
-    entries.push([mappedKey, mapped]);
-  }
-  return Object.fromEntries(entries);
-}
-
-function mapActionText(action: RecordedAction, map: TraceTextMap): RecordedAction | undefined {
-  const summary = map(action.summary);
-  if (summary === undefined) return undefined;
-  const withSummary = <A extends RecordedAction>(next: A): A => (summary === next.summary ? next : { ...next, summary });
-  const target = (descriptor: TraceTargetDescriptor) => mapDescriptorText(descriptor, map);
-  const targetOnly = <A extends RecordedAction & { readonly target: TraceTargetDescriptor }>(targeted: A): A | undefined => {
-    const mapped = target(targeted.target);
-    return mapped === undefined ? undefined : withSummary({ ...targeted, target: mapped });
-  };
-  if (isNodeAction(action)) return targetOnly(action);
-  switch (action.name) {
-    case 'typeSecret':
-    case 'press':
-    case 'check':
-      return targetOnly(action);
-    case 'type':
-    case 'select': {
-      const mapped = target(action.target);
-      const value = map(action.value);
-      return mapped === undefined || value === undefined ? undefined : withSummary({ ...action, target: mapped, value });
-    }
-    case 'upload': {
-      const mapped = target(action.target);
-      const paths = each(action.paths, map);
-      return mapped === undefined || paths === undefined ? undefined : withSummary({ ...action, target: mapped, paths });
-    }
-    case 'drag': {
-      const mapped = target(action.target);
-      const destination = target(action.destination);
-      return mapped === undefined || destination === undefined ? undefined : withSummary({ ...action, target: mapped, destination });
-    }
-    case 'scroll': {
-      if (action.target === undefined) return withSummary(action);
-      const mapped = target(action.target);
-      return mapped === undefined ? undefined : withSummary({ ...action, target: mapped });
-    }
-    case 'scrollUntil': {
-      const text = map(action.text);
-      if (text === undefined) return undefined;
-      if (action.target === undefined) return withSummary({ ...action, text });
-      const mapped = target(action.target);
-      return mapped === undefined ? undefined : withSummary({ ...action, text, target: mapped });
-    }
-    case 'navigate': {
-      const url = map(action.url);
-      return url === undefined ? undefined : withSummary({ ...action, url });
-    }
-    case 'typeText': {
-      const value = map(action.value);
-      return value === undefined ? undefined : withSummary({ ...action, value });
-    }
-    case 'tapAt':
-    case 'hoverAt': {
-      const mapped = mapPointEnd(action, map);
-      return mapped === undefined ? undefined : withSummary(mapped);
-    }
-    case 'dragAt':
-    case 'swipeAt': {
-      const from = mapPointEnd(action.from, map);
-      const to = mapPointEnd(action.to, map);
-      return from === undefined || to === undefined ? undefined : withSummary({ ...action, from, to });
-    }
-    case 'callTool': {
-      const input = mapJsonText(action.input, map);
-      return input === undefined ? undefined : withSummary({ ...action, input });
-    }
-    case 'back':
-    case 'resize':
-    case 'switchTab':
-    case 'closeTab':
-    case 'pressKey':
-    case 'dismissKeyboard':
-    case 'tool':
-      return withSummary(action);
-  }
-}
-
-export function mapTraceText(trace: ActionTrace, map: TraceTextMap): ActionTrace | undefined {
-  const actions = each(trace.actions, (action) => mapActionText(action, map));
-  if (actions === undefined) return undefined;
-  const summary = map(trace.summary);
-  const startPath = trace.startPath === undefined ? undefined : map(trace.startPath);
-  const endPath = trace.endPath === undefined ? undefined : map(trace.endPath);
-  const startMissing = trace.startPath !== undefined && startPath === undefined;
-  const endMissing = trace.endPath !== undefined && endPath === undefined;
-  if (summary === undefined || startMissing || endMissing) {
-    return undefined;
-  }
-  const endAnchors = trace.endAnchors === undefined ? undefined : mapDescriptors(trace.endAnchors, map);
-  if (trace.endAnchors !== undefined && endAnchors === undefined) return undefined;
-  const goneAnchors = trace.goneAnchors === undefined ? undefined : mapDescriptors(trace.goneAnchors, map);
-  if (trace.goneAnchors !== undefined && goneAnchors === undefined) return undefined;
-  return {
-    ...trace,
-    actions,
-    summary,
-    ...(startPath === undefined ? {} : { startPath }),
-    ...(endPath === undefined ? {} : { endPath }),
-    ...(endAnchors === undefined ? {} : { endAnchors }),
-    ...(goneAnchors === undefined ? {} : { goneAnchors }),
-  };
-}
-
-function mapDescriptors(descriptors: readonly TraceTargetDescriptor[], map: TraceTextMap): TraceTargetDescriptor[] | undefined {
-  return each(descriptors, (descriptor) => mapDescriptorText(descriptor, map));
-}

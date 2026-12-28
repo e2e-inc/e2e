@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
+import { supportsFileSymlinks } from '../helpers/symlinks.ts';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
@@ -26,7 +27,7 @@ import { readSkillFiles } from '../../src/cli/skill.ts';
 
 const CORE_ENGINE = import.meta.resolve('@e2e-dev/core/engine');
 
-const WEB_ENGINE = `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};\nconst engine = defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });\n`;
+const WEB_ENGINE = `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};\nconst engine = defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });\n`;
 
 const WEB_SERVER = `${WEB_ENGINE}import { server } from ${JSON.stringify(new URL('../../dist/config/server.js', import.meta.url).href)};\n`;
 
@@ -41,18 +42,7 @@ let dir: string;
 let stdoutSpy: ReturnType<typeof vi.spyOn>;
 let answers: Record<'engines' | 'skills' | 'mcp', string[] | typeof clack.CANCEL_SYMBOL>;
 
-const symlinks = ((): boolean => {
-  const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-init-symlink-'));
-  try {
-    writeFileSync(path.join(probe, 'file'), '');
-    symlinkSync(path.join(probe, 'file'), path.join(probe, 'link'));
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(probe, { recursive: true, force: true });
-  }
-})();
+const symlinks = supportsFileSymlinks('e2e-init-symlink-');
 
 function output(): string {
   return stdoutSpy.mock.calls.map((call: readonly unknown[]) => String(call[0])).join('');
@@ -329,7 +319,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
       initialValues: ['web'],
       required: true,
       options: [
-        expect.objectContaining({ value: 'web', label: 'Web', hint: 'Chrome, Firefox, WebKit' }),
+        expect.objectContaining({ value: 'web', label: 'Web', hint: 'Chromium, Firefox, WebKit' }),
         expect.objectContaining({ value: 'mobile', label: 'Mobile', hint: 'iOS, Android' }),
         expect.objectContaining({ value: 'electron', label: 'Electron', hint: 'macOS, Windows, Linux' }),
         expect.objectContaining({ value: 'desktop', label: 'Desktop', hint: 'macOS' }),
@@ -2212,7 +2202,7 @@ export default {
       writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { e2e: '*', '@e2e-dev/web': '*', '@e2e-dev/mobile': '*' } }));
       writeFileSync(path.join(dir, 'e2e.config.ts'), [
         `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};`,
-        "const engine = (platform: string) => defineEngine({ name: 'stub', version: '1.0.0', platform, start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });",
+        "const engine = (platform: string) => defineEngine({ name: 'stub', version: '1.0.0', platform, appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });",
         "export default { targets: [{ name: 'chromium', engine: engine('web') }, { name: 'iphone', engine: engine('ios') }, { name: 'pixel', engine: engine('android') }] };",
         '',
       ].join('\n'));
@@ -2220,6 +2210,19 @@ export default {
       expect(read(workflow)).toContain('run: npx e2e run --target chromium --reporter list,junit');
       expect(read(workflow)).toContain('run: npx e2e run --target iphone --workers 1 --reporter list,junit');
       expect(read(workflow)).toContain('npx e2e run --target pixel --workers 1 --reporter list,junit');
+    });
+
+    it('restores the experimental mobile engine a config imports, and writes its pipeline', async () => {
+      stubPackage('@e2e-dev/mobile-experimental', [
+        `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};`,
+        "export const mobile = ({ platform }) => defineEngine({ name: 'mobile', version: '1.0.0', platform, appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });",
+      ].join('\n'));
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { e2e: RUNNER_RANGE } }));
+      writeFileSync(path.join(dir, 'e2e.config.ts'), "import { mobile } from '@e2e-dev/mobile-experimental';\nexport default { targets: [{ name: 'iphone', engine: mobile({ platform: 'ios' }) }] };\n");
+      await init(dir, { yes: true, ci: 'github-actions' });
+      expect(JSON.parse(read('package.json')).devDependencies).toEqual({ e2e: RUNNER_RANGE, '@e2e-dev/mobile-experimental': '0.x', '@e2e-dev/core': '0.x' });
+      expect(output()).not.toContain('Ignoring --ci');
+      expect(read(workflow)).toContain('run: npx e2e run --target iphone --workers 1 --reporter list,junit');
     });
 
     it('runs every target in one web job when an existing web config does not load, and says why', async () => {

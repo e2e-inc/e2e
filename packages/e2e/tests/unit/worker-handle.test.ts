@@ -110,7 +110,6 @@ const BOOT_TEST: CollectedTest = {
   parallel: { declared: false, ordered: undefined, suiteHooks: false },
   serialId: undefined,
   selected: true,
-  focused: false,
 };
 
 async function bootedWorker(engine: Engine, host: Pick<TargetWorkerHost, 'fatal' | 'finished'> & { onShutdownDone?: () => void }): Promise<TargetWorker> {
@@ -132,6 +131,7 @@ async function bootedWorker(engine: Engine, host: Pick<TargetWorkerHost, 'fatal'
       if (message.type === 'ready') ready.resolve();
       else if (message.type === 'unit-done') unitDone.resolve();
       else if (message.type === 'shutdown-done') host.onShutdownDone?.();
+      return true;
     },
     emitCleanupError: () => undefined,
   }, async () => ({
@@ -153,7 +153,7 @@ async function bootedWorker(engine: Engine, host: Pick<TargetWorkerHost, 'fatal'
 function disposingEngine(dispose: (options: EngineDisposeOptions) => Promise<void>): Engine {
   return defineEngine({
     platform: 'ios',
-    name: 'cleanup', version: '1.0.0',
+    name: 'cleanup', version: '1.0.0', appIdentity: () => 'cleanup',
     start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: dispose }),
   });
 }

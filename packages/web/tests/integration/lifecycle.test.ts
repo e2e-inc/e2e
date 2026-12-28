@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode, VideoFile, VideoSegment } from '@e2e-dev/core/engine';
 import { web, type WebEngine } from '../../src/index.ts';
-import { selectorNode } from '../../src/locators.ts';
+import { selectorNode } from '../helpers/locators.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { chromiumOf, testPage, type TestPage, call, openHandle, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 import { blobBytes, decodePng } from '../helpers/png.ts';
@@ -263,8 +263,8 @@ describe('web engine lifecycle', () => {
         expect(lines).toContain('mousedown:200,400');
         expect(lines).toContain('mouseup:300,450');
         expect(lines.some((line) => line.startsWith('wheel:210,410:') && Number(line.split(':')[2]) > 0)).toBe(true);
-        expect(lines).toContain('mousedown:221,420');
-        expect(lines).toContain('mouseup:321,461');
+        expect(lines).toContain('mousedown:220,420');
+        expect(lines).toContain('mouseup:320,460');
       });
     });
 
@@ -942,6 +942,24 @@ describe('web engine lifecycle', () => {
     });
   });
 
+  it('reopens the app on a fresh browser after Chromium is killed', async () => {
+    const engine = web({ app: { url: app.url } });
+    await withHandle(engine, async (handle) => {
+      await handle.openApp(undefined, operation());
+      const browser = await chromiumOf(handle).worker.acquireBrowser(operation().signal);
+      const { processInfo } = await browser.connection.root.send('SystemInfo.getProcessInfo');
+      const pid = processInfo.find(({ type }) => type === 'browser')?.id;
+      if (pid === undefined) throw new Error('Chromium did not report its browser PID');
+      const disconnected = new Promise<void>((resolve) => browser.onDisconnect(resolve));
+      process.kill(pid, 'SIGKILL');
+      await disconnected;
+
+      await handle.openApp(undefined, operation());
+      expect((await handle.locate(byRole('heading'), operation())).map(({ name }) => name)).toEqual(['Home']);
+      expect((await handle.screens.list(operation())).screens).toHaveLength(1);
+    });
+  }, 60_000);
+
   it('refuses a malformed cookie, origin, or IndexedDB database before it replaces the live context', async () => {
     const engine = web({ app: { url: app.url } });
     await withHandle(engine, async (handle) => {
@@ -1202,7 +1220,7 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('waits for the web fonts the page is loading before a screenshot and an observation\'s pixels', async () => {
+  it('waits for the web fonts the page is loading, for the whole timeout, before a screenshot and an observation\'s pixels', async () => {
     await withHandle(web({ app: { url: app.url } }), async (handle) => {
       await handle.navigate({ url: `${app.url}/` }, operation());
       const page = await testPage(handle);
@@ -1221,6 +1239,14 @@ describe('web engine lifecycle', () => {
       expect(await loadFont('/late-font?observe')).toBe('loading');
       expect((await handle.observe({ pixels: true }, operation())).pixels).toBeDefined();
       expect(await fontsStatus()).toBe('loaded');
+
+      expect(await loadFont('/late-font?ms=6000')).toBe('loading');
+      await handle.artifacts.screenshot({}, call({ signal: new AbortController().signal, timeoutMs: 15_000 }));
+      expect(await fontsStatus()).toBe('loaded');
+
+      expect(await loadFont('/late-font?ms=600000')).toBe('loading');
+      await expect(handle.artifacts.screenshot({}, call({ signal: new AbortController().signal, timeoutMs: 1_000 }))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      expect(await fontsStatus()).toBe('loading');
     });
   });
 

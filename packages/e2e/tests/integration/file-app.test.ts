@@ -123,9 +123,8 @@ describe('a file app', () => {
     expect(outcome.results.flatMap((result) => result.attempts.flatMap((each) => each.artifacts)).filter((artifact) => artifact.kind === 'screenshot')).toEqual([]);
   });
 
-  it('reports no origin for the target', () => {
-    expect(outcome.report.run.targets).toHaveLength(1);
-    expect(outcome.report.run.targets[0]).not.toHaveProperty('baseOrigin');
+  it('reports the file relative to the project as the app', () => {
+    expect(outcome.report.run.targets.map((target) => target.appIdentity)).toEqual(['site/index.html']);
   });
 
   it('refuses a file outside the directory, however it is spelled, and a directory', () => {
@@ -208,7 +207,7 @@ describe('a judgment on a file app', () => {
 
   it("refuses vision: 'only' before any model call", () => {
     const attempt = resultByTitle(outcome, 'refuses a judgment from pixels alone').attempts[0]!;
-    expect(attempt.error).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining("vision: 'only', but this session forbids sending screenshots to a model") });
+    expect(attempt.error).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining("vision: 'only', but no screenshot of an app opened from a file is sent to a model") });
     expect(fakeCalls).toHaveLength(2);
   });
 

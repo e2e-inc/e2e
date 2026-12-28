@@ -26,6 +26,7 @@ import { sessionHints, type SessionGateway, type SessionHints } from '../session
 import { SessionRegistry } from './registry.ts';
 import { describeTestOutcome } from './test-outcome.ts';
 import { SessionUsage, type McpSessionSummary, type SessionEndedBy } from './usage.ts';
+import { configuredBrowser } from '../telemetry/browser.ts';
 import {
   attachedCatalogInfo,
   standaloneCatalogInfo,
@@ -423,7 +424,7 @@ export class SessionHost {
     if (opening.aborted) throw abortError(opening, cancelledError);
     const named = 'file' in source ? (options.target ?? this.options.defaultTarget) : undefined;
     const target = selectSessionTarget(config, named, this.hints.targetHint);
-    usage.resolved(target.platform, target.engine);
+    usage.resolved(target.platform, target.engine, headed, configuredBrowser(target.engine));
     this.sessions.claimEngine(id, target.name, target.engine);
     const test = options.test === undefined ? undefined : await selectStandaloneTest(config, target, options.test, graph);
     if (opening.aborted) throw abortError(opening, cancelledError);
@@ -453,6 +454,7 @@ export class SessionHost {
         test,
       });
       const { automation: attempt } = owner;
+      usage.resolvedBrowser(attempt.session.environment.read(attempt.agentRuntime.redact)?.['browser']);
       let openedApp = false;
       if (test === undefined && attempt.session.baseUrl === undefined && options.path !== undefined) {
         if (!attempt.session.verbs.has('navigate')) {
@@ -685,13 +687,13 @@ export class SessionHost {
       ...(outcome === undefined ? [] : [outcome, '']),
       `Session ${live.id} open on target "${live.target.name}" (platform ${live.target.platform}, engine ${engine.name} ${engine.version}), ${live.headed ? 'headed' : 'headless'}; ${live.origin}`,
     ];
-    lines.push(...appLines(live.target, live.owner.automation, config.services, outcome !== undefined, live.opened, live.openedApp));
+    const redact = live.owner.automation.agentRuntime.redact;
+    lines.push(...appLines(live.target, live.owner.automation, config.services, outcome !== undefined, live.opened, live.openedApp).map((line) => redact(line)));
     lines.push(...sessionSecretLines(config));
     lines.push(this.hints.passSession(live.id));
     const entries = Object.entries(live.catalog.tools);
     const isAction = (name: string): boolean => isGrammarVerb(name) && name !== 'observe';
     const actions = entries.filter(([name]) => isAction(name));
-    const redact = live.owner.automation.agentRuntime.redact;
     lines.push(
       `Tools (run one with ${this.hints.callSyntax}; ${this.hints.toolDetailExample()} shows a tool's arguments):`,
       ...entries.filter(([name]) => !isAction(name) && name !== 'run_code').map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name), redact)),

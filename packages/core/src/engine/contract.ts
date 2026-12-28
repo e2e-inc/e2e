@@ -50,10 +50,10 @@ export interface EngineCall {
   readonly timeoutMs: number;
   /**
    * Who asked: a test's own deterministic step, or the agent acting on a
-   * screen it observed. A deterministic step verifies its outcome with
-   * `expect`, so an engine may act as soon as the target holds still; an
-   * agent reads the screen right after acting, so an engine may wait for the
-   * transition to end first.
+   * screen it observed or trying a locator with a session's `locate` tool. A
+   * deterministic step verifies its outcome with `expect`, so an engine may
+   * act as soon as the target holds still; an agent reads the screen right
+   * after acting, so an engine may wait for the transition to end first.
    */
   readonly origin: 'test' | 'agent';
   /**
@@ -461,7 +461,7 @@ export type SwipeAction = {
    * both cases so `scrollUntilVisible` treats it as a timeout.
    */
   readonly durationMs: number;
-  /** Set on follow-up viewport swipes within the same `scrollUntilVisible` search, after re-checking the target. */
+  /** Set after rechecking the target on repeat viewport swipes in `screen.scrollUntilVisible()` or a replayed `scroll_to` text search. */
   readonly continuation?: true;
 };
 

@@ -1,7 +1,8 @@
 import type { LogLocation } from '@e2e-dev/core/engine';
+import { Connection, consoleText, locationOf } from '@e2e-dev/dom/cdp';
 import { answerWithin } from './budget.ts';
-import { Connection, webSocketTransport } from './cdp/connection.ts';
-import { consoleText, locationOf } from './console-text.ts';
+import { webSocketTransport } from './cdp/websocket.ts';
+import { releaseArguments } from './console-text.ts';
 import { callForPlainData, checkJsonArgument, describeException, functionSource } from './evaluate.ts';
 import type { ElectronMainModule } from './fixtures.ts';
 
@@ -16,6 +17,7 @@ export class MainProcess {
     const connection = new Connection(await webSocketTransport(url, timeoutMs));
     const { root } = connection;
     root.on('Runtime.consoleAPICalled', (event) => {
+      releaseArguments(root, event.args);
       if (event.executionContextId !== 0) onConsole(event.type, consoleText(event.args), locationOf(event.stackTrace));
     });
     await root.send('Runtime.enable');
