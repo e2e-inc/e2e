@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { explainModuleError, RUNTIME_EXPORTS } from '../../src/config/diagnose.ts';
 
@@ -111,6 +111,42 @@ describe('explainModuleError', () => {
     expect(explainModuleError(other, importer)).toBe(other.message);
   });
 
+  describe('a package that imports a name this e2e does not export', () => {
+    const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
+
+    function missingExport(name: string, specifier: string, exportName: string): Error {
+      const root = path.join(dir, 'node_modules', '.pnpm', `${name.replace('/', '+')}@0.17.2`, 'node_modules', name);
+      const file = path.join(root, 'dist', 'provider.js');
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name, version: '0.17.2' }));
+      const cause = new SyntaxError(`The requested module '${specifier}' does not provide an export named '${exportName}'`);
+      cause.stack = `${pathToFileURL(file).href}:12\nimport { ${exportName} } from '${specifier}';\n         ^\nSyntaxError: ${cause.message}`;
+      return cause;
+    }
+
+    it.each([
+      ['@e2e-dev/core/engine', 'isProviderRecording'],
+      ['@e2e-dev/core/engine', 'ProviderRecording'],
+      ['e2e/engine', 'obj'],
+      ['e2e', 'expct'],
+      ['e2e/agent', 'createAgent'],
+      ['@e2e-dev/mobile', 'mobile'],
+    ])('tells an @e2e-dev/* package importing %s %s to match the installed e2e', (specifier, exportName) => {
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { 'e2e': '*' } }));
+      writeFileSync(path.join(dir, 'pnpm-lock.yaml'), '');
+      const explained = explainModuleError(missingExport('@e2e-dev/web', specifier, exportName), importer);
+      expect(explained.slice(explained.indexOf('; ') + 2)).toBe(
+        `@e2e-dev/web 0.17.2 does not match e2e ${version}; update every @e2e-dev/* package to match: pnpm exec e2e upgrade ${version}`,
+      );
+    });
+
+    it('leaves a third-party package and an unrelated module without that advice', () => {
+      expect(explainModuleError(missingExport('@testingbot/e2e', 'e2e/engine', 'obj'), importer)).not.toContain('upgrade');
+      expect(explainModuleError(missingExport('@e2e-dev/web', 'ws', 'nope'), importer)).not.toContain('upgrade');
+      expect(explainModuleError(missingExport('@e2e-dev/web', './links.js', 'nope'), importer)).not.toContain('upgrade');
+    });
+  });
+
   it('passes any other failure through unchanged', () => {
     expect(explainModuleError(new Error('boom'), importer)).toBe('boom');
     expect(explainModuleError('text', importer)).toBe('text');
@@ -142,6 +178,10 @@ describe('explainModuleError on Bun', () => {
     expect(explainModuleError(missing, importer)).toContain('did you mean "expect"?');
     const removed = new SyntaxError(`Export named 'createAgent' not found in module '${entry.replace('index.js', 'agent/public.js')}'.`);
     expect(explainModuleError(removed, importer)).toContain('createAgent was removed from e2e/agent:');
+    const engine = new SyntaxError(`Export named 'isProviderRecording' not found in module '${fileURLToPath(import.meta.resolve('@e2e-dev/core/engine'))}'.`);
+    expect(explainModuleError(engine, importer)).toContain('if an @e2e-dev/* package imports isProviderRecording, its version does not match e2e');
+    const runnerEngine = new SyntaxError(`Export named 'obj' not found in module '${entry.replace('index.js', 'engine/index.js')}'.`);
+    expect(explainModuleError(runnerEngine, importer)).toContain('if an @e2e-dev/* package imports obj, its version does not match e2e');
     const other = new SyntaxError(`Export named 'nope' not found in module '${path.join(dir, 'lib.ts')}'.`);
     expect(explainModuleError(other, importer)).toBe(other.message);
   });
