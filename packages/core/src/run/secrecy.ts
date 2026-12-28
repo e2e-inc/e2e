@@ -10,10 +10,6 @@ import { createRedactor, SecretLedger, type SecretList, type SecretsBeside } fro
 import { requireSecret, unavailableCode } from '../secrets.ts';
 import type { Secret } from '../types.ts';
 
-export function pixelsProvenMasked(redaction: { readonly secureNodeCount: number; readonly maskedRegionCount: number }): boolean {
-  return redaction.maskedRegionCount >= redaction.secureNodeCount;
-}
-
 interface SharedSecrets {
   readonly values: Map<string, { readonly entry: readonly [string, string]; owners: number }>;
   revision: number;
@@ -219,7 +215,7 @@ function staticEntries(secrets: ResolvedConfig['allSecrets']): SecretList {
 
 const staticLedgers = new WeakMap<ResolvedConfig['allSecrets'], SecretLedger>();
 
-export function staticSecretLedger(secrets: ResolvedConfig['allSecrets']): Pick<SecretLedger, 'redact' | 'entries' | 'redactFragments'> {
+export function staticSecretLedger(secrets: ResolvedConfig['allSecrets']): Pick<SecretLedger, 'redact' | 'entries' | 'redactFragments' | 'containsSecret'> {
   return staticLedger(secrets);
 }
 
