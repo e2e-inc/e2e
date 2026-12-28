@@ -744,8 +744,12 @@ impl State {
         let in_page = tree::is_field_of_page(&field.0.list, field.1);
         let mut focused = self.focus(&field, params.sensitive, if in_page { PAGE_TAKES_FOCUS } else { TAKES_FOCUS }, call)?;
         if focused.is_none() && in_page {
+            // An app that opens takes touches before it counts as the one in front, which it does once it is in place.
+            self.come_to_rest(&SettleParams { quiet_ms: AT_REST.as_millis() as u32, timeout_ms: TRANSITION.as_millis() as u32 }, Duration::ZERO, call)?;
             let field = self.aim_at_field(params, call)?;
-            focused = self.focus(&field, params.sensitive, TAKES_FOCUS, call)?;
+            if self.filled == Some(field.0.app.pid) {
+                focused = self.focus(&field, params.sensitive, TAKES_FOCUS, call)?;
+            }
         }
         let Some(focused) = focused else {
             return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, "a tap on the element did not focus a text field")
