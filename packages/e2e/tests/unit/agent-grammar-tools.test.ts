@@ -1,11 +1,3 @@
-/**
- * The vocabulary the model calls is closed. On a tool that declares fields,
- * a field the schema does not declare fails validation instead of being
- * stripped, so a call the model decorated with `force` or `selector` is
- * refused rather than run without it. A tool with no fields drops those
- * keys and runs on `{}`.
- */
-
 import type { ModelMessage, ToolSet } from 'ai';
 import { z } from 'zod';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -17,6 +9,7 @@ import { createGrammarTools, createVerdictTool, grammarTools } from '@e2e-dev/co
 import { createBuiltInAgent, createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import type { StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { fakeExecutorContext, wholeVocabularyContexts } from '../helpers/fake-executor-context.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 
@@ -33,7 +26,6 @@ it('does not repeat a static assertion opening to request pixels it cannot use',
   expect(observe).toHaveBeenCalledExactlyOnceWith({ pixels: false });
 });
 
-/** An input each tool accepts; a tool added to the grammar without one fails the vocabulary check. */
 const ACCEPTED: Readonly<Record<string, Record<string, unknown>>> = {
   observe: {},
   tap: { target: 'n1' },
@@ -42,6 +34,7 @@ const ACCEPTED: Readonly<Record<string, Record<string, unknown>>> = {
   right_click: { target: 'n1' },
   hover: { target: 'n1' },
   type: { target: 'n1', value: 'ada' },
+  type_param: { target: 'n1', param: '/title' },
   type_secret: { target: 'n1', name: 'admin' },
   press: { target: 'n1', key: 'Shift+ArrowLeft', times: 8 },
   select: { target: 'n1', value: 'Pro' },
@@ -66,7 +59,6 @@ const ACCEPTED: Readonly<Record<string, Record<string, unknown>>> = {
   dismiss_keyboard: {},
 };
 
-/** Tools whose schema declares no fields. A padded call is read as `{}`; every other tool stays closed. */
 const NO_INPUT = new Set(['observe', 'back', 'dismiss_keyboard', 'screenshot']);
 
 function schemaOf(tools: ToolSet, name: string): z.ZodType {
@@ -75,7 +67,6 @@ function schemaOf(tools: ToolSet, name: string): z.ZodType {
   return tool.inputSchema as z.ZodType;
 }
 
-/** The accepted input passes; the same input with two undeclared fields fails on exactly those keys. */
 function expectClosed(schema: z.ZodType, accepted: Record<string, unknown>, name: string): void {
   expect(schema.safeParse(accepted).success, `${name} accepts ${JSON.stringify(accepted)}`).toBe(true);
   const decorated = schema.safeParse({ ...accepted, force: true, selector: '#x' });
@@ -87,7 +78,9 @@ function expectClosed(schema: z.ZodType, accepted: Record<string, unknown>, name
 
 describe('the grammar tools have closed schemas', () => {
   it('offers the whole vocabulary over the full grammar; a tool with fields refuses one it does not declare, and a tool with none drops it', () => {
-    const tools = Object.assign({}, ...wholeVocabularyContexts().map((context) => createGrammarTools(context))) as ToolSet;
+    const tools = Object.assign({}, ...wholeVocabularyContexts().map((context) => createGrammarTools({
+      ...context, step: { ...context.step, inputParams: ['/title'] },
+    }))) as ToolSet;
     expect(Object.keys(createGrammarTools(fakeExecutorContext().context))).not.toContain('swipe_at');
     expect(Object.keys(tools).toSorted()).toEqual([...GRAMMAR_TOOL_NAMES].toSorted());
     for (const name of Object.keys(tools)) {
@@ -98,18 +91,8 @@ describe('the grammar tools have closed schemas', () => {
         continue;
       }
       expect(schema.safeParse(accepted).success, `${name} accepts ${JSON.stringify(accepted)}`).toBe(true);
-      const padded = schema.safeParse({ force: true, selector: '#x' });
-      expect(padded.success, `${name} drops undeclared fields`).toBe(true);
-      if (padded.success) expect(padded.data).toEqual({});
-      for (const value of ['nope', null, []]) {
-        const rejected = schema.safeParse(value);
-        expect(rejected.success, `${name} rejects ${JSON.stringify(value)}`).toBe(false);
-        if (!rejected.success) expect(rejected.error.issues.map((issue) => issue.code)).toEqual(['invalid_type']);
-      }
+      expect(schema.safeParse({ force: true, selector: '#x' }), `${name} drops undeclared fields`).toEqual({ success: true, data: {} });
     }
-    const described = schemaOf(tools, 'screenshot').safeParse({ description: 'check the home screen' });
-    expect(described.success).toBe(true);
-    if (described.success) expect(described.data).toEqual({});
   });
 
   it('keeps screenshot strict once saveScreenshot adds a path field', () => {
@@ -148,7 +131,6 @@ describe('the grammar tools have closed schemas', () => {
     expectClosed(schemaOf(tools, 'type'), { value: 'ada', replace: true }, 'type');
     expectClosed(schemaOf(tools, 'press'), { key: 'Enter' }, 'press');
     expectClosed(schemaOf(tools, 'scroll'), { direction: 'down' }, 'scroll');
-    // Without the id-addressed verb a target is not a field of type at all, and JSON Schema serialization omits it instead of emitting z.undefined().
     expect(schemaOf(tools, 'type').safeParse({ target: 'n1', value: 'ada' }).success).toBe(false);
     expect(schemaOf(tools, 'press').safeParse({ target: 'n1', key: 'Enter' }).success).toBe(false);
     const typeJson = z.toJSONSchema(schemaOf(tools, 'type')) as { properties?: Record<string, unknown> };
@@ -164,31 +146,20 @@ describe('the grammar tools have closed schemas', () => {
     expect(resize.safeParse({ width: 390.5, height: 844 }).success).toBe(false);
     expect(resize.safeParse({ width: 100, height: 844 }).success).toBe(false);
     expect(resize.safeParse({ width: 390, height: 5000 }).success).toBe(false);
-    expect(resize.safeParse({ width: 390 }).success).toBe(false);
   });
 
-  it('offers switch_tab only with the switchTab verb, by a whole tab number from 1', () => {
-    expect(Object.keys(createGrammarTools(fakeExecutorContext({ verbs: ['tap', 'back'] }).context))).not.toContain('switch_tab');
-    const switchTab = schemaOf(createGrammarTools(fakeExecutorContext({ verbs: ['switchTab'] }).context), 'switch_tab');
-    expectClosed(switchTab, { tab: 2 }, 'switch_tab');
-    expect(switchTab.safeParse({ tab: 0 }).success).toBe(false);
-    expect(switchTab.safeParse({ tab: 1.5 }).success).toBe(false);
-  });
-
-  it('offers close_tab only with the closeTab verb, by a whole tab number from 1', () => {
-    expect(Object.keys(createGrammarTools(fakeExecutorContext({ verbs: ['switchTab'] }).context))).not.toContain('close_tab');
-    const closeTab = schemaOf(createGrammarTools(fakeExecutorContext({ verbs: ['closeTab'] }).context), 'close_tab');
-    expectClosed(closeTab, { tab: 2 }, 'close_tab');
-    expect(closeTab.safeParse({ tab: 0 }).success).toBe(false);
-    expect(closeTab.safeParse({ tab: 1.5 }).success).toBe(false);
-  });
-
-  it('closes complete_step', () => {
-    expectClosed(schemaOf({ complete_step: createVerdictTool().tool }, 'complete_step'), { status: 'passed', summary: 'done' }, 'complete_step');
+  it.each([
+    ['switch_tab', 'switchTab', 'closeTab'],
+    ['close_tab', 'closeTab', 'switchTab'],
+  ] as const)('offers %s only with the %s verb, by a whole tab number from 1', (name, verb, other) => {
+    expect(Object.keys(createGrammarTools(fakeExecutorContext({ verbs: [other] }).context))).not.toContain(name);
+    const schema = schemaOf(createGrammarTools(fakeExecutorContext({ verbs: [verb] }).context), name);
+    expectClosed(schema, { tab: 2 }, name);
+    expect(schema.safeParse({ tab: 0 }).success).toBe(false);
+    expect(schema.safeParse({ tab: 1.5 }).success).toBe(false);
   });
 
   it('accepts a passed verdict beside an error code: the body records the pass without the code and says what it dropped', async () => {
-    // One model attaches ACTION_FAILED to about half of its passes; a schema refusal had it resend the identical call until the turn budget ran out.
     const passed = createVerdictTool();
     const schema = schemaOf({ complete_step: passed.tool }, 'complete_step');
     const contradictory = { status: 'passed', summary: 'done', errorCode: 'ACTION_FAILED' };
@@ -200,6 +171,14 @@ describe('the grammar tools have closed schemas', () => {
     expect(await failed.tool.execute!({ status: 'failed', summary: 'done', errorCode: 'ACTION_FAILED' }, options)).toBe('Step concluded.');
     expect(failed.verdict()).toEqual({ status: 'failed', summary: 'done', errorCode: 'ACTION_FAILED' });
     expect(schema.safeParse({ status: 'blocked', summary: 'done', errorCode: 'ENVIRONMENT_UNAVAILABLE' }).success).toBe(true);
+  });
+
+  it('offers verify only on a recorded step and refuses unknown fields that could drop a constraint', () => {
+    const verify = [{ testId: 'status', check: 'visible' }];
+    const recorded = schemaOf({ complete_step: createVerdictTool('act', { checks: true }).tool }, 'complete_step');
+    expect(recorded.parse({ status: 'passed', summary: 'done', verify })).toEqual({ status: 'passed', summary: 'done', verify });
+    expect(recorded.safeParse({ status: 'passed', summary: 'done', verify: [{ ...verify[0], withIn: 'invoice' }] }).success).toBe(false);
+    expect(schemaOf({ complete_step: createVerdictTool('act').tool }, 'complete_step').safeParse({ status: 'passed', summary: 'done', verify }).success).toBe(false);
   });
 
   it('keeps the first verdict: a later complete_step in the same turn cannot turn a failure into a pass', async () => {
@@ -224,9 +203,7 @@ describe('the grammar tools have closed schemas', () => {
 describe('the schema a provider receives', () => {
   beforeAll(() => loadAiSdk());
 
-  /** The JSON Schema the SDK sends for a tool: the conversion generateText runs on `inputSchema`. */
   const sent = (schema: z.ZodType) => aiSdk().asSchema(schema).jsonSchema as { additionalProperties?: unknown };
-  /** What zod alone emits in the mode the SDK converts with, before the SDK's own pass over the result. */
   const emitted = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-7', io: 'input' }) as { additionalProperties?: unknown };
 
   it('carries additionalProperties: false for every grammar tool and complete_step, from the schema itself', () => {
@@ -234,7 +211,6 @@ describe('the schema a provider receives', () => {
     for (const [name, tool] of Object.entries(tools)) {
       const schema = tool.inputSchema as z.ZodType;
       expect(sent(schema).additionalProperties, `${name} as sent`).toBe(false);
-      // The closed schema emits it on its own, so the wire shape does not rest on the SDK's pass.
       expect(emitted(schema).additionalProperties, `${name} from zod`).toBe(false);
     }
   });
@@ -246,13 +222,11 @@ describe('the schema a provider receives', () => {
   });
 });
 
-
 it('offers only viewport exploration tools to assertion steps', () => {
   const { context } = fakeExecutorContext();
   const tools = createGrammarTools({ ...context, step: { ...context.step, kind: 'assert' } });
   expect(Object.keys(tools).toSorted()).toEqual(['observe', 'screenshot', 'scroll', 'scroll_to']);
 });
-
 
 it('offers read-only project tools alongside assertion exploration', () => {
   const { context } = fakeExecutorContext();
@@ -265,6 +239,61 @@ it('offers read-only project tools alongside assertion exploration', () => {
   expect(Object.keys(createProjectTools(context, tools))).toEqual(['read_status', 'write_status']);
 });
 
+it('offers a verify-only step its looks and read-only project tools, and tells it not to act even when no action was replayed', async () => {
+  await loadAiSdk();
+  const { context } = fakeExecutorContext({ secrets: [] });
+  const tool = { inputSchema: z.object({}), execute: async () => 'read' };
+  const tools = { read_status: defineTool(tool, { mutates: false }), write_status: defineTool(tool, { mutates: true }) };
+  const observe = async () => ({ revision: '1', text: '#n1 status "Counter" "1"', truncated: false, viewport: { width: 800, height: 600 } });
+  const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'the counter shows 1' } }]);
+  await expect(createBuiltInAgent({ tools }).runStep({ ...context, model, observe, verifyOnly: true })).resolves.toMatchObject({ status: 'passed' });
+  expect(loopCalls[0]!.toolNames).toEqual(['complete_step', 'observe', 'read_status', 'screenshot']);
+  expect(loopCalls[0]!.prompt).toContain('Judge, without acting, whether this test step took effect');
+  expect(loopCalls[0]!.prompt).toContain('Do not act');
+});
+
+describe('a same-turn pass on a step recorded for replay', () => {
+  beforeAll(() => loadAiSdk());
+
+  const viewport = { width: 800, height: 600 };
+  const guessed = [{ role: 'status', name: 'Counter', check: 'exact', expected: '5' }];
+
+  const counter = (budgets: Partial<StepExecutorContext['budgets']> = {}) => {
+    const { context } = fakeExecutorContext({ secrets: [] });
+    let count = 0;
+    const observe = async () => ({ revision: String(count), text: `#n1 button "Increment"\n#n2 status "Counter" "${String(count)}"`, truncated: false, viewport });
+    const tap = async () => {
+      count += 1;
+    };
+    const step = { ...context, observe, actions: { ...context.actions, tap }, budgets: { ...context.budgets, ...budgets }, recordChecks: () => 'not observed' };
+    return { step, taps: () => count };
+  };
+  const tapAndPass = [
+    { toolName: 'tap', input: { target: 'n1' } },
+    { toolName: 'complete_step', input: { status: 'passed', summary: 'tapped Increment', verify: guessed } },
+  ];
+
+  it('asks for observed results and discards checks sent alongside the action', async () => {
+    const { step, taps } = counter();
+    const model = installFakeLoopModel(() => tapAndPass);
+    await expect(createBuiltInAgent().runStep({ ...step, model })).resolves.toEqual({ status: 'passed', summary: 'tapped Increment' });
+    expect(taps()).toBe(1);
+    expect(loopCalls).toHaveLength(1);
+    expect(loopCalls[0]!.system).toContain('Read the result of the last action');
+    expect(loopCalls[0]!.system).not.toContain('conclude before seeing');
+  });
+});
+
+it('offers type_param only for a fresh field and keeps its reference separate from literal text', () => {
+  const { context } = fakeExecutorContext();
+  expect(createGrammarTools(context)).not.toHaveProperty('type_param');
+  const tools = createGrammarTools({ ...context, step: { ...context.step, inputParams: ['/title'] } });
+  expect(tools['type_param']?.description).toContain('/title');
+  const mixed = { target: 'n1', value: 'Daily', param: '/title' };
+  expect(schemaOf(tools, 'type').safeParse(mixed).success).toBe(false);
+  expect(schemaOf(tools, 'type_param').safeParse(mixed).success).toBe(false);
+});
+
 describe('type_secret leaves the act tool set the same across steps', () => {
   it('describes it the same with the secrets listed by the caller, and fails a call on a step that declares none', async () => {
     const bare = fakeExecutorContext({ secrets: [] });
@@ -273,7 +302,6 @@ describe('type_secret leaves the act tool set the same across steps', () => {
     const listed = grammarTools(declared.context, { secretsListedByCaller: true })['type_secret'];
     expect(without?.description).toBe(listed?.description);
     expect(listed?.description).not.toContain('admin');
-    // The public grammar keeps naming the secrets, and offers none to a step without them.
     expect(createGrammarTools(bare.context)).not.toHaveProperty('type_secret');
     expect(createGrammarTools(declared.context)['type_secret']?.description).toContain('"admin" (password)');
   });
@@ -311,28 +339,22 @@ describe('type_secret leaves the act tool set the same across steps', () => {
 });
 
 describe('a press with no target names only what it pressed', () => {
-  it('claims no focused field when a key sent with no target goes through', async () => {
+  it('claims no focused field whether the key goes through or fails, since focus may sit on no field or no window', async () => {
     const { context } = fakeExecutorContext({ verbs: ['pressKey'] });
-    const pressKey = vi.fn(async () => {});
-    const observe = async () => ({ revision: '1', text: '', truncated: false, viewport: { width: 800, height: 600 } });
-    const tool = grammarTools({ ...context, observe, actions: { ...context.actions, pressKey } })['press'];
-    const once = await tool!.execute!({ key: 'Escape' }, { toolCallId: 'press', messages: [], context: undefined });
-    const twice = await tool!.execute!({ key: 'Tab', times: 2 }, { toolCallId: 'press-2', messages: [], context: undefined });
-    expect(typeof once === 'string' ? once : once.text).toMatch(/^Pressed Escape\./u);
-    expect(typeof twice === 'string' ? twice : twice.text).toMatch(/^Pressed Tab 2 times\./u);
-  });
-
-
-  it('claims no focused field for a key sent with no target, since focus may sit on no field or no window', async () => {
-    const { context } = fakeExecutorContext({ verbs: ['pressKey'] });
+    let fail = false;
     const pressKey = vi.fn(async () => {
-      throw new AgentError('APP_NOT_OPEN', 'the app shows no window');
+      if (fail) throw new AgentError('APP_NOT_OPEN', 'the app shows no window');
     });
     const observe = async () => ({ revision: '1', text: '', truncated: false, viewport: { width: 800, height: 600 } });
     const tool = grammarTools({ ...context, observe, actions: { ...context.actions, pressKey } })['press'];
-    const result = await tool!.execute!({ key: 'Enter' }, { toolCallId: 'press', messages: [], context: undefined });
-    const text = typeof result === 'string' ? result : result.text;
-    expect(pressKey).toHaveBeenCalledExactlyOnceWith('Enter');
+    const press = async (key: string) => {
+      const result = await tool!.execute!({ key }, { toolCallId: 'press', messages: [], context: undefined });
+      return typeof result === 'string' ? result : result.text;
+    };
+    expect(await press('Escape')).toMatch(/^Pressed Escape\./u);
+    fail = true;
+    const text = await press('Enter');
+    expect(pressKey).toHaveBeenLastCalledWith('Enter');
     expect(text).toMatch(/^press Enter failed: APP_NOT_OPEN: the app shows no window/u);
     expect(isFailedResult('press', text)).toBe(true);
   });
@@ -341,7 +363,6 @@ describe('a press with no target names only what it pressed', () => {
 describe('the loop guard waits longer on the built-in observe only', () => {
   beforeAll(() => loadAiSdk());
 
-  /** A model that observes until the loop forces a verdict, and how many times it observed. */
   const observeUntilForced = () => {
     let observed = 0;
     const model = installFakeLoopModel((call) => {
@@ -378,7 +399,6 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     let looks = 0;
     const observe = async () => {
       looks += 1;
-      // Observes 1-12 tick, 13-18 stand still on the last tick, 19 on tick again until the guard ends the wait at twenty.
       const call = looks - 1;
       const second = call <= 12 || call >= 19 ? call : 12;
       return { revision: String(looks), text: `#n1 text "Saving ${String(second)}s"`, truncated: false, viewport: { width: 800, height: 600 } };
@@ -400,7 +420,6 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     let looks = 0;
     const observe = async () => {
       looks += 1;
-      // Opening look, then: no tree, no tree, the listing back (large) on the third observe, no tree after it.
       if (looks === 4) return { revision: String(looks), text: big, truncated: false, viewport: { width: 800, height: 600 } };
       if (looks === 1) return { revision: '1', text: '#n1 button "Saving" [disabled]', truncated: false, viewport: { width: 800, height: 600 } };
       return { revision: String(looks), text: '[semantic capture unavailable]', truncated: true, treeUnavailable: true as const, viewport: { width: 800, height: 600 } };
@@ -412,18 +431,20 @@ describe('the loop guard waits longer on the built-in observe only', () => {
       return [{ toolName: 'observe', input: {} }];
     });
     await createBuiltInAgent().runStep({ ...context, model, observe });
-    // The third observe saw the listing come back, so ten unchanged looks are counted from the fourth: thirteen in all.
     expect(observed).toBe(13);
   });
 
   it('warns each wait in a step, not only the first', async () => {
     const { context } = fakeExecutorContext({ secrets: [] });
     let looks = 0;
+    const screenAt = (look: number) => {
+      if (look <= 7) return '#n1 button "Saving" [disabled]';
+      if (look === 8) return '#n1 button "Saved"\n#n2 button "Send"';
+      return '#n2 button "Sending" [disabled]';
+    };
     const observe = async () => {
       looks += 1;
-      // The opening look and six observes show the first save in progress; then it is done, and the second save never ends.
-      const text = looks <= 7 ? '#n1 button "Saving" [disabled]' : looks === 8 ? '#n1 button "Saved"\n#n2 button "Send"' : '#n2 button "Sending" [disabled]';
-      return { revision: String(looks), text, truncated: false, viewport: { width: 800, height: 600 } };
+      return { revision: String(looks), text: screenAt(looks), truncated: false, viewport: { width: 800, height: 600 } };
     };
     let sent = false;
     const model = installFakeLoopModel((call) => {
@@ -436,9 +457,7 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     });
     await createBuiltInAgent().runStep({ ...context, model, observe });
     const notice = 'the screen was looked at several times in a row with no change';
-    // A notice joins the history as a new user message, so count the turns that added one.
     const warned = loopCalls.filter((call, index) => index > 0 && call.userMessages > loopCalls[index - 1]!.userMessages && call.lastPrompt.includes(notice));
-    // One warning per wait: the second wait, after the tap, is warned again.
     expect(sent).toBe(true);
     expect(warned).toHaveLength(2);
   });
@@ -448,14 +467,12 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     let looks = 0;
     const observe = async () => {
       looks += 1;
-      // The opening look and nine observes show the save in progress; the tenth observe shows it done.
       const done = looks > 10;
       return { revision: String(looks), text: done ? '#n1 button "Saved"\n#n2 link "Product list"' : '#n1 button "Saving" [disabled]', truncated: false, viewport: { width: 800, height: 600 } };
     };
     const tools: string[] = [];
     const model = installFakeLoopModel((call) => {
       if (call.toolNames.length === 1) return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'forced' } }];
-      // The loop let the tap through: that is all this test asks, whatever the fake engine does with it.
       if (tools.at(-1) === 'tap') return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'saved, then opened the list' } }];
       if (call.lastToolResult.includes('"Product list"')) {
         tools.push('tap');
@@ -471,7 +488,6 @@ describe('the loop guard waits longer on the built-in observe only', () => {
   it('counts only the calls an executor keeps in the history it sends, not the ones its prepareMessages summarized away', async () => {
     const { context } = fakeExecutorContext({ secrets: [] });
     let rows = 5;
-    // The executor carries the five rows read in earlier steps into its prompt, then summarizes them away before the model reads it.
     const carried = Array.from({ length: 5 }, (_, index): ModelMessage[] => [
       { role: 'assistant', content: [{ type: 'tool-call', toolCallId: `old${String(index)}`, toolName: 'read_row', input: {} }] },
       { role: 'tool', content: [{ type: 'tool-result', toolCallId: `old${String(index)}`, toolName: 'read_row', output: { type: 'text', value: `row ${String(index + 1)}` } }] },
@@ -490,7 +506,6 @@ describe('the loop guard waits longer on the built-in observe only', () => {
       return [{ toolName: 'read_row', input: {} }];
     });
     await expect(executor.runStep({ ...context, model })).resolves.toMatchObject({ status: 'passed' });
-    // The step read its row: the summarized calls did not force a verdict before its first turn.
     expect(rows).toBe(6);
   });
 

@@ -72,6 +72,19 @@ de tela. Compare cada achado com as evidências dele antes de agir. Para os
 outros códigos de saída, o relatório JSON e os caminhos dos artefatos, veja a
 [referência da CLI](/reference/cli#e2e-explore).
 
+## Erros que a tela esconde
+
+Durante a exploração, o agente chama `read_app_log` depois de envios,
+salvamentos e carregamentos de dados, para que falhas por trás de uma UI
+aparentemente normal (como um toast “Saved” sobre um HTTP 500 ou uma exceção não
+capturada) virem achados com a linha do log como evidência. A ferramenta lê os
+erros e avisos do console, as exceções não capturadas, as requisições que
+falharam e as respostas HTTP de erro desde a última leitura, e pula a saída de
+`console.log` (que fica no relatório). Engines sem log do app informam isso ao
+agente na primeira leitura, e apps `file:` recusam a ferramenta. Veja
+[`report.json`](/reference/reporters#report-json) para saber o que cada engine
+captura.
+
 ## Verifique outros tamanhos de tela
 
 Quando a engine do alvo consegue redimensionar o viewport (a engine web
@@ -205,7 +218,7 @@ mais cedo quando não há nada novo ao alcance.
 
 ## Escolha o alvo e o agente
 
-O explore usa os alvos, o comando do app, os modelos e os agentes do
+O explore usa os alvos, os serviços, os modelos e os agentes do
 `e2e.config.ts`. Escolha-os com `--target <name>` e `--agent <name>`.
 Sem `--target`, o explore usa o primeiro alvo.
 
@@ -233,7 +246,7 @@ behaves clearly differently or worse, and then say what changed:
 `;
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: { model: gateway('openai/gpt-6-luna-fast'), context: vocabulary },
     explorer: { model: gateway('openai/gpt-6-luna-fast'), context: `${vocabulary}\n${reviewed}` },
@@ -271,9 +284,10 @@ e só o relata como bug quando o teste falha.
 ### Antes de começar
 
 - Garanta que o seu app consiga atender vários exploradores ao mesmo tempo.
-  Ou inicie o app uma vez com `reuseExisting: true` no `app.command`, ou use
-  a porta `0` na URL para que cada execução tenha a própria cópia. (Na CI, o
-  e2e ignora `reuseExisting`, então use a porta `0`.) Veja
+  Um serviço `server()` sem `port` inicia um servidor por explorador, cada um
+  na própria porta. Para compartilhar um só, inicie-o você mesmo antes dos
+  exploradores, ou dê ao serviço uma `port` fixa e `reuseExisting: true`. (Na
+  CI, o e2e ignora `reuseExisting`.) Veja
   [Iniciar seu app](/web#starting-your-app).
 - No mobile, configure um alvo por simulador ou emulador, para que cada
   explorador tenha o próprio dispositivo.

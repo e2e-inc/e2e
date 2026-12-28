@@ -1,5 +1,3 @@
-/** What a `web()` target adds to a test's `context` and each `screen`, as types only. */
-
 import type { ActionOptions, App, JsonValue, Keyboard, Locator, WindowScreen } from '@e2e-dev/core';
 import type { EngineExtensionOf, ScreenQueries, ContextBase, WindowScreens } from '@e2e-dev/core/engine';
 import type { NavigationEvent } from './page-members.ts';
@@ -8,12 +6,12 @@ import type { WebMcp } from './webmcp.ts';
 
 /**
  * `app` on a web target: `open()` activates the first tab or opens it
- * at `app.url`. `close()` closes every tab and keeps the
- * browser context, its cookies, storage, and routes. A `web()` target always
- * declares `app.url`, so `baseUrl` is always set.
+ * at the configured URL or the URL returned by the app's service.
+ * `close()` closes every tab and keeps the browser context, its cookies,
+ * storage, and routes.
  */
 export interface WebApp extends App {
-  /** The target's `app.url` with the run's port and no trailing slash: `${app.baseUrl}/api/users`. */
+  /** The resolved app URL without a trailing slash, as in `${app.baseUrl}/api/users`. */
   readonly baseUrl: string;
 }
 
@@ -39,13 +37,13 @@ export interface FrameScreen extends ScreenQueries {
 export interface WebScreenMembers {
   /** Returns the tab's current URL. */
   url(): Promise<string>;
-  /** Waits for this tab's URL to match: a glob against `app.url`, or a RegExp. */
+  /** Waits for this tab's URL to match: a glob against the resolved app URL, or a RegExp. */
   waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
   /** Reloads the tab's document. */
   reload(options?: ActionOptions): Promise<void>;
   /** Navigates the tab's history forward once. */
   forward(options?: ActionOptions): Promise<void>;
-  /** Keys sent to this tab, by Playwright's key names. */
+  /** Keys sent to this tab, by key names such as `Enter` and `ControlOrMeta+KeyA`. */
   readonly keyboard: WebKeyboard;
   /**
    * Direct pointer input on this tab, independent of agent observations.
@@ -55,8 +53,7 @@ export interface WebScreenMembers {
   readonly mouse: WebMouse;
   /**
    * Creates a web-only CSS or XPath locator on this tab. With `within`, the
-   * selector runs from each element that locator matches, like Playwright's
-   * `within.locator(selector)`, and inside its frame.
+   * selector runs from each element that locator matches, inside its frame.
    */
   locator(selector: string, options?: { within?: Locator }): Locator;
   /** Creates a screen query scope inside one iframe of this tab. */
@@ -67,7 +64,7 @@ export interface WebScreenMembers {
   evaluate<T extends JsonValue, Arg extends JsonValue>(fn: string | ((arg: Arg) => T | Promise<T>), arg: Arg): Promise<T>;
   /**
    * The tools this tab's page registers through WebMCP
-   * (`document.modelContext`, `navigator.modelContext` on Firefox), read and
+   * (`document.modelContext`), read and
    * called from test code with no model involved, even when the tab is in the
    * background. It covers the page's main frame. Needs a browser with WebMCP:
    * `web({ webMcp: true })`, or `--enable-features=WebMCP` on a browser the
@@ -87,7 +84,7 @@ export interface WebTypeOptions extends ActionOptions {
 
 /**
  * Keys sent to one tab, for whatever holds focus there. Keys take
- * Playwright's names: `Enter`, `Digit5`, `NumpadEnter`, `Shift+Numpad1`,
+ * these names: `Enter`, `Digit5`, `NumpadEnter`, `Shift+Numpad1`,
  * `ControlOrMeta+KeyA`. None takes a secret: fill one with `locator.fill`.
  */
 export interface WebKeyboard extends Keyboard {
@@ -95,7 +92,7 @@ export interface WebKeyboard extends Keyboard {
   press(key: string, options?: ActionOptions): Promise<void>;
   /** Types plain text key by key, `delay` milliseconds apart. */
   type(text: string, options?: WebTypeOptions): Promise<void>;
-  /** Holds one key until `up`; repeated `down` calls send a repeat event. */
+  /** Holds a key until `up` or a `press` that includes it. Repeated `down` calls send a repeat event. */
   down(key: string): Promise<void>;
   /** Releases a held key. */
   up(key: string): Promise<void>;

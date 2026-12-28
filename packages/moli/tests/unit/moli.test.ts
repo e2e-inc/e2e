@@ -1,11 +1,10 @@
-/** Exercises process ownership and CDP discovery through a fake Moli executable. */
-
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { BrowserLease, BrowserProvider, BrowserReleaseContext, BrowserRequest } from '@e2e-dev/web';
-import { describe, it } from 'vitest';
+import { describe, it, vi } from 'vitest';
 import { moli } from '../../src/index.ts';
 
 const FAKE_SERVER = `
@@ -34,7 +33,6 @@ setTimeout(() => {
 }, Number(flag('--delay') ?? 0));
 `;
 
-/** A worker request with its logs available to the test. */
 function browserRequest(overrides: Partial<BrowserRequest> = {}): BrowserRequest & { lines: string[] } {
   const lines: string[] = [];
   return {
@@ -50,7 +48,6 @@ const releaseContext: BrowserReleaseContext = {
   signal: new AbortController().signal, log: () => undefined,
 };
 
-/** Reads the discovery response, or returns undefined after the process exits. */
 async function discovery(lease: BrowserLease): Promise<{ args: string[]; marker?: string } | undefined> {
   try {
     const response = await fetch(`${lease.cdpEndpoint}/json/version`);
@@ -109,7 +106,6 @@ const test = it.extend<{ fixture: MoliFixture }>({
   },
 });
 
-// The fake executable uses a POSIX shell wrapper.
 describe.skipIf(process.platform === 'win32')('moli()', () => {
   test.concurrent('starts a local browser with layout and resources, then stops it on release', async ({ expect, fixture: { acquire, binary } }) => {
     const provider = moli({ binary });
@@ -128,16 +124,26 @@ describe.skipIf(process.platform === 'win32')('moli()', () => {
     expect((await discovery(lease))?.args.slice(5)).toEqual(['--log-level', 'warn']);
   });
 
-  test.concurrent('starts a separate server for each worker slot', async ({ expect, fixture: { acquire, binary } }) => {
+  test('starts a separate server for each worker slot when a port is offered twice', async ({ expect, fixture: { acquire, binary } }) => {
+    const address = Server.prototype.address;
+    let firstAddress: ReturnType<typeof address> = null;
+    using probe = vi.spyOn(Server.prototype, 'address');
+    probe
+      .mockImplementationOnce(function (this: Server) {
+        firstAddress = address.call(this);
+        return firstAddress;
+      })
+      .mockImplementationOnce(() => firstAddress);
     const provider = moli({ binary });
     const [first, second] = await Promise.all([
-      acquire(provider, browserRequest({ slot: 0, slots: 2 })),
-      acquire(provider, browserRequest({ slot: 1, slots: 2 })),
+      acquire(provider, browserRequest({ slot: 0, slots: 2, env: { MOLI_TEST_MARKER: 'first' } })),
+      acquire(provider, browserRequest({ slot: 1, slots: 2, env: { MOLI_TEST_MARKER: 'second' } })),
     ]);
     expect(first.cdpEndpoint).not.toBe(second.cdpEndpoint);
+    expect((await discovery(first))?.marker).toBe('first');
     await provider.release(first, releaseContext);
     expect(await discovery(first)).toBeUndefined();
-    expect(await discovery(second)).toBeDefined();
+    expect((await discovery(second))?.marker).toBe('second');
   });
 
   test.concurrent('uses MOLI_PATH from the run environment and lets binary override it', async ({ expect, fixture: { acquire, binary, directory } }) => {

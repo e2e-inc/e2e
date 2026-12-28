@@ -8,9 +8,9 @@ import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
 export const migrationPrompt = `Migrate this project's XCUITest suite to e2e, one test class at a time. Docs: \`https://e2e.com/docs/migrate/xcuitest.md\` and \`https://e2e.com/docs/mobile.md\`
 
 1. Read the migration guide and mobile guide.
-2. e2e tests run in Node, in TypeScript. If the project has no \`package.json\`, create the test project in an \`e2e/\` folder beside the \`.xcodeproj\` or \`.xcworkspace\`.
-3. If I chose locators only, skip agent setup. Otherwise keep my provider or ask about Claude Code, Codex, GitHub Copilot or another subscription before offering a local model, API access or locators only.
-4. For a new config, run \`npx e2e init --yes --engine mobile\` in the test project (or the pnpm or bun equivalent). Choose \`--gateway <id>\` from \`e2e init --help\` or \`--gateway none\` for locators only. Adapt or remove the generated example.
+2. Keep my chosen or configured provider. If I haven't chosen, ask which login to use (Claude Code, Codex, GitHub Copilot or another subscription) before offering a local model or API access. Stop and wait for my reply before setup or writing tests. Use locators only on explicit request, even without an API key.
+3. e2e tests run in Node, in TypeScript. If the project has no \`package.json\`, create the test project in an \`e2e/\` folder beside the \`.xcodeproj\` or \`.xcworkspace\`.
+4. For a new config, run \`npx e2e init --yes --gateway <id> --engine mobile\` in the test project (or the pnpm or bun equivalent). Choose \`<id>\` from \`e2e init --help\` or \`--gateway none\` for locators only. Adapt or remove the generated example.
 5. Follow the e2e skill (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` or \`node_modules/e2e/skills/e2e/SKILL.md\`). For a new provider, configure it and show any required login command. Wait for me to sign in if prompted.
 6. Port the Xcode scheme and test plan into \`e2e.config.ts\`: \`mobile({ platform: 'ios', device })\`, \`app: { bundleId, appPath, launchArguments, permissions }\` from \`PRODUCT_BUNDLE_IDENTIFIER\` and the test setup. Move passwords and tokens into \`credentials\` or \`secrets\`.
 7. Install dependencies, then run \`npx e2e doctor\` (e2e 0.23.0 or newer) and fix what it reports.
@@ -41,10 +41,10 @@ For a migration that spans several sessions, install the [`e2e` skill](/migrate#
 | XCUITest / Xcode | e2e |
 | --- | --- |
 | UI Testing Bundle target (`*UITests.swift`) | `e2e/` folder with `tests/**/*.e2e.ts` |
-| `PRODUCT_BUNDLE_IDENTIFIER` | `app: { bundleId }` on the target |
+| `PRODUCT_BUNDLE_IDENTIFIER` | `mobile({ app: { bundleId } })` |
 | DerivedData `.app` build product | `app: { appPath }`, installed with `xcrun simctl install` or `app.install()` |
 | `-destination 'platform=iOS Simulator,name=iPhone 17'` | `mobile({ platform: 'ios', device: 'iPhone 17' })` |
-| `app.launchArguments` | `app.launchArguments` on the target: a list of strings for `ProcessInfo.processInfo.arguments`, or an object for `UserDefaults` arguments |
+| `app.launchArguments` | `app.launchArguments` in `mobile()`: a list of strings for `ProcessInfo.processInfo.arguments`, or an object for `UserDefaults` arguments |
 | Test Plan parallel execution (simulator clones) | `workers` with a `device: ['iPhone 17', 'iPhone 17 Pro']` pool |
 | Test Plan repetitions (retry on failure) | `retries` in `e2e.config.ts`, or `{ retries }` on a test |
 | Scheme Test pre-actions and post-actions | [Services](/services), or run setup scripts before `e2e run` |
@@ -57,13 +57,16 @@ export default {
   targets: [
     {
       name: 'ios',
-      engine: mobile({ platform: 'ios', device: 'iPhone 17' }),
-      app: {
-        bundleId: 'com.example.app',
-        appPath: '../build/Build/Products/Debug-iphonesimulator/MyApp.app',
-        launchArguments: ['-uitesting', '-mockServer', 'http://localhost:9001'],
-        permissions: { camera: 'grant', location: 'grant' },
-      },
+      engine: mobile({
+        platform: 'ios',
+        device: 'iPhone 17',
+        app: {
+          bundleId: 'com.example.app',
+          appPath: '../build/Build/Products/Debug-iphonesimulator/MyApp.app',
+          launchArguments: ['-uitesting', '-mockServer', 'http://localhost:9001'],
+          permissions: { camera: 'grant', location: 'grant' },
+        },
+      }),
     },
   ],
   workers: 1,
@@ -124,8 +127,9 @@ test('signs in', async ({ app, screen }) => {
   goes away.
 
 Where a run of scripted taps breaks often, one `agent.act` goal can replace
-it. The [replay cache](/cache) records its actions once a later check passes,
-and the next run replays them without a model call. Put passwords in
+it. The [replay cache](/cache) records its actions once the step passes with
+checks that prove it worked, and the next run replays them without a model
+call. Put passwords in
 [configured credentials](/authentication) so the model never sees them:
 
 ```ts
@@ -307,7 +311,10 @@ the report and secret redaction.
   [`settle`](/reference/mobile#settle).
 - [Locators](/reference/screen) are strict and fail with `LOCATOR_AMBIGUOUS`
   on several matches. Narrow with `.filter()`, `.first()`, or `.nth()`.
-- A device has no `test.setup` or `{ session }`. See
+- `test.setup` and `{ session }` work on local iOS simulators on macOS.
+  Use a dedicated simulator because cleanup resets its entire keychain.
+  Hosted simulators and physical iOS devices need a `DeviceProvider` that
+  implements `storage`. See
   [what differs from the web](/mobile#what-differs-from-the-web).
 - Add an Android target later and the same role-based tests run on both
   platforms.

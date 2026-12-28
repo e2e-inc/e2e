@@ -1,12 +1,11 @@
 import { FIRST_SCREEN, type Screen } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import { electronHandle } from '../../src/engine.ts';
+import { electronHandle } from '../../src/session-handle.ts';
 import { createScreenMembers } from '../../src/screen-members.ts';
 import type { ElectronSurface } from '../../src/surface.ts';
 import { testSteps } from './helpers/steps.ts';
 import { call, testSurface } from './helpers/surface.ts';
 
-/** A screen's members, with steps whose calls name `screen`. */
 function members(surface: ElectronSurface, screen: string) {
   return createScreenMembers(surface, {} as Screen, testSteps(1_000, { screenId: screen }));
 }
@@ -47,7 +46,6 @@ describe('a screen\'s waitForURL while the app quits', () => {
   it.each([FIRST_SCREEN, '2'])('waits for the app to exit after all windows close on screen %s', async (screen) => {
     const surface = testSurface();
     let running = true;
-    // The app closes its windows before its process exits: a moment where it runs with none open.
     Object.defineProperty((surface as unknown as { app: object }).app, 'running', { get: () => running });
     let settled = false;
     const waiting = members(surface, screen).waitForURL(/never\.html$/, { timeout: 5_000 }).finally(() => {
@@ -61,7 +59,6 @@ describe('a screen\'s waitForURL while the app quits', () => {
 });
 
 describe('window titles', () => {
-  /** Register a page with just the members a listing reads. */
   function addPage(surface: ElectronSurface, address: string, title: () => Promise<string>): void {
     const windows = (surface as unknown as { windowList: { add(page: unknown): unknown } }).windowList;
     windows.add({ url: () => address, title, isClosed: () => false, on: () => () => undefined });
@@ -85,7 +82,6 @@ describe('window titles', () => {
   it('lists a window that left the app\'s directory with no title', async () => {
     const surface = testSurface();
     addPage(surface, 'https://app.example/', async () => 'Checkout');
-    // No app directory is known here, so every local file is outside it.
     addPage(surface, 'file:///Users/someone/notes.html', async () => 'Private notes');
     const { screens: listed, activeId } = await surface.screens(call());
     expect(listed.map(({ title, location, id }) => [title, location, id === activeId])).toEqual([

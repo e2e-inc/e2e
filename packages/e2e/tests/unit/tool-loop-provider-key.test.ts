@@ -1,9 +1,3 @@
-/**
- * A model that repeats a provider key it was shown, in an error it read or
- * on a screen, is not handed the key again as its own words, and the turn
- * the step reports holds no part of it, however the report cuts the turn.
- */
-
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
@@ -18,9 +12,8 @@ import { startWith } from '../helpers/fake-engine.ts';
 
 runAgentStepsOnFakeTime();
 
-/** The fixtures of one attempt on a blank screen. */
 const runtime = (config: Partial<E2EConfig>) =>
-  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) }), { config });
+  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', appIdentity: () => 'fake', start: startWith({ observe: async () => snapshot([]) }) }), { config });
 
 const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
 const conclude = { toolName: 'complete_step', input: { status: 'passed', summary: 'done' } };
@@ -36,9 +29,7 @@ describe('a provider key the model repeats', () => {
 
     await fixtures.agent.act('look around');
 
-    // Its reasoning goes back as it wrote it: a provider signs reasoning, and refuses it changed.
     expect(loopCalls[1]?.assistantText).toEqual([`thinking of ${key}`, 'the error quoted <secret:loop.history-key>']);
-    // What the tool answered is still there, as it was.
     expect(loopCalls[1]?.lastToolResult).toBe('looked');
   });
 
@@ -96,7 +87,6 @@ describe('a provider key the model repeats', () => {
   ])('is redacted in the turn the step reports before the cut at %s', async (_label, padding) => {
     const key = `sk-loop-report-${String(padding)}-3c8f0a5d7e2b9146`;
     registerProviderKey('loop.report-key', key);
-    // The key starts 10 characters before the cut: cutting first would keep its head.
     const prose = `${'x'.repeat(padding)}${key} and more`;
     const model = installFakeLoopModel(({ turn }) => (turn === 1 ? { text: prose } : [conclude]));
     const { fixtures, steps } = await runtime({ agents: { default: { model } } });
@@ -106,6 +96,6 @@ describe('a provider key the model repeats', () => {
     const reported = JSON.stringify(steps.all());
     expect(reported).toContain('assistant: xxxxxxxx');
     expect(reported).not.toContain(key.slice(0, 10));
-    if (padding === 579) expect(reported).toContain(`${'x'.repeat(579)}<secret:lo…[truncated]`);
+    expect(reported.includes(`${'x'.repeat(579)}<secret:lo…[truncated]`)).toBe(padding === 579);
   });
 });

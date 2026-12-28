@@ -7,9 +7,8 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 
 export const setupPrompt = `Configure testes end-to-end com o e2e neste app Next.js. Documentação: \`https://e2e.com/docs/frameworks/nextjs.md\`
 
-1. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outro plano antes de oferecer modelos locais, acesso por API ou só localizadores.
-2. Para uma configuração nova, rode \`npx e2e init --yes --gateway <id>\` (use
-   \`none\` para ficar só com localizadores). Siga o \`SKILL.md\` do e2e.
+1. Mantenha o provedor que eu escolhi ou que já está configurado. Se eu não escolhi, pergunte qual login usar (Claude Code, Codex, GitHub Copilot ou outra assinatura) antes de oferecer um modelo local ou acesso por API. Pare e espere minha resposta antes de configurar ou de escrever testes. Use só localizadores quando eu pedir explicitamente, mesmo sem uma chave de API.
+2. Para uma configuração nova, rode \`npx e2e init --yes --gateway <id>\` (use \`--gateway none\` para ficar só com localizadores). Siga o \`SKILL.md\` do e2e.
 3. Confira o \`next dev\` localmente e o \`next start\` na CI com a porta e o gerenciador de pacotes deste app.
 4. Instale as dependências. Se eu precisar fazer login, mostre o comando e espere.
 5. Rode o exemplo e teste o fluxo principal. Corrija as falhas com a seção “Corrija problemas do Next.js”.`;
@@ -56,13 +55,14 @@ Found Next.js: the web target starts npm run dev on http://localhost:3000, and n
 
 ## Inicie o app a partir da configuração
 
-`app.command` inicia seu app e espera até `app.url` responder. O `init` gera
-um alvo com o seu gerenciador de pacotes e a sua porta de desenvolvimento. Se
-você estiver adicionando isto a uma configuração existente, mantenha sua
+Um serviço [`server()`](/reference/config#server) inicia seu app e espera até
+ele responder, e o alvo o abre com `app: { service }`. O `init` gera o serviço
+com o seu gerenciador de pacotes e a sua porta de desenvolvimento. Se você
+estiver adicionando isto a uma configuração existente, mantenha sua
 entrada `agents`:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 // e2e reads CI the same way: unset, '', '0', and 'false' mean a local run.
@@ -70,16 +70,13 @@ const ci = !['', '0', 'false'].includes(process.env.CI?.trim().toLowerCase() ?? 
 
 export default {
   // Keep the `agents` entry that `init` wrote.
-  targets: [{
-    engine: web(),
-    app: {
-      url: 'http://localhost:3000',
-      // CI serves the production build: run `next build` before `e2e run`.
-      command: ci
-        ? { executable: 'npm', args: ['run', 'start'] }
-        : { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-    },
-  }],
+  services: {
+    // CI serves the production build: run `next build` before `e2e run`.
+    app: server(ci
+      ? { executable: 'npm', args: ['run', 'start'], port: 3000, host: 'localhost' }
+      : { executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }),
+  },
+  targets: [{ engine: web({ app: { service: 'app' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -89,7 +86,7 @@ export default {
 - **Na CI**, o e2e roda o `next start` sobre o seu build de produção (e
   ignora `reuseExisting`).
 - **Correspondência de portas:** tanto `dev` quanto `start` precisam escutar
-  na porta de `app.url` (3000 por padrão). Se o seu `package.json` não tem um
+  na `port` do serviço (3000 por padrão). Se o seu `package.json` não tem um
   script `start` ou usa portas diferentes, o `init` recorre ao `next dev` em
   todo lugar.
 
@@ -109,7 +106,7 @@ bunx e2e run
 ```
 </CodeGroup>
 
-Para as outras opções de `command`, como `log`, `env` e a porta `0`, veja
+Para as outras opções de `server()`, como `log` e `env`, veja
 [Iniciar seu app](/web#starting-your-app).
 
 ## Rode na CI
@@ -149,13 +146,12 @@ Para testar cada deploy de preview da Vercel em vez disso, veja
 <AccordionGroup>
 <Accordion title="A página renderiza, mas nunca hidrata">
 O Next.js 16 bloqueia requisições de origem cruzada aos próprios recursos de
-desenvolvimento. Quando o alvo abre `127.0.0.1` ou `[::1]`, como a
-[porta `0`](/web#let-the-runner-pick-the-port) faz, o `next dev` mesmo assim
-se identifica como `localhost`. A página renderiza, os localizadores são
+desenvolvimento. Quando o alvo abre `127.0.0.1` ou `[::1]`, o `next dev` mesmo
+assim se identifica como `localhost`. A página renderiza, os localizadores são
 resolvidos e os cliques chegam, mas nenhum handler do React roda.
 
 Adicione o host que o alvo abre a `allowedDevOrigins`. Use `'[::1]'` quando
-`app.url` abre `http://[::1]:0`:
+`app.url` abre `http://[::1]:3000`:
 
 ```ts title="next.config.ts"
 import type { NextConfig } from 'next';

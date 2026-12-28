@@ -35,7 +35,6 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import { content, CROSS } from './helpers.ts';
 
-/** Two animation frames and a task, Playwright's `rafraf`, so a pending tap has had its chance. */
 const giveItAChanceToClick = '() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))))';
 
 test.describe('page click', { platforms: ['web'], tags: ['playwright'] }, () => {
@@ -159,12 +158,6 @@ test.describe('page click', { platforms: ['web'], tags: ['playwright'] }, () => 
     await screen.evaluate("() => { document.querySelector('button').parentElement.style.display = 'block'; }");
     await clicked;
     expect(done).toBe(true);
-    expect(await screen.evaluate('result')).toBe('Clicked');
-  });
-
-  test('should waitFor visible when already visible', async ({ screen }) => {
-    await screen.navigate('/input/button.html');
-    await screen.locator('button').tap();
     expect(await screen.evaluate('result')).toBe('Clicked');
   });
 

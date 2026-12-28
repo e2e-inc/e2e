@@ -1,5 +1,3 @@
-/** Positional recording: twins the description cannot tell apart resolve by place, at the same count only. */
-
 import { describe, expect, it } from 'vitest';
 import { describeAction } from '@e2e-dev/core/lib/agent/actions';
 import { describePosition, relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
@@ -114,6 +112,7 @@ describe('relocation with a recorded position', () => {
           target: { role: 'button', name: 'Set up', position: { index: 1, of: 3 } },
         },
       ],
+      verify: [{ text: 'Saved', check: 'visible' }],
       executor: { name: 'example-agent', version: '1' },
       summary: 'configured the card',
       startPath: '/integrations',

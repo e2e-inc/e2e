@@ -1,4 +1,3 @@
-/** Tools passed to one `agent.act` call reach that call's model, and no other. */
 import { aroundAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
@@ -52,8 +51,6 @@ describe('agent.act tools', () => {
     } finally { project.cleanup(); }
   });
 
-  // Structured results, read as the model reads them: a value spelled by toJSON, and an id that is a key.
-  // A throw makes the call a gap; a stored result is checked again, and has changed.
   it.each([
     ['a value', '({ issued: { toJSON: () => ticket } })', { mode: 'agent-concluded', detail: 'at action 1 of 2, tool next_ticket: tool output changed' }],
     ['a key', "({ [ticket]: 'open' })", { mode: 'agent-concluded', detail: 'at action 1 of 2, tool next_ticket: tool output changed' }],
@@ -63,7 +60,7 @@ describe('agent.act tools', () => {
       const ticket = /TICKET-[A-Z0-9]+/u.exec(toolResults.join(' '))?.[0];
       if (ticket === undefined) return [{ toolName: 'next_ticket', input: {} }];
       if (toolResults.length === 1) return [{ toolName: 'type', input: { target: nodeIdFor(prompt, /textbox "Focus target"/), value: ticket } }];
-      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'typed the ticket' } }];
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'typed the ticket', verify: [{ role: 'textbox', name: 'Focus target', check: 'value', expected: ticket }] } }];
     });
     const project = createProject({ 'tests/ticket.e2e.ts': `
       import { test, expect } from 'e2e';
@@ -116,7 +113,7 @@ describe('agent.act tools', () => {
       if (ticket === undefined) return [{ toolName: 'next_ticket', input: {} }];
       if (toolResults.length === 1) return [{ toolName: 'observe', input: {} }];
       if (toolResults.length === 2) return [{ toolName: 'type', input: { target: nodeIdFor(lastToolResult, /textbox "Focus target"/), value: ticket } }];
-      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'typed the ticket' } }];
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'typed the ticket', verify: [{ role: 'textbox', name: 'Focus target', check: 'value', expected: ticket }] } }];
     });
     const project = createProject({ 'tests/raw.e2e.ts': `
       import { test, expect } from 'e2e';
@@ -137,12 +134,11 @@ describe('agent.act tools', () => {
     } finally { project.cleanup(); }
   }, 120_000);
 
-  // The loop and budgets.runTool both note a project tool's result: counted once, 600 values stay under the cap.
   it('still replays a composed value after a tool returned a large result', async () => {
     const model = installFakeLoopModel(({ prompt, toolResults }) => {
       if (toolResults.length === 0) return [{ toolName: 'list_rows', input: {} }];
       if (toolResults.length === 1) return [{ toolName: 'type', input: { target: nodeIdFor(prompt, /textbox "Focus target"/), value: 'Jane Merchant' } }];
-      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'typed a name' } }];
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'typed a name', verify: [{ role: 'textbox', name: 'Focus target', check: 'value', expected: 'Jane Merchant' }] } }];
     });
     const project = createProject({ 'tests/rows.e2e.ts': `
       import { test, expect } from 'e2e';

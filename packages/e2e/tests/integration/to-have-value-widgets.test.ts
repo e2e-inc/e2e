@@ -1,5 +1,3 @@
-/** `toHaveValue` on nodes that are not form controls, through the public locator and matcher on a real page. */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { createProject, resultByTitle, runExisting, type FixtureProject } from '../helpers/run-project.ts';
@@ -100,6 +98,14 @@ test('still refuses a progress outside the HTML namespace', async ({ context, sc
   await expect(screen.getByTestId('foreign')).toHaveValue('5', { timeout: 300 });
 });
 
+test('still refuses an option of a select', async ({ context, screen }) => {
+  await screen.navigate('/');
+  await screen.evaluate(() => {
+    document.body.innerHTML = '<select aria-label="Payment"><option value="card">Card</option><option value="cash">Cash</option></select>';
+  });
+  await expect(screen.getByRole('option', { name: 'Cash' })).toHaveValue('cash', { timeout: 300 });
+});
+
 test('never runs a range widget value getter while finding another field', async ({ context, screen }) => {
   await screen.navigate('/');
   await screen.evaluate(() => {
@@ -139,8 +145,10 @@ test('reads a form control adopted from another frame as before', async ({ conte
     moved.type = 'number';
     moved.setAttribute('aria-label', 'Moved number');
     moved.setAttribute('aria-valuetext', 'Unset');
+    Object.assign(window, { adopted: moved });
     document.body.append(moved);
   });
+  expect(await screen.evaluate(() => [...document.querySelectorAll('[aria-label="Moved number"]')].map((el) => el instanceof HTMLElement))).toEqual([false]);
   expect(await screen.getByLabel('Moved number', { exact: true }).inputValue()).toBe('');
 });
 
@@ -153,8 +161,10 @@ test('clamps a progress adopted from another frame', async ({ context, screen })
     moved.setAttribute('aria-label', 'Moved');
     moved.setAttribute('value', '20');
     moved.setAttribute('max', '10');
+    Object.assign(window, { adopted: moved });
     document.body.append(moved);
   });
+  expect(await screen.evaluate(() => [...document.querySelectorAll('[aria-label="Moved"]')].map((el) => el instanceof HTMLElement))).toEqual([false]);
   await expect(screen.getByRole('progressbar', { name: 'Moved' })).toHaveValue('10');
 });
 `;
@@ -181,7 +191,7 @@ describe('toHaveValue outside form controls', () => {
     const refused = resultByTitle(outcome, 'still refuses a range widget with no value');
     expect(refused.status).toBe('failed');
     expect(refused.attempts.at(-1)?.error?.message).toContain('no value (not a form control)');
-    for (const title of ['still refuses a range widget with a blank value', 'still refuses an indeterminate progress', 'still refuses a stray value attribute on a range widget', 'still refuses a meter with no value attribute', 'still refuses a progress outside the HTML namespace']) {
+    for (const title of ['still refuses a range widget with a blank value', 'still refuses an indeterminate progress', 'still refuses a stray value attribute on a range widget', 'still refuses a meter with no value attribute', 'still refuses a progress outside the HTML namespace', 'still refuses an option of a select']) {
       const failed = resultByTitle(outcome, title);
       expect(failed.status, title).toBe('failed');
       expect(failed.attempts.at(-1)?.error?.message, title).toContain('no value (not a form control)');

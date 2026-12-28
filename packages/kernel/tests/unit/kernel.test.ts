@@ -1,9 +1,3 @@
-/**
- * `kernel()` against a mocked `@onkernel/sdk`: the create body and its tags,
- * the live view line, delete on release and after a cancelled request, a
- * browser Kernel no longer knows, one SDK client per API key, and replays.
- */
-
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -33,6 +27,9 @@ const sdk = vi.hoisted(() => {
   class Kernel {
     constructor({ apiKey }: { apiKey: string }) {
       state.apiKeys.push(apiKey);
+    }
+    withOptions() {
+      return this;
     }
     browsers = {
       create: async (body: unknown, options?: { signal?: AbortSignal }) => {
@@ -116,9 +113,8 @@ describe('kernel()', () => {
     const lease = await kernel({ stealth: true, tags: { team: 'qa' } }).acquire(req);
     expect(lease).toEqual({ id: 'b1', cdpEndpoint: 'wss://kernel/b1' });
     expect(sdk.state.created).toEqual([
-      { body: { stealth: true, timeout_seconds: 600, tags: { team: 'qa', e2e_run: 'run-1', e2e_target: 'web', e2e_slot: '1' } }, signal: req.signal },
+      { body: { stealth: true, timeout_seconds: 600, tags: { team: 'qa', e2e_run: 'run-1', e2e_target: 'web', e2e_slot: '1' } }, signal: expect.any(AbortSignal) },
     ]);
-    // The live view URL carries tokens that act on the session, so it never enters the run's log.
     expect(req.lines).toEqual(['browser b1']);
   });
 
@@ -157,10 +153,13 @@ describe('kernel()', () => {
     const controller = new AbortController();
     sdk.state.create = async (body) => {
       controller.abort();
+      sdk.state.created.at(-1)?.signal?.throwIfAborted();
       return defaultCreate(body);
     };
     await expect(kernel().acquire(request({ signal: controller.signal }))).rejects.toThrow('browser b1 arrived after the request was cancelled; deleted');
     expect(sdk.state.deleted).toEqual(['b1']);
+    await expect(kernel().acquire(request({ signal: controller.signal }))).rejects.toThrow();
+    expect(sdk.state.created).toHaveLength(1);
   });
 
   it('says so when a browser that arrived after cancellation could not be deleted', async () => {

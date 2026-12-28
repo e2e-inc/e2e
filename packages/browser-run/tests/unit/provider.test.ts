@@ -87,11 +87,12 @@ describe('browserRun', () => {
     await expect(browserRun().acquire(context())).rejects.toThrow('Cloudflare Browser Run returned invalid JSON');
   });
 
-  it('deletes a session that arrives after cancellation using a fresh cleanup signal', async () => {
+  it('deletes a session whose create was cancelled in flight using a fresh cleanup signal', async () => {
     const controller = new AbortController();
 
-    const fetch = vi.fn().mockImplementationOnce(async () => {
+    const fetch = vi.fn().mockImplementationOnce(async (_url: string, init: RequestInit) => {
       controller.abort();
+      init.signal?.throwIfAborted();
 
       return Response.json({ sessionId: id });
     }).mockResolvedValue(Response.json({ status: 'closed' }));
@@ -185,12 +186,13 @@ it.each([204, 503])('releases a browser after journal failure and preserves both
   const failure = await browserRun().acquire(context()).catch((cause: unknown) => cause);
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(fetch.mock.calls[1]).toEqual([expect.stringContaining(`/${id}`), expect.objectContaining({ method: 'DELETE' })]);
-  if (status === 204) {
-    expect(failure).toMatchObject({ message: expect.stringContaining('session released'), cause: journalError });
-  } else {
-    expect(failure).toBeInstanceOf(AggregateError);
-    expect(failure).toMatchObject({ message: expect.stringContaining(id), errors: [journalError, expect.objectContaining({ message: expect.stringContaining('HTTP 503') })] });
-  }
+  const released = { message: expect.stringContaining('session released'), cause: journalError };
+  const releaseFailed = {
+    message: expect.stringContaining(id),
+    errors: [journalError, expect.objectContaining({ message: expect.stringContaining('HTTP 503') })],
+  };
+  expect(failure).toMatchObject(status === 204 ? released : releaseFailed);
+  expect(failure instanceof AggregateError).toBe(status === 503);
 });
 
 it('sweeps every session concurrently and identifies failures while retaining their receipts', async () => {

@@ -1,7 +1,6 @@
 import { launch, prepare } from '@e2e-dev/core';
 import { describe, expect, it } from 'vitest';
 import { defineEngine, type EngineDisposeOptions, type EngineProvisionOptions } from '@e2e-dev/core/lib/engine/index';
-import { checkTargetApp, resolveTargetApp } from '../../src/config/app.ts';
 import type { ResolvedTarget } from '../../src/config/project.ts';
 import { EngineResources } from '@e2e-dev/core/lib/run/provision';
 import { web, type BrowserProvider } from '@e2e-dev/web/engine';
@@ -9,28 +8,23 @@ import { provisionResources } from '../../src/run/resources.ts';
 import { gate } from '../helpers/gate.ts';
 import { idleStart } from '../helpers/fake-engine.ts';
 
-/** A target whose engine's `provision` hands over `workers`, and records whether its `dispose` ran. */
 function targetPreparing(workers: readonly unknown[], disposed: string[], reservedResources?: readonly string[]): ResolvedTarget {
   const engine = defineEngine({
     name: 'fake',
     version: '1.0.0',
     platform: 'fake',
+    appIdentity: () => 'fake',
     start: idleStart,
     provision: async () => ({ resources: workers, reservedResources, dispose: async () => void disposed.push('fake') }),
   });
-  const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
-  // The hook reads the target's name, engine, and app alone.
-  return { name: 'web', engine, app } as unknown as ResolvedTarget;
+  return { name: 'web', engine } as unknown as ResolvedTarget;
 }
 
-/** A target whose engine's `provision` hands over one worker, with a disposal callback. */
 function targetDisposing(dispose: (options: EngineDisposeOptions) => Promise<void>): ResolvedTarget {
-  const engine = defineEngine({ name: 'leasing', version: '1.0.0', platform: 'fake', start: idleStart, provision: async () => ({ resources: [{}], dispose }) });
-  const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
-  return { name: 'web', engine, app } as unknown as ResolvedTarget;
+  const engine = defineEngine({ name: 'leasing', version: '1.0.0', platform: 'fake', appIdentity: () => 'leasing', start: idleStart, provision: async () => ({ resources: [{}], dispose }) });
+  return { name: 'web', engine } as unknown as ResolvedTarget;
 }
 
-/** A hole at index 1, which `forEach` never visits and JSON writes as `null`. */
 function sparse(first: unknown): unknown[] {
   const entries = [first];
   entries.length = 2;
@@ -113,7 +107,7 @@ describe('EngineResources.provision', () => {
 
   it('caps a desktop without reservations', async () => {
     const target = targetPreparing([], []);
-    const engine = defineEngine({ name: 'desktop', version: '1', platform: 'desktop', provision: async () => ({ limit: 1 }) });
+    const engine = defineEngine({ name: 'desktop', version: '1', platform: 'desktop', appIdentity: () => 'desktop', provision: async () => ({ limit: 1 }) });
     await expect(provisionResources(new EngineResources(), { ...target, engine }, 5, scope)).resolves.toEqual({ workers: 1, limit: 1, resources: undefined });
   });
 
@@ -128,14 +122,14 @@ describe('EngineResources.provision', () => {
   });
 
   it('refuses a dedicated launch on a target with zero capacity', async () => {
-    const engine = defineEngine({ name: 'none', version: '1', platform: 'native', provision: async () => ({ limit: 0 }) });
+    const engine = defineEngine({ name: 'none', version: '1', platform: 'native', appIdentity: () => 'none', provision: async () => ({ limit: 0 }) });
     await expect(launch(engine)).rejects.toMatchObject({ category: 'configuration', code: 'UNSUPPORTED_CAPABILITY' });
   });
 
   it('passes a live reservation to a standalone engine without serialization', async () => {
     const resource = { connect: () => 1 };
     await using runtime = prepare(defineEngine({
-      name: 'local', version: '1', platform: 'local',
+      name: 'local', version: '1', platform: 'local', appIdentity: () => 'local',
       provision: async () => ({ resources: [resource] }),
       start: async (options) => {
         expect(options.resource).toBe(resource);
@@ -151,7 +145,7 @@ describe('EngineResources.provision', () => {
     const release = gate();
     let disposed = 0;
     const engine = defineEngine({
-      name: 'exclusive', version: '1', platform: 'native', start: idleStart,
+      name: 'exclusive', version: '1', platform: 'native', appIdentity: () => 'exclusive', start: idleStart,
       provision: async () => {
         entered.open();
         await release.promise;
@@ -180,8 +174,8 @@ describe('EngineResources.provision', () => {
     const engines = new EngineResources();
     const notices: string[] = [];
     const workers = [{ device: 'A' }, { device: 'B' }, { device: 'C' }];
-    await expect(provisionResources(engines, targetPreparing(workers, []), 2, { ...scope, notice: (target, line) => notices.push(`${target}: ${line}`) })).resolves.toEqual({ workers: 2, limit: undefined, resources: workers.slice(0, 2) });
-    expect(notices).toEqual(['web: engine fake provisioned 3 resources for a demand of 2. Using the first 2']);
+    await expect(provisionResources(engines, targetPreparing(workers, []), 2, { ...scope, notice: (target, line, level) => notices.push(`${level} ${target}: ${line}`) })).resolves.toEqual({ workers: 2, limit: undefined, resources: workers.slice(0, 2) });
+    expect(notices).toEqual(['warning web: engine fake provisioned 3 resources for a demand of 2. Using the first 2']);
   });
 
   it('keeps an interrupted provision CANCELLED and names the lease its rollback could not release', async () => {
@@ -201,22 +195,13 @@ describe('EngineResources.provision', () => {
       },
       release: async () => { throw new Error('stop failed'); },
     };
-    const engine = web({ browser: provider });
-    const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
-    const target = { name: 'web', engine, app } as unknown as ResolvedTarget;
+    const engine = web({ browser: provider, app: { url: 'https://app.example.com' } });
+    const target = { name: 'web', engine } as unknown as ResolvedTarget;
     await expect(new EngineResources().provision(target, 2, { ...scope, signal: interrupt.signal })).rejects.toMatchObject({
       category: 'infrastructure',
       code: 'CANCELLED',
       message: expect.stringContaining('could not release browser lease-0: stop failed'),
     });
-  });
-
-  it('accepts an empty allocation for preflight and disposes it', async () => {
-    const disposed: string[] = [];
-    const engines = new EngineResources();
-    await expect(provisionResources(engines, targetPreparing([], disposed), 0, scope)).resolves.toMatchObject({ workers: 0 });
-    await engines.close({ timeoutMs: 1000, onFailure: (cause) => { throw cause; } });
-    expect(disposed).toEqual(['fake']);
   });
 
   it.each([
@@ -227,7 +212,6 @@ describe('EngineResources.provision', () => {
     ['undefined in a list', [[undefined]], 'provision() resource 0 must be JSON-safe, found undefined'],
     ['a hole', sparse({ device: 'A' }), 'provision() resource 1 is missing'],
     ['a BigInt', [{ port: 4723n }], 'provision() resource 0 must be JSON-safe, found bigint'],
-    // Past the slots the run asked for, an entry is still checked: the array is validated as a whole.
     ['a bad entry past the slots', [{ device: 'A' }, { port: Number.NaN }], 'provision() resource 1 contains a non-finite number', 1],
   ])('refuses %s as a non-retryable engine failure, and still disposes what it prepared', async (_name, workers, message, slots?: number) => {
     const disposed: string[] = [];

@@ -1,26 +1,12 @@
-/**
- * Deterministic locators inside closed shadow roots: every query kind resolves
- * the nodes the reader already observes there, actions and reads work on them,
- * and the rules that hold outside (strictness by count, the `visible` flag,
- * positions, scopes, filters) hold across the boundary, with each node found
- * once. The fixture is `/closed-form`; see its comment for the layout.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type {
-  EngineCall,
   LocatorExpression,
   SemanticNode,
   SemanticQuery,
   TextPattern,
 } from '@e2e-dev/core/engine';
-import type { WebEngine } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
-
-function operation(): EngineCall {
-  return call({ timeoutMs: 30_000 });
-}
+import { bootWorker, call, shutdownWorker, testPage, type AnySurface, type BootedWorker } from '../helpers/harness.ts';
 
 function exact(value: string): TextPattern {
   return { kind: 'string', value, exact: true };
@@ -51,45 +37,27 @@ function byTestId(value: string): LocatorExpression {
   return query({ kind: 'testId', value: exact(value) });
 }
 
-/** Depth-first walk of one observation tree. */
 function* walk(node: SemanticNode): Generator<SemanticNode> {
   yield node;
   for (const child of node.children ?? []) yield* walk(child);
 }
 
-/** One worker on the fixture app's site, and one handle on it. */
-interface Booted {
-  readonly engine: WebEngine;
-  readonly worker: AnyWorker;
-  readonly opened: OpenedHandle;
-}
-
-async function boot(app: FixtureApp): Promise<Booted> {
-  const { engine, worker } = await startWorker({}, { app: appAt(undefined, { site: new URL(app.url).hostname }) });
-  return { engine, worker, opened: await openHandle(worker) };
-}
-
-async function shutdown(booted: Booted | undefined): Promise<void> {
-  await booted?.opened.close();
-  await booted?.worker.dispose({ signal: AbortSignal.timeout(30_000) });
-}
-
 describe('locators inside closed shadow roots', () => {
   let app: FixtureApp;
-  let booted: Booted;
+  let booted: BootedWorker;
   let handle: AnySurface;
-  const op = operation();
+  const op = call({ timeoutMs: 30_000 });
   const locate = (expression: LocatorExpression) => handle.locate(expression, op);
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    booted = await boot(app);
+    booted = await bootWorker(app.url);
     ({ opened: { handle } } = booted);
     await handle.navigate({ url: `${app.url}/closed-form` }, op);
   });
 
   afterAll(async () => {
-    await shutdown(booted);
+    await shutdownWorker(booted);
     await app.close();
   });
 
@@ -137,7 +105,6 @@ describe('locators inside closed shadow roots', () => {
   it('finds a node once, whether Playwright or the closed-root path reaches it, so counts stay strict', async () => {
     const twins = await locate(byRole('button', 'Twin'));
     expect(twins.map((node) => node.testId)).toEqual(['twin-light', 'twin-a', 'twin-b']);
-    // A position counts light-DOM matches first, then a closed root's in its order.
     const second = await locate({ kind: 'index', source: byRole('button', 'Twin'), index: 1 });
     expect(second.map((node) => node.testId)).toEqual(['twin-a']);
     const last = await locate({ kind: 'index', source: byRole('button', 'Twin'), index: 'last' });
@@ -146,10 +113,9 @@ describe('locators inside closed shadow roots', () => {
 
   it('applies the visible flag and the hidden exclusion of a role query inside the root', async () => {
     const hints = await locate(byText(exact('Access code hint: SHADOW-42')));
-    expect(hints.map((node) => node.testId).toSorted()).toEqual(['hint', 'hint-ghost']);
+    expect(hints.map((node) => node.testId).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''))).toEqual(['hint', 'hint-ghost']);
     const shown = await locate(byText(exact('Access code hint: SHADOW-42'), true));
     expect(shown.map((node) => node.testId)).toEqual(['hint']);
-    // A role query never matches a hidden node, as outside a closed root.
     const submits = await locate(byRole('button', 'Submit'));
     expect(submits.map((node) => node.testId)).toEqual(['submit']);
   });
@@ -159,7 +125,6 @@ describe('locators inside closed shadow roots', () => {
     const nested = await locate(query({ kind: 'role', value: exact('button') }, advanced));
     expect(nested.map((node) => node.name)).toEqual(['Open inside closed', 'Closed inside open']);
 
-    // The host is a light-DOM element; the button it must contain is inside its closed root.
     const host: LocatorExpression = { kind: 'custom', type: 'selector', value: 'x-access' };
     const withSubmit = await locate({ kind: 'filter', source: host, has: byRole('button', 'Submit') });
     expect(withSubmit).toHaveLength(1);
@@ -173,7 +138,6 @@ describe('locators inside closed shadow roots', () => {
     const host: LocatorExpression = { kind: 'custom', type: 'selector', value: 'x-access' };
     const byHostText = await locate({ kind: 'filter', source: host, hasText: loose('SHADOW-42') });
     expect(byHostText).toHaveLength(0);
-    // Inside the root the text is ordinary text again.
     const hintParagraph = await locate({ kind: 'filter', source: byTestId('hint'), hasText: loose('SHADOW-42') });
     expect(hintParagraph).toHaveLength(1);
   });
@@ -208,8 +172,9 @@ describe('locators inside closed shadow roots', () => {
     expect(toneLoosely.map((node) => node.testId)).toEqual(['tone']);
   });
 
-  it('reports focus on the node that holds it, inside a closed root and inside an open root below it', async () => {
+  it('reports focus on the node that holds it and on the host of its shadow tree, inside a closed root and inside an open root below it', async () => {
     const focusedOf = async (testId: string) => (await locate(byTestId(testId)))[0]?.states?.['focused'];
+    const hostFocusedOf = async (tag: string) => (await locate({ kind: 'custom', type: 'selector', value: tag }))[0]?.states?.['focused'];
 
     const [pin] = await locate(byTestId('pin'));
     await handle.perform(pin!.ref, { kind: 'tap' }, op);
@@ -220,6 +185,8 @@ describe('locators inside closed shadow roots', () => {
     await handle.perform(tone!.ref, { kind: 'tap' }, op);
     expect(await focusedOf('tone')).toBe(true);
     expect(await focusedOf('pin')).toBeUndefined();
+    expect(await hostFocusedOf('x-access')).toBe(true);
+    expect(await hostFocusedOf('x-side')).toBeUndefined();
     const focused = [...walk((await handle.observe({}, op)).root)].filter((node) => node.states?.['focused'] === true);
     expect(focused.map((node) => node.testId)).toEqual(['tone']);
   });
@@ -242,27 +209,25 @@ describe('locators inside closed shadow roots', () => {
 
 describe('match order across one closed root', () => {
   let app: FixtureApp;
-  let booted: Booted;
+  let booted: BootedWorker;
   let handle: AnySurface;
-  const op = operation();
+  const op = call({ timeoutMs: 30_000 });
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    booted = await boot(app);
+    booted = await bootWorker(app.url);
     ({ opened: { handle } } = booted);
     await handle.navigate({ url: `${app.url}/closed-order` }, op);
   });
 
   afterAll(async () => {
-    await shutdown(booted);
+    await shutdownWorker(booted);
     await app.close();
   });
 
   it('lists light-DOM matches first and the closed root after, where the observed tree lists them in place', async () => {
-    // The host comes before the light-DOM button, so the reader reads Alpha first.
     const observed = [...walk((await handle.observe({}, op)).root)].filter((node) => node.role === 'button');
     expect(observed.map((node) => node.name)).toEqual(['Alpha', 'Beta']);
-    // A locator searches the light DOM as one root and the closed root as the next.
     const located = await handle.locate(byRole('button'), op);
     expect(located.map((node) => node.name)).toEqual(['Beta', 'Alpha']);
     const first = await handle.locate({ kind: 'index', source: byRole('button'), index: 'first' }, op);
@@ -272,14 +237,14 @@ describe('match order across one closed root', () => {
 
 describe('mixed states inside a closed shadow root', () => {
   let app: FixtureApp;
-  let booted: Booted;
+  let booted: BootedWorker;
   let handle: AnySurface;
-  const op = operation();
+  const op = call({ timeoutMs: 30_000 });
   const withStates = (role: string, states: SemanticQuery['states']): LocatorExpression => query({ kind: 'role', value: exact(role), ...(states === undefined ? {} : { states }) });
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    booted = await boot(app);
+    booted = await bootWorker(app.url);
     ({ opened: { handle } } = booted);
     await handle.navigate({ url: `${app.url}/closed-order` }, op);
     await (await testPage(handle)).evaluate(() => {
@@ -294,7 +259,7 @@ describe('mixed states inside a closed shadow root', () => {
   });
 
   afterAll(async () => {
-    await shutdown(booted);
+    await shutdownWorker(booted);
     await app.close();
   });
 

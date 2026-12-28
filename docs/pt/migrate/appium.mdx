@@ -8,13 +8,9 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 export const migrationPrompt = `Migre os testes do Appium deste projeto para o e2e, um teste por vez. Documentação: \`https://e2e.com/docs/migrate/appium.md\` e \`https://e2e.com/docs/mobile.md\`
 
 1. Leia o guia de migração e o guia mobile.
-2. Os testes do e2e rodam no Node, em TypeScript por padrão ou em JavaScript. Se a suíte do Appium for em Java, Python ou outra linguagem, ou se o projeto não tiver \`package.json\`, crie o projeto de testes em uma pasta \`e2e/\` ao lado do app.
-3. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outra assinatura antes de oferecer um modelo local, acesso por API ou só localizadores.
-4. Para uma configuração nova, rode \`npx e2e init --yes --engine mobile\` no
-   projeto de testes (ou o equivalente em pnpm ou bun). Escolha um
-   \`--gateway <id>\` entre os listados em \`e2e init --help\`, ou
-   \`--gateway none\` para usar só localizadores. Adapte ou remova o exemplo
-   gerado.
+2. Mantenha o provedor que eu escolhi ou que já está configurado. Se eu não escolhi, pergunte qual login usar (Claude Code, Codex, GitHub Copilot ou outra assinatura) antes de oferecer um modelo local ou acesso por API. Pare e espere minha resposta antes de configurar ou de escrever testes. Use só localizadores quando eu pedir explicitamente, mesmo sem uma chave de API.
+3. Os testes do e2e rodam no Node, em TypeScript por padrão ou em JavaScript. Se a suíte do Appium for em Java, Python ou outra linguagem, ou se o projeto não tiver \`package.json\`, crie o projeto de testes em uma pasta \`e2e/\` ao lado do app.
+4. Para uma configuração nova, rode \`npx e2e init --yes --gateway <id> --engine mobile\` no projeto de testes (ou o equivalente em pnpm ou bun). Escolha o \`<id>\` entre os listados em \`e2e init --help\`, ou \`--gateway none\` para usar só localizadores. Adapte ou remova o exemplo gerado.
 5. Siga a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`). Para um provedor novo, configure-o e mostre o comando de login, se algum for necessário. Espere eu fazer login se isso for pedido.
 6. Porte as capabilities para a configuração do e2e com a tabela do guia: um alvo por plataforma com \`mobile({ platform, device })\`, e \`app: { bundleId, appPath, launchArguments, permissions }\` em cada alvo. Mova senhas e tokens para \`credentials\` ou \`secrets\`.
 7. Instale as dependências, depois rode \`npx e2e doctor\` (e2e 0.23.0 ou mais recente) e corrija o que ele apontar.
@@ -49,12 +45,12 @@ Para uma migração que se estende por várias sessões, instale a [skill `e2e`]
 
 | Appium | e2e |
 | --- | --- |
-| `platformName`, `appium:automationName` | `mobile({ platform: 'ios' })` ou `'android'` |
-| `appium:deviceName`, `appium:udid` | `mobile({ device: 'iPhone 17' })`: um nome, o UDID de um simulador ou um serial `emulator-5554`. Um aparelho é identificado pelo nome |
+| `platformName`, `appium:automationName` | `platform: 'ios'` ou `'android'` em `mobile()` |
+| `appium:deviceName`, `appium:udid` | `device: 'iPhone 17'` em `mobile()`: um nome, o UDID de um simulador ou um serial `emulator-5554`. Um aparelho é identificado pelo nome |
 | `appium:app` | `app: { appPath }`. Instale o build você mesmo, veja [Aponte para o seu app](/mobile#point-at-your-app) |
 | `appium:bundleId`, `appium:appPackage` | `app: { bundleId }`, o app que `app.open()` inicia |
 | `appium:processArguments`, `appium:optionalIntentArguments` | `app.launchArguments`, uma lista de strings ou um objeto que mapeia o nome de cada argumento para o valor dele |
-| `appium:permissions` | `app.permissions: { camera: 'grant' }`. Cada nome de [`DevicePermission`](/reference/mobile#device-fixture) aceita `grant`, `deny` ou `reset` |
+| `appium:permissions` | `app.permissions: { camera: 'grant' }`. Cada nome de [`DevicePermission`](/reference/mobile#launch-arguments-and-permissions) aceita `grant`, `deny` ou `reset` |
 | `appium:autoGrantPermissions` (Android) | `app.permissions: 'all'`, que concede todas as permissões de tempo de execução que o app declara |
 | `appium:noReset` | `true` é o padrão, então nada apaga os dados do app. Para `false`, chame `context.storage.clear()` no início do teste e depois `app.open()`. Em um iPhone físico, que não tem como apagar os dados, reinstale com `app.install(path, { reinstall: true })` |
 | `appium:fullReset` | `app.install(path, { reinstall: true })` |
@@ -71,23 +67,28 @@ export default {
   targets: [
     {
       name: 'ios',
-      engine: mobile({ platform: 'ios', device: 'iPhone 17' }),
-      app: {
-        bundleId: 'com.example.app',
-        appPath: 'ios/build/MyApp.app',
-        launchArguments: ['-e2e', 'YES'],
-        permissions: { notifications: 'grant' },
-      },
+      engine: mobile({
+        platform: 'ios',
+        device: 'iPhone 17',
+        app: {
+          bundleId: 'com.example.app',
+          appPath: 'ios/build/MyApp.app',
+          launchArguments: ['-e2e', 'YES'],
+          permissions: { notifications: 'grant' },
+        },
+      }),
     },
     {
       name: 'android',
-      engine: mobile({ platform: 'android' }),
-      app: {
-        bundleId: 'com.example.app',
-        appPath: 'android/app/build/outputs/apk/release/app-release.apk',
-        launchArguments: ['--ez', 'e2e', 'true'],
-        permissions: { notifications: 'grant' },
-      },
+      engine: mobile({
+        platform: 'android',
+        app: {
+          bundleId: 'com.example.app',
+          appPath: 'android/app/build/outputs/apk/release/app-release.apk',
+          launchArguments: ['--ez', 'e2e', 'true'],
+          permissions: { notifications: 'grant' },
+        },
+      }),
     },
   ],
   workers: 1,
@@ -218,7 +219,7 @@ que também roda na web declara `platforms: ['ios', 'android']` nesses testes.
 | `driver.isLocked()`, `mobile: isLocked` | [`context.isLocked()`](/reference/mobile#islocked); celular ou tablet Android, ou um simulador iOS |
 | `driver.isKeyboardShown()` | `screen.keyboard.isShown()`. Ele lê a tela como ela está agora: depois de uma ação que abre ou fecha o teclado, verifique o valor repetidamente com `expect.poll` |
 | `driver.getPageSource()` | `screen.tree()`, ou `screen.debug()` para exibir a árvore |
-| `driver.getWindowSize()` | [`screen.viewport()`](/reference/mobile#viewport), `{ width, height }` em pixels CSS |
+| `driver.getWindowSize()` | [`screen.viewport()`](/reference/mobile#viewport), `{ width, height }` em pontos no iOS e em [pixels independentes de densidade (dp)](/reference/mobile#coordinates) por padrão no Android |
 | `driver.takeScreenshot()`, `element.takeScreenshot()` | `screen.screenshot('label')`, `locator.screenshot('label')`, com os campos seguros mascarados |
 | `startRecordingScreen()`, `stopRecordingScreen()` | `screen.startRecording()`, `screen.stopRecording()`, ou `npx e2e run --video` |
 | `mobile: setPermission`, `mobile: changePermissions` | `context.setPermission('camera', 'grant')`, uma por chamada, antes de o app ser iniciado |
@@ -377,7 +378,7 @@ fica fora do relatório e da ocultação de segredos.
 | Capabilities do WebDriverAgent como `usePrebuiltWDA` | Nada a definir. O agent-device faz o build do próprio runner e o assina |
 | Lógica composta de `-ios predicate string`, flags de `UiSelector` e `fromParent()` | Uma consulta `getBy*` com `filter({ has })` ou uma `RegExp` |
 | Arquivos de feature do Gherkin | Um teste por cenário. Um passo pode ser um objetivo `agent.act` |
-| Sessões salvas, `test.setup` e `{ session }` | Faça login em cada teste ou pré-carregue dados no app. Um dispositivo não tem sessão para salvar, veja [O que muda em relação à web](/mobile#what-differs-from-the-web) |
+| Sessões salvas, `test.setup` e `{ session }` | Funcionam em simuladores iOS locais, emuladores e dispositivos Android locais, e `DeviceProvider`s que implementam `storage`. Dispositivos iOS físicos e provedores sem `storage` fazem login em cada teste, veja [O que muda em relação à web](/mobile#what-differs-from-the-web) |
 | Um grid ou hub de dispositivos, outras nuvens de dispositivos | Um provedor hospedado, ou um `DeviceProvider` que você escreve |
 | `sauce:options` | Escreva um [`DeviceProvider`](/mobile#hosted-devices) |
 | Appium Inspector | `screen.debug()`, ou [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) para a sessão ao vivo de um agente de código |

@@ -1,4 +1,3 @@
-/** FNV-1a over text and bytes, as a base-36 string: the one hash the package fingerprints with. */
 export function fnv1a(parts: Iterable<string | Uint8Array>): string {
   let hash = 2166136261;
   for (const part of parts) {
@@ -13,7 +12,6 @@ export function fnv1a(parts: Iterable<string | Uint8Array>): string {
         hash = Math.imul(hash, 16777619);
       }
     }
-    hash ^= 0;
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(36);

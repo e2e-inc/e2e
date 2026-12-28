@@ -1,4 +1,3 @@
-/** A bounded standalone session (`e2e mcp` passes `timeoutMs`) times out at its deadline. */
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -7,7 +6,7 @@ import { resolveProjectConfig } from '../../src/config/project.ts';
 import { localArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { launchSession, type SessionOutputOptions } from '@e2e-dev/core/lib/run/automation-session';
 import { startHost, type StandaloneHost } from '@e2e-dev/core/lib/run/standalone';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
 
@@ -27,7 +26,7 @@ describe('standalone session deadline', { timeout: 30_000 }, () => {
   });
 
   async function openOn(engine: Engine): Promise<StandaloneHost> {
-    const config = resolveProjectConfig({ targets: [{ name: 'fake', engine, app: FAKE_APP }], actionTimeout: 30_000 }, { projectRoot: dir, env: {} });
+    const config = resolveProjectConfig({ targets: [{ name: 'fake', engine }], actionTimeout: 30_000 }, { projectRoot: dir, env: {} });
     const opened = await startHost({ config, target: config.targets[0]!, headed: false, signal: new AbortController().signal });
     workers.push(opened);
     return opened;
@@ -50,9 +49,8 @@ describe('standalone session deadline', { timeout: 30_000 }, () => {
     const fake = createFakeEngine();
     const opened = await openOn(fake.engine);
     const attempt = await launchSession(opened, { output, signal: new AbortController().signal, timeoutMs: 20 });
-    // Holding the event loop past the deadline keeps its timer from running before close.
     const busyUntil = Date.now() + 60;
-    while (Date.now() < busyUntil) { /* busy */ }
+    while (Date.now() < busyUntil) { }
     expect(attempt.signal.aborted).toBe(false);
     expect(await attempt.close()).toEqual([expect.objectContaining({ code: 'TEST_TIMEOUT', message: 'session timed out after 20 ms' })]);
   });

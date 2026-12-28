@@ -10,11 +10,9 @@ import type { MobileHandle } from '../../src/handle.ts';
 import { SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { contextOn, PROJECT_ROOT, stepFactory } from '../helpers/harness.ts';
 
-/** A worker on the one scripted device, its handle open, and a way to end both. */
-async function opened(options: MobileOptions, client: AgentDeviceClient, bundleId: string): Promise<{ handle: MobileHandle; dispose(): Promise<void> }> {
-  const engine = buildEngine(mobileRuntime(options, () => client));
+async function opened(options: Omit<MobileOptions, 'app'>, client: AgentDeviceClient, bundleId: string): Promise<{ handle: MobileHandle; dispose(): Promise<void> }> {
+  const engine = buildEngine(mobileRuntime({ ...options, app: { bundleId } }, () => client));
   const worker = await engine.start!({
-    app: { declared: { bundleId } },
     projectRoot: PROJECT_ROOT,
     resource: { binding: {}, session: 'input-cancel', runId: 'run', targetName: options.platform },
     headed: false,
@@ -69,14 +67,13 @@ it.each(['caller abort', 'input deadline', 'keyboard dismiss abort'] as const)('
       pressing = handle.keyboard!.dismiss!(operation);
     } else {
       const [target] = await handle.locate!({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'ABOUT', exact: true } } }, operation);
-      expect(target).toBeDefined();
-      pressing = handle.perform!(target!.ref, { kind: 'tap' }, operation);
+      if (target === undefined) throw new Error('ABOUT was not found');
+      pressing = handle.perform!(target.ref, { kind: 'tap' }, operation);
     }
     const rejected = expect(pressing).rejects.toMatchObject({ code: reason === 'input deadline' ? 'ACTION_MAY_HAVE_COMMITTED' : 'CANCELLED' });
     await started;
     if (reason !== 'input deadline') controller.abort();
     await rejected;
-    // The external request resumes after the operation has already ended.
     releaseRequest();
     await finished;
     expect(delivered).toBe(0);
@@ -117,7 +114,6 @@ it('cancels a hardware button press still pending when the input budget runs out
     const rejected = expect(device.pressButton('power')).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     await started;
     await rejected;
-    // The external request resumes after the input budget ran out.
     releaseRequest();
     await finished;
     expect(delivered).toBe(0);

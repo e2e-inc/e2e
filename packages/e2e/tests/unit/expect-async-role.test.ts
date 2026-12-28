@@ -2,17 +2,12 @@ import { describe, expect as vexpect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import type { AsyncExpectation } from '../../src/types/expect.ts';
 import { expect as expectFixture } from '../../src/expect/index.ts';
-import { createScreenFixture } from '../helpers/screen-fixture.ts';
+import { createScreenFixture, testIdNodeFactory } from '../helpers/screen-fixture.ts';
 import { useFakeTime } from '../helpers/fake-time.ts';
 
 useFakeTime();
 
-let nextId = 0;
-/** A node found by its test id, with the fields a case sets. */
-function node(testId: string, fields: Omit<SemanticNode, 'ref' | 'testId'>): SemanticNode {
-  nextId += 1;
-  return { ref: { id: `node-${String(nextId)}`, revision: '' }, testId, ...fields };
-}
+const node = testIdNodeFactory();
 
 const NODES: readonly SemanticNode[] = [
   node('secret', { role: 'textbox', name: 'Password', states: { secure: true } }),
@@ -20,7 +15,6 @@ const NODES: readonly SemanticNode[] = [
   node('switch', { role: 'switch', name: 'Wi-Fi', states: { checked: true } }),
   node('logo', { role: 'image', name: 'Logo' }),
   node('unroled', { text: 'Plain' }),
-  // A role outside the getByRole vocabulary, as a device engine reports some verbatim.
   node('verbatim', { role: 'text', text: 'Hi' }),
 ];
 
@@ -29,14 +23,12 @@ const at = (testId: string): AsyncExpectation => expectFixture(screen.getByTestI
 const soon = { timeout: 100 };
 const failsAssertion = { code: 'ASSERTION_FAILED' };
 const invalidArgument = { code: 'INVALID_ARGUMENT' };
-/** Options typed as the caller's own object, the way a JavaScript test reaches the matcher. */
 const computed = (options: Record<string, unknown>): { timeout?: number } => ({ ...options });
 
 describe('toHaveRole', () => {
   it('compares the role as a string', async () => {
     await at('heading').toHaveRole('heading');
     await at('switch').toHaveRole('switch');
-    // The role hierarchy does not count: a switch is not a checkbox.
     await at('switch').not.toHaveRole('checkbox', soon);
     await vexpect(at('switch').toHaveRole('checkbox', soon)).rejects.toMatchObject({
       ...failsAssertion,

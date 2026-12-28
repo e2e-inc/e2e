@@ -9,7 +9,6 @@ import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 
-/** Publishes a fake attempt with its own soft-failure collector; `end()` clears it. */
 function attempt(): { soft: SoftFailures; end: () => void } {
   const end = new AbortController();
   const soft = new SoftFailures();
@@ -102,7 +101,6 @@ describe('expect.soft', () => {
       live.soft.keep(new TestError('ASSERTION_FAILED', `expected "${key}" to be "x"`));
       const error = live.soft.close(ledger.redact);
       vexpect(error?.message).toBe('1 soft assertion failed\n1. expected "<secret:deployKey>" to be "x"');
-      // The first failure's frames carry over without its message, whose lines past the first no whole value matches.
       vexpect(error?.stack).toContain('expect-soft.test.ts');
       const serialized = JSON.stringify(serializeError(error!, { projectRoot: process.cwd(), redact: ledger.redact }));
       for (const line of key.split('\n')) vexpect(serialized).not.toContain(line);
@@ -129,14 +127,12 @@ describe('expect.soft', () => {
     const live = attempt();
     const limit = Error.stackTraceLimit;
     try {
-      // With no frames, the first failure's stack is its header alone.
       Error.stackTraceLimit = 0;
       const failure = new TestError('ASSERTION_FAILED', 'msg line 1\n    at fakeFrame (x.ts:1:1)\nmsg line 3');
       Error.stackTraceLimit = limit;
       live.soft.keep(failure);
       const stack = live.soft.close(String)?.stack ?? '';
       vexpect(stack).toContain('1. msg line 1');
-      // Once, in the message the summary quotes, and not again as a frame under it.
       vexpect(stack.split('\n').filter((line) => line.includes('fakeFrame'))).toHaveLength(1);
     } finally {
       Error.stackTraceLimit = limit;
@@ -209,7 +205,7 @@ describe('expect.soft', () => {
     }
   });
 
-  it('soften keeps an async assertion failure, softens .not, and lets other errors through', async () => {
+  it('soften keeps an async assertion failure and an ambiguous locator, softens .not, and lets other errors through', async () => {
     const live = attempt();
     try {
       const calls: string[] = [];
@@ -226,6 +222,10 @@ describe('expect.soft', () => {
           calls.push(`toHaveCount ${n}`);
           return n;
         },
+        async toHaveText(): Promise<void> {
+          calls.push('toHaveText');
+          throw new TestError('LOCATOR_AMBIGUOUS', 'locator matched 2 nodes, expected exactly one: getByText(/saved/i)');
+        },
         boom(): void {
           throw new Error('not an assertion');
         },
@@ -234,10 +234,13 @@ describe('expect.soft', () => {
       const soft = soften(fake);
       await soft.not.toBeVisible();
       vexpect(await soft.toHaveCount(3)).toBe(3);
+      await soft.toHaveText();
       vexpect(soft.label).toBe('plain');
       vexpect(thrownBy(() => soft.boom())).toMatchObject({ message: 'not an assertion' });
-      vexpect(calls).toEqual(['not', 'toBeVisible', 'toHaveCount 3']);
-      vexpect(live.soft.close(String)?.message).toBe('1 soft assertion failed\n1. expect.toBeVisible failed');
+      vexpect(calls).toEqual(['not', 'toBeVisible', 'toHaveCount 3', 'toHaveText']);
+      vexpect(live.soft.close(String)?.message).toBe(
+        '2 soft assertions failed\n1. expect.toBeVisible failed\n2. locator matched 2 nodes, expected exactly one: getByText(/saved/i)',
+      );
     } finally {
       live.end();
     }

@@ -8,9 +8,9 @@ import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
 export const migrationPrompt = `Migrate this project's Appium tests to e2e, one test at a time. Docs: \`https://e2e.com/docs/migrate/appium.md\` and \`https://e2e.com/docs/mobile.md\`
 
 1. Read the migration guide and mobile guide.
-2. e2e tests run in Node, in TypeScript by default or in JavaScript. If the Appium suite is Java, Python, or another language, or the project has no \`package.json\`, create the test project in an \`e2e/\` folder beside the app.
-3. If I chose locators only, skip agent setup. Otherwise keep my provider or ask about Claude Code, Codex, GitHub Copilot or another subscription before offering a local model, API access or locators only.
-4. For a new config, run \`npx e2e init --yes --engine mobile\` in the test project (or the pnpm or bun equivalent). Choose \`--gateway <id>\` from \`e2e init --help\` or \`--gateway none\` for locators only. Adapt or remove the generated example.
+2. Keep my chosen or configured provider. If I haven't chosen, ask which login to use (Claude Code, Codex, GitHub Copilot or another subscription) before offering a local model or API access. Stop and wait for my reply before setup or writing tests. Use locators only on explicit request, even without an API key.
+3. e2e tests run in Node, in TypeScript by default or in JavaScript. If the Appium suite is Java, Python, or another language, or the project has no \`package.json\`, create the test project in an \`e2e/\` folder beside the app.
+4. For a new config, run \`npx e2e init --yes --gateway <id> --engine mobile\` in the test project (or the pnpm or bun equivalent). Choose \`<id>\` from \`e2e init --help\` or \`--gateway none\` for locators only. Adapt or remove the generated example.
 5. Follow the e2e skill (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` or \`node_modules/e2e/skills/e2e/SKILL.md\`). For a new provider, configure it and show any required login command. Wait for me to sign in if prompted.
 6. Port the capabilities into the e2e config with the guide's table: one target per platform with \`mobile({ platform, device })\`, and \`app: { bundleId, appPath, launchArguments, permissions }\` on each target. Move passwords and tokens into \`credentials\` or \`secrets\`.
 7. Install dependencies, then run \`npx e2e doctor\` (e2e 0.23.0 or newer) and fix what it reports.
@@ -44,12 +44,12 @@ For a migration that spans several sessions, install the [`e2e` skill](/migrate#
 
 | Appium | e2e |
 | --- | --- |
-| `platformName`, `appium:automationName` | `mobile({ platform: 'ios' })` or `'android'` |
-| `appium:deviceName`, `appium:udid` | `mobile({ device: 'iPhone 17' })`: a name, a simulator UDID, or an `emulator-5554` serial. A phone goes by its name |
+| `platformName`, `appium:automationName` | `platform: 'ios'` or `'android'` on `mobile()` |
+| `appium:deviceName`, `appium:udid` | `device: 'iPhone 17'` on `mobile()`: a name, a simulator UDID, or an `emulator-5554` serial. A phone goes by its name |
 | `appium:app` | `app: { appPath }`. Install the build yourself, see [Point at your app](/mobile#point-at-your-app) |
 | `appium:bundleId`, `appium:appPackage` | `app: { bundleId }`, the app `app.open()` launches |
 | `appium:processArguments`, `appium:optionalIntentArguments` | `app.launchArguments`, a list of strings or an object of argument name to value |
-| `appium:permissions` | `app.permissions: { camera: 'grant' }`. Each [`DevicePermission`](/reference/mobile#device-fixture) name takes `grant`, `deny`, or `reset` |
+| `appium:permissions` | `app.permissions: { camera: 'grant' }`. Each [`DevicePermission`](/reference/mobile#launch-arguments-and-permissions) name takes `grant`, `deny`, or `reset` |
 | `appium:autoGrantPermissions` (Android) | `app.permissions: 'all'`, which grants every runtime permission the app declares |
 | `appium:noReset` | `true` is the default, so nothing clears the app's data. For `false`, call `context.storage.clear()` at the start of the test, then `app.open()`. On a physical iPhone, which has no data reset, reinstall with `app.install(path, { reinstall: true })` |
 | `appium:fullReset` | `app.install(path, { reinstall: true })` |
@@ -66,23 +66,28 @@ export default {
   targets: [
     {
       name: 'ios',
-      engine: mobile({ platform: 'ios', device: 'iPhone 17' }),
-      app: {
-        bundleId: 'com.example.app',
-        appPath: 'ios/build/MyApp.app',
-        launchArguments: ['-e2e', 'YES'],
-        permissions: { notifications: 'grant' },
-      },
+      engine: mobile({
+        platform: 'ios',
+        device: 'iPhone 17',
+        app: {
+          bundleId: 'com.example.app',
+          appPath: 'ios/build/MyApp.app',
+          launchArguments: ['-e2e', 'YES'],
+          permissions: { notifications: 'grant' },
+        },
+      }),
     },
     {
       name: 'android',
-      engine: mobile({ platform: 'android' }),
-      app: {
-        bundleId: 'com.example.app',
-        appPath: 'android/app/build/outputs/apk/release/app-release.apk',
-        launchArguments: ['--ez', 'e2e', 'true'],
-        permissions: { notifications: 'grant' },
-      },
+      engine: mobile({
+        platform: 'android',
+        app: {
+          bundleId: 'com.example.app',
+          appPath: 'android/app/build/outputs/apk/release/app-release.apk',
+          launchArguments: ['--ez', 'e2e', 'true'],
+          permissions: { notifications: 'grant' },
+        },
+      }),
     },
   ],
   workers: 1,
@@ -123,9 +128,9 @@ test('signs in', async ({ app, screen }) => {
   wait goes away.
 
 Where a run of scripted taps breaks often, one `agent.act` goal can replace
-it. The [replay cache](/cache) records its actions once a later check
-passes, and the next run replays them without a model call. A password
-belongs in [configured credentials](/authentication), which the model never
+it. The [replay cache](/cache) records its actions once the step passes with
+checks that prove it worked, and the next run replays them without a model
+call. A password belongs in [configured credentials](/authentication), which the model never
 sees:
 
 ```ts
@@ -210,7 +215,7 @@ declares `platforms: ['ios', 'android']` on those tests.
 | `driver.isLocked()`, `mobile: isLocked` | [`context.isLocked()`](/reference/mobile#islocked); Android phone or tablet, or an iOS simulator |
 | `driver.isKeyboardShown()` | `screen.keyboard.isShown()`. It reads the screen as it is now: after an action that opens or closes the keyboard, poll it with `expect.poll` |
 | `driver.getPageSource()` | `screen.tree()`, or `screen.debug()` to print it |
-| `driver.getWindowSize()` | [`screen.viewport()`](/reference/mobile#viewport), `{ width, height }` in CSS pixels |
+| `driver.getWindowSize()` | [`screen.viewport()`](/reference/mobile#viewport), `{ width, height }` in points on iOS and [density-independent pixels (dp)](/reference/mobile#coordinates) by default on Android |
 | `driver.takeScreenshot()`, `element.takeScreenshot()` | `screen.screenshot('label')`, `locator.screenshot('label')`, secure fields masked |
 | `startRecordingScreen()`, `stopRecordingScreen()` | `screen.startRecording()`, `screen.stopRecording()`, or `npx e2e run --video` |
 | `mobile: setPermission`, `mobile: changePermissions` | `context.setPermission('camera', 'grant')`, one per call, before the app launches |
@@ -367,7 +372,7 @@ is not a step, so it skips the report and secret redaction.
 | WebDriverAgent capabilities such as `usePrebuiltWDA` | Nothing to set. agent-device builds and signs its own runner |
 | Compound `-ios predicate string` logic, `UiSelector` flags and `fromParent()` | A `getBy*` query with `filter({ has })` or a `RegExp` |
 | Gherkin feature files | One test per scenario. A step can be an `agent.act` goal |
-| Saved sessions, `test.setup` and `{ session }` | Sign in per test or seed the app. A device has no session to save, see [What differs from the web](/mobile#what-differs-from-the-web) |
+| Saved sessions, `test.setup` and `{ session }` | Works on local iOS simulators, local Android emulators and devices, and `DeviceProvider`s implementing `storage`. Physical iOS devices and providers without `storage` sign in per test, see [What differs from the web](/mobile#what-differs-from-the-web) |
 | A device grid or hub, other device clouds | A hosted provider, or a `DeviceProvider` you write |
 | `sauce:options` | Write a [`DeviceProvider`](/mobile#hosted-devices) |
 | Appium Inspector | `screen.debug()`, or [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) for a coding agent's live session |

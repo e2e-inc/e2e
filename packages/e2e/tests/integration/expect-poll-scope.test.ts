@@ -79,7 +79,6 @@ test('the test after the hooks is never charged', async () => {
 });
 `;
 
-/** One file per fixture, so each file's results tell one teardown's story. */
 const LEAKY_FIXTURE_SUITE = `import { test as base, expect } from 'e2e';
 
 const test = base.extend<{ leaky: number }>({
@@ -122,11 +121,15 @@ test('the test after the beforeAll is never charged', async () => {
 });
 `;
 
-/** A body the timeout cut keeps running; the poll it starts later is its own, never the next test's. */
 const TIMED_OUT_SUITE = `import { test, expect } from 'e2e';
 
 test('times out, then polls from its leftover body', { timeout: 300 }, async () => {
   await new Promise((resolve) => setTimeout(resolve, 500));
+  setTimeout(() => expect.soft(1).toBe(2));
+  void (async () => test.setTimeout(100))();
+  void (async () => test.slow())();
+  void (async () => test.fail())();
+  expect.soft(1).toBe(2);
   await expect.poll(() => false, { timeout: 500 }).toBe(true);
 });
 
@@ -333,7 +336,6 @@ test.setup('a cut save leaves the declared session missing', { sessions: ['cut']
 
 const NOT_AWAITED = /returned before expect\.poll\(\.\.\.\)\.toBe\(\.\.\.\) finished; put `await` in front of every expect\.poll, resolves, rejects, and toPass matcher$/;
 
-/** The fake config with a slow capture and a log of every navigation; throws if the helper's engine options moved. */
 const CONFIG = (() => {
   const plain = workerFakeConfigSource(1);
   const options = '{ storage: true }';
@@ -381,7 +383,6 @@ describe('expect.poll not awaited, in a run', () => {
     expect(attempt.error?.message).toMatch(/^the test body /);
     expect(attempt.error?.message).toMatch(NOT_AWAITED);
     expect(attempt.error?.source?.file).toBe('tests/a-body.e2e.ts');
-    // A poll is not a step: nothing is recorded for it.
     expect(attempt.steps).toEqual([]);
     expect(attempt.secondaryErrors).toEqual([]);
   });
@@ -431,6 +432,12 @@ describe('expect.poll not awaited, in a run', () => {
     const attempt = resultByTitle(outcome, 'times out, then polls from its leftover body').attempts[0]!;
     expect(attempt.error?.code).toBe('TEST_TIMEOUT');
     expect(attempt.secondaryErrors).toEqual([]);
+  });
+
+  it('keeps what a timed-out body asserts or marks after its timeout off the test that runs now', () => {
+    const attempt = resultByTitle(outcome, 'runs while the leftover body polls, and is never charged').attempts[0]!;
+    expect(attempt.error).toBeUndefined();
+    expect(attempt.expectedFailure).toBeUndefined();
   });
 
   it('fails the test whose afterEach, beforeEach, or fixture teardown left a poll running', () => {
@@ -516,9 +523,8 @@ describe('expect.poll not awaited, in a run', () => {
     const result = resultByTitle(outcome, title);
     expect(result.status).toBe('skipped');
     expect(result.skip).toEqual({ cause, reason });
-    if (title === 'skips from toPass') {
-      expect(result.attempts[0]?.steps).toMatchObject([{ status: 'cancelled' }]);
-    }
+    const statuses = result.attempts[0]?.steps.map((step) => step.status) ?? [];
+    expect(statuses).toEqual(title === 'skips from toPass' ? ['cancelled'] : []);
   });
 
   it('passes when toPass continues past the original test deadline', () => {

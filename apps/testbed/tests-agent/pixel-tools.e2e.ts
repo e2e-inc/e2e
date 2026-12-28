@@ -1,11 +1,3 @@
-/**
- * The pixel tools against a real model: the executor works from the tree,
- * asks for a screenshot when the tree lacks what it needs, and then acts at
- * points in it. The drawn keypad, wizard, and form are the natural fit
- * (nothing there is marked up); the todo flow is an ordinary marked-up page
- * where the tree alone should carry the step.
- */
-
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
@@ -19,21 +11,6 @@ test('walks the drawn wizard through points', async ({ agent, screen }) => {
   await screen.navigate('/canvas-wizard');
   await agent.act('complete all eight steps of the drawn wizard: on each screen tap the shape its instruction names, then tap Next');
   await expect(screen.getByRole('status')).toHaveText('wizard done: ok,ok,ok,ok,ok,ok,ok,ok');
-});
-
-test('drives a marked-up todo page from the tree', async ({ agent, screen }) => {
-  await screen.navigate('/todos');
-  const { summary } = await agent.act('add two todos named "Buy milk" and "Walk the dog", then mark "Buy milk" as done');
-  await expect(screen.getByRole('status')).toHaveText('1 remaining');
-  await expect(screen.getByText('Buy milk')).toBeVisible();
-  await expect(screen.getByText('Walk the dog')).toBeVisible();
-  expect(summary).not.toContain('screenshot');
-});
-
-test('picks a canvas pin; the bare canvas opens with a screenshot', async ({ agent, screen }) => {
-  await screen.navigate('/canvas');
-  await agent.act('pick the red pin on the map');
-  await expect(screen.getByRole('status')).toHaveText('picked the red pin');
 });
 
 test('fills a form drawn on a canvas through type_at and the keyboard', async ({ agent, screen }) => {

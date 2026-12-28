@@ -69,6 +69,18 @@ reproduce it and, when possible, a screenshot. Compare each finding with
 its evidence before you act on it. For the other exit codes, the JSON
 report, and artifact paths, see the [CLI reference](/reference/cli#e2e-explore).
 
+## Errors the screen hides
+
+While exploring, the agent calls `read_app_log` after submits, saves, and
+data loads so failures behind a calm UI (like a "Saved" toast over an HTTP
+500 or an uncaught exception) become findings with the log line as evidence.
+It reads console errors and warnings, uncaught exceptions, failed requests,
+and HTTP error responses since its last read, skipping `console.log` output
+(which stays in the report). Engines without an app log report that to the
+agent on the first read, and `file:` apps refuse it. See
+[`report.json`](/reference/reporters#report-json) for what each engine
+captures.
+
 ## Check other screen sizes
 
 When the target's engine can resize the viewport (the web engine can), a
@@ -200,7 +212,7 @@ is reachable.
 
 ## Choose the target and agent
 
-Explore uses the targets, app command, models, and agents from
+Explore uses the targets, services, models, and agents from
 `e2e.config.ts`. Select them with `--target <name>` and `--agent <name>`.
 Without `--target`, explore uses the first target.
 
@@ -228,7 +240,7 @@ behaves clearly differently or worse, and then say what changed:
 `;
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: { model: gateway('openai/gpt-6-luna-fast'), context: vocabulary },
     explorer: { model: gateway('openai/gpt-6-luna-fast'), context: `${vocabulary}\n${reviewed}` },
@@ -265,11 +277,11 @@ reports it as a bug only when the test fails.
 
 ### Before you start
 
-- Make sure your app can serve several explorers at once. Either start the
-  app once with `reuseExisting: true` on `app.command`, or use port `0` in
-  the URL so each run gets its own copy. (In CI, e2e ignores
-  `reuseExisting`, so use port `0`.) See
-  [Starting your app](/web#starting-your-app).
+- Make sure your app can serve several explorers at once. A `server()`
+  service without `port` starts one server per explorer, each on its own
+  port. To share one, start it yourself before the explorers, or give the
+  service a fixed `port` and `reuseExisting: true`. (In CI, e2e ignores
+  `reuseExisting`.) See [Starting your app](/web#starting-your-app).
 - On mobile, configure one target per simulator or emulator so each explorer
   has its own device.
 - Each explore session makes model calls and prints its token usage, cost,

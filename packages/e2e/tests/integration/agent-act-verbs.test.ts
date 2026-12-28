@@ -1,33 +1,19 @@
-/**
- * The grammar verbs beyond tap and type: hover (by id and at a point), the
- * tap variants, drag, check, upload, scroll_to, back, and resize_viewport.
- * Each flow is one row: the instruction, the scripted model that answers it,
- * and the check that pins its outcome. The scripted model calls each tool once against the
- * gestures page; under test is the runner half: each verb reaches the engine
- * as its own action, is recorded with a readable summary, an upload is
- * authorized against the project root before anything runs, and a recorded
- * flow of these verbs replays zero-turn from the trace cache on the next run.
- */
-
+import type { ActionTrace } from '@e2e-dev/core/lib/cache/trace';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { imagePointFor, installFakeLoopModel, loopCalls, nodeIdFor, type LoopCall, type LoopToolCall } from '../helpers/fake-loop-model.ts';
 import { createProject, resultByTitle, runExisting, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
 
-/** One agentic flow: what the test asks, how the scripted model answers, and the locator check that decides it. */
 interface Flow {
   readonly title: string;
   readonly instruction: string;
-  /** The test body's check after the step, as source; empty for a flow whose step is expected to fail. */
   readonly check: string;
-  /** Whether the second, cached pass runs this flow and replays it. */
-  readonly replays?: true;
-  /** The tool calls for the turn with `calls` results so far; undefined concludes the step. */
+  readonly verify?: ActionTrace['verify'];
+  readonly liveOnly?: boolean;
   readonly script: (calls: number, call: LoopCall) => readonly LoopToolCall[] | undefined;
   readonly verdict?: 'failed';
 }
 
-/** The center of the hover trigger, which the gestures page pins at CSS (40..240, 40..70). */
 const TRIGGER_CENTER = { x: 140, y: 55 };
 
 const FLOWS: readonly Flow[] = [
@@ -35,7 +21,7 @@ const FLOWS: readonly Flow[] = [
     title: 'hovers the menu trigger and taps what it reveals',
     instruction: 'hover the account menu and redeem the voucher',
     check: `await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('redeemed');`,
-    replays: true,
+    verify: [{ text: 'redeemed', check: 'visible' }],
     script: (calls, call) => {
       if (calls === 0) return [{ toolName: 'hover', input: { target: nodeIdFor(call.prompt, /"Account"/) } }];
       if (calls === 1) return [{ toolName: 'tap', input: { target: nodeIdFor(call.lastToolResult, /button "Redeem"/) } }];
@@ -66,7 +52,7 @@ const FLOWS: readonly Flow[] = [
     title: 'drags the card onto the done column',
     instruction: 'drag the design review card to the done column',
     check: `await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('Design review is done');`,
-    replays: true,
+    verify: [{ text: 'Design review is done', check: 'visible' }],
     script: (calls, call) =>
       calls === 0
         ? [{ toolName: 'drag', input: { target: nodeIdFor(call.prompt, /"Design review"/), to: nodeIdFor(call.prompt, /"Done column"/) } }]
@@ -74,11 +60,11 @@ const FLOWS: readonly Flow[] = [
   },
   {
     title: 'checks the box and leaves a checked box alone',
+    liveOnly: true,
     instruction: 'agree to the terms, then make sure the box stays checked',
     check: `await expect(screen.getByLabel('Agree to terms')).toBeChecked();
   await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('agreed: true');`,
-    replays: true,
-    // The same check twice: the second finds the box already checked and flips nothing.
+    verify: [{ role: 'checkbox', name: 'Agree to terms', check: 'checked' }],
     script: (calls, call) =>
       calls <= 1 ? [{ toolName: 'check', input: { target: nodeIdFor(call.prompt, /checkbox "Agree to terms"/), checked: true } }] : undefined,
   },
@@ -86,7 +72,7 @@ const FLOWS: readonly Flow[] = [
     title: 'checks a radio the pick replaces with its summary',
     instruction: 'pick Express delivery',
     check: `await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('delivery: Express');`,
-    replays: true,
+    verify: [{ text: 'delivery: Express', check: 'visible' }],
     script: (calls, call) =>
       calls === 0 ? [{ toolName: 'check', input: { target: nodeIdFor(call.prompt, /radio "Express"/), checked: true } }] : undefined,
   },
@@ -94,7 +80,7 @@ const FLOWS: readonly Flow[] = [
     title: 'uploads a project file',
     instruction: 'attach the fixture file',
     check: `await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('attached: attachment.txt');`,
-    replays: true,
+    verify: [{ text: 'attached: attachment.txt', check: 'visible' }],
     script: (calls, call) =>
       calls === 0 ? [{ toolName: 'upload', input: { target: nodeIdFor(call.prompt, /"Attachment"/), files: ['fixtures/attachment.txt'] } }] : undefined,
   },
@@ -109,14 +95,14 @@ const FLOWS: readonly Flow[] = [
     title: 'scrolls a listed node into view',
     instruction: 'scroll to the footnote',
     check: `await expect(screen.getByLabel('Footnote state')).toHaveText('in view');`,
-    replays: true,
+    verify: [{ text: 'in view', check: 'visible' }],
     script: (calls, call) => (calls === 0 ? [{ toolName: 'scroll_to', input: { target: nodeIdFor(call.prompt, /"Footnote"/) } }] : undefined),
   },
   {
     title: 'pages a windowed list to a row it has not rendered',
     instruction: 'scroll the ledger to the golden row',
     check: `await expect(screen.getByLabel('Ledger state')).toHaveText('golden in view');`,
-    replays: true,
+    verify: [{ text: 'golden in view', check: 'visible' }],
     script: (calls, call) =>
       calls === 0 ? [{ toolName: 'scroll_to', input: { text: 'Row 24', target: nodeIdFor(call.prompt, /list "Ledger"/) } }] : undefined,
   },
@@ -124,7 +110,7 @@ const FLOWS: readonly Flow[] = [
     title: 'selects one word with a repeated press and sees the selection',
     instruction: 'select the last word of the memo',
     check: `await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('selected: approved');`,
-    replays: true,
+    verify: [{ text: 'selected: approved', check: 'visible' }],
     script: (calls, call) => {
       const memo = nodeIdFor(call.prompt, /textbox "Memo"/);
       if (calls === 0) return [{ toolName: 'tap', input: { target: memo } }];
@@ -135,17 +121,17 @@ const FLOWS: readonly Flow[] = [
   {
     title: 'tabs from the terms checkbox to the memo with one repeated press',
     instruction: 'tab from the terms checkbox to the memo',
-    // Tabbing into a text input selects its contents, which the page's select listener echoes.
     check: `await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('selected: release approved');`,
-    replays: true,
+    verify: [{ text: 'selected: release approved', check: 'visible' }],
     script: (calls, call) =>
       calls === 0 ? [{ toolName: 'press', input: { target: nodeIdFor(call.prompt, /checkbox "Agree to terms"/), key: 'Tab', times: 2 } }] : undefined,
   },
   {
     title: 'opens a page and comes back',
+    liveOnly: true,
     instruction: 'open the about page and come back',
     check: `await expect(screen.getByRole('heading', { name: 'Gestures' })).toBeVisible();`,
-    replays: true,
+    verify: [{ role: 'heading', name: 'Gestures', check: 'visible' }],
     script: (calls, call) => {
       if (calls === 0) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /link "About"/) } }];
       if (calls === 1) return [{ toolName: 'back', input: {} }];
@@ -154,9 +140,10 @@ const FLOWS: readonly Flow[] = [
   },
   {
     title: 'redeems the voucher, then resizes to a phone width',
+    liveOnly: true,
     instruction: 'redeem the voucher and check the page on a phone',
     check: `await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('redeemed');`,
-    replays: true,
+    verify: [{ text: 'redeemed', check: 'visible' }],
     script: (calls, call) => {
       if (calls === 0) return [{ toolName: 'hover', input: { target: nodeIdFor(call.prompt, /"Account"/) } }];
       if (calls === 1) return [{ toolName: 'tap', input: { target: nodeIdFor(call.lastToolResult, /button "Redeem"/) } }];
@@ -177,7 +164,6 @@ const FLOWS: readonly Flow[] = [
   },
 ];
 
-/** The suite source for a set of flows: every test opens the gestures page, runs its instruction, and pins the outcome. */
 function suiteOf(flows: readonly Flow[]): string {
   const tests = flows.map(
     (flow) => `test(${JSON.stringify(flow.title)}, async ({ agent, screen }) => {
@@ -195,26 +181,22 @@ ${tests.join('\n\n')}
 `;
 }
 
-/** The project files beside the suite: one uploadable fixture and one hidden file the policy must refuse. */
 const PROJECT_FILES = {
   'fixtures/attachment.txt': 'attached\n',
   '.env': 'SECRET=never-uploaded\n',
 };
 
-/** The act model: the flow's script for the turn, then a verdict carrying the last result. */
 function actModel(call: LoopCall) {
   const flow = FLOWS.find((candidate) => call.prompt.includes(candidate.instruction));
   const scripted = flow?.script(call.toolResults.length, call);
   if (scripted !== undefined) return scripted;
-  return [{ toolName: 'complete_step', input: { status: flow?.verdict ?? 'passed', summary: call.lastToolResult.slice(0, 1_500) || 'done' } }];
+  return [{ toolName: 'complete_step', input: { status: flow?.verdict ?? 'passed', verify: call.lastToolResult.includes('Rejected:') ? undefined : flow?.verify, summary: call.lastToolResult.slice(0, 1_500) || 'done' } }];
 }
 
-/** A `grep` pattern that selects exactly the test with this title. */
 function exactTitle(title: string): RegExp {
   return new RegExp(`^${title.replace(/[.*+?^$()|[\]\\{}]/g, String.raw`\$&`)}$`);
 }
 
-/** The `agent.act` step of one test in a run. */
 function actStepOf(outcome: RunOutcome, title: string) {
   const step = resultByTitle(outcome, title).attempts.at(-1)!.steps.find((candidate) => candidate.api === 'agent.act');
   if (step === undefined) throw new Error(`no agent.act step in "${title}"`);
@@ -225,7 +207,6 @@ let app: FixtureApp;
 let project: FixtureProject;
 let outcome: RunOutcome;
 
-/** The run options for one pass over the project, recording to and replaying from the trace cache. */
 function cachedRun(model: ReturnType<typeof installFakeLoopModel>) {
   return { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } }, cache: 'read-write' as const } };
 }
@@ -286,7 +267,6 @@ describe('agent.act grammar verbs', () => {
     expect(actions[0]!.detail).toBe('check checkbox "Agree to terms"');
     const [, second, third] = turnsOf('agree to the terms');
     expect(second!.lastToolResult).toMatch(/changed #\S+ status "Gesture state" text="agreed: true"/);
-    // The second check flipped nothing: the listing stood still, and the result says so without blaming the control.
     expect(third!.lastToolResult).toContain('No listed node changed');
     expect(third!.lastToolResult).not.toContain('had no visible effect');
   });
@@ -317,7 +297,6 @@ describe('agent.act grammar verbs', () => {
     expect(step.events.filter((event) => event.kind === 'policy')).toEqual([
       expect.objectContaining({ name: 'upload.path', decision: 'denied', code: 'POLICY_DENIED' }),
     ]);
-    // The refusal reaches the model as the action's failure, led by the attempt and the code, naming the path it refused.
     expect(turnsOf('attach the env file')[1]!.lastToolResult).toMatch(/^upload "\.env" to #\S+ failed: POLICY_DENIED: "\.env" is/);
   });
 
@@ -335,7 +314,6 @@ describe('agent.act grammar verbs', () => {
     const actions = step.events.filter((event) => event.kind === 'engine');
     expect(actions.map((event) => event.name)).toEqual(['scrollUntil']);
     expect(actions[0]!.detail).toMatch(/^scroll down on list "Ledger" until "Row 24" shows \(\d+ screens\)$/);
-    // Several pages of the list, one action of the budget.
     expect(step.metrics!.actionSteps).toBe(1);
     expect(turnsOf('scroll the ledger')[1]!.lastToolResult).toMatch(/^Scrolled down until "Row 24" was in view\./);
     expect(turnsOf('scroll the ledger')[1]!.lastToolResult).toMatch(/Row 24 · Golden/);
@@ -345,7 +323,6 @@ describe('agent.act grammar verbs', () => {
     const title = 'selects one word with a repeated press and sees the selection';
     expect(resultByTitle(outcome, title).status).toBe('passed');
     const actions = engineEvents(title);
-    // The first press addresses the node; the seven after it ride the focus it took.
     expect(actions.map((event) => event.name)).toEqual(['tap', 'press', ...Array.from({ length: 7 }, () => 'pressKey')]);
     expect(actions[1]!.detail).toBe('press "Shift+ArrowLeft" on textbox "Memo"');
     expect(stepOf(title).metrics!.actionSteps).toBe(9);
@@ -397,7 +374,7 @@ describe('agent.act grammar verbs', () => {
 });
 
 describe('agent.act grammar verbs: record then zero-turn replay', () => {
-  const flows = FLOWS.filter((flow) => flow.replays === true);
+  const flows = FLOWS.filter((flow) => flow.verify !== undefined);
   let secondRun: RunOutcome;
   let secondRunModelCalls = 0;
 
@@ -424,12 +401,14 @@ describe('agent.act grammar verbs: record then zero-turn replay', () => {
   it('replays hover, drag, check, upload, and scroll into view without a model call, and runs a round trip that changed nothing live', () => {
     expect(secondRun.exitCode).toBe(0);
     expect(secondRun.results.filter((result) => result.status !== 'skipped').map((result) => result.test.title).toSorted()).toEqual(flows.map((flow) => flow.title).toSorted());
-    // A round trip leaves the screen and the route as it found them: nothing a
-    // replay could check, so it is never recorded and the model runs it again.
-    const roundTrip = actStepOf(secondRun, 'opens a page and comes back');
-    expect(roundTrip.cache).toMatchObject({ mode: 'missed', reason: 'no-entry' });
-    expect(secondRunModelCalls).toBe(roundTrip.metrics!.modelCalls);
-    for (const flow of flows.filter((entry) => entry.title !== 'opens a page and comes back')) {
+    let expectedLiveCalls = 0;
+    for (const flow of flows.filter((entry) => entry.liveOnly)) {
+      const step = actStepOf(secondRun, flow.title);
+      expect(step.cache, flow.title).toMatchObject({ mode: 'missed', reason: 'no-entry' });
+      expectedLiveCalls += step.metrics!.modelCalls;
+    }
+    expect(secondRunModelCalls).toBe(expectedLiveCalls);
+    for (const flow of flows.filter((entry) => !entry.liveOnly)) {
       const step = actStepOf(secondRun, flow.title);
       expect(step.cache, flow.title).toMatchObject({ mode: 'self-finalized' });
       expect(step.metrics!.modelCalls, flow.title).toBe(0);

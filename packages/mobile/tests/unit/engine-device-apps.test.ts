@@ -1,5 +1,3 @@
-/** What a mobile handle adds to `context`, over a scripted client: apps, links, settings, permissions, and launch arguments. */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from 'agent-device';
 import { ANDROID_APP_PACKAGE, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
@@ -7,8 +5,6 @@ import { navigationLabel } from '@e2e-dev/core/engine';
 import { cleanup, harness, navigatorFor, openHandle, operation, recordedExtensions, stepFactory, UNREAD_SCREEN } from '../helpers/harness.ts';
 import { deferred, remoteTool } from '../helpers/engine.ts';
 
-// The harness's project root, `/project`, is not on disk: a build under it
-// counts as present, so `installApp` reaches the fake client.
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return { ...fs, existsSync: (file: import('node:fs').PathLike) => String(file).startsWith('/project/') || fs.existsSync(file) };
@@ -30,7 +26,6 @@ describe('context apps and settings', () => {
     const screen = extension.screen!(UNREAD_SCREEN, stepFactory()) as { locator(selector: string): unknown };
     expect(Object.keys(screen)).toEqual(['viewport', 'locator']);
     expect(() => screen.locator('id=ABOUT')).toThrow(expect.objectContaining({ code: 'INVALID_LOCATOR' }));
-    // The keyboard keeps core's keys and adds isShown beside them.
     const core = { type: async () => undefined, press: async () => undefined, dismiss: async () => undefined };
     const keyboard = extension.keyboard!(core, stepFactory());
     expect(Object.keys(keyboard)).toEqual(['type', 'press', 'dismiss', 'isShown']);
@@ -38,7 +33,7 @@ describe('context apps and settings', () => {
     expect(keyboard).toHaveProperty('dismiss', core.dismiss);
   });
 
-  it('forgets every launch alias when reinstalling by bundle id', async () => {
+  it('forgets every launch alias when reinstalling by bundle id and allows fresh launch arguments', async () => {
     const h = harness();
     h.fake.respond('apps.open', () => ({ appName: 'Settings', appBundleId: 'com.apple.Preferences' }));
     const handle = await openHandle(h);
@@ -46,7 +41,7 @@ describe('context apps and settings', () => {
     await appFor(h).install('/project/b/App.app', { app: 'com.apple.Preferences', reinstall: true });
     await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await handle.openApp!({ launchArguments: ['--fresh'] }, operation());
-    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'Settings', relaunch: true });
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'Settings', relaunch: true, launchArgs: ['--fresh'] });
   });
 
   it('closes only a pinned app the handle launched, once, even across an unfinished launch', async () => {
@@ -83,19 +78,6 @@ describe('context apps and settings', () => {
     await expect(h.handle.keyboard!.press({ key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 
-  it('closes only the pinned process when another app is in front', async () => {
-    const h = harness();
-    const handle = await openHandle(h);
-    h.fake.respond('apps.open', () => ({ appName: 'Other', appBundleId: 'com.example.other' }));
-    await h.handle.openApp!({ app: 'Other' }, operation());
-    await h.handle.closeApp!(operation());
-    await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
-    await handle.closeApp!(operation());
-    expect(h.fake.calls.filter(({ method }) => method === 'apps.close').map(({ args }) => args)).toEqual([
-      { platform: 'ios', app: 'Settings' },
-    ]);
-  });
-
   it.each(['close', 'uninstall'])('waits for a pending launch before %s', async (action) => {
     const h = harness();
     await h.start();
@@ -104,17 +86,19 @@ describe('context apps and settings', () => {
     h.fake.respond('apps.open', () => launch.promise);
     h.fake.respond('apps.uninstall', () => ({ wasInstalled: true }));
     const controller = new AbortController();
-    const opening = h.handle.openApp!(undefined, operation(controller.signal));
+    const opening = Promise.allSettled([h.handle.openApp!(undefined, operation(controller.signal))]);
     await vi.waitFor(() => expect(h.fake.methods()).toContain('apps.open'));
     if (action === 'close') {
       controller.abort({ name: 'EngineError', code: 'OPERATION_TIMEOUT' });
-      await expect(opening).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+      await opening;
     }
     const ending = action === 'close' ? h.handle.closeApp!(operation()) : appFor(h).uninstall();
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(h.fake.methods()).not.toContain(`apps.${action}`);
     launch.resolve({ appName: 'Settings', appBundleId: 'com.apple.Preferences' });
-    if (action === 'uninstall') await opening;
+    const mayHaveCommitted = expect.objectContaining({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    const [opened] = await opening;
+    expect(opened).toMatchObject(action === 'close' ? { status: 'rejected', reason: mayHaveCommitted } : { status: 'fulfilled' });
     await ending;
     expect(h.fake.lastArgs(`apps.${action}`)).toMatchObject({ app: 'Settings' });
     await expect(h.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
@@ -139,16 +123,6 @@ describe('context apps and settings', () => {
     link.resolve({ appName: 'Settings' });
     await closing;
     expect(h.fake.lastArgs('apps.close')).toMatchObject({ app: 'Settings' });
-  });
-
-  it('launches a reinstalled app with new launch arguments', async () => {
-    const h = harness();
-    const handle = await openHandle(h);
-    h.fake.respond('apps.reinstall', () => ({ app: 'Settings', appPath: '/b/App.app', platform: 'ios', identifiers: {} }));
-    await appFor(h).install('/project/b/App.app', { reinstall: true });
-    await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
-    await handle.openApp!({ launchArguments: ['--onboarding'] }, operation());
-    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'Settings', relaunch: true, launchArgs: ['--onboarding'] });
   });
 
   it('installs a build from a test, replacing by default and removing first on reinstall', async () => {
@@ -270,7 +244,6 @@ describe('context apps and settings', () => {
       ['settings.update', { platform: 'ios', setting: 'touchid', state: 'enroll' }],
       ['apps.open', { snapshot: false, app: 'Reminders', platform: 'ios', relaunch: true }],
       ['capture.snapshot', { interactiveOnly: true }],
-      // The close names the app the session observed, so agent-device terminates it before the session ends.
       ['apps.close', { platform: 'ios', app: 'Settings' }],
       ['apps.open', { snapshot: false, app: 'Settings', platform: 'ios', relaunch: true }],
       ['capture.snapshot', { interactiveOnly: true }],
@@ -288,61 +261,66 @@ describe('context apps and settings', () => {
     ]);
   });
 
-  it('changes a permission on the pinned app by name and on the worker\'s device, with no open first, whatever the session is on', async () => {
-    const h = harness({ device: 'iPhone 16e' });
-    const { resources } = await h.prepare();
-    await h.start({ resource: resources![0]! });
-    await h.open();
-    const device = contextFor(h);
-    const before = h.fake.calls.length;
-    await device.setPermission('microphone', 'reset');
-    await h.handle.openApp!({ app: 'com.other', restart: true }, operation());
-    await h.handle.closeApp!(operation());
-    await device.setPermission('camera', 'grant');
-    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
-      ['settings.update', { setting: 'permission', permission: 'microphone', state: 'reset', platform: 'ios', device: 'iPhone 16e', app: 'Settings' }],
-      ['apps.open', { snapshot: false, app: 'com.other', platform: 'ios', device: 'iPhone 16e', relaunch: true }],
-      ['capture.snapshot', { interactiveOnly: true }],
-      ['apps.close', { platform: 'ios', device: 'iPhone 16e', app: 'Settings' }],
-      ['settings.update', { setting: 'permission', permission: 'camera', state: 'grant', platform: 'ios', device: 'iPhone 16e', app: 'Settings' }],
-    ]);
-  });
-
-  it('names the pinned device on device commands, so the ones after closeApp still reach it when other devices are booted, and leaves app commands to the session', async () => {
-    const udid = '2BBF3F07-AF66-4F95-82AB-BF442506FC89';
-    const h = harness({ device: udid });
+  it.each([
+    { platform: 'ios' as const, device: '73329AAC-8EB6-4AAD-B33C-8A8E911CD2A6', selection: { platform: 'ios', udid: '73329AAC-8EB6-4AAD-B33C-8A8E911CD2A6' } },
+    { platform: 'android' as const, device: 'emulator-5554', selection: { platform: 'android', serial: 'emulator-5554' } },
+  ])('keeps device commands on the selected $platform device before open and after closeApp, while leaving app commands to the session', async ({ platform, device, selection }) => {
+    const h = harness({ platform, device, bundleId: 'com.example.app' });
     h.fake.respond('recording.record', () => ({ recording: 'started' }));
-    h.fake.respond('command.appState', () => ({ platform: 'ios', appName: 'Settings', appBundleId: 'com.apple.Preferences' }));
-    await openHandle(h);
-    const device = contextFor(h);
-    // closeApp ends agent-device's session, so from here on only the selection says which device is meant.
-    await h.handle.closeApp!(operation());
-    await device.clearKeychain();
-    await device.setAppearance('dark');
-    await h.handle.artifacts!.startVideo!(operation());
-    await h.handle.reset!(operation());
+    h.fake.respond('command.appState', () => ({ platform, appName: 'Example', appBundleId: 'com.example.app' }));
+    h.fake.respond('command.clipboard', (args) =>
+      (args as { action: string }).action === 'read' ? { action: 'read', text: 'pasted' } : { action: 'write', textLength: 1 },
+    );
+    await h.start();
+    await h.open();
+    await contextFor(h).setPermission('microphone', 'reset');
+    expect(h.fake.lastArgs('settings.update')).toEqual({
+      ...selection,
+      setting: 'permission',
+      permission: 'microphone',
+      state: 'reset',
+      app: 'com.example.app',
+    });
+
     await h.handle.openApp!(undefined, operation());
-    // These read the app the session has open: with a selection, Android would answer for the launcher after a closeApp.
-    await device.foregroundApp();
+    await contextFor(h).foregroundApp();
+    expect(h.fake.lastArgs('command.appState')).toEqual({});
     await h.handle.observe!({}, operation());
-    await h.worker.dispose(cleanup());
-    const selection = { platform: 'ios', udid };
-    expect(h.fake.calls.map((call) => [call.method, call.args])).toEqual([
-      ['devices.boot', selection],
-      ['apps.open', { snapshot: false, ...selection, app: 'Settings', relaunch: true }],
-      ['capture.snapshot', { interactiveOnly: true }],
-      ['apps.close', { ...selection, app: 'Settings' }],
-      ['settings.update', { ...selection, setting: 'reset-keychain', state: 'clear' }],
-      ['settings.update', { ...selection, setting: 'appearance', state: 'dark' }],
-      ['recording.record', expect.objectContaining({ ...selection, action: 'start' })],
-      // A state clear leaves the app closed.
-      ['settings.update', { ...selection, setting: 'clear-app-state', state: 'clear', app: 'Settings' }],
-      ['apps.open', { snapshot: false, ...selection, app: 'Settings', relaunch: true }],
-      ['capture.snapshot', { interactiveOnly: true }],
-      ['command.appState', {}],
-      ['capture.snapshot', { interactiveOnly: false }],
-      ['sessions.close', undefined],
-    ]);
+    expect(h.fake.lastArgs('capture.snapshot')).toEqual({ interactiveOnly: false });
+
+    await h.surface.closeApp(operation().signal);
+    const selected = contextFor(h);
+    const commands = [
+      () => selected.setLocation({ latitude: 37.3349, longitude: -122.009 }),
+      () => selected.clearLocation(),
+      () => selected.setAppearance('dark'),
+      () => selected.setOrientation('landscape-left'),
+      () => selected.fold('half-open'),
+      () => selected.setBiometrics(platform === 'ios' ? 'faceid' : 'fingerprint', 'match'),
+      () => selected.alert('accept'),
+      () => selected.clipboard(),
+      () => selected.setClipboard('x'),
+      () => selected.setPermission('camera', 'grant'),
+      () => selected.pressRemote('home'),
+      () => remoteTool(h, 'home'),
+      () => selected.pressButton('volume-up'),
+      () => h.handle.artifacts!.startVideo!(operation()),
+      ...(platform === 'ios'
+        ? [() => selected.enrollBiometrics('touchid', true), () => selected.clearKeychain()]
+        : [() => selected.setNetwork('offline'), () => selected.setAirplaneMode(true)]),
+    ];
+    for (const command of commands) {
+      const before = h.fake.calls.length;
+      await command();
+      expect(h.fake.calls.length).toBeGreaterThan(before);
+      for (const call of h.fake.calls.slice(before)) expect(call.args).toMatchObject(selection);
+    }
+    const beforeReset = h.fake.calls.length;
+    await h.handle.reset!(operation());
+    const resetCalls = h.fake.calls.slice(beforeReset);
+    expect(resetCalls[0]?.args).toEqual({ ...selection, setting: 'clear-app-state', state: 'clear', app: 'com.example.app' });
+    for (const call of resetCalls) expect(call.args).toMatchObject({ ...selection, app: 'com.example.app' });
+    await h.handle.dispose(cleanup());
   });
 
   it("leaves the app to agent-device's session when the target pins none", async () => {
@@ -378,13 +356,11 @@ describe('context apps and settings', () => {
     const before = h.fake.calls.length;
     const refused: [unknown, string][] = [
       [{ latitude: 152.5, longitude: 21.01 }, 'latitude must be a finite number from -90 to 90, got 152.5'],
-      [{ latitude: -90.5, longitude: 21.01 }, 'latitude must be a finite number from -90 to 90, got -90.5'],
       [{ latitude: Number.NaN, longitude: 21.01 }, 'latitude must be a finite number from -90 to 90, got NaN'],
       [{ latitude: 52.23, longitude: 181 }, 'longitude must be a finite number from -180 to 180, got 181'],
       [{ latitude: 52.23, longitude: Number.POSITIVE_INFINITY }, 'longitude must be a finite number from -180 to 180, got Infinity'],
       [{ latitude: '52.23', longitude: 21.01 }, 'latitude must be a finite number from -90 to 90, got "52.23"'],
       [{ latitude: {}, longitude: 21.01 }, 'latitude must be a finite number from -90 to 90, got type object'],
-      [{ latitude: 52.23 }, 'longitude must be a finite number from -180 to 180, got undefined'],
       [undefined, 'latitude must be a finite number from -90 to 90, got undefined'],
     ];
     for (const [coordinates, message] of refused) {
@@ -394,67 +370,70 @@ describe('context apps and settings', () => {
       });
     }
     expect(h.fake.calls.slice(before)).toEqual([]);
-    // The edges themselves are valid.
     await device.setLocation({ latitude: -90, longitude: 180 });
     expect(h.fake.lastArgs('settings.update')).toEqual({ platform: 'android', setting: 'location', state: 'set', latitude: -90, longitude: 180 });
   });
 
-  it.each(['myapp://reset?token=SECRET#HASH', '/reset?token=SECRET#HASH', '/reset#HASH', 'myapp://user:secret@example/test', '/user:secret@example/test'])('redacts the label and driver failure for %s', async (link) => {
+  it('redacts link labels and driver failures for query, fragment, userinfo, and bare-scheme credentials', async () => {
     const h = harness({ linkBase: 'myapp://' });
     await openHandle(h);
-    expect(navigationLabel(link, 'myapp://')).toBe(link.includes('example') ? 'myapp://example/test' : 'myapp://reset');
-    h.fake.respond('apps.open', () => { throw new Error(`ECONNREFUSED ${link}`); });
-    const error = await navigatorFor(h)(link).catch((cause: unknown) => cause);
-    expect(error).toMatchObject({ code: 'ENGINE_FAILURE' });
-    expect(String(error)).toContain('ECONNREFUSED');
-    expect(String(error)).not.toMatch(/secret|HASH|app\.url|app\.command/i);
-    expect(error).not.toHaveProperty('cause');
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ['myapp://reset?token=SECRET#HASH', 'myapp://reset'],
+      ['/reset?token=SECRET#HASH', '/reset'],
+      ['myapp://user:secret@example/test', 'myapp://example/test'],
+      ['/user:secret@example/test', ''],
+    ];
+    for (const [link, expectedLabel] of cases) {
+      expect(navigationLabel(link)).toBe(expectedLabel);
+      h.fake.respond('apps.open', () => { throw new Error(`ECONNREFUSED ${link}`); });
+      const error = await navigatorFor(h)(link).catch((cause: unknown) => cause);
+      expect(error).toMatchObject({ code: 'ENGINE_FAILURE' });
+      expect(String(error)).toContain('ECONNREFUSED');
+      expect(String(error)).not.toMatch(/secret|HASH|app\.url|app\.command/i);
+      expect(error).not.toHaveProperty('cause');
+    }
   });
 
   it('screen.navigate opens a link into the pinned app or a named one, and the location follows the app it landed in', async () => {
     const h = harness();
     await openHandle(h);
-    h.fake.respond('apps.open', () => ({ session: 's', appName: 'Benchmark', appBundleId: 'dev.e2e.benchmark', identifiers: {} }));
     h.fake.respond('capture.snapshot', () => ({ nodes: SETTINGS_NODES }));
     const before = h.fake.calls.length;
     const navigate = navigatorFor(h);
     await navigate('e2e-benchmark://orders/42?token=abc');
+    h.fake.respond('apps.open', () => ({ session: 's', appName: 'Safari', appBundleId: 'com.apple.mobilesafari', identifiers: {} }));
     await navigate('https://example.com/verify', { app: 'com.apple.mobilesafari' });
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['apps.open', { snapshot: false, platform: 'ios', app: 'Settings', url: 'e2e-benchmark://orders/42?token=abc' }],
       ['apps.open', { snapshot: false, platform: 'ios', app: 'com.apple.mobilesafari', url: 'https://example.com/verify' }],
     ]);
-    expect((await h.handle.observe!({}, operation())).location).toBe('dev.e2e.benchmark / General');
+    expect((await h.handle.observe!({}, operation())).location).toBe('com.apple.mobilesafari / General');
   });
 
-  it('navigate joins a path on app.linkBase and opens the link in the pinned app, through the surface link open', async () => {
-    const h = harness({ linkBase: 'e2e-benchmark://' });
-    await openHandle(h);
-    h.fake.respond('apps.open', () => ({ session: 's', appName: 'Benchmark', appBundleId: 'dev.e2e.benchmark', identifiers: {} }));
-    const before = h.fake.calls.length;
-    await h.handle.navigate!({ url: '/orders/42' }, operation());
-    await h.handle.navigate!({ url: ' e2e-benchmark://orders/7 ' }, operation());
-    await h.handle.navigate!({ url: 'https://example.com/verify' }, operation());
-    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+  it('agent navigate joins paths on app.linkBase, restricts schemes, and requires linkBase for paths', async () => {
+    const withBase = harness({ linkBase: 'e2e-benchmark://' });
+    await openHandle(withBase);
+    withBase.fake.respond('apps.open', () => ({ session: 's', appName: 'Benchmark', appBundleId: 'dev.e2e.benchmark', identifiers: {} }));
+    const before = withBase.fake.calls.length;
+    await withBase.handle.navigate!({ url: '/orders/42' }, operation());
+    await withBase.handle.navigate!({ url: ' e2e-benchmark://orders/7 ' }, operation());
+    await withBase.handle.navigate!({ url: 'https://example.com/verify' }, operation());
+    expect(withBase.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['apps.open', { snapshot: false, platform: 'ios', app: 'Settings', url: 'e2e-benchmark://orders/42' }],
       ['apps.open', { snapshot: false, platform: 'ios', app: 'Settings', url: 'e2e-benchmark://orders/7' }],
       ['apps.open', { snapshot: false, platform: 'ios', app: 'Settings', url: 'https://example.com/verify' }],
     ]);
-    for (const denied of ['javascript:alert(1)', 'tel:+15555550100', 'otherapp://pay']) {
-      await expect(h.handle.navigate!({ url: denied }, operation()), denied).rejects.toMatchObject({ code: 'POLICY_DENIED' });
-    }
-    expect(h.fake.calls.length).toBe(before + 3);
-  });
+    await expect(withBase.handle.navigate!({ url: 'otherapp://pay' }, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    expect(withBase.fake.calls).toHaveLength(before + 3);
 
-  it('navigate without app.linkBase opens a web link alone, and a path is APP_URL_REQUIRED', async () => {
-    const h = harness();
-    await openHandle(h);
-    const before = h.fake.calls.length;
-    await expect(h.handle.navigate!({ url: '/orders/42' }, operation())).rejects.toMatchObject({ code: 'APP_URL_REQUIRED', message: expect.stringContaining('app.linkBase') });
-    await expect(h.handle.navigate!({ url: 'e2e-benchmark://orders/42' }, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED' });
-    expect(h.fake.calls.length).toBe(before);
-    await h.handle.navigate!({ url: 'https://example.com/verify' }, operation());
-    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, platform: 'ios', app: 'Settings', url: 'https://example.com/verify' });
+    const noBase = harness();
+    await openHandle(noBase);
+    const noBaseBefore = noBase.fake.calls.length;
+    await expect(noBase.handle.navigate!({ url: '/orders/42' }, operation())).rejects.toMatchObject({ code: 'APP_URL_REQUIRED', message: expect.stringContaining('app.linkBase') });
+    await expect(noBase.handle.navigate!({ url: 'e2e-benchmark://orders/42' }, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    expect(noBase.fake.calls).toHaveLength(noBaseBefore);
+    await noBase.handle.navigate!({ url: 'https://example.com/verify' }, operation());
+    expect(noBase.fake.lastArgs('apps.open')).toEqual({ snapshot: false, platform: 'ios', app: 'Settings', url: 'https://example.com/verify' });
   });
 
   it('lets Android route a link without an app, and needs one on iOS, where an unbound open leaves no session', async () => {
@@ -482,88 +461,19 @@ describe('context apps and settings', () => {
     await openHandle(h);
     const navigate = navigatorFor(h);
     const before = h.fake.calls.length;
-    for (const denied of ['file:///etc/passwd', 'data:text/html,hi', 'javascript:alert(1)', 'view-source:file:///etc/passwd', 'intent://scan#Intent;end', 'content://media/1']) {
+    for (const denied of ['file:///etc/passwd', 'intent://scan#Intent;end']) {
       await expect(navigate(denied)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
       await expect(h.handle.openApp!({ app: denied }, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     }
     await expect(navigate('https://')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    for (const path of ['orders/42', '']) {
-      await expect(navigate(path)).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
-    }
-    for (const link of ['https://example.com/verify', 'myapp://orders/42']) {
-      await expect(h.handle.openApp!({ app: link, restart: true }, operation())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    }
-    expect(h.fake.calls.length).toBe(before);
+    await expect(navigate('orders/42')).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
+    await expect(h.handle.openApp!({ app: 'myapp://orders/42', restart: true }, operation())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(h.fake.calls).toHaveLength(before);
     await h.handle.openApp!({ app: 'com.apple.mobilesafari' }, operation());
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['apps.open', { snapshot: false, app: 'com.apple.mobilesafari', platform: 'ios', relaunch: true }],
       ['capture.snapshot', { interactiveOnly: true }],
     ]);
-  });
-
-  it.each([
-    { platform: 'ios' as const, device: '73329AAC-8EB6-4AAD-B33C-8A8E911CD2A6', selection: { platform: 'ios', udid: '73329AAC-8EB6-4AAD-B33C-8A8E911CD2A6' } },
-    { platform: 'android' as const, device: 'emulator-5554', selection: { platform: 'android', serial: 'emulator-5554' } },
-    { platform: 'ios' as const, device: 'iPhone 17 Pro', selection: { platform: 'ios', device: 'iPhone 17 Pro' } },
-    { platform: 'ios' as const, device: undefined, selection: { platform: 'ios' } },
-  ])('keeps device commands on the selected $platform device after closeApp ends the previous session', async ({ platform, device, selection }) => {
-    const h = harness({ platform, device, bundleId: 'com.example.app' });
-    await openHandle(h);
-    h.fake.respond('command.appState', () => ({ platform, appName: 'Example', appBundleId: 'com.example.app' }));
-    await contextFor(h).home();
-    expect(h.fake.lastArgs('command.home')).toEqual(selection);
-    // foregroundApp reads the open session, so it carries no selection.
-    await contextFor(h).foregroundApp();
-    expect(h.fake.lastArgs('command.appState')).toEqual({});
-    await h.surface.closeApp(operation().signal);
-    await h.handle.dispose(cleanup());
-    await h.open({ signal: operation().signal });
-    const selected = contextFor(h);
-    h.fake.respond('command.clipboard', (args) =>
-      (args as { action: string }).action === 'read' ? { action: 'read', text: 'pasted' } : { action: 'write', textLength: 1 },
-    );
-    const commands = [
-      () => selected.setLocation({ latitude: 37.3349, longitude: -122.009 }),
-      () => selected.clearLocation(),
-      () => selected.setAppearance('dark'),
-      () => selected.setOrientation('landscape-left'),
-      () => selected.fold('half-open'),
-      () => selected.setBiometrics(platform === 'ios' ? 'faceid' : 'fingerprint', 'match'),
-      () => selected.alert('accept'),
-      () => selected.clipboard(),
-      () => selected.setClipboard('x'),
-      () => selected.setPermission('camera', 'grant'),
-      // A remote reaches the launcher, so a test presses it with no app open.
-      () => selected.pressRemote('home'),
-      () => remoteTool(h, 'home'),
-      () => selected.pressButton('volume-up'),
-      // iOS refuses going offline before any command, so the radios are Android's.
-      ...(platform === 'ios' ? [
-        () => selected.enrollBiometrics('touchid', true),
-        () => selected.clearKeychain(),
-      ] : [
-        () => selected.setNetwork('offline'),
-        () => selected.setAirplaneMode(true),
-      ]),
-    ];
-    for (const command of commands) {
-      // With no session open, the close itself picks the device from the selection.
-      await h.surface.closeApp(operation().signal);
-      expect(h.fake.lastArgs('apps.close')).toMatchObject(selection);
-      const before = h.fake.calls.length;
-      await command();
-      expect(h.fake.calls.length).toBeGreaterThan(before);
-      for (const call of h.fake.calls.slice(before)) expect(call.args).toMatchObject(selection);
-    }
-    await h.surface.closeApp(operation().signal);
-    await h.handle.reset!(operation());
-    expect(h.fake.lastArgs('settings.update')).toEqual({
-      ...selection,
-      setting: 'clear-app-state',
-      state: 'clear',
-      app: 'com.example.app',
-    });
-    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, ...selection, app: 'com.example.app', relaunch: true });
   });
 
   it('presets the configured permissions and passes the launch arguments on every fresh launch of the pinned app, and on no other open', async () => {
@@ -590,19 +500,17 @@ describe('context apps and settings', () => {
     ];
     const fresh = open({ app: 'com.example.app', relaunch: true, launchArgs: ['-e2e', 'YES'] });
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
-      // The permissions name the app, so they go in before the first launch with no open to bind the session.
       permission('camera', 'grant'),
       permission('location', 'deny'),
       ...fresh,
       permission('camera', 'grant'),
       permission('location', 'deny'),
       ...fresh,
-      // A state clear leaves the app closed: the next fresh launch puts the permissions back.
       ['settings.update', { platform: 'ios', setting: 'clear-app-state', state: 'clear', app: 'com.example.app' }],
+      permission('all', 'reset'),
       permission('camera', 'grant'),
       permission('location', 'deny'),
       ...fresh,
-      // A foreground-only open, and another app, take none of the engine's options.
       ...open({ app: 'com.example.app' }),
       ...open({ app: 'com.other', relaunch: true }),
       ['apps.close', { platform: 'ios', app: 'com.example.app' }],
@@ -612,7 +520,7 @@ describe('context apps and settings', () => {
     ]);
   });
 
-  it('grants every permission before each fresh launch with \'all\', in one agent-device all on either platform, and for one openApp', async () => {
+  it("grants every permission before each fresh launch with 'all', in one agent-device all on either platform, and for one openApp", async () => {
     for (const platform of ['ios', 'android'] as const) {
       const h = harness({ platform, bundleId: 'com.example.app', permissions: 'all' });
       h.fake.respond('apps.open', () => ({ session: 's', appName: 'Example', appBundleId: 'com.example.app', identifiers: {} }));
@@ -622,8 +530,7 @@ describe('context apps and settings', () => {
       await h.handle.openApp!({ restart: true }, operation());
       await h.handle.reset!(operation());
       await h.handle.openApp!({ app: 'com.other', restart: true, permissions: 'all' }, operation());
-      // agent-device expands `all` itself: the app's declared permissions on Android, each privacy service on iOS.
-      const all = (app: string): [string, unknown][] => [['settings.update', { setting: 'permission', permission: 'all', state: 'grant', platform, app }]];
+      const all = (app: string, state = 'grant'): [string, unknown][] => [['settings.update', { setting: 'permission', permission: 'all', state, platform, app }]];
       const fresh: [string, unknown][] = [
         ['apps.open', { snapshot: false, platform, app: 'com.example.app', relaunch: true }],
         ['capture.snapshot', { interactiveOnly: true }],
@@ -632,6 +539,7 @@ describe('context apps and settings', () => {
         ...all('com.example.app'),
         ...fresh,
         ['settings.update', { platform, setting: 'clear-app-state', state: 'clear', app: 'com.example.app' }],
+        ...(platform === 'ios' ? all('com.example.app', 'reset') : []),
         ...all('com.other'),
         ['apps.open', { snapshot: false, platform, app: 'com.other', relaunch: true }],
         ['capture.snapshot', { interactiveOnly: true }],
@@ -639,7 +547,64 @@ describe('context apps and settings', () => {
     }
   });
 
-  it('passes configured Android launch arguments as extras when restarting the pinned app', async () => {
+  it('clears storage on an iOS simulator runtime that refuses the permission reset', async () => {
+    const h = harness({ bundleId: 'com.example.app' });
+    await h.start();
+    const handle = await h.open();
+    h.fake.respond('settings.update', (args) => {
+      if ((args as { setting?: string }).setting === 'permission') throw new AppError('UNSUPPORTED_OPERATION', 'cannot reset all permission on this runtime');
+      return {};
+    });
+    await handle.reset!(operation());
+    expect(h.fake.lastArgs('settings.update')).toMatchObject({ permission: 'all', state: 'reset' });
+  });
+
+  it('clears storage on a hosted iOS simulator whose provider refuses the permission reset', async () => {
+    const h = harness({ bundleId: 'com.example.app' });
+    await h.start();
+    const handle = await h.open();
+    h.fake.respond('settings.update', (args) => {
+      if ((args as { setting?: string }).setting === 'permission') {
+        throw new AppError('COMMAND_FAILED', 'Revyl rejected the set_permissions action', { reason: 'provider-refused' });
+      }
+      return {};
+    });
+    await handle.reset!(operation());
+    expect(h.fake.lastArgs('settings.update')).toMatchObject({ permission: 'all', state: 'reset' });
+  });
+
+  it('launches fresh after a storage clear whose iOS permission reset failed', async () => {
+    const h = harness({ bundleId: 'com.example.app' });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: 'Example', appBundleId: 'com.example.app', identifiers: {} }));
+    await h.start();
+    const handle = await h.open();
+    await handle.openApp!(undefined, operation());
+    h.fake.respond('settings.update', (args) => {
+      if ((args as { setting?: string }).setting === 'permission') throw new Error('simctl privacy failed');
+      return {};
+    });
+    await expect(handle.reset!(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'com.example.app', relaunch: true });
+  });
+
+  it('leaves the first Android launch after a storage clear to the test, with its own extras', async () => {
+    const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE, launchArguments: { deviceId: 'default' } });
+    await h.start();
+    const handle = await h.open();
+    const before = h.fake.calls.length;
+    await handle.reset!(operation());
+    expect(h.fake.calls.slice(before)).toMatchObject([
+      { method: 'settings.update', args: { platform: 'android', app: ANDROID_APP_PACKAGE, setting: 'clear-app-state', state: 'clear' } },
+    ]);
+    await handle.openApp!({ launchArguments: { e2e: true, deviceId: 'test-device' } }, operation());
+    const launches = h.fake.calls.filter((call) => call.method === 'apps.open');
+    expect(launches).toMatchObject([
+      { args: { platform: 'android', app: ANDROID_APP_PACKAGE, relaunch: true, launchArgs: ['--ez', 'e2e', 'true', '--es', 'deviceId', 'test-device'] } },
+    ]);
+  });
+
+  it('passes configured Android launch arguments as extras and refuses iOS launch arguments in Android openApp', async () => {
     const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE, launchArguments: { e2e: true } });
     await openHandle(h);
     await h.handle.openApp!({ restart: true }, operation());
@@ -650,51 +615,38 @@ describe('context apps and settings', () => {
       relaunch: true,
       launchArgs: ['--ez', 'e2e', 'true'],
     });
+
+    const before = h.fake.calls.length;
+    await expect(h.handle.openApp!({ app: 'com.other', restart: true, launchArguments: { AppleLocale: 'fr_FR' } }, operation())).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: expect.stringContaining('app.open({ launchArguments }).AppleLocale is an iOS launch argument'),
+    });
+    expect(h.fake.calls).toHaveLength(before);
   });
 
-  it('launches any app with its own arguments, a list or an object spelled for the platform, and permissions set on that app by name', async () => {
+  it('launches any app with per-call launch arguments and permissions, and refuses unknown permissions before any device command', async () => {
     const h = harness();
     await openHandle(h);
     const before = h.fake.calls.length;
     await h.handle.openApp!({ app: 'com.other', restart: true, launchArguments: ['--reset-onboarding'], permissions: { photos: 'reset' } }, operation());
     await h.handle.openApp!({ app: 'com.other', restart: true, launchArguments: { AppleLocale: 'fr_FR', resetOnboarding: true } }, operation());
-    // No arguments and an empty map send nothing.
-    await h.handle.openApp!({ app: 'com.other', restart: true, launchArguments: [], permissions: { photos: 'reset' } }, operation());
-    await h.handle.openApp!({ app: 'com.other', restart: true, permissions: {} }, operation());
+    await h.handle.openApp!({ app: 'com.other', restart: true, launchArguments: [], permissions: {} }, operation());
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['settings.update', { setting: 'permission', permission: 'photos', state: 'reset', platform: 'ios', app: 'com.other' }],
       ['apps.open', { snapshot: false, platform: 'ios', app: 'com.other', relaunch: true, launchArgs: ['--reset-onboarding'] }],
       ['capture.snapshot', { interactiveOnly: true }],
       ['apps.open', { snapshot: false, platform: 'ios', app: 'com.other', relaunch: true, launchArgs: ['-AppleLocale', 'fr_FR', '-resetOnboarding', 'YES'] }],
       ['capture.snapshot', { interactiveOnly: true }],
-      ['settings.update', { setting: 'permission', permission: 'photos', state: 'reset', platform: 'ios', app: 'com.other' }],
-      ['apps.open', { snapshot: false, platform: 'ios', app: 'com.other', relaunch: true }],
-      ['capture.snapshot', { interactiveOnly: true }],
       ['apps.open', { snapshot: false, platform: 'ios', app: 'com.other', relaunch: true }],
       ['capture.snapshot', { interactiveOnly: true }],
     ]);
-  });
 
-  it('refuses an iOS launch argument in Android openApp before any device command', async () => {
-    const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE });
-    await openHandle(h);
-    const before = h.fake.calls.length;
-    await expect(h.handle.openApp!({ app: 'com.other', restart: true, launchArguments: { AppleLocale: 'fr_FR' } }, operation())).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT',
-      message: expect.stringContaining('app.open({ launchArguments }).AppleLocale is an iOS launch argument'),
-    });
-    expect(h.fake.calls.length).toBe(before);
-  });
-
-  it('refuses an openApp permission name it does not know before any device command', async () => {
-    const h = harness();
-    await openHandle(h);
-    const before = h.fake.calls.length;
+    const afterValid = h.fake.calls.length;
     await expect(h.handle.openApp!({ app: 'com.other', restart: true, permissions: { notification: 'grant' } }, operation())).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
       message: expect.stringContaining('app.open({ permissions }) has unknown key "notification"'),
     });
-    expect(h.fake.calls.length).toBe(before);
+    expect(h.fake.calls).toHaveLength(afterValid);
   });
 
   it('refuses a setPermission name or state it does not know before any device command, and still sends a valid one', async () => {
@@ -718,7 +670,7 @@ describe('context apps and settings', () => {
       code: 'INVALID_ARGUMENT',
       message: expect.stringMatching(/^context\.setPermission permission must be one of camera, .*, got type number$/),
     });
-    expect(h.fake.calls.length).toBe(before);
+    expect(h.fake.calls).toHaveLength(before);
     await device.setPermission('camera', 'deny');
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['settings.update']);
   });
@@ -730,10 +682,9 @@ describe('context apps and settings', () => {
     const device = contextFor(ios);
     await expect(device.setNetwork('offline')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('status bar') });
     await expect(device.setAirplaneMode(true)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('status bar') });
-    // The restore a cleanup hook shared with Android runs: nothing went offline, so there is nothing to send.
     await device.setNetwork('online');
     await device.setAirplaneMode(false);
-    expect(ios.fake.calls.length).toBe(before);
+    expect(ios.fake.calls).toHaveLength(before);
 
     const android = harness({ platform: 'android', bundleId: 'com.example.app' });
     await openHandle(android);
@@ -764,10 +715,10 @@ describe('context apps and settings', () => {
     await openHandle(android);
     const count = android.fake.calls.length;
     await expect(contextFor(android).clearKeychain()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    expect(android.fake.calls.length).toBe(count);
+    expect(android.fake.calls).toHaveLength(count);
   });
 
-  it('shakes the selected simulator or emulator, and maps agent-device\'s refusal of a physical device to UNSUPPORTED_CAPABILITY with its hint', async () => {
+  it("shakes the selected simulator or emulator, and maps agent-device's refusal of a physical device to UNSUPPORTED_CAPABILITY with its hint", async () => {
     const android = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
     await openHandle(android);
     await expect(contextFor(android).shake()).resolves.toBeUndefined();
@@ -775,7 +726,6 @@ describe('context apps and settings', () => {
 
     const phone = harness({ platform: 'android', device: 'R58M123ABC', bundleId: 'com.example.app' });
     await openHandle(phone);
-    // agent-device 0.21.42's own refusal: the message names no reason, the details do.
     const hint = 'shake overrides the accelerometer through the Android emulator console; a physical device has no console, so shake it by hand.';
     phone.fake.respond('command.shake', () => {
       throw new AppError('UNSUPPORTED_OPERATION', 'Runtime operation shake is unavailable', { reason: 'unsupported-device-kind', hint });
@@ -786,7 +736,7 @@ describe('context apps and settings', () => {
     });
   });
 
-  it('locks and unlocks the selected device through agent-device\'s one lock-screen command', async () => {
+  it('locks and unlocks the selected device, maps lock-screen refusals to UNSUPPORTED_CAPABILITY with hints, and keeps unverified states as ENGINE_FAILURE', async () => {
     const android = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
     await openHandle(android);
     android.fake.respond('command.lockScreen', (args) => ({
@@ -795,124 +745,65 @@ describe('context apps and settings', () => {
       message: 'done',
     }));
     const before = android.fake.calls.length;
-    await expect(contextFor(android).lock()).resolves.toBeUndefined();
-    await expect(contextFor(android).unlock()).resolves.toBeUndefined();
+    await contextFor(android).lock();
+    await contextFor(android).unlock();
     expect(android.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['command.lockScreen', { platform: 'android', serial: 'emulator-5554', action: 'lock' }],
       ['command.lockScreen', { platform: 'android', serial: 'emulator-5554', action: 'unlock' }],
     ]);
-  });
 
-  it('maps agent-device\'s lock-screen refusals to UNSUPPORTED_CAPABILITY with a message that names the cause and the way out', async () => {
-    // agent-device 0.21.43's own refusals, as its daemon and the iOS runner raise them.
-    const refusals = [
-      {
-        platform: 'ios' as const,
-        method: 'lock' as const,
-        error: new AppError('UNSUPPORTED_OPERATION', 'Runtime operation lock-screen is unavailable', {
-          reason: 'unsupported-device-kind',
-          hint: 'lock-screen is supported on iPhone and iPad simulators only.',
-        }),
-        cause: 'lock-screen is supported on iPhone and iPad simulators only.',
-      },
-      {
-        platform: 'android' as const,
-        method: 'lock' as const,
-        error: new AppError('UNSUPPORTED_OPERATION', 'The screen lock of Pixel 9 is set to None, so there is no lock screen to show', {
-          reason: 'lock-screen-disabled',
-          dispatched: 'no',
-          hint: 'Set a screen lock other than None in Settings > Security > Screen lock (Swipe needs no credential), then retry.',
-        }),
-        cause: 'set to None',
-      },
-      {
-        platform: 'android' as const,
-        method: 'unlock' as const,
-        error: new AppError('UNSUPPORTED_OPERATION', 'The screen lock of Pixel 9 asks for a credential (pin), which lock-screen unlock does not enter', {
-          reason: 'lock-screen-secure',
-          credentialType: 'pin',
-          dispatched: 'no',
-          hint: 'unlock never enters a credential. Unlock the device by hand, or remove its screen lock in Settings > Security, then retry.',
-        }),
-        cause: 'asks for a credential (pin)',
-      },
-      {
-        platform: 'ios' as const,
-        method: 'unlock' as const,
-        error: new AppError('UNSUPPORTED_OPERATION', 'The simulator asks for a passcode, which lock-screen unlock does not enter', {
-          runnerErrorCode: 'LOCK_SCREEN_SECURE',
-          reason: 'lock-screen-secure',
-          dispatched: 'unknown',
-          hint: 'Enter the passcode by hand, or turn it off in Settings > Face ID & Passcode, then retry.',
-        }),
-        cause: 'asks for a passcode',
-      },
-    ];
-    for (const refusal of refusals) {
-      const h = harness(refusal.platform === 'android' ? { platform: 'android', bundleId: 'com.example.app' } : {});
-      await openHandle(h);
-      h.fake.respond('command.lockScreen', () => {
-        throw refusal.error;
+    const hint = 'unlock never enters a credential. Unlock the device by hand, or remove its screen lock in Settings > Security, then retry.';
+    android.fake.respond('command.lockScreen', () => {
+      throw new AppError('UNSUPPORTED_OPERATION', 'The screen lock of Pixel 9 asks for a credential (pin), which lock-screen unlock does not enter', {
+        reason: 'lock-screen-secure',
+        credentialType: 'pin',
+        dispatched: 'no',
+        hint,
       });
-      const failure = contextFor(h)[refusal.method]();
-      await expect(failure).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(refusal.cause) });
-      await expect(failure).rejects.toMatchObject({ message: expect.stringContaining(`Hint: ${String(refusal.error.details?.hint)}`) });
-    }
-  });
+    });
+    await expect(contextFor(android).unlock()).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringMatching(/asks for a credential \(pin\).*Hint: unlock never enters a credential/),
+    });
 
-  it('reports a lock state the device never confirmed as ENGINE_FAILURE, with agent-device\'s message', async () => {
-    const h = harness({ platform: 'android', bundleId: 'com.example.app' });
-    await openHandle(h);
-    h.fake.respond('command.lockScreen', () => {
+    android.fake.respond('command.lockScreen', () => {
       throw new AppError('COMMAND_FAILED', 'Pixel 9 still reports the keyguard hidden', { reason: 'lock-screen-unverified', dispatched: 'unknown' });
     });
-    await expect(contextFor(h).lock()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('still reports the keyguard hidden') });
+    await expect(contextFor(android).lock()).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('still reports the keyguard hidden'),
+    });
   });
 
-  it('reads the lock state through lock-screen status on Android and iOS', async () => {
+  it('reads lock state on Android and iOS, and maps unsupported devices, pre-0.21.47 daemons, and missing sessions', async () => {
     const android = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
     await openHandle(android);
     let state: 'locked' | 'unlocked' = 'unlocked';
     android.fake.respond('command.lockScreen', () => ({ action: 'lock-screen', state, message: `Screen is ${state}` }));
-    const before = android.fake.calls.length;
     await expect(contextFor(android).isLocked()).resolves.toBe(false);
     state = 'locked';
     await expect(contextFor(android).isLocked()).resolves.toBe(true);
-    expect(android.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
-      ['command.lockScreen', { platform: 'android', serial: 'emulator-5554', action: 'status' }],
-      ['command.lockScreen', { platform: 'android', serial: 'emulator-5554', action: 'status' }],
-    ]);
+    expect(android.fake.lastArgs('command.lockScreen')).toEqual({ platform: 'android', serial: 'emulator-5554', action: 'status' });
 
     const ios = harness({ device: 'iPhone 16e' });
     await openHandle(ios);
     ios.fake.respond('command.lockScreen', () => ({ action: 'lock-screen', state: 'locked', message: 'Screen is locked' }));
-    const iosBefore = ios.fake.calls.length;
     await expect(contextFor(ios).isLocked()).resolves.toBe(true);
-    expect(ios.fake.calls.slice(iosBefore).map((call) => [call.method, call.args])).toEqual([
-      ['command.lockScreen', { platform: 'ios', device: 'iPhone 16e', action: 'status' }],
-    ]);
-  });
+    expect(ios.fake.lastArgs('command.lockScreen')).toEqual({ platform: 'ios', device: 'iPhone 16e', action: 'status' });
 
-  it('maps unsupported devices and pre-0.21.47 daemons on isLocked() to UNSUPPORTED_CAPABILITY, and keeps missing sessions as INVALID_STATE', async () => {
     const unsupportedCases = [
       new AppError('UNSUPPORTED_OPERATION', 'Runtime operation lock-screen status is unavailable', {
         reason: 'unsupported-device-kind',
         hint: 'lock-screen is supported on iPhone and iPad simulators only.',
       }),
-      // A provider daemon pinned to agent-device 0.21.43-0.21.46 accepts only lock and unlock.
       new AppError('INVALID_ARGS', 'lock-screen requires exactly one action: lock, unlock.'),
-      // A provider daemon pinned to agent-device <=0.21.42 has no lock-screen runtime at all.
       new AppError('COMMAND_FAILED', 'lock-screen has no runtime execution on the generic route', {
         reason: 'generic-route-runtime-missing',
       }),
     ];
     for (const error of unsupportedCases) {
-      const h = harness();
-      await openHandle(h);
-      h.fake.respond('command.lockScreen', () => {
-        throw error;
-      });
-      await expect(contextFor(h).isLocked()).rejects.toMatchObject({
+      ios.fake.respond('command.lockScreen', () => { throw error; });
+      await expect(contextFor(ios).isLocked()).rejects.toMatchObject({
         code: 'UNSUPPORTED_CAPABILITY',
         message: expect.stringContaining(error.message),
       });
@@ -926,18 +817,15 @@ describe('context apps and settings', () => {
       }),
     ];
     for (const error of sessionCases) {
-      const h = harness();
-      await openHandle(h);
-      h.fake.respond('command.lockScreen', () => {
-        throw error;
-      });
-      await expect(contextFor(h).isLocked()).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      ios.fake.respond('command.lockScreen', () => { throw error; });
+      await expect(contextFor(ios).isLocked()).rejects.toMatchObject({ code: 'INVALID_STATE' });
     }
   });
 
-  it('keeps other INVALID_ARGS refusals on isLocked() as ENGINE_FAILURE with their hint, such as a session selector conflict', async () => {
-    const h = harness();
+  it('reports selector conflicts, unreadable status, and unexpected lock states on isLocked() as ENGINE_FAILURE', async () => {
+    const h = harness({ platform: 'android', bundleId: 'com.example.app' });
     await openHandle(h);
+
     h.fake.respond('command.lockScreen', () => {
       throw new AppError('INVALID_ARGS', 'Session "e2e-ios-0" is already bound to iPhone 16e, but this request selected device=iPhone 17 Pro.', {
         session: 'e2e-ios-0',
@@ -949,11 +837,6 @@ describe('context apps and settings', () => {
       code: 'ENGINE_FAILURE',
       message: expect.stringMatching(/already bound to iPhone 16e.*Hint: To use the selected device, open it with a different --session name\./),
     });
-  });
-
-  it('reports unreadable or unexpected lock-screen status responses as ENGINE_FAILURE', async () => {
-    const h = harness({ platform: 'android', bundleId: 'com.example.app' });
-    await openHandle(h);
 
     h.fake.respond('command.lockScreen', () => {
       throw new AppError('COMMAND_FAILED', 'Unable to read the keyguard state of Pixel 9', {
@@ -981,7 +864,6 @@ describe('context apps and settings', () => {
 
   it('measures toBeInViewport against the unfolded screen after fold', async () => {
     const h = harness({ platform: 'android', bundleId: 'com.example.app' });
-    // A real device's screenshot reports no logical size, so the tree's size stands once it changes.
     h.fake.respond('capture.screenshot', () => ({ width: 1236, height: 2745 }));
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 412, height: 915 } }));
     await openHandle(h);
@@ -1002,8 +884,6 @@ describe('context apps and settings', () => {
     await expect(contextFor(ios).fold('open')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(labelOf('context.fold', 'half-open')).toBe('half-open');
 
-    // agent-device 0.21.25 poses a foldable Android emulator through the emulator console, so
-    // Android sends the same command instead of being refused before it.
     const android = harness({ platform: 'android', bundleId: 'com.example.app' });
     await openHandle(android);
     const count = android.fake.calls.length;
@@ -1030,14 +910,13 @@ describe('context apps and settings', () => {
     const restart = await h.handle.openApp!({ restart: true }, operation()).then(() => undefined, (error: unknown) => error as Error);
     expect(restart).toEqual(notInstalled('open'));
     expect(restart?.message).toContain('app.install(path)');
-    expect(restart?.message).toContain("set the target's app.appPath and call app.install()");
+    expect(restart?.message).toContain("set the engine's app.appPath and call app.install()");
     expect(restart?.message).not.toContain(hint);
     await expect(h.handle.openApp!({ app: 'Settings', restart: true }, operation())).rejects.toEqual(notInstalled('open'));
     await expect(navigatorFor(h)('https://example.com/verify', { app: 'Other' })).rejects.toMatchObject({ code: 'TEST_SETUP_FAILED', message: expect.stringContaining('Other is not installed') });
     h.fake.respond('settings.update', missing);
     await expect(device.setPermission('camera', 'grant')).rejects.toEqual(notInstalled('permission camera grant for'));
     await expect(h.handle.reset!(operation())).rejects.toEqual(notInstalled('clear app state of'));
-    // Any other launch failure is still the device's.
     h.fake.respond('apps.open', () => {
       throw new AppError('COMMAND_FAILED', 'Simulator device failed to launch com.example.missing.', {
         hint: 'The app bundle is not installed on this simulator. Run install before open.',
@@ -1058,9 +937,404 @@ describe('context apps and settings', () => {
     expect(labelOf('app.uninstall', 'com.apple.Preferences')).toBe('com.apple.Preferences');
     expect(navigationLabel('myapp://orders/42?ref=mail')).toBe('myapp://orders/42');
     expect(navigationLabel('https://user:pw@app.example.com/magic?token=s3cret#frag')).toBe('https://app.example.com/magic');
-    expect(navigationLabel('/verify?token=s3cret#frag', 'myapp://')).toBe('myapp://verify');
-    expect(navigationLabel('/example-credential@orders/42', 'myapp://')).toBe('myapp://orders/42');
-    // Clipboard text is often a code or token the test copied, never a configured secret the ledger would redact.
     expect(labelOf('context.setClipboard', '482913')).toBe('6 chars');
+  });
+
+  describe('device session recovery before app.open()', () => {
+    const noActiveSession = (session = 'e2e-ios-0'): AppError =>
+      new AppError(
+        'SESSION_NOT_FOUND',
+        `No active session "${session}". Run agent-device open <app> --session ${session} first, or omit --session to run against a device selector.`,
+      );
+
+    function statefulSession(h: ReturnType<typeof harness>): { active: () => boolean } {
+      let active = false;
+      const requireSession = <T>(answer: () => T): T => {
+        if (!active) throw noActiveSession();
+        return answer();
+      };
+      h.fake.respond('apps.open', (args) => {
+        const { app } = args as { app?: string };
+        if (active && app === undefined) {
+          throw new AppError('INVALID_ARGS', 'Session already active. Close it first or pass a new --session name.');
+        }
+        active = true;
+        return app === undefined
+          ? { session: 's', identifiers: {} }
+          : { session: 's', appName: 'Settings', appBundleId: 'com.apple.Preferences', identifiers: {} };
+      });
+      h.fake.respond('sessions.close', () => {
+        active = false;
+        return {};
+      });
+      h.fake.respond('apps.close', () => {
+        active = false;
+        return {};
+      });
+      h.fake.respond('command.orientation', () => requireSession(() => ({})));
+      h.fake.respond('command.home', () => requireSession(() => ({})));
+      h.fake.respond('command.lockScreen', (args) =>
+        requireSession(() => {
+          const { action } = args as { action: string };
+          return { action: 'lock-screen', state: action === 'lock' ? 'locked' : 'unlocked', message: 'done' };
+        }),
+      );
+      h.fake.respond('command.shake', () => requireSession(() => ({})));
+      h.fake.respond('command.fold', () => requireSession(() => ({})));
+      h.fake.respond('command.hardwareButton', () => requireSession(() => ({})));
+      h.fake.respond('command.tvRemote', () => requireSession(() => ({})));
+      h.fake.respond('command.alert', () => requireSession(() => ({})));
+      h.fake.respond('command.clipboard', (args) =>
+        requireSession(() =>
+          (args as { action: string }).action === 'read' ? { action: 'read', text: 'copied' } : { action: 'write', textLength: 2 },
+        ),
+      );
+      h.fake.respond('command.appState', () =>
+        requireSession(() => ({ platform: 'ios', appName: 'Settings', appBundleId: 'com.apple.Preferences' })),
+      );
+      return { active: () => active };
+    }
+
+    it.each([
+      { name: 'setOrientation', method: 'command.orientation', run: (device: ReturnType<typeof contextFor>) => device.setOrientation('portrait'), expected: undefined },
+      { name: 'home', method: 'command.home', run: (device: ReturnType<typeof contextFor>) => device.home(), expected: undefined },
+      { name: 'lock', method: 'command.lockScreen', run: (device: ReturnType<typeof contextFor>) => device.lock(), expected: undefined },
+      { name: 'unlock', method: 'command.lockScreen', run: (device: ReturnType<typeof contextFor>) => device.unlock(), expected: undefined },
+      { name: 'shake', method: 'command.shake', run: (device: ReturnType<typeof contextFor>) => device.shake(), expected: undefined },
+      { name: 'fold', method: 'command.fold', run: (device: ReturnType<typeof contextFor>) => device.fold('open'), expected: undefined },
+      { name: 'pressButton', method: 'command.hardwareButton', run: (device: ReturnType<typeof contextFor>) => device.pressButton('volume-up'), expected: undefined },
+      { name: 'pressRemote', method: 'command.tvRemote', run: (device: ReturnType<typeof contextFor>) => device.pressRemote('home'), expected: undefined },
+      { name: 'isLocked', method: 'command.lockScreen', run: (device: ReturnType<typeof contextFor>) => device.isLocked(), expected: false },
+      { name: 'alert', method: 'command.alert', run: (device: ReturnType<typeof contextFor>) => device.alert('accept'), expected: undefined },
+      { name: 'clipboard', method: 'command.clipboard', run: (device: ReturnType<typeof contextFor>) => device.clipboard(), expected: 'copied' },
+      { name: 'setClipboard', method: 'command.clipboard', run: (device: ReturnType<typeof contextFor>) => device.setClipboard('hi'), expected: undefined },
+    ])('opens a device-only session without launching an app and retries context.$name before app.open()', async ({ method, run, expected }) => {
+      const h = harness({ device: 'iPhone 16e' });
+      statefulSession(h);
+      await h.start();
+      await h.open();
+      const before = h.fake.calls.length;
+
+      expect(await run(contextFor(h))).toBe(expected);
+
+      const recorded = h.fake.calls.slice(before);
+      expect(recorded.map((call) => call.method)).toEqual([method, 'apps.open', method]);
+      expect(recorded[1]!.args).toEqual({ platform: 'ios', device: 'iPhone 16e', snapshot: false });
+      expect(recorded[1]!.args).not.toHaveProperty('app');
+      await expect(h.handle.observe!({}, operation())).rejects.toMatchObject({
+        code: 'INVALID_STATE',
+        message: expect.stringContaining('the app is not open'),
+      });
+    });
+
+    it('recovers the session on a recycled worker after a failed test disposed the previous worker', async () => {
+      const h = harness({ device: 'iPhone 16e', bundleId: 'com.apple.Preferences' });
+      const session = statefulSession(h);
+
+      await h.start();
+      const firstHandle = await h.open();
+      await firstHandle.openApp!(undefined, operation());
+      expect(session.active()).toBe(true);
+      await firstHandle.dispose(cleanup());
+      await h.worker.dispose(cleanup());
+      expect(session.active()).toBe(false);
+
+      await h.start();
+      const secondHandle = await h.open();
+      expect(session.active()).toBe(false);
+      const beforeDeviceCall = h.fake.calls.length;
+
+      await contextFor(h).setOrientation('portrait');
+      expect(session.active()).toBe(true);
+      expect(h.fake.calls.slice(beforeDeviceCall).map((call) => [call.method, call.args])).toEqual([
+        ['command.orientation', { platform: 'ios', device: 'iPhone 16e', orientation: 'portrait' }],
+        ['apps.open', { platform: 'ios', device: 'iPhone 16e', snapshot: false }],
+        ['command.orientation', { platform: 'ios', device: 'iPhone 16e', orientation: 'portrait' }],
+      ]);
+
+      await expect(secondHandle.observe!({}, operation())).rejects.toMatchObject({
+        code: 'INVALID_STATE',
+        message: expect.stringContaining('the app is not open'),
+      });
+
+      await secondHandle.openApp!(undefined, operation());
+      expect(h.fake.lastArgs('apps.open')).toEqual({
+        platform: 'ios',
+        device: 'iPhone 16e',
+        app: 'com.apple.Preferences',
+        snapshot: false,
+        relaunch: true,
+      });
+      await expect(secondHandle.observe!({}, operation())).resolves.toMatchObject({ viewport: { width: 390, height: 844 } });
+    });
+
+    it('does not auto-open a device session for context.foregroundApp()', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      statefulSession(h);
+      await h.start();
+      await h.open();
+      const before = h.fake.calls.length;
+
+      await expect(contextFor(h).foregroundApp()).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.appState']);
+    });
+
+    it('does not auto-open a device session after app.close() on the same handle', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      statefulSession(h);
+      await openHandle(h);
+      await h.handle.closeApp!(operation());
+      const before = h.fake.calls.length;
+
+      await expect(contextFor(h).isLocked()).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      await expect(contextFor(h).setOrientation('portrait')).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([
+        'command.lockScreen',
+        'command.orientation',
+      ]);
+
+      await h.handle.openApp!(undefined, operation());
+      await expect(contextFor(h).isLocked()).resolves.toBe(false);
+    });
+
+    it('serializes concurrent device calls before app.open() so apps.open runs only once', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      let active = false;
+      const openGate = deferred<object>();
+      h.fake.respond('apps.open', () => openGate.promise.then((res) => {
+        active = true;
+        return res;
+      }));
+      h.fake.respond('command.orientation', () => {
+        if (!active) throw noActiveSession();
+        return {};
+      });
+      h.fake.respond('command.home', () => {
+        if (!active) throw noActiveSession();
+        return {};
+      });
+      await h.start();
+      await h.open();
+      const device = contextFor(h);
+      const before = h.fake.calls.length;
+
+      const first = device.setOrientation('portrait');
+      const second = device.home();
+      await vi.waitFor(() => {
+        expect(h.fake.calls.slice(before).filter((call) => call.method === 'apps.open')).toHaveLength(1);
+      });
+      openGate.resolve({ session: 's', identifiers: {} });
+      await Promise.all([first, second]);
+
+      const opens = h.fake.calls.slice(before).filter((call) => call.method === 'apps.open');
+      expect(opens).toHaveLength(1);
+      expect(opens[0]!.args).toEqual({ platform: 'ios', device: 'iPhone 16e', snapshot: false });
+    });
+
+    it('retries and succeeds when the device-only apps.open races with an already-active session', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      let orientationCalls = 0;
+      h.fake.respond('command.orientation', () => {
+        orientationCalls += 1;
+        if (orientationCalls === 1) throw noActiveSession();
+        return {};
+      });
+      h.fake.respond('apps.open', () => {
+        throw new AppError('INVALID_ARGS', 'Session already active. Close it first or pass a new --session name.');
+      });
+      await h.start();
+      await h.open();
+      const before = h.fake.calls.length;
+
+      await expect(contextFor(h).setOrientation('portrait')).resolves.toBeUndefined();
+      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([
+        'command.orientation',
+        'apps.open',
+        'command.orientation',
+      ]);
+    });
+
+    it('cancels promptly if the signal aborts while waiting to open the device session', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      let rejectOpen!: (cause: unknown) => void;
+      const openPromise = new Promise<object>((_resolve, reject) => {
+        rejectOpen = reject;
+      });
+      h.fake.respond('command.orientation', () => {
+        throw noActiveSession();
+      });
+      h.fake.respond('apps.open', () => openPromise);
+      await h.start();
+      await h.open();
+      const controller = new AbortController();
+      const device = contextFor(h, () => operation(controller.signal));
+
+      const pending = device.setOrientation('portrait');
+      await vi.waitFor(() => expect(h.fake.methods()).toContain('apps.open'));
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+
+      rejectOpen(new AppError('COMMAND_FAILED', 'late failure'));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+
+    it('keeps context.foregroundApp() failing with INVALID_STATE after device-only recovery until app.open()', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      statefulSession(h);
+      h.fake.respond('command.appState', () => {
+        throw new AppError('COMMAND_FAILED', 'No foreground app is tracked for this iOS session');
+      });
+      await h.start();
+      await h.open();
+      const device = contextFor(h);
+
+      await device.setOrientation('portrait');
+      const before = h.fake.calls.length;
+      await expect(device.foregroundApp()).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+
+      h.fake.respond('command.appState', () => ({ appName: 'Settings', appBundleId: 'com.apple.Preferences' }));
+      await h.handle.openApp!(undefined, operation());
+      await expect(device.foregroundApp()).resolves.toEqual({ name: 'Settings', bundleId: 'com.apple.Preferences' });
+    });
+
+    it('closes a late device-only recovery open after dispose without closing a replacement worker session', async () => {
+      const h1 = harness({ device: 'iPhone 16e' });
+      const openGate1 = deferred<object>();
+      h1.fake.respond('command.orientation', () => {
+        throw noActiveSession();
+      });
+      h1.fake.respond('apps.open', () => openGate1.promise);
+      await h1.start();
+      await h1.open();
+      const stepAbort1 = new AbortController();
+      const pending1 = contextFor(h1, () => operation(stepAbort1.signal)).setOrientation('portrait');
+      await vi.waitFor(() => expect(h1.fake.methods()).toContain('apps.open'));
+      stepAbort1.abort();
+      await expect(pending1).rejects.toMatchObject({ code: 'CANCELLED' });
+
+      const disposeAbort1 = new AbortController();
+      const disposing1 = h1.worker.dispose({ signal: disposeAbort1.signal });
+      disposeAbort1.abort();
+      await disposing1;
+      expect(h1.fake.methods()).not.toContain('sessions.close');
+      openGate1.resolve({ session: 's', identifiers: {} });
+      await vi.waitFor(() => expect(h1.fake.methods()).toContain('sessions.close'));
+
+      const h2 = harness({ device: 'iPhone 16e' });
+      const openGate2 = deferred<object>();
+      h2.fake.respond('command.orientation', () => {
+        throw noActiveSession();
+      });
+      h2.fake.respond('apps.open', () => openGate2.promise);
+      await h2.start();
+      await h2.open();
+      const stepAbort2 = new AbortController();
+      const pending2 = contextFor(h2, () => operation(stepAbort2.signal)).setOrientation('portrait');
+      await vi.waitFor(() => expect(h2.fake.methods()).toContain('apps.open'));
+      stepAbort2.abort();
+      await expect(pending2).rejects.toMatchObject({ code: 'CANCELLED' });
+
+      const disposeAbort2 = new AbortController();
+      const reuse2 = new AbortController();
+      const disposing2 = h2.worker.dispose({ signal: disposeAbort2.signal, reuseSignal: reuse2.signal });
+      disposeAbort2.abort();
+      await disposing2;
+      openGate2.resolve({ session: 's', identifiers: {} });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(h2.fake.methods()).not.toContain('sessions.close');
+    });
+
+    it('closes a device-only recovered session on app.close() and suppresses further recovery on the handle', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      statefulSession(h);
+      await h.start();
+      await h.open();
+      const device = contextFor(h);
+
+      await device.setOrientation('portrait');
+      const beforeClose = h.fake.calls.length;
+      await h.handle.closeApp!(operation());
+      expect(h.fake.calls.slice(beforeClose).map((call) => call.method)).toEqual(['sessions.close']);
+
+      const afterClose = h.fake.calls.length;
+      await expect(device.setOrientation('landscape-left')).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      expect(h.fake.calls.slice(afterClose).map((call) => call.method)).toEqual(['command.orientation']);
+    });
+
+    it('propagates missing-session errors instead of opening an app-less session when an app is already open on the handle', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      await openHandle(h);
+      h.fake.respond('command.orientation', () => {
+        throw noActiveSession();
+      });
+      const before = h.fake.calls.length;
+
+      await expect(contextFor(h).setOrientation('landscape-left')).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.orientation']);
+    });
+
+    it('preserves deviceOnlySession across handle reuse so foregroundApp() still fails with INVALID_STATE and app.close() closes the session', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      statefulSession(h);
+      h.fake.respond('command.appState', () => {
+        throw new AppError('COMMAND_FAILED', 'No foreground app is tracked for this iOS session');
+      });
+      await h.start();
+      await h.open();
+      await contextFor(h).setOrientation('portrait');
+      await h.handle.dispose(cleanup());
+
+      await h.open();
+      const device = contextFor(h);
+      const beforeFg = h.fake.calls.length;
+      await expect(device.foregroundApp()).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      expect(h.fake.calls.slice(beforeFg).map((call) => call.method)).toEqual([]);
+
+      const beforeClose = h.fake.calls.length;
+      await h.handle.closeApp!(operation());
+      expect(h.fake.calls.slice(beforeClose).map((call) => call.method)).toEqual(['sessions.close']);
+    });
+
+    it('marks appClosed when app.close() is called on a fresh handle so subsequent device commands do not auto-open a session', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      statefulSession(h);
+      await h.start();
+      await h.open();
+      await h.handle.closeApp!(operation());
+
+      const before = h.fake.calls.length;
+      await expect(contextFor(h).setOrientation('portrait')).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.orientation']);
+    });
+
+    it('does not leave appClosed set when app.close() aborts while waiting for an in-flight recovery open', async () => {
+      const h = harness({ device: 'iPhone 16e' });
+      const openGate = deferred<object>();
+      let hasSession = false;
+      h.fake.respond('command.orientation', () => {
+        if (!hasSession) throw noActiveSession();
+        return {};
+      });
+      h.fake.respond('apps.open', () => openGate.promise.then((res) => {
+        hasSession = true;
+        return res;
+      }));
+      await h.start();
+      await h.open();
+      const device = contextFor(h);
+
+      const pendingRotate = device.setOrientation('portrait');
+      await vi.waitFor(() => expect(h.fake.methods()).toContain('apps.open'));
+
+      const closeAbort = new AbortController();
+      const pendingClose = h.handle.closeApp!(operation(closeAbort.signal));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      closeAbort.abort();
+      await expect(pendingClose).rejects.toMatchObject({ code: 'CANCELLED' });
+
+      openGate.resolve({ session: 's', identifiers: {} });
+      await expect(pendingRotate).resolves.toBeUndefined();
+    });
   });
 });

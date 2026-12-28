@@ -1,13 +1,3 @@
-/**
- * One open handle of the Chromium engine, over the DevTools protocol alone:
- * its browser context, the tabs in it (the attempt's own, and the ones the
- * app opens), and every engine operation and extension member on them.
- * An isolated handle owns a browser context it creates on the worker's
- * browser (or its own dedicated one); a persistent handle rides the default
- * context of a remote browser provisioned for it, reconnecting once before
- * the next operation when the transport drops.
- */
-
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -15,6 +5,7 @@ import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import {
   callAborted,
+  ConfigurationError,
   Deadline,
   EngineError,
   FIRST_SCREEN,
@@ -51,6 +42,7 @@ import {
 } from '@e2e-dev/core/engine';
 import type { AppOpenOptions } from '@e2e-dev/core';
 import type { BrowserMembers } from '../browser.ts';
+import { BROWSER_TITLES, type BrowserName } from '../browser-connection.ts';
 import type { ClockCall } from '../clock.ts';
 import { DialogRouter } from '../dialogs.ts';
 import type { WebExtension } from '../fixtures.ts';
@@ -58,9 +50,9 @@ import type { WebMedia } from '../media.ts';
 import { withConnectionBudget, withOperationDeadline, type ConnectionBudget, type OperationBound } from '../operation-budget.ts';
 import { contextSettings, isPersistent, persistentContextLimit, type WebLaunchOptions } from '../options.ts';
 import { navigationEvent, urlResolver } from '../page-members.ts';
-import { grantedPermissions, grantPermissions } from '../permissions.ts';
+import { grantedPermissions, grantPermissions, requireConnectedPermissions } from '../permissions.ts';
 import { RefIds } from '../refs.ts';
-import { routePatternsEqual, toRoutePattern } from '../route-pattern.ts';
+import { RouteLimit, routePatternsEqual, toRoutePattern } from '../route-pattern.ts';
 import { ProviderVideo } from '../provider-video.ts';
 import type { BrowserLease } from '../provider.ts';
 import { parseStorageState, serializeStorageState, type StorageSnapshot } from '../storage-state.ts';
@@ -70,45 +62,42 @@ import { NO_PAGE_OPEN, type OpenPage } from '../tab-target.ts';
 import type { WebSettings } from '../worker.ts';
 import { dispatchTypeText, performAtPoint, performOnNode, pressKey, WEB_ACTIONS, WEB_POINTER_ACTIONS } from './actions.ts';
 import { CdpPageLogTracker, installCdpAppLog } from './app-log.ts';
+import { CdpNetworkTrace } from './network-trace.ts';
+import { CdpRequestFeed } from './request-tracker.ts';
+import { RequestTrackerHub } from '../request-tracker.ts';
 import { createChromiumBrowser } from './browser.ts';
 import { captureScreenshot } from './capture.ts';
 import { HeldInput } from './cdp/input.ts';
 import type { Session } from './cdp/connection.ts';
-import { CdpDownloadManager } from './downloads.ts';
-import { isNavigationRaceError, translateCdpError, translateReadError } from './errors.ts';
+import { CdpDownloadManager, downloadCancelSignal } from './downloads.ts';
+import { isDisconnectedError, isNavigationRaceError, isTabClosedError, translateCdpError, translateReadError } from './errors.ts';
 import type { LaunchedChromium } from './launch.ts';
 import { locate } from './locate.ts';
 import { CdpNetworkManager } from './network.ts';
-import { CdpPage, clockScript, type ChildSessionInfo } from './page.ts';
+import { CdpPage, clockScript, NavigationError, userAgentOverride, type ChildSessionInfo } from './page.ts';
 import { chromiumScreenHooks } from './page-members.ts';
 import { CdpRefRegistry, measureCdpViewportIntersection, observePage, type ReadSettings } from './read.ts';
-import { attachPersistentChromium, type CdpPersistentIdentity } from './recovery.ts';
+import { attachPersistentChromium, recoveryFailed, verifyRecoveredPage, type CdpPersistentIdentity } from './recovery.ts';
 import { chromiumScreensOf } from './screens.ts';
 import { exportStorageState, importStorageState } from './storage.ts';
 import { releaseTarget, TargetRouter } from './targets.ts';
+import { UploadStaging } from './uploads.ts';
 import { VideoRecorder } from './video.ts';
 import { ChromiumConnection } from './shared-browser.ts';
 import type { ChromiumPersistentBinding, ChromiumWorker } from './worker.ts';
 
-/** The most a handle that failed to open waits to close what it opened. */
 const OPEN_CLEANUP_MS = 30_000;
 
-/** The most one step of `dispose` waits when its cleanup signal never aborts. */
 const CLOSE_FALLBACK_MS = 60_000;
 
-/** How long a page the engine created may take to attach. */
 const ATTACH_TIMEOUT_MS = 10_000;
 
-/** How long the screen an action left may take for the trace before the step goes without one. */
 const TRACE_SCREEN_TIMEOUT_MS = 1_000;
 
-/** How long the page may take to report its user agent before the facts name the browser alone. */
 const ENVIRONMENT_TIMEOUT_MS = 1_000;
 
-/** The budget a handle's connection gets to open. */
 const CONNECTION_TIMEOUT_MS = 60_000;
 
-/** Chromium's permission types for the names `app.permissions` grants, as Playwright maps them. */
 const PERMISSION_TYPES: Readonly<Record<string, Protocol.Browser.PermissionType>> = {
   'geolocation': 'geolocation',
   'midi': 'midi',
@@ -126,68 +115,67 @@ const PERMISSION_TYPES: Readonly<Record<string, Protocol.Browser.PermissionType>
   'midi-sysex': 'midiSysex',
   'storage-access': 'storageAccess',
   'local-fonts': 'localFonts',
-  'local-network-access': 'localNetworkAccess' as Protocol.Browser.PermissionType,
+  'local-network-access': 'localNetworkAccess',
   'screen-wake-lock': 'wakeLockScreen',
+  'persistent-storage': 'durableStorage',
 };
 
-/**
- * One tab of the handle: the attempt's own page, one the app opened, or one
- * a test opened. The object outlives a CDP reconnect, which hands it the
- * page of the same target on the new connection.
- */
+const NEWER_PERMISSION_TYPES: Readonly<Record<string, readonly Protocol.Browser.PermissionType[]>> = {
+  'local-network-access': ['localNetwork', 'loopbackNetwork'],
+};
+
 export interface ChromiumTab {
   page: CdpPage;
-  /** The tab it was opened from, when one of the handle's opened it. */
   readonly opener: ChromiumTab | undefined;
-  /** When the tab was last shown, in the handle's order; 0 for never. */
   shownAt: number;
-  /** The nodes located and observed on this tab, which a call on another tab never resolves. */
   readonly refs: CdpRefRegistry;
-  /** Whether the tab was observed since the last CDP recovery. */
   observed: boolean;
-  /** Settles when the latest observation of the tab in line has finished; never rejects. */
   observing: Promise<void>;
-  /** A navigation created this tab but has not yet succeeded. */
   needsNavigation: boolean;
 }
 
-/** One route a test registered, kept so a context that replaces the current one takes it too. */
 interface StoredRoute {
   readonly pattern: Parameters<BrowserMembers['route']>[0];
   readonly handler: Parameters<BrowserMembers['route']>[1];
   readonly timeoutMs: number;
+  readonly limit?: RouteLimit;
 }
 
-/** The handle's browser context on one connection, and what serves it there. */
 interface Binding {
   readonly browser: LaunchedChromium;
-  /** The context as the browser names it in each target's info. */
   readonly contextId: string;
-  /** The context as a command names it: undefined for a persistent browser's default context. */
   readonly commandContextId: string | undefined;
   readonly identity: CdpPersistentIdentity | undefined;
   readonly origins: Set<string>;
   readonly network: CdpNetworkManager;
   readonly downloads: CdpDownloadManager;
-  /** The session of each page target of the context that attached, by target id. */
+  readonly uploads: UploadStaging | undefined;
   readonly sessions: Map<string, string>;
-  /** Each target's info as it attached. */
   readonly infos: Map<string, Protocol.Target.TargetInfo>;
   readonly waiters: Map<string, (sessionId: string) => void>;
-  /** The pages set up on this binding, by target id: the tabs, and app pages still joining them. */
   readonly pages: Map<string, CdpPage>;
-  /** Pages that attached while the binding opened (a persistent browser's own tabs), in attach order; undefined once it opened. */
   opening: Protocol.Target.AttachedToTargetEvent[] | undefined;
+  readonly windowOpens: Map<string, ViewportSize | undefined>;
   readonly offs: (() => void)[];
 }
 
-/** One navigation the engine has in flight: the tab it navigates, and the document request a test route aborted during it. */
+const MAX_REQUESTED_SIDE = 10_000_000;
+
+function requestedWindowSize(features: readonly string[]): ViewportSize | undefined {
+  const side = (name: string): number => {
+    const feature = features.find((entry) => entry.startsWith(`${name}=`));
+    return feature === undefined ? Number.NaN : Number(feature.slice(name.length + 1));
+  };
+  const width = side('width');
+  const height = side('height');
+  return [width, height].every((length) => Number.isInteger(length) && length > 0 && length <= MAX_REQUESTED_SIDE) ? { width, height } : undefined;
+}
+
 interface NavigationWatch {
   targetId?: string;
   url?: string;
 }
 
-/** The attempt's video: the page screencast, or the provider's recording of the whole browser. */
 interface AttemptRecording {
   arm(session: Session | null, signal: AbortSignal): Promise<void>;
   pageOpened(session: Session): Promise<void>;
@@ -197,24 +185,23 @@ interface AttemptRecording {
   abandon(signal: AbortSignal): Promise<void>;
 }
 
-/** A provider's recording, which pages come and go under. */
+export const WEB_SURFACE = Symbol('e2e.web.surface');
+
 function providerRecording(video: ProviderVideo): AttemptRecording {
   return {
-    arm: (_session, signal) => video.arm(null, signal),
-    pageOpened: () => video.pageOpened(),
-    pageClosing: () => video.pageClosing(),
-    pageClosed: () => video.pageClosed(),
+    arm: (_session, signal) => video.arm(signal),
+    pageOpened: async () => undefined,
+    pageClosing: async () => undefined,
+    pageClosed: async () => undefined,
     stop: (signal) => video.stop(signal),
     abandon: (signal) => video.abandon(signal),
   };
 }
 
-/** A call that runs once nothing else has: a fallback budget for a step a handle needs before a test binds one. */
 function unboundCall(): EngineCall {
   return { signal: AbortSignal.timeout(30_000), timeoutMs: 30_000, origin: 'test' };
 }
 
-/** In the isolated world so a test's paused clock cannot stop a screenshot. */
 function waitForPaint(): Promise<void> | undefined {
   if (document.hidden || performance.getEntriesByType('paint').length > 0) return;
   return new Promise((resolve) => {
@@ -226,17 +213,14 @@ function waitForPaint(): Promise<void> | undefined {
   });
 }
 
-/** Why recovery cannot carry the handle over. */
-function recoveryFailed(detail: string): EngineError {
-  return new EngineError('ENGINE_FAILURE', `CDP recovery failed: ${detail}`, { retryable: false });
+function closeOnAbort(browser: LaunchedChromium, signal: AbortSignal): () => void {
+  const close = () => browser.connection.close();
+  if (signal.aborted) close();
+  else signal.addEventListener('abort', close, { once: true });
+  return () => signal.removeEventListener('abort', close);
 }
 
-/**
- * The tab one engine call reads or acts on: the tab shown when the call
- * names no screen, else the tab it names, which stays in the background.
- */
 export class ChromiumTabTarget {
-  /** The tab's page when the call started; a reconnect gives the tab another. */
   readonly page: CdpPage;
   private readonly token: object;
 
@@ -249,7 +233,6 @@ export class ChromiumTabTarget {
     return this.tab.refs;
   }
 
-  /** Rejects work that outlived what it read: a superseded connection, a closed tab, or another tab shown in place of an unnamed one. */
   check(): void {
     this.surface.check(this.token);
     const current = this.named ? this.surface.isOpen(this.tab) : this.surface.shownTab() === this.tab;
@@ -258,7 +241,6 @@ export class ChromiumTabTarget {
     }
   }
 
-  /** A check for between the steps of one input. */
   checkpoint(signal: AbortSignal, label: string): () => void {
     return () => {
       if (signal.aborted) throw callAborted(signal, label);
@@ -266,23 +248,19 @@ export class ChromiumTabTarget {
     };
   }
 
-  /** Whether the tab closed as a tab does, rather than with the connection. */
   closed(): boolean {
     return this.surface.tabClosed(this.page);
   }
 
-  /** An observation commits its references and freshness together, against the tab it read. */
   observed(): void {
     this.check();
     this.tab.observed = true;
   }
 
-  /** Observation-backed pointer and keyboard input needs evidence captured after recovery. */
   requireObservation(): void {
     if (!this.tab.observed) throw new EngineError('NODE_STALE', 'observe the screen again after CDP recovery before acting', { retryable: true });
   }
 
-  /** Runs one observation of the tab after every earlier one of it has finished. Time spent waiting comes out of the operation's. */
   async observeInTurn<T>(operation: EngineCall, capture: (operation: EngineCall) => Promise<T>): Promise<T> {
     const queued = Date.now();
     const before = this.tab.observing;
@@ -298,11 +276,6 @@ export class ChromiumTabTarget {
   }
 }
 
-/**
- * The handle `ChromiumWorker.launch` returns: every operation of the
- * contract is a member, and the members `extend` adds read the same live
- * state.
- */
 export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
@@ -320,7 +293,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     })),
   };
   readonly screens: Required<EngineScreens> = chromiumScreensOf(this);
-  /** Absent on a persistent context, which keeps the storage of the browser it rides. */
   readonly storage?: EngineStorage;
   readonly artifacts: EngineArtifacts = {
     screenshot: (options, call) => this.screenshot(options, call),
@@ -329,8 +301,10 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   };
   readonly handlers: BackgroundHandlers;
   readonly dialogs: DialogRouter;
+  readonly requestTrackers: RequestTrackerHub;
+  private readonly requestFeed: CdpRequestFeed;
   readonly testIdAttribute: string;
-  /** Reports one event to the harness; a listener that throws is ignored. */
+  get baseUrl(): string { return this.worker.app.base.href; }
   readonly emit: (event: EngineEvent) => void;
   readonly settings: WebSettings;
   private readonly attemptId: string;
@@ -343,27 +317,25 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private readonly basicAuth: { readonly username: string; readonly password: string } | undefined;
   private video: AttemptRecording;
   private binding: Binding | undefined;
-  /** Why the handle cannot go on: its recovery failed. */
   private failure: Error | undefined;
   private reconnecting: Promise<void> | undefined;
   private readonly lifetime = new AbortController();
   private disposed = false;
+  private disposing: Promise<void> | undefined;
   private generation: object = {};
   private readonly ids = new RefIds();
   private readonly tabs = new TabSet<ChromiumTab>();
   private shown: ChromiumTab | undefined;
   private shownCount = 0;
-  /** Tab changes in the order they happened; settles once the last has finished, never rejects. */
   private tabWork: Promise<void> = Promise.resolve();
   private pendingPage: Promise<ChromiumTab> | undefined;
-  /** The engine's own `Target.createTarget` calls in flight: an attach they answer is never the app's. */
   private readonly creating = new Set<Promise<unknown>>();
   private readonly ownTargets = new Set<string>();
   private readonly held = new HeldInput();
   private readonly pageLogs = new CdpPageLogTracker();
+  private readonly networkTrace: CdpNetworkTrace;
   private readonly navigations = new Set<NavigationWatch>();
   private readonly painted = new WeakMap<Session, string>();
-  /** What every new document of the handle runs before the page's own: configured scripts, then test scripts and clock calls in registration order. */
   private readonly documentSetup: string[];
   private clockUsed = false;
   private media: WebMedia;
@@ -371,15 +343,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private readonly pendingViewports = new WeakMap<CdpPage, ViewportSize>();
   private offline = false;
   private readonly routes: StoredRoute[] = [];
-  /** A persistent browser's own first tab, which the attempt's first page takes over. */
   private initial: { readonly targetId: string; readonly sessionId: string } | undefined;
   private firstPage = true;
   private step: EngineStepFactory | undefined;
   private readonly lifecycle = new OperationQueue();
-  // Navigation waits for route handlers, which can change routes before resuming the request.
   private readonly routeOps = new OperationQueue();
 
-  /** `dir` is the handle's own directory for its video segments and downloads, removed when it closes. */
   private constructor(readonly worker: ChromiumWorker, options: EngineLaunchOptions<WebLaunchOptions>, readonly dir: string) {
     this.settings = contextSettings(worker.settings, options.overrides);
     this.testIdAttribute = this.settings.testIdAttribute;
@@ -387,17 +356,19 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     this.persistent = isPersistent(this.settings);
     this.handlers = new BackgroundHandlers((error) => this.emit({ type: 'error', error }));
     this.dialogs = new DialogRouter(this.handlers);
+    this.requestTrackers = new RequestTrackerHub(this.handlers);
+    this.requestFeed = new CdpRequestFeed(this.requestTrackers);
     this.documentSetup = worker.configuredInitScripts();
     this.media = this.settings.media;
     this.viewport = this.settings.viewport;
     this.traced = options.traced === true;
-    this.basicAuth = options.basicAuth;
+    this.networkTrace = new CdpNetworkTrace({ traced: this.traced });
+    this.basicAuth = worker.app.basicAuth;
     const onEvent = options.onEvent;
     this.emit = (event) => {
       try {
         onEvent?.(event);
       } catch {
-        // A listener that throws must not fail the page event that fed it.
       }
     };
     this.leaseLog = onEvent === undefined ? undefined : (line) => this.emit({ type: 'notice', message: line });
@@ -405,7 +376,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     this.video = new VideoRecorder(dir, this.worker.ffmpeg, this.settings.screencast);
   }
 
-  /** Opens one handle on `worker`; a handle that fails to open closes what it opened before the failure is thrown. */
   static async open(worker: ChromiumWorker, options: EngineLaunchOptions<WebLaunchOptions>): Promise<ChromiumSurface> {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'e2e-web-'));
     let handle: ChromiumSurface;
@@ -427,7 +397,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   private async start(signal: AbortSignal): Promise<void> {
     const { worker } = this;
-    if (this.settings.dedicatedProcess) this.dedicated = new ChromiumConnection();
+    if (this.settings.dedicatedProcess) this.dedicated = new ChromiumConnection(this.settings.viewport);
     this.persistentBinding = await worker.persistentBinding(this.attemptId, signal, this.leaseLog);
     this.lease = this.persistentBinding?.lease;
     const recorder = this.lease !== undefined || !worker.shares(this) ? worker.leases?.recorder(this.attemptId, () => this.leaseInUse()) : undefined;
@@ -441,35 +411,39 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         this.accept(binding, remaining);
         return;
       }
+      const { signal: connecting } = remaining();
       const attached = await attachPersistentChromium(persistent.provision, remaining()).catch((cause: unknown) => {
         throw translateCdpError(cause, 'browser connect');
       });
-      const { usedContexts } = persistent;
-      if (usedContexts !== undefined) {
-        if (usedContexts.has(attached.contextId)) {
-          await attached.browser.close().catch(() => undefined);
-          throw recoveryFailed('cdpEndpoint reused a browser from a previous attempt; provision a fresh browser');
+      const disown = closeOnAbort(attached.browser, connecting);
+      try {
+        const { usedContexts } = persistent;
+        if (usedContexts !== undefined) {
+          if (usedContexts.has(attached.contextId)) {
+            await attached.browser.close().catch(() => undefined);
+            throw recoveryFailed('cdpEndpoint reused a browser from a previous attempt; provision a fresh browser');
+          }
+          usedContexts.add(attached.contextId);
         }
-        usedContexts.add(attached.contextId);
+        const binding = await this.bindPersistent(attached.browser, attached.contextId, attached.identity);
+        const [first, ...others] = binding.opening ?? [];
+        binding.opening = undefined;
+        for (const event of others) {
+          this.pageLogs.markForeign(event.targetInfo.targetId);
+          releaseTarget(binding.browser.connection, event.sessionId);
+        }
+        if (first !== undefined) {
+          this.pageLogs.markEarlier(first.targetInfo.targetId);
+          this.initial = { targetId: first.targetInfo.targetId, sessionId: first.sessionId };
+          void binding.browser.connection.session(first.sessionId).send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
+        }
+        this.accept(binding, remaining);
+      } finally {
+        disown();
       }
-      const binding = await this.bindPersistent(attached.browser, attached.contextId, attached.identity);
-      // The browser's own tabs: the first is the attempt's first page once it opens one, the others are never the attempt's.
-      const [first, ...others] = binding.opening ?? [];
-      binding.opening = undefined;
-      for (const event of others) {
-        this.pageLogs.markForeign(event.targetInfo.targetId);
-        releaseTarget(binding.browser.connection, event.sessionId);
-      }
-      if (first !== undefined) {
-        this.pageLogs.markEarlier(first.targetInfo.targetId);
-        this.initial = { targetId: first.targetInfo.targetId, sessionId: first.sessionId };
-        void binding.browser.connection.session(first.sessionId).send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
-      }
-      this.accept(binding, remaining);
     });
   }
 
-  /** A context can finish opening after its launch was cancelled or its handle disposed. */
   private accept(binding: Binding, remaining?: () => ConnectionBudget): void {
     try {
       remaining?.();
@@ -481,14 +455,10 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
   }
 
-  /** The lease this handle's browser comes from: its own, or the worker's shared one. */
   private leaseInUse(): BrowserLease | undefined {
     return this.lease ?? this.worker.leases?.sharedLease();
   }
 
-  // --- the browser context ---
-
-  /** Creates a browser context on `browser`, seeds it with `state`, and serves it; the context is removed again when that fails. */
   private async openContext(browser: LaunchedChromium, state: StorageSnapshot | undefined, signal: AbortSignal): Promise<Binding> {
     const { root } = browser.connection;
     if (signal.aborted) throw callAborted(signal, 'opening browser context');
@@ -496,7 +466,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     try {
       if (this.disposed) throw invalidState('the context this browser belongs to has closed');
       if (signal.aborted) throw callAborted(signal, 'opening browser context');
-      // Seeded before the handle owns the context: the pages the seeding opens are never the app's.
       if (state !== undefined) await importStorageState(browser.connection, browserContextId, state, TargetRouter.of(browser.connection), signal);
       if (signal.aborted) throw callAborted(signal, 'opening browser context');
       const binding = await this.bind(browser, browserContextId, browserContextId, undefined);
@@ -508,7 +477,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
   }
 
-  /** Serves a persistent browser's default context, collecting the tabs it has open. */
   private bindPersistent(browser: LaunchedChromium, contextId: string, identity: CdpPersistentIdentity): Promise<Binding> {
     return this.bind(browser, contextId, undefined, identity).catch(async (cause: unknown) => {
       await browser.close().catch(() => undefined);
@@ -516,13 +484,15 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     });
   }
 
-  /**
-   * Serves a context: its network and downloads, its permissions, and every
-   * page of it from now on. A persistent browser's own tabs attach as the
-   * router turns on and are collected in `opening`.
-   */
   private async bind(browser: LaunchedChromium, contextId: string, commandContextId: string | undefined, identity: CdpPersistentIdentity | undefined): Promise<Binding> {
     const { connection } = browser;
+    if (this.settings.touchscreen && browser.browser !== 'chromium') {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `web({ touchscreen: true }) is only supported on Chromium, and the connected browser is ${BROWSER_TITLES[browser.browser]}`);
+    }
+    if (this.settings.timezoneId !== undefined && browser.browser === 'webkit') {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'web({ timezoneId }) is not supported on WebKit, and the connected browser is WebKit');
+    }
+    requireConnectedPermissions(browser.browser, this.worker.app.permissions);
     const resolveUrl = urlResolver(this.worker.app);
     const network = new CdpNetworkManager({
       resolveUrl,
@@ -532,10 +502,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       headers: this.settings.headers,
       basicAuth: this.basicAuth,
       step: (options, run) => (...args) => (this.step === undefined ? run(unboundCall(), ...args) : this.step(options, run)(...args)),
+      onDisconnect: (handler) => connection.onClose(handler),
     });
     const pages = new Map<string, CdpPage>();
     const downloads = new CdpDownloadManager(connection, commandContextId, {
       dir: this.dir,
+      downloadRoot: browser.downloadRoot,
       downloads: this.worker.leases?.downloads(() => this.leaseInUse()),
       unserved: this.unservedDownloads(),
       emit: this.emit,
@@ -549,11 +521,13 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       origins: new Set(),
       network,
       downloads,
+      uploads: browser.downloadRoot === undefined ? undefined : new UploadStaging(browser.downloadRoot),
       sessions: new Map(),
       infos: new Map(),
       waiters: new Map(),
       pages,
       opening: identity === undefined ? undefined : [],
+      windowOpens: new Map(),
       offs: [],
     };
     const router = TargetRouter.of(connection);
@@ -567,54 +541,64 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       await this.grant(binding);
     } catch (cause) {
       for (const off of binding.offs) off();
+      await downloads.dispose();
       throw cause;
     }
     return binding;
   }
 
-  /** Waits for each page the context had open when the router turned on to attach. */
   private async collectOpen(binding: Binding): Promise<void> {
     const { targetInfos } = await binding.browser.connection.root.send('Target.getTargets');
     const open = targetInfos.filter((info) => info.type === 'page' && info.browserContextId === binding.contextId);
     await Promise.all(open.map((info) => this.sessionOf(binding, info.targetId).catch(() => undefined)));
   }
 
-  /** Grants the app's declared permissions on the context. */
   private async grant(binding: Binding): Promise<void> {
-    const permissions = this.worker.app.declared['permissions'];
-    const granted = grantedPermissions('chromium', permissions);
+    const { permissions } = this.worker.app;
+    const granted = grantedPermissions(binding.browser.browser, permissions);
     if (granted.length === 0) return;
     const { root } = binding.browser.connection;
     const context = binding.commandContextId === undefined ? {} : { browserContextId: binding.commandContextId };
     await grantPermissions({
       grantPermissions: async (names) => {
         const types = [...new Set(names.map((name) => PERMISSION_TYPES[name]).filter((type) => type !== undefined))];
-        await root.send('Browser.grantPermissions', { permissions: types, ...context });
+        const newer = names.flatMap((name) => NEWER_PERMISSION_TYPES[name] ?? []);
+        try {
+          await root.send('Browser.grantPermissions', { permissions: [...types, ...newer], ...context });
+        } catch (error) {
+          const unknown = /Unknown permission type: ([A-Za-z]+)/.exec(error instanceof Error ? error.message : '')?.[1];
+          if (!newer.some((type) => type === unknown)) throw error;
+          await root.send('Browser.grantPermissions', { permissions: types, ...context });
+        }
       },
       clearPermissions: async () => {
         await root.send('Browser.resetPermissions', context);
       },
-    }, granted, permissions === 'all');
+    }, granted, permissions === 'all', PERMISSION_TYPES);
   }
 
-  /** Stops serving a binding: an isolated context is removed, a persistent browser's socket dropped. */
   private async release(binding: Binding): Promise<void> {
     try {
       for (const off of binding.offs) off();
+      void this.networkTrace.flush(AbortSignal.abort());
       await Promise.allSettled([...binding.pages.values()].map((page) =>
-        withTimeout(binding.network.detachSession(page.session), 2_000, () => new Error('Chromium did not detach the session in time'))));
+        withTimeout(binding.network.detachSession(page.session), 2_000, () => new Error('the browser did not detach the session in time'))));
     } finally {
-      if (binding.commandContextId === undefined) {
-        await binding.browser.close();
-      } else {
-        await binding.browser.connection.root.send('Target.disposeBrowserContext', { browserContextId: binding.commandContextId }).catch((cause: unknown) => {
-          if (binding.browser.isConnected()) throw cause;
-        });
+      try {
+        if (binding.commandContextId === undefined) {
+          await binding.browser.close();
+        } else {
+          await binding.browser.connection.root.send('Target.disposeBrowserContext', { browserContextId: binding.commandContextId }).catch((cause: unknown) => {
+            if (binding.browser.isConnected()) throw cause;
+          });
+        }
+      } finally {
+        await binding.downloads.dispose();
+        await binding.uploads?.dispose();
       }
     }
   }
 
-  /** A page of the binding's context attached: a page the engine is creating, the app's, or, while the binding opens, one the browser had. */
   private attached(binding: Binding, event: Protocol.Target.AttachedToTargetEvent): void {
     const { targetInfo, sessionId } = event;
     if (targetInfo.type === 'service_worker') {
@@ -622,7 +606,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       const session = connection.session(sessionId);
       installCdpAppLog(session, targetInfo.targetId, (entry) => {
         if (entry.type === 'console') this.emit(entry);
-      }, this.pageLogs, { ownNavigation: () => false, testPage: () => undefined });
+      }, this.pageLogs, { browser: binding.browser.browser, ownNavigation: () => false, testPage: () => undefined });
+      const override = userAgentOverride(binding.browser.browser, this.settings.userAgent ?? binding.browser.userAgent, this.settings.locale);
+      if (override !== undefined) void session.send('Emulation.setUserAgentOverride', override).catch(() => undefined);
+      const { timezoneId } = this.settings;
+      if (timezoneId !== undefined) void session.send('Emulation.setTimezoneOverride', { timezoneId }).catch(() => undefined);
       void binding.network.attachServiceWorker(session).catch(() => releaseTarget(connection, sessionId));
       return;
     }
@@ -640,13 +628,13 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       waiter(sessionId);
       return;
     }
-    // Decided once the engine's own creations in flight answered, so a page it created is never taken for the app's.
+    const requested = targetInfo.openerId === undefined ? undefined : binding.windowOpens.get(targetInfo.openerId);
+    if (targetInfo.openerId !== undefined) binding.windowOpens.delete(targetInfo.openerId);
     void Promise.allSettled(this.creating).then(() => {
-      setImmediate(() => void this.appTarget(binding, targetInfo, sessionId).catch(() => undefined));
+      setImmediate(() => void this.appTarget(binding, targetInfo, sessionId, requested).catch(() => undefined));
     });
   }
 
-  /** The session of a page target, once it attached. */
   private sessionOf(binding: Binding, targetId: string): Promise<string> {
     const known = binding.sessions.get(targetId);
     if (known !== undefined) return Promise.resolve(known);
@@ -663,12 +651,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     });
   }
 
-  /**
-   * A page that neither the engine created nor a reconnect found: the app
-   * opened it. On a persistent browser a page no tab of the handle opened is
-   * another client's, and is let go.
-   */
-  private async appTarget(binding: Binding, targetInfo: Protocol.Target.TargetInfo, sessionId: string): Promise<void> {
+  private async appTarget(binding: Binding, targetInfo: Protocol.Target.TargetInfo, sessionId: string, requested: ViewportSize | undefined): Promise<void> {
     const { targetId, openerId } = targetInfo;
     if (this.ownTargets.has(targetId) || binding.pages.has(targetId)) return;
     const opener = openerId === undefined ? undefined : this.tabs.open.find((tab) => tab.page.targetId === openerId);
@@ -679,7 +662,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
     let page: CdpPage;
     try {
-      page = await this.setUpPage(binding, targetId, sessionId, { popupUrl: targetInfo.url });
+      page = await this.setUpPage(binding, targetId, sessionId, { popupUrl: targetInfo.url, ...(requested === undefined ? {} : { viewport: requested }) });
     } catch {
       this.pageLogs.release(targetId);
       await binding.browser.connection.root.send('Target.closeTarget', { targetId }).catch(() => undefined);
@@ -688,11 +671,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     this.join(binding, page, opener);
   }
 
-  /**
-   * Adds a page the app opened to the tabs once it has a document: a link
-   * whose response was a download leaves its tab with none, where a
-   * person's browser closes it. It stays in the background.
-   */
   private join(binding: Binding, page: CdpPage, opener: ChromiumTab | undefined): void {
     if (binding !== this.binding || page.isClosed() || this.tabs.open.some((tab) => tab.page === page)) {
       this.pageLogs.release(page.targetId);
@@ -709,18 +687,15 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     this.adopt(page, opener, 'app');
   }
 
-  /**
-   * Sets up one page of the binding's context on its session, before its
-   * target runs: the document scripts, emulation, dialogs, and on each of
-   * its sessions the app log and the network.
-   */
   private async setUpPage(
     binding: Binding,
     targetId: string,
     sessionId: string,
-    options: { popupUrl?: string; runInitScriptsNow?: boolean } = {},
+    options: { popupUrl?: string; runInitScriptsNow?: boolean; recovered?: boolean; viewport?: ViewportSize; childSettleDeadline?: number; childSettleSignal?: AbortSignal } = {},
   ): Promise<CdpPage> {
     const { settings } = this;
+    const userAgent = settings.userAgent ?? binding.browser.userAgent;
+    const viewport = this.viewport === null ? null : (options.viewport ?? this.viewport);
     const page = await CdpPage.attach({
       connection: binding.browser.connection,
       targetId,
@@ -728,14 +703,20 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       held: this.held,
       initScripts: this.documentSetup,
       runInitScriptsNow: options.runInitScriptsNow === true,
+      recovered: options.recovered === true,
+      ...(options.childSettleDeadline === undefined ? {} : { childSettleDeadline: options.childSettleDeadline }),
+      ...(options.childSettleSignal === undefined ? {} : { childSettleSignal: options.childSettleSignal }),
       ...(binding.commandContextId === undefined ? {} : { browserContextId: binding.commandContextId }),
-      ...(this.viewport === null && this.persistent ? {} : { viewport: this.viewport }),
+      ...(viewport === null && this.persistent ? {} : { viewport }),
       ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
       ...(Object.keys(this.media).length === 0 ? {} : { media: this.media }),
-      ...(settings.userAgent === undefined ? {} : { userAgent: settings.userAgent }),
+      ...(userAgent === undefined ? {} : { userAgent }),
       ...(settings.locale === undefined ? {} : { locale: settings.locale }),
       ...(settings.timezoneId === undefined ? {} : { timezoneId: settings.timezoneId }),
+      ...(settings.touchscreen ? { touchscreen: true } : {}),
+      remote: this.worker.remote,
       onDialog: (dialog) => void this.dialogs.dispatch(dialog),
+      routes: binding.network,
       onSession: (session, info) => this.sessionStarted(binding, targetId, session, info, options.popupUrl),
     });
     binding.pages.set(targetId, page);
@@ -743,15 +724,16 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return page;
   }
 
-  /** One session of a page starts: the app log and the network take it before its target runs. */
   private async sessionStarted(binding: Binding, targetId: string, session: Session, info: ChildSessionInfo, popupUrl: string | undefined): Promise<void> {
     if (info.type !== 'page' && info.type !== 'iframe' && info.type !== 'worker') return;
     installCdpAppLog(session, targetId, this.emit, this.pageLogs, {
+      browser: binding.browser.browser,
       ownNavigation: (id) => this.navigates(id),
       testPage: () => this.shown?.page.targetId,
       page: () => binding.pages.get(targetId),
       ...(info.type === 'page' && popupUrl !== undefined ? { popupUrl } : {}),
-    });
+    }, this.networkTrace);
+    this.requestFeed.watch(session, () => this.pageLogs.isLeftOut(targetId));
     if (info.type === 'worker') {
       await Promise.all([
         binding.network.attachSession(session, 'worker'),
@@ -765,6 +747,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       if (url && (url.protocol === 'http:' || url.protocol === 'https:')) binding.origins.add(url.origin);
     };
     remember(popupUrl || info.url);
+    session.on('Page.windowOpen', ({ windowFeatures }) => void binding.windowOpens.set(targetId, requestedWindowSize(windowFeatures)));
     session.on('Page.frameNavigated', ({ frame }) => {
       if (frame.securityOrigin !== '://') remember(frame.url);
     });
@@ -776,7 +759,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     await binding.network.attachSession(session);
   }
 
-  /** Opens a page of the handle's own in the binding's context. */
   private async createPage(binding: Binding): Promise<CdpPage> {
     const { root } = binding.browser.connection;
     const creating = root.send('Target.createTarget', {
@@ -798,11 +780,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
   }
 
-  /**
-   * The page the attempt shows next. A persistent browser's own first tab
-   * serves as the attempt's first page instead of a second tab beside it,
-   * navigated to `about:blank` first so its document runs the init scripts.
-   */
   private async nextPage(binding: Binding): Promise<CdpPage> {
     const first = this.firstPage;
     this.firstPage = false;
@@ -810,50 +787,38 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     this.initial = undefined;
     if (first && initial !== undefined && binding.sessions.get(initial.targetId) === initial.sessionId && binding.browser.isConnected()) {
       try {
-        const page = await this.setUpPage(binding, initial.targetId, initial.sessionId);
+        const page = await this.setUpPage(binding, initial.targetId, initial.sessionId, { childSettleDeadline: 0 });
         await page.navigate('about:blank', { timeoutMs: ATTACH_TIMEOUT_MS });
         this.pageLogs.claimEarlier(initial.targetId);
         return page;
       } catch {
-        // The tab closed under the take-over: the attempt opens a tab of its own.
       }
     }
     return this.createPage(binding);
   }
 
-  // --- the connection ---
-
-  /** Captures the connection generation, for publication after asynchronous reads. */
   token(): object {
     return this.generation;
   }
 
-  /** Rejects work belonging to a superseded connection or an ended handle. */
   check(token: object): void {
     if (this.generation !== token || this.binding === undefined) {
       throw new EngineError('NODE_STALE', 'the connection changed while reading the screen', { retryable: true });
     }
   }
 
-  /** The binding every operation runs on. */
   private current(): Binding {
+    if (this.disposed) throw invalidState('the context this browser belongs to has closed');
     if (this.failure !== undefined) throw this.failure;
     if (this.binding === undefined) throw invalidState('the context this browser belongs to has closed');
     return this.binding;
   }
 
-  /** Invalidates every asynchronous read and every tab's references. */
   private invalidate(): void {
     this.generation = {};
     for (const tab of this.tabs.open) tab.refs.clear();
   }
 
-  /**
-   * The single entry of every operation: refuses a cancelled one, reconnects
-   * a dropped persistent browser once, lets a queued tab change land, then
-   * bounds the work by what is left of the operation's budget and translates
-   * a raw failure at the contract boundary.
-   */
   async guard<T>(
     operation: EngineCall,
     label: string,
@@ -865,19 +830,40 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       const budget = await this.ready(operation, label);
       return await withOperationDeadline(budget, label, (remaining) => fn({ ...operation, ...remaining() }), bound);
     } catch (cause) {
-      throw translate(cause, label);
+      throw this.classifyFailure(cause, label, translate);
     }
   }
 
-  /** Connection recovery and earlier tab changes share the caller's deadline. */
+  private classifyFailure(cause: unknown, label: string, translate: (cause: unknown, label: string) => Error): Error {
+    const error = translate(cause, label);
+    const persistentDropped = this.persistentBinding !== undefined && this.failure === undefined && this.binding?.browser.isConnected() === false;
+    if (!persistentDropped) return error;
+    const tabClosedMessage = /the tab closed/i.test(error.message);
+    const closedTabError = (error instanceof EngineError && error.code === 'INVALID_STATE')
+      || (error instanceof TestError && error.code === 'ACTION_FAILED' && tabClosedMessage);
+    if (!closedTabError) return error;
+    const noPageWithTabsOpen = this.tabs.open.length > 0 && error.message.includes(NO_PAGE_OPEN);
+    if (!isDisconnectedError(cause) && !tabClosedMessage && !noPageWithTabsOpen) return error;
+    const detail = cause instanceof Error ? cause.message.split('\n')[0] : String(cause);
+    return new EngineError('ENGINE_FAILURE', `${label}: CDP transport disconnected (${detail})`, { retryable: false, cause });
+  }
+
   private async ready(operation: EngineCall, label: string): Promise<ConnectionBudget> {
-    const signal = AbortSignal.any([operation.signal, this.lifetime.signal]);
+    const downloadSignal = downloadCancelSignal();
+    const baseSignal = AbortSignal.any([operation.signal, this.lifetime.signal]);
+    const signal = downloadSignal === undefined
+      ? baseSignal
+      : AbortSignal.any([baseSignal, downloadSignal]);
     if (signal.aborted) throw callAborted(signal, label);
     if (this.failure !== undefined) throw this.failure;
     const endsAt = Date.now() + operation.timeoutMs;
     const binding = this.binding;
     if (this.persistentBinding !== undefined && (this.reconnecting !== undefined || (binding !== undefined && !binding.browser.isConnected()))) {
-      await withConnectionBudget({ signal, timeoutMs: operation.timeoutMs }, label, (remaining) => this.reconnect(remaining()));
+      await raceAbort(
+        () => withConnectionBudget({ signal: baseSignal, timeoutMs: operation.timeoutMs }, label, (remaining) => this.reconnect(remaining(), signal)),
+        signal,
+        label,
+      );
     }
     const settling = endsAt - Date.now();
     if (settling > 0) await withConnectionBudget({ signal, timeoutMs: settling }, label, () => this.tabWork);
@@ -886,7 +872,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return { signal, timeoutMs: left };
   }
 
-  /** CDP input owns its deadline so it can distinguish a timeout before dispatch from one after it. */
   private async input(operation: EngineCall, label: string, work: (tab: ChromiumTabTarget, call: EngineCall) => Promise<void>): Promise<void> {
     try {
       const budget = await this.ready(operation, label);
@@ -894,19 +879,14 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         const target = await this.targetOf({ ...operation, ...left() });
         return { tab: target, remaining: left() };
       });
+      tab.page.throwIfCrashed();
       await work(tab, { ...operation, ...remaining });
     } catch (cause) {
-      throw translateCdpError(cause, label);
+      throw this.classifyFailure(cause, label, translateCdpError);
     }
   }
 
-  /**
-   * Reconnects a persistent browser that dropped, once, shared by the
-   * operations that wait for it: the same browser and its tabs by their
-   * targets, verified before anything is published. A page clock cannot be
-   * carried across, so a handle that used one fails instead.
-   */
-  private reconnect(budget: ConnectionBudget): Promise<void> {
+  private reconnect(budget: ConnectionBudget, waitSignal: AbortSignal = budget.signal): Promise<void> {
     this.reconnecting ??= this.recover(budget).then(
       () => { this.reconnecting = undefined; },
       (cause: unknown) => {
@@ -916,10 +896,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         throw error;
       },
     );
-    return raceAbort(this.reconnecting, budget.signal, 'CDP recovery');
+    return raceAbort(this.reconnecting, waitSignal, 'CDP recovery');
   }
 
   private async recover(budget: ConnectionBudget): Promise<void> {
+    const recoverEndsAt = Date.now() + budget.timeoutMs;
     const persistent = this.persistentBinding;
     const previous = this.binding;
     if (persistent === undefined || previous === undefined) throw invalidState('the context this browser belongs to has closed');
@@ -942,74 +923,83 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     };
     for (const off of previous.offs) off();
     const attached = await attachPersistentChromium(persistent.reconnect, budget, identity);
-    const binding = await this.bindPersistent(attached.browser, attached.contextId, attached.identity);
+    const disown = closeOnAbort(attached.browser, budget.signal);
+    let binding: Binding;
     try {
-      const opening = binding.opening ?? [];
-      binding.opening = undefined;
-      const found = new Map(opening.map((event) => [event.targetInfo.targetId, event.sessionId]));
-      for (const tab of Array.from(this.tabs.open)) {
-        budget.signal.throwIfAborted();
-        const sessionId = found.get(tab.page.targetId);
-        if (sessionId === undefined) {
-          this.tabs.drop(tab);
-          continue;
+      binding = await this.bindPersistent(attached.browser, attached.contextId, attached.identity);
+      try {
+        const opening = binding.opening ?? [];
+        binding.opening = undefined;
+        const found = new Map(opening.map((event) => [event.targetInfo.targetId, event.sessionId]));
+        const childSettleDeadline = Date.now() + Math.min(2_000, Math.floor(Math.max(0, recoverEndsAt - Date.now()) / 2));
+        const ordered = this.shown !== undefined && this.tabs.has(this.shown)
+          ? [this.shown, ...this.tabs.open.filter((tab) => tab !== this.shown)]
+          : Array.from(this.tabs.open);
+        for (const tab of ordered) {
+          budget.signal.throwIfAborted();
+          const sessionId = found.get(tab.page.targetId);
+          if (sessionId === undefined) {
+            this.tabs.drop(tab);
+            continue;
+          }
+          found.delete(tab.page.targetId);
+          try {
+            tab.page = await this.setUpPage(binding, tab.page.targetId, sessionId, { recovered: true, childSettleDeadline, childSettleSignal: budget.signal });
+            await verifyRecoveredPage(tab.page, budget.signal);
+          } catch (cause) {
+            if (binding.browser.connection.isClosed() || !isTabClosedError(cause)) throw cause;
+            if (tab.page.targetId === attached.targetId) throw recoveryFailed('the original page no longer exists');
+            this.tabs.drop(tab);
+          }
         }
-        found.delete(tab.page.targetId);
-        tab.page = await this.setUpPage(binding, tab.page.targetId, sessionId);
+        const original = this.tabs.open.find((tab) => tab.page.targetId === attached.targetId);
+        if (attached.targetId !== undefined && (original === undefined || original.page.isClosed())) {
+          throw recoveryFailed('the original page no longer exists');
+        }
+        for (const tab of this.tabs.open.filter((open) => open.page.isClosed())) this.tabs.drop(tab);
+        for (const [targetId, sessionId] of found) {
+          this.pageLogs.markForeign(targetId);
+          releaseTarget(binding.browser.connection, sessionId);
+        }
+        if (this.shown !== undefined && !this.tabs.has(this.shown)) this.shown = this.returnTo(this.shown);
+        budget.signal.throwIfAborted();
+      } catch (cause) {
+        await this.release(binding).catch(() => undefined);
+        throw cause;
       }
-      for (const [targetId, sessionId] of found) {
-        this.pageLogs.markForeign(targetId);
-        releaseTarget(binding.browser.connection, sessionId);
-      }
-      if (this.shown !== undefined && !this.tabs.has(this.shown)) this.shown = this.returnTo(this.shown);
-      budget.signal.throwIfAborted();
-    } catch (cause) {
-      await this.release(binding).catch(() => undefined);
-      throw cause;
+    } finally {
+      disown();
     }
     this.binding = binding;
     this.invalidate();
     if (this.shown !== undefined) await this.video.pageOpened(this.shown.page.session);
   }
 
-  // --- tabs ---
-
-  /** The handle's open tabs, in the order they opened. */
   openTabs(): readonly ChromiumTab[] {
     return this.tabs.open;
   }
 
-  /** The tab the handle shows, if a page is open. */
   shownTab(): ChromiumTab | undefined {
     const shown = this.shown;
     return shown !== undefined && this.tabs.has(shown) ? shown : undefined;
   }
 
-  /** Whether `tab` is one of the handle's tabs and its page is open. */
   isOpen(tab: ChromiumTab): boolean {
     return this.tabs.has(tab) && !tab.page.isClosed();
   }
 
-  /** Whether `FIRST_SCREEN` names `tab`. */
   isFirst(tab: ChromiumTab): boolean {
     return this.tabs.isFirst(tab);
   }
 
-  /** Names the tab in `EngineCall.screenId` while it is open. */
   idOf(tab: ChromiumTab): string {
     return this.tabs.idOf(tab);
   }
 
-  /** Whether `page` closed as a tab does, with the browser still connected, rather than with the connection. */
   tabClosed(page: CdpPage): boolean {
     return page.isClosed() && this.binding?.browser.isConnected() === true;
   }
 
-  /**
-   * The tab a call reads or acts on: the tab shown when it names no
-   * screen, else the tab `screen` names, which is not shown for it. A named
-   * tab that has closed is `ACTION_FAILED`, never another tab in its place.
-   */
   target(screen: string | undefined): ChromiumTabTarget {
     this.current();
     if (screen === undefined) {
@@ -1023,11 +1013,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return new ChromiumTabTarget(this, tab, true);
   }
 
-  /**
-   * The tab an operation reads or acts on, once its page is open.
-   * `openPage` is for a navigation, which opens the attempt's page when it
-   * has none, or replaces a closed first tab the call names.
-   */
   async targetOf(operation: EngineCall, options: OpenPage = {}): Promise<ChromiumTabTarget> {
     const screen = operation.screenId;
     if (options.openPage === true && (screen === undefined || screen === FIRST_SCREEN)) await this.ensurePage(screen === FIRST_SCREEN, operation.signal);
@@ -1037,12 +1022,10 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return target;
   }
 
-  /** Runs `work` on the tab an operation reads or acts on. */
   onTab<T>(operation: EngineCall, work: (tab: ChromiumTabTarget) => Promise<T>): Promise<T> {
     return this.targetOf(operation).then(work);
   }
 
-  /** Opens the attempt's page once; concurrent callers share it. */
   private async ensurePage(first: boolean, signal: AbortSignal): Promise<ChromiumTab> {
     const binding = this.current();
     const shown = this.shownTab();
@@ -1057,7 +1040,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
   }
 
-  /** Opens and shows the attempt's page. */
   private async openAttemptPage(binding: Binding, signal: AbortSignal): Promise<ChromiumTab> {
     this.invalidate();
     const token = this.token();
@@ -1078,7 +1060,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
   }
 
-  /** Reopens the first tab while other tabs are still open. */
   private async openFirstTab(binding: Binding, signal: AbortSignal): Promise<ChromiumTab> {
     const tab = await this.createTab(binding, 'first', signal);
     tab.needsNavigation = true;
@@ -1093,7 +1074,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return tab;
   }
 
-  /** A page returned after close or timeout never joins the handle's tabs. */
   private async createTab(binding: Binding, origin: TabOrigin, signal: AbortSignal): Promise<ChromiumTab> {
     const token = this.token();
     const page = await this.createPage(binding);
@@ -1107,14 +1087,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
   }
 
-  /** Opens a background tab beside the page in front. */
   async openTab(signal: AbortSignal): Promise<ChromiumTab> {
     const binding = this.current();
     if (this.shownTab() === undefined) throw invalidState(NO_PAGE_OPEN);
     return this.createTab(binding, 'blank', signal);
   }
 
-  /** Shows one open tab: every read and action that names no screen is on its page from now on. */
   async showTab(tab: ChromiumTab, signal: AbortSignal): Promise<void> {
     const open = (): void => {
       if (!this.isOpen(tab)) throw new TestError('ACTION_FAILED', 'the tab is closed');
@@ -1126,14 +1104,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }, true);
   }
 
-  /** Closes a tab; when it was the one shown, waits until the tab shown next is. */
   async closeTab(tab: ChromiumTab): Promise<void> {
     if (!tab.page.isClosed()) await tab.page.close();
     await this.waitClosed(tab.page);
     await this.tabWork;
   }
 
-  /** Resolves once the browser reported `page` closed, or after a moment. */
   private waitClosed(page: CdpPage): Promise<void> {
     return new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
@@ -1142,13 +1118,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       }, 5_000);
       const off = page.onClose(() => {
         clearTimeout(timer);
-        // The tab's close is read a turn later, as `pageClosed` reads it.
         setImmediate(() => setImmediate(resolve));
       });
     });
   }
 
-  /** Records a page as one of the handle's tabs. */
   private adopt(page: CdpPage, opener: ChromiumTab | undefined, origin: TabOrigin): ChromiumTab {
     const tab: ChromiumTab = {
       page, opener, shownAt: 0, refs: new CdpRefRegistry(this.ids), observed: true, observing: Promise.resolve(), needsNavigation: false,
@@ -1158,7 +1132,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return tab;
   }
 
-  /** Shows a tab; then the recording moves to it. */
   private async show(tab: ChromiumTab, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     if (this.shown === tab) return;
@@ -1170,48 +1143,46 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     await this.video.pageOpened(tab.page.session);
   }
 
-  /** Makes `tab` the one shown. */
   private publish(tab: ChromiumTab): void {
     tab.shownAt = ++this.shownCount;
     this.shown = tab;
   }
 
-  /** Queues one tab change behind the earlier ones; `rethrow` hands its own failure to its caller. */
   private inTurn(work: () => Promise<void>, rethrow = false): Promise<void> {
     const run = this.tabWork.then(work);
     this.tabWork = run.catch(() => undefined);
     return rethrow ? run : run.catch(() => undefined);
   }
 
-  /**
-   * A page of the binding closed. A tab that was shown hands over to its
-   * nearest open opener, else the tab shown most recently. A page a dropped
-   * connection closed is no tab closing: recovery keeps the tab.
-   */
   private pageClosed(binding: Binding, page: CdpPage): void {
-    if (binding.pages.get(page.targetId) === page) binding.pages.delete(page.targetId);
+    if (binding.pages.get(page.targetId) === page) {
+      binding.pages.delete(page.targetId);
+      binding.windowOpens.delete(page.targetId);
+    }
     void this.inTurn(async () => {
-      // Let a transport disconnect surface before treating its detached pages as closed tabs.
       await new Promise<void>((resolve) => setImmediate(resolve));
       const tab = this.tabs.open.find((candidate) => candidate.page === page);
       if (tab === undefined || this.binding !== binding || !binding.browser.isConnected()) {
         if (tab === undefined) this.pageLogs.release(page.targetId);
         return;
       }
-      this.tabs.drop(tab);
-      if (this.shown !== tab) return;
-      const next = this.returnTo(tab);
-      if (next === undefined) {
-        this.invalidate();
-        this.shown = undefined;
-      } else {
-        this.publish(next);
-      }
-      await this.video.pageClosed(next?.page.session);
+      await this.forget(tab);
     });
   }
 
-  /** The tab shown when `closed` closes: its nearest open opener, else the open tab shown most recently. */
+  private forget(tab: ChromiumTab): Promise<void> {
+    this.tabs.drop(tab);
+    if (this.shown !== tab) return Promise.resolve();
+    const next = this.returnTo(tab);
+    if (next === undefined) {
+      this.invalidate();
+      this.shown = undefined;
+    } else {
+      this.publish(next);
+    }
+    return this.video.pageClosed(next?.page.session);
+  }
+
   private returnTo(closed: ChromiumTab): ChromiumTab | undefined {
     for (let opener = closed.opener; opener !== undefined; opener = opener.opener) {
       if (this.tabs.has(opener)) return opener;
@@ -1219,7 +1190,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return this.tabs.open.reduce<ChromiumTab | undefined>((best, tab) => (best === undefined || tab.shownAt > best.shownAt ? tab : best), undefined);
   }
 
-  /** Closes every tab while retaining the context's storage; the next page the handle opens is the first. */
   private async closeAllTabs(): Promise<void> {
     const binding = this.current();
     this.invalidate();
@@ -1227,23 +1197,48 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     this.tabs.dropAll();
     this.shown = undefined;
     await this.video.pageClosing();
+    if (!binding.browser.isConnected()) return;
     const closed = await Promise.allSettled(Array.from(binding.pages.values(), (page) => page.close()));
     const failure = closed.find((result) => result.status === 'rejected');
     if (failure) throw failure.reason;
     this.check(token);
   }
 
-  // --- the handle ---
+  private async reopenLocalContext(signal: AbortSignal): Promise<void> {
+    const previous = this.current();
+    if (this.worker.remote || previous.browser.isConnected()) return;
+    await this.routeOps.run(async () => {
+      await this.closeAllTabs();
+      await this.release(previous);
+      await previous.browser.close();
+      const browser = await this.worker.acquireBrowser(signal, this.dedicated);
+      const binding = await this.openContext(browser, undefined, signal);
+      try {
+        await this.replayRoutes(binding.network);
+        signal.throwIfAborted();
+      } catch (cause) {
+        await this.release(binding).catch(() => undefined);
+        throw cause;
+      }
+      this.accept(binding);
+      this.firstPage = true;
+    }, signal);
+  }
 
-  /**
-   * Closes the handle: retires the binding before awaiting its cleanup, so
-   * late work reaches nothing, then releases a dedicated browser or a lease
-   * and removes the handle's directory, each whatever the earlier steps did.
-   */
-  async dispose(options: EngineDisposeOptions): Promise<void> {
-    if (this.disposed) return;
+  dispose(options: EngineDisposeOptions): Promise<void> {
+    if (this.disposing !== undefined) return raceAbort(this.disposing.catch(() => undefined), options.signal, 'disposing the handle');
+    if (this.disposed) return Promise.resolve();
     this.disposed = true;
+    const cleanup = this.closeHandle(options);
+    this.disposing = cleanup;
+    return cleanup.finally(() => {
+      this.disposing = undefined;
+    });
+  }
+
+  private async closeHandle(options: EngineDisposeOptions): Promise<void> {
     this.lifetime.abort();
+    this.requestTrackers.dispose();
     this.generation = {};
     this.tabs.dropAll();
     this.shown = undefined;
@@ -1268,15 +1263,14 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
   }
 
-  /** Waits for the route and dialog handlers still running, whose failures go out as `error` events; never throws. */
-  flush(call: EngineCall): Promise<void> {
-    return this.handlers.flush(call);
+  async flush(call: EngineCall): Promise<void> {
+    await this.handlers.flush(call);
+    await this.networkTrace.flush(call.signal);
   }
 
-  /** The browser the handle runs on and the user agent its page reports, for the trace header. */
   async info(call: EngineCall): Promise<Readonly<Record<string, string>>> {
     const binding = this.binding;
-    const facts: Record<string, string> = binding === undefined ? {} : { browser: `chromium ${binding.browser.version}` };
+    const facts: Record<string, string> = binding === undefined ? {} : { browser: `${binding.browser.browser} ${binding.browser.version}` };
     const page = this.shownTab()?.page;
     if (page === undefined || page.isClosed()) return facts;
     const budget = { signal: AbortSignal.any([call.signal, AbortSignal.timeout(ENVIRONMENT_TIMEOUT_MS)]), timeoutMs: ENVIRONMENT_TIMEOUT_MS };
@@ -1284,15 +1278,14 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return typeof userAgent === 'string' ? { ...facts, 'user agent': userAgent } : facts;
   }
 
-  /** Network callbacks can start before the context has its step factory. */
   bindStep(step: EngineStepFactory): void {
     this.step ??= step;
   }
 
-  /** What the browser does, flat on `context`, its metadata, `app.baseUrl`, and each screen's members, all over this handle. */
   extend(step: EngineStepFactory): WebExtension {
     const resolveUrl = urlResolver(this.worker.app);
     const { members, metadata } = createChromiumBrowser(this, step, resolveUrl);
+    Object.defineProperty(members, WEB_SURFACE, { value: this });
     return {
       context: members,
       metadata,
@@ -1301,35 +1294,46 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     };
   }
 
-  /** Both metadata getters are valid only while the context is open. */
-  browserIdentity(): { name: 'chromium'; version: string } {
-    return { name: 'chromium', version: this.current().browser.version };
+  get closed(): AbortSignal {
+    return this.lifetime.signal;
   }
 
-  /** Resolves a file a test names against the project root, as config paths do. */
+  requirePageSession(): Session {
+    return this.target(undefined).page.session;
+  }
+
+  requireTargetId(): string {
+    return this.target(undefined).page.targetId;
+  }
+
+  requireBrowserSession(): Session {
+    return this.current().browser.connection.root;
+  }
+
+  requireContextId(): string {
+    return this.current().contextId;
+  }
+
+  browserIdentity(): { name: BrowserName; version: string } {
+    const { browser, version } = this.current().browser;
+    return { name: browser, version };
+  }
+
   projectPath(file: string): string {
     return path.resolve(this.worker.projectRoot, file);
   }
 
-  /** Why a download from a leased browser may never reach the runner, when its provider serves none. */
   private unservedDownloads(): string | undefined {
     const provider = this.settings.provider;
     if (provider === undefined || provider.downloads !== undefined) return undefined;
     return `browser provider "${provider.name}" serves no downloads, so a browser on another machine keeps the file on its own disk (BrowserProvider.downloads)`;
   }
 
-  // --- what the context members change ---
-
-  /** Adds one init script to every open page and every document from now on. */
   async addInitScript(source: string): Promise<void> {
     this.documentSetup.push(source);
     await this.everyPage((page) => page.addInitScript(source));
   }
 
-  /**
-   * Runs one clock call on every open page and logs it for the documents
-   * after. The attempt counts as using the clock from the start of the call.
-   */
   async clock(call: ClockCall, signal?: AbortSignal): Promise<void> {
     this.clockUsed = true;
     const sample = this.livePages()[0];
@@ -1341,28 +1345,46 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     await this.everyPage((page) => page.applyClock(call, at));
   }
 
-  /** The latest time a page clock reads across the open pages, or undefined when none has one yet. */
   async clockNow(): Promise<number | undefined> {
     const times = await Promise.all(this.livePages().map((page) => page.clockNow().catch(() => undefined)));
     const read = times.filter((time) => typeof time === 'number');
     return read.length === 0 ? undefined : Math.max(...read);
   }
 
-  /** Restores handlers on a replacement context or a reconnected browser. */
   private async replayRoutes(network: CdpNetworkManager): Promise<void> {
-    for (const route of this.routes) await network.addRoute(route.pattern, route.handler, { ...unboundCall(), timeoutMs: route.timeoutMs });
+    for (const route of Array.from(this.routes)) await network.addRoute(route.pattern, route.handler, { ...unboundCall(), timeoutMs: route.timeoutMs }, route.limit);
   }
 
-  /** Registers one route above the earlier ones, on this context and every one that replaces it. */
-  route(pattern: StoredRoute['pattern'], handler: StoredRoute['handler'], call: EngineCall): Promise<void> {
+  route(pattern: StoredRoute['pattern'], handler: StoredRoute['handler'], call: EngineCall, times?: number): Promise<void> {
     return this.routeOps.run(async () => {
       const binding = this.current();
-      await binding.network.addRoute(pattern, handler, call);
-      this.routes.push({ pattern, handler, timeoutMs: call.timeoutMs });
+      const stored: StoredRoute = {
+        pattern,
+        handler,
+        timeoutMs: call.timeoutMs,
+        ...(times === undefined ? {} : { limit: new RouteLimit(times, () => this.detachRoute(stored)) }),
+      };
+      this.routes.push(stored);
+      try {
+        await binding.network.addRoute(pattern, handler, call, stored.limit);
+      } catch (cause) {
+        const index = this.routes.indexOf(stored);
+        if (index !== -1) this.routes.splice(index, 1);
+        throw cause;
+      }
     }, call.signal);
   }
 
-  /** Removes the routes registered with the same pattern. */
+  private detachRoute(stored: StoredRoute): void {
+    const { limit } = stored;
+    const index = this.routes.indexOf(stored);
+    if (index !== -1) this.routes.splice(index, 1);
+    if (limit === undefined) return;
+    void this.routeOps.run(async () => {
+      await this.binding?.network.dropRoute(limit);
+    }).catch(() => undefined);
+  }
+
   unroute(pattern: StoredRoute['pattern'], signal?: AbortSignal): Promise<void> {
     return this.routeOps.run(async () => {
       const binding = this.current();
@@ -1374,7 +1396,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }, signal);
   }
 
-  /** Removes every route, keeping the configured headers. */
   unrouteAll(signal?: AbortSignal): Promise<void> {
     return this.routeOps.run(async () => {
       await this.current().network.clearRoutes();
@@ -1382,23 +1403,19 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }, signal);
   }
 
-  /** The network of the context, for waits and routes. */
   network(): CdpNetworkManager {
     return this.current().network;
   }
 
-  /** The downloads of the context. */
   downloads(): CdpDownloadManager {
     return this.current().downloads;
   }
 
-  /** The cookie jar's session and the context it names. */
   cookieJar(): { readonly root: Session; readonly browserContextId: string | undefined } {
     const binding = this.current();
     return { root: binding.browser.connection.root, browserContextId: binding.commandContextId };
   }
 
-  /** A busy background tab must not hold up a resize of the shown tab. */
   private async prepareViewport(page: CdpPage): Promise<void> {
     const size = this.pendingViewports.get(page);
     if (size === undefined) return;
@@ -1406,7 +1423,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     if (this.pendingViewports.get(page) === size) this.pendingViewports.delete(page);
   }
 
-  /** Applies the size now on the shown tab, and before the next operation on each background tab. */
   async setViewport(size: { readonly width: number; readonly height: number }): Promise<void> {
     if (typeof size !== 'object' || size === null) throw new TestError('INVALID_ARGUMENT', 'context.setViewport takes { width, height }');
     const { width, height } = size;
@@ -1419,20 +1435,17 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     if (shown !== undefined) await this.prepareViewport(shown.page);
   }
 
-  /** Emulates media features on every open page and every page opened after; a feature `media` leaves out keeps its value. */
   async emulateMedia(media: WebMedia): Promise<void> {
     this.media = { ...this.media, ...media };
     const merged = this.media;
     await this.everyPage((page) => page.emulateMedia(merged));
   }
 
-  /** Takes the context's network offline or back online, for every page and every one opened after. */
   async setOffline(offline: boolean): Promise<void> {
     this.offline = offline;
     await this.current().network.setOffline(offline);
   }
 
-  /** Runs `change` on every open page; a page that closes meanwhile fails its own change only. */
   private async everyPage(change: (page: CdpPage) => Promise<void>): Promise<void> {
     await Promise.all(this.livePages().map(async (page) => {
       try {
@@ -1443,14 +1456,10 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }));
   }
 
-  /** Every open page of the binding. */
   private livePages(): CdpPage[] {
     return [...(this.binding?.pages.values() ?? [])].filter((page) => !page.isClosed());
   }
 
-  // --- navigation and the app ---
-
-  /** Resolves the URL against the app and waits for `domcontentloaded` unless `waitUntil` names another event. */
   navigate(options: EngineNavigateOptions, operation: EngineCall): Promise<void> {
     const run = (current: EngineCall) => this.navigateTab(options, current);
     return operation.screenId === undefined || operation.screenId === FIRST_SCREEN ? this.mutate(operation, 'navigation', run) : run(operation);
@@ -1460,24 +1469,28 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     const waitUntil = navigationEvent(options);
     const settleScripts = options === undefined || (typeof options === 'object' && options !== null && !('waitUntil' in options));
     const resolved = urlResolver(this.worker.app)(url);
-    await this.acted(operation, this.guard(operation, 'navigation', (current) =>
-      this.navigating(current, (page, checkRouteAbort) => page.navigate(resolved, { waitUntil, settleScripts, timeoutMs: current.timeoutMs, signal: current.signal, checkRouteAbort, appUnreachable: true }), { openPage: true, settleScripts }),
+    await this.acted(operation, this.guard(
+      operation,
+      'navigation',
+      async (current) => {
+        if (current.screenId === undefined || current.screenId === FIRST_SCREEN) await this.reopenLocalContext(current.signal);
+        await this.navigating(current, (page, checkRouteAbort) => page.navigate(resolved, { waitUntil, settleScripts, timeoutMs: current.timeoutMs, signal: current.signal, checkRouteAbort, appUnreachable: !this.offline }), { openPage: true, settleScripts });
+      },
+      translateCdpError,
+      'full',
     ));
   }
 
-  /** Goes one entry back in the history of the tab the operation is on. */
   back(operation: EngineCall): Promise<void> {
-    return this.acted(operation, this.guard(operation, 'navigation', (current) =>
-      this.navigating(current, (page) => page.back({ waitUntil: 'load', timeoutMs: current.timeoutMs, signal: current.signal })),
+    return this.acted(operation, this.guard(
+      operation,
+      'navigation',
+      (current) => this.navigating(current, (page) => page.back({ waitUntil: 'load', timeoutMs: current.timeoutMs, signal: current.signal })),
+      translateCdpError,
+      'full',
     ));
   }
 
-  /**
-   * Runs one navigation the engine itself makes, so the app log leaves it to
-   * the step that asked for it. A navigation that fails after a test route
-   * aborted its document request, or while the test holds the browser
-   * offline, failed because of what the test did.
-   */
   async navigating(
     operation: EngineCall,
     work: (page: CdpPage, checkRouteAbort: () => string | undefined) => Promise<unknown>,
@@ -1485,16 +1498,21 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   ): Promise<void> {
     const watch: NavigationWatch = {};
     let uncommitted: ChromiumTab | undefined;
+    let committed = (): boolean => false;
+    const retire = (): void => {
+      if (uncommitted === undefined || committed() || !this.tabs.has(uncommitted)) return;
+      void this.forget(uncommitted).catch(() => undefined);
+    };
+    operation.signal.addEventListener('abort', retire, { once: true });
     const binding = this.current();
-    const offAbort = binding.network.onRouteAbort((url, _requestId, frameId) => {
-      if (frameId === watch.targetId) watch.url ??= url;
+    const offAbort = binding.network.onRouteAbort((url, _requestId, frameId, resourceType) => {
+      if (frameId === watch.targetId && resourceType === 'Document') watch.url ??= url;
     });
     const run = async ({ page, tab }: ChromiumTabTarget): Promise<void> => {
       watch.targetId = page.targetId;
-      if (options.openPage === true && tab.needsNavigation) uncommitted = tab;
-      // Default navigation waits a little longer for async scripts. History changes
-      // they make after DOMContentLoaded belong to the app, even during that wait.
       const before = page.generation;
+      committed = () => page.generation !== before && !page.showsErrorPage();
+      if (options.openPage === true && tab.needsNavigation) uncommitted = tab;
       const off = options.settleScripts ? page.session.on('Page.domContentEventFired', () => {
         if (page.generation !== before) this.navigations.delete(watch);
       }) : undefined;
@@ -1502,6 +1520,10 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         await work(page, () => watch.url);
       } finally {
         off?.();
+        if (uncommitted !== undefined && this.tabs.has(uncommitted) && committed()) {
+          uncommitted.needsNavigation = false;
+          uncommitted = undefined;
+        }
       }
       if (uncommitted !== undefined) {
         operation.signal.throwIfAborted();
@@ -1514,37 +1536,40 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       await (options.openPage === true ? this.targetOf(operation, options).then(run) : this.onTab(operation, run));
     } catch (cause) {
       if (cause instanceof EngineError || isE2EError(cause)) throw cause;
-      if (watch.url !== undefined) throw new TestError('ACTION_FAILED', `navigation failed: a route aborted the request for ${watch.url}: ${(cause as Error).message}`, { cause });
+      if (isDisconnectedError(cause)) throw cause;
+      if (watch.url !== undefined && (!(cause instanceof NavigationError) || cause.errorText !== 'net::ERR_ABORTED')) {
+        throw new TestError('ACTION_FAILED', `navigation failed: a route aborted the request for ${watch.url}: ${(cause as Error).message}`, { cause });
+      }
       if (this.offline && this.binding?.browser.isConnected() === true) {
         throw new TestError('ACTION_FAILED', `navigation failed: the browser is offline (context.setNetwork('offline')): ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+      }
+      if (cause instanceof NavigationError) {
+        throw new TestError('ACTION_FAILED', `navigation failed: ${cause.message}`, { cause });
       }
       throw cause;
     } finally {
       this.navigations.delete(watch);
       offAbort();
-      // Chromium leaves its error document in a tab whose first navigation failed.
       if (uncommitted !== undefined) {
         const tab = uncommitted;
         await tab.page.close().catch(() => undefined);
         await this.waitClosed(tab.page).catch(() => undefined);
       }
+      operation.signal.removeEventListener('abort', retire);
     }
   }
 
-  /** Whether the engine has a navigation in flight on the page of `targetId`. */
   private navigates(targetId: string): boolean {
     for (const watch of this.navigations) if (watch.targetId === targetId) return true;
     return false;
   }
 
-  /** Resolves with what an action resolved with once the trace has the screen it left; an action that failed leaves none. */
   async acted<T>(operation: EngineCall, work: Promise<T>): Promise<T> {
     const result = await work;
     if (this.traced) await this.traceScreen(operation);
     return result;
   }
 
-  /** Hands the harness the screen an action left, never published, so every ref a test holds stays valid. */
   private async traceScreen(operation: EngineCall): Promise<void> {
     if (operation.signal.aborted) return;
     try {
@@ -1554,47 +1579,38 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         observePage(page, new CdpRefRegistry(refs.ids), this.readSettings(), undefined, { ...operation, ...remaining() }));
       this.emit({ type: 'snapshot', snapshot });
     } catch {
-      // A screen the page could not give in time is no evidence the trace claims.
     }
   }
 
-  /** Bound the wait, including queue admission, independently of a mutation already dispatched. */
   mutate(call: EngineCall, label: string, work: (current: EngineCall) => Promise<void>): Promise<void> {
     return withConnectionBudget(call, label, (remaining) => this.lifecycle.run(() => work({ ...call, ...remaining() }), remaining().signal));
   }
 
-  /** Foreground the first tab or open the configured URL, replacing all tabs on restart. */
   openApp(options: AppOpenOptions | undefined, call: EngineCall): Promise<void> {
     return this.mutate(call, 'app.open', async (current) => {
       rejectUnknownOptions('app.open', options, ['restart']);
-      const first = this.tabs.open.find((tab) => this.tabs.isFirst(tab) && this.isOpen(tab));
+      const deadline = new Deadline(current.timeoutMs);
+      const first = await this.guard(current, 'app.open', async () => this.tabs.open.find((tab) => this.tabs.isFirst(tab) && this.isOpen(tab)));
       if (!options?.restart && first !== undefined && !first.needsNavigation) {
         if (first !== this.shownTab()) await this.guard(current, 'tab', (focus) => this.showTab(first, focus.signal));
         return;
       }
-      const url = this.worker.app.base?.href ?? urlResolver(this.worker.app)('');
-      const deadline = new Deadline(current.timeoutMs);
+      const url = this.baseUrl;
       if (options?.restart) await this.guard(current, 'close', () => this.closeAllTabs(), translateCdpError, 'mutation');
       else if (first?.needsNavigation) await this.guard(current, 'tab', () => this.closeTab(first));
       await this.navigateTab({ url }, { ...current, screenId: FIRST_SCREEN, timeoutMs: deadline.remaining() });
     });
   }
 
-  /** Closes every tab and keeps the context, its storage, routes, and scripts with it. */
   closeApp(operation: EngineCall): Promise<void> {
     return this.mutate(operation, 'close', (current) => this.guard(current, 'close', () => this.closeAllTabs(), translateCdpError, 'mutation'));
   }
 
-  /** Replaces the context with a clean one with no tab open; a persistent context cannot be replaced. */
   reset(operation: EngineCall): Promise<void> {
     if (this.persistent) return Promise.reject(persistentContextLimit(this.settings));
     return this.mutate(operation, 'state reset', (current) => this.replaceStorage(undefined, current));
   }
 
-  /**
-   * Replaces the context, seeded with `state` when given, within the
-   * lifecycle turn: a seed the browser refuses keeps the current context.
-   */
   private replaceStorage(state: StorageSnapshot | undefined, operation: EngineCall): Promise<void> {
     return this.guard(operation, 'state replacement', async ({ signal }) => {
       const previous = this.current();
@@ -1602,7 +1618,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       try {
         await this.routeOps.run(async () => {
           if (signal.aborted) throw callAborted(signal, 'state replacement');
-          // Providers can limit us to one context. A reset has no binding to route against until the new one opens.
           if (next === undefined) {
             await this.video.pageClosing();
             this.tabs.dropAll();
@@ -1633,7 +1648,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }, translateCdpError, 'mutation');
   }
 
-  /** The handle's storage group: cookies and origin storage in a versioned envelope, and a set that replaces the context. */
   private storageMembers(): EngineStorage {
     return {
       get: (call) => this.guard(call, 'storage read', async ({ signal }) => {
@@ -1650,9 +1664,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     };
   }
 
-  // --- reads and actions ---
-
-  /** What a read of a page needs beside the page. */
   private readSettings(): ReadSettings {
     const deviceScaleFactor = this.viewport === null ? undefined : (this.settings.deviceScaleFactor ?? 1);
     return {
@@ -1663,7 +1674,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     };
   }
 
-  /** Sets the viewport for the agent's `resize` verb, as `context.setViewport` does. */
   resize(size: ViewportSize, operation: EngineCall): Promise<void> {
     return this.acted(operation, this.guard(operation, 'resize', async (current) => {
       await this.setViewport(size);
@@ -1672,13 +1682,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }));
   }
 
-  /** How much of a located or observed node is inside the viewport. */
   measureViewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection> {
     return this.guard(operation, 'measure viewport intersection', (current) =>
-      this.readingTab(current, (tab) => measureCdpViewportIntersection(tab.page, ref, tab.refs, current)));
+      this.readingTab(current, (tab) => measureCdpViewportIntersection(tab.page, ref, tab.refs, current)), translateCdpError, 'full');
   }
 
-  /** Resolves one expression to every node it currently matches, fully read, in one read of the page. */
   locate(expression: LocatorExpression, operation: EngineCall): Promise<readonly SemanticNode[]> {
     return this.guard(operation, 'locate', (current) => this.readingTab(current, async (tab) => {
       const located = await locate(tab.page, expression, {
@@ -1686,10 +1694,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       });
       tab.check();
       return located.nodes;
-    }), translateReadError);
+    }), translateReadError, 'full');
   }
 
-  /** Runs a read of the tab; a tab the app closes under it makes the read stale, as a navigation does. */
   private readingTab<T>(operation: EngineCall, read: (tab: ChromiumTabTarget) => Promise<T>): Promise<T> {
     return this.onTab(operation, async (tab) => {
       try {
@@ -1701,43 +1708,63 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     });
   }
 
-  /** One action on a located or observed node. */
   perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void> {
     return this.acted(operation, this.input(operation, action.kind, async (tab, current) => {
       if ((action.kind === 'swipe' || action.kind === 'scrollTo') && ref.id === 'root') tab.requireObservation();
+      const uploads = this.binding?.uploads;
       try {
         await performOnNode(tab.page, tab.refs, ref, action, current, {
-          remote: this.worker.settings.connect !== undefined || this.worker.settings.provider !== undefined,
+          remote: this.worker.remote,
+          touchscreen: this.worker.settings.touchscreen,
+          ...(uploads === undefined ? {} : { stageUpload: (paths) => uploads.stage(paths) }),
         });
       } catch (cause) {
-        // The input went out and its own tab closed: closing was what it did.
+        if (action.kind === 'check' || action.kind === 'uncheck') throw cause;
         if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
         throw cause;
       }
     }));
   }
 
-  /** One pointer action at a viewport point in CSS pixels, with nothing resolved behind it. */
   performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void> {
-    return this.acted(operation, this.input(operation, `${action.kind} at point`, (tab, current) => {
+    return this.acted(operation, this.input(operation, `${action.kind} at point`, async (tab, current) => {
       tab.requireObservation();
-      return performAtPoint(tab.page, point, action, current);
+      try {
+        await performAtPoint(tab.page, point, action, current, this.worker.settings.touchscreen);
+      } catch (cause) {
+        if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
+        throw cause;
+      }
     }));
   }
 
-  /** Redacted at the source: secure fields in every frame are masked. The viewport, or the page region `options` asks for. */
   private screenshot(options: EngineScreenshotOptions, operation: EngineCall): Promise<Blob> {
     return this.guard(operation, 'screenshot', (current) => this.onTab(current, async (target) => {
       const { page } = target;
       const check = target.checkpoint(current.signal, 'screenshot');
       const deadline = new Deadline(current.timeoutMs);
-      // A new document needs its own masks. Never publish pixels from a capture that crossed a navigation.
+      let lastWithheld: string | undefined;
+      const waitSettled = async (work: () => Promise<void>): Promise<void> => {
+        try {
+          await work();
+        } catch (cause) {
+          if (lastWithheld !== undefined && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
+            throw new EngineError('OPERATION_TIMEOUT', `screenshot timed out while the page navigated: ${lastWithheld}`, { retryable: false });
+          }
+          throw cause;
+        }
+      };
       for (;;) {
         check();
-        if (deadline.expired()) throw new EngineError('OPERATION_TIMEOUT', 'screenshot timed out while the page navigated', { retryable: false });
+        if (deadline.expired()) {
+          const detail = lastWithheld === undefined ? '' : `: ${lastWithheld}`;
+          throw new EngineError('OPERATION_TIMEOUT', `screenshot timed out while the page navigated${detail}`, { retryable: false });
+        }
+        await waitSettled(() => page.waitForFrameWorlds(deadline.remaining(), current.signal));
+        check();
         const generation = page.generation;
+        const frameChanges = page.frameChanges;
         try {
-          // Chrome can leave Page.captureScreenshot pending if a navigation interrupts the first paint.
           const loader = page.frame(page.mainFrame)?.loaderId;
           if (!loader || this.painted.get(page.session) !== loader) {
             await page.evaluateIsolated(page.mainFrame, waitForPaint);
@@ -1748,14 +1775,26 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
           check();
           if (generation === page.generation) return image;
         } catch (cause) {
-          if (generation === page.generation && !isNavigationRaceError(cause) && !(cause instanceof EngineError && cause.code === 'NODE_STALE')) throw cause;
+          const mainChanged = page.generation !== generation;
+          const frameChanged = page.frameChanges !== frameChanges;
+          const isWithheld = cause instanceof ConfigurationError && cause.code === 'POLICY_DENIED';
+          const isNavError = isNavigationRaceError(cause) || (cause instanceof EngineError && cause.code === 'NODE_STALE');
+          if (!isNavError && !(isWithheld && (mainChanged || frameChanged))) {
+            if (lastWithheld !== undefined && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
+              throw new EngineError('OPERATION_TIMEOUT', `screenshot timed out while the page navigated: ${lastWithheld}`, { retryable: false });
+            }
+            throw cause;
+          }
+          if (isWithheld) lastWithheld = cause.message;
         }
-        await page.waitForLoadState('domcontentloaded', deadline.remaining(), current.signal);
+        await waitSettled(() => page.waitForFrameWorlds(deadline.remaining(), current.signal));
+        if (page.generation !== generation) {
+          await waitSettled(() => page.waitForLoadState('domcontentloaded', deadline.remaining(), current.signal));
+        }
       }
     }));
   }
 
-  /** Captures one atomic semantic observation of the tab. */
   observe(options: EngineObserveOptions, operation: EngineCall): Promise<EngineSnapshot> {
     return this.guard(operation, 'observe', (current) => this.readingTab(current, (tab) => tab.observeInTurn(current, async (turn) => {
       const snapshot = await observePage(tab.page, tab.refs, this.readSettings(), options, turn);
@@ -1765,18 +1804,15 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     })));
   }
 
-  /** The snapshot with the open tabs, two or more, and the place of the one observed. */
   private withScreens(snapshot: EngineSnapshot, observed: ChromiumTab): EngineSnapshot {
     const open = this.tabs.open.filter((tab) => this.isOpen(tab));
     const active = open.indexOf(observed);
     return open.length >= 2 && active >= 0 ? { ...snapshot, screens: { count: open.length, active } } : snapshot;
   }
 
-  /** Collects the attempt's video, whatever state the connection is in. */
   private async collectVideo(operation: EngineCall): Promise<readonly VideoSegment[]> {
     try {
       return await withConnectionBudget(operation, 'video', async (remaining) => {
-        // A popup can close itself just before stop, while the opener's segment is still queued.
         await this.tabWork;
         return this.video.stop(remaining().signal);
       });

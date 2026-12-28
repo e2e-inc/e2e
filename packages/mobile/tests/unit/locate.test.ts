@@ -16,7 +16,6 @@ function query(kind: 'role' | 'label' | 'placeholder' | 'text' | 'displayValue' 
   return { kind: 'query', query: { kind, value: exact(value), ...extra } };
 }
 
-/** A query over a snapshot captured on a real device, answered with the matches' test ids. */
 function captured(platform: MobilePlatform, scenario: string): (kind: Parameters<typeof query>[0], value: string) => (string | undefined)[] {
   const raw = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/snapshots', platform, `${scenario}.json`), 'utf8')) as Pick<CaptureSnapshotResult, 'nodes' | 'viewport'>;
   let counter = 0;
@@ -56,6 +55,21 @@ describe('locator expressions over a device snapshot', () => {
     expect(combos({ pressed: false })).toEqual(['Size', 'Color', 'Store']);
   });
 
+  it('matches a mixed checkbox on neither checked state', () => {
+    const nodes: RawNode[] = [
+      { ref: '@e1', index: 0, depth: 0, type: 'application', label: 'Shop', rect: { x: 0, y: 0, width: 390, height: 844 } },
+      { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'checkbox', label: 'All', checked: 'mixed', rect: { x: 0, y: 100, width: 390, height: 44 } },
+      { ref: '@e3', index: 2, parentIndex: 0, depth: 1, type: 'checkbox', label: 'Milk', checked: false, rect: { x: 0, y: 150, width: 390, height: 44 } },
+    ];
+    let counter = 0;
+    const { index } = projectSnapshot(nodes, { mintId: () => `n${++counter}` });
+    const boxes = (states: SemanticQuery['states']): string[] =>
+      resolveExpression(query('role', 'checkbox', { states }), index, 'ios').map((entry) => entry.node.name ?? '');
+    expect(boxes({ checked: false })).toEqual(['Milk']);
+    expect(boxes({ checked: true })).toEqual([]);
+    expect(boxes({})).toEqual(['All', 'Milk']);
+  });
+
   it('drops hidden nodes from any query kind when it says visible', () => {
     expect(names(query('text', 'Hidden'))).toEqual(['Hidden']);
     expect(names(query('text', 'Hidden', { visible: true }))).toEqual([]);
@@ -78,11 +92,9 @@ describe('locator expressions over a device snapshot', () => {
 
   it('finds a described Android node by the text it shows, and by its description only as a label', () => {
     const found = captured('android', 'control-inventory');
-    // A text view the app describes.
     expect(found('text', 'Plain controls, every state exposed')).toEqual(['inventory-header']);
     expect(found('text', 'Inventory heading')).toEqual([]);
     expect(found('label', 'Inventory heading')).toEqual(['inventory-header']);
-    // A filled field shows what was typed, an empty one its hint.
     expect(found('text', 'Ada Lovelace')).toEqual(['name-input']);
     expect(found('text', 'Name field')).toEqual([]);
     expect(found('label', 'Name field')).toEqual(['name-input']);
@@ -132,7 +144,6 @@ describe('locator expressions over a device snapshot', () => {
     const matches = resolveExpression(query('text', 'About'), index, 'ios');
     expect(matches.map((entry) => entry.node.role)).toEqual(['text']);
     expect(resolveExpression(query('label', 'About'), index, 'ios').map((entry) => entry.node.role)).toEqual(['text']);
-    // The echoing cell still answers role queries, and filters by its subtree text.
     expect(names(query('role', 'listitem', { name: exact('About') }))).toEqual(['About']);
     expect(names({ kind: 'filter', source: query('role', 'listitem'), hasText: exact('About') })).toEqual(['About']);
   });
@@ -153,7 +164,6 @@ describe('locator expressions over a device snapshot', () => {
     expect(field.map((entry) => [entry.node.role, entry.node.testId])).toEqual([['textbox', 'name-input']]);
     const pattern: LocatorExpression = { kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'field$', flags: '' } } };
     expect(resolveExpression(pattern, index, 'ios').map((entry) => entry.node.role)).toEqual(['textbox', 'textbox']);
-    // A role query keeps both, since the host view answers to no vocabulary role of its own.
     expect(resolveExpression(query('role', 'textbox'), index, 'ios')).toHaveLength(2);
   });
 
@@ -215,7 +225,6 @@ describe('locator expressions over a device snapshot', () => {
     expect(names({ kind: 'custom', type: 'selector', value: 'id=ABOUT' })).toEqual(['About']);
     expect(names({ kind: 'custom', type: 'selector', value: 'id=NOPE || label="Airplane Mode"' })).toEqual(['Airplane Mode']);
     expect(() => names({ kind: 'custom', type: 'selector', value: '@e3' })).toThrow(/invalid agent-device selector/);
-    // A scoped selector matches among the scope's descendants only, and still parses when the scope matches nothing.
     const bar = query('testId', 'General');
     expect(names({ kind: 'custom', type: 'selector', value: 'label="Back"', scope: bar })).toEqual(['Back']);
     expect(names({ kind: 'custom', type: 'selector', value: 'id=ABOUT', scope: bar })).toEqual([]);

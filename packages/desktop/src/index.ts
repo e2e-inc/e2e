@@ -1,11 +1,3 @@
-/**
- * `@e2e-dev/desktop` public surface: the `desktop()` engine factory, the
- * types of what it adds to `context`, and `test`, `describe`, and the hooks typed
- * with it. `expect`, `credentials`, and `secrets` still come from
- * `e2e`. Without `e2e` installed, `desktop()` still loads and `test` throws
- * when used.
- */
-
 import type { ContextFixtures } from 'e2e';
 import type { DesktopContext } from './fixtures.ts';
 import { runnerTest } from './runner-test.ts';
@@ -20,4 +12,5 @@ export { default } from './engine-entry.ts';
 export const test = runnerTest().extend<DesktopFixtures>();
 
 /** `describe` and the hooks, the same functions as `test.describe` and `test.beforeEach`, typed with this engine's `context`. */
+// oxlint-disable-next-line typescript/unbound-method -- the hooks close over their fixture chain and never read `this`
 export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;

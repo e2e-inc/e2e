@@ -1,24 +1,14 @@
-/**
- * `e2e mcp` when its client goes away: the built CLI over raw stdio pipes, on
- * a project whose app is an app command the server starts. A client that
- * closes stdin, or dies and takes both pipes with it, must leave nothing
- * behind: the server closes its sessions, stops the app, and exits 0. A
- * second signal while the sessions close kills the app and exits at once.
- */
-
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { freePort } from '../helpers/free-port.ts';
 import { createProject, type FixtureProject } from '../helpers/run-project.ts';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CLI = path.join(PACKAGE_ROOT, 'dist', 'cli', 'bin.js');
 
-/** The app command: writes its pid, serves a page at `/`, and one at `/slow` that answers after a while. */
 const APP = `const { writeFileSync } = require('node:fs');
 writeFileSync('app.pid', String(process.pid));
 require('node:http').createServer((request, response) => {
@@ -28,34 +18,27 @@ require('node:http').createServer((request, response) => {
 }).listen(Number(process.argv[2]), '127.0.0.1');
 `;
 
-/** The app command, but one that notes SIGTERM and keeps running, so stopping it waits out its `shutdownTimeout`. */
 const STUBBORN_APP = `${APP}process.on('SIGTERM', () => writeFileSync('sigterm', ''));
 `;
 
-/** The config: the fake engine drives the app. */
-const config = (port: number, command = ''): string => `import type { E2EConfig } from 'e2e';
+const config = (options = ''): string => `import { defineConfig, server } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
-const { engine } = createFakeEngine();
+const { engine } = createFakeEngine({ app: { service: 'app' } });
 
-export default {
-  targets: [{ name: 'fake', engine, app: {
-    url: 'http://127.0.0.1:${port}',
-    command: { executable: process.execPath, args: ['app.cjs', '${port}']${command} },
-  } }],
-} satisfies E2EConfig;
+export default defineConfig({
+  services: { app: server({ executable: process.execPath, args: ({ port }) => ['app.cjs', String(port)]${options} }) },
+  targets: [{ name: 'fake', engine }],
+});
 `;
 
-/** The config with a real browser, whose process the server must stop too. */
-const webConfig = (port: number): string => `import type { E2EConfig } from 'e2e';
+const webConfig = `import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
-  targets: [{ name: 'web', engine: web(), app: {
-    url: 'http://127.0.0.1:${port}',
-    command: { executable: process.execPath, args: ['app.cjs', '${port}'] },
-  } }],
-} satisfies E2EConfig;
+export default defineConfig({
+  services: { app: server({ executable: process.execPath, args: ({ port }) => ['app.cjs', String(port)] }) },
+  targets: [{ name: 'web', engine: web({ app: { service: 'app' } }) }],
+});
 `;
 
 interface Deferred {
@@ -76,9 +59,7 @@ function alive(pid: number): boolean {
 describe('e2e mcp when the client goes away', { timeout: 90_000 }, () => {
   let project: FixtureProject;
   let server: ChildProcessWithoutNullStreams;
-  let port: number;
   let stderr: string;
-  /** Responses by request id, each settled when its line arrives or rejected when the server exits first. */
   let responses: Map<number, Deferred>;
 
   const send = (message: Record<string, unknown>): void => {
@@ -94,7 +75,6 @@ describe('e2e mcp when the client goes away', { timeout: 90_000 }, () => {
         resolve = settle;
         reject = fail;
       });
-      // A request nobody awaits (the call a dying client left in flight) must not reject unhandled.
       promise.catch(() => undefined);
       entry = { promise, resolve, reject };
       responses.set(id, entry);
@@ -102,13 +82,11 @@ describe('e2e mcp when the client goes away', { timeout: 90_000 }, () => {
     return entry;
   };
 
-  /** Resolves with the response to request `id`. */
   const response = (id: number): Promise<Record<string, unknown>> => pending(id).promise;
 
   const exited = (): Promise<number | null> =>
     server.exitCode !== null ? Promise.resolve(server.exitCode) : new Promise((resolve) => server.once('exit', (code) => resolve(code)));
 
-  /** The exit code, or `'running'` when the server outlives `ms`. */
   const exitWithin = (ms: number): Promise<number | null | 'running'> => Promise.race([exited(), sleep(ms).then(() => 'running' as const)]);
 
   const appPid = (): number | undefined => {
@@ -117,8 +95,7 @@ describe('e2e mcp when the client goes away', { timeout: 90_000 }, () => {
   };
 
   beforeEach(async () => {
-    port = await freePort();
-    project = createProject({ 'e2e.config.ts': config(port), 'app.cjs': APP });
+    project = createProject({ 'e2e.config.ts': config(), 'app.cjs': APP });
     stderr = '';
     responses = new Map();
     server = spawn(process.execPath, [CLI, 'mcp'], {
@@ -142,7 +119,6 @@ describe('e2e mcp when the client goes away', { timeout: 90_000 }, () => {
     server.once('exit', () => {
       for (const entry of responses.values()) entry.reject(new Error(`the server exited; stderr:\n${stderr}`));
     });
-    // The client end of a pipe the server writes after the client is gone.
     server.stdout.on('error', () => undefined);
     server.stdin.on('error', () => undefined);
     send({
@@ -160,7 +136,6 @@ describe('e2e mcp when the client goes away', { timeout: 90_000 }, () => {
       server.kill('SIGKILL');
       await exited();
     }
-    // An app the server left behind is the failure under test; never leave it running.
     const pid = appPid();
     if (pid !== undefined && alive(pid)) process.kill(pid, 'SIGKILL');
     project.cleanup();
@@ -200,31 +175,41 @@ describe('e2e mcp when the client goes away', { timeout: 90_000 }, () => {
     expect(alive(pid!)).toBe(false);
   });
 
-  // On Windows `kill('SIGINT')` ends the server outright, so no signal handler runs to be interrupted.
   it.skipIf(process.platform === 'win32')('kills the app and exits at once on a second signal while the sessions close', async () => {
     writeFileSync(path.join(project.dir, 'app.cjs'), STUBBORN_APP);
-    writeFileSync(path.join(project.dir, 'e2e.config.ts'), config(port, ', shutdownTimeout: 60_000'));
+    writeFileSync(path.join(project.dir, 'e2e.config.ts'), config(', shutdownTimeout: 60_000'));
     await openSession();
     const pid = appPid();
     expect(pid !== undefined && alive(pid)).toBe(true);
 
     server.kill('SIGINT');
-    // The first signal has the server stopping the app, which waits out its shutdownTimeout.
     await vi.waitFor(() => expect(existsSync(path.join(project.dir, 'sigterm'))).toBe(true), { timeout: 10_000 });
     server.kill('SIGINT');
     expect(await exitWithin(5_000), stderr).toBe(130);
     await vi.waitFor(() => expect(alive(pid!)).toBe(false), { timeout: 2_000 });
   });
 
+  it.skipIf(process.platform === 'win32')('finishes closing the sessions when a closing terminal hangs up twice', async () => {
+    writeFileSync(path.join(project.dir, 'app.cjs'), STUBBORN_APP);
+    writeFileSync(path.join(project.dir, 'e2e.config.ts'), config(', shutdownTimeout: 15_000'));
+    await openSession();
+    const pid = appPid();
+    expect(pid !== undefined && alive(pid)).toBe(true);
+
+    server.kill('SIGHUP');
+    await vi.waitFor(() => expect(existsSync(path.join(project.dir, 'sigterm'))).toBe(true), { timeout: 10_000 });
+    expect(server.kill('SIGHUP'), stderr).toBe(true);
+    expect(await exitWithin(30_000), stderr).toBe(0);
+    expect(alive(pid!)).toBe(false);
+  });
+
   it('closes the session, stops the app, and exits 0 when the client dies with a call in flight', async () => {
-    writeFileSync(path.join(project.dir, 'e2e.config.ts'), webConfig(port));
+    writeFileSync(path.join(project.dir, 'e2e.config.ts'), webConfig);
     await openSession();
     const pid = appPid();
     expect(pid !== undefined && alive(pid)).toBe(true);
 
     send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'call', arguments: { tool: 'navigate', args: { url: '/slow' } } } });
-    // A killed client takes every pipe with it, stderr included: the answer
-    // to the call and the diagnostics of the shutdown have nowhere to go.
     server.stdout.destroy();
     server.stdin.destroy();
     server.stderr.destroy();

@@ -117,7 +117,6 @@ describe('validateParams', () => {
       expect(() => validateParams({ ref: missingRef, password }, 'agent.act', store)).toThrow(expectedError);
       expect(() => validateParams({ password, ref: missingRef }, 'agent.act', store)).toThrow(expectedError);
 
-      // Repeated references to a configured generic secret still pass and deduplicate cleanly.
       const valid = validateParams({ a: secrets.get('apiKey'), b: secrets.get('apiKey') }, 'agent.act', store);
       expect([...valid.secrets.keys()]).toEqual(['apiKey']);
     } finally {
@@ -144,7 +143,7 @@ describe('redactParams', () => {
     expect(redacted.templates).toEqual([{ pointer: '/account <secret:probe>/name', value: 'E2E <secret:probe> 42' }]);
     expect(templateParams(redacted.params, redacted.templates)).toEqual({
       note: '<secret:probe>',
-      'account <secret:probe>': { name: '{{param:/account <secret:probe>/name}}', tags: ['<secret:probe>', 7] },
+      'account <secret:probe>': { name: '{{param:fill:/account <secret:probe>/name}}', tags: ['<secret:probe>', 7] },
     });
   });
 
@@ -167,7 +166,6 @@ describe('redactParams', () => {
 });
 
 describe('agent error codes', () => {
-  // Names every object inherits: an `in` check on the code table would take them as codes.
   const inherited = ['constructor', 'toString', '__proto__'];
 
   it.each(inherited)('refuses %s as a verdict errorCode', (errorCode) => {
@@ -177,7 +175,6 @@ describe('agent error codes', () => {
   });
 
   it.each(inherited)('does not take an error coded %s for an agent error', (code) => {
-    // A marked agent error from another realm whose code is not in the table.
     expect(isAgentError(Object.assign(new AgentError('ACTION_FAILED', 'x'), { code }))).toBe(false);
   });
 
@@ -187,5 +184,26 @@ describe('agent error codes', () => {
       summary: 'no',
       errorCode: 'ACTION_FAILED',
     });
+  });
+});
+
+describe('verdict checks', () => {
+  const redact = (text: string) => text.replaceAll('hunter2', '<secret:pw>');
+  const saved = { testId: 'status', check: 'exact', expected: 'Saved' };
+
+  it('keeps an executor\'s checks only on a pass whose every check is valid, never running its getters', () => {
+    expect(validateVerdict({ status: 'passed', summary: 'saved', verify: [saved] }, 'custom', redact).verify).toEqual([saved]);
+    expect(validateVerdict({ status: 'failed', summary: 'no', errorCode: 'ACTION_FAILED', verify: [saved] }, 'custom', redact)).not.toHaveProperty('verify');
+    let read = false;
+    const getter = { testId: 'status', check: 'visible', get expected() { read = true; return 'Saved'; } };
+    for (const verify of [
+      [saved, { text: 'hunter2', check: 'visible' }],
+      [saved, { ...saved, selector: '.ok' }],
+      [saved, getter],
+    ]) {
+      const verdict = validateVerdict({ status: 'passed', summary: 'saved', verify }, 'custom', redact);
+      expect(verdict).toEqual({ status: 'passed', summary: 'saved' });
+    }
+    expect(read).toBe(false);
   });
 });

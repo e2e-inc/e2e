@@ -1,5 +1,3 @@
-/** Worker-scoped fixtures and the suite hooks that receive them, which never reach the engine. */
-
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -31,34 +29,49 @@ describe('worker fixtures', () => {
       ['../support.mjs?variant=base', '?variant=base'],
       ['../forward.mjs?e2e=blue', '?variant=base'],
       ['../support.mjs?variant=base&e2e=blue', '?variant=base&e2e=blue'],
-    ];
+      ['../forward.mjs?e2e=blue', '?variant=base'],
+      ['../support.mjs?variant=base&e2e=blue', '?variant=base&e2e=blue'],
+    ] as const;
     const tests = Object.fromEntries(imports.map(([specifier, search], index) => [
       `tests/${index}.e2e.ts`,
       `import { expect } from 'e2e';
-import { test } from ${JSON.stringify(specifier)};
-test('gets the fixture for its import', ({ value }) => {
-  expect(new URL(value).search).toBe(${JSON.stringify(search)});
+import { test, url } from ${JSON.stringify(specifier)};
+test('gets the fixture for its import', async ({ value }) => {
+  const expected = new URLSearchParams(${JSON.stringify(search)});
+  const fixture = new URL(value);
+  expect(fixture.searchParams.get('variant')).toBe(expected.get('variant'));
+  expect(fixture.searchParams.get('e2e')).toBe(expected.get('e2e'));
+  expect((await import(url)).test).toBe(test);
 });
 `,
     ]));
     const project = createProject({
       ...tests,
       'e2e.config.ts': workerFakeConfigSource(1),
-      'forward.mjs': "export { test } from './support.mjs?variant=base';",
+      'forward.mjs': "export { test, url } from './support.mjs?variant=base';",
       'support.mjs': `import { test as base } from 'e2e';
 import { appendFileSync } from 'node:fs';
+export const url = import.meta.url;
 export const test = base.extend({
   value: [async ({}, use) => {
     appendFileSync('setups.txt', new URL(import.meta.url).search + '\\n');
     await use(import.meta.url);
   }, { scope: 'worker' }],
 });
-test.beforeEach(() => {});
+test.beforeEach(() => { appendFileSync('hooks.txt', import.meta.url + '\\n'); });
 `,
     });
     try {
       runFixtureCLI(project.dir);
-      expect(readFileSync(path.join(project.dir, 'setups.txt'), 'utf8')).toBe('?variant=base\n?variant=base&e2e=blue\n');
+      const hooks = readFileSync(path.join(project.dir, 'hooks.txt'), 'utf8').trim().split('\n').map((url) => new URL(url).search);
+      expect(hooks).toHaveLength(imports.length);
+      for (const [index, [, search]] of imports.entries()) {
+        const query = new URLSearchParams(hooks[index]);
+        const reload: [string, unknown] = ['e2e', expect.any(String)];
+        const expected = [...new URLSearchParams(search), ...(index > 0 ? [reload] : [])];
+        expect([...query]).toEqual(expected);
+      }
+      expect(readFileSync(path.join(project.dir, 'setups.txt'), 'utf8').trim().split('\n')).toEqual([hooks[0], hooks[2]]);
     } finally {
       project.cleanup();
     }
@@ -236,13 +249,9 @@ test('retries with the same worker fixture', ({ value }) => {
   }, 30_000);
 
   it.each([
-    // The parameter lands before the fragment, in the middle of the URL the loader returned.
     ['sets a query parameter', "const url = new URL(result.url);\n  url.searchParams.set('instrumented', '1');\n  return { ...result, url: url.href };", ['?variant=one#one', '?variant=two#one']],
-    // The workaround the docs give for a fragment-only import: set the parameter through `URL.searchParams`.
     ['sets a query parameter on an import with only a fragment', "const url = new URL(result.url);\n  url.searchParams.set('instrumented', '1');\n  return { ...result, url: url.href };", ['#variant', '?variant=two']],
-    // The text lands after the loader's, and starts the query of an import that has none.
     ['appends to the URL', "return { ...result, url: result.url + (result.url.includes('?') ? '&' : '?') + 'instrumented=1' };", ['', '?variant=two']],
-    // A naive `?` append lands right after the loader's parameter, which must keep its `?` separator when stripped.
     ['appends a literal ? query to the URL', "return { ...result, url: result.url + '?instrumented=1' };", ['?variant=one&keep=1', '?variant=two&keep=1']],
   ] as const)('reuses each helper import on retry when a resolver registered after the loader %s', (_case, rewrite, [first, second]) => {
     const project = createProject({
@@ -427,7 +436,6 @@ test.beforeEach(() => {});
   it(
     'sets a worker fixture up once per worker, shares it with the suite hooks, and tears it down after the last test',
     async () => {
-      // Declared in a module the test file imports, so the instance outlives the re-import after a failure.
       const support = `import { test as base } from 'e2e';
 import { log } from './log.ts';
 
@@ -480,9 +488,7 @@ test.describe('suite', () => {
           'setup:page:1',
           'body:first:page-1:1',
           'teardown:page',
-          // `page` is set up for the test that names it, and for no other.
           'body:fails',
-          // The failure discards the suite instance; the next test enters a fresh one, on the same database.
           'afterAll:1',
           'beforeAll:fake:1',
           'body:after:1',
@@ -620,7 +626,6 @@ test.describe('suite', () => {
         const result = resultByTitle(outcome, 'opens the app');
         expect(result.status).toBe('failed');
         expect(result.attempts[0]?.error).toMatchObject({ category: 'infrastructure', message: expect.stringContaining('device went away') });
-        // The suite hooks and the teardown never reach the engine, so a handle that cannot open stops none of them.
         expect(log.lines()).toEqual(['beforeAll:kept', 'afterAll:kept', 'teardown:keeper']);
         expect(fake.events).toEqual(['start', 'open:0', 'close:0', 'dispose']);
       } finally {

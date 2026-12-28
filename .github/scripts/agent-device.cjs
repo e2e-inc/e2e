@@ -1,5 +1,5 @@
 const fs = require('node:fs');
-const { execFileSync } = require('node:child_process');
+const { execSync } = require('node:child_process');
 const version = process.env.AGENT_DEVICE_VERSION;
 if (!version || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
   throw new Error(`Expected an exact agent-device version, got ${version}`);
@@ -18,9 +18,8 @@ if (mode === 'override') {
   }
 } else if (mode === 'verify') {
   const args = manager === 'pnpm' ? ['list', '-r', '--depth', 'Infinity', '--json'] : ['ls', '--all', '--json'];
-  const graph = JSON.parse(execFileSync(manager, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
+  const graph = JSON.parse(execSync(`${manager} ${args.join(' ')}`, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
   let count = 0;
-  /** Checks every occurrence, including nested copies and workspace links. */
   function visit(value) {
     if (!value || typeof value !== 'object') return;
     for (const [key, child] of Object.entries(value)) {
@@ -32,7 +31,6 @@ if (mode === 'override') {
     }
   }
   visit(graph);
-  // Web-only standalone examples do not install the mobile engine.
   const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
   const expectsDriver = manager === 'pnpm' || manifest.dependencies?.['@e2e-dev/mobile'] || manifest.devDependencies?.['@e2e-dev/mobile'];
   if (!count && expectsDriver) throw new Error('No installed agent-device found');

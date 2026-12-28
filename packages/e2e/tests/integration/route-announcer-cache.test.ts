@@ -1,12 +1,10 @@
-/** Record and replay around Next.js App Router's route announcer in real Chromium; no model. */
-
 import { expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import { startFixtureApp } from '../helpers/fixture-app.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { createProject, runExisting } from '../helpers/run-project.ts';
-import { expectReplayed, onlyActStep, readEntries } from '../helpers/trace-cache.ts';
+import { onlyActStep, readEntries } from '../helpers/trace-cache.ts';
 
 const TITLE = 'opens Library';
 const SUITE = `import { test, expect } from 'e2e';
@@ -32,7 +30,10 @@ it.each([
       const observation = await context.observe();
       await context.actions.tap({ id: nodeIdFor(observation.text, /link "Library"/) });
       await context.observe();
-      return { status: 'passed', summary: 'Library opened' };
+      return { status: 'passed', summary: 'Library opened', verify: [
+        { testId: 'notes', check: 'exact', expected: 'Meeting notes' },
+        { testId: 'draft', check: 'hidden' },
+      ] };
     },
   };
   const config = { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } }, cache: 'read-write' as const };
@@ -41,30 +42,31 @@ it.each([
     const recorded = await runExisting(project, { appUrl: app.url, config });
     expect(recorded.exitCode).toBe(0);
     expect(calls).toBe(1);
-    const entries = readEntries(project);
+    const entries = await readEntries(project);
     expect(entries).toHaveLength(1);
     const { entry } = entries[0]!;
     expect(entry!.payload.endPath).toBe('/library');
-    expect(entry!.payload.endAnchors).toContainEqual({ text: 'Meeting notes', testId: 'notes' });
-    expect(entry!.payload.goneAnchors).toContainEqual({ text: 'Draft notes', testId: 'draft' });
+    expect(entry!.payload.verify).toEqual([
+      { testId: 'notes', check: 'exact', expected: 'Meeting notes' },
+      { testId: 'draft', check: 'hidden' },
+    ]);
     calls = 0;
     app.setVariant(replayVariant);
-    // The stale replay waits out the end-state deadline before it reports the
-    // mismatch, so the clock shortens that wait. A page that wrongly matched
-    // would end the replay at once and fail the test, clock or not.
     const replay = () => runExisting(project, { appUrl: app.url, config, runOptions: { strictCache: true } });
     const replayed = await (passes ? replay() : withAcceleratedClock(replay));
     expect(calls).toBe(0);
     const step = onlyActStep(replayed, TITLE);
-    if (passes) {
-      expect(replayed.exitCode).toBe(0);
-      expectReplayed(step, 1);
-    } else {
-      expect(replayed.exitCode).toBe(2);
-      expect(step.error?.code).toBe('REPLAY_STALE');
-      expect(step.cache?.reason).toBe('end-mismatch');
-    }
-    expect(entry!.payload.endAnchors?.filter((anchor) => anchor.role === 'alert')).toEqual([]);
+    expect(replayed.exitCode).toBe(passes ? 0 : 2);
+    const success = {
+      status: 'passed',
+      cache: { mode: 'self-finalized', replayedActions: 1, totalActions: 1 },
+      metrics: { modelCalls: 0 },
+      explanation: expect.stringContaining('zero-turn'),
+    };
+    expect(step).toMatchObject(passes ? success : {
+      error: { code: 'REPLAY_STALE' },
+      cache: { reason: 'end-mismatch' },
+    });
   } finally {
     project.cleanup();
     await app.close();

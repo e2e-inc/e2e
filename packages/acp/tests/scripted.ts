@@ -1,10 +1,8 @@
-/** What the executor and judgment tests share: a scripted agent, its log, an attempt a test ends, and a step context. */
-
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ExecutorActions, ExecutorModelCall, StepExecutorContext } from 'e2e';
+import type { ExecutorActions, ExecutorVerb, ExecutorModelCall, StepExecutorContext } from 'e2e';
 import { afterEach, vi } from 'vitest';
 import { acp } from '../src/index.ts';
 import type { AcpOptions } from '../src/types.ts';
@@ -12,7 +10,6 @@ import type { AcpOptions } from '../src/types.ts';
 export const AGENT = fileURLToPath(new URL('./fixtures/scripted-agent.ts', import.meta.url));
 export const cleanups: (() => void)[] = [];
 
-/** Waits on the scripted agent: a child process, which a busy machine can start or answer seconds late. */
 export function eventually<T>(check: () => T): Promise<T> {
   return vi.waitFor(check, { timeout: 15_000 });
 }
@@ -20,7 +17,6 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).toReversed()) cleanup();
 });
 
-/** A scripted agent: one list of moves per prompt turn, and the log it writes. */
 export function scripted(turns: unknown[][] | Record<string, unknown[]>, extra: Partial<AcpOptions> = {}) {
   const { env, log } = scriptedAgent(turns);
   const executor = acp({
@@ -32,7 +28,6 @@ export function scripted(turns: unknown[][] | Record<string, unknown[]>, extra: 
   return { executor, log };
 }
 
-/** The environment and log for tests that start the scripted agent through another entry point. */
 export function scriptedAgent(turns: unknown[][] | Record<string, unknown[]>) {
   const directory = mkdtempSync(join(tmpdir(), 'e2e-acp-test-'));
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
@@ -54,12 +49,12 @@ export function attemptOf() {
   return { attempt, end: () => controller.abort() };
 }
 
-/** A step context with recorded actions and an attempt the test ends. */
-export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType<typeof attemptOf>; verbs?: (keyof ExecutorActions)[] } = {}) {
+export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType<typeof attemptOf>; verbs?: ExecutorVerb[] } = {}) {
   const attempt = options.attempt ?? attemptOf();
   const stepController = new AbortController();
   const signal = stepController.signal;
   const tap = vi.fn<ExecutorActions['tap']>().mockResolvedValue(undefined);
+  const typeParam = vi.fn<ExecutorActions['typeParam']>().mockResolvedValue('filled');
   const type = vi.fn<ExecutorActions['type']>().mockResolvedValue(undefined);
   const hover = vi.fn<ExecutorActions['hover']>().mockResolvedValue(undefined);
   const navigate = vi.fn<ExecutorActions['navigate']>().mockResolvedValue(undefined);
@@ -74,7 +69,7 @@ export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType
     providerOptions: undefined,
     ledger: '',
     agentContext: undefined,
-    actions: { tap, type, hover, navigate } as unknown as ExecutorActions,
+    actions: { tap, type, typeParam, hover, navigate } as unknown as ExecutorActions,
     observe: vi.fn<StepExecutorContext['observe']>().mockImplementation(async (request) => ({
       revision: '1',
       text: '#n1 textbox "Title"\n#n2 button "Add"',
@@ -97,12 +92,11 @@ export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType
       runTool: <T>(_call: unknown, body: () => Promise<T>) => body(),
     },
   } as unknown as StepExecutorContext;
-  return { ctx, tap, type, hover, navigate, usage, transcripts, end: attempt.end, abortStep: (reason: unknown) => stepController.abort(reason) };
+  return { ctx, tap, type, typeParam, hover, navigate, usage, transcripts, end: attempt.end, abortStep: (reason: unknown) => stepController.abort(reason) };
 }
 
 export const pass = { call: 'complete_step', args: { status: 'passed', summary: 'added' } };
 
-/** The step context with the tools its `agent.act` call passed. */
 export function withTools(ctx: StepExecutorContext, tools: NonNullable<StepExecutorContext['step']['tools']>, instruction = ctx.step.instruction): StepExecutorContext {
   return { ...ctx, step: { ...ctx.step, instruction, tools } };
 }

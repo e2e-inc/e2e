@@ -1,5 +1,3 @@
-/** The list reporter through the built runner: what a piped log shows, with no terminal to size against. */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -33,7 +31,7 @@ describe('list reporter output', () => {
         {
           appUrl: 'http://127.0.0.1:4599',
           config: {
-            targets: [{ name: 'fake', engine: defineEngine({ name: 'fake', version: '1', start: startWith({ observe: async () => snapshot([]) }), platform: 'custom'}) }],
+            targets: [{ name: 'fake', engine: defineEngine({ name: 'fake', version: '1', appIdentity: () => 'fake', start: startWith({ observe: async () => snapshot([]) }), platform: 'custom'}) }],
             cache: 'off',
             workers: 1,
             retries: 1,
@@ -45,13 +43,57 @@ describe('list reporter output', () => {
       stdoutWrite.mockRestore();
       const output = stripVTControlCharacters(written.join(''));
       expect(output).toMatch(/Repeats {2}1 of 2 tests passed all 3 runs\n/u);
-      // The target badge is `|fake|` without color and ` fake ` on a background with it.
-      // Repeat 0 passes at once; 1 and 2 fail their first attempt and pass the retry.
       const line = '1/3 passed · repeat 1 flaky (ASSERTION_FAILED) · repeat 2 flaky (ASSERTION_FAILED)';
       expect(output).toMatch(new RegExp(`× [| ]fake[| ] tests/repeat\\.e2e\\.ts > fails every other <b>attempt</b> {2}${line.replaceAll('(', '\\(').replaceAll(')', '\\)')}\n`, 'u'));
       const summary = readFileSync(path.join(project.dir, '.e2e', 'summary.md'), 'utf8');
       expect(summary).toContain('**Repeats:** 1 of 2 tests passed all 3 runs');
       expect(summary).toContain(`\`tests/repeat.e2e.ts\` fails every other &lt;b&gt;attempt&lt;/b&gt;: ${line}`);
+    } finally {
+      stdoutWrite.mockRestore();
+      project?.cleanup();
+    }
+  });
+
+  it('reports aggregate connection failures in list output, JSON, JUnit and hook skip reasons', async () => {
+    const written: string[] = [];
+    const stdoutWrite = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    const failure = `new AggregateError([
+      new Error('connect ECONNREFUSED ::1:3000'),
+      new Error('connect ECONNREFUSED 127.0.0.1:3000'),
+    ], '')`;
+    const reason = 'connect ECONNREFUSED ::1:3000; connect ECONNREFUSED 127.0.0.1:3000';
+    let project: FixtureProject | undefined;
+    try {
+      const run = await runProject(
+        {
+          'tests/connection.e2e.ts': `import { test } from 'e2e';
+            test('connection refused', () => { throw ${failure}; });`,
+          'tests/hook.e2e.ts': `import { test } from 'e2e';
+            test.beforeAll(() => { throw ${failure}; });
+            test('never runs', () => { throw new Error('body must not run'); });`,
+        },
+        {
+          config: engineConfig(createFakeEngine().engine),
+          runOptions: { quiet: false, reporters: ['list', 'junit'] },
+        },
+      );
+      project = run.project;
+      stdoutWrite.mockRestore();
+      const output = stripVTControlCharacters(written.join(''));
+      expect(run.outcome.exitCode).toBe(1);
+      expect(output).toContain(`ERROR: ${reason}`);
+      expect(output).toContain(`beforeAll failed: ${reason}`);
+      const failed = run.outcome.report.run.results.find((result) => result.status === 'failed');
+      expect(failed?.attempts[0]?.error).toMatchObject({ code: 'ERROR', message: reason });
+      const skipped = run.outcome.report.run.results.find((result) => result.status === 'skipped');
+      expect(skipped?.skip).toMatchObject({ cause: 'hook-failed', reason: `beforeAll failed: ${reason}` });
+      expect(run.outcome.report.run.errors).toContainEqual(expect.objectContaining({ code: 'HOOK_FAILED', message: `beforeAll failed: ${reason}` }));
+      const xml = readFileSync(path.join(project.dir, '.e2e', 'junit.xml'), 'utf8');
+      expect(xml).toContain(`<failure message="${reason}" type="ERROR">`);
+      expect(xml).toContain(`<skipped message="beforeAll failed: ${reason}"`);
     } finally {
       stdoutWrite.mockRestore();
       project?.cleanup();

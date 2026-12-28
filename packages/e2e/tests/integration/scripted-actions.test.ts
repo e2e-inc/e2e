@@ -1,9 +1,3 @@
-/**
- * Node actions, the keyboard, and the app hooks through the real runner
- * against the scripted engine: every action kind reaches the engine with the
- * ref and payload the test named, and navigation, restart, and storage clearing reach the session hooks.
- */
-
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { FAKE_APP_URL, type RecordedSessionCall } from '../helpers/fake-engine.ts';
@@ -56,7 +50,7 @@ test('every node action reaches the engine', async ({ screen }) => {
   await screen.getByRole('button', { name: 'Attachment' }).setInputFiles(['fixtures/one.txt', '/tmp/two.txt']);
   await screen.getByTestId('drag').dragTo(screen.getByTestId('drop'));
   await submit.scrollIntoView();
-  await screen.getByRole('list', { name: 'Feed' }).swipe({ direction: 'down', momentum: 'slow' });
+  await screen.getByRole('list', { name: 'Feed' }).swipe({ direction: 'down', distance: 0.25, duration: 1500 });
   await screen.getByRole('list', { name: 'Feed' }).swipe({ direction: 'left' });
   await screen.getByRole('button', { name: 'Increment' }).tap();
   await screen.getByRole('button', { name: 'Increment' }).tap();
@@ -76,10 +70,6 @@ test('app hooks reach the session', async ({ app, screen, context }) => {
 });
 `;
 
-/**
- * The fake's handle each test ran on: the file's two tests run in order on
- * one worker, and each opens one handle when it passes on its first attempt.
- */
 const ACTIONS_HANDLE = 0;
 const HOOKS_HANDLE = 1;
 
@@ -94,9 +84,9 @@ describe('scripted engine: actions and app hooks', () => {
     const fixtureOne = path.join(run.project.dir, 'fixtures', 'one.txt');
     expect(performs).toEqual([
       ['submit', { kind: 'tap' }],
-      ['submit', { kind: 'tap' }],
+      ['submit', { kind: 'tap', pointer: 'mouse' }],
       ['submit', { kind: 'doubleTap' }],
-      ['submit', { kind: 'doubleTap' }],
+      ['submit', { kind: 'doubleTap', pointer: 'mouse' }],
       ['submit', { kind: 'secondaryTap' }],
       ['submit', { kind: 'longPress' }],
       ['submit', { kind: 'longPress', durationMs: 800 }],
@@ -119,8 +109,8 @@ describe('scripted engine: actions and app hooks', () => {
       ['upload', { kind: 'setInputFiles', paths: [fixtureOne, '/tmp/two.txt'] }],
       ['drag', { kind: 'dragTo', target: { id: 'drop', revision: expect.stringMatching(/^l\d+$/) } }],
       ['submit', { kind: 'scrollIntoView' }],
-      ['feed', { kind: 'swipe', direction: 'down', momentum: 'slow' }],
-      ['feed', { kind: 'swipe', direction: 'left' }],
+      ['feed', { kind: 'swipe', direction: 'down', distance: 0.25, durationMs: 1500 }],
+      ['feed', { kind: 'swipe', direction: 'left', distance: 0.5, durationMs: 400 }],
       ['increment', { kind: 'tap' }],
       ['increment', { kind: 'tap' }],
       ['bold', { kind: 'tap' }],

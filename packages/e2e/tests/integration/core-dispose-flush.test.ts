@@ -1,9 +1,8 @@
-/** Disposing of a context cuts its running calls before it waits on the agent cache, whose store may stall. */
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { launch, prepare, type LaunchOptions } from '@e2e-dev/core';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { scripted, shop } from '../helpers/core-shop.ts';
 import { gate } from '../helpers/gate.ts';
 
@@ -25,7 +24,6 @@ describe('dispose() with a stalled cache flush', { timeout: 60_000 }, () => {
     let flushing = false;
     const options = {
       cwd: mkdtempSync(path.join(PROJECTS, 'dispose-flush-')),
-      app: FAKE_APP,
       agents: { default: { executor: scripted() } },
       cache: { store: {
         writable: true,
@@ -49,7 +47,6 @@ describe('dispose() with a stalled cache flush', { timeout: 60_000 }, () => {
       settled = true;
     });
     const timer = new Promise((resolve) => setTimeout(() => resolve('still running'), 5_000).unref());
-    // A flush that ran first would leave the navigation running until the store answered.
     expect(await Promise.race([running, timer])).toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('screen.navigate') });
     await expect.poll(() => flushing).toBe(true);
     expect(settled).toBe(false);

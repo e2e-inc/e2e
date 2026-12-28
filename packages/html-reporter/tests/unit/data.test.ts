@@ -2,13 +2,31 @@ import type { Report } from 'e2e';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { buildModel, formatDuration, formatTokens, loadWarnings, selectedTarget, statusTabs, stepDepths, timedVideos, videoName, videoPosition, type Artifact, type Step } from '../../app/data.ts';
+import {
+  attemptNetwork,
+  buildModel,
+  formatBytes,
+  formatDuration,
+  formatTokens,
+  loadWarnings,
+  prettyBody,
+  selectedTarget,
+  shortenLoopbackUrl,
+  statusTabs,
+  stepDepths,
+  timedVideos,
+  verdictAttempt,
+  videoName,
+  videoPosition,
+  type Artifact,
+  type Step,
+} from '../../app/data.ts';
 import { ListView } from '../../app/list.tsx';
 import { bindRouteListeners, replaceRoute, useRoute } from '../../app/route.ts';
 import { TestView } from '../../app/test.tsx';
+import { NetworkPanel } from '../../app/network.tsx';
 import fixture from '../../../e2e/schema/fixtures/report-v1.valid.json' with { type: 'json' };
 
-// The page's own tsconfig checks this file: the model it tests reads the DOM.
 const REPORT = fixture as unknown as Report;
 
 describe('the run summary', () => {
@@ -71,7 +89,30 @@ describe('loadWarnings', () => {
 });
 
 describe('serial members', () => {
-  it('show their own error, never the group\'s once they passed, and the group\'s when they have none', () => {
+  it('keeps the original failure when the retry never reached the member', () => {
+    const model = buildModel({ report: REPORT, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    const result = model.results.find((candidate) => candidate.serialGroupId === 'serial-example')!;
+    const attempts = model.attempts(result);
+    expect(verdictAttempt(result, attempts)?.durationMs).toBe(1250);
+    expect(attempts.at(-1)?.durationMs).toBe(0);
+  });
+
+  it('shows the hook that blocked a rerun without offering a failure prompt for the skipped member', () => {
+    const report = structuredClone(REPORT);
+    const group = report.run.serialGroups[0]!;
+    const retry = group.attempts[1]!;
+    retry.error = { category: 'test', code: 'HOOK_FAILED', message: 'beforeAll failed: setup exploded', retryable: false };
+    const member = retry.members[0]!;
+    member.status = 'skipped';
+    member.skip = { cause: 'hook-failed', reason: retry.error.message };
+    const result = report.run.results.find((each) => each.serialGroupId === group.id)!;
+    const model = buildModel({ report, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    const page = renderToStaticMarkup(createElement(TestView, { model, result, attemptParam: '2' }));
+    expect(page).toContain(retry.error.message);
+    expect(page).not.toContain('copy prompt');
+  });
+
+  it('keeps a sibling\'s error off passed and skipped members and falls back to the group error for failures', () => {
     const [group] = REPORT.run.serialGroups;
     const [attempt] = group!.attempts;
     const [member] = attempt!.members;
@@ -100,9 +141,34 @@ describe('serial members', () => {
     expect(model.results.map((each) => [each.testId, model.attempts(each)[0]?.error?.message])).toEqual([
       ['failed', failure.message],
       ['passed', undefined],
-      ['skipped', failure.message],
+      ['skipped', undefined],
       ['failed in afterAll', failure.message],
     ]);
+  });
+});
+
+describe('a failed test whose retry the run interrupted', () => {
+  it('shows the failure in the list and by default, and keeps the interrupted retry selectable', () => {
+    const passed = REPORT.run.results.find((candidate) => candidate.attempts[0]?.error !== undefined)!;
+    const [attempt] = passed.attempts;
+    const result = {
+      ...passed,
+      status: 'failed',
+      attempts: [
+        { ...attempt!, index: 0, status: 'failed', durationMs: 1234, error: { ...attempt!.error!, message: 'card declined' } },
+        { ...attempt!, index: 1, status: 'interrupted', durationMs: 4, error: { ...attempt!.error!, message: 'run interrupted in phase body' } },
+      ],
+    } as const;
+    const model = buildModel({ report: { ...REPORT, run: { ...REPORT.run, results: [result] } }, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    const list = renderToStaticMarkup(createElement(ListView, { model, status: 'all', search: '', target: undefined }));
+    const view = (attemptParam: string | null) => renderToStaticMarkup(createElement(TestView, { model, result, attemptParam }));
+
+    expect(list).toContain('card declined');
+    expect(list).toContain('>1.2s<');
+    expect(list).not.toContain('run interrupted');
+    expect(view(null)).toContain('card declined');
+    expect(view(null)).not.toContain('run interrupted');
+    expect(view('2')).toContain('run interrupted in phase body');
   });
 });
 
@@ -318,15 +384,11 @@ describe('sandboxed iframe routing', () => {
     Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
     const unbind = bindRouteListeners();
     try {
-      // Search stores the query in memory without mutating location.hash (no history spam)
-      // and notifies mounted subscribers.
       replaceRoute({ q: 'Cart' });
       expect(location.hash).toBe('#');
       expect(dispatched).toEqual(['e2e-route-change']);
       expect(renderToStaticMarkup(createElement(RouteProbe))).toBe('<span>Cart</span>');
 
-      // Clicking "All tests" (`#`) while location.hash is already `#` fires no hashchange,
-      // yet still notifies mounted subscribers and clears the in-memory search filter.
       dispatched.length = 0;
       let prevented = false;
       const clickEvent = {
@@ -367,5 +429,88 @@ describe("a failed step's code frame", () => {
   it('says under the line what the app showed, and the first line of an error that observed nothing', () => {
     expect(render(attempt.steps)).toContain('╰─ semantic capture timed out<');
     expect(render(attempt.steps.map((step) => (step.error === undefined ? step : { ...step, error: attempt.error! })))).toContain('╰─ received text &quot;1 remaining&quot;<');
+  });
+});
+
+describe('network tab data', () => {
+  it('flattens step network events in chronological order with severity, step numbers, and helpers', () => {
+    const model = buildModel({ report: REPORT, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    const attempt = model.attempts(model.results[0]!)[0]!;
+    const entries = attemptNetwork(attempt);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      stepNumber: 1,
+      method: 'POST',
+      url: 'https://example.test/api/orders',
+      shortUrl: 'https://example.test/api/orders',
+      status: 422,
+      durationMs: 42,
+      count: 1,
+      severity: 'warning',
+    });
+    expect(formatBytes(82)).toBe('82 B');
+    expect(formatBytes(2048)).toBe('2.0 KB');
+    expect(shortenLoopbackUrl('http://127.0.0.1:4299/api/cart')).toBe('/api/cart');
+    expect(prettyBody('{"a":1}')).toBe('{\n  "a": 1\n}');
+    expect(prettyBody('{"id":9007199254740993,"empty":{},"list":[]}')).toBe('{\n  "id": 9007199254740993,\n  "empty": {},\n  "list": []\n}');
+    expect(prettyBody('plain text')).toBe('plain text');
+    const html = renderToStaticMarkup(createElement(NetworkPanel, { entries }));
+    expect(html).toContain('POST');
+    expect(html).toContain('https://example.test/api/orders');
+    expect(html).toContain('42ms');
+
+    const multi: typeof attempt = {
+      ...attempt,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      steps: [
+        {
+          ...attempt.steps[0]!,
+          index: 0,
+          events: [
+            {
+              kind: 'network',
+              startedAt: '2026-01-01T00:00:00.200Z',
+              durationMs: 20,
+              status: 'passed',
+              network: { method: 'POST', url: 'http://127.0.0.1:4299/api/warn', status: 422, responseBody: '{"err":"bad"}' },
+            },
+            {
+              kind: 'network',
+              startedAt: '2026-01-01T00:00:00.050Z',
+              durationMs: 5,
+              status: 'passed',
+              network: { method: 'GET', url: 'http://127.0.0.1:4299/api/ok', status: 200 },
+            },
+          ],
+        },
+        {
+          ...attempt.steps[0]!,
+          index: 1,
+          events: [
+            {
+              kind: 'network',
+              startedAt: '2026-01-01T00:00:00.100Z',
+              durationMs: 12,
+              status: 'failed',
+              network: { method: 'GET', url: 'http://127.0.0.1:4299/api/err', status: 500 },
+            },
+            {
+              kind: 'network',
+              startedAt: '2026-01-01T00:00:00.300Z',
+              durationMs: 3,
+              status: 'failed',
+              network: { method: 'GET', url: 'http://127.0.0.1:4299/api/down', error: 'net::ERR_FAILED' },
+            },
+          ],
+        },
+      ],
+    };
+    const sorted = attemptNetwork(multi);
+    expect(sorted.map((entry) => ({ url: entry.shortUrl, step: entry.stepNumber, severity: entry.severity, offsetMs: entry.offsetMs }))).toEqual([
+      { url: '/api/ok', step: 1, severity: 'ok', offsetMs: 50 },
+      { url: '/api/err', step: 2, severity: 'error', offsetMs: 100 },
+      { url: '/api/warn', step: 1, severity: 'warning', offsetMs: 200 },
+      { url: '/api/down', step: 2, severity: 'error', offsetMs: 300 },
+    ]);
   });
 });

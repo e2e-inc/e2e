@@ -54,8 +54,7 @@ export default {
   targets: [
     {
       name: 'electron',
-      engine: electron(),
-      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+      engine: electron({ app: { appPath: '.', launchArguments: ['--no-update-check'] } }),
     },
   ],
   credentials: {
@@ -244,6 +243,10 @@ await screen.mouse.move(0, 0);
   press, on macOS: see [Use the menu bar](#use-the-menu-bar).
 - `type` never takes a secret. Fill one with `locator.fill()`.
 
+To test touch handlers, enable
+[`electron({ touchscreen: true })`](/reference/electron#touchscreen). See the
+reference for which actions send touch input and which stay on the mouse.
+
 ## Use the menu bar
 
 On macOS, `app.menu` reads and clicks the app's menu bar with the menus
@@ -430,9 +433,11 @@ list.
 
 The app runs in an isolated environment, password fields are never read and
 are painted black in screenshots, and a window that leaves your app's
-directory for another local file is not observed or captured. During each
-test the main process listens on an unauthenticated loopback port for
-`app.evaluate()`. See [Security](/reference/electron#security) for the
+directory for another local file is not observed or captured. For those
+windows, `app.logs`, `screen.logs`, and `app.errors` also skip page-authored
+console and uncaught-error events, while renderer crashes are still reported.
+During each test the main process listens on an unauthenticated loopback port
+for `app.evaluate()`. See [Security](/reference/electron#security) for the
 details.
 
 ## Limits

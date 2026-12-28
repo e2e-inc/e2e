@@ -1,9 +1,3 @@
-/**
- * The trace cache on a canvas whose nodes have only a random test id: the
- * first run records the step without that id as an end anchor and the click
- * target by its shape, and the second replays both with no executor call.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
@@ -27,7 +21,6 @@ test('selects the node', async ({ agent, screen }) => {
 });
 `;
 
-/** Taps "Add node" or the node box, by the instruction, unless a replayed prefix already did. */
 function graphExecutor(record: { calls: number }): StepExecutor {
   return {
     name: 'graph-executor',
@@ -39,12 +32,11 @@ function graphExecutor(record: { calls: number }): StepExecutor {
         const target = context.step.instruction === 'add a node' ? /button "Add node"/ : /box testid="rf__node-/;
         await context.actions.tap({ id: nodeIdFor(observation.text, target) });
       }
-      return { status: 'passed' as const, summary: 'tapped' };
+      return { status: 'passed' as const, summary: 'tapped', verify: [{ role: 'status', name: context.step.instruction === 'add a node' ? 'Node added' : 'Node selected', check: 'visible' }] };
     },
   };
 }
 
-/** The target of an entry's first action, when it is a tap. */
 function firstTapTarget(payload: ActionTrace): TraceTargetDescriptor | undefined {
   const [first] = payload.actions;
   return first?.name === 'tap' ? first.target : undefined;
@@ -82,9 +74,9 @@ describe('trace cache: a node only a test id minted per node identifies', () => 
   it('records the effect without the minted id, and replays the next run, the click by the id\'s shape', async () => {
     const first = await runExisting(project, options());
     expect(first.exitCode).toBe(0);
-    const payloads = readEntries(project).map(({ entry }) => entry.payload);
+    const payloads = (await readEntries(project)).map(({ entry }) => entry.payload);
     const added = payloads.find((payload) => firstTapTarget(payload)?.name === 'Add node');
-    expect(added?.endAnchors).toEqual([{ role: 'status', name: 'Node added' }]);
+    expect(added?.verify).toEqual([{ role: 'status', name: 'Node added', check: 'visible' }]);
     const selected = payloads.find((payload) => firstTapTarget(payload)?.testId?.startsWith('rf__node-') === true);
     expect(firstTapTarget(selected!)).toMatchObject({ role: 'box', position: { index: 0, of: 1 } });
 

@@ -1,9 +1,3 @@
-/**
- * `screen.startRecording` / `screen.stopRecording` over the engine's one recorder:
- * spans moved into `recordings/`, the attempt's video and a span never share
- * it, and a failed start leaves nothing held.
- */
-
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +13,6 @@ const operation: EngineCall = { signal: new AbortController().signal, timeoutMs:
 describe('screen recordings', () => {
   let dir: string;
   let calls: string[];
-  /** What the next stopVideo writes into the attempt directory and returns; an https URL is a provider's link. */
   let written: string[];
   let failStart: boolean;
   let registered: { kind: string; path: string; startedAt: string | undefined }[];
@@ -40,7 +33,7 @@ describe('screen recordings', () => {
                 return written.map((relative) => {
                   if (relative.startsWith('https://')) return { url: relative, mediaType: 'video/mp4', startedAt: '2026-10-27T10:00:00.000Z' };
                   mkdirSync(path.dirname(path.join(dir, relative)), { recursive: true });
-                  writeFileSync(path.join(dir, relative), `${String(calls.length)}`);
+                  writeFileSync(path.join(dir, relative), String(calls.length));
                   return { path: relative, startedAt: '2026-10-27T10:00:00.000Z' };
                 });
               },
@@ -107,7 +100,6 @@ describe('screen recordings', () => {
   });
 
   it('refuses a span with a file outside the attempt directory before moving any of its files', async () => {
-    // Climbs out of the attempt directory and back in: the file is inside, the path is not.
     written = ['video/video.webm', `../${path.basename(dir)}/video/video-part2.webm`];
     const recordings = sessionRecordings(session(), 'web');
     await recordings.startSpan('escape', operation);
@@ -131,12 +123,15 @@ describe('screen recordings', () => {
     expect(calls).toEqual(['start', 'stop', 'start']);
   });
 
-  it('refuses a second span and a stop with nothing running', async () => {
+  it('refuses a second span, also while the first one stops, and a stop with nothing running', async () => {
     const recordings = sessionRecordings(session(), 'web');
     await expect(recordings.stopSpan(operation, sink())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('screen.startRecording()') });
     await recordings.startSpan('one', operation);
     await expect(recordings.startSpan('two', operation)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('already running') });
-    expect(calls).toEqual(['start']);
+    const stopping = recordings.stopSpan(operation, sink());
+    await expect(recordings.startSpan('three', operation)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('already running') });
+    await stopping;
+    expect(calls).toEqual(['start', 'stop']);
   });
 
   it('refuses on an engine without video', async () => {
@@ -185,6 +180,7 @@ describe('screen.stopRecording with a failure the engine reported', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
+      appIdentity: () => 'toy',
       start: async () => ({
         launch: async (options) => {
           report = options.onEvent;

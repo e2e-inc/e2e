@@ -2,16 +2,16 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { ignoreBrokenPipes } from '../../src/cli/broken-pipe.ts';
 
-/** An errno error as a failed write reports it. */
 function errno(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`write ${code}`), { code });
 }
 
 describe('ignoreBrokenPipes', () => {
-  it('drops EPIPE', () => {
-    const stream = new PassThrough();
+  it('drops EPIPE, and EIO from a terminal that closed', () => {
+    const stream = Object.assign(new PassThrough(), { isTTY: true });
     ignoreBrokenPipes([stream]);
     expect(() => stream.emit('error', errno('EPIPE'))).not.toThrow();
+    expect(() => stream.emit('error', errno('EIO'))).not.toThrow();
   });
 
   it('throws any other error nothing else handles', () => {

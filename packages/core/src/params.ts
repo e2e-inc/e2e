@@ -1,12 +1,3 @@
-/**
- * The run-unique value marker for `agent.act` params. A timestamped company
- * name or a fresh email is different on every run so the record it creates
- * never collides with the last run's; recorded verbatim, it would also defeat
- * the replay cache on every run. `unique()` names such a value: the model sees
- * the string as given, and the cache keys and records a slot in its place
- * (`cache/template.ts`).
- */
-
 import { uniqueBrand } from './internal/brands.ts';
 import { TestError } from './internal/errors.ts';
 
@@ -17,9 +8,8 @@ export interface Unique {
 }
 
 /**
- * Marks a value that is different on every run. Mark values the flow types
- * or looks for, not choices that steer it: two runs whose `unique()` values
- * differ replay the same recording.
+ * Marks a fresh string for a field. Use a plain param for a choice or
+ * a target so changing it changes the cache key.
  */
 export function unique(value: string): Unique {
   if (typeof value !== 'string' || value.trim() === '') {

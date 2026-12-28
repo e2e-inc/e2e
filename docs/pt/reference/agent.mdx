@@ -21,13 +21,22 @@ test('invite a teammate', async ({ app, agent }) => {
 });
 ```
 
-O agente embutido precisa de um modelo configurado. Sem um, o primeiro uso
-da fixture `agent` encerra a execução com `MODEL_UNAVAILABLE` (código de
-saída 2). [Executores personalizados](/executors) podem rodar `act` e `assert`
+O agente embutido pode reproduzir passos `act` gravados sem um modelo. A
+primeira chamada que precisa de um modelo ao vivo encerra a execução com
+`MODEL_UNAVAILABLE` (código de saída 2) se nenhum estiver configurado. Com o
+cache desligado, a verificação acontece na seleção do agente.
+[Executores personalizados](/executors) podem rodar `act` e `assert`
 sem um modelo; `waitFor` e `extract` continuam precisando de um, a menos que o
 executor [responda a eles por conta própria](/executors#what-the-executor-handles).
 
 ## Referência
+
+[Orçamentos](#budgets) lista o tempo limite padrão, as chamadas ao modelo e os
+passos de ação de cada método. Todo método aceita `agent`: o nome de um agente
+configurado (`agents.<name>`) que roda só essa chamada no lugar do agente do
+teste.
+
+<Fold>
 
 | Método | Retorna |
 | --- | --- |
@@ -36,12 +45,7 @@ executor [responda a eles por conta própria](/executors#what-the-executor-handl
 | [`agent.waitFor`](#agent-waitfor) | `Promise<void>` |
 | [`agent.extract`](#agent-extract) | `Promise<InferOutput<Schema>>` |
 
-[Tipos](#types) traz as assinaturas. [Orçamentos](#budgets) lista o tempo
-limite padrão, as chamadas ao modelo e os passos de ação de cada método. Todo
-método aceita `agent`: o nome de um agente configurado (`agents.<name>`) que
-roda só essa chamada no lugar do agente do teste.
-
-### agent.act
+### `agent.act`
 
 Planeja e realiza um fluxo limitado de várias ações. Quando o veredito passa,
 a chamada resolve com um `ActResult`. Quando o veredito falha ou fica
@@ -58,7 +62,7 @@ const { summary, cache } = await agent.act('Sign in', {
 ```
 
 - `instruction` tem de 1 a 8192 bytes UTF-8 depois da normalização NFC.
-- O [`ActResult`](#types) traz o `summary` do passo, o que o passo gastou em
+- O `ActResult` traz o `summary` do passo, o que o passo gastou em
   `modelCalls` e `actions`, e `cache`: como o [cache de replay](/cache)
   participou. `summary` é o do replay quando o cache concluiu o passo, e
   `modelCalls` é então 0. `actions` conta as ações da gramática e as
@@ -68,6 +72,18 @@ const { summary, cache } = await agent.act('Sign in', {
   capturas de tela pelas
   [ferramentas de pixels](#pixel-tools-screenshot-and-the-point-verbs).
 
+| Campo de `cache` | Descrição |
+| --- | --- |
+| `mode` | `self-finalized`: o trace inteiro foi reproduzido e o passo passou com zero chamadas ao modelo. `agent-concluded`: um prefixo reproduzido passou o passo para o executor. `missed`: o executor rodou o passo desde o início, ou, sob [`cache.strict`](/reference/config#strict), o passo falhou sem chegar ao executor. |
+| `reason` | O motivo do miss ou da passagem para o executor, ausente em `self-finalized`. Cada um é explicado em [Por que um passo não foi reproduzido](/cache#why-a-step-was-not-replayed). |
+| `derived` | Presente em uma lacuna (`gap`) em um valor digitado, ou em uma [ferramenta do projeto](/tools#cached-runs) somente leitura cuja entrada veio da tela, de uma captura de tela ou da data atual. Nomeia a regra (`pixels`, `whole-node`, `minted-token` ou `date`) que marcou o valor como específico desta execução. |
+| `notRecorded` | `param-collision` quando um valor de entrada novo se sobrepõe a outro param ou quando o e2e não consegue associar com segurança um preenchimento, ou a confirmação dele, a esse valor. |
+| `replayedActions` | Quantas ações gravadas o replay rodou antes de concluir ou de passar o passo adiante. |
+| `totalActions` | Quantas ações gravadas a entrada consultada do cache contém. |
+| `entry` | A chave de cache do passo, que nomeia o arquivo da entrada (`<cache.dir>/<entry>.json` no armazenamento em arquivos). |
+| `detail` | A ação gravada em que o replay parou e o que deu errado ali, ou a tela em que a gravação começou comparada com a tela em que o passo começou. |
+| `recordedBy` | O modelo configurado quando a entrada consultada foi gravada. Ausente em entradas antigas. |
+
 | Opção | Tipo | Padrão |
 | --- | --- | --- |
 | `params` | `AgentParams` | nenhum |
@@ -76,8 +92,8 @@ const { summary, cache } = await agent.act('Sign in', {
 | `maxModelCalls` | `number` | `agents.<name>.maxModelCalls`, 25 |
 | `agent` | `string` | o agente do teste |
 | [`tools`](/tools#pass-a-tool-to-one-call) | ferramentas de `defineTool`, por nome | nenhum |
-| `onAction` | [`ActionHook`](#types) | nenhum |
-| `onBeforeAction` | [`BeforeActionHook`](#types) | nenhum |
+| `onAction` | `ActionHook` | nenhum |
+| `onBeforeAction` | `BeforeActionHook` | nenhum |
 
 As mesmas opções valem para os [contextos que você
 inicia](/core#replay-recorded-steps). Passe `name` a `launch` para separar as
@@ -101,7 +117,7 @@ gravação do passo.
 | Campo do evento | Descrição |
 | --- | --- |
 | `index` | Posição, a partir de 1, no orçamento de ações do passo. Uma tentativa que falhou também usa um número. |
-| `action` | Um [`ActionName`](#types), ou `tool:<name>` para uma ferramenta do projeto que altera o estado. |
+| `action` | Um `ActionName` (a ação da gramática em camelCase, não o nome em snake_case da [ferramenta de ação](#action-tools); por exemplo, `double_tap` emite `doubleTap` e `right_click` emite `secondaryTap`), ou `tool:<name>` para uma ferramenta do projeto que altera o estado. |
 | `summary` | O que a ação fez, com os segredos ocultados. |
 | `source` | `model` quando o executor escolheu a ação, `replay` quando o cache reproduziu a ação. |
 
@@ -168,12 +184,13 @@ As interrupções do próprio runner e as verificações da própria chamada:
 | `MODEL_REFUSED` | O modelo recusou a requisição. |
 | `MODEL_PROVIDER_FAILED` | O transporte do provedor falhou depois das suas novas tentativas. |
 | `MODEL_OUTPUT_INVALID` | Um veredito fora da gramática. |
+| `INVALID_CONFIG` | O executor recusou as próprias configurações, como um `model` ou `effort` que o agente de código não oferece. |
 | `REPLAY_STALE` | No modo de cache estrito, a gravação do passo não pode mais ser reproduzida. |
 | `REPLAY_MISSING` | No modo de cache estrito, o passo não tem nenhuma gravação que seja reproduzida por inteiro. |
 | `INVALID_ARGUMENT` | Uma instrução malformada, `params` grandes demais, uma opção desconhecida, um `onAction` ou `onBeforeAction` que não é uma função, uma entrada de `tools` que não vem de `defineTool` ou que usa um nome reservado, ou um orçamento acima do limite configurado. Um nome de `agent` desconhecido falha antes de o passo ser aberto. |
 | `UNSUPPORTED_CAPABILITY` | `schema` ou `vision`, que `act` não aceita, ou `tools` com um executor que não declara `tools: true`. |
 
-### agent.assert
+### `agent.assert`
 
 Verifica uma observação nova, sem polling por padrão.
 
@@ -265,7 +282,7 @@ tempo ou do orçamento de ações e de chamadas ao modelo são
 Use `waitFor` para uma condição que muda com o tempo, e `explore` para
 conteúdo em outra parte da tela atual.
 
-### agent.waitFor
+### `agent.waitFor`
 
 Faz polling de uma condição em linguagem natural até que um julgamento a
 confirme.
@@ -308,7 +325,7 @@ mudando, de 100 a 60000 ms.
 essa rodada foi inconclusiva, eles acrescentam a mesma dica de visão de
 `agent.assert`.
 
-### agent.extract
+### `agent.extract`
 
 Lê uma saída estruturada de uma observação nova, valida essa saída com
 `schema` e retorna o valor validado. Não realiza nenhuma ação no app.
@@ -344,6 +361,8 @@ const summary = await agent.extract('the workspace name and plan', {
 | `INVALID_ARGUMENT` | A instrução não é uma string, ou está vazia ou só tem espaços em branco; ou o schema não é Standard Schema v1. |
 | `ASSERTION_INCONCLUSIVE` | A tela não mostra os dados. |
 | `MODEL_OUTPUT_INVALID` | A validação continua falhando depois da rodada de reparo. |
+
+</Fold>
 
 ## Orçamentos
 
@@ -390,12 +409,13 @@ com Shift estende uma seleção.
 | `right_click({ target, modifiers? })` | `secondaryTap` | Clica com o botão direito em um nó para abrir o menu de contexto do nó. |
 | `hover({ target })` | `hover` | Move o ponteiro sobre um nó sem pressionar: menus que abrem com hover, flyouts, tooltips, controles que aparecem ao passar o mouse. |
 | `type({ target?, value, replace? })` | `fill`; sem `target`, `keyboard` | Substitui o valor do nó; sem um alvo, digita no que estiver em foco. |
+| `type_param({ target, param })` | `fill` | Preenche o nó com um valor de entrada novo e público, indicado pelo JSON Pointer exato dele, como `/owners/0/email`. |
 | `type_secret({ target, name })` | `fill` | Preenche um segredo declarado nos parâmetros do passo. Em um passo que não declara nenhum, não preenche nada. |
 | `press({ target?, key, times? })` | `press`; sem `target`, `keyboard` | Envia uma tecla a um nó ou ao controle em foco, até 20 vezes em uma chamada. Cada pressionamento é uma ação; com um alvo, o primeiro pressionamento vai para o nó e os demais vão para o que estiver em foco, então um `Tab` repetido continua avançando. |
 | `select({ target, value })` | `selectOption` | Escolhe uma opção pelo rótulo visível. |
 | `check({ target, checked? })` | `check` e `uncheck` | Coloca um checkbox, switch ou radio em um estado (`true` por padrão). Um controle que já está nesse estado fica como está, ao contrário de um toque, que inverte o estado. |
-| `scroll({ direction, target?, times? })` | `swipe` | Rola o viewport ou um nó rolável, até 20 telas por chamada. |
-| `scroll_to({ target })` ou `scroll_to({ text, direction?, target? })` | `scrollIntoView`; com `text`, `swipe` | Só com `target`, traz um nó listado para o viewport. Com `text`, pagina a lista (`target`, ou o viewport) na `direction` (para baixo por padrão) até aparecer um nó com esse texto, para uma linha que uma lista longa ou virtualizada ainda não renderizou. O rótulo do nó precisa ser o texto, ou conter o texto como palavras inteiras, então a busca por `Row 12` nunca termina em `Row 120`, e, quando `target` indica uma lista, o nó precisa estar dentro dela. Uma única ação, qualquer que seja o número de telas, até 800; uma tela que deixa de se mover ou o teto atingido é `LOCATOR_NOT_FOUND`. Uma lista que acrescenta itens ao chegar ao fim continua sendo paginada. Cada forma só é oferecida com o seu tipo de ação. |
+| `scroll({ direction, target?, times? })` | `swipe` | Rola `target` pela metade do tamanho dele, até 20 vezes por chamada. Sem `target`, rola o contêiner sob o centro da tela, ou a própria tela se não houver nenhum ali. |
+| `scroll_to({ target })` ou `scroll_to({ text, direction?, target? })` | `scrollIntoView`, ou `swipe` com `text` | Só com `target`, traz um nó listado para a área visível. Com `text`, pagina `target` ou a tela na `direction` (`'down'` por padrão) até o rótulo de um nó corresponder a `text` como rótulo completo ou como palavras inteiras, então `Row 12` não corresponde a `Row 120`. Quando `target` é informado, a correspondência precisa estar dentro dele. Depois, traz a correspondência para a área visível. Se a correspondência continua se movendo, a ferramenta deixa de tentar depois de no máximo 10 segundos e mesmo assim tem sucesso se a correspondência aparece como visível no viewport. Isso conta como uma única ação em até 800 telas e acompanha listas que acrescentam itens. Falha com `LOCATOR_NOT_FOUND` se a rolagem trava ou atinge o limite. Cada forma só fica disponível quando a engine aceita a ação correspondente. |
 | `drag({ target, to })` | `dragTo` | Arrasta um nó e o solta sobre outro: reordenação, colunas de kanban, áreas de soltura. |
 | `upload({ target, files })` | `setInputFiles` | Anexa arquivos a um campo de arquivo, ou a um controle visível que abre um seletor de arquivos nativo. Os caminhos são relativos ao projeto ou indicam um arquivo `sample:`; veja a política abaixo. |
 | `navigate({ url })` | `session.open` | Abre uma URL ou um caminho relativo ao app. |
@@ -424,8 +444,9 @@ com Shift estende uma seleção.
 Em engines com teclado, incluindo as engines de navegador e de dispositivo,
 `type` e `press` podem omitir `target` para agir no campo em foco. `type`
 então insere o texto na posição do cursor; `replace: true` limpa o campo
-antes. A engine de navegador rejeita a digitação quando nenhum campo editável
-tem o foco, também dentro de shadow roots e frames.
+antes. A engine de navegador rejeita a digitação quando só a própria página ou
+um campo somente leitura tem o foco, e rejeita `replace: true` quando nenhum
+campo editável tem o foco, também dentro de shadow roots e frames.
 
 Quando a engine informa um texto selecionado dentro do campo em foco, a tela
 que o modelo lê mostra esse texto como `selection="..."` depois do valor. A
@@ -435,9 +456,11 @@ contém um segredo registrado tem a seleção removida, então caracteres
 selecionados de um segredo nunca chegam ao modelo.
 
 As engines mobile declaram `hover`, `doubleTap`, `longPress`, `check`,
-`uncheck`, `dragTo` e `session.back`. Então um dispositivo oferece `hover`,
-`double_tap`, `long_press`, `check`, `drag` e `back`. O tipo de ponteiro
-`swipeTo` dessas engines acrescenta `swipe_at`. Essas engines não declaram `secondaryTap`, `selectOption`, `scrollIntoView` nem `setInputFiles`.
+`uncheck`, `dragTo`, `scrollIntoView` e `session.back`. Isso dá ao agente
+`hover`, `double_tap`, `long_press`, `check`, `drag`, `scroll_to` por id de
+nó e `back`. A ação de ponteiro `swipeTo` dessas engines acrescenta
+`swipe_at`. Essas engines não declaram `secondaryTap`, `selectOption` nem
+`setInputFiles`.
 
 Uma aba que o app abre na web fica em segundo plano até que `switch_tab` a
 mostre. Enquanto mais de uma aba está aberta, todo cabeçalho de tela indica a
@@ -543,162 +566,37 @@ passo e ganha uma rodada de reparo. Quando a resposta reparada também é
 rejeitada, o passo falha com `MODEL_OUTPUT_INVALID`, e a `explanation` do passo
 é a rejeição.
 
-## Tipos
-
-```ts
-export interface Agent {
-  act(instruction: string, options?: ActOptions): Promise<ActResult>;
-  waitFor(condition: string, options?: WaitForOptions): Promise<void>;
-  extract<Schema extends StandardSchemaV1>(
-    instruction: string,
-    options: ExtractOptions<Schema>,
-  ): Promise<StandardSchemaV1.InferOutput<Schema>>;
-  assert(assertion: string, options?: AssertOptions): Promise<void>;
-}
-
-export interface ActOptions extends AgentOption {
-  params?: AgentParams;
-  timeout?: number;
-  maxSteps?: number;
-  maxModelCalls?: number;
-  onAction?: ActionHook;
-  onBeforeAction?: BeforeActionHook;
-}
-
-export type BeforeActionHook = (event: BeforeActionEvent) => void | Promise<void>;
-
-export type ActionHook = (event: ActionEvent) => void | Promise<void>;
-
-export interface AgentOption {
-  agent?: string;
-}
-
-export interface AssertOptions extends VisionOption, AgentOption {
-  explore?: boolean;
-  maxSteps?: number;
-  maxModelCalls?: number;
-  params?: AgentParams;
-  timeout?: number;
-  screenshot?: boolean;
-}
-
-export interface WaitForOptions extends VisionOption, AgentOption {
-  params?: AgentParams;
-  timeout?: number;
-  interval?: number;
-  maxModelCalls?: number;
-}
-
-export interface ExtractOptions<Schema extends StandardSchemaV1> extends VisionOption, AgentOption {
-  schema: Schema;
-  timeout?: number;
-}
-
-export interface VisionOption {
-  vision?: VisionMode;
-}
-
-export type VisionMode = boolean | 'only';
-
-export interface ActResult {
-  readonly summary: string;
-  readonly cache?: StepCacheInfo;
-  readonly modelCalls: number;
-  readonly actions: number;
-}
-
-export type ActionName =
-  | 'tap' | 'doubleTap' | 'longPress' | 'secondaryTap' | 'hover' | 'scrollTo'
-  | 'type' | 'typeSecret' | 'press' | 'select' | 'check' | 'upload' | 'drag'
-  | 'scroll' | 'scrollUntil' | 'navigate' | 'back' | 'resize' | 'typeText'
-  | 'pressKey' | 'dismissKeyboard' | 'tapAt' | 'hoverAt' | 'dragAt'
-  | 'swipeAt' | 'switchTab' | 'closeTab';
-
-export interface ActionDetails {
-  readonly tapAt: { readonly point: Point };
-  readonly hoverAt: { readonly point: Point };
-  readonly dragAt: { readonly from: Point; readonly to: Point };
-  readonly swipeAt: { readonly from: Point; readonly to: Point };
-}
-
-interface ActionEventBase {
-  readonly index: number;
-  readonly summary: string;
-  readonly source: 'model' | 'replay';
-}
-
-export type ActionEvent = ActionEventBase &
-  (
-    | { readonly action: 'tapAt' | 'hoverAt'; readonly point: Point }
-    | { readonly action: 'dragAt' | 'swipeAt'; readonly from: Point; readonly to: Point }
-    | { readonly action: Exclude<ActionName, keyof ActionDetails> | `tool:${string}` }
-  );
-
-export interface BeforeActionEvent {
-  readonly index: number;
-  readonly source: 'model' | 'replay';
-}
-
-export interface StepCacheInfo {
-  mode: 'self-finalized' | 'agent-concluded' | 'missed';
-  reason?: TraceReplayMissReason | ReplayHandOffReason;
-  derived?: DerivedReason;
-  notRecorded?: 'param-collision';
-  replayedActions: number;
-  totalActions: number;
-  entry?: string;
-  detail?: string;
-  recordedBy?: { readonly provider: string; readonly model: string };
-}
-
-type TraceReplayMissReason = 'retry' | 'no-entry' | 'invalid-entry' | 'truncated' | 'wrong-context';
-export type ReplayHandOffReason =
-  | 'gap'
-  | 'target-not-found'
-  | 'target-ambiguous'
-  | 'viewport-changed'
-  | 'action-failed'
-  | 'action-uncertain'
-  | 'end-mismatch';
-export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'date';
-
-export type AgentParams = Readonly<Record<string, AgentParam>>;
-
-export type AgentParam =
-  | JsonPrimitive
-  | Secret
-  | Unique
-  | readonly AgentParam[]
-  | { readonly [key: string]: AgentParam };
-```
-
-`StepCacheInfo` diz como o cache de replay participou de um passo do agente:
-
-| Campo | Descrição |
-| --- | --- |
-| `mode` | `self-finalized`: o trace inteiro foi reproduzido e o passo passou com zero chamadas ao modelo. `agent-concluded`: um prefixo reproduzido entregou o passo ao executor. `missed`: o executor rodou o passo desde o início, ou, com [`cache.strict`](/reference/config#strict), o passo falhou sem chegar ao executor. |
-| `reason` | O motivo do cache miss ou de o agente ter assumido o passo, ausente em `self-finalized`. Cada motivo é explicado em [Por que um passo não foi reproduzido](/cache#why-a-step-was-not-replayed). |
-| `derived` | Presente em um `gap` em um valor digitado ou em uma [ferramenta do projeto](/tools#cached-runs) somente leitura cuja entrada veio da tela, de uma captura de tela ou da data atual. Nomeia a regra (`pixels`, `whole-node`, `minted-token` ou `date`) que marcou o valor como específico desta execução. |
-| `notRecorded` | Por que um passo bem-sucedido que rodou ao vivo não foi gravado. `param-collision`: um valor de `unique()` é igual ao valor de outro parâmetro, aparece escrito dentro desse valor ou é a forma codificada desse valor. |
-| `entry` | A chave de cache do passo, que dá nome ao arquivo da entrada (`<cache.dir>/<entry>.json` no armazenamento em arquivos). |
-| `detail` | A ação gravada em que o replay foi interrompido e o que deu errado ali, ou a tela em que a gravação começou comparada com a tela em que o passo começou. |
-| `recordedBy` | O modelo configurado quando a entrada consultada foi gravada. Ausente em entradas mais antigas. |
-
-`Unique` é o que [`unique()`](#unique) retorna.
-
 ## unique
 
-Marca um parâmetro de `act` cujo valor muda a cada execução. O
-[cache de replay](/cache) grava um slot no lugar do valor e, no replay, usa o
-valor desta execução. Marque os valores que o fluxo digita ou procura, não as
-escolhas que o direcionam: duas execuções cujos valores de `unique()` diferem
-reproduzem a mesma gravação.
+Marca uma string que muda entre execuções. O agente vê o valor, e a gravação
+armazena uma referência ao parâmetro para o campo que ele preenche. No replay, o
+e2e preenche esse campo com o valor atual.
+
+Use parâmetros comuns para alvos e decisões, como qual registro excluir ou
+quanto gastar. Mudar um parâmetro comum muda a chave de cache. Uma gravação não
+permite saber de que forma um valor de entrada diferente afetaria cada decisão.
 
 ```ts
-await agent.act('create a company named {name}', {
+await agent.act('Enter {name} and tap Create company', {
   params: { name: unique(`Acme ${Date.now()}`) },
 });
 ```
+
+O [cache de replay](/cache) dá suporte a formulários simples em que o agente
+preenche cada valor de entrada novo por referência. Os outros valores digitados
+precisam vir de parâmetros comuns. Cite o formulário ou diálogo, as opções fixas
+e o botão final na instrução ou em parâmetros comuns. O replay verifica alertas
+e mensagens de status em relação ao valor de entrada atual. Se uma confirmação
+repete um valor novo que também apareceu na instrução ou na tela em que o passo
+começou, o e2e pula a gravação. Por exemplo, se `Daily` é ao mesmo tempo o nome
+do lembrete e uma frequência fixa, `Saved Daily` poderia se referir a qualquer
+um dos dois.
+
+Grave de novo os passos antigos que usavam `unique()`. Passos que copiam
+entradas, usam o fallback para o teclado, pressionam Enter, navegam, fazem
+upload, marcam um checkbox, tocam mais de uma vez ou chamam ferramentas do
+projeto rodam ao vivo. Esses passos e os alvos ambíguos falham com
+`--strict-cache` mesmo depois de uma nova gravação.
 
 ```ts
 import { unique } from 'e2e';

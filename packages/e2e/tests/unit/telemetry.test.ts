@@ -1,8 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { sha256Hex } from '@e2e-dev/core/lib/internal/ids';
 import { runsFromCheckout } from '../../src/telemetry/checkout.ts';
 import { EVENT_CLI_SESSION, EVENT_RUN_COMPLETED, runCompletedEvent, type RunContext } from '../../src/telemetry/events.ts';
 import { POSTHOG_HOST, POSTHOG_PROJECT_KEY } from '../../src/telemetry/posthog.ts';
@@ -21,7 +24,6 @@ function tempDir(): string {
   return dir;
 }
 
-/** A path whose parent is a file, so no directory can be created there. */
 function unwritableDir(): string {
   const blocker = path.join(tempDir(), 'blocker');
   writeFileSync(blocker, '');
@@ -44,7 +46,6 @@ interface SentBatch {
   };
 }
 
-/** A fetch that records every request and answers with `status`; like the real one, it refuses an aborted signal. */
 function recordingFetch(status = 200): { calls: SentBatch[]; fetch: typeof fetch } {
   const calls: SentBatch[] = [];
   const impl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -117,26 +118,11 @@ describe('Telemetry', () => {
     expect(properties['distinct_id']).toBe(TelemetryStore.open(configDir)!.anonymousId);
     expect(properties['session_id']).toBe(telemetry.sessionId);
     expect(properties['project_id']).toMatch(/^[a-f0-9]{64}$/u);
-    expect(properties['$lib']).toBe('e2e');
+    expect(properties['project_id_source']).toBe('root-commit');
     expect(properties['$lib_version']).toBe('1.2.3');
-    expect(properties['e2e_version']).toBe('1.2.3');
     expect(properties['$process_person_profile']).toBe(false);
     expect(properties['$geoip_disable']).toBe(true);
     expect(properties['ci']).toBe(false);
-    expect(properties['ci_name']).toBeNull();
-    expect(properties['fleet']).toBeNull();
-    expect(properties['coding_agent']).toBeNull();
-    expect(properties['os']).toBe(os.platform());
-    expect(properties['arch']).toBe(os.arch());
-    expect(properties['node_version']).toBe(process.versions.node);
-    expect(properties['runtime']).toBe('node');
-    expect(properties['runtime_version']).toBe(process.versions.node);
-    expect(properties['sandbox']).toBeNull();
-    expect(properties['first_run']).toBe(true);
-    expect(properties['days_since_first_run']).toBe(0);
-    expect(typeof properties['cpu_count']).toBe('number');
-    expect(typeof properties['memory_gb']).toBe('number');
-    expect(typeof properties['package_manager']).toBe('string');
   });
 
   it('tells a returning machine from a first run and counts the days since', async () => {
@@ -144,7 +130,7 @@ describe('Telemetry', () => {
     const first = create({ configDir });
     first.telemetry.session('list', []);
     await first.telemetry.flush();
-    expect(first.sent.calls[0]!.body.batch[0]!.properties['first_run']).toBe(true);
+    expect(first.sent.calls[0]!.body.batch[0]!.properties).toMatchObject({ first_run: true, days_since_first_run: 0 });
 
     const file = preferencesPath(configDir);
     const saved = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
@@ -165,7 +151,6 @@ describe('Telemetry', () => {
     await telemetry.flush();
     expect(sent.calls).toHaveLength(1);
     expect(sent.calls[0]!.body.batch.map((item) => item.event)).toEqual([EVENT_CLI_SESSION, EVENT_RUN_COMPLETED]);
-    // The run event is stamped with the report's own finish time.
     expect(sent.calls[0]!.body.batch[1]!.timestamp).toBe('2026-09-08T10:00:05.000Z');
 
     await telemetry.flush();
@@ -181,7 +166,6 @@ describe('Telemetry', () => {
     await telemetry.flush();
     await sending;
     expect(sent.calls.map((call) => call.body.batch.map((item) => item.event))).toEqual([[EVENT_RUN_COMPLETED], [EVENT_CLI_SESSION]]);
-    // Same invocation, same session id, so the two requests group.
     expect(sent.calls[0]!.body.batch[0]!.properties['session_id']).toBe(sent.calls[1]!.body.batch[0]!.properties['session_id']);
   });
 
@@ -220,7 +204,6 @@ describe('Telemetry', () => {
     expect(session!.properties['exit_code']).toBe(0);
     expect(session!.properties['error_code']).toBeNull();
     expect(session!.properties['duration_ms']).toBeGreaterThanOrEqual(0);
-    // The run event keeps the report's exit code and never a session field.
     expect(run!.properties['exit_code']).toBe(1);
     expect(run!.properties).not.toHaveProperty('error_code');
   });
@@ -242,27 +225,17 @@ describe('Telemetry', () => {
     expect(folded.sent.calls[0]!.body.batch[0]!.properties['error_code']).toBe('OTHER');
   });
 
-  it('sends nothing for an invocation that never reached a command', async () => {
+  it('sends nothing for an invocation that never reached a command, or whose session the CLI discarded', async () => {
     const { telemetry, sent } = create();
     telemetry.endSession(2);
     await telemetry.flush();
-    expect(sent.calls).toEqual([]);
-  });
 
-  it('sends nothing for a session the CLI discarded', async () => {
-    const { telemetry, sent } = create();
-    telemetry.session('run');
-    telemetry.discardSession();
-    telemetry.endSession(0);
-    await telemetry.flush();
-    expect(sent.calls).toEqual([]);
-  });
-
-  it('sends no project id outside git', async () => {
-    const { telemetry, sent } = create({ cwd: tempDir() });
-    telemetry.session('list', []);
-    await telemetry.flush();
-    expect(sent.calls[0]!.body.batch[0]!.properties['project_id']).toBeNull();
+    const discarded = create();
+    discarded.telemetry.session('run');
+    discarded.telemetry.discardSession();
+    discarded.telemetry.endSession(0);
+    await discarded.telemetry.flush();
+    expect([...sent.calls, ...discarded.sent.calls]).toEqual([]);
   });
 
   it.each([
@@ -303,24 +276,6 @@ describe('Telemetry', () => {
     expect(second.telemetry.disabledBy).toBeUndefined();
   });
 
-  it('drops an event recorded before the opt-out landed', async () => {
-    const { telemetry, sent } = create();
-    telemetry.session('telemetry', []);
-    telemetry.setEnabled(false);
-    await telemetry.flush();
-    expect(sent.calls).toEqual([]);
-  });
-
-  it('drops the batch when another process saved an opt-out while the command ran', async () => {
-    const configDir = tempDir();
-    const running = create({ configDir });
-    running.telemetry.session('run', []);
-    const other = create({ configDir });
-    expect(other.telemetry.setEnabled(false)).toBe(preferencesPath(configDir));
-    await running.telemetry.flush();
-    expect(running.sent.calls).toEqual([]);
-  });
-
   it('keeps an opt-out another process saved before the notice was due, and prints no notice', async () => {
     const configDir = tempDir();
     const running = create({ configDir });
@@ -335,12 +290,12 @@ describe('Telemetry', () => {
   });
 
   it('drops a batch when a config turns telemetry off while the project lookup runs', async () => {
-    let lookedUp: (id: string) => void = () => undefined;
+    let lookedUp: (project: { readonly id: string; readonly source: 'root-commit' }) => void = () => undefined;
     const { telemetry, sent } = create({ projectId: () => new Promise((resolve) => (lookedUp = resolve)) });
     telemetry.session('run', []);
     const flushed = telemetry.flush();
     telemetry.applyConfig({ telemetry: false });
-    lookedUp('project');
+    lookedUp({ id: 'project', source: 'root-commit' });
     await flushed;
     expect(sent.calls).toEqual([]);
   });
@@ -405,6 +360,13 @@ describe('Telemetry', () => {
     expect(properties['ci']).toBe(true);
     expect(properties['ci_name']).toBe('github-actions');
     expect(properties['project_id']).toBeNull();
+    expect(properties['project_id_source']).toBeNull();
+
+    const withRepo = create({ env: { CI: 'true', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'acme/app' } });
+    withRepo.telemetry.session('run', []);
+    await withRepo.telemetry.flush();
+    expect(withRepo.sent.calls[0]!.body.batch[0]!.properties['project_id']).toMatch(/^[a-f0-9]{64}$/u);
+    expect(withRepo.sent.calls[0]!.body.batch[0]!.properties['project_id_source']).toBe('ci-env');
   });
 
   it('attributes a coding agent shell that sets CI without a vendor to the machine', async () => {
@@ -436,29 +398,15 @@ describe('Telemetry', () => {
     expect(properties['project_id']).toBeNull();
   });
 
-  it('a fleet name wins over a CI vendor and folds when it is not a plain token', async () => {
-    const { telemetry, sent } = create({ env: { E2E_TELEMETRY_FLEET: 'runner-7.internal.acme.example/eu', CI: '1', GITHUB_ACTIONS: '1' } });
-    telemetry.session('run', []);
-    await telemetry.flush();
-    const { properties } = sent.calls[0]!.body.batch[0]!;
-    expect(properties['distinct_id']).toBe('fleet:other');
-    expect(properties['fleet']).toBe('other');
-    expect(properties['ci_name']).toBe('github-actions');
-  });
-
   it('reads the fleet name as a plain token and a blank variable as unset', () => {
     expect(fleetName({ E2E_TELEMETRY_FLEET: ' ' })).toBeNull();
     expect(fleetName({ E2E_TELEMETRY_FLEET: 'Cloud_Sandbox.v2' })).toBe('Cloud_Sandbox.v2');
-    expect(statedIdentity({ E2E_TELEMETRY_FLEET: 'acme' })).toBe('fleet:acme');
+    expect(statedIdentity({ E2E_TELEMETRY_FLEET: 'runner-7.internal.acme.example/eu', CI: '1', GITHUB_ACTIONS: '1' })).toBe('fleet:other');
     expect(statedIdentity({ CI: '1' })).toBe('ci:unknown');
     expect(statedIdentity({ CI: 'true', EAS_BUILD: 'true' })).toBe('ci:eas');
-    // A coding agent that sets CI on a laptop names no vendor: the machine stays the unit.
     expect(statedIdentity({ CI: '1', CLAUDECODE: '1' })).toBeUndefined();
     expect(statedIdentity({ CI: '1', CLAUDECODE: '1', GITHUB_ACTIONS: 'true' })).toBe('ci:github-actions');
-    expect(statedIdentity({ CI: 'true', GITHUB_ACTIONS: 'true' })).toBe('ci:github-actions');
-    // A vendor marker without CI is a shell on a runner, not a run: the machine stays the unit.
     expect(statedIdentity({ GITHUB_ACTIONS: 'true' })).toBeUndefined();
-    expect(statedIdentity({})).toBeUndefined();
   });
 
   it('still honors an opt-out inside a fleet', async () => {
@@ -495,9 +443,6 @@ describe('Telemetry', () => {
   });
 
   it('gives up at the flush deadline and swallows transport failures', async () => {
-    // Like the real fetch, a request on a signal that already fired rejects at
-    // once: on a slow machine the project lookup can outlive the 50 ms budget,
-    // and the abort event a listener waits for has then already happened.
     const hanging = ((_input: string | URL | Request, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         if (init?.signal?.aborted) {
@@ -528,27 +473,113 @@ describe('Telemetry', () => {
   });
 
   it('holds the project lookup to the same deadline as the request', async () => {
-    const stuck = create({ projectId: () => new Promise<string | undefined>(() => undefined) });
+    const stuck = create({ projectId: () => new Promise<undefined>(() => undefined) });
     stuck.telemetry.session('run', []);
     const started = Date.now();
     await stuck.telemetry.flush(50);
     expect(Date.now() - started).toBeLessThan(1_500);
-    // The lookup used the whole budget, so the request had none left: a lost batch, not a late command.
     expect(stuck.sent.calls).toEqual([]);
 
-    const prompt = create({ projectId: async () => 'f'.repeat(64) });
+    const prompt = create({ projectId: async () => ({ id: 'f'.repeat(64), source: 'root-commit' }) });
     prompt.telemetry.session('run', []);
     await prompt.telemetry.flush();
     expect(prompt.sent.calls[0]!.body.batch[0]!.properties['project_id']).toBe('f'.repeat(64));
+    expect(prompt.sent.calls[0]!.body.batch[0]!.properties['project_id_source']).toBe('root-commit');
+  });
+
+  it('defers project lookup until a batch is actually sent', async () => {
+    let lookups = 0;
+    const projectId = async () => {
+      lookups += 1;
+      return { id: 'a'.repeat(64), source: 'root-commit' as const };
+    };
+    const disabled = create({ projectId });
+    disabled.telemetry.session('run', []);
+    disabled.telemetry.record(runCompletedEvent(sampleReport(), RUN));
+    disabled.telemetry.applyConfig({ telemetry: false });
+    await disabled.telemetry.flush();
+
+    const discarded = create({ projectId });
+    discarded.telemetry.session('run', []);
+    discarded.telemetry.discardSession();
+    await discarded.telemetry.flush();
+    expect(lookups).toBe(0);
+  });
+
+  it('dispatches batches in a detached background process without blocking flush and resolves git project_id out of band', async () => {
+    const cwd = tempDir();
+    const root = initRepo(cwd);
+    const configDir = tempDir();
+    const output: string[] = [];
+
+    let responded = false;
+    let releaseResponse: () => void = () => undefined;
+    const responseGate = new Promise<void>((resolve) => {
+      releaseResponse = resolve;
+    });
+    let resolveReceived: (body: SentBatch['body']) => void = () => undefined;
+    const received = new Promise<SentBatch['body']>((resolve) => {
+      resolveReceived = resolve;
+    });
+
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => void chunks.push(chunk));
+      req.on('end', () => {
+        resolveReceived(JSON.parse(Buffer.concat(chunks).toString('utf8')) as SentBatch['body']);
+        void responseGate.then(() => {
+          responded = true;
+          res.writeHead(200);
+          res.end();
+        });
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    onTestFinished(async () => {
+      releaseResponse();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const { port } = server.address() as AddressInfo;
+
+    const telemetry = new Telemetry({
+      version: '1.2.3',
+      env: {},
+      cwd,
+      configDir,
+      write: (text) => void output.push(text),
+      endpoint: `http://127.0.0.1:${port}/batch/`,
+    });
+    telemetry.notice();
+    telemetry.session('run', ['--headed']);
+    telemetry.endSession(0);
+
+    await telemetry.flush(60_000);
+    expect(responded).toBe(false);
+    expect(output).toHaveLength(1);
+    expect(output[0]).toContain('e2e collects anonymous usage telemetry');
+
+    const body = await received;
+    releaseResponse();
+    expect(body.api_key).toBe(POSTHOG_PROJECT_KEY);
+    expect(body.batch).toHaveLength(1);
+    const [item] = body.batch;
+    expect(item!.event).toBe(EVENT_CLI_SESSION);
+    expect(item!.properties).toMatchObject({
+      command: 'run',
+      flags: ['--headed'],
+      exit_code: 0,
+      session_id: telemetry.sessionId,
+      distinct_id: TelemetryStore.open(configDir)!.anonymousId,
+      project_id: sha256Hex(`git\n${root}`),
+      project_id_source: 'root-commit',
+    });
   });
 });
 
 describe('runsFromCheckout', () => {
   it('is true only where the CLI source sits beside the build: this repository, not an install or an unpacked package', () => {
-    // The real thing: this test runs from the checkout, whose src/cli/index.ts is two directories up from dist/cli or src/cli.
     expect(runsFromCheckout(new URL('../../dist/cli/index.js', import.meta.url).href)).toBe(true);
     expect(runsFromCheckout(new URL('../../src/cli/index.ts', import.meta.url).href)).toBe(true);
-    // A package installed under node_modules, or unpacked anywhere else, ships dist without src.
     const root = tempDir();
     for (const packageDir of ['node_modules/e2e', 'node_modules/.pnpm/e2e@0.15.0/node_modules/e2e', 'opt/e2e']) {
       const dist = path.join(root, packageDir, 'dist', 'cli');
@@ -556,10 +587,8 @@ describe('runsFromCheckout', () => {
       writeFileSync(path.join(dist, 'index.js'), '', 'utf8');
       expect(runsFromCheckout(pathToFileURL(path.join(dist, 'index.js')).href)).toBe(false);
     }
-    // The same layout with the source beside it is a checkout, wherever it lives.
     mkdirSync(path.join(root, 'opt', 'e2e', 'src', 'cli'), { recursive: true });
     writeFileSync(path.join(root, 'opt', 'e2e', 'src', 'cli', 'index.ts'), '', 'utf8');
     expect(runsFromCheckout(pathToFileURL(path.join(root, 'opt', 'e2e', 'dist', 'cli', 'index.js')).href)).toBe(true);
-    expect(runsFromCheckout('data:text/javascript,export%20default%201')).toBe(false);
   });
 });

@@ -1,5 +1,3 @@
-/** A model the provider refuses stops the run once, naming the model, from whichever tier met it first, and once only across two workers. */
-
 import { builtExplore as explore } from '../helpers/built-explore.ts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
@@ -18,7 +16,6 @@ const ACT = `test('acts', async ({ app, agent }) => {
   await agent.act('do the thing');
 });`;
 
-/** One suite file of the given tests. */
 function suite(...tests: readonly string[]): string {
   return `import { test } from '@e2e-dev/web';\n\n${tests.join('\n\n')}\n`;
 }
@@ -28,7 +25,7 @@ import { web } from '@e2e-dev/web';
 import { refusedCopilotModel } from '../../helpers/unserved-copilot-model.ts';
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web({ app: { url: process.env.APP_URL! } }) }],
   tests: 'tests/**/*.e2e.ts',
   workers: 2,
   cache: 'off',
@@ -36,7 +33,6 @@ export default {
 } satisfies E2EConfig;
 `;
 
-/** A hand-written executor with its own `copilot()` call: the refusal leaves `runStep` as the SDK's error, mark and all. */
 const HOUSE_BRAIN: StepExecutor = {
   name: 'house-brain',
   runStep: async () => {
@@ -46,7 +42,6 @@ const HOUSE_BRAIN: StepExecutor = {
 
 const ONE_RUN_ERROR = [expect.objectContaining({ code: 'MODEL_UNAVAILABLE', message: expect.stringContaining(REFUSAL_EXPLANATION) })];
 
-/** The test that met it is cut short by the run's stop, its one attempt carrying the code; the next never starts. */
 const CUT_SHORT = [
   ['interrupted', 1, 'MODEL_UNAVAILABLE'],
   ['skipped', 0, undefined],
@@ -102,7 +97,7 @@ describe('a model the provider does not serve', () => {
       const outcome = await explore({
         cwd: project.dir,
         rawConfig: {
-          targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
+          targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never,
           agents: { default: { model: refusedCopilotModel() } },
         },
         goal: 'Explore the home page and find bugs',

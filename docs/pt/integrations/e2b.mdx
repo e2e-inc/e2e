@@ -54,8 +54,7 @@ export default {
   targets: [
     {
       name: 'android',
-      engine: mobile({ platform: 'android', device: e2b() }),
-      app: { bundleId: 'com.example.app', appPath: 'build/app-debug.apk' },
+      engine: mobile({ platform: 'android', device: e2b(), app: { bundleId: 'com.example.app', appPath: 'build/app-debug.apk' } }),
     },
   ],
   workers: 4,
@@ -95,7 +94,7 @@ Playwright. Use a tag de imagem da versão do Playwright que o seu
 ```ts title="build-template.ts"
 import { Template, defaultBuildLogger } from 'e2b';
 
-const template = Template().fromImage('mcr.microsoft.com/playwright:v1.65.2-noble');
+const template = Template().fromImage('mcr.microsoft.com/playwright:v1.66.0-noble');
 await Template.build(template, 'e2e-chromium', {
   cpuCount: 4,
   memoryMB: 4096,
@@ -115,8 +114,7 @@ export default {
   targets: [
     {
       name: 'e2b-web',
-      engine: web({ browser: e2bBrowsers() }),
-      app: { url: 'https://staging.example.com' },
+      engine: web({ browser: e2bBrowsers(), app: { url: 'https://staging.example.com' } }),
     },
   ],
   workers: 4,

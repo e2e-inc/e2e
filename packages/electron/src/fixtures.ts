@@ -1,9 +1,3 @@
-/**
- * What an `electron()` target adds to a test's `context` and to each of its
- * screens, as types only: what the package's public entries declare, apart
- * from the engine's own modules.
- */
-
 import type { EngineExtensionOf, ContextBase, WindowScreens, Locator } from '@e2e-dev/core/engine';
 import type { ActionOptions, App, AppOpenOptions, Keyboard, WindowScreen } from '@e2e-dev/core';
 import type { DialogHandler } from './dialogs.ts';
@@ -21,7 +15,7 @@ export type ElectronMainModule = typeof import('electron');
  * them without `restart`. The next launch uses the target's defaults.
  */
 export interface ElectronAppOpenOptions extends AppOpenOptions {
-  /** Arguments after the target's `app.launchArguments`: the app's own switches and Chromium's. */
+  /** Arguments after the engine's `app.launchArguments`: the app's own switches and Chromium's. */
   readonly launchArguments?: readonly string[] | undefined;
   /** Variables over the engine's `env`. Never `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`. */
   readonly env?: Readonly<Record<string, string>> | undefined;

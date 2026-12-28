@@ -1,12 +1,10 @@
-/** A step with timeout: 0 still respects the test phase and Node's longest timer. */
-
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launch } from '@e2e-dev/core';
 import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 import { web } from '@e2e-dev/web';
-import { createFakeEngine, FAKE_APP, type RecordedOperation } from '../helpers/fake-engine.ts';
+import { createFakeEngine, type RecordedOperation } from '../helpers/fake-engine.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
@@ -22,7 +20,6 @@ function counter(): ScriptedNode[] {
   ];
 }
 
-/** Every budget the engine got is finite, and the `timeout: 0` tap's locate got the longest timer Node keeps. */
 function expectFiniteBudgets(operations: readonly RecordedOperation[]): void {
   const budgets = operations.filter((operation) => operation.method === 'locate').map((operation) => operation.timeoutMs);
   for (const budget of budgets) {
@@ -59,7 +56,7 @@ describe('timeout: 0 for standalone and test clients', { timeout: 120_000 }, () 
 
   it('sends the fake engine a finite budget from an @e2e-dev/core context', async () => {
     const fake = createFakeEngine({ scene: counter });
-    await using context = await launch(fake.engine, { app: FAKE_APP, cwd: dir });
+    await using context = await launch(fake.engine, { cwd: dir });
     await context.screen.navigate('/');
     await context.screen.getByRole('button', 'Increment').tap({ timeout: 0 });
     expect(await context.screen.getByRole('status', 'Count').textContent()).toBe('1');
@@ -80,7 +77,7 @@ describe('timeout: 0 for standalone and test clients', { timeout: 120_000 }, () 
   });
 
   it('taps in a real browser from an @e2e-dev/core context', async () => {
-    await using context = await launch(web(), { app: { url: app.url }, cwd: dir });
+    await using context = await launch(web({ app: { url: app.url } }), { cwd: dir });
     await context.screen.navigate('/');
     await context.screen.getByRole('button', 'Increment').tap({ timeout: 0 });
     expect(await context.screen.getByRole('status', 'Counter').textContent()).toBe('1');

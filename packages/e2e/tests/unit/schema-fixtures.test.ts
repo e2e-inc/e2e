@@ -1,5 +1,3 @@
-/** Every wire schema in `schema/` accepts its valid fixture and rejects its invalid one, and ships in the package. */
-
 import { globSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,33 +34,29 @@ describe.each(schemas)('%s schema', (name) => {
 
   it('rejects the invalid fixture', () => {
     expect(validate(readJson('fixtures', `${name}.invalid.json`))).toBe(false);
-    if (name === 'report-v1') {
-      expect(validate.errors).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ instancePath: '/run/durationMs', keyword: 'minimum' }),
-          expect.objectContaining({ instancePath: '/run/shard/index', keyword: 'minimum' }),
-          expect.objectContaining({ instancePath: '/run/ci/provider', keyword: 'minLength' }),
-          expect.objectContaining({ instancePath: '/run/ci', keyword: 'dependentRequired' }),
-          expect.objectContaining({ instancePath: '/run/ci/attempt', keyword: 'minimum' }),
-          expect.objectContaining({ instancePath: '/run/merge/shardDurationMs', keyword: 'minimum' }),
-          expect.objectContaining({ instancePath: '/run/merge/shards/0/index', keyword: 'minimum' }),
-          expect.objectContaining({ instancePath: '/run/systemLoad/workers', keyword: 'minimum' }),
-          expect.objectContaining({ instancePath: '/run/systemLoad/saturatedPercent', keyword: 'maximum' }),
-          expect.objectContaining({ instancePath: '/run/systemLoad/warning', keyword: 'minLength' }),
-          expect.objectContaining({ instancePath: '/run/results/0/skip/otherShard', keyword: 'const' }),
-          expect.objectContaining({ keyword: 'minimum', instancePath: expect.stringMatching(/\/steps\/\d+\/parent$/) }),
-          // A tool's output no longer makes a typed value this run's data: a changed output ends the replay instead.
-          expect.objectContaining({ instancePath: '/run/results/0/attempts/0/steps/1/cache/derived', keyword: 'enum', params: { allowedValues: ['pixels', 'whole-node', 'minted-token', 'date'] } }),
-        ]),
-      );
-    } else if (name === 'doctor-v1') {
-      expect(validate.errors).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ instancePath: '/checks/0/status', keyword: 'enum' }),
-          expect.objectContaining({ instancePath: '/checks/1/targets/0', keyword: 'required', params: { missingProperty: 'engine' } }),
-        ]),
-      );
-    }
+    const expectedIssues = {
+      'report-v1': [
+        expect.objectContaining({ instancePath: '/run/durationMs', keyword: 'minimum' }),
+        expect.objectContaining({ instancePath: '/run/shard/index', keyword: 'minimum' }),
+        expect.objectContaining({ instancePath: '/run/ci/provider', keyword: 'minLength' }),
+        expect.objectContaining({ instancePath: '/run/ci', keyword: 'dependentRequired' }),
+        expect.objectContaining({ instancePath: '/run/ci/attempt', keyword: 'minimum' }),
+        expect.objectContaining({ instancePath: '/run/merge/shardDurationMs', keyword: 'minimum' }),
+        expect.objectContaining({ instancePath: '/run/merge/shards/0/index', keyword: 'minimum' }),
+        expect.objectContaining({ instancePath: '/run/systemLoad/workers', keyword: 'minimum' }),
+        expect.objectContaining({ instancePath: '/run/systemLoad/saturatedPercent', keyword: 'maximum' }),
+        expect.objectContaining({ instancePath: '/run/systemLoad/warning', keyword: 'minLength' }),
+        expect.objectContaining({ instancePath: '/run/results/0/skip/otherShard', keyword: 'const' }),
+        expect.objectContaining({ keyword: 'minimum', instancePath: expect.stringMatching(/\/steps\/\d+\/parent$/) }),
+        expect.objectContaining({ instancePath: '/run/results/0/attempts/0/steps/1/cache/derived', keyword: 'enum', params: { allowedValues: ['pixels', 'whole-node', 'minted-token', 'date'] } }),
+      ],
+      'doctor-v1': [
+        expect.objectContaining({ instancePath: '/checks/0/status', keyword: 'enum' }),
+        expect.objectContaining({ instancePath: '/checks/1/targets/0', keyword: 'required', params: { missingProperty: 'engine' } }),
+      ],
+    };
+    const issues = Object.entries(expectedIssues).find(([schema]) => schema === name)?.[1] ?? [];
+    expect(validate.errors).toEqual(expect.arrayContaining(issues));
   });
 
   if (name === 'report-v1') {
@@ -212,7 +206,6 @@ describe.each(schemas)('%s schema', (name) => {
         fixIt();
         expect(validate(report)).toBe(true);
       }
-      // A run that called no filter before git was asked says why, and nothing about a change.
       report.run.changes = { skipped: '--last-failed' };
       expect(validate(report)).toBe(true);
       for (const counted of [{ files: 0 }, { base: 'a'.repeat(40) }]) {
@@ -304,7 +297,6 @@ describe.each(schemas)('%s schema', (name) => {
       const index = report.run.results.findIndex((result) => result.skip?.['filter'] !== undefined);
       const skip = report.run.results[index]!.skip!;
       expect(skip).toMatchObject({ cause: 'fixme', filter: 'areas' });
-      // The rules the skip's cause breaks; Ajv can report one rule more than once.
       const causeRules = (): string[] => {
         validate(report);
         const errors = (validate.errors ?? []).filter((error) => error.instancePath === `/run/results/${index}/skip/cause`);
@@ -472,13 +464,50 @@ describe.each(schemas)('%s schema', (name) => {
         { shardDurationMs: 100, shards: valid['shards'], extra: true },
         { shardDurationMs: 100, shards: [{ ...(valid['shards'] as Record<string, unknown>[])[0], index: 0 }] },
         { shardDurationMs: 100, shards: [{ ...(valid['shards'] as Record<string, unknown>[])[0], exitCode: 5 }] },
-        { shardDurationMs: 100, shards: [{ ...(valid['shards'] as Record<string, unknown>[])[0], configDigest: 'bad' }] },
+        { shardDurationMs: 100, shards: [{ ...(valid['shards'] as Record<string, unknown>[])[0], projectDigest: 'bad' }] },
       ]) {
         report.run.merge = bad;
         expect(validate(report)).toBe(false);
       }
       delete report.run.merge;
       expect(validate(report)).toBe(true);
+    });
+
+    it('validates network step events and bounds responseBody and url', () => {
+      const report = readJson('fixtures', 'report-v1.valid.json') as {
+        run: { results: { attempts: { steps: { events: { kind: string; network?: Record<string, unknown> }[] }[] }[] }[] };
+      };
+      const event = report.run.results[0]!.attempts[0]!.steps[0]!.events.find((e) => e.kind === 'network')!;
+      expect(event?.network).toBeDefined();
+      expect(validate(report)).toBe(true);
+      const net = event.network!;
+      const cases: [() => void, () => void][] = [
+        [() => (net['method'] = ''), () => (net['method'] = 'POST')],
+        [() => (net['url'] = 'x'.repeat(1025)), () => (net['url'] = 'https://example.test/api/orders')],
+        [() => (net['status'] = -1), () => (net['status'] = 422)],
+        [() => (net['status'] = 200), () => (net['status'] = 422)],
+        [() => delete net['status'], () => (net['status'] = 422)],
+        [() => (net['responseBytes'] = -1), () => (net['responseBytes'] = 18)],
+        [() => (net['responseBody'] = 'x'.repeat(2049)), () => (net['responseBody'] = 'x'.repeat(2048))],
+        [() => (net['extra'] = true), () => delete net['extra']],
+      ];
+      for (const [breakIt, fixIt] of cases) {
+        breakIt();
+        expect(validate(report), JSON.stringify(net)).toBe(false);
+        fixIt();
+        expect(validate(report)).toBe(true);
+      }
+    });
+
+    it('requires a network payload on a network event and refuses one on any other kind', () => {
+      validate(readJson('fixtures', 'report-v1.invalid.json'));
+      const events = '/run/results/0/attempts/0/steps/1/events';
+      expect((validate.errors ?? []).map((error) => [error.instancePath, error.schemaPath])).toEqual(
+        expect.arrayContaining([
+          [`${events}/1`, '#/then/required'],
+          [`${events}/2`, '#/else/not'],
+        ]),
+      );
     });
   }
 });

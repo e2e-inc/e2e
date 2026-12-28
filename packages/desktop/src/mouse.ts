@@ -1,16 +1,13 @@
-/**
- * `screen.mouse` steps bound to one desktop screen: physical pointer moves,
- * button presses, and releases in that window's coordinates.
- */
-
 import { rejectUnknownOptions, TestError, timeoutOption, type EngineStepFactory } from '@e2e-dev/core/engine';
 import type { DesktopMouse, DesktopMouseButton, DesktopMouseButtonOptions, DesktopMouseMoveOptions } from './fixtures.ts';
 import type { DesktopSurface } from './surface.ts';
 
-/** Maximum explicit `steps` accepted by `screen.mouse.move`, matching `MAX_STEPS` in the native driver. */
 const MAX_MOUSE_STEPS = 1_000;
 
-/** Validates `options` for `screen.mouse.down`/`up` and returns the chosen button (default `'left'`). */
+function isValidMouseSteps(steps: unknown): boolean {
+  return typeof steps === 'number' && Number.isInteger(steps) && steps >= 1 && steps <= MAX_MOUSE_STEPS;
+}
+
 function parseButton(options: DesktopMouseButtonOptions | undefined, method: 'down' | 'up'): DesktopMouseButton {
   rejectUnknownOptions(`screen.mouse.${method}`, options, ['button', 'timeout']);
   const chosen = options?.button === undefined ? 'left' : options.button;
@@ -20,18 +17,15 @@ function parseButton(options: DesktopMouseButtonOptions | undefined, method: 'do
   return chosen;
 }
 
-/** Short step label for a non-default mouse button. */
 function buttonLabel(options: DesktopMouseButtonOptions | undefined): string {
   const button = typeof options === 'object' && options !== null ? options.button : undefined;
   return typeof button === 'string' && button !== 'left' ? button : '';
 }
 
-/** Short step label for finite `(x, y)` coordinates. */
 function pointLabel(x: unknown, y: unknown): string {
   return typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y) ? `(${x}, ${y})` : '';
 }
 
-/** Mouse steps bound to one screen's `EngineStepFactory` so every call targets that window. */
 export function createDesktopMouse(surface: () => DesktopSurface, step: EngineStepFactory): DesktopMouse {
   return {
     move: step<[x: number, y: number, options?: DesktopMouseMoveOptions], void>(
@@ -41,7 +35,7 @@ export function createDesktopMouse(surface: () => DesktopSurface, step: EngineSt
           throw new TestError('INVALID_ARGUMENT', 'screen.mouse.move(x, y) takes two finite numbers');
         }
         rejectUnknownOptions('screen.mouse.move', options, ['steps', 'timeout']);
-        if (options?.steps !== undefined && (typeof options.steps !== 'number' || !Number.isInteger(options.steps) || options.steps < 1 || options.steps > MAX_MOUSE_STEPS)) {
+        if (options?.steps !== undefined && !isValidMouseSteps(options.steps)) {
           throw new TestError('INVALID_ARGUMENT', `screen.mouse.move({ steps }) takes a whole number from 1 to ${MAX_MOUSE_STEPS}`);
         }
         await surface().mouseMove(x, y, options?.steps, call);

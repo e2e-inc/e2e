@@ -1,9 +1,3 @@
-/**
- * `app.logs` and `app.errors` through the runner: each retry, serial group
- * member, and named client reads only its own entries,
- * while the report's app log keeps the trace's.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { defineEngine, type Engine } from '@e2e-dev/core/lib/engine/index';
 import type { RunOutcome } from '../../src/run/runner.ts';
@@ -47,17 +41,18 @@ test('reads its own context only', async ({ app, screen, launch }) => {
 });
 `;
 
-/** An engine whose every handle logs as it opens and on every navigation; a made context opens a handle of its own. */
 function loggingEngine(): Engine {
   return defineEngine({
     name: 'logging',
     version: '1.0.0',
     platform: 'custom',
+    appIdentity: () => 'logging',
     start: async () => ({
       launch: async ({ onEvent }) => {
         onEvent?.({ type: 'console', level: 'debug', text: 'started' });
         onEvent?.({ type: 'system', level: 'warning', text: '[engine] handle ready' });
         return {
+          baseUrl: 'http://127.0.0.1:4599',
           logs: true,
           errors: true,
           observe: async () => snapshot([]),
@@ -94,7 +89,7 @@ describe('app.logs and app.errors in a run', { timeout: 120_000 }, () => {
     delete globals.appLogTries;
     project = createProject({ 'tests/logs.e2e.ts': SUITE });
     outcome = await runExisting(project, {
-      config: { targets: [{ name: 'logging', engine: loggingEngine(), app: { url: 'http://127.0.0.1:4599' } }], cache: 'off' },
+      config: { targets: [{ name: 'logging', engine: loggingEngine() }], cache: 'off' },
     });
   }, 120_000);
 

@@ -23,7 +23,7 @@ describe('serial session secrecy', () => {
     let pixelCaptures = 0;
     const engine = defineEngine({
       platform: 'custom',
-      name: 'fake', version: '1',
+      name: 'fake', version: '1', appIdentity: () => 'fake',
       start: async () => ({
         launch: async () => {
           echo = '';
@@ -68,7 +68,6 @@ describe('serial session secrecy', () => {
         { step: 'after fill', secretVisible: false, pixels: true, withheld: undefined },
         { step: 'next member', secretVisible: false, pixels: true, withheld: undefined },
       ]).flat());
-      // Settling captures twice per observation, and a secret fill withholds none.
       expect(pixelCaptures).toBe(12);
       expect(JSON.stringify(outcome.report)).not.toContain(SENTINEL);
     } finally {

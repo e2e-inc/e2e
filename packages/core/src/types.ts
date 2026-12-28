@@ -1,21 +1,13 @@
-/**
- * Public SDK types. The emitted `dist/index.d.ts` is the contract;
- * `tests/types/sdk-types.ts` pins the parts that are easy to loosen by accident.
- * The test runner's own types (`test`, `expect`, `test.extend()` fixtures,
- * and services) live in the `e2e` package under `src/types/`.
- */
-
 import type { Secret, SecretConfig } from './config/secrets.ts';
 import type { Unique } from './params.ts';
 import type { RecordedAction } from './cache/trace.ts';
 import type { PROJECT_TOOL_EVENT_PREFIX } from './agent/action-names.ts';
 import type { StepCacheInfo } from './run/steps.ts';
-import type { EngineBasicAuth } from './engine/index.ts';
-import type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
+import type { KeyModifier, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
 import type { CacheStore } from './cache/store.ts';
 import type { AgentConfig as CoreAgentConfig, AgentsConfig as CoreAgentsConfig } from './types/agent-config.ts';
 
-export type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption } from './engine/contract.ts';
+export type { KeyModifier, ScrollDirection, ScrollEdge, SelectOption } from './engine/contract.ts';
 export type { CacheReadResult, CacheStore } from './cache/store.ts';
 export type { DerivedReason } from './cache/trace.ts';
 export type { StepCacheInfo } from './run/steps.ts';
@@ -62,6 +54,7 @@ export namespace StandardSchemaV1 {
     readonly vendor: string;
     readonly validate: (
       value: unknown,
+      // oxlint-disable-next-line typescript/no-duplicate-type-constituents -- Standard Schema v1 spec keeps `| undefined` explicit for exactOptionalPropertyTypes consumers
       options?: Options | undefined,
     ) => Result<Output> | Promise<Result<Output>>;
     readonly types?: Types<Input, Output> | undefined;
@@ -323,6 +316,7 @@ export type AgentErrorCode =
   | 'ACTION_FAILED'
   | 'AUTOMATION_UNSUPPORTED'
   | 'POLICY_DENIED'
+  | 'INVALID_CONFIG'
   | 'STEP_BUDGET_EXHAUSTED'
   | 'STEP_TIMEOUT'
   | 'STEP_NO_CONCLUSION'
@@ -517,27 +511,51 @@ export interface PressSequentiallyOptions extends ActionOptions {
   delay?: number;
 }
 
-/** A swipe in a direction. */
+/** Options for a directional swipe. */
 export interface SwipeOptions {
-  /** Swipe direction. */
+  /** Direction the content scrolls. */
   direction: ScrollDirection;
-  /** Fling strength; default `none`. */
-  momentum?: Momentum;
+  /**
+   * Fraction of the target box to scroll along `direction`, greater than `0`
+   * and up to `1`. On a locator, the box is the node itself. On `screen`, web
+   * and mobile engines target the scroll container under the screen's center.
+   * Default `0.5`.
+   */
+  distance?: number;
+  /**
+   * Duration of each touch drag in milliseconds, an integer from `16` to
+   * `10000`. Wheel engines ignore this option. Default `400`.
+   */
+  duration?: number;
   from?: never;
   to?: never;
-  duration?: never;
 }
 
-/** A swipe along a path between two viewport points: a touch swipe on a device, a pointer drag on a document platform. */
+/** Options for `scrollUntilVisible`. */
+export interface ScrollUntilVisibleOptions {
+  /** Direction the content scrolls. Default `down`. */
+  direction?: ScrollDirection;
+  /** Fraction of the scroll container to scroll per step, greater than `0` and up to `1`. Default `0.65`. */
+  distance?: number;
+  /**
+   * Duration of each touch drag in milliseconds, an integer from `16` to
+   * `10000`. Wheel engines ignore this option. Default `800`.
+   */
+  duration?: number;
+  /** Maximum time in milliseconds for the whole search. Default `30000`. */
+  timeout?: number;
+}
+
+/** Options for a swipe between two viewport points. Runs as a touch swipe on a device and a pointer drag on a document platform. */
 export interface SwipePathOptions {
-  /** Where the finger goes down. */
+  /** Starting point of the swipe. */
   from: ScreenPoint;
-  /** Where it lifts. */
+  /** Ending point of the swipe. */
   to: ScreenPoint;
-  /** Gesture duration, an integer from 16 through 10000 ms; omitted = the engine's default. */
+  /** Gesture duration in milliseconds, an integer from `16` to `10000`. Omit to use the engine's default. */
   duration?: number;
   direction?: never;
-  momentum?: never;
+  distance?: never;
 }
 
 /**
@@ -583,13 +601,12 @@ export interface Screen extends ScreenQueries {
   /** Performs a viewport-level swipe: in a direction, or along a path from one point to another. */
   swipe(options: SwipeOptions | SwipePathOptions): Promise<void>;
   /**
-   * Scrolls the viewport until a locator resolves visibly or times out.
-   * `momentum` is the stride of each step, `slow` unless told otherwise.
+   * Scrolls until `target` becomes visible or the search times out. On web
+   * and mobile, each step scrolls the container under the screen's center.
+   * Once found, the engine brings the node into view if it supports
+   * `scrollIntoView`.
    */
-  scrollUntilVisible(
-    target: Locator,
-    options?: { direction?: ScrollDirection; momentum?: Momentum; timeout?: number },
-  ): Promise<void>;
+  scrollUntilVisible(target: Locator, options?: ScrollUntilVisibleOptions): Promise<void>;
   /**
    * Scrolls the screen's main scrolling content to an edge, as far as it
    * goes, else the content under its center. Resolves at once when it is
@@ -733,11 +750,11 @@ export interface ScreenMatcher {
 export interface Locator extends ScreenQueries {
   /** Taps exactly one matching actionable node, `count` times in a row; with `position`, taps that point of its box once it is in view, with no other actionability check. */
   tap(options?: TapOptions): Promise<void>;
-  /** Alias of tap. */
+  /** Clicks exactly one matching actionable node: sends a mouse click even on a touchscreen target; otherwise the same as `tap`. */
   click(options?: TapOptions): Promise<void>;
   /** Double-taps exactly one matching actionable node. */
   doubleTap(options?: ClickOptions): Promise<void>;
-  /** Alias of doubleTap. */
+  /** Double-clicks exactly one matching actionable node: sends a mouse double-click even on a touchscreen target; otherwise the same as `doubleTap`. */
   dblclick(options?: ClickOptions): Promise<void>;
   /** Secondary-taps exactly one matching actionable node: a right click, a two-finger tap. */
   secondaryTap(options?: ClickOptions): Promise<void>;
@@ -777,13 +794,10 @@ export interface Locator extends ScreenQueries {
   swipe(options: SwipeOptions & ActionOptions): Promise<void>;
   /**
    * Swipes this node until `target` resolves visibly or times out, so a
-   * scroll container pages without the pointer hovering it first.
-   * `momentum` is the stride of each step, `slow` unless told otherwise.
+   * scroll container pages without the pointer hovering it first. Once found,
+   * the engine brings the node into view if it supports `scrollIntoView`.
    */
-  scrollUntilVisible(
-    target: Locator,
-    options?: { direction?: ScrollDirection; momentum?: Momentum; timeout?: number },
-  ): Promise<void>;
+  scrollUntilVisible(target: Locator, options?: ScrollUntilVisibleOptions): Promise<void>;
   /**
    * Scrolls this node to an edge, as far as it goes, or its nearest ancestor
    * that scrolls along that axis (on a device, whatever scrolls under a drag
@@ -883,7 +897,7 @@ export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
   readonly errors: LogStream<AppError>;
 }
 
-/** A rectangle of a screenshot to keep, in CSS pixels from its top-left corner. */
+/** A rectangle of a screenshot, in CSS pixels from its top-left corner: the part `clip` keeps, or one of `maskRegions`. */
 export interface ScreenshotClip {
   x: number;
   y: number;
@@ -940,63 +954,102 @@ export interface RecordedVideoLink {
 /**
  * The `request` fixture: HTTP calls from a test. A path resolves against the
  * app URL; an absolute http(s) URL goes where it names. Each call is a step,
- * bounded by the action timeout and the running test's or hook's budget, and
- * returns once the whole body is read. It does not send the browser's
- * cookies or keep cookies between calls.
+ * bounded by the action timeout and the running test's or hook's budget.
+ * It resolves at headers unless Fetch must verify `integrity`. Read the body once, or
+ * clone it before reading. The fixture neither sends the browser's cookies
+ * nor keeps cookies between calls.
  */
 export interface APIRequest {
   /** Sends a request with `options.method`, GET by default. */
-  fetch(url: string, options?: APIRequestFetchOptions): Promise<WebResponse>;
+  fetch(url: string, options?: APIRequestFetchOptions): Promise<Response>;
   /** Sends a GET request. */
-  get(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  get(url: string, options?: APIRequestOptions): Promise<Response>;
   /** Sends a POST request. */
-  post(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  post(url: string, options?: APIRequestOptions): Promise<Response>;
   /** Sends a PUT request. */
-  put(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  put(url: string, options?: APIRequestOptions): Promise<Response>;
   /** Sends a PATCH request. */
-  patch(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  patch(url: string, options?: APIRequestOptions): Promise<Response>;
   /** Sends a DELETE request. */
-  delete(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  delete(url: string, options?: APIRequestOptions): Promise<Response>;
   /** Sends a HEAD request. */
-  head(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  head(url: string, options?: APIRequestOptions): Promise<Response>;
 }
+
+type RequestHeaderValue = string | number | boolean | bigint;
 
 /** What one `request` call sends beside its URL. */
 export interface APIRequestOptions {
-  /** Request headers. */
-  readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * Request headers as a plain object, a `Headers` instance, or an iterable of `[name, value]` pairs.
+   * Non-string values become strings at runtime, including `null` and `undefined` from JavaScript. Omit a key to leave it out.
+   * Header names are case-insensitive. Fetch joins repeated values in order with `, `
+   * or with `; ` for `cookie`.
+   */
+  readonly headers?: Readonly<Record<string, RequestHeaderValue>> | Headers | Iterable<readonly [string, RequestHeaderValue]>;
+  /** Query parameters, added after the query the URL already has: an object, a `URLSearchParams`, or a query string, added as text after one leading `?` is dropped: `%20` and `+` stay, while a space, a `#`, or a non-ASCII character is percent-encoded. A step label never shows a query. */
+  readonly params?: Readonly<Record<string, string | number | boolean>> | URLSearchParams | string;
   /** A body sent as JSON, with `content-type: application/json` unless `headers` sets one. Not with `body`. */
   readonly json?: unknown;
-  /** A body sent as is. Not with `json`. */
-  readonly body?: string;
-  /** Timeout in milliseconds; defaults to `actionTimeout`. 0 sets none of its own, so only the running test's or hook's budget bounds the call. */
+  /**
+   * A body sent as is: text, a form (`URLSearchParams`), a multipart form (`FormData`), or
+   * bytes (a `Blob`, an `ArrayBuffer`, a `DataView`, or a typed array such as a `Buffer`).
+   * To stream bytes or text, set `duplex` to `'half'`. Mutually exclusive with `json`.
+   */
+  readonly body?: string | URLSearchParams | FormData | Blob | ArrayBuffer | ArrayBufferView
+    | ReadableStream<Uint8Array | string> | AsyncIterable<Uint8Array | string>;
+  /** Milliseconds to wait for headers and any `integrity` check of the full body. Defaults to `actionTimeout`. Use 0 for only the test or hook budget. */
   readonly timeout?: number;
-  /** How redirects are handled; `'follow'` by default. `'manual'` returns the 3xx response as is; `'error'` fails the call with `ACTION_FAILED`. */
+  /**
+   * Defaults to `'follow'`. Streamed uploads fail on 301, 302, 307, and 308. Only 303 redirects to GET.
+   * `'manual'` returns the 3xx response as is. `'error'` fails the call with `ACTION_FAILED`.
+   */
   readonly redirect?: 'follow' | 'manual' | 'error';
+  /** Cancels the request, including reading the body after the headers arrive. */
+  readonly signal?: AbortSignal;
+  /** Stream uploads require `'half'`. */
+  readonly duplex?: 'half';
+  /** An absolute URL, `'about:client'`, or an empty string to omit the referrer. */
+  readonly referrer?: string;
+  /** How much of the referrer Fetch sends. */
+  readonly referrerPolicy?: NonNullable<RequestInit['referrerPolicy']>;
+  /** Fetch cache behavior. The `'only-if-cached'` mode requires a same-origin client. */
+  readonly cache?: Exclude<RequestInit['cache'], 'only-if-cached' | undefined>;
+  /** A digest such as `sha256-<base64>` that the response must match. */
+  readonly integrity?: string;
+  /** Passed to Fetch. Incompatible with a streaming body. */
+  readonly keepalive?: boolean;
+  /** Fetch's request priority hint. */
+  readonly priority?: 'high' | 'low' | 'auto';
+}
+
+/** A request that failed after validation, including a failed integrity check. */
+export interface APIRequestError extends Error {
+  readonly code: 'ACTION_FAILED';
+  /** When `kind` is `'aborted'`, `cause` holds the original `signal.reason`. e2e omits it when formatting the failure. */
+  readonly kind: 'network' | 'redirect' | 'timeout' | 'aborted';
 }
 
 /** `request.fetch` options: the method beside the rest. */
 export interface APIRequestFetchOptions extends APIRequestOptions {
-  /** The HTTP method; GET by default. */
+  /** Defaults to GET. Fetch uppercases DELETE, GET, HEAD, OPTIONS, POST, and PUT and preserves the case of other methods. */
   readonly method?: string;
 }
 
 /**
- * An HTTP response: what `request` calls, the web engine's
- * `context.waitForResponse`, and `route.fetch()` return.
- *
- * `request` reads the body before returning and rejects the call with
- * `ACTION_FAILED` if the body cannot be read. For `route.fetch()` and
- * `context.waitForResponse()`, the returned response's body readers reject
- * with `ACTION_FAILED` if the body cannot be read. `context.waitForResponse()`
- * can return before the body finishes, so its readers may wait for it.
+ * A response from the web engine's `context.waitForResponse` or `route.fetch`.
+ * Its body readers are repeatable and may wait for the body to finish.
  */
 export interface WebResponse {
   /** Response URL. */
   readonly url: string;
   /** HTTP status. */
   readonly status: number;
-  /** Response headers, lower-cased names; `request` and `route.fetch()` join several `set-cookie` values with `\n`, `waitForResponse` leaves cookie headers out. */
+  /** Whether the status is 2xx (200 to 299). */
+  readonly ok: boolean;
+  /** The status text the server sent, or an empty string if it sent none. */
+  readonly statusText: string;
+  /** Lowercase names. `route.fetch()` joins set-cookie values with a newline. `waitForResponse` omits cookie headers. */
   readonly headers: Readonly<Record<string, string>>;
   /**
    * Returns the body bytes. For responses from `route.fetch()` or
@@ -1052,7 +1105,15 @@ export interface ScreenshotOptions {
   scale?: ScreenshotScale;
   /** Locators painted over before comparing, for content that changes from run to run. */
   mask?: readonly Locator[];
-  /** Color of the `mask` boxes, `#rrggbb`. Default `#ff00ff`. */
+  /**
+   * Rectangles painted over before comparing, for content no locator reaches,
+   * such as a part of a canvas. Measured as `clip` is: in CSS pixels from the
+   * viewport's top-left corner, or the page's with `fullPage`, never from the
+   * clip's or the locator's box. Painted beside `mask`'s boxes, after the
+   * engine masks secure fields; the part outside the screenshot is left out.
+   */
+  maskRegions?: readonly ScreenshotClip[];
+  /** Color of the `mask` boxes and `maskRegions`, `#rrggbb`. Default `#ff00ff`. */
   maskColor?: string;
   /** Assertion budget in milliseconds. */
   timeout?: number;
@@ -1079,81 +1140,6 @@ export type LaunchArgumentValue = string | number | boolean | readonly string[];
  * value, read from the environment, is the entry left out.
  */
 export type LaunchArguments = readonly string[] | Readonly<Record<string, LaunchArgumentValue | undefined>>;
-
-/** The app an engine drives. Each engine validates the fields it supports. */
-export interface AppConfig {
-  /**
-   * Base URL of an addressable app: `app.open()` opens it and relative
-   * navigation resolves against it. WHATWG-normalized; no userinfo, query, or
-   * fragment; a missing scheme becomes `https://`, or `http://` for a
-   * loopback host. Plain HTTP is accepted for loopback hosts only. A `file:`
-   * URL names one file on this machine, with no host, that a locally
-   * launched browser opens; navigation then stays in its directory. A loopback URL with port 0 requires a runner-managed server.
-   */
-  url?: string | undefined;
-  /**
-   * HTTP Basic credentials for the origin of `url`. The password is a plain
-   * string or `secrets.get(name)`; a plain string must be at least 6
-   * characters and is redacted as the secret `<target>.basicAuth.password`.
-   * The username takes no `:` (RFC 7617).
-   */
-  basicAuth?: EngineBasicAuth | undefined;
-  /**
-   * The installed app a device target launches: a bundle id, an Android
-   * package name, or a display name the device resolves (`Settings`).
-   */
-  bundleId?: string | undefined;
-  /**
-   * Where `screen.navigate(path)` opens on a device target: the link base a path
-   * joins, so `screen.navigate('/orders/42')` opens `https://shop.example.com/orders/42`
-   * (a universal or App Link) or, with `shopapp://`, `shopapp://orders/42`
-   * (a custom scheme), in the pinned app. The engine checks and joins it:
-   * `mobile()` takes it, and refuses `file:`, `data:`, `javascript:`,
-   * `view-source:`, `blob:`, and `filesystem:`; a browser target refuses it.
-   */
-  linkBase?: string | undefined;
-  /**
-   * The build a device target runs against, an iOS `.app` bundle or an
-   * Android `.apk`, resolved against the project root. Without `bundleId`,
-   * the app it installs is the one launched.
-   */
-  appPath?: string | undefined;
-  /**
-   * Stable logical identity of the app under test, keying replay cache and
-   * session entries. Defaults to the URL's origin and base path, else
-   * `bundleId`, else `appPath`, so an ephemeral per-deploy origin (a PR
-   * preview) cold-starts every entry; an explicit identity keys them by what
-   * the app *is* instead of where it is served this run. Never share one
-   * identity across genuinely different apps: recorded traces would replay
-   * across them.
-   */
-  identity?: string | undefined;
-  /**
-   * Separates replay recordings and sessions for the same app. Defaults to
-   * `test` for loopback, `.localhost` and `.test` hosts, a file URL or no URL,
-   * and `production` otherwise. The runner also shows it in the report.
-   */
-  environment?: 'test' | 'staging' | 'production' | undefined;
-  /**
-   * Arguments a device app is launched with on every fresh launch
-   * (`app.open()`, `app.open({ restart: true })`). Arguments that
-   * select a build mode change what the app is: give each mode its own
-   * `identity` so their recordings stay apart.
-   */
-  launchArguments?: LaunchArguments | undefined;
-  /**
-   * Permissions the app holds, by name. A device app has each granted,
-   * denied, or reset before every fresh launch. A browser target takes
-   * `grant` only and holds it on every page of the attempt; what it leaves
-   * out is the browser's default, which headless Chromium refuses. The
-   * engine checks the names its platform knows. `'all'` grants every
-   * permission the engine can grant on its platform. An `undefined` value is
-   * the permission left out.
-   */
-  permissions?: Readonly<Record<string, AppPermissionState | undefined>> | 'all' | undefined;
-  /** Request headers for engines that accept them on the app. */
-  headers?: Readonly<Record<string, string>> | undefined;
-}
 
 /**
  * A live AI SDK language model instance: `gateway('openai/gpt-6-luna-fast')`
@@ -1201,8 +1187,9 @@ export interface CacheConfig {
    * cache does not cover (never recorded, a `gap` or `truncated`
    * recording, an unreadable store) fails with `REPLAY_MISSING`. Retries
    * replay too, and the run never writes or deletes an entry, whatever
-   * the mode. `agent.assert`, `waitFor`, and `extract` still call their
-   * model. `--strict-cache` sets it for one run. Default `false`.
+   * the mode. `agent.assert` reuses a matching recording and calls its
+   * judge on a miss; `waitFor` and `extract` always call their model.
+   * `--strict-cache` sets it for one run. Default `false`.
    */
   strict?: boolean;
 }

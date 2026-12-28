@@ -2,22 +2,16 @@ import { describe, expect as vexpect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import type { AsyncExpectation } from '../../src/types/expect.ts';
 import { expect as expectFixture } from '../../src/expect/index.ts';
-import { createScreenFixture } from '../helpers/screen-fixture.ts';
+import { createScreenFixture, testIdNodeFactory } from '../helpers/screen-fixture.ts';
 import { useFakeTime } from '../helpers/fake-time.ts';
 
 useFakeTime();
 
-let nextId = 0;
-/** A node found by its test id, with the fields a case sets. */
-function node(testId: string, fields: Omit<SemanticNode, 'ref' | 'testId'>): SemanticNode {
-  nextId += 1;
-  return { ref: { id: `node-${String(nextId)}`, revision: '' }, testId, ...fields };
-}
+const node = testIdNodeFactory();
 
 const NODES: readonly SemanticNode[] = [
   node('blank', { role: 'textbox', name: 'Search', states: { empty: true } }),
   node('filled', { role: 'textbox', name: 'Search', value: 'ada', states: { empty: false } }),
-  // What the node shows is the engine's to judge: the matcher reads the state alone.
   node('says-empty', { role: 'combobox', name: 'Fruit', text: 'Pick one', states: { empty: true } }),
   node('no-state', { role: 'textbox', name: 'Search', value: '' }),
   node('secret', { role: 'textbox', name: 'Password', states: { secure: true } }),

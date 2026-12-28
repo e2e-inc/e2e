@@ -4,38 +4,12 @@
  * Rewritten against the e2e public API: a navigation's response is the one `context.waitForResponse` sees.
  */
 
-/*
- * Not ported:
- * - should navigate to dataURL and not fire dataURL requests: `goto` refuses `data:` URLs on purpose.
- * - should show custom HTTP headers: needs `page.setExtraHTTPHeaders`.
- * - should work with custom referer headers: needs `page.setExtraHTTPHeaders`.
- * - should send referer: needs `page.setExtraHTTPHeaders`.
- * - should be abortable with custom error codes: needs `route.abort(errorCode)` and `requestfailed`.
- * - should chain fallback w/ dynamic URL: needs `route.fallback({ url })`.
- * - should not fulfill with redirect status: WebKit only.
- * - should support the times parameter with route matching: needs `route(..., { times })`.
- * - should work if handler with times parameter was removed from another handler: needs `route(..., { times })`.
- * - should support async handler w/ times: needs `route(..., { times })`.
- * - route abort with times: 1 should not affect second sequential fetch: needs `route(..., { times })` and `route.abort(errorCode)`.
- * - should contain sec-fetch headers in route: needs `request.allHeaders()`, and fails on Chromium by design.
- * - should contain raw response header: needs `request.response()`.
- * - should contain raw response header after fulfill: needs `request.response()`.
- * - should be able to intercept every navigation to a page controlled by service worker: service workers.
- * - should respect URLPattern ignoreCase: `route` takes a glob or RegExp, not a URLPattern.
- */
-
 import { test, type WebRoute } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content, CROSS, PREFIX } from './helpers.ts';
+import { content, CROSS, deferred, PREFIX } from './helpers.ts';
 
+const FETCH_ERROR = /Failed to fetch|NetworkError when attempting to fetch resource\.|Load failed/;
 const EMPTY_PAGE = `${PREFIX}/empty.html`;
-
-/** A promise with its resolver, for a route handler the test holds open. */
-function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
 
 test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => {
   test('should intercept @smoke', async ({ context, screen }) => {
@@ -54,7 +28,6 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should not support ? in glob pattern', async ({ context, screen }) => {
-    // The testbed server has no /index routes; the oldest route stands in for it, since routes run newest first.
     await context.route('**/index*', (route) => route.fulfill({ body: `server ${route.request.url.slice(PREFIX.length)}` }));
     await context.route('**/index?hello', (route) => route.fulfill({ body: 'intercepted any character' }));
     await context.route('**/index\\?hello', (route) => route.fulfill({ body: 'intercepted question mark' }));
@@ -154,6 +127,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should not override cookie header', async ({ context, screen }) => {
+    test.skip(process.platform === 'linux' && context.metadata.browser === 'webkit', 'Linux WPE omits Cookie from Fetch.requestPaused headers');
     await screen.navigate(EMPTY_PAGE);
     await screen.evaluate("() => { document.cookie = 'original=value'; }");
     let cookieValueInRoute: string | undefined;
@@ -413,8 +387,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
     });
     const resp = await screen.evaluate("async () => (await fetch('https://example.com/cars?allow', { mode: 'cors' })).json()");
     expect(resp).toEqual(['electric', 'gas']);
-    const error = await screen.evaluate("async () => (await fetch('https://example.com/cars?reject', { mode: 'cors' })).json()").catch((caught: Error) => caught);
-    expect((error as Error).message).toContain('Failed');
+    await expect(screen.evaluate("async () => (await fetch('https://example.com/cars?reject', { mode: 'cors' })).json()")).rejects.toThrow(FETCH_ERROR);
   });
 
   test('should add Access-Control-Allow-Origin by default when fulfill', async ({ context, screen }) => {
@@ -437,7 +410,6 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should allow null origin for about:blank', async ({ context, screen }) => {
-    // e2e opens no page before the first goto, where Playwright starts on about:blank.
     await screen.navigate('about:blank');
     await context.route('**/something', (route) => route.fulfill({ contentType: 'text/plain', status: 200, body: 'done' }));
     const [response, text] = await Promise.all([
@@ -459,11 +431,10 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
       headers: { 'Access-Control-Allow-Origin': 'http://non-existent' },
       body: 'done',
     }));
-    const error = await screen.evaluate(`async (url) => {
+    await expect(screen.evaluate(`async (url) => {
       const data = await fetch(url, { method: 'GET', headers: { 'X-PINGOTHER': 'pingpong' } });
       return data.text();
-    }`, `${CROSS}/something`).catch((caught: Error) => caught);
-    expect((error as Error).message).toContain('Failed to fetch');
+    }`, `${CROSS}/something`)).rejects.toThrow(FETCH_ERROR);
   });
 
   test('should not auto-intercept non-preflight OPTIONS without network interception', async ({ screen }) => {

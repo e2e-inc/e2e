@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ReportSystemLoad } from '../../src/report/build.ts';
 import { foldLastRun } from '../../src/report/fold.ts';
-import { reportDocument } from '../helpers/report.ts';
+import { reportAttempt, reportDocument, reportError, reportResult, reportTarget } from '../helpers/report.ts';
 
 const quiet: ReportSystemLoad = { workers: 2, cpus: 4, samples: 3, saturatedPercent: 0, peakCpuPercent: 30, peakEventLoopDelayMs: 5 };
 
@@ -28,5 +28,158 @@ describe('foldLastRun system load', () => {
     expect(foldLastRun(pass('rerun', quiet), pass('first', { ...quiet, samples: 9 })).run.systemLoad).toEqual(quiet);
     expect(foldLastRun(pass('rerun'), pass('first', quiet)).run.systemLoad).toEqual(quiet);
     expect(foldLastRun(pass('rerun'), pass('first')).run).not.toHaveProperty('systemLoad');
+  });
+});
+
+describe('foldLastRun status', () => {
+  const budget = reportError({ code: 'STEP_BUDGET_EXHAUSTED', message: 'no model calls left' });
+  const blocked = reportResult({
+    id: 'b',
+    testId: 'b',
+    status: 'failed',
+    attempts: [reportAttempt({ status: 'failed', error: budget })],
+  });
+
+  it.each([
+    { error: reportError({ code: 'ASSERTION_FAILED' }), expected: 'failed' },
+    { error: budget, expected: 'blocked' },
+  ] as const)('folds a blocked rerun with a carried $error.code as $expected', ({ error, expected }) => {
+    const carried = reportResult({
+      id: 'a',
+      testId: 'a',
+      status: 'failed',
+      attempts: [reportAttempt({ status: 'failed', error })],
+    });
+    const retried = reportResult({ id: 'b', testId: 'b', status: 'failed', attempts: [reportAttempt({ status: 'failed', error: reportError() })] });
+    const previous = reportDocument({ status: 'failed', exitCode: 1, results: [carried, retried] });
+    const rerun = reportDocument({
+      id: 'run-2',
+      status: 'blocked',
+      exitCode: 1,
+      results: [
+        reportResult({ id: 'a', testId: 'a', selected: false, status: 'skipped', skip: { cause: 'filtered', reason: 'not selected' }, attempts: [] }),
+        blocked,
+      ],
+      carried: { results: [carried], serialGroups: [], errors: [] },
+    });
+    expect(foldLastRun(rerun, previous).run).toMatchObject({ status: expected, exitCode: 1, summary: { failed: 2 } });
+  });
+
+  it('fails a budget-blocked rerun that filters out a test skipped by --max-failures', () => {
+    const failed = reportResult({ id: 'b', testId: 'b', status: 'failed', attempts: [reportAttempt({ status: 'failed', error: reportError() })] });
+    const skipped = reportResult({
+      id: 'a',
+      testId: 'a',
+      status: 'skipped',
+      skip: { cause: 'failure-limit', reason: 'run stopped after 1 failure (--max-failures 1)' },
+      attempts: [],
+    });
+    const previous = reportDocument({ status: 'failed', exitCode: 1, results: [failed, skipped] });
+    const rerun = reportDocument({
+      id: 'run-2',
+      status: 'blocked',
+      exitCode: 1,
+      results: [blocked, { ...skipped, selected: false, skip: { cause: 'filtered', reason: 'not selected' } }],
+      carried: { results: [skipped], serialGroups: [], errors: [] },
+    });
+    expect(foldLastRun(rerun, previous).run).toMatchObject({ status: 'failed', exitCode: 1, summary: { failed: 1, skipped: 1 } });
+  });
+
+  it('fails a blocked rerun with a carried suite hook error', () => {
+    const error = reportError({ phase: 'afterAll' });
+    const previous = reportDocument({ status: 'failed', exitCode: 1, results: [blocked], errors: [error] });
+    const rerun = reportDocument({
+      id: 'run-2',
+      status: 'blocked',
+      exitCode: 1,
+      results: [blocked],
+      carried: { results: [], serialGroups: [], errors: [error] },
+    });
+    expect(foldLastRun(rerun, previous).run).toMatchObject({ status: 'failed', exitCode: 1, errors: [error] });
+  });
+
+  it('keeps a blocked rerun blocked when only a test it ran itself exhausted its step budget', () => {
+    const previous = reportDocument({ id: 'run-1', status: 'blocked', exitCode: 1, results: [blocked] });
+    const rerun = reportDocument({ id: 'run-2', status: 'blocked', exitCode: 1, results: [blocked] });
+    expect(foldLastRun(rerun, previous).run.status).toBe('blocked');
+  });
+});
+
+describe('foldLastRun app identities', () => {
+  const app = 'https://shop.test/';
+  const preview = 'https://preview.shop.test/';
+
+  function run(id: string, status: 'passed' | 'failed', appIdentity: string) {
+    return reportDocument({
+      id,
+      status,
+      exitCode: status === 'passed' ? 0 : 1,
+      targets: [reportTarget({ appIdentity })],
+      results: [reportResult({ status, attempts: [reportAttempt({ status })] })],
+    });
+  }
+
+  it('folds a rerun of the same app', () => {
+    const folded = foldLastRun(run('rerun', 'passed', app), run('first', 'failed', app));
+    expect(folded.run.results.map((result) => result.status)).toEqual(['flaky']);
+  });
+
+  it('keeps the history and app of a target the rerun left out, until a rerun runs its new app', () => {
+    const target = (id: string, appIdentity: string) => reportTarget({ id, appIdentity });
+    const row = (targetId: string, status: 'passed' | 'failed') =>
+      reportResult({ id: targetId, testId: targetId, targetId, status, attempts: [reportAttempt({ id: `${targetId}-${status}`, status })] });
+    const leftOut = (targetId: string) =>
+      reportResult({ id: targetId, testId: targetId, targetId, selected: false, status: 'skipped', skip: { cause: 'filtered', reason: 'not selected' }, attempts: [] });
+    const first = reportDocument({
+      id: 'first',
+      status: 'failed',
+      exitCode: 1,
+      targets: [target('web', app), target('admin', app)],
+      results: [row('web', 'failed'), row('admin', 'failed')],
+    });
+    const targets = [target('web', app), target('admin', preview)];
+    const second = foldLastRun(
+      reportDocument({
+        id: 'second',
+        targets,
+        results: [row('web', 'passed'), leftOut('admin')],
+        carried: { results: [row('admin', 'failed')], serialGroups: [], errors: [] },
+      }),
+      first,
+    );
+    expect(second.run.results.map((result) => [result.targetId, result.status])).toEqual([['web', 'flaky'], ['admin', 'failed']]);
+    expect(second.run.targets.map((entry) => entry.appIdentity)).toEqual([app, app]);
+
+    const third = reportDocument({ id: 'third', targets, results: [leftOut('web'), row('admin', 'passed')] });
+    expect(foldLastRun(third, second)).toEqual(third);
+  });
+
+  it('leaves a rerun against another app unfolded', () => {
+    const rerun = run('rerun', 'passed', preview);
+    expect(foldLastRun(rerun, run('first', 'failed', app))).toEqual(rerun);
+  });
+
+  it('never folds the failures another app left into a later rerun of the new app', () => {
+    const row = (id: string, status: 'passed' | 'failed') =>
+      reportResult({ id, testId: id, titlePath: ['suite', id], status, attempts: [reportAttempt({ id: `${id}-${status}`, status })] });
+    const failed = { status: 'failed', exitCode: 1 } as const;
+    const first = reportDocument({ id: 'first', ...failed, targets: [reportTarget({ appIdentity: app })], results: [row('x', 'failed'), row('y', 'failed')] });
+    const second = foldLastRun(
+      reportDocument({
+        id: 'second',
+        targets: [reportTarget({ appIdentity: preview })],
+        results: [row('x', 'passed')],
+        carried: { results: [row('y', 'failed')], serialGroups: [], errors: [] },
+      }),
+      first,
+    );
+    const third = foldLastRun(
+      reportDocument({ id: 'third', targets: [reportTarget({ appIdentity: preview })], results: [row('y', 'passed')] }),
+      second,
+    );
+    const y = third.run.results.find((result) => result.id === 'y');
+    expect(second.run).not.toHaveProperty('carried');
+    expect(y?.status).toBe('passed');
+    expect(y?.attempts.map((attempt) => attempt.id)).toEqual(['y-passed']);
   });
 });

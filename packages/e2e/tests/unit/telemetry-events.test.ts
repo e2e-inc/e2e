@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
-import type { McpSessionSummary } from '../../src/mcp/usage.ts';
+import { defineService, server } from '../../src/index.ts';
+import type { McpSessionSummary } from '../../src/session/usage.ts';
 import type { ReportExplore } from '../../src/report/build.ts';
 import {
   cliSessionEvent,
   EVENT_CLI_SESSION,
-  EVENT_INIT_COMPLETED,
+  EVENT_LIVE_SESSION,
   EVENT_MCP_SESSION,
   EVENT_RUN_COMPLETED,
   EVENT_UPGRADE_COMPLETED,
-  initCompletedEvent,
+  liveSessionEvent,
   mcpSessionEvent,
   runCompletedEvent,
   upgradeCompletedEvent,
@@ -20,20 +21,16 @@ import { REPORT_AT, reportAttempt, reportDocument, reportError, reportResult, re
 import { SAMPLE_REPORT_SECRETS, sampleReport } from '../helpers/sample-report.ts';
 import { stubEngine } from '../helpers/fake-engine.ts';
 
-/** A structurally valid AI SDK model that is never called. */
 function fakeModel(provider: string, modelId: string): unknown {
   return { specificationVersion: 'v4', provider, modelId, supportedUrls: {}, doGenerate: () => Promise.reject(new Error('not called')), doStream: () => Promise.reject(new Error('not called')) };
 }
 
-/** A run whose config never loaded, without flags. */
 const RUN: RunContext = { command: 'run', flags: [], config: undefined };
 
-/** One engine event of an agent step, as the dispatcher records an action. */
 function engineEvent(name: string): StepEvent {
   return { kind: 'engine', startedAt: REPORT_AT, durationMs: 5, status: 'passed', name };
 }
 
-/** A document whose one result has the given attempts. */
 function reportWithAttempts(...attempts: Parameters<typeof reportAttempt>[0][]) {
   return reportDocument({ results: [reportResult({ attempts: attempts.map((attempt) => reportAttempt(attempt)) })] });
 }
@@ -54,37 +51,6 @@ describe('telemetry events', () => {
     expect(cliSessionEvent('run', [], { exitCode: 0, errorCode: undefined, elapsedMs: -5 }).properties).toMatchObject({
       error_code: null,
       duration_ms: 0,
-    });
-  });
-
-  it('the init event carries the result and the option ids chosen', () => {
-    expect(
-      initCompletedEvent({
-        result: 'scaffolded',
-        yes: false,
-        example: 'with-vite',
-        existingConfig: false,
-        engine: 'playwright',
-        gateway: 'openai-compatible',
-        skill: true,
-        mcp: false,
-        ci: 'github-actions',
-        install: true,
-      }),
-    ).toEqual({
-      name: EVENT_INIT_COMPLETED,
-      properties: {
-        result: 'scaffolded',
-        yes: false,
-        example: 'with-vite',
-        existing_config: false,
-        engine: 'playwright',
-        gateway: 'openai-compatible',
-        skill: true,
-        mcp: false,
-        ci: 'github-actions',
-        install: true,
-      },
     });
   });
 
@@ -113,14 +79,11 @@ describe('telemetry events', () => {
         packages_linked: 1,
       },
     });
-    // A tag e2e does not publish, a version that is not one, and a name outside the scope fold.
     expect(
       upgradeCompletedEvent({ ...outcome, result: 'unknown-target', target: { kind: 'tag', tag: 'my-team/secret' }, fromVersion: 'workspace:*', toVersion: null, siblings: ['@acme/web'] }).properties,
     ).toMatchObject({ target: 'other', from_version: null, to_version: null, prerelease: null, siblings: ['other'] });
     expect(upgradeCompletedEvent({ ...outcome, target: { kind: 'version' }, toVersion: '0.21.2' }).properties).toMatchObject({ target: 'version', prerelease: false });
-    // A dist-tag spelled like the version sentinel is still a tag, and not one e2e publishes.
     expect(upgradeCompletedEvent({ ...outcome, target: { kind: 'tag', tag: 'version' } }).properties).toMatchObject({ target: 'other' });
-    // Build metadata after `+` is not a prerelease, hyphens and all.
     expect(upgradeCompletedEvent({ ...outcome, toVersion: '0.22.0+ci-build' }).properties).toMatchObject({ prerelease: false });
   });
 
@@ -154,6 +117,7 @@ describe('telemetry events', () => {
       targets: 2,
       platforms: ['vision-pro', 'web'],
       engines: ['homegrown@9.9.9', 'playwright@0.6.1'],
+      browsers: [],
       steps_total: 5,
       steps_agent: 2,
       steps_locator: 1,
@@ -199,6 +163,8 @@ describe('telemetry events', () => {
       error_codes: ['APP_UNREACHABLE', 'LOCATOR_NOT_FOUND', 'OTHER'],
       error_kinds: [],
     });
+    const payload = JSON.stringify(event);
+    for (const secret of SAMPLE_REPORT_SECRETS) expect(payload).not.toContain(secret);
   });
 
   it('names the first error recorded as the one that decided the status: the run, then the attempt, then a step', () => {
@@ -225,6 +191,7 @@ describe('telemetry events', () => {
         reportError({ code: 'MODEL_PROVIDER_FAILED', message: 'model provider failed: Unauthorized; check the API key' }),
         reportError({ code: 'MODEL_PROVIDER_FAILED', message: 'model provider failed: fetch failed: connect ECONNREFUSED 127.0.0.1:11434' }),
         reportError({ code: 'ERROR', message: 'Cannot read properties of undefined (reading acme)' }),
+        reportError({ code: 'ERROR', message: 'unexpected state transition for acme' }),
         reportError({ code: 'WORKER_CRASH', message: 'worker process exited during this test' }),
         reportError({ code: 'ASSERTION_FAILED', message: 'expected acme timed out' }),
       ],
@@ -235,13 +202,168 @@ describe('telemetry events', () => {
       'ENGINE_FAILURE:device',
       'ENGINE_FAILURE:timeout',
       'ERROR:other',
+      'ERROR:type-error',
       'MODEL_PROVIDER_FAILED:auth',
       'MODEL_PROVIDER_FAILED:network',
       'MODEL_PROVIDER_FAILED:overloaded',
       'MODEL_PROVIDER_FAILED:rate-limit',
     ]);
     const payload = JSON.stringify(event);
-    for (const text of ['xcrun', '7F3A', '/home', 'Chromium', '11434', 'reading', '30000']) expect(payload).not.toContain(text);
+    for (const text of ['xcrun', '7F3A', '/home', 'Chromium', '11434', 'reading', '30000', 'transition']) expect(payload).not.toContain(text);
+  });
+
+  it('classifies concrete ENGINE_FAILURE and ERROR causes into closed kinds without leaking messages or misclassifying precedence', () => {
+    const cases: readonly (readonly [code: 'ENGINE_FAILURE' | 'ERROR', message: string, expected: string])[] = [
+      ['ENGINE_FAILURE', 'the page crashed', 'ENGINE_FAILURE:crash'],
+      ['ENGINE_FAILURE', 'the frame "#acme" crashed: reload the page', 'ENGINE_FAILURE:crash'],
+      ['ENGINE_FAILURE', 'the page closed while attaching', 'ENGINE_FAILURE:disconnect'],
+      ['ENGINE_FAILURE', 'route.fetch failed: connection closed', 'ENGINE_FAILURE:disconnect'],
+      ['ENGINE_FAILURE', 'evaluate failed: the page navigated during evaluation', 'ENGINE_FAILURE:navigation'],
+      ['ENGINE_FAILURE', 'Chromium failed to launch because its sandbox cannot start on this host', 'ENGINE_FAILURE:sandbox'],
+      ['ENGINE_FAILURE', 'firefox is not installed. Run "npx @e2e-dev/web install firefox".', 'ENGINE_FAILURE:not-installed'],
+      ['ENGINE_FAILURE', 'chromium cannot launch: 3 system libraries are missing (libgbm.so.1)', 'ENGINE_FAILURE:not-installed'],
+      ['ENGINE_FAILURE', 'Grant Accessibility to the app that starts e2e', 'ENGINE_FAILURE:permission'],
+      ['ENGINE_FAILURE', 'video segment acme.webm could not be finalized', 'ENGINE_FAILURE:recording'],
+      ['ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields; screenshot withheld', 'ENGINE_FAILURE:recording'],
+      ['ENGINE_FAILURE', 'cannot open another context on this runtime after an unfinished launch or failed cleanup', 'ENGINE_FAILURE:runtime'],
+      ['ENGINE_FAILURE', 'engine web is still releasing a cancelled reservation', 'ENGINE_FAILURE:runtime'],
+      ['ENGINE_FAILURE', 'the locator collected more than 50000 candidate elements', 'ENGINE_FAILURE:runtime'],
+      ['ENGINE_FAILURE', 'the browser did not attach the new tab in time', 'ENGINE_FAILURE:timeout'],
+      ['ENGINE_FAILURE', 'download failed: canceled', 'ENGINE_FAILURE:aborted'],
+      ['ENGINE_FAILURE', 'could not launch /opt/acme/app: exited with code 1', 'ENGINE_FAILURE:process'],
+      ['ERROR', 'net::ERR_CERT_AUTHORITY_INVALID at https://acme.example', 'ERROR:tls'],
+      ['ERROR', 'net::ERR_CONNECTION_REFUSED at https://acme.example', 'ERROR:network'],
+      ['ERROR', 'TypeError: fetch failed: connect ECONNREFUSED 127.0.0.1:4100', 'ERROR:network'],
+      ['ERROR', 'ENOSPC: no space left on device, write /tmp/acme', 'ERROR:filesystem'],
+      ['ERROR', "Cannot find module './helpers/network'", 'ERROR:module'],
+      ['ERROR', 'Cannot read properties of undefined (reading "device")', 'ERROR:type-error'],
+      ['ERROR', 'Cannot read properties of undefined (reading "credentials")', 'ERROR:type-error'],
+      ['ERROR', 'page.video is not a function', 'ERROR:type-error'],
+      ['ERROR', 'browser is not defined', 'ERROR:reference-error'],
+      ['ERROR', 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal', 'ERROR:assertion'],
+      ['ERROR', 'ReferenceError: acmeWidget is not defined', 'ERROR:reference-error'],
+      ['ERROR', 'Unexpected token < in JSON at position 0', 'ERROR:syntax-error'],
+      ['ERROR', 'RangeError: Maximum call stack size exceeded', 'ERROR:range-error'],
+      ['ERROR', 'acme custom error after 500 ms with 400 px box', 'ERROR:other'],
+    ];
+    for (const [code, message, expected] of cases) {
+      const event = runCompletedEvent(reportWithAttempts({ status: 'failed', error: reportError({ code, message }) }), RUN);
+      expect(event.properties['error_kinds'], message).toEqual([expected]);
+      expect(JSON.stringify(event)).not.toContain('acme');
+    }
+  });
+
+  it('reports privacy-safe browsers for selected targets, excludes unselected targets, and folds custom names', () => {
+    const firefoxEngine = {
+      ...stubEngine('web', 'web'),
+      replayProfile: () => ({ browser: 'firefox' }),
+    };
+    const unselectedWebkitEngine = {
+      ...stubEngine('web', 'web'),
+      replayProfile: () => ({ browser: 'webkit' }),
+    };
+    const defaultWebEngine = stubEngine('web', 'web');
+    const connectWebEngine = stubEngine('web', 'web');
+    const mobileEngine = stubEngine('ios', 'mobile');
+    const config = resolveConfig(
+      {
+        targets: [
+          { name: 'chromium-target', engine: defaultWebEngine },
+          { name: 'firefox-target', engine: firefoxEngine },
+          { name: 'webkit-target', engine: connectWebEngine },
+          { name: 'unselected-webkit', engine: unselectedWebkitEngine },
+          { name: 'ios-target', engine: mobileEngine },
+        ],
+      },
+      { projectRoot: '/tmp/acme', env: {} },
+    );
+    const serial = sampleReport().run.serialGroups[0]!;
+    const report = reportDocument({
+      targets: [
+        { id: 'chromium-target', index: 0, platform: 'web', appIdentity: 'app', environment: 'test', engine: { name: 'web', version: '1.0.0' } },
+        { id: 'firefox-target', index: 1, platform: 'web', appIdentity: 'app', environment: 'test', engine: { name: 'web', version: '1.0.0' } },
+        { id: 'webkit-target', index: 2, platform: 'web', appIdentity: 'app', environment: 'test', engine: { name: 'web', version: '1.0.0' } },
+        { id: 'unselected-webkit', index: 3, platform: 'web', appIdentity: 'app', environment: 'test', engine: { name: 'web', version: '1.0.0' } },
+        { id: 'ios-target', index: 4, platform: 'ios', appIdentity: 'app', environment: 'test', engine: { name: 'mobile', version: '1.0.0' } },
+      ],
+      results: [
+        reportResult({
+          id: 'r-webkit',
+          targetId: 'webkit-target',
+          attempts: [reportAttempt({ environment: { browser: 'webkit 18.4 (acme-secret-build)' } })],
+        }),
+        reportResult({
+          id: 'r-firefox-launch-failed',
+          targetId: 'firefox-target',
+          status: 'failed',
+          attempts: [reportAttempt({ status: 'failed', error: reportError({ code: 'ENGINE_FAILURE', message: 'firefox is not installed' }) })],
+        }),
+        reportResult({
+          id: 'r-unselected-chromium',
+          targetId: 'chromium-target',
+          selected: false,
+          status: 'skipped',
+          attempts: [],
+        }),
+        reportResult({
+          id: 'r-unselected-webkit',
+          targetId: 'unselected-webkit',
+          selected: false,
+          status: 'skipped',
+          attempts: [],
+        }),
+      ],
+      serialGroups: [
+        {
+          ...serial,
+          targetId: 'ios-target',
+          attempts: [{ ...serial.attempts[0]!, environment: { platform: 'ios', device: 'iPhone 16' } }],
+        },
+      ],
+    });
+    const event = runCompletedEvent(report, { ...RUN, config });
+    expect(event.properties['browsers']).toEqual(['firefox', 'webkit']);
+    expect(JSON.stringify(event)).not.toMatch(/18\.4|acme-secret-build|iPhone/u);
+
+    const singleTarget = runCompletedEvent(
+      reportDocument({
+        targets: report.run.targets,
+        results: [
+          reportResult({ id: 'only-chromium', targetId: 'chromium-target', attempts: [reportAttempt({ environment: { browser: 'chromium 138.0' } })] }),
+          reportResult({ id: 'skip-firefox', targetId: 'firefox-target', selected: false, status: 'skipped', attempts: [] }),
+          reportResult({ id: 'skip-webkit', targetId: 'unselected-webkit', selected: false, status: 'skipped', attempts: [] }),
+        ],
+      }),
+      { ...RUN, config },
+    );
+    expect(singleTarget.properties['browsers']).toEqual(['chromium']);
+
+    const collectionFailure = runCompletedEvent(
+      reportDocument({
+        targets: report.run.targets,
+        errors: [reportError({ code: 'COLLECTION_ERROR', message: 'syntax error in test file' })],
+        results: [],
+      }),
+      { ...RUN, config },
+    );
+    expect(collectionFailure.properties['browsers']).toEqual([]);
+
+    const custom = runCompletedEvent(
+      reportDocument({
+        results: [
+          reportResult({
+            attempts: [
+              reportAttempt({ environment: { browser: 'AcmeBrowser/9.0 (/home/acme)' } }),
+              reportAttempt({ index: 1, environment: { browser: '__proto__' } }),
+              reportAttempt({ index: 2, environment: { browser: 'constructor' } }),
+            ],
+          }),
+        ],
+      }),
+      RUN,
+    );
+    expect(custom.properties['browsers']).toEqual(['other']);
+    expect(JSON.stringify(custom)).not.toMatch(/AcmeBrowser|9\.0|\/home/u);
   });
 
   it('counts the tests that ran an agent step, and those that acted, across attempts and serial members', () => {
@@ -273,6 +395,7 @@ describe('telemetry events', () => {
       ],
     });
     expect(runCompletedEvent(report, RUN).properties).toMatchObject({
+      tests_retried: 2,
       steps_agent: 5,
       steps_agent_act: 3,
       steps_agent_assert: 2,
@@ -319,7 +442,6 @@ describe('telemetry events', () => {
         reportResult({ id: 'serial-member', serialGroupId: serial.id, attempts: [] }),
         reportResult({ id: 'serial-self-skipped', serialGroupId: serial.id, status: 'skipped', attempts: [] }),
       ],
-      // Member 1 never started; member 2 ran and skipped itself.
       serialGroups: [{ ...serial, attempts: [{ ...serial.attempts[0]!, members: [member(0, 'passed', [replayed]), member(1, 'skipped', []), member(2, 'skipped', [reportStep()], true)] }] }],
       summary: { discovered: 9, selected: 8, executed: 8, passed: 7, failed: 0, interrupted: 0, flaky: 0, skipped: 1 },
     });
@@ -337,13 +459,13 @@ describe('telemetry events', () => {
     });
   });
 
-  it('counts the model calls by agent api', () => {
-    const model = sampleReport().run.results[0]!.attempts[0]!.steps[0]!.model!;
+  it('counts model calls by agent api and reports whether the provider priced them', () => {
+    const { estimatedCostUsd: _priced, ...unpricedModel } = sampleReport().run.results[0]!.attempts[0]!.steps[0]!.model!;
     const report = reportWithAttempts({
       steps: [
-        reportStep({ kind: 'agent', api: 'agent.act', model: { ...model, calls: 3 } }),
-        reportStep({ kind: 'agent', api: 'agent.assert', model: { ...model, calls: 2 } }),
-        reportStep({ kind: 'agent', api: 'agent.assert', model: { ...model, calls: 1 } }),
+        reportStep({ kind: 'agent', api: 'agent.act', model: { ...unpricedModel, calls: 3 } }),
+        reportStep({ kind: 'agent', api: 'agent.assert', model: { ...unpricedModel, calls: 2 } }),
+        reportStep({ kind: 'agent', api: 'agent.assert', model: { ...unpricedModel, calls: 1 } }),
       ],
     });
     expect(runCompletedEvent(report, RUN).properties).toMatchObject({
@@ -352,7 +474,9 @@ describe('telemetry events', () => {
       model_calls_assert: 3,
       model_calls_extract: 0,
       model_calls_waitfor: 0,
+      cost_source: 'none',
     });
+    expect(runCompletedEvent(reportWithAttempts({}), RUN).properties['cost_source']).toBeNull();
   });
 
   it("counts the agent's actions by the runner's names, a project's tools together, and nothing on other steps", () => {
@@ -402,63 +526,38 @@ describe('telemetry events', () => {
     expect(runCompletedEvent(report, RUN).properties).toMatchObject({ filters_skipped: true, filters_changed_files: 0 });
   });
 
-  it('counts the units that needed more than one attempt', () => {
-    expect(runCompletedEvent(reportWithAttempts({ status: 'failed' }, { index: 1 }), RUN).properties['tests_retried']).toBe(1);
-  });
-
-  it('says whether the provider priced the calls', () => {
-    expect(runCompletedEvent(reportWithAttempts({}), RUN).properties['cost_source']).toBeNull();
-    const { estimatedCostUsd: _priced, ...model } = sampleReport().run.results[0]!.attempts[0]!.steps[0]!.model!;
-    const unpriced = reportWithAttempts({ steps: [reportStep({ kind: 'agent', api: 'agent.act', model })] });
-    expect(runCompletedEvent(unpriced, RUN).properties['cost_source']).toBe('none');
-  });
-
-  it('reports a missing duration as null even when both timestamps are present', () => {
-    const report = sampleReport();
-    delete report.run.durationMs;
-    expect(runCompletedEvent(report, RUN).properties['duration_ms']).toBeNull();
-  });
-
-  it('folds an engine name or platform that is not a plain token into other', () => {
+  it('folds non-token engine, platform, and model names to other and splits gateway-served models', () => {
     const report = sampleReport();
     const homegrown = report.run.targets[1]!;
     (homegrown as { platform: string }).platform = 'Vision Pro (beta)';
     (homegrown as { engine: { name: string } }).engine.name = 'acme/engine';
-    const { properties } = runCompletedEvent(report, RUN);
-    expect(properties['platforms']).toEqual(['other', 'web']);
-    expect(properties['engines']).toEqual(['other', 'playwright@0.6.1']);
-  });
-
-  it('reports the gateway, the vendor, and the id of a gateway-served model', () => {
-    const report = sampleReport();
     const [first] = report.run.results[0]!.attempts[0]!.steps;
     (first as { model: { provider: string; model: string } }).model.provider = 'openrouter';
     (first as { model: { provider: string; model: string } }).model.model = 'openai/gpt-5.4-mini';
-    const { properties } = runCompletedEvent(report, RUN);
-    expect(properties['model_gateway']).toBe('openrouter');
-    expect(properties['model_provider']).toBe('openai');
-    expect(properties['model_id']).toBe('gpt-5.4-mini');
-  });
+    expect(runCompletedEvent(report, RUN).properties).toMatchObject({
+      platforms: ['other', 'web'],
+      engines: ['other', 'playwright@0.6.1'],
+      model_gateway: 'openrouter',
+      model_provider: 'openai',
+      model_id: 'gpt-5.4-mini',
+    });
 
-  it('folds a fine-tuned or routed model id into other', () => {
-    const report = sampleReport();
-    const [first] = report.run.results[0]!.attempts[0]!.steps;
     (first as { model: { model: string } }).model.model = 'accounts/acme/models/custom';
     expect(runCompletedEvent(report, RUN).properties['model_id']).toBe('other');
   });
 
-  it('copies no title, file, origin, or message out of the report', () => {
-    const payload = JSON.stringify(runCompletedEvent(sampleReport(), { ...RUN, flags: ['--headed'] }));
-    for (const secret of SAMPLE_REPORT_SECRETS) expect(payload).not.toContain(secret);
-  });
-
   it('reports which config features a run used by count and option id, never a name the project chose', () => {
     const engine = stubEngine('web', 'acme-engine');
+    const acmeApi = server({ executable: 'node', args: ['acme-server.mjs'], port: 4100 });
     const config = resolveConfig(
       {
+        services: {
+          acmeApi,
+          acmeMail: defineService({ async *start() { yield {}; } }),
+        },
         targets: [
-          { name: 'acme-web', engine, app: { url: 'https://acme.example/', command: { executable: 'node', args: ['acme-server.mjs'] } } },
-          { name: 'acme-staging', engine, app: { url: 'https://staging.acme.example/', environment: 'staging' }, video: 'retain-on-failure' },
+          { name: 'acme-web', engine, environment: 'production', needs: { acmeApi } },
+          { name: 'acme-staging', engine, environment: 'staging', video: 'retain-on-failure' },
         ],
         workers: 3,
         retries: 1,
@@ -488,7 +587,7 @@ describe('telemetry events', () => {
       config_artifact_store: false,
       config_trace_modes: ['retain-on-failure'],
       config_video_modes: ['off', 'retain-on-failure'],
-      config_app_commands: 1,
+      config_services: 2,
       config_environments: ['production', 'staging'],
     });
     expect(JSON.stringify(event)).not.toMatch(/acme|admin@|token-value|pw/u);
@@ -559,8 +658,9 @@ describe('the MCP session event', () => {
     ...overrides,
   });
 
-  it('carries the client, the target, how it ended, and the calls by the runner\'s tool names', () => {
-    expect(mcpSessionEvent(summary(), { name: 'claude-code', version: '2.1.0' })).toEqual({
+  it('carries the client, the target, how it ended, and the calls by the runner\'s grammar and session tool names', () => {
+    const toolCalls = new Map([['tap', 3], ['observe', 2], ['locate', 2], ['run_code', 3], ['test_lines', 1], ['start_recording', 1], ['stop_recording', 1], ['acme_reset', 1]]);
+    expect(mcpSessionEvent(summary({ toolCalls }), { name: 'claude-code', version: '2.1.0' })).toEqual({
       name: EVENT_MCP_SESSION,
       properties: {
         client: 'claude-code',
@@ -570,13 +670,14 @@ describe('the MCP session event', () => {
         error_code: null,
         platform: 'web',
         engine: 'web@0.11.1',
+        browser: null,
         headed: true,
         attached: true,
         duration_ms: 1234,
         sessions_open: 1,
-        calls_total: 8,
+        calls_total: 16,
         calls_failed: 2,
-        calls: { observe: 2, other: 1, tap: 3, tool: 2 },
+        calls: { locate: 2, observe: 2, other: 1, run_code: 3, start_recording: 1, stop_recording: 1, tap: 3, test_lines: 1, tool: 2 },
         error_codes: { LOCATOR_NOT_FOUND: 1, OTHER: 1 },
       },
     });
@@ -599,17 +700,28 @@ describe('the MCP session event', () => {
       calls: {},
     });
     expect(JSON.stringify(event)).not.toContain('acme');
-    expect(mcpSessionEvent(summary(), undefined).properties).toMatchObject({ client: null, client_version: null });
+    expect(mcpSessionEvent(summary({ browser: 'firefox 140.0 (acme)' }), undefined).properties).toMatchObject({
+      client: null,
+      client_version: null,
+      browser: 'firefox',
+    });
+    const customBrowser = mcpSessionEvent(summary({ browser: 'AcmeInternal /secret/path' }), undefined);
+    expect(customBrowser.properties['browser']).toBe('other');
+    expect(JSON.stringify(customBrowser)).not.toMatch(/AcmeInternal|secret/u);
   });
 
-  it("counts the session's own tools under their names", () => {
-    const calls = new Map([['locate', 2], ['run_code', 3], ['test_lines', 1], ['start_recording', 1], ['stop_recording', 1]]);
-    expect(mcpSessionEvent(summary({ toolCalls: calls, projectToolCalls: 0 }), undefined).properties['calls']).toEqual({
-      locate: 2,
-      run_code: 3,
-      test_lines: 1,
-      start_recording: 1,
-      stop_recording: 1,
+  it('emits e2e_session for CLI sessions with the same summary and no MCP client fields', () => {
+    const event = liveSessionEvent(summary());
+    expect(event.name).toBe(EVENT_LIVE_SESSION);
+    expect(event.properties).not.toHaveProperty('client');
+    expect(event.properties).not.toHaveProperty('client_version');
+    expect(event.properties).toMatchObject({
+      outcome: 'closed',
+      ended_by: 'agent',
+      platform: 'web',
+      engine: 'web@0.11.1',
+      calls_total: 8,
+      calls_failed: 2,
     });
   });
 });

@@ -1,15 +1,10 @@
-/**
- * Native dialog routing: which handler answers, how registrations come and
- * go, and how a failure on the unawaited dialog path goes out as an error event.
- */
-
-import type { Dialog as PwDialog } from 'playwright-core';
 import { TestError } from '@e2e-dev/core/engine';
 import { describe, expect, it, vi } from 'vitest';
 import { DialogRouter } from '../../src/dialogs.ts';
 import { BackgroundHandlers } from '../../src/support.ts';
 
-/** A router whose failures land in `reported`, as the handle's error events do. */
+type NativeDialog = Parameters<DialogRouter['dispatch']>[0];
+
 function reporting(): { readonly router: DialogRouter; readonly reported: unknown[] } {
   const reported: unknown[] = [];
   return { router: new DialogRouter(new BackgroundHandlers((error) => reported.push(error))), reported };
@@ -18,7 +13,7 @@ function reporting(): { readonly router: DialogRouter; readonly reported: unknow
 function fakeDialog(text = 'are you sure?') {
   const accept = vi.fn(async (_text?: string) => undefined);
   const dismiss = vi.fn(async () => undefined);
-  const dialog = { type: () => 'confirm', message: () => text, accept, dismiss } as unknown as PwDialog;
+  const dialog = { type: () => 'confirm', message: () => text, accept, dismiss } satisfies NativeDialog as NativeDialog;
   return { dialog, accept, dismiss };
 }
 
@@ -56,7 +51,6 @@ describe('DialogRouter', () => {
   it('dismisses a dialog its handler left undecided and reports INVALID_STATE naming the handler', async () => {
     const { router, reported } = reporting();
     router.add(() => {
-      // Looked, decided nothing: the page would stay blocked behind the dialog.
     });
     const { dialog, dismiss } = fakeDialog('are you sure?');
     await router.dispatch(dialog);
@@ -194,7 +188,6 @@ describe('BackgroundHandlers', () => {
       release = resolve;
     }));
     handlers.fail(new TestError('ASSERTION_FAILED', 'the route handler threw'));
-    // A test caught the failure, so the flush waits for the dialog handler still running.
     const flushing = handlers.flush(budget());
     let flushed = false;
     void flushing.then(() => (flushed = true));
