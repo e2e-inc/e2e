@@ -136,6 +136,7 @@ function sourceIn(dir, file, line) {
   const content = execFileSync('git', ['-C', dir, 'show', `HEAD:${file}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const lineCount = content.split(/\r\n?|\n/u).length - Number(/[\r\n]$/u.test(content));
   check(Number(line) > 0 && Number(line) <= lineCount, 'Bad source line');
+  check(Number(line) > 1, 'Cite the line that causes the defect, not line 1');
 }
 
 function browserCheckout(run, state, engines) {

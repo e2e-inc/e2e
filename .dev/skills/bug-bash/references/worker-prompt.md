@@ -39,7 +39,6 @@ The repository root has no `e2e` package to import. In each fixture project unde
 3. Find the owner:
    - Read the browser-specific branches in `packages/web/src` for that feature. If `packages/web` sends Firefox or WebKit something wrong, or mishandles a correct reply, the owner is `e2e`.
    - Otherwise launch the pinned `e2e-browser-cdp` executable directly (its path is in `browsers.json` under the browsers directory, see `packages/web/src/install.ts`; start it with `--remote-debugging-port=0` and read the WebSocket URL from stderr), send the same raw CDP commands to it and to Chromium, and compare the replies and events. If the browser answers wrongly, the owner is `e2e-browser`: find the line in the checkout that causes it.
-4. Cite the line that causes the defect, not a line that only shows the symptom.
 
 ## Method (other engines)
 
@@ -47,6 +46,7 @@ Drive the engine through the built CLI against its testbed app (`apps/electron-t
 
 ## Rules
 
+- Cite as `source` the line whose change would fix the defect: the wrong condition, value, or missing branch. Never cite line 1, an import, or the line where the symptom shows up or is checked. If you cannot find the cause, keep looking before you report the candidate.
 - Write only inside `<run>/repro/<area>/` and `<run>/workers/<area>.jsonl`. Never edit tracked files or the e2e-browser checkout.
 - Never run `pnpm build`, `pnpm install`, `git` commands that change state, or anything that calls a cloud service or a real LLM API. Use scripted steps, mocked models, and local fixtures. Say so in `evidence` when an input is mocked.
 - When a path needs a model, build a fake (a fake AI SDK model with canned responses) that drives the same engine code. Skip a path only when no fake can reach it, and name it in your final reply.

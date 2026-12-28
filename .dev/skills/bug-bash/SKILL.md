@@ -70,7 +70,7 @@ node "$ledger" pending "$run"
 
 1. Read the result of its `repro` run. It must still show the `actual` behavior on the engines it lists. For a browser difference, it must also show the Chromium control behaving as expected.
 2. Check the owner. `e2e-browser` needs evidence below `packages/web`: a raw CDP exchange against the `e2e-browser-cdp` executable that differs from Chromium's, or a cited line in the e2e-browser checkout that causes it. Otherwise the owner is `e2e`, including browser-specific branches in `packages/web` that handle Firefox or WebKit wrongly.
-3. Read the cited `source` line and the owning docs or tests. Reject intended behavior, behavior that matches Playwright or the docs, documented limits (for example the WebKit time zone note in `docs/reference/web.mdx`), planted bugs in benchmark or testbed apps, missing optional dependencies, sandbox or network failures, and code-only speculation.
+3. Read the cited `source` line and the owning docs or tests. It must be the line whose change would fix the defect. If it only shows the symptom, find the cause and correct `source`, or reject the candidate when you cannot. Reject intended behavior, behavior that matches Playwright or the docs, documented limits (for example the WebKit time zone note in `docs/reference/web.mdx`), planted bugs in benchmark or testbed apps, missing optional dependencies, sandbox or network failures, and code-only speculation.
 4. Check it against the accepted findings. Set the severity yourself: 1 (cosmetic) to 5 (data loss, wrong pass/fail result, security invariant broken).
 5. Admit it, or reject it with the reason:
 
@@ -89,7 +89,7 @@ Overwrite `reviewed.jsonl` before each `accept` with only the rows you just conf
 - `engine`: the engines that show the bug, comma-separated: `web-chromium`, `web-firefox`, `web-webkit`, `electron`, `mobile-ios`, `mobile-android`, `desktop`, or a remote engine name.
 - `proof`: `Test` (a script against built `dist/` or raw CDP) or `CLI` (the built `e2e` binary).
 
-The ledger rejects missing fields, untracked sources, bad lines, an e2e-browser checkout at the wrong tag, private paths, and credentials. It records a repeated title within a repository and area as a duplicate. When no candidate is pending, wait for a worker to report or finish. When the deadline passes, stop the workers and finish reviewing what they appended. When the count limit fires, stop the workers; `accept` admits nothing more.
+The ledger rejects missing fields, sources that are not committed, bad lines, line 1, an e2e-browser checkout at the wrong tag, private paths, and credentials. It records a repeated title within a repository and area as a duplicate. When no candidate is pending, wait for a worker to report or finish. When the deadline passes, stop the workers and finish reviewing what they appended. When the count limit fires, stop the workers; `accept` admits nothing more.
 
 ## 5. Finish
 
