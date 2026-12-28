@@ -987,7 +987,11 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
     ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
   };
   const shoot = async (until: number): Promise<PixelCapture | undefined> => {
-    const masks = findMasks === undefined ? undefined : await findMasks(until);
+    const masks = findMasks === undefined ? undefined : await findMasks(until).catch((cause: unknown) => {
+      if (cause instanceof EngineError && cause.retryable && !call.signal.aborted) return null;
+      throw cause;
+    });
+    if (masks === null) return undefined;
     return capturePixels(page, { ...call, timeoutMs: Math.max(1, until - Date.now()) }, { ...pixelOptions, masks }).catch(() => undefined);
   };
   const pixels = options?.pixels === true ? shoot(semanticDeadline) : Promise.resolve(undefined);
