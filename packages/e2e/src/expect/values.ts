@@ -39,14 +39,17 @@ function isPlainArray(value: unknown): value is readonly unknown[] {
     && Object.getOwnPropertyNames(value).length === value.length + 1;
 }
 
+const MAX_FAST_EQUAL_STEPS = 512;
+
 function fastPlainEquals(
   actual: unknown,
   expected: unknown,
   strict: boolean,
   stackA: unknown[] = [],
   stackB: unknown[] = [],
+  budget: { remaining: number } = { remaining: MAX_FAST_EQUAL_STEPS },
 ): boolean | undefined {
-  if (stackA.length > 32) return undefined;
+  if (stackA.length > 32 || --budget.remaining < 0) return undefined;
   const actualPrim = actual === null || (typeof actual !== 'object' && typeof actual !== 'function');
   const expectedPrim = expected === null || (typeof expected !== 'object' && typeof expected !== 'function');
   if (actualPrim && expectedPrim) {
@@ -71,7 +74,7 @@ function fastPlainEquals(
         const actualItem = plainProperty(actual, i);
         const expectedItem = plainProperty(expected, i);
         if (actualItem === undefined || expectedItem === undefined) return undefined;
-        const eq = fastPlainEquals(actualItem.value, expectedItem.value, strict, stackA, stackB);
+        const eq = fastPlainEquals(actualItem.value, expectedItem.value, strict, stackA, stackB, budget);
         if (eq !== true) return eq;
       }
       return true;
@@ -93,7 +96,7 @@ function fastPlainEquals(
         const actualProperty = plainProperty(actual, key);
         const expectedProperty = plainProperty(expected, key);
         if (actualProperty === undefined || expectedProperty === undefined) return undefined;
-        const eq = fastPlainEquals(actualProperty.value, expectedProperty.value, strict, stackA, stackB);
+        const eq = fastPlainEquals(actualProperty.value, expectedProperty.value, strict, stackA, stackB, budget);
         if (eq !== true) return eq;
       }
       return true;

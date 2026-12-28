@@ -40,7 +40,7 @@ import { statusOf, buildReport, projectSource, type Report1Document, type Report
 import { agentStepTable } from '../report/debug-steps.ts';
 import { writeTracePages, type TracePages } from '../report/traces.ts';
 import { builtinReporter, preloadBuiltinReportersIfNeeded } from '../report/builtin.ts';
-import { builtinId } from '../report/builtin-id.ts';
+import { builtinId, builtinMark } from '../report/builtin-id.ts';
 import { failureLine, noticeLine } from '../report/format.ts';
 import { foldLastRun } from '../report/fold.ts';
 import { writeJsonReport, writeTextReport } from '../report/write.ts';
@@ -1039,9 +1039,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       options.hold?.steps === true ||
       options.tests?.explore !== undefined ||
       activeReporters.some((reporter) => {
-        if (reporter.onEvent === undefined) return false;
-        const id = builtinId(reporter);
-        return id === undefined || !NON_STEP_REPORTERS.has(id);
+        const onEvent: unknown = Reflect.get(reporter, 'onEvent');
+        if (onEvent === undefined) return false;
+        const mark = builtinMark(reporter);
+        return mark === undefined || mark.onEvent !== onEvent || !NON_STEP_REPORTERS.has(mark.id);
       });
     const workerOptions = {
       runId, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,

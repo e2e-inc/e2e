@@ -400,11 +400,17 @@ describe('toEqual and toStrictEqual fast path edge cases', () => {
     e2eExpect(new Proxy({ id: 1 }, { get: (target, key) => (key === 'id' ? 2 : Reflect.get(target, key)) })).toEqual({ id: 2 });
   });
 
-  it('short-circuits identical references on deep shared DAGs', () => {
-    let node: Record<string, unknown> = { value: 1 };
-    for (let depth = 0; depth < 31; depth += 1) node = { left: node, right: node };
-    e2eExpect(node).toEqual(node);
-    e2eExpect(node).toStrictEqual(node);
+  it('short-circuits identical references on deep shared DAGs and bounds work on distinct DAGs', () => {
+    const dag = (depth: number): Record<string, unknown> => {
+      let node: Record<string, unknown> = { value: 1 };
+      for (let i = 0; i < depth; i += 1) node = { left: node, right: node };
+      return node;
+    };
+    const shared = dag(31);
+    e2eExpect(shared).toEqual(shared);
+    e2eExpect(shared).toStrictEqual(shared);
+    e2eExpect({ payload: dag(30), version: 1 }).not.toEqual({ payload: dag(30), version: 2 });
+    e2eExpect({ payload: dag(30), version: 1 }).not.toStrictEqual({ payload: dag(30), version: 2 });
   });
 
   it('rejects cyclic graphs that rejoin the same reference at different depths', () => {
