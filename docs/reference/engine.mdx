@@ -264,6 +264,7 @@ export interface EngineSessionHandle<Extension extends EngineExtension = EngineE
   readonly artifacts?: EngineArtifacts;
   readonly domClasses?: boolean;
   readonly masksInPage?: boolean;
+  readonly measuresSubject?: boolean;
   readonly logs?: boolean;
   readonly errors?: boolean;
   extend?(step: EngineStepFactory, screen: ScreenScope): Extension;
@@ -344,6 +345,7 @@ which member. Two gaps are found as the handle opens:
 | `info` | - | Facts about the handle on the trace page. |
 | `domClasses: true` | - | Located nodes are DOM elements: `expect(locator).toHaveClass()` reads the DOM `class` attribute, and `toHaveScreenshot({ mask })` masks them as Playwright's in-page overlays cover elements. |
 | `masksInPage: true` | `observe`, `locate` | `toHaveScreenshot({ mask })` hands the `mask` locators to `observe` in `options.masks` and does not paint their boxes over the image. |
+| `measuresSubject: true` | `observe`, `locate` | `expect(locator).toHaveScreenshot()` hands the locator to `observe` in `options.subject`, does not scroll its match into view first, and cuts the image to `pixels.subject`. |
 | `logs: true` | - | [`app.logs`](/reference/app#logs) and [`screen.logs`](/reference/context#screen-logs-and-screen-errors), read from the handle's `console` [events](#events). |
 | `errors: true` | - | [`app.errors`](/reference/app#errors) and [`screen.errors`](/reference/context#screen-logs-and-screen-errors), read from the handle's `pageError` [events](#events). |
 | `extend` | - | Members on `context` and each screen, and agent tools. See [Extensions](#extensions). |
@@ -1017,6 +1019,7 @@ export interface ObservationPixels {
   readonly logicalWidth?: number;
   readonly scale?: number;
   readonly scroll?: { readonly x: number; readonly y: number };
+  readonly subject?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 }
 
 export interface EngineObserveOptions {
@@ -1026,6 +1029,7 @@ export interface EngineObserveOptions {
   readonly fullPage?: boolean;
   readonly scale?: 'css' | 'device';
   readonly masks?: { readonly locators: readonly LocatorExpression[]; readonly color: string };
+  readonly subject?: LocatorExpression;
 }
 ```
 
@@ -1038,12 +1042,14 @@ export interface EngineObserveOptions {
 | `pixels` | Masked pixels, when requested and producible; omitted otherwise. |
 | `pixels.data` | The PNG bytes. e2e reads the image's size from the PNG header; bytes without a readable PNG header fail the observation with `ENGINE_FAILURE`. |
 | `pixels.logicalWidth` | How many logical units (CSS pixels on web, points on native) wide the image is. e2e divides the image's pixel width by it for the scale. Defaults to `viewport.width`. |
+| `pixels.subject` | The box of `options.subject`'s match as the image shows it, in logical units like `SemanticNode.rect`. When it is absent, the harness cuts the image to the box it read before the capture. |
 | `pixels.scale` | Image pixels per logical unit, for an engine that knows the ratio, such as a display's scale factor. When set to a finite positive number, e2e doesn't read `logicalWidth`. |
 | `options.pixels` | Requests masked pixels of the viewport, or of the whole page with `fullPage`, for the same revision as the tree. |
 | `options.pixelFallback` | Permits the [pixel fallback](#pixel-fallback). |
 | `options.comparable` | The pixels are compared against a stored screenshot: hold system chrome, such as a status bar's clock and battery, in a fixed state where the platform can. |
 | `options.fullPage` | With `pixels`, the whole scrollable page rather than the viewport. Mask every secure field on the page and count them all in `maskedRegionCount`: the harness checks the count against the tree's secure nodes, so a tree read only to the viewport proves nothing below it. Throw `UNSUPPORTED_CAPABILITY` when the surface cannot capture beyond the viewport. |
 | `options.masks` | With `pixels`, on an engine that declares `masksInPage`: cover every match of `locators` with a box of `color` (`#rrggbb`). Draw each box inside its match's own document, at the box the image shows the match in, while the capture holds the page still, so content the page draws above that document stays visible. Return no pixels when a match could not be covered. |
+| `options.subject` | With `pixels`, on an engine that declares `measuresSubject`: the locator `expect(locator).toHaveScreenshot()` compares. Scroll its one match into view without waiting for it to hold still, then set `pixels.subject` to the match's box, measured while the capture holds the page still. |
 | `options.scale` | With `pixels`, the preferred pixel density to capture at: `'css'` (default) for one image pixel per logical pixel, or `'device'` for native device pixels. Engines that always capture at native density may ignore this preference and report the actual ratio through `pixels.scale` or `pixels.logicalWidth`; `toHaveScreenshot` still downscales to CSS pixels when `'css'` is requested. |
 
 Full-page pixels set `ObservationPixels.scroll` to how far the page is

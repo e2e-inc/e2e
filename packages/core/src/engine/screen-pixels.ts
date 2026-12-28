@@ -23,5 +23,6 @@ export function screenPixels(pixels: ObservationPixels, viewport: ViewportSize):
     height: size.height,
     scale,
     ...(pixels.scroll === undefined ? {} : { scroll: pixels.scroll }),
+    ...(pixels.subject === undefined ? {} : { subject: pixels.subject }),
   };
 }

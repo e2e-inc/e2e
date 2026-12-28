@@ -826,6 +826,43 @@ export default { targets: [{ name: 'chromium', engine: web({ browser: 'chromium'
     }
   }, 60_000);
 
+  it('compares a locator whose endless animation never holds still, cut to the box the capture draws', async () => {
+    const moving = await runProjectWithConfigFile({
+      'tests/moving.e2e.ts': `import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('moving', async ({ app, screen }) => {
+  await app.open();
+  await screen.evaluate(() => {
+    document.body.style.margin = '0';
+    document.body.innerHTML = '<style>@keyframes spin { to { transform: rotate(360deg); } } @keyframes bounce { 50% { transform: translateY(40px); } }</style>'
+      + '<div data-testid="spinner" style="width: 40px; height: 40px; border: 4px solid rgb(204, 204, 204); border-top-color: rgb(0, 0, 255); border-radius: 50%; animation: spin 1s linear infinite"></div>'
+      + '<div style="height: 2000px"></div>'
+      + '<div data-testid="bounce" style="width: 30px; height: 20px; background: rgb(255, 0, 0); animation: bounce 1s infinite"></div>';
+  });
+  await expect(screen.getByTestId('spinner')).toHaveScreenshot('spinner.png');
+  await expect(screen.getByTestId('bounce')).toHaveScreenshot('bounce.png');
+});`,
+    }, {
+      appUrl: app.url,
+      configSource: `import { web } from '@e2e-dev/web';
+export default { assertionTimeout: 4_000, targets: [{ name: 'chromium', engine: web({ browser: 'chromium', app: { url: process.env.APP_URL } }) }] };`,
+      runOptions: { updateSnapshots: true },
+    });
+    try {
+      const result = resultByTitle(moving.outcome, 'moving');
+      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+      const snapshotsDir = path.join(moving.project.dir, 'tests', 'moving.e2e.ts-snapshots');
+      const size = (name: string) => {
+        const bytes = readFileSync(path.join(snapshotsDir, readdirSync(snapshotsDir).find((entry) => entry.startsWith(`${name}-`))!));
+        return [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+      };
+      expect([size('spinner'), size('bounce')]).toEqual([[48, 48], [30, 20]]);
+    } finally {
+      moving.project.cleanup();
+    }
+  }, 60_000);
+
   it('scrolls a locator screenshot into view again once later content pushes it out of the viewport', async () => {
     const pushed = await runProjectWithConfigFile({
       'tests/pushed.e2e.ts': `import { test } from '@e2e-dev/web';

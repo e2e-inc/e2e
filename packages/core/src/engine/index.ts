@@ -265,6 +265,12 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
    * their boxes over the image itself.
    */
   readonly masksInPage?: boolean;
+  /**
+   * `observe` honors `EngineObserveOptions.subject`:
+   * `expect(locator).toHaveScreenshot()` hands it the locator to scroll into
+   * view and measure, and does not wait for its match to hold still first.
+   */
+  readonly measuresSubject?: boolean;
 
   /** Screenshots and videos. */
   readonly artifacts?: EngineArtifacts;
@@ -616,6 +622,15 @@ export interface EngineObserveOptions {
    * Return no pixels when a match could not be covered.
    */
   readonly masks?: { readonly locators: readonly LocatorExpression[]; readonly color: string };
+  /**
+   * With `pixels`, on an engine that declares `measuresSubject`: the locator
+   * `expect(locator).toHaveScreenshot()` compares. Scroll its one match into
+   * view without waiting for it to hold still, then set
+   * `ObservationPixels.subject` to the match's box as the image shows it,
+   * measured while the capture holds the page still. Leave it out when the
+   * box could not be measured.
+   */
+  readonly subject?: LocatorExpression;
 }
 
 /**

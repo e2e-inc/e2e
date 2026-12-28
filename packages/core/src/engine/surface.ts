@@ -114,6 +114,8 @@ export interface ScreenPixels {
   readonly scale: number;
   /** `ObservationPixels.scroll`: where the viewport's top-left corner sits in a capture of the whole page. */
   readonly scroll?: { readonly x: number; readonly y: number };
+  /** `ObservationPixels.subject`: the compared locator's box as the image shows it. */
+  readonly subject?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 }
 
 export type PixelsWithheld = 'MASKING_UNPROVEN';
@@ -238,6 +240,7 @@ export interface TargetSession {
   readonly reportsErrors: boolean;
   readonly domClasses: boolean;
   readonly masksInPage: boolean;
+  readonly measuresSubject: boolean;
   readonly measuresViewport: boolean;
   observe(operation: SessionCall, options?: EngineObserveOptions & { readonly automated?: boolean }): Promise<Observation>;
   locateNodes(expression: LocatorExpression, operation: SessionCall): Promise<readonly SemanticNode[]>;

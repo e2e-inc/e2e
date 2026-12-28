@@ -228,6 +228,53 @@ interface Shot {
   readonly logicalWidth: number;
   readonly ratio: number;
   readonly scroll?: { readonly x: number; readonly y: number };
+  readonly subject?: Box;
+}
+
+interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+interface Home {
+  readonly frameId: string;
+  readonly registryId: string;
+}
+
+export type FindSubject = (deadline: number) => Promise<Home | undefined>;
+
+const MEASURE = 'function () { const { x, y, width, height } = Element.prototype.getBoundingClientRect.call(this); return { x, y, width, height }; }';
+
+async function onSubject<T>(page: CdpPage, home: Home, budget: CallBudget, work: (objectId: string) => Promise<T>): Promise<T | undefined> {
+  const objectGroup = newObjectGroup();
+  try {
+    const objectId = await page.resolveRegistryId(home.frameId, home.registryId, objectGroup);
+    return await withTimeout(raceAbort(work(objectId), budget.call.signal, 'screenshot subject'), Math.max(1, budget.deadline.remaining()), busy);
+  } catch (cause) {
+    if (page.isClosed() || endsCapture(cause)) throw cause;
+    return undefined;
+  } finally {
+    page.releaseGroup(home.frameId, objectGroup);
+  }
+}
+
+async function revealSubject(page: CdpPage, home: Home, budget: CallBudget): Promise<void> {
+  const frame = page.frame(home.frameId);
+  if (frame === undefined) return;
+  await onSubject(page, home, budget, (objectId) => frame.session.send('DOM.scrollIntoViewIfNeeded', { objectId }));
+}
+
+async function measureSubject(page: CdpPage, home: Home, budget: CallBudget): Promise<Box | undefined> {
+  const local = await onSubject(page, home, budget, (objectId) => page.callOn<Box>(home.frameId, objectId, MEASURE));
+  if (local === undefined || home.frameId === page.mainFrame) return local;
+  const offset = await page.frameOffset(home.frameId).catch((cause: unknown) => {
+    if (page.isClosed()) throw cause;
+    return undefined;
+  });
+  if (offset === undefined || offset.scaled) return undefined;
+  return { ...local, x: local.x + offset.x, y: local.y + offset.y };
 }
 
 type MaskedCapture = { readonly masked: number } & ((Shot & { readonly generation: number }) | { readonly withheld: string });
@@ -377,11 +424,14 @@ async function settleFonts(page: CdpPage, budget: CallBudget, wholeTimeout: bool
   await withTimeout(raceAbort(ready, budget.call.signal, 'screenshot fonts'), timeoutMs, busy).catch(() => undefined);
 }
 
-async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | 'device', selector: string, budget: CallBudget, wholeFontWait: boolean, locatorMasks?: LocatorMasks): Promise<MaskedCapture> {
+async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | 'device', selector: string, budget: CallBudget, wholeFontWait: boolean, locatorMasks?: LocatorMasks, findSubject?: FindSubject): Promise<MaskedCapture> {
   const generation = page.generation;
   await settleFonts(page, budget, wholeFontWait);
   budget.check();
   if (page.generation !== generation) return { masked: 0, withheld: 'the page loaded another document while the screenshot waited for its fonts, so it is withheld' };
+  const subject = findSubject === undefined ? undefined : await findSubject(Date.now() + budget.deadline.remaining());
+  if (subject !== undefined) await revealSubject(page, subject, budget);
+  budget.check();
   const changes = page.frameChanges;
   const all = page.frames().filter((frame) => !page.sessionCrashed(frame.session));
   if (all.some((frame) => page.setupFailed(frame.frameId) || paintsWithoutWorld(frame))) {
@@ -408,8 +458,9 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
     if (unplaced !== undefined) throw unplaced.reason;
     refused ??= await unreachedFields(page, budget);
     if (refused === undefined) {
+      const measured = subject === undefined ? undefined : await measureSubject(page, subject, budget);
       budget.check();
-      const taking = takeShot(page, region, scale, main!.viewport!, shotAbort.signal);
+      const taking = takeShot(page, region, scale, main!.viewport!, shotAbort.signal).then((taken) => (measured === undefined ? taken : { ...taken, subject: measured }));
       taking.catch(() => undefined);
       const timeoutMs = Math.max(1, budget.deadline.remaining());
       shot = await withTimeout(raceAbort(taking, budget.call.signal, 'screenshot'), timeoutMs, () => new EngineError('OPERATION_TIMEOUT', `the screenshot timed out after ${timeoutMs}ms`, { retryable: false }));
@@ -497,11 +548,12 @@ export function capturePixels(
     scale = 'css',
     deviceScaleFactor,
     masks,
-  }: { readonly fullPage?: boolean; readonly scale?: ScreenshotScale; readonly deviceScaleFactor?: number | undefined; readonly masks?: LocatorMasks | undefined } = {},
+    findSubject,
+  }: { readonly fullPage?: boolean; readonly scale?: ScreenshotScale; readonly deviceScaleFactor?: number | undefined; readonly masks?: LocatorMasks | undefined; readonly findSubject?: FindSubject | undefined } = {},
 ): Promise<PixelCapture> {
   const budget = new CallBudget({ ...call, timeoutMs: Math.max(1, Math.min(call.timeoutMs, PIXEL_CAPTURE_TIMEOUT_MS)) }, 'observation screenshot', translateCdpError);
   return budget.run(async () => {
-    const capture = await inTurn(page, budget, () => captureUnderMasks(page, { fullPage }, scale, SECURE_FIELD_SELECTOR, budget, false, masks));
+    const capture = await inTurn(page, budget, () => captureUnderMasks(page, { fullPage }, scale, SECURE_FIELD_SELECTOR, budget, false, masks, findSubject));
     if ('withheld' in capture) throw new ConfigurationError('POLICY_DENIED', capture.withheld);
     return {
       pixels: {
@@ -510,6 +562,7 @@ export function capturePixels(
         ...(fullPage
           ? { scale: scale === 'device' ? (deviceScaleFactor ?? capture.ratio) : 1, scroll: capture.scroll ?? { x: 0, y: 0 } }
           : { logicalWidth: capture.logicalWidth }),
+        ...(capture.subject === undefined ? {} : { subject: capture.subject }),
       },
       maskedRegionCount: capture.masked,
       maskingProven: true,

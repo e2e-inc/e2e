@@ -32,7 +32,7 @@ import { scaledChild, withFrameBox, withoutBoxes, type FrameRead } from '../fram
 import { RefIds } from '../refs.ts';
 import { invalidState } from '../support.ts';
 import { measureViewportIntersection as measureInPage } from '../viewport-measure.ts';
-import { capturePixels, type LocatorMasks, type PixelCapture } from './capture.ts';
+import { capturePixels, type FindSubject, type LocatorMasks, type PixelCapture } from './capture.ts';
 import { isDisconnectedError, isNavigationRaceError, isStaleProtocolError, stale } from './errors.ts';
 import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
 import { newObjectGroup, type CdpFrame, type CdpPage } from './page.ts';
@@ -972,9 +972,12 @@ export async function readThroughNavigation<T>(page: CdpPage, deadline: number, 
   }
 }
 
-export type FindMasks = (deadline: number) => Promise<LocatorMasks>;
+export interface PixelFinders {
+  readonly masks?: ((deadline: number) => Promise<LocatorMasks>) | undefined;
+  readonly subject?: FindSubject | undefined;
+}
 
-export async function observePage(page: CdpPage, registry: CdpRefRegistry, settings: ReadSettings, options: EngineObserveOptions | undefined, call: EngineCall, findMasks?: FindMasks): Promise<EngineSnapshot> {
+export async function observePage(page: CdpPage, registry: CdpRefRegistry, settings: ReadSettings, options: EngineObserveOptions | undefined, call: EngineCall, finders: PixelFinders = {}): Promise<EngineSnapshot> {
   const deadline = Date.now() + call.timeoutMs;
   const settle = Math.min(deadline, Date.now() + SETTLE_TIMEOUT_MS) - Date.now();
   await page.waitForLoadState('domcontentloaded', Math.max(1, settle), call.signal).catch(() => undefined);
@@ -987,8 +990,8 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
     ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
   };
   const shoot = async (until: number): Promise<PixelCapture | undefined> => {
-    const masks = findMasks === undefined ? undefined : await findMasks(until);
-    return capturePixels(page, { ...call, timeoutMs: Math.max(1, until - Date.now()) }, { ...pixelOptions, masks }).catch(() => undefined);
+    const masks = finders.masks === undefined ? undefined : await finders.masks(until);
+    return capturePixels(page, { ...call, timeoutMs: Math.max(1, until - Date.now()) }, { ...pixelOptions, masks, findSubject: finders.subject }).catch(() => undefined);
   };
   const pixels = options?.pixels === true ? shoot(semanticDeadline) : Promise.resolve(undefined);
   pixels.catch(() => undefined);

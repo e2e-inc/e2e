@@ -353,6 +353,11 @@ export interface ObservationPixels {
    * image starts at the viewport's corner.
    */
   readonly scroll?: { readonly x: number; readonly y: number };
+  /**
+   * The box of `EngineObserveOptions.subject`'s match as the image shows it,
+   * in the viewport's logical units, as `SemanticNode.rect` is.
+   */
+  readonly subject?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 }
 
 /**

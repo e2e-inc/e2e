@@ -417,7 +417,10 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 ```
 
 Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
-`clip` are for `expect(screen)` only: a locator compares its match's box. A
+`clip` are for `expect(screen)` only: a locator compares its match's box. On
+the web, the match is scrolled into view without waiting for it to hold still,
+and its box is read with animations stopped, so a match that an endless
+animation moves, such as a spinner, is compared as drawn without it. A
 match larger than the viewport is compared whole on an engine that captures
 `fullPage`, and only its part inside the viewport on the others or when the
 page is past the size the browser captures in one screenshot (16,384 pixels on

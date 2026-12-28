@@ -72,7 +72,7 @@ import type { Session } from './cdp/connection.ts';
 import { CdpDownloadManager, downloadCancelSignal } from './downloads.ts';
 import { isDisconnectedError, isNavigationRaceError, isTabClosedError, translateCdpError, translateReadError } from './errors.ts';
 import type { LaunchedChromium } from './launch.ts';
-import { locate, locateMasks } from './locate.ts';
+import { locate, locateMasks, type Located } from './locate.ts';
 import { CdpNetworkManager } from './network.ts';
 import { CdpPage, clockScript, NavigationError, userAgentOverride, type ChildSessionInfo } from './page.ts';
 import { chromiumScreenHooks } from './page-members.ts';
@@ -281,6 +281,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   readonly pointerActions = WEB_POINTER_ACTIONS;
   readonly domClasses = true;
   readonly masksInPage = true;
+  readonly measuresSubject = true;
   readonly logs = true;
   readonly errors = true;
   readonly keyboard: EngineKeyboard = {
@@ -1798,11 +1799,18 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   observe(options: EngineObserveOptions, operation: EngineCall): Promise<EngineSnapshot> {
     return this.guard(operation, 'observe', (current) => this.readingTab(current, (tab) => tab.observeInTurn(current, async (turn) => {
-      const { masks } = options;
+      const { masks, subject } = options;
+      const settings = this.readSettings();
       const findMasks = options.pixels !== true || masks === undefined
         ? undefined
-        : (deadline: number) => locateMasks(tab.page, masks.locators, masks.color, { registry: tab.refs, settings: this.readSettings(), deadline, signal: turn.signal });
-      const snapshot = await observePage(tab.page, tab.refs, this.readSettings(), options, turn, findMasks);
+        : (deadline: number) => locateMasks(tab.page, masks.locators, masks.color, { registry: tab.refs, settings, deadline, signal: turn.signal });
+      const findSubject = options.pixels !== true || subject === undefined
+        ? undefined
+        : async (deadline: number) => {
+          const { homes = [] } = await locate(tab.page, subject, { registry: tab.refs, settings, deadline, signal: turn.signal, store: false }).catch((): Located => ({ nodes: [] }));
+          return homes.length === 1 ? homes[0] : undefined;
+        };
+      const snapshot = await observePage(tab.page, tab.refs, settings, options, turn, { masks: findMasks, subject: findSubject });
       if (turn.signal.aborted) throw callAborted(turn.signal, 'observe');
       tab.observed();
       return this.withScreens(snapshot, tab.tab);

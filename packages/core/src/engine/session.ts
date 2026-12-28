@@ -594,6 +594,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     get masksInPage() {
       return handle?.masksInPage === true;
     },
+    get measuresSubject() {
+      return handle?.measuresSubject === true;
+    },
     get reportsLogs() {
       return handle?.logs === true;
     },
@@ -635,6 +638,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         ...(observeOptions?.fullPage === true ? { fullPage: true } : {}),
         ...(observeOptions?.scale === undefined ? {} : { scale: observeOptions.scale }),
         ...(requested && observeOptions?.masks !== undefined && handle?.masksInPage === true ? { masks: observeOptions.masks } : {}),
+        ...(requested && observeOptions?.subject !== undefined && handle?.measuresSubject === true ? { subject: observeOptions.subject } : {}),
       });
       if (operation.signal.aborted) throw callAborted(operation.signal, 'observation');
       const withheld = leftFileApp(snapshot.location, declared.baseUrl);

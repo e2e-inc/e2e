@@ -49,12 +49,15 @@ interface Keep {
 
 interface CaptureState {
   readonly scrolls: boolean;
+  readonly measured: boolean;
   scrolled: boolean;
   wholePage: boolean | undefined;
 }
 
 export function screenshotCapturer(context: ScreenContext, request: CaptureRequest, reads: ReadWindow): () => Promise<Capture> {
-  const state: CaptureState = { scrolls: context.engine.session.actions.has('scrollIntoView'), scrolled: false, wholePage: undefined };
+  const { session } = context.engine;
+  const measured = request.target.kind === 'locator' && session.measuresSubject;
+  const state: CaptureState = { scrolls: !measured && session.actions.has('scrollIntoView'), measured, scrolled: false, wholePage: undefined };
   return () => captureOnce(context, request, reads, state);
 }
 
@@ -66,7 +69,8 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   let cut: Cut = first;
   let observation;
   try {
-    observation = await observePixels(context, request, reads, cut.fullPage);
+    observation = await observePixels(context, request, reads, cut.fullPage, state);
+    cut = measuredCut(cut, observation.pixels?.subject);
   } catch (cause) {
     if (!cut.fullPage || target.kind !== 'locator' || !refused(cause)) throw cause;
     state.wholePage = false;
@@ -77,8 +81,8 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
     const whole = await matchCut(context, target.expression, reads, state);
     if ('missing' in whole) return whole;
     try {
-      observation = await observePixels(context, request, reads, true);
-      cut = whole;
+      observation = await observePixels(context, request, reads, true, state);
+      cut = measuredCut(whole, observation.pixels?.subject);
     } catch (cause) {
       if (!refused(cause)) throw cause;
       state.wholePage = false;
@@ -198,14 +202,20 @@ function hexColor(color: readonly [number, number, number]): string {
   return `#${color.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
 }
 
-function observePixels(context: ScreenContext, request: CaptureRequest, reads: ReadWindow, fullPage: boolean) {
+function measuredCut(cut: Cut, subject: ImageBox | undefined): Cut {
+  return subject === undefined || cut.keep === undefined ? cut : { ...cut, keep: { ...cut.keep, box: subject } };
+}
+
+function observePixels(context: ScreenContext, request: CaptureRequest, reads: ReadWindow, fullPage: boolean, state: CaptureState) {
   const { engine } = context;
+  const { target } = request;
   return reads.read((timeoutMs) => engine.session.observe(engine.readOperation(timeoutMs), {
     pixels: true,
     comparable: true,
     ...(fullPage ? { fullPage: true } : {}),
     ...(request.scale === 'device' ? { scale: 'device' as const } : {}),
     ...(masksInPage(context, request) ? { masks: { locators: request.masks, color: hexColor(request.maskColor) } } : {}),
+    ...(state.measured && target.kind === 'locator' ? { subject: target.expression } : {}),
   }));
 }
 
