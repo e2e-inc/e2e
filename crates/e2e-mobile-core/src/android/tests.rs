@@ -399,7 +399,8 @@ fn a_secret_is_bound_to_its_field_and_never_goes_out_key_by_key_unchecked() {
         // What a plain field holds is read, and what a secret's does is not.
         let is_entry = |operation: u8| operation != Operation::Focus as u8 && (sensitive || operation != Operation::Tree as u8);
         let texts: Vec<_> = sent.iter().filter(|(operation, _)| is_entry(*operation)).cloned().collect();
-        let keys = "hunter2".chars().map(|key| (Operation::Type as u8, flagged(flag, &key.to_string())));
+        let goal = if sensitive { KeyGoal::SecretField } else { KeyGoal::FilledApp };
+        let keys = "hunter2".chars().map(|key| (Operation::Type as u8, [&(goal as i32).to_be_bytes(), key.to_string().as_bytes()].concat()));
         let set = |text| (Operation::SetText as u8, flagged(flag, text));
         assert_eq!(texts, [set("hunter2"), set("")].into_iter().chain(keys).collect::<Vec<_>>());
     }
@@ -414,6 +415,9 @@ fn a_secret_is_bound_to_its_field_and_never_goes_out_key_by_key_unchecked() {
     let (sent, _adb, mut session) = fills(refuses);
     session.fill(&fill(false, None), &call(5000)).unwrap();
     assert_eq!(operations(&sent).last(), Some(&(Operation::Type as u8)), "a text that is no secret is typed");
+    let goal = (KeyGoal::FilledApp as i32).to_be_bytes();
+    let keys = sent.lock().unwrap().iter().filter(|(operation, _)| *operation == Operation::Key as u8).map(|(_, keys)| keys[8..] == goal).collect::<Vec<_>>();
+    assert_eq!(keys, [true, true], "the keys that empty the field stay in its app");
 
     let (sent, _adb, mut session) = fills(|_| 0);
     let failure = session.type_text(&TypeParams { text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();

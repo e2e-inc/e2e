@@ -20,6 +20,8 @@ import java.util.Set;
 /** Touches, keys, and text. */
 final class Input {
   private static final int ASYNC = 0, WAIT_FOR_FINISH = 2;
+  /** What keys may go to besides whatever has the focus: the app of the field that is filled, or that field alone. */
+  private static final int FILLED_APP = 1, HANDED_FIELD = 2;
   /** One move per frame of a 120 Hz screen. */
   private static final int MOVE_MS = 8;
   /**
@@ -152,8 +154,9 @@ final class Input {
     }
   }
 
-  void key(int code, int meta) throws Exception {
+  void key(int code, int meta, int goal) throws Exception {
     afterEdit();
+    if (goal == FILLED_APP) requireFilledApp();
     long down = SystemClock.uptimeMillis();
     for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
       KeyEvent event = new KeyEvent(
@@ -163,10 +166,12 @@ final class Input {
   }
 
   /** A secret's keys each wait for the one before, since any of them can make the app move the focus on. */
-  void type(boolean sensitive, String text) throws Exception {
+  void type(int goal, String text) throws Exception {
     KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
     if (events == null) throw new Refusal(Refusal.UNSPELLABLE, "the text has characters that no key types");
     afterEdit();
+    if (goal == FILLED_APP) requireFilledApp();
+    boolean sensitive = goal == HANDED_FIELD;
     Set<Integer> held = new HashSet<>();
     int next = 0;
     try {
@@ -290,6 +295,13 @@ final class Input {
     return new Refusal(Refusal.NO_FIELD, "another app came to the front");
   }
 
+  /** Refuses keys for a fill once another app is in front. An app may take the focus away as soon as it has enough. */
+  private void requireFilledApp() throws Exception {
+    AccessibilityNodeInfo front = field();
+    if (front == null) front = ui.getRootInActiveWindow();
+    if (front != null && !TextUtils.equals(filled, front.getPackageName())) throw elsewhere();
+  }
+
   /** Whether an app has a window on the screen. */
   private boolean isUp(String app) throws Exception {
     for (AccessibilityNodeInfo root : nodes.roots(nodes.windows())) if (root != null && TextUtils.equals(app, root.getPackageName())) return true;
@@ -331,13 +343,13 @@ final class Input {
   }
 
   /** Pastes, waits for the field to take it, and puts the clipboard back. */
-  void paste(String text) throws Exception {
+  void paste(int goal, String text) throws Exception {
     AccessibilityNodeInfo field = field();
     CharSequence before = field == null ? null : field.getText();
     android.content.ClipData held = clipboard.clip();
     clipboard.setClipboard(text);
     try {
-      key(KeyEvent.KEYCODE_PASTE, 0);
+      key(KeyEvent.KEYCODE_PASTE, 0, goal);
       long deadline = SystemClock.uptimeMillis() + PASTE_MS;
       while (SystemClock.uptimeMillis() < deadline) {
         SystemClock.sleep(MOVE_MS);

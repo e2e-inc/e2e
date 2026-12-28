@@ -1,6 +1,6 @@
 //! Touches, keys, and text.
 
-use super::protocol::{Arguments, Node, Operation, Reader, Refusal, Tree, bits};
+use super::protocol::{Arguments, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
 use super::tree::{Geometry, alert_button, app_of, is_covered_by_app, nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
@@ -418,12 +418,13 @@ impl AndroidSession {
             Ok(_) => {}
             // Some fields take only what a keyboard sends. The keys that empty one go to whatever has the focus, so a secret stops.
             Err((Refusal::TextRefused, _)) if !params.sensitive => {
-                self.agent.key(keycode::A, CTRL, call)?;
-                self.agent.key(keycode::DEL, 0, call)?;
+                self.agent.key(keycode::A, CTRL, KeyGoal::FilledApp, call)?;
+                self.agent.key(keycode::DEL, 0, KeyGoal::FilledApp, call)?;
             }
             Err((_, failure)) => return Err(failure),
         }
-        self.keys(&params.text, params.sensitive, params.key_delay_ms, call)
+        let goal = if params.sensitive { KeyGoal::SecretField } else { KeyGoal::FilledApp };
+        self.keys(&params.text, goal, params.key_delay_ms, call)
     }
 
     /// Android takes the text for the field, and the app's own filter or watcher may still drop it or put the old one back.
@@ -452,7 +453,7 @@ impl AndroidSession {
             return Ok(());
         }
         self.need_focus(call)?;
-        self.keys(&params.text, false, params.key_delay_ms, call)
+        self.keys(&params.text, KeyGoal::Focus, params.key_delay_ms, call)
     }
 
     /// Refuses to type when nothing would take the keys, which Android drops without a word. A field that hides from
@@ -470,7 +471,7 @@ impl AndroidSession {
     }
 
     /// Types with keys, and pastes what no key types. A paste goes over the clipboard, which a secret must not.
-    fn keys(&mut self, text: &str, sensitive: bool, delay_ms: Option<u32>, call: &Call) -> Outcome<()> {
+    fn keys(&mut self, text: &str, goal: KeyGoal, delay_ms: Option<u32>, call: &Call) -> Outcome<()> {
         let size = match delay_ms {
             Some(_) => 1,
             None if text.is_ascii() => KEYS_AT_ONCE,
@@ -482,22 +483,22 @@ impl AndroidSession {
                 Some(delay) if at > 0 => call.wait(Duration::from_millis(delay.into())),
                 _ => Ok(()),
             };
-            let sent = sent.and_then(|()| self.type_or_paste(run, sensitive, call));
+            let sent = sent.and_then(|()| self.type_or_paste(run, goal, call));
             sent.map_err(|failure| if typed { failure.delivered() } else { failure })?;
             typed = true;
         }
         Ok(())
     }
 
-    fn type_or_paste(&mut self, text: &str, sensitive: bool, call: &Call) -> Outcome<()> {
-        match self.agent.attempt(Operation::Type, &Arguments::default().flag(sensitive).text(text), call)? {
+    fn type_or_paste(&mut self, text: &str, goal: KeyGoal, call: &Call) -> Outcome<()> {
+        match self.agent.attempt(Operation::Type, &Arguments::default().int(goal as i32).text(text), call)? {
             Ok(_) => Ok(()),
-            Err((Refusal::Unspellable, _)) if sensitive => Err(DriverFailure::invalid_argument(format!(
+            Err((Refusal::Unspellable, _)) if goal == KeyGoal::SecretField => Err(DriverFailure::invalid_argument(format!(
                 "{}: no key types some characters of this secret, and a secret is never put on the clipboard",
                 call.label()
             ))
             .with_hint("fill the field instead of typing into it")),
-            Err((Refusal::Unspellable, _)) => self.agent.request(Operation::Paste, &Arguments::default().text(text), call).map(drop),
+            Err((Refusal::Unspellable, _)) => self.agent.request(Operation::Paste, &Arguments::default().int(goal as i32).text(text), call).map(drop),
             Err((_, failure)) => Err(failure),
         }
     }
@@ -507,21 +508,21 @@ impl AndroidSession {
         if key == Key::Backspace {
             self.need_focus(call)?;
         }
-        self.agent.key(key_code(key), 0, call)
+        self.agent.key(key_code(key), 0, KeyGoal::Focus, call)
     }
 
     pub(super) fn press_hardware(&mut self, button: HardwareButton, call: &Call) -> Outcome<()> {
         if self.is_tv() {
             return Err(DriverFailure::unsupported(format!("{}: a TV has no hardware buttons; press its remote's", call.label())));
         }
-        self.agent.key(button_code(button), 0, call)
+        self.agent.key(button_code(button), 0, KeyGoal::Focus, call)
     }
 
     pub(super) fn press_on_remote(&mut self, key: RemoteKey, call: &Call) -> Outcome<()> {
         if !self.is_tv() {
             return Err(DriverFailure::unsupported(format!("{}: the device is not an Android TV", call.label())));
         }
-        self.agent.key(remote_code(key), 0, call)
+        self.agent.key(remote_code(key), 0, KeyGoal::Focus, call)
     }
 
     fn keyboard_shown(&mut self, call: &Call) -> Outcome<bool> {
@@ -543,7 +544,7 @@ impl AndroidSession {
                 return Ok(());
             }
         }
-        self.agent.key(keycode::BACK, 0, call)?;
+        self.agent.key(keycode::BACK, 0, KeyGoal::Focus, call)?;
         let missing = DriverFailure::engine(format!("{}: the keyboard is still up", call.label()));
         confirm(call, KEYBOARD_CLOSES, POLL, missing, || Ok(!self.keyboard_shown(call)?))
     }
