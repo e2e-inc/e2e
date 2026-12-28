@@ -94,6 +94,19 @@ fn held_in_row<'a>(field: &'a Element, rest: &str) -> &'a str {
     if holds_hint { &field.value } else { held_by(field) }
 }
 
+/// The rest of a text after what a box shows of it. A box may show its letters as capitals.
+fn after_box<'a>(rest: &'a str, value: &str) -> Option<&'a str> {
+    let (start, after) = rest.split_at_checked(value.len())?;
+    let is_same = |(shown, typed): (char, char)| shown == typed || shown == typed.to_ascii_uppercase();
+    value.chars().zip(start.chars()).all(is_same).then_some(after)
+}
+
+/// Whether a field beside the first one has the focus, or holds some of the rest.
+fn goes_on(fields: &[&Element], rest: &str) -> bool {
+    let holds_some = |field: &Element| held_by(field).chars().next().is_some_and(|char| rest.contains(char));
+    row(fields).skip(1).any(|field| field.is_focused() || holds_some(field))
+}
+
 /// Looks for the text in its field and those beside it, since a code may have a field for each digit.
 fn spread(text: &str, named: &Naming, elements: &[Element]) -> Spread {
     let fields: Vec<&Element> = elements.iter().filter(|element| element.is_field()).collect();
@@ -105,6 +118,8 @@ fn spread(text: &str, named: &Naming, elements: &[Element]) -> Spread {
         _ if value.is_empty() => return Spread::Unknown,
         Kept::Whole => return Spread::Whole,
         Kept::Start(_) | Kept::Part => {}
+        // A box with the letter of `A12` says nothing about the digits, but those after it do once the focus or a digit is there.
+        Kept::Unsure if after_box(text, value).is_some_and(|rest| goes_on(&fields[first..], rest)) => {}
         Kept::Unsure | Kept::Old => return Spread::Unknown,
     }
     let (mut rest, mut takes_keys, mut shows_rest) = (text, false, false);
@@ -115,7 +130,7 @@ fn spread(text: &str, named: &Naming, elements: &[Element]) -> Spread {
             shows_rest = field.may_be_filled() && field.value == rest;
             break;
         }
-        let Some(after) = rest.strip_prefix(value) else { return Spread::Lost };
+        let Some(after) = after_box(rest, value) else { return Spread::Lost };
         rest = after;
         if rest.is_empty() {
             return Spread::Whole;
@@ -1265,6 +1280,20 @@ mod tests {
         assert_eq!(form.fill("abcde").expect_err("it lacks a letter in the middle").code, DriverErrorCode::ElementNotActionable);
         let mut form = Form { full: 4, ..Form::holding("") };
         assert_eq!(form.fill("12345").expect_err("the rest went to a field of its own").code, DriverErrorCode::ElementNotActionable);
+    }
+
+    #[test]
+    fn a_digit_that_a_code_with_letters_lost_between_its_boxes_is_typed_again_or_fails() {
+        let mut form = Form { full: 1, in_a_row: true, loses: Some(3), ..Form::holding("") };
+        form.fill("A123").expect("the last digit is typed again");
+        assert_eq!(form.values, ["A".to_owned(), "123".to_owned()]);
+        let mut form = Form { full: 1, in_a_row: true, loses: Some(1), ..Form::holding("") };
+        assert_eq!(form.fill("A123").expect_err("the boxes hold A23").code, DriverErrorCode::ElementNotActionable);
+        assert_eq!(form.values, ["A".to_owned(), "23".to_owned()]);
+        // Boxes that show capitals hold the code all the same.
+        let mut form = Form { full: 1, in_a_row: true, shows: |_, next| next.to_uppercase(), ..Form::holding("") };
+        form.fill("a123").expect("the boxes hold all of it");
+        assert_eq!(form.values, ["A".to_owned(), "123".to_owned()]);
     }
 
     #[test]
