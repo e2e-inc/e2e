@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -9,7 +9,9 @@ const fields = ['area', 'title', 'severity', 'proof', 'steps', 'expected', 'actu
 const usage = `Usage: node .dev/skills/bug-bash/scripts/ledger.mjs <command>
   start [--count N] [--duration 45s|30m|1h] [--until TEXT] [--workers N] [--scope NAME]
   status RUN
+  pending RUN
   accept RUN REVIEWED.jsonl
+  reject RUN --ref AREA:LINE [--ref ...] --reason TEXT
   finish RUN [--reason TEXT]`;
 
 function check(condition, message) {
@@ -56,7 +58,7 @@ function seconds(value) {
   return positive(match[1]) * { s: 1, m: 60, h: 3600 }[match[2]];
 }
 
-function start({ count, duration, until, workers = '8', scope = 'repository' }) {
+function start({ count, duration, until, workers = '6', scope = 'core,cli,report,agent,dom,web' }) {
   check(existsSync('packages/e2e/package.json'), 'Run from the e2e-inc/e2e repository root');
   check(until === undefined || until.trim(), 'Describe the stop condition');
   if (count === undefined && duration === undefined && until === undefined) {
@@ -73,6 +75,7 @@ function start({ count, duration, until, workers = '8', scope = 'repository' }) 
     started,
     deadline: duration === undefined ? null : started + seconds(duration),
     findings: [],
+    reviewed: {},
     stopped: null,
   };
   const base = process.cwd().includes(`${sep}.t3${sep}worktrees${sep}`) ? resolve('.t3-tmp') : tmpdir();
@@ -91,6 +94,29 @@ function stopReason(state, now) {
   if (state.deadline !== null && now >= state.deadline) return 'time';
   if (state.count !== null && state.findings.length >= state.count) return 'count';
   return null;
+}
+
+function candidates(run) {
+  const dir = join(run, 'workers');
+  const rows = [];
+  for (const file of readdirSync(dir).filter((name) => name.endsWith('.jsonl')).toSorted()) {
+    const text = readFileSync(join(dir, file), 'utf8');
+    const complete = text.slice(0, text.lastIndexOf('\n') + 1);
+    complete.split('\n').forEach((line, index) => {
+      if (!line.trim()) return;
+      const ref = `${file.slice(0, -'.jsonl'.length)}:${index + 1}`;
+      try {
+        rows.push({ ref, ...JSON.parse(line) });
+      } catch {
+        rows.push({ ref, invalid: 'Not valid JSON' });
+      }
+    });
+  }
+  return rows;
+}
+
+function pending(run, state) {
+  return candidates(run).filter((row) => !Object.hasOwn(state.reviewed, row.ref));
 }
 
 function review(row, tracked) {
@@ -116,6 +142,10 @@ function review(row, tracked) {
   check(Number(source[2]) > 0 && Number(source[2]) <= lineCount, 'Bad source line');
   const privateText = /\/Users\/|\/home\/[^/\s]+\/|bearer\s+[\w.-]{12,}|-----BEGIN .*PRIVATE KEY|\beyJ[\w-]{15,}\.|\bsk-[\w-]{20,}/imu;
   check(!Object.values(item).some((value) => privateText.test(String(value))), 'Remove private paths or credentials before accepting');
+  if (row.ref !== undefined) {
+    check(typeof row.ref === 'string' && /^[a-z][a-z0-9-]*:[1-9]\d*$/u.test(row.ref), 'Use the ref that pending printed');
+    item.ref = row.ref;
+  }
   return item;
 }
 
@@ -123,28 +153,47 @@ function titleKey(item) {
   return `${item.area}:${item.title.toLowerCase().replace(/\s+/gu, ' ')}`;
 }
 
-function accept(state, input) {
+function accept(run, state, input) {
   check(!state.stopped, 'The register is frozen');
   check(git('rev-parse', 'HEAD') === state.revision, 'Checkout changed during discovery');
   const tracked = new Set(git('ls-files', '-z').split('\0'));
-  const titles = new Set(state.findings.map(titleKey));
+  const known = new Set(candidates(run).map((row) => row.ref));
+  const titles = new Map(state.findings.map((item) => [titleKey(item), item.id]));
+  const items = readJsonLines(input).map((row) => review(row, tracked));
+  for (const item of items) {
+    check(item.ref === undefined || known.has(item.ref), `Unknown ref ${item.ref}`);
+    check(item.ref === undefined || !Object.hasOwn(state.reviewed, item.ref), `Already reviewed ${item.ref}`);
+  }
   const added = [];
-  const skipped = [];
-  for (const row of readJsonLines(input)) {
+  const duplicates = [];
+  for (const item of items) {
     if (stopReason(state, Date.now() / 1000)) break;
-    const item = review(row, tracked);
     const key = titleKey(item);
     if (titles.has(key)) {
-      skipped.push(item.title);
+      duplicates.push(item.title);
+      if (item.ref !== undefined) state.reviewed[item.ref] = { outcome: 'rejected', reason: `Duplicate of ${titles.get(key)}` };
       continue;
     }
-    titles.add(key);
     item.id = `BB-${String(state.findings.length + 1).padStart(3, '0')}`;
+    titles.set(key, item.id);
     state.findings.push(item);
+    if (item.ref !== undefined) state.reviewed[item.ref] = { outcome: 'accepted', id: item.id };
     added.push(item.id);
     state.stopped = stopReason(state, Date.now() / 1000);
   }
-  return { added, skipped };
+  return { added, duplicates };
+}
+
+function reject(run, state, refs, why) {
+  check(refs.length > 0, 'Supply at least one --ref');
+  check(why?.trim(), 'Supply --reason');
+  const known = new Set(candidates(run).map((row) => row.ref));
+  for (const ref of refs) {
+    check(known.has(ref), `Unknown ref ${ref}`);
+    check(!Object.hasOwn(state.reviewed, ref), `Already reviewed ${ref}`);
+  }
+  for (const ref of refs) state.reviewed[ref] = { outcome: 'rejected', reason: why.trim() };
+  return { rejected: refs };
 }
 
 function exportResults(run, state) {
@@ -152,10 +201,13 @@ function exportResults(run, state) {
   write(join(run, 'findings.jsonl'), jsonLines(rows));
   write(join(run, 'findings.csv'), csv(['id', ...fields], rows));
   const minutes = Math.round((Date.now() / 1000 - state.started) / 60);
+  const all = candidates(run);
+  const rejected = all.filter((row) => state.reviewed[row.ref]?.outcome === 'rejected');
+  const unreviewed = all.filter((row) => !Object.hasOwn(state.reviewed, row.ref));
   const summary = [
     `# Bug bash: ${state.scope}`,
     '',
-    `${rows.length} findings · stopped by ${state.stopped} · ${minutes} min · \`${state.revision}\``,
+    `${rows.length} findings · ${rejected.length} rejected · ${unreviewed.length} unreviewed · stopped by ${state.stopped} · ${minutes} min · \`${state.revision}\``,
     '',
   ];
   for (const row of rows.toSorted((a, b) => b.severity - a.severity || a.id.localeCompare(b.id))) {
@@ -164,29 +216,48 @@ function exportResults(run, state) {
       summary.push(`**${label}:** ${row[label.toLowerCase()]}`, '');
     }
   }
+  const list = (heading, items, note) => {
+    if (items.length === 0) return;
+    summary.push(`## ${heading}`, '');
+    for (const row of items) summary.push(`- \`${row.ref}\` ${row.title ?? row.invalid ?? 'untitled'}${note(row)}`);
+    summary.push('');
+  };
+  list('Rejected candidates', rejected, (row) => `: ${state.reviewed[row.ref].reason}`);
+  list('Unreviewed candidates', unreviewed, () => '');
   write(join(run, 'findings.md'), summary.join('\n'));
 }
 
 function main([command, ...args]) {
   if (command === '--help' || args.includes('--help')) return usage;
   const commands = {
-    start: ['count', 'duration', 'until', 'workers', 'scope'],
-    status: [],
-    accept: [],
-    finish: ['reason'],
+    start: { count: {}, duration: {}, until: {}, workers: {}, scope: {} },
+    status: {},
+    pending: {},
+    accept: {},
+    reject: { ref: { multiple: true }, reason: {} },
+    finish: { reason: {} },
   };
   check(Object.hasOwn(commands, command), usage);
-  const options = Object.fromEntries(commands[command].map((key) => [key, { type: 'string' }]));
+  const options = Object.fromEntries(Object.entries(commands[command]).map(([key, extra]) => [key, { type: 'string', ...extra }]));
   const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
-  const expected = { start: 0, status: 1, accept: 2, finish: 1 }[command];
+  const expected = { start: 0, accept: 2 }[command] ?? 1;
   check(positionals.length === expected, usage);
   check(realpathSync(git('rev-parse', '--show-toplevel')) === realpathSync(process.cwd()), 'Run from the repository root');
   if (command === 'start') return start(values);
   const [run, input] = positionals;
   const path = join(run, 'run.json');
   const state = JSON.parse(readFileSync(path, 'utf8'));
+  state.reviewed ??= {};
+  if (command === 'pending') {
+    const rows = pending(run, state);
+    return { stop: stopReason(state, Date.now() / 1000), pending: rows };
+  }
   const info = {};
-  if (command === 'accept') Object.assign(info, accept(state, input));
+  if (command === 'accept') Object.assign(info, accept(run, state, input));
+  if (command === 'reject') {
+    check(!state.frozen, 'The register is frozen');
+    Object.assign(info, reject(run, state, values.ref ?? [], values.reason));
+  }
   if (command === 'finish') {
     state.stopped = stopReason(state, Date.now() / 1000) ?? values.reason?.trim();
     check(state.stopped, 'Supply --reason when stopping before a limit fires');
@@ -195,8 +266,8 @@ function main([command, ...args]) {
   if (command !== 'status') write(path, JSON.stringify(state));
   if (command === 'finish') exportResults(run, state);
   const now = Date.now() / 1000;
-  const { findings, ...rest } = state;
-  Object.assign(info, rest, { accepted: findings.length, stop: stopReason(state, now) });
+  const { findings, reviewed: _, ...rest } = state;
+  Object.assign(info, rest, { accepted: findings.length, pending: pending(run, state).length, stop: stopReason(state, now) });
   if (state.deadline !== null) {
     info.deadlineUTC = new Date(state.deadline * 1000).toISOString().replace(/\.\d{3}Z$/u, 'Z');
     info.secondsLeft = Math.max(0, Math.floor(state.deadline - now));
