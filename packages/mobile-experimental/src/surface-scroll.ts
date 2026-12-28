@@ -1,8 +1,9 @@
 import { EngineError, SCROLL_STEP, type EngineCall, type LocatorAction, type ScrollEdge, type ViewportSize } from '@e2e-dev/core/engine';
 import { cancelled } from './errors.ts';
+import { picksByPosition, resolveExpression } from './locate.ts';
 import { scrollBoxAt, scrollBoxOf, scrollerBeside, startClear, type ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
-import { alike, bindNode, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
+import { bindNode, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature, showsEdge } from './scroll-to.ts';
 import { centreOf, centringDrags, dragWithin, measuresInDp, notActionable, sameRect, sleep, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -53,11 +54,6 @@ interface Centring {
 
 function isInView({ node: { rect } }: ProjectedNode, region: Rect): boolean {
   return rect !== undefined && rect.y + rect.height > region.y && rect.y < region.y + region.height;
-}
-
-function isInRegion(entry: ProjectedNode, region: Rect): boolean {
-  const { rect } = entry.node;
-  return rect !== undefined && rect.x + rect.width > region.x && rect.x < region.x + region.width && isInView(entry, region);
 }
 
 export class SurfaceScroll {
@@ -111,7 +107,7 @@ export class SurfaceScroll {
     let last = Infinity;
     for (;;) {
       const screen = await this.fullScreen(operation, input);
-      const [found] = scrolledTo(target, screen.index);
+      const [found] = this.placesOf(target, screen);
       if (found?.node.rect === undefined) return;
       const point = centreOf(found.node.rect);
       const scroller = scrollerBeside(point, found);
@@ -133,7 +129,7 @@ export class SurfaceScroll {
     let screen = await this.fullScreen(operation, input);
     let found = refind(target, screen.index);
     if (found === undefined) throw goneFromScreen(target);
-    const entry = bindNode(found, screen);
+    const entry = bindNode(found, screen, target.locatedBy);
     let centring = this.centring(found, screen);
     if (centring === undefined) {
       if (this.host.options.platform === 'ios' && found.behindKeyboard) throw notActionable(underKeyboard(`node ${target.id}`));
@@ -149,15 +145,24 @@ export class SurfaceScroll {
         await rest.settleScreen(input, operation.signal);
         screen = await this.fullScreen(operation, input);
       }
-      const places = scrolledTo(entry, screen.index);
+      const places = this.placesOf(entry, screen);
       if (places.some((place) => isInView(place, region))) return;
       [found] = places;
-      if (found === undefined && (!screen.read.complete || alike(entry, screen.index).some((place) => isInRegion(place, region)))) return;
+      if (found === undefined && !screen.read.complete) return;
       centring = found === undefined ? undefined : this.centring(found, screen);
       if (centring === undefined || regionSignature(screen.index, region) === before) {
         throw notActionable(`node ${target.id} is still out of view after its container was scrolled`);
       }
     }
+  }
+
+  private placesOf(entry: NodeBinding, { index }: Screen): readonly ProjectedNode[] {
+    const { locatedBy, viewId } = entry;
+    const places = scrolledTo(entry, index);
+    if (locatedBy === undefined || picksByPosition(locatedBy)) return places;
+    const matches = resolveExpression(locatedBy, index, this.host.options.platform);
+    if (matches.length === 1) return matches;
+    return places.filter((place) => matches.includes(place) || place.node.states?.hidden === true || (viewId !== undefined && place.raw.viewId === viewId));
   }
 
   private centring(found: ProjectedNode, screen: Screen): Centring | undefined {
