@@ -140,6 +140,10 @@ editable?: boolean,
  */
 hintShowing: boolean, heading: boolean, scrollable: boolean,
 /**
+ * A descendant outside this scroller's frame passed UIKit's hit test with a visible point on screen.
+ */
+overflows?: boolean,
+/**
  * Content a vertical scroller holds above what it shows.
  */
 hiddenAbove: boolean,
@@ -196,7 +200,8 @@ export type AppOpenParams = {
  */
 bundleId?: string,
 /**
- * A link to open in the app.
+ * A link to open in the app. It is what starts one that does not run, unless iOS would open the link elsewhere or the app
+ * needs arguments, which a link cannot carry there.
  */
 url?: string,
 /**
@@ -242,7 +247,11 @@ interactiveOnly: boolean, maxDepth?: number,
 /**
  * Children read per node. A node with more marks the snapshot `truncated`.
  */
-maxChildren?: number, };
+maxChildren?: number,
+/**
+ * Whether a screenshot goes with it, which needs `hidden_secure`. An iOS simulator is read a second time for that.
+ */
+forScreenshot?: boolean, };
 
 export type ImageFormat = "png" | "jpeg";
 
@@ -415,7 +424,7 @@ export type DoctorReport = {
  */
 ok: boolean, checks: Array<DoctorCheck>, };
 
-export type DriverErrorCode = "INVALID_CONFIG" | "INVALID_ARGUMENT" | "APP_NOT_OPEN" | "APP_NOT_INSTALLED" | "ELEMENT_NOT_FOUND" | "ELEMENT_NOT_ACTIONABLE" | "UNSUPPORTED_CAPABILITY" | "DEVICE_BUSY" | "ENGINE_FAILURE" | "TIMEOUT" | "CANCELLED";
+export type DriverErrorCode = "INVALID_CONFIG" | "INVALID_ARGUMENT" | "APP_NOT_OPEN" | "APP_CRASHED" | "APP_NOT_INSTALLED" | "ELEMENT_NOT_FOUND" | "ELEMENT_NOT_ACTIONABLE" | "UNSUPPORTED_CAPABILITY" | "DEVICE_BUSY" | "ENGINE_FAILURE" | "TIMEOUT" | "CANCELLED";
 
 export type DriverFailure = { code: DriverErrorCode, message: string,
 /**

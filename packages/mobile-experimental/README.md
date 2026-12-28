@@ -219,6 +219,14 @@ covers them. These parts differ:
   `driver` in place of `client`. Its operations answer `{ ok: true, value }` or
   `{ ok: false, error }`. There is no `selection`, and the driver has no command
   for the system text size or animations.
+- **Links into a closed app:** `screen.navigate()` starts the app with the link
+  itself, so the app builds the screens behind the linked one. An iOS simulator
+  does this for a custom scheme the app declares, when the target has no launch
+  arguments. Otherwise, and on a physical iPhone, the app starts first and then
+  gets the link.
+- **Crashed apps on Android:** `app.open()` and `screen.navigate()` restart an app
+  that shows its crash dialog, with the target's launch arguments and
+  permissions.
 - **Keyboard on Android:** the device's own keyboard stays in use and covers the
   lower part of the screen after a fill. `@e2e-dev/mobile` types with one that
   shows nothing. Call `screen.keyboard.dismiss()` before you tap something under
@@ -228,6 +236,12 @@ covers them. These parts differ:
   Compose have the `tab` and `switch` roles on a device set to English.
 - **Replay cache:** recordings carry over. Re-record an Android step that taps
   something the keyboard now covers.
+- **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to
+  stop moving, for up to `transition`, also when a step read the screen since the
+  last action. When a step read a sheet that just came in on an iOS simulator, it
+  and `screen.tapAt()` wait until 650 ms after that read, because iOS drops
+  touches on a sheet that is moving in. Without such a read they wait only for
+  `transition`.
 - **`context.foregroundApp()` on iOS** reads the device, so after
   `context.home()` it fails with `APP_NOT_OPEN` instead of naming the app the
   test opened.
