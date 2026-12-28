@@ -562,8 +562,8 @@ const test = base.extend({
 });
 test('interrupted', async ({ row }) => log('body'));
 `;
-    const until = owner === 'pending' ? 'guest.opening' : 'polling';
-    await withRunningCli({ files: { 'e2e.config.ts': source, 'tests/guest.e2e.ts': file }, until }, async (run) => {
+    await withRunningCli({ files: { 'e2e.config.ts': source, 'tests/guest.e2e.ts': file }, until: 'guest.opening' }, async (run) => {
+      if (owner === 'earlier') await waitFor(() => run.events().includes('polling'), 10_000, 'the row fixture to start polling');
       run.signalGroup('SIGINT');
       expect(await run.exit, run.output()).toBe(130);
       const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
