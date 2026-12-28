@@ -556,7 +556,7 @@ const test = base.extend({
     await use('open');
   },
   row: async ({ connection, launch }, use) => {
-    ${owner === 'pending' ? "await launch({ name: 'guest' });" : "await expect.poll(() => { log('polling'); return false; }).toBe(true);"}
+    ${owner === 'pending' ? "await launch({ name: 'guest' });" : "await expect.poll(() => { log('polling'); return false; }, { timeout: 60_000 }).toBe(true);"}
     await use(connection);
   },
 });
