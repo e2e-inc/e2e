@@ -28,9 +28,10 @@ const NETWORK_IDLE_MS = 500;
 
 const CONTEXT_WAIT_MS = 10_000;
 
-const TITLE_TIMEOUT_MS = 1_000;
+const TITLE_TIMEOUT_MS = 250;
 
 const STALLED = Symbol('stalled');
+const SHOWN = Symbol('shown');
 
 const UNSPECIFIED_FAILURE = 'Navigation failed';
 const CONNECTION_PROBE_MS = 2_000;
@@ -647,6 +648,7 @@ export class CdpPage {
   private readonly openDialogs: { readonly session: Session; open: boolean; decided: boolean }[] = [];
   private closed = false;
   private crashedFlag = false;
+  private titleRead: { readonly read: Promise<string>; readonly startedAt: number } | undefined;
   private crashes = 0;
   private mainFrameNavigating = false;
   private pendingDocument: { readonly key: string; readonly url: string } | undefined;
@@ -851,10 +853,10 @@ export class CdpPage {
       for (let tries = 0; tries < 3; tries += 1) {
         const stall = this.waitForStall();
         try {
-          const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
-          const timer = new Promise<string>((resolve) => setTimeout(() => resolve(''), TITLE_TIMEOUT_MS).unref());
+          const { read, startedAt } = this.titleRead ?? this.readTitle();
+          const timer = new Promise<typeof SHOWN>((resolve) => setTimeout(() => resolve(SHOWN), Math.max(0, startedAt + TITLE_TIMEOUT_MS - Date.now())).unref());
           const title = await Promise.race([read, timer, stall.promise.then(() => this.loadingTitle())]);
-          read.catch(() => undefined);
+          if (title === SHOWN) return await this.shownTitle();
           return typeof title === 'string' ? title : '';
         } catch (cause) {
           if (this.crashedFlag) return '';
@@ -889,6 +891,22 @@ export class CdpPage {
         stall.cancel();
       }
     }
+  }
+
+  private readTitle(): { readonly read: Promise<string>; readonly startedAt: number } {
+    const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
+    const pending = { read, startedAt: Date.now() };
+    this.titleRead = pending;
+    const settled = (): void => {
+      if (this.titleRead === pending) this.titleRead = undefined;
+    };
+    read.then(settled, settled);
+    return pending;
+  }
+
+  private async shownTitle(): Promise<string> {
+    const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
+    return entries[currentIndex]?.title ?? '';
   }
 
   async nonStallingEvaluate(expression: string): Promise<void> {
