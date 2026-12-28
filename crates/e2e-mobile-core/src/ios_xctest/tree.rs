@@ -409,7 +409,7 @@ pub fn keep_interactive(nodes: &mut Vec<RawNode>) {
     *nodes = kept;
 }
 
-fn is_interactive(node: &RawNode, leaf: bool) -> bool {
+pub(super) fn is_interactive(node: &RawNode, leaf: bool) -> bool {
     match node.role.as_str() {
         "StaticText" | "Image" | "Window" | "Group" | "NavigationBar" | "TabBar" | "Toolbar" | "StatusBar" | "ScrollBar" | "ActivityIndicator"
         | "ProgressIndicator" | "PageIndicator" | "LayoutArea" | "LayoutItem" | "Any" | "Table" | "CollectionView" | "ScrollView" => {

@@ -81,7 +81,30 @@ fn unsupported(call: &Call, why: &str) -> DriverFailure {
     DriverFailure::unsupported(format!("{}: {why}", call.label()))
 }
 
+/// Only the locators of reachable controls, without field values or the rest of the tree.
+/// Parent-scoped targets need the full hierarchy and use the usual two reads.
+struct Located {
+    at: Instant,
+    read_time: Duration,
+    app: String,
+    viewport: ViewportSize,
+    orientation: Orientation,
+    targets: Vec<NodeTarget>,
+}
+
+const LOCATE_WINDOW: Duration = Duration::from_millis(250);
+
+/// A live read gets at least the previous read's budget. When a wait is needed,
+/// leave an extra second for a slower reply. Near the deadline, read immediately.
+fn locate_gap(age: Duration, read_time: Duration, remaining: Duration) -> Option<Duration> {
+    let gap = BOUNDS_GAP.saturating_sub(age);
+    let reserve = if gap.is_zero() { read_time } else { read_time.saturating_add(Duration::from_secs(1)) };
+    (age < LOCATE_WINDOW && remaining > gap.saturating_add(reserve)).then_some(gap)
+}
+
 pub struct Session {
+    /// A complete locate read may supply the first bounds observation for the next action.
+    located: Option<Located>,
     client: Client,
     host: Arc<dyn Host>,
     /// The app the session opened last.
@@ -117,6 +140,11 @@ impl From<Front> for ForegroundAppInfo {
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(super) fn has_located_target(&self, identifier: &str) -> bool {
+        self.located.as_ref().is_some_and(|old| old.targets.iter().any(|target| target.identifier.as_deref() == Some(identifier)))
+    }
+
     /// `start` starts the runner again. One that starts shows the home screen, so when the session has to start its runner again, the app that was open
     /// comes back to the front before the next request, which could be a tap.
     pub fn new(link: Link, scale: f64, host: Arc<dyn Host>, mut start: impl FnMut(&Call) -> Outcome<Link> + Send + 'static) -> Self {
@@ -130,7 +158,7 @@ impl Session {
             }
             Ok(link)
         });
-        Self { client: Client::new(link, Some(restart)), host, app: None, web: false, scale }
+        Self { located: None, client: Client::new(link, Some(restart)), host, app: None, web: false, scale }
     }
 
     /// Forgets an app that was ended or removed, which a failure may have done all the same.
@@ -144,10 +172,12 @@ impl Session {
     }
 
     fn read<T: serde::de::DeserializeOwned>(&mut self, request: Value, call: &Call) -> Outcome<T> {
+        self.located = None;
         self.client.send(Effect::Read, request, call)?.read()
     }
 
     fn act(&mut self, request: Value, call: &Call) -> Outcome<Reply> {
+        self.located = None;
         self.client.send(Effect::Act, request, call)
     }
 
@@ -206,9 +236,33 @@ impl Session {
 
     /// The center of an element that holds still and that a tap reaches.
     fn place(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Point> {
+        let generation = self.client.generation;
+        let prior = self
+            .located
+            .take()
+            .filter(|old| old.targets.contains(target))
+            .and_then(|old| locate_gap(old.at.elapsed(), old.read_time, call.remaining()).map(|gap| (old, gap)));
+        if let Some((_, gap)) = &prior {
+            call.wait(*gap)?;
+        }
+        // Judge freshness at the start of the read. A slow accessibility reply can take longer than the window.
+        let began = Instant::now();
+        // Only the fresh read can supply the final position and reachability.
         let mut screen = self.look(call)?;
+        let mut tracker = BoundsTracker::new(screen.viewport);
+        if let Some((old, _)) = prior
+            && generation == self.client.generation
+            && screen.app_bundle_id.as_ref() == Some(&old.app)
+            && old.viewport == screen.viewport
+            && old.orientation == screen.orientation
+            && !screen.truncated
+            && tree::alert(&screen.nodes).is_none()
+            && began.saturating_duration_since(old.at) < LOCATE_WINDOW
+        {
+            tracker.observe(Some(Seen { rect: target.rect, reach: crate::settle::Reach::Open }), old.at, old.at, false);
+        }
         let mut read = true;
-        let rect = wait_until_in_place(BoundsTracker::new(screen.viewport), call, || {
+        let rect = wait_until_in_place(tracker, call, || {
             if !std::mem::take(&mut read) {
                 screen = self.look(call)?;
             }
@@ -541,6 +595,7 @@ impl Session {
 
     /// The screen as a PNG, or as a JPEG of a quality from 0 to 1.
     fn image(&mut self, jpeg: Option<f64>, call: &Call) -> Outcome<Vec<u8>> {
+        self.located = None;
         Ok(self.client.send(Effect::Read, json!({ "op": "screenshot", "jpeg": jpeg }), call)?.blob)
     }
 }
@@ -783,6 +838,7 @@ impl MobileSession for Session {
     }
 
     fn open_app(&mut self, params: &AppOpenParams, call: &Call) -> Outcome<ForegroundAppInfo> {
+        self.located = None;
         let Some(bundle_id) = params.bundle_id.as_deref() else {
             let url = params.url.as_deref().ok_or_else(|| DriverFailure::invalid_argument(format!("{}: bundleId or url is needed", call.label())))?;
             self.act(json!({ "op": "open_url", "url": url }), call)?;
@@ -809,15 +865,18 @@ impl MobileSession for Session {
     }
 
     fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
+        self.located = None;
         let closed = self.host.terminate(bundle_id, call);
         self.forget(bundle_id, closed)
     }
 
     fn install_app(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
+        self.located = None;
         self.host.install(params, call)
     }
 
     fn uninstall_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<bool> {
+        self.located = None;
         let removed = self.host.uninstall(bundle_id, call);
         self.forget(bundle_id, removed)
     }
@@ -848,7 +907,41 @@ impl MobileSession for Session {
     }
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
+        let started = Instant::now();
         let mut screen = self.look(call)?;
+        let at = Instant::now();
+        if !screen.truncated
+            && let Some(app) = &screen.app_bundle_id
+            && app != SPRINGBOARD
+            && tree::alert(&screen.nodes).is_none()
+        {
+            let targets = screen
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(i, n)| {
+                    let leaf = screen.nodes.get(i + 1).is_none_or(|next| next.depth <= n.depth);
+                    *i > 0 && n.hittable && n.enabled && !n.invisible && !n.secure && tree::is_interactive(n, leaf)
+                })
+                .map(|(_, n)| NodeTarget {
+                    role: n.role.clone(),
+                    identifier: n.identifier.clone(),
+                    label: n.label.clone(),
+                    rect: n.rect,
+                    parent: None,
+                    secure: false,
+                    content: None,
+                })
+                .collect();
+            self.located = Some(Located {
+                at,
+                read_time: at.duration_since(started),
+                app: app.clone(),
+                viewport: screen.viewport,
+                orientation: screen.orientation,
+                targets,
+            });
+        }
         if params.interactive_only {
             tree::keep_interactive(&mut screen.nodes);
         }
@@ -1121,5 +1214,18 @@ mod tests {
         assert_eq!(image_size(&png), Some((1206, 2622)));
         assert_eq!(image_size(&png[..20]), None);
         assert_eq!(image_size(b""), None);
+    }
+
+    #[test]
+    fn locate_budget_accounts_for_the_remaining_gap_and_the_live_read() {
+        let ms = Duration::from_millis;
+        for (read, budget) in [(1, 20), (40, 60), (80, 100), (220, 240), (360, 392), (40, 320), (20, 300), (5, 290)] {
+            assert_eq!(locate_gap(ms(0), ms(read), ms(budget)), None);
+        }
+        assert_eq!(locate_gap(ms(12), ms(360), ms(1380)), None);
+        assert_eq!(locate_gap(ms(12), ms(360), ms(1381)), Some(ms(20)));
+        assert_eq!(locate_gap(ms(32), ms(40), ms(60)), Some(ms(0)));
+        assert_eq!(locate_gap(ms(249), ms(40), ms(500)), Some(ms(0)));
+        assert_eq!(locate_gap(ms(250), ms(40), ms(500)), None);
     }
 }

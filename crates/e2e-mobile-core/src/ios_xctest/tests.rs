@@ -552,6 +552,255 @@ fn a_system_alert_is_shown_over_the_app_and_answered_by_its_labels() {
 }
 
 #[test]
+fn a_locate_read_counts_once_and_the_tap_still_checks_the_live_position() {
+    for (interactive_only, positions, expected) in
+        [(false, [380, 380, 380], 3), (true, [380, 380, 380], 3), (false, [280, 280, 280], 4), (false, [280, 240, 200], 6)]
+    {
+        let runner = Runner::start(move |request, count| match request["op"].as_str() {
+            Some("snapshot") => {
+                let y = if count == 0 { 380 } else { positions[(count - 1).min(2)] };
+                Answer::Json(screen("com.example.shop", vec![json!([2, 9, 0, 0, y, 400, 40, "submit", ""])]))
+            }
+            _ => Answer::Json(Value::Null),
+        });
+        let mut session = runner.session();
+        let submit = target("Button", "submit", Rect { x: 0.0, y: 380.0, width: 400.0, height: 40.0 });
+        let tap = TapParams { point: Point { x: 200.0, y: 400.0 }, target: Some(submit) };
+        session.snapshot(&SnapshotParams { interactive_only, for_screenshot: None }, &call(5000)).unwrap();
+        session.tap(&tap, &call(5000)).unwrap();
+        let requests = runner.requests();
+        assert_eq!(requests.len(), expected);
+        assert_eq!(requests.last().unwrap()["y"], f64::from(positions[2] + 20));
+        session.tap(&tap, &call(5000)).unwrap();
+        assert_eq!(runner.ops(), ["snapshot", "snapshot", "tap"]);
+    }
+}
+
+#[test]
+fn an_incomplete_locate_does_not_count_as_a_bounds_observation() {
+    let runner = Runner::start(|request, count| match request["op"].as_str() {
+        Some("snapshot") => {
+            let mut shown = screen("com.example.shop", vec![json!([2, 9, 0, 0, 380, 400, 40, "submit", ""])]);
+            shown["truncated"] = json!(count == 0);
+            Answer::Json(shown)
+        }
+        _ => Answer::Json(Value::Null),
+    });
+    let mut session = runner.session();
+    let submit = target("Button", "submit", Rect { x: 0.0, y: 380.0, width: 400.0, height: 40.0 });
+    session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    session.tap(&TapParams { point: Point { x: 200.0, y: 400.0 }, target: Some(submit) }, &call(5000)).unwrap();
+    assert_eq!(runner.ops(), ["snapshot", "snapshot", "snapshot", "tap"]);
+}
+
+#[test]
+fn a_locate_read_expires_or_is_discarded_when_its_context_changes() {
+    for case in ["app", "orientation", "viewport", "truncated", "reconnect", "expired", "intervening tap", "parent", "static"] {
+        let runner = Runner::start(move |request, count| {
+            if request["op"] != "snapshot" {
+                return Answer::Json(Value::Null);
+            }
+            let mut shown = screen("com.example.shop", vec![json!([2, 9, 0, 0, 380, 400, 40, "submit", ""])]);
+            if case == "static" {
+                shown["nodes"][2][1] = json!(48);
+            }
+            if count > 0 {
+                match case {
+                    "app" => shown["app"] = json!("com.example.other"),
+                    "orientation" => shown["orientation"] = json!(2),
+                    "viewport" => shown["screen"] = json!([400, 810]),
+                    "truncated" => shown["truncated"] = json!(true),
+                    "reconnect" if count == 1 => return Answer::Hang,
+                    _ => {}
+                }
+            }
+            Answer::Json(shown)
+        });
+        let mut session = runner.session();
+        let point = Point { x: 200.0, y: 400.0 };
+        session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        if case == "expired" {
+            std::thread::sleep(Duration::from_millis(275));
+        }
+        if case == "intervening tap" {
+            session.tap(&TapParams { point, target: None }, &call(5000)).unwrap();
+        }
+        runner.requests();
+        let mut submit = target(if case == "static" { "StaticText" } else { "Button" }, "submit", Rect { x: 0.0, y: 380.0, width: 400.0, height: 40.0 });
+        if case == "parent" {
+            submit.parent = Some(NodeTargetParent { role: "Window".into(), identifier: None, label: None });
+        }
+        session.tap(&TapParams { point, target: Some(submit) }, &call(5000)).unwrap();
+        let mut ops = runner.ops();
+        if case == "reconnect" {
+            assert_eq!(ops.remove(0), "snapshot");
+        }
+        assert_eq!(ops, ["snapshot", "snapshot", "tap"], "{case}");
+    }
+}
+
+#[test]
+fn a_host_change_or_another_runner_request_discards_the_locate_even_on_failure() {
+    const APP: &str = "com.example.shop";
+    for case in ["open", "close", "install", "uninstall", "image", "read"] {
+        let runner = Runner::start(|request, _| match request["op"].as_str() {
+            Some("snapshot") => Answer::Json(screen(APP, vec![json!([2, 9, 0, 0, 380, 400, 40, "submit", ""])])),
+            Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
+            _ => Answer::Json(Value::Null),
+        });
+        let mut session = runner.session();
+        let c = call(5000);
+        session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &c).unwrap();
+        assert!(session.has_located_target("submit"));
+        match case {
+            "open" => {
+                let open = AppOpenParams {
+                    bundle_id: Some("com.example.fail".into()),
+                    url: None,
+                    relaunch: false,
+                    arguments: vec![],
+                    environment: Default::default(),
+                };
+                session.open_app(&open, &c).unwrap_err();
+            }
+            "close" => session.close_app(APP, &c).unwrap(),
+            "install" => {
+                session.install_app(&AppInstallParams { path: "/test.app".into(), bundle_id: None, reinstall: false }, &c).unwrap_err();
+            }
+            "uninstall" => assert!(session.uninstall_app(APP, &c).unwrap()),
+            "image" => {
+                session.screenshot(&ScreenshotParams { normalize_status_bar: false }, &c).unwrap_err();
+            }
+            "read" => assert!(session.foreground_app(&c).unwrap().is_some()),
+            _ => unreachable!(),
+        }
+        assert!(!session.has_located_target("submit"), "{case}");
+    }
+}
+
+#[test]
+fn a_locate_skips_secure_fields_covered_controls_and_springboard() {
+    for case in ["secure", "covered", "springboard"] {
+        let runner = Runner::start(move |_, _| {
+            let app = if case == "springboard" { "com.apple.springboard" } else { "com.example.shop" };
+            let mut rows = vec![json!([2, if case == "secure" { 50 } else { 9 }, 0, 0, 600, 400, 40, "submit", ""])];
+            if case == "covered" {
+                rows.extend([json!([1, 4, 0, 0, 0, 400, 800]), json!([2, 19, 0, 0, 500, 400, 230])]);
+            }
+            Answer::Json(screen(app, rows))
+        });
+        let mut session = runner.session();
+        let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        assert_eq!(shown.nodes[2].hittable, case != "covered");
+        assert!(!session.has_located_target("submit"), "{case}");
+    }
+}
+
+#[test]
+fn a_short_deadline_still_checks_for_a_missing_target() {
+    let runner = Runner::start(|_, count| {
+        std::thread::sleep(Duration::from_millis(40));
+        let rows = if count == 0 { vec![json!([2, 9, 0, 0, 380, 400, 40, "submit", ""])] } else { vec![] };
+        Answer::Json(screen("com.example.shop", rows))
+    });
+    let mut session = runner.session();
+    let submit = target("Button", "submit", Rect { x: 0.0, y: 380.0, width: 400.0, height: 40.0 });
+    session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let tap = TapParams { point: Point { x: 200.0, y: 400.0 }, target: Some(submit) };
+    let failure = session.tap(&tap, &call(60)).unwrap_err();
+    assert_eq!(failure.code, DriverErrorCode::ElementNotFound);
+    assert!(!failure.delivered);
+    assert_eq!(runner.ops(), ["snapshot", "snapshot"]);
+}
+
+/// The wait before the live read can use up the time that a suddenly slower reply needed, and the error then says only that time ran out.
+#[test]
+fn a_live_read_that_outlasts_its_reserve_ends_without_a_tap() {
+    for (budget, read, live) in [(1100, 40, 1080), (1300, 220, 1270)] {
+        for covered in [false, true] {
+            let runner = Runner::start(move |_, count| {
+                std::thread::sleep(Duration::from_millis(if count == 0 { read } else { live }));
+                let mut rows = vec![json!([2, 9, 0, 0, 380, 400, 40, "submit", ""])];
+                if count > 0 && covered {
+                    rows.push(json!([2, 7, 0, 60, 300, 280, 180, "", "Confirm"]));
+                } else if count > 0 {
+                    rows.clear();
+                }
+                Answer::Json(screen("com.example.shop", rows))
+            });
+            let mut session = runner.session();
+            let submit = target("Button", "submit", Rect { x: 0.0, y: 380.0, width: 400.0, height: 40.0 });
+            session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+            let tap = TapParams { point: Point { x: 200.0, y: 400.0 }, target: Some(submit) };
+            let failure = session.tap(&tap, &call(budget)).unwrap_err();
+            assert!(!failure.delivered);
+            assert!(!runner.ops().iter().any(|op| op == "tap"));
+        }
+    }
+}
+
+#[test]
+fn a_slow_live_read_can_confirm_a_recent_locate() {
+    let runner = Runner::start(|request, count| {
+        if request["op"] != "snapshot" {
+            return Answer::Json(Value::Null);
+        }
+        if count == 1 {
+            std::thread::sleep(Duration::from_millis(260));
+        }
+        Answer::Json(screen("com.example.shop", vec![json!([2, 9, 0, 0, 380, 400, 40, "submit", ""])]))
+    });
+    let mut session = runner.session();
+    let submit = target("Button", "submit", Rect { x: 0.0, y: 380.0, width: 400.0, height: 40.0 });
+    session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    session.tap(&TapParams { point: Point { x: 200.0, y: 400.0 }, target: Some(submit) }, &call(5000)).unwrap();
+    assert_eq!(runner.ops(), ["snapshot", "snapshot", "tap"]);
+}
+
+#[test]
+fn a_locate_does_not_bypass_an_overlay_or_a_system_alert() {
+    for system in [false, true] {
+        let runner = Runner::start(move |request, count| {
+            if request["op"] == "foreground_app" {
+                return Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 42 }));
+            }
+            let mut rows = vec![json!([2, 9, 0, 0, 380, 400, 40, "submit", ""])];
+            if count > 0 {
+                if system {
+                    return Answer::Json(screen("com.apple.springboard", prompt()));
+                }
+                rows.push(json!([2, 7, 0, 60, 300, 280, 180, "", "Are you sure?"]));
+            }
+            Answer::Json(screen("com.example.shop", rows))
+        });
+        let mut session = runner.session();
+        let submit = target("Button", "submit", Rect { x: 0.0, y: 380.0, width: 400.0, height: 40.0 });
+        session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let failure = session.tap(&TapParams { point: Point { x: 200.0, y: 400.0 }, target: Some(submit) }, &call(200)).unwrap_err();
+        assert!(!failure.delivered);
+        assert!(!runner.ops().iter().any(|op| op == "tap"));
+    }
+}
+
+#[test]
+fn a_located_control_that_disappears_or_becomes_disabled_receives_no_tap() {
+    for missing in [false, true] {
+        let runner = Runner::start(move |_, count| {
+            let rows = if missing && count > 0 { vec![] } else { vec![json!([2, 9, u8::from(count > 0), 0, 380, 400, 40, "submit", ""])] };
+            Answer::Json(screen("com.example.shop", rows))
+        });
+        let mut session = runner.session();
+        let submit = target("Button", "submit", Rect { x: 0.0, y: 380.0, width: 400.0, height: 40.0 });
+        session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let tap = TapParams { point: Point { x: 200.0, y: 400.0 }, target: Some(submit) };
+        let failure = session.tap(&tap, &call(200)).unwrap_err();
+        assert!(!failure.delivered);
+        assert_eq!(failure.code, if missing { DriverErrorCode::ElementNotFound } else { DriverErrorCode::ElementNotActionable });
+        assert!(runner.ops().iter().all(|op| op == "snapshot"));
+    }
+}
+
+#[test]
 fn a_tap_goes_where_the_element_is_once_it_holds_still() {
     let runner = Runner::start(|request, count| match request["op"].as_str() {
         // It slides up for the first reads.
@@ -731,7 +980,10 @@ fn a_secret_is_typed_only_while_its_own_field_is_there_and_hides_it() {
 struct Mac(AtomicUsize);
 
 impl Host for Mac {
-    fn launch(&self, _: &AppOpenParams, _: &str, _: &Call) -> Outcome<()> {
+    fn launch(&self, _: &AppOpenParams, app: &str, _: &Call) -> Outcome<()> {
+        if app == "com.example.fail" {
+            return Err(DriverFailure::engine("launch failed"));
+        }
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
