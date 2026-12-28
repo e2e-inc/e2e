@@ -1266,15 +1266,22 @@ Per attempt:
    fails a passing attempt in phase `afterEach` and joins `secondaryErrors`
    after a body failure.
 
-If a run is interrupted during test fixture setup, the runner immediately
-cancels pending `context.waitForScreen()` calls, held steps, and pauses in that
-test session. Only the fixture still in setup gets up to `cleanupTimeout` to
-finish before the runner tears down its dependencies. During cleanup, that
-fixture can start a new screen wait, run UI steps, read locators, call
-`test.step`, or send requests.
+When you interrupt a run during test fixture setup, the runner immediately
+cancels pending `context.waitForScreen()` calls, held steps, and pauses for
+the fixture still in setup. If a dependency already called `use()` and left
+a screen wait pending, the runner reports `STEP_NOT_AWAITED` and waits up
+to `cleanupTimeout` for the pending call to settle.
 
-A late `use` call never starts the test body. Contexts opened with `launch()`
-keep their own cancellation signal. The worker shutdown deadline still applies.
+The interrupted fixture has up to `cleanupTimeout` to finish before its
+dependencies close. An `expect.poll()` call already running when you
+interrupt the run counts as setup, even inside a `finally` block. The runner
+cancels that poll without reporting a separate cleanup error. During
+cleanup, the fixture can start a new screen wait, run UI steps, read
+locators, call `test.step`, or send requests.
+
+A late `use` call never starts the test body. Contexts opened with
+`launch()` keep their own cancellation signal. The worker shutdown deadline
+still applies.
 
 A mistake that fails at collection is one run error with the file and line of
 the code, and no test runs. A test that does not run on a target is not

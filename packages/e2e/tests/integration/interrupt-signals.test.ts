@@ -336,19 +336,29 @@ test('interrupted', async ({ row }) => log('body'));
     const file = `import { appendFileSync } from 'node:fs';
 import { test as base } from 'e2e';
 ${LOG_HELPER}
+const resume = Promise.withResolvers<void>();
+const finished = Promise.withResolvers<void>();
 const test = base.extend({
   connection: async ({}, use) => {
     await use('open');
     log('connection.closed');
   },
-  row: async ({ connection, context }, use) => {
+  row: async ({ connection, context, screen }, use) => {
     try {
       await context.waitForScreen(async () => {
         log('waiting');
-        await new Promise(() => {});
+        await resume.promise;
+        try {
+          await test.step('stale trigger', async () => log('stale step')).catch((error) => log('step.' + error.code));
+          await screen.getByRole('button').count().catch((error) => log('read.' + error.code));
+        } finally {
+          finished.resolve();
+        }
       });
       await use(connection);
     } finally {
+      resume.resolve();
+      await finished.promise;
       await context.waitForScreen({ title: 'Home' });
       await test.step('delete row', async () => log('row.deleted'));
     }
@@ -368,7 +378,43 @@ test('interrupted', async ({ row }) => log('body'));
         { api: 'context.waitForScreen', status: 'passed' },
         { api: 'test.step', status: 'passed' },
       ]);
-      expect(run.events().filter((event) => ['row.deleted', 'connection.closed', 'body'].includes(event))).toEqual(['row.deleted', 'connection.closed']);
+      expect(run.events()).toEqual(expect.arrayContaining(['step.CANCELLED', 'read.CANCELLED']));
+      expect(run.events().filter((event) => ['row.deleted', 'connection.closed', 'body', 'stale step'].includes(event))).toEqual(['row.deleted', 'connection.closed']);
+    });
+  }, 60_000);
+
+  it.each(['locator', 'screens'])('keeps an interrupted setup read out of cleanup errors (%s)', async (kind) => {
+    const read = kind === 'locator' ? "screen.getByRole('button').textContent()" : 'context.screens()';
+    const source = `import { TestError } from 'e2e/engine';
+async function block(signal: AbortSignal) {
+  log('reading');
+  await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+  throw new TestError('CANCELLED', 'setup read cancelled');
+}
+${config()
+    .replace('async locate() {', 'async locate(_, { signal }) { await block(signal);')
+    .replace('async list() {', 'async list({ signal }) { await block(signal);')}`;
+    const file = `import { appendFileSync } from 'node:fs';
+import { test as base } from 'e2e';
+${LOG_HELPER}
+const test = base.extend({
+  row: async ({ context, screen }, use) => {
+    try {
+      await ${read};
+      await use('ready');
+    } finally {
+      log('deleted');
+    }
+  },
+});
+test('interrupted', async ({ row }) => log('body'));
+`;
+    await withRunningCli({ files: { 'e2e.config.ts': source, 'tests/read.e2e.ts': file }, until: 'reading' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.results[0]?.attempts[0]).toMatchObject({ error: { code: 'INTERRUPTED' }, secondaryErrors: [] });
+      expect(run.events().filter((event) => event === 'deleted' || event === 'body')).toEqual(['deleted']);
     });
   }, 60_000);
 

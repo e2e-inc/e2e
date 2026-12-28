@@ -1,5 +1,7 @@
-import type { AsyncLocalStorage } from 'node:async_hooks';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { markAbandonedRejection } from '../internal/abandoned.ts';
 import { pollScopesBrand } from '../internal/brands.ts';
+import { classifyError } from '../internal/errors.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
 
 export interface OperationScope {
@@ -14,6 +16,27 @@ export function operationSlot<T extends OperationScope>() {
 }
 
 const slot = operationSlot<OperationScope>();
+
+export function withReadSignal<T>(run: () => T, signal: AbortSignal): T {
+  const active = slot.getOrCreate(globalThis, () => new AsyncLocalStorage<OperationScope>());
+  const owner = active.getStore();
+  return active.run({ ...owner, scope: owner?.scope, readSignal: signal }, run);
+}
+
+export function readAfterHandover<T>(read: () => Promise<T>): Promise<T> {
+  const fixture = currentOperationScope()?.fixture;
+  if (fixture === undefined) return read();
+  if (fixture.wait !== undefined) return fixture.wait.then(read);
+  const startedWith = fixture.signal;
+  return read().catch((cause: unknown) => {
+    const interrupted = fixture.wait !== undefined || fixture.signal !== startedWith;
+    if (!interrupted) throw cause;
+    const error = classifyError(cause);
+    if (error.code !== 'CANCELLED') throw cause;
+    markAbandonedRejection(error);
+    throw error;
+  });
+}
 
 export function readSignal(): AbortSignal | undefined {
   return currentOperationScope()?.readSignal;

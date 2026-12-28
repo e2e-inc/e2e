@@ -36,7 +36,7 @@ import type {
   TextMatch,
   TextMatchOptions,
 } from '../types.ts';
-import { currentOperationScope } from '../run/operation-scope.ts';
+import { readAfterHandover } from '../run/operation-scope.ts';
 import type { StepRecorder } from '../run/steps.ts';
 import { attributeOf, denySecureRead, isNodeVisible, locatorDetails, translateLocatorError, type LocatorEngine } from './engine.ts';
 import { createKeyboard } from './keyboard.ts';
@@ -782,11 +782,6 @@ class LocatorImpl extends QueriesImpl implements Locator {
     if (guardSecure) denySecureRead([node], this.label);
     return node;
   }
-}
-
-function readAfterHandover<T>(read: () => Promise<T>): Promise<T> {
-  const wait = currentOperationScope()?.fixture?.wait;
-  return wait === undefined ? read() : wait.then(read);
 }
 
 function requireScrollEdge(edge: unknown): asserts edge is ScrollEdge {

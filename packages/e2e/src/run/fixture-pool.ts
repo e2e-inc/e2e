@@ -81,7 +81,8 @@ function startFixture(
         const setupCancelled = !used && isAbandonedRejection(cause) && isE2EError(cause) && cause.code === 'CANCELLED';
         if (!setupCancelled) throw cause;
       },
-    );
+    )
+    .finally(polls.dispose);
   run.catch(() => undefined);
   const teardown: FixtureTeardown = {
     name,

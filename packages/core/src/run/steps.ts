@@ -18,7 +18,7 @@ import type { AppEvent, AppLogEntry, AppLogSource, AppNetworkEvent } from '../en
 import { APP_LOG_LIMITS, CUT_MARKERS, isNetworkErrorOrWarning, NETWORK_LOG_LIMITS, networkUrlLabel } from '../engine/session-routes.ts';
 import { MAX_EVENT_DETAIL_CHARS, type STEP_KINDS, type StepEvent, type StepEventNetwork } from './step-event.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
-import { currentOperationScope, readSignal, type OperationScope } from './operation-scope.ts';
+import { currentOperationScope, readAfterHandover, readSignal, withReadSignal, type OperationScope } from './operation-scope.ts';
 import { processSecrets, redactError, registerProviderKeys } from './secrecy.ts';
 import { redactedCopy } from './redact-opening.ts';
 import { AppLogStore } from './log-stream.ts';
@@ -557,16 +557,16 @@ export class StepRecorder {
     return this.redact?.(text) ?? text;
   }
 
-  async unrecorded<T>(read: () => Promise<T>): Promise<T> {
-    const wait = currentOperationScope()?.fixture?.wait;
-    if (wait !== undefined) await wait;
-    try {
-      return await read();
-    } catch (cause) {
-      if (!this.redactThrown) throw cause;
-      registerProviderKeys(process.env);
-      throw redactedCopy(cause, this.redact ?? redactError);
-    }
+  unrecorded<T>(read: () => Promise<T>): Promise<T> {
+    if (!this.redactThrown) return readAfterHandover(read);
+    return readAfterHandover(async () => {
+      try {
+        return await read();
+      } catch (cause) {
+        registerProviderKeys(process.env);
+        throw redactedCopy(cause, this.redact ?? redactError);
+      }
+    });
   }
 
   get busy(): boolean {
@@ -886,7 +886,8 @@ export class StepRecorder {
     const signal = this.cutSignal(reading, step.interrupt?.signal);
     try {
       const result = await withAiTraceStep(record, () => {
-        const work = this.inside({ record }, body);
+        const run = step.interrupt !== undefined && signal !== undefined ? () => withReadSignal(body, signal) : body;
+        const work = this.inside({ record }, run);
         return signal === undefined ? work : withAbort(work, signal, () => new TestError('CANCELLED', `${record.api} cancelled`));
       });
       if (step.abandoned) return result;
@@ -956,7 +957,7 @@ export class StepRecorder {
     for (const step of this.active.values()) {
       if (step.abandoned) continue;
       if (step.operation?.fixture?.wait === undefined) running.push(step);
-      else step.interrupt?.abort();
+      else step.interrupt?.abort(cancelledError());
     }
     const count = running.length + pauseCount;
     let first: TestError | undefined;
