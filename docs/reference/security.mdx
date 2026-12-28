@@ -6,7 +6,10 @@ description: "Reference for every security rule the e2e runner enforces on model
 ---
 
 The [Security](/security) guide explains the trust boundary. This page
-lists the rules behind it, as the code enforces them.
+lists the rules behind it, as the code enforces them. Tool checks, secret
+handles, navigation and upload limits, and credential scoping are boundaries.
+[Redaction](#redaction) is best effort: it catches accidental leaks and has
+[known gaps](#where-redaction-stops).
 
 ## Reference
 
@@ -19,7 +22,7 @@ lists the rules behind it, as the code enforces them.
 | [Request credentials](#request-credentials) | `headers`, `app.basicAuth` |
 | [Site check](#site-check) | Child frames |
 | [Secret fills](#secret-fills) | `type_secret`, `fill(secret)` |
-| [Screenshots after a secret fill](#screenshots-after-a-secret-fill) | What masking covers |
+| [Screenshots after a secret fill](#screenshots-after-a-secret-fill) | What an image can show |
 | [Secrets in `app.basicAuth`](#secrets-in-app-basicauth) | The app's HTTP Basic password |
 | [Redaction](#redaction) | Model input, reports, downloads, output |
 | [Where redaction stops](#where-redaction-stops) | Transformed values, video, a `server()` `log` |
@@ -41,7 +44,7 @@ larger budget. [How agent steps work](/agent-steps) explains a step in full.
 | Your instruction and params | Quoted inside `<instruction>` and marked as data. A `Secret` param shows only its name and purpose. |
 | The screen | An accessibility tree with node ids, roles, names, text, test ids, link targets, and states, cut at a size limit. No selectors. A link's query and fragment show only as `?…` and `#…`. Secure fields show as `value=<secure>`, unless [a page script hides one](#where-redaction-stops). |
 | The location | The current URL, redacted, without userinfo. A judgment gets it as a path on the app's origin and as the whole URL elsewhere, cut at a size limit. On a device, the app and screen title. |
-| A screenshot | When needed or requested, and only if the engine proves secure fields are masked. |
+| A screenshot | When needed or requested. It isn't masked: see [screenshots after a secret fill](#screenshots-after-a-secret-fill). |
 | Prior steps | `agent.act` receives bounded records from the same test or serial group. Judgments use only the current screen, its location, the instruction and its params, and the agent's context. |
 
 ### Tool calls
@@ -68,6 +71,10 @@ larger budget. [How agent steps work](/agent-steps) explains a step in full.
   the agent's shell may still run this server outside it. `run_code` is on
   by default, and no flag turns it off: a client that approves the server's
   `call` tool approves `run_code` with it.
+- These rules cover the built-in agent. A coding agent connected through
+  [`acp()`](/subscriptions#what-the-agent-can-use) runs with your OS
+  permissions and can have tools of its own, so its own settings limit what
+  page content can reach.
 
 | Fails with | When |
 | --- | --- |
@@ -92,10 +99,9 @@ These calls fail with `POLICY_DENIED`.
 | `type_secret` into a disabled or non-editable node | Sinks are `textbox`, `searchbox`, and `combobox`. |
 | A password into a field that isn't a password field | Purpose must match. A generic secret fills any editable input. `run_code`'s code is not held to this. |
 | A mutating project tool requesting an observation | Observe in a separate call. |
-| `vision: 'only'` when pixels are withheld | There is nothing to fall back to. |
+| `vision: 'only'` when there are no pixels | There is nothing to fall back to. |
 | A tool's input schema, or an `agent.extract` schema, nested too deep to mask its descriptions | A secret value in it can't be shown to be masked, so nothing is sent. |
 | `context.setCookies` with a cookie URL that isn't `http:` or `https:` | Only a web origin holds cookies. |
-| `toHaveScreenshot()` when the engine can't prove every secure field is masked | The screenshot isn't kept. |
 | An agent, executor, or MCP `upload` of a file outside the project root, a hidden file, or a file under a hidden directory | Only project files, and the sample files e2e ships (`sample:photo.png` and the rest), can leave the computer through a form. |
 | An MCP `screenshot` `path` outside the project root, hidden, or under a hidden directory | A session writes only project files, and never over `.git` or `.e2e`. |
 
@@ -139,15 +145,16 @@ the scheme, host, and port of `app.url`, plus the extras
 
 | Option | Goes to |
 | --- | --- |
-| `app.headers` | Every request that starts at an allowed origin |
+| `app.headers` | Every request to an allowed origin, redirects included |
 | `app.basicAuth` | The answer to a `401` challenge from an allowed origin |
 
 - Another port on the same host, a subdomain, and a sibling host under a
-  shared domain such as `vercel.app` are other origins. A request that
-  starts there carries no `headers`, and a `401` from there gets no answer.
-- `headers` follow the origin a request starts on. A request to an allowed
-  origin keeps them through every redirect, to any origin. A request that
-  starts elsewhere gets none, even when it redirects to an allowed origin.
+  shared domain such as `vercel.app` are other origins. A request there
+  carries no `headers`, and a `401` from there gets no answer.
+- `headers` are checked again on every redirect. One that leaves the allowed
+  origins drops them, and one that lands on an allowed origin gets them,
+  wherever the request started. A redirect target that needs them goes in
+  `app.credentialOrigins`.
 - `basicAuth` answers the origin that sends the `401`. A redirect to another
   origin, such as `http:` to `https:` or the apex to `www`, gets no answer
   unless you list the origin it lands on.
@@ -193,13 +200,16 @@ The model never sees or picks the value.
 ### Screenshots after a secret fill
 
 A secret fill doesn't turn screenshots off. The model, the pixel tools, and
-the artifacts the runner keeps get the same masked screenshots before and
-after a fill.
+the artifacts the runner keeps get the same screenshots before and after a
+fill.
 
 <Warning>
-A screenshot masks secure fields only. A generic secret filled into a plain
-input is in the image, and so is a value the app shows anywhere else, such
-as behind a show-password toggle. The model provider gets the image too. Use
+Nothing masks a screenshot. A password field looks as the app draws it,
+usually dots. A generic secret filled into a plain input is in the image, and
+so is any value the app shows, such as behind a show-password toggle or while
+a phone keyboard echoes the last character. The model provider gets the image
+too. To paint over part of a stored screenshot, use
+[`mask`](/reference/expect#screenshot-options) in `toHaveScreenshot`. Use
 test credentials, and treat screenshots like [videos](#where-redaction-stops).
 </Warning>
 
@@ -235,8 +245,8 @@ export default {
 - The base64 `user:password` of the `Authorization` header is registered
   too, with and without padding, so a page that echoes its request headers
   shows `<secret:basicAuth.password>`.
-- Screenshots and the model's pixels stay on. A page that shows the password
-  on screen isn't masked in pixels.
+- Screenshots and the model's pixels stay on, and show the password if a page
+  does.
 
 ### Redaction
 
@@ -254,7 +264,7 @@ The runner replaces every registered secret value with `<secret:name>` in:
   config and test files, test filters, and reporters.
 
 It also redacts a value passed as a plain string instead of a
-`secrets.get()` handle: test and `describe` titles, step labels (a
+`secrets.get()` handle: test and `describe` titles and tags, step labels (a
 `screen.navigate` URL, a locator's text), a `fill`, an `agent.act` or `agent.assert`
 instruction, the strings in `agent.act` params, `agentContext`, the built-in
 agent's `system`, and an `e2e explore` goal.
@@ -265,6 +275,7 @@ agent's `system`, and an `e2e explore` goal.
 | Cut text | Text cut at a length limit is masked when it ends with the first 8 or more characters of a value, or half of a value shorter than 16, as written or whitespace collapsed. |
 | Observed screen | Every string (names, text, values, test ids, attributes, selectors, frame paths) is redacted once, before the model, an executor's tree, a replay cache descriptor, or a replay check reads it. |
 | Titles | Redacted when the runner collects the test file. The test id, `--grep`, reporters, and artifact and failure-page file names see `<secret:name>`. Two titles that differ only in a secret value are a duplicate title path. |
+| Tags | `--tag` and `--exclude-tag` match the original tags. Listings, reports, custom test filters, and tag diagnostics mask registered values. Marker commas appear as `%2C`. If the resulting tag contains a registered secret, the whole tag is replaced with `…`. |
 | Executors | A custom executor's `ctx.step` and the built-in agent's prompt carry the marker, so only a handle can type the real value. |
 | Config output | Output printed while the config loads appears after it loads. If the load fails, it's withheld. |
 | Minimum length | A static value shorter than 6 characters is `INVALID_CONFIG`. A provider that returns one fails the fill. |
@@ -306,7 +317,7 @@ These keys are not redacted:
 - a key passed in code, such as `createOpenAI({ apiKey })`, unless you
   register it or name it under [`secrets`](/reference/config#secrets),
 - a key in another variable, such as a custom provider's,
-- a key spelled into a test or `describe` title, a skip reason, or an
+- a key spelled into a test or `describe` title or tag, a skip reason, or an
   `e2e explore` goal. Name it under `secrets`,
 - a `server()` `log`, as for every secret,
 - a login a coding agent keeps in the OS keyring, and Claude Code's own
@@ -338,8 +349,8 @@ Redaction matches strings. These pass through:
   assertion in a test does,
 - a case mapping that changes length (`ß` shown as `SS`), for the cut-text
   rule,
-- a value a secret provider returns, in titles, in what a test filter sees
-  or sends, and in an `e2e explore --changed-since` brief, since all three
+- a value a secret provider returns, in titles or tags, in what a test filter sees
+  or sends, and in an `e2e explore --changed-since` brief, since these
   are redacted before any provider runs,
 - console output of tests that run in the runner's own process, when an
   embedding host passes the config or tests in memory,
@@ -350,13 +361,12 @@ Redaction matches strings. These pass through:
   field: the observed screen and `inputValue` show its value, and a failed
   `toHaveValue` prints it. `getAttribute` and `toHaveAttribute` do the same
   when the HTML `value` attribute holds it. A configured secret's value is
-  still `<secret:name>`. Screenshots still mask the field. On Moli they miss
-  one in a closed shadow root when the page also replaces `querySelectorAll`.
-  On Electron a field in a closed shadow root withholds the screenshot.
+  still `<secret:name>`.
   Chromium, Firefox, WebKit, and [Lightpanda](/integrations/lightpanda)
-  read and mask from an isolated world, which these replacements do not reach,
-- a screenshot, including one sent to the model: it masks secure fields
-  only, so a value the app shows elsewhere is in the image,
+  read from an isolated world, which these replacements do not reach,
+- a screenshot, including one sent to the model: it masks nothing, so any
+  value the app shows is in the image. It is labeled
+  `redaction: "incomplete"`,
 - video: it masks nothing and is labeled `redaction: "incomplete"`. A
   recording a hosted browser or device service keeps stays with that
   service, and the report holds only its URL,
@@ -476,7 +486,7 @@ project-relative path you configure.
 | --- | --- | --- |
 | `report.json` | The run record. Errors, reasoning excerpts, action summaries, and 4xx/5xx response body excerpts of attempts that keep their trace (registered secrets only; 2xx/3xx bodies are never captured) pass the redactor. | complete |
 | `results/<test>/trace.md` | Trace pages, written from the redacted report. | complete |
-| `results/.../*.png` | Screenshots, with secure fields masked. | complete |
+| `results/.../*.png` | Screenshots, as the screen showed them. | incomplete |
 | `results/.../*.webm`, `*.mp4` | Video, opt-in through `video` or `--video`. | incomplete |
 | `results/.../downloads/*` | Files the app served. See [Downloads](#downloads). | complete or incomplete |
 | `results/.../screen-at-failure.txt` | The redacted tree at the moment of failure. | complete |
@@ -498,7 +508,7 @@ after download redaction, with the `redaction` label the report records.
 | Your model provider | Agent steps that call a model. Deterministic tests and fully replayed steps make no model call. |
 | A subscription provider's sign-in and model-list endpoints | `e2e login` and `e2e models` ([Subscriptions](/subscriptions)). A token request answered with a redirect fails instead of following it, and `opencodeConsole()` sends its login only over `https:` to `opencode.ai` and hosts under it. |
 | A `server()` service's readiness URL | Readiness probes for a server the runner starts. |
-| `storage.googleapis.com` (Chrome for Testing downloads) | When the pinned Chromium build is missing. |
+| `storage.googleapis.com` (Chrome for Testing downloads) | When the pinned Chromium build is missing. The version is pinned, but the download isn't checked against a hash. |
 | `downloads.e2e.com` | When a pinned standalone Firefox or WebKit `e2e-browser` build is missing. The web engine verifies the download against its pinned SHA-256 before installation. |
 | `github.com` (`eugeneware/ffmpeg-static` releases) | One time, on the first browser (`@e2e-dev/web`) or Electron (`@e2e-dev/electron`) video recording when `E2E_FFMPEG_PATH` is unset and no VP9-capable `ffmpeg` is cached or on `PATH`. Verified against a pinned SHA-256 before running. |
 | The DevTools endpoint in `web({ connect })` | Every run of that target. |
@@ -545,5 +555,5 @@ a test drive a copy of a macOS app that you started.
 | Quitting | The engine never quits an attached copy. Closing the session lets it go, `app.close()` refuses with `UNSUPPORTED_CAPABILITY`, and no launch record names it, so no later run's cleanup ends it. |
 | Environment | The copy keeps the environment you started it with. Nothing of the run's environment reaches it, so the [environment rule](/reference/desktop#environment) has nothing to cut. |
 | Launch arguments | A running copy cannot be given the target's `launchArguments`, so launching it fails with `INVALID_STATE` rather than drive a copy set up otherwise. |
-| Model input | The same as for a launched app: the redacted tree, and screenshots with secure fields masked or withheld. What the copy shows outside a secure field, such as your messages and documents, reaches your model provider. |
+| Model input | The same as for a launched app: the redacted tree, and screenshots. What the copy shows, such as your messages and documents, reaches your model provider. |
 | Secret fills | Authorized as in any session. See [secret fills](#secret-fills). |
