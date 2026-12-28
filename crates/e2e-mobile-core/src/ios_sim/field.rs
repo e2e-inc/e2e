@@ -359,7 +359,9 @@ pub trait Keyboard: Sized {
     /// Deletes the last line. Needs no Shift.
     fn delete_line(&mut self, call: &Call) -> Outcome<()>;
     fn backspace(&mut self, call: &Call) -> Outcome<()>;
-    fn type_keys(&mut self, text: impl Iterator<Item = char>, pace: Duration, call: &Call) -> Outcome<()>;
+    fn type_key(&mut self, key: char, pace: Duration, call: &Call) -> Outcome<()>;
+    /// Whether the app that gets filled is still in front. Always when none is.
+    fn is_in_front(&mut self, call: &Call) -> Outcome<bool>;
     /// Pastes the text, and puts back what the clipboard held.
     fn paste(&mut self, text: &str, target: Option<&Target>, call: &Call) -> Outcome<()>;
     /// Whether the system ignores Shift right now.
@@ -453,6 +455,18 @@ pub trait Keyboard: Sized {
         })
     }
 
+    /// Keys go to whichever app is in front, so each that changes a text comes after this.
+    fn need_front(&mut self, call: &Call) -> Outcome<()> {
+        if self.is_in_front(call)? { Ok(()) } else { Err(lost_focus(call)) }
+    }
+
+    fn type_keys(&mut self, mut text: impl Iterator<Item = char>, pace: Duration, call: &Call) -> Outcome<()> {
+        text.try_for_each(|key| {
+            self.need_front(call)?;
+            self.type_key(key, pace, call)
+        })
+    }
+
     /// Replaces what the field holds, which has the focus.
     fn fill_field(&mut self, text: &str, params: &FillParams, on: &Focused, call: &Call) -> Outcome<()> {
         let (field, target) = (on.field.as_ref(), &on.target);
@@ -469,6 +483,7 @@ pub trait Keyboard: Sized {
 
     /// Deletes what a field with a single line holds, and answers whether it is empty then. An app may keep its text.
     fn empties(&mut self, target: &Target, call: &Call) -> Outcome<bool> {
+        self.need_front(call)?;
         self.delete_line(call)?;
         self.until(Duration::from_millis(200), call, |state, call| {
             let Target::Named(named) = target else { return Ok(false) };
@@ -481,6 +496,7 @@ pub trait Keyboard: Sized {
         let (field, target) = (on.field.as_ref(), &on.target);
         let pastes = needs_paste(text, params.sensitive, params.key_delay_ms);
         if filled {
+            self.need_front(call)?;
             self.select_all(call)?;
             if text.is_empty() || pastes || field.is_none_or(Element::is_secure) {
                 self.clear(target, call)?;
@@ -556,6 +572,7 @@ pub trait Keyboard: Sized {
             }
             (slowly, unsent) = (true, "");
             let again = |state: &mut Self| {
+                state.need_front(call)?;
                 state.select_all(call)?;
                 let left = state.empty(named, call)?;
                 Ok((left, state.enter(text, target, params.sensitive, Instant::now(), pace.max(SLOW_PACE), call)?))
@@ -736,6 +753,7 @@ pub trait Keyboard: Sized {
 
     /// Deletes what is selected, and waits until the field is empty.
     fn clear(&mut self, target: &Target, call: &Call) -> Outcome<()> {
+        self.need_front(call)?;
         self.backspace(call)?;
         let empty = self.until(Duration::from_secs(1), call, |state, call| {
             let elements = state.shown(call)?;
@@ -756,6 +774,7 @@ pub trait Keyboard: Sized {
             named.find(&elements).map(|field| held_by(field).to_owned()).ok_or_else(|| lost_focus(call))
         };
         let before = value(self, call)?;
+        self.need_front(call)?;
         self.backspace(call)?;
         let (mut now, mut since) = (before.clone(), None);
         let emptied = self.until(Duration::from_secs(1), call, |state, call| {
@@ -929,6 +948,8 @@ mod tests {
         keyboard: bool,
         /// Whether another app is in front, so that nothing of this one shows.
         is_away: bool,
+        /// The number of keys after which another app comes to the front.
+        leaves_after: Option<usize>,
         /// Whether the second field is beside the first one, as one for the next digit of a code is.
         in_a_row: bool,
     }
@@ -955,6 +976,7 @@ mod tests {
                 shift: 0.0,
                 keyboard: true,
                 is_away: false,
+                leaves_after: None,
                 in_a_row: false,
             }
         }
@@ -1058,14 +1080,17 @@ mod tests {
             Ok(())
         }
 
-        fn type_keys(&mut self, text: impl Iterator<Item = char>, _pace: Duration, _call: &Call) -> Outcome<()> {
-            for char in text {
-                if self.loses != Some(self.keys) {
-                    self.change(|value| value.push(char));
-                }
-                self.keys += 1;
+        fn type_key(&mut self, key: char, _pace: Duration, _call: &Call) -> Outcome<()> {
+            if self.loses != Some(self.keys) {
+                self.change(|value| value.push(key));
             }
+            self.keys += 1;
+            self.is_away |= self.leaves_after == Some(self.keys);
             Ok(())
+        }
+
+        fn is_in_front(&mut self, _call: &Call) -> Outcome<bool> {
+            Ok(!self.is_away)
         }
 
         fn paste(&mut self, _text: &str, _target: Option<&Target>, _call: &Call) -> Outcome<()> {
@@ -1302,6 +1327,13 @@ mod tests {
             let failure = form.fill_field("Ada", &params, &on, &call).expect_err("the field is not on the screen");
             assert_eq!((failure.code, form.keys), (DriverErrorCode::ElementNotActionable, 0));
         }
+    }
+
+    #[test]
+    fn a_plain_text_stops_at_the_key_before_which_another_app_came_to_the_front() {
+        let mut form = Form { leaves_after: Some(2), ..Form::holding("") };
+        let failure = form.fill("Ada Lovelace").expect_err("the rest would go to the other app");
+        assert_eq!((failure.code, form.keys), (DriverErrorCode::ElementNotActionable, 2));
     }
 
     #[test]

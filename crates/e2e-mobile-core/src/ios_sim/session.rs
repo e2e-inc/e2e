@@ -1338,8 +1338,13 @@ impl Keyboard for State {
         self.hid.press_key(Key::Backspace, call)
     }
 
-    fn type_keys(&mut self, text: impl Iterator<Item = char>, pace: Duration, call: &Call) -> Outcome<()> {
-        self.hid.type_keys(text, pace, call)
+    fn type_key(&mut self, key: char, pace: Duration, call: &Call) -> Outcome<()> {
+        self.hid.type_keys(std::iter::once(key), pace, call)
+    }
+
+    fn is_in_front(&mut self, call: &Call) -> Outcome<bool> {
+        let Some(filled) = self.filled else { return Ok(true) };
+        Ok(self.accessibility.front(call)?.pid == filled)
     }
 
     fn drops_shift(&self) -> bool {
