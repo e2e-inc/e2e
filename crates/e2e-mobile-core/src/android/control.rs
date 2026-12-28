@@ -26,6 +26,9 @@ const WIFI_FOLLOWS: Duration = Duration::from_millis(1500);
 
 const FOLDS: Duration = Duration::from_secs(15);
 
+/// How long an emulator's console may take to say whether it has a hinge.
+const HINGE_LOOK: Duration = Duration::from_secs(2);
+
 /// The lock screen can come up a moment after an emulator folded, so it has to stay away for this many looks in a row.
 const CLEAR_LOOKS: u32 = 3;
 const CLEAR_LOOK_GAP: Duration = Duration::from_millis(250);
@@ -626,6 +629,12 @@ impl AndroidSession {
         }
         let known = params.result == BiometricMatch::Match;
         self.require_console("a fingerprint", call)?.touch_fingerprint(known, call)
+    }
+
+    /// Opening a session waits for this, so a console that is slow to answer counts as no hinge.
+    pub(super) fn has_hinge(&self, call: &Call) -> bool {
+        let limited = call.capped(HINGE_LOOK);
+        self.console(&limited).is_some_and(|console| console.and_then(|mut console| console.has_hinge(&limited)).unwrap_or(false))
     }
 
     pub(super) fn set_fold(&mut self, pose: FoldPose, call: &Call) -> Outcome<()> {

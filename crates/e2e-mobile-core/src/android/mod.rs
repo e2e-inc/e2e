@@ -314,6 +314,10 @@ impl MobileSession for AndroidSession {
         Ok(())
     }
 
+    fn folds(&mut self, call: &Call) -> bool {
+        self.has_hinge(call)
+    }
+
     fn open_app(&mut self, params: &AppOpenParams, call: &Call) -> Outcome<ForegroundAppInfo> {
         self.changing(|session| session.launch_app(params, call))
     }

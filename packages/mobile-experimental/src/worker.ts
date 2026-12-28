@@ -3,7 +3,7 @@ import { EngineError, raceAbort, revocableHandle, type EngineDisposeOptions, typ
 import type { NamedMobileApp } from './app.ts';
 import type { MobileResource } from './bindings.ts';
 import type { MobileExtension } from './engine.ts';
-import { sessionHandle, type MobileHandle } from './handle.ts';
+import { sessionHandle, type AgentTools, type MobileHandle } from './handle.ts';
 import type { MobileOptions, MobilePlatform } from './options.ts';
 import { findDevice, type DevicePool } from './pool.ts';
 import type { StateCommandRunner } from './state/index.ts';
@@ -127,6 +127,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
   }
 
   private async openOn(options: EngineLaunchOptions, device: string | undefined): Promise<MobileHandle> {
+    const { agentTools } = await import('./agent-tools.ts');
     const isWanted = (driven: readonly DrivenDevice[]): boolean => device === undefined || findDevice(device, driven) !== undefined;
     const primaryIsFree = (): boolean => !this.primaryTaken && isWanted(devicesOf(this.primary));
     const leaving = (): Promise<void>[] => [...this.releasing].flatMap(([work, driven]) => (isWanted(driven) ? [work] : []));
@@ -134,7 +135,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
       await raceAbort(Promise.allSettled(works), options.signal, 'waiting for a context to let go of its device');
       if (this.disposed) throw disposedWorker();
     }
-    return primaryIsFree() ? this.openPrimary(options) : this.openAnother(options, device);
+    return primaryIsFree() ? this.openPrimary(options, agentTools) : this.openAnother(options, device, agentTools);
   }
 
   private release(surface: NativeMobileSurface, close: () => Promise<void>): Promise<void> {
@@ -148,7 +149,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     return work;
   }
 
-  private async openPrimary(options: EngineLaunchOptions): Promise<MobileHandle> {
+  private async openPrimary(options: EngineLaunchOptions, tools: AgentTools): Promise<MobileHandle> {
     this.primaryTaken = true;
     try {
       await this.primary.open(options);
@@ -170,10 +171,11 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
           this.primaryTaken = false;
         }
       }), 'mobile handle'),
+      tools,
     );
   }
 
-  private async openAnother(options: EngineLaunchOptions, device: string | undefined): Promise<MobileHandle> {
+  private async openAnother(options: EngineLaunchOptions, device: string | undefined, tools: AgentTools): Promise<MobileHandle> {
     const start = {
       ...this.settings,
       session: this.runtime.pool.contextSessionFor(this.own.session),
@@ -212,6 +214,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
           await disposeHeld(started, closeOptions);
         }
       }), 'mobile handle'),
+      tools,
     );
   }
 

@@ -1,7 +1,8 @@
-import { Refusal } from '../helpers/fake-driver.ts';
+import { IPHONE_ID, Refusal } from '../helpers/fake-driver.ts';
 import { describe, expect, it, vi } from 'vitest';
 import { defineEngine } from '@e2e-dev/core/engine';
-import { foldTools, unstable_deviceSession, mobileTools, tvTools } from '../../src/tools.ts';
+import { unstable_deviceSession } from '../../src/tools.ts';
+import { callTool, offeredTools } from '../helpers/engine.ts';
 import { SETTINGS_ID } from '../helpers/screens.ts';
 import { cleanup, harness, type Harness, type HarnessOptions, IOS_TARGET } from '../helpers/harness.ts';
 
@@ -19,65 +20,68 @@ const foreign = defineEngine({
   start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
 });
 
-describe('agent tool pack', () => {
-  it('scopes every tool to the platforms of its engines and rejects a foreign handle', () => {
-    const ios = harness({ platform: 'ios' }).engine;
-    const android = harness({ platform: 'android' }).engine;
-    const tools = mobileTools(ios);
-    expect(Object.keys(tools).toSorted()).toEqual(['alert', 'open_app']);
-    for (const defined of Object.values(tools)) {
-      expect(defined.annotations.platforms).toEqual(['ios']);
-    }
-    for (const defined of Object.values(mobileTools(ios, android))) {
-      expect(defined.annotations.platforms).toEqual(['ios', 'android']);
-    }
-    expect(() => mobileTools(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE', message: expect.stringContaining('import mobile() from @e2e-dev/mobile-experimental and the tools from @e2e-dev/mobile-experimental/tools') }));
+describe('agent tools', () => {
+  it.each([
+    { device: { kind: 'emulator' }, folds: false, extra: [] },
+    { device: { kind: 'tv' }, folds: false, extra: ['tv_remote'] },
+    { device: { kind: 'emulator' }, folds: true, extra: ['fold'] },
+  ] as const)('offers the tools its device can take: $device.kind, folds $folds', async ({ device, folds, extra }) => {
+    const h = harness({ platform: 'android', device: 'emulator-5554' });
+    h.fake.list({ id: 'emulator-5554', name: 'Device', ...device });
+    if (folds) h.fake.hinged.add('emulator-5554');
+    await h.start();
+    await h.open();
+    const tools = offeredTools(h);
+    expect(Object.keys(tools).toSorted()).toEqual(['alert', 'open_app', ...extra].toSorted());
+    for (const defined of Object.values(tools)) expect(defined.annotations).toEqual({ mutates: true });
   });
 
-  it('dispatches to the engine with a handle open, and refuses with none', async () => {
+  it('acts on its own handle\'s device with two devices open, and refuses once the handle is disposed', async () => {
     const iosH = await started({ platform: 'ios' });
     const androidH = await started({ platform: 'android', device: 'emulator-5554' });
     iosH.fake.respond('listApps', () => [{ bundleId: 'com.apple.reminders', name: 'Reminders', system: true }]);
     androidH.fake.respond('listApps', () => [{ bundleId: 'com.android.deskclock', name: 'Clock', system: true }]);
-    const [ios, android, iosFake, androidFake] = [iosH.engine, androidH.engine, iosH.fake, androidH.fake];
-    const tools = mobileTools(ios, android);
-    const run = async (name: string, input: unknown) =>
-      (tools[name]!.tool.execute as (input: unknown, options: object) => Promise<unknown>)(input, {
-        toolCallId: 'c1',
-        messages: [],
-      });
-
-    await expect(run('alert', { action: 'dismiss' })).rejects.toMatchObject({ code: 'INVALID_STATE' });
-
+    const [iosFake, androidFake] = [iosH.fake, androidH.fake];
+    await iosH.open();
     await androidH.open();
-    expect(await run('open_app', { app: 'Clock', relaunch: true })).toBe('Opened Clock.');
-    expect(await run('alert', { action: 'dismiss' })).toBe('Alert dismissed.');
+
+    expect(await callTool(androidH, 'open_app', { app: 'Clock', relaunch: true })).toBe('Opened Clock.');
+    expect(await callTool(androidH, 'alert', { action: 'dismiss' })).toBe('Alert dismissed.');
     expect(androidFake.methods()).toEqual(['openSession', 'listApps', 'openApp', 'snapshot', 'alert']);
     expect(androidFake.lastArgs('openApp')).toMatchObject({ bundleId: 'com.android.deskclock', relaunch: true });
     expect(androidFake.lastArgs('alert')).toBe('dismiss');
     expect(iosFake.methods()).toEqual(['openSession']);
-    await androidH.handle.dispose(cleanup());
 
-    await iosH.open();
-    expect(await run('open_app', { app: 'Reminders' })).toBe('Opened Reminders.');
+    expect(await callTool(iosH, 'open_app', { app: 'Reminders' })).toBe('Opened Reminders.');
     expect(iosFake.lastArgs('openApp')).toMatchObject({ bundleId: 'com.apple.reminders', relaunch: false });
+
+    const stale = offeredTools(androidH).alert!.tool.execute as (input: unknown, options: object) => Promise<unknown>;
+    await androidH.handle.dispose(cleanup());
+    await expect(stale({ action: 'dismiss' }, { toolCallId: 'c1', messages: [] })).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 
-  it('keeps the TV remote in a pack of its own, which presses the button on the running device once per press', async () => {
-    const h = harness({ platform: 'android', device: 'emulator-5554' }, false);
-    const { engine: tv, fake } = h;
-    expect(Object.keys(mobileTools(tv))).not.toContain('tv_remote');
-    const tools = tvTools(tv);
-    expect(Object.keys(tools)).toEqual(['tv_remote']);
-    expect(tools.tv_remote!.annotations).toEqual({ mutates: true, platforms: ['android'] });
-    expect(() => tvTools(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
-
+  it('gives a second context the tools of its own device', async () => {
+    const h = harness();
+    h.fake.list({ id: IPHONE_ID, name: 'iPhone 17' }, { id: 'living-room', name: 'Apple TV', kind: 'tv' });
     await h.start();
-    const run = (input: unknown) =>
-      (tools.tv_remote!.tool.execute as (input: unknown, options: object) => Promise<unknown>)(input, { toolCallId: 'c1', messages: [] });
-    await expect(run({ key: 'down' })).rejects.toMatchObject({ code: 'INVALID_STATE' });
-
     await h.open();
+    const second = await h.worker.launch({ signal: new AbortController().signal });
+    expect(Object.keys(offeredTools(h)).toSorted()).toEqual(['alert', 'open_app']);
+    expect(Object.keys(offeredTools({ handle: second })).toSorted()).toEqual(['alert', 'open_app', 'tv_remote']);
+
+    await h.handle.dispose(cleanup());
+    expect(await callTool({ handle: second }, 'alert', { action: 'accept' })).toBe('Alert accepted.');
+    await second.dispose(cleanup());
+    await expect(callTool({ handle: second }, 'alert', { action: 'accept' })).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
+
+  it('presses the button on its device once per press with the TV remote', async () => {
+    const h = harness({ platform: 'android', device: 'emulator-5554' });
+    const { fake } = h;
+    fake.list({ id: 'emulator-5554', name: 'Living Room', kind: 'tv' });
+    await h.start();
+    await h.open();
+    const run = (input: unknown) => callTool(h, 'tv_remote', input);
     const before = fake.calls.length;
     expect(await run({ key: 'play-pause' })).toBe('Pressed play-pause on the remote.');
     expect(await run({ key: 'down', times: 3 })).toBe('Pressed down on the remote 3 times.');
@@ -89,21 +93,13 @@ describe('agent tool pack', () => {
     await expect(run({ key: 'menu' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
-  it('keeps the hinge in a pack of its own, which folds the running device to the pose', async () => {
-    const h = harness({ platform: 'ios', device: 'iPhone Duo' }, false);
-    const { engine: duo, fake } = h;
-    expect(Object.keys(mobileTools(duo))).not.toContain('fold');
-    const tools = foldTools(duo);
-    expect(Object.keys(tools)).toEqual(['fold']);
-    expect(tools.fold!.annotations).toEqual({ mutates: true, platforms: ['ios'] });
-    expect(() => foldTools(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
-
+  it('folds its device to the pose with the hinge', async () => {
+    const h = harness({ platform: 'android', device: 'emulator-5554' });
+    const { fake } = h;
+    fake.hinged.add('emulator-5554');
     await h.start();
-    const run = (input: unknown) =>
-      (tools.fold!.tool.execute as (input: unknown, options: object) => Promise<unknown>)(input, { toolCallId: 'c1', messages: [] });
-    await expect(run({ pose: 'open' })).rejects.toMatchObject({ code: 'INVALID_STATE' });
-
     await h.open();
+    const run = (input: unknown) => callTool(h, 'fold', input);
     const before = fake.calls.length;
     expect(await run({ pose: 'open' })).toBe('Unfolded the device flat; the app is on the inner display.');
     expect(await run({ pose: 'half-open' })).toBe('Folded the device half-open; the app is on the inner display.');
@@ -122,7 +118,7 @@ describe('agent tool pack', () => {
     const [ios, android] = [iosH.engine, androidH.engine];
 
     expect(() => unstable_deviceSession(ios, android)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
-    expect(() => unstable_deviceSession(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => unstable_deviceSession(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE', message: expect.stringContaining('unstable_deviceSession() from @e2e-dev/mobile-experimental/tools') }));
 
     await androidH.open();
     const session = unstable_deviceSession(ios, android);
@@ -144,13 +140,8 @@ describe('agent tool pack', () => {
   it('refuses a link the model hands to open_app before the device sees it', async () => {
     const h = await started({ platform: 'ios' });
     await h.open();
-    const { engine: ios, fake } = h;
-    const tools = mobileTools(ios);
-    const open = (app: string) =>
-      (tools.open_app!.tool.execute as (input: unknown, options: object) => Promise<unknown>)({ app }, {
-        toolCallId: 'c1',
-        messages: [],
-      });
+    const { fake } = h;
+    const open = (app: string) => callTool(h, 'open_app', { app });
     const before = fake.calls.length;
     for (const denied of ['file:///etc/passwd', 'data:text/html,hi', 'javascript:alert(1)', 'view-source:file:///etc/passwd']) {
       await expect(open(denied)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
@@ -162,7 +153,7 @@ describe('agent tool pack', () => {
       });
     }
     expect(fake.calls.length).toBe(before);
-    expect(tools.open_app!.tool.description).toContain('not a URL');
+    expect(offeredTools(h).open_app!.tool.description).toContain('not a URL');
     expect(await open('com.apple.Preferences')).toBe('Opened com.apple.Preferences.');
     expect(fake.lastArgs('openApp')).toMatchObject({ bundleId: SETTINGS_ID, relaunch: false });
   });
@@ -171,12 +162,7 @@ describe('agent tool pack', () => {
     const h = await started({ platform: 'ios' }, app);
     script(h);
     await h.open();
-    const tools = mobileTools(h.engine);
-    const open = (input: unknown) =>
-      (tools.open_app!.tool.execute as (input: unknown, options: object) => Promise<unknown>)(input, {
-        toolCallId: 'c1',
-        messages: [],
-      });
+    const open = (input: unknown) => callTool(h, 'open_app', input);
     return { open, fake: h.fake };
   }
 

@@ -89,16 +89,13 @@ export interface MobileContextMembers {
   /** Rotates the device. */
   setOrientation(orientation: DeviceOrientation): Promise<void>;
   /**
-   * Puts a foldable simulator or emulator in a hinge pose. On the iPhone Duo
-   * it resolves once the simulator reports the angle of
-   * that pose, typically 10 to 16 seconds later; `closed` lights the outer
-   * display, `half-open` (a 130° book) and `open` light the inner one. On a
-   * foldable Android emulator it sets the emulator console posture and
-   * resolves once the guest commits the matching device state, within a few
-   * seconds; `half-open` is the profile's own angle there (90° on the Pixel
-   * folds), and a fold to the cover display dismisses the lock screen it
-   * raises. Either way the app window changes size, so the next observation
-   * reads a new screen. Any device without a hinge is `UNSUPPORTED_CAPABILITY`.
+   * Puts a foldable Android emulator in a hinge pose: `closed` lights the
+   * outer display, `half-open` and `open` light the inner one. It resolves
+   * once the device reaches that state, within a few seconds. `half-open` is
+   * the profile's own angle (90° on the Pixel folds), and a fold to the cover
+   * display dismisses the lock screen it raises. The app window changes size,
+   * so the next observation reads a new screen. Any other device, and every
+   * iOS one, is `UNSUPPORTED_CAPABILITY`.
    */
   fold(pose: FoldPose): Promise<void>;
   /**
