@@ -183,6 +183,16 @@ function openingPrompt(
   ];
 }
 
+function endMismatchNotice(prefix: ReplayedPrefix, verifyOnly: boolean): string {
+  if (prefix.replayedActions.length === prefix.totalActions) {
+    return 'Every recorded action ran, but the screen does not show the recorded end state. Check whether the step took effect.';
+  }
+  if (verifyOnly) {
+    return 'Replay stopped before another action because the outcome was already visible or an alert appeared. Do not assume the remaining actions ran.';
+  }
+  return 'Replay stopped before the next action because an alert appeared that the recording does not expect. The remaining recorded actions did not run.';
+}
+
 function formatReplayedPrefix(prefix: ReplayedPrefix, verifyOnly: boolean): string {
   const lines = prefix.replayedActions.map((summary, index) => `${index + 1}. ${summary}`);
   const resume = lines.length === 0
@@ -191,13 +201,7 @@ function formatReplayedPrefix(prefix: ReplayedPrefix, verifyOnly: boolean): stri
   return [
     ...(lines.length === 0 ? [] : ['Cached replay already performed these recorded actions for this step:', ...lines]),
     `Replay stopped (${prefix.stopReason}) after ${prefix.replayedActions.length} of ${prefix.totalActions} recorded actions.`,
-    ...(prefix.stopReason === 'end-mismatch'
-      ? [
-          prefix.replayedActions.length < prefix.totalActions
-            ? 'Replay stopped before another action because the outcome was already visible or an alert appeared. Do not assume the remaining actions ran.'
-            : 'Every recorded action ran, but the screen does not show the recorded end state. Check whether the step took effect.',
-        ]
-      : []),
+    ...(prefix.stopReason === 'end-mismatch' ? [endMismatchNotice(prefix, verifyOnly)] : []),
     ...(prefix.uncertainAction === undefined
       ? []
       : [
