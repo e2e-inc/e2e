@@ -41,6 +41,7 @@ import {
   type ViewportSize,
 } from '@e2e-dev/core/engine';
 import type { AppOpenOptions } from '@e2e-dev/core';
+import type { Session } from '@e2e-dev/dom/cdp';
 import type { BrowserMembers } from '../browser.ts';
 import { BROWSER_TITLES, type BrowserName } from '../browser-connection.ts';
 import type { ClockCall } from '../clock.ts';
@@ -68,7 +69,6 @@ import { RequestTrackerHub } from '../request-tracker.ts';
 import { createChromiumBrowser } from './browser.ts';
 import { captureScreenshot } from './capture.ts';
 import { HeldInput } from './cdp/input.ts';
-import type { Session } from './cdp/connection.ts';
 import { CdpDownloadManager, downloadCancelSignal } from './downloads.ts';
 import { isDisconnectedError, isNavigationRaceError, isTabClosedError, translateCdpError, translateReadError } from './errors.ts';
 import type { LaunchedChromium } from './launch.ts';
@@ -84,6 +84,7 @@ import { releaseTarget, TargetRouter } from './targets.ts';
 import { UploadStaging } from './uploads.ts';
 import { VideoRecorder } from './video.ts';
 import { ChromiumConnection } from './shared-browser.ts';
+import { WEB_SURFACE, WEB_SURFACE_INSTANCE } from './surface-symbol.ts';
 import type { ChromiumPersistentBinding, ChromiumWorker } from './worker.ts';
 
 const OPEN_CLEANUP_MS = 30_000;
@@ -185,8 +186,6 @@ interface AttemptRecording {
   abandon(signal: AbortSignal): Promise<void>;
 }
 
-export const WEB_SURFACE = Symbol.for('e2e.web.surface');
-
 function providerRecording(video: ProviderVideo): AttemptRecording {
   return {
     arm: (_session, signal) => video.arm(signal),
@@ -277,6 +276,7 @@ export class ChromiumTabTarget {
 }
 
 export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
+  readonly [WEB_SURFACE_INSTANCE] = true;
   readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
   readonly domClasses = true;

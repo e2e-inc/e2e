@@ -7,7 +7,7 @@ import type { MobileRuntime } from './worker.ts';
 function requireRuntime(engine: Engine): MobileRuntime {
   const runtime = runtimeOf(engine);
   if (runtime === undefined) {
-    throw new EngineError('INVALID_STATE', 'unstable_deviceSession() needs handles returned by mobile()', {
+    throw new EngineError('INVALID_STATE', 'unstable_deviceSession() of @e2e-dev/mobile needs the engines its own mobile() returns; import mobile() from @e2e-dev/mobile and unstable_deviceSession() from @e2e-dev/mobile/tools', {
       retryable: false,
     });
   }
