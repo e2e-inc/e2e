@@ -51,7 +51,10 @@ function inTotalledRow(id: string, { nodes, parents }: SemanticAgentObservation,
   if (row === undefined) return false;
   const label = collapseText(rowTitle(row) ?? ownLabel(row) ?? '');
   if (!TOTALLED_CONTAINER_KEY.test(label) || !parts.some((part) => collapseText(part) === label)) return false;
-  return row.role !== 'article' || !BARE_COUNT.test(label);
+  if (row.role === 'article' && BARE_COUNT.test(label)) return false;
+  const name = collapseText(ownLabel(row) ?? '');
+  const named = !name.includes(label) && parts.some((part) => collapseText(part) === name);
+  return !named || [...nodes.values()].some((node) => node !== row && node.role === row.role && collapseText(ownLabel(node) ?? '') === name);
 }
 
 export interface Resolved {
@@ -233,7 +236,12 @@ export class ObservationFeed {
     const rawWithin = placement?.within;
     const parts = rawWithin === undefined ? [] : withinParts(rawWithin);
     const totalled = inTotalledRow(stale.ref.id, previous, parts);
-    const within = totalled || parts.some((part) => POSITIONAL_CONTAINER_KEY.test(part)) ? undefined : rawWithin;
+    const scope = placement?.idScope;
+    const rowTestId = scope === 'ambiguous' ? undefined : scope?.withinTestId;
+    const replaysTotalled =
+      totalled && this.accounting.replayingTrace && (rowTestId !== undefined || (base.testId !== undefined && wasUniqueGlobal));
+    const positional = (totalled && !replaysTotalled) || parts.some((part) => POSITIONAL_CONTAINER_KEY.test(part));
+    const within = positional ? undefined : rawWithin;
     const scopedBase: TraceTargetDescriptor = within === undefined ? base : { ...base, within };
     const wasUniqueScoped =
       within !== undefined &&
@@ -250,7 +258,6 @@ export class ObservationFeed {
     this.publish(observation);
     if (observation.kind === 'pixels') return undefined;
     if (this.accounting.replayingTrace) {
-      const scope = placement?.idScope;
       if (!this.traceEligible || observation.path !== previous.path || scope === 'ambiguous') return undefined;
       const target = recordingTarget(scopedBase, scope, this.runtime);
       if (!target || (scope?.within !== undefined && !target.within)) return undefined;
@@ -258,6 +265,10 @@ export class ObservationFeed {
       const retry = original?.actionLabelPattern ? identity : target;
       const match = relocateDescriptor(retry, observation.nodes);
       if (match.kind !== 'found' || matchedTierRank(retry, observation.nodes) !== 0) return undefined;
+      if (replaysTotalled && rowTestId === undefined) {
+        const sole = relocateDescriptor(allowGlobalStrict && base.testId !== undefined ? { testId: base.testId } : base, observation.nodes);
+        if (sole.kind !== 'found' || sole.id !== match.id) return undefined;
+      }
       const node = observation.nodes.get(match.id);
       return node && { node, observation };
     }

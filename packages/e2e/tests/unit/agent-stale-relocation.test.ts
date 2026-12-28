@@ -224,7 +224,7 @@ describe('agent action on a stale node', () => {
     expect(result.performedIds).toEqual([result.tappedId]);
   });
 
-  it.each([['Row 1 of 2', 'Row 2 of 2'], ['1', '2']])('stops if the only visible button changes testId in row %s', async (before, after) => {
+  it.each([['Row 1 of 2', 'Row 2 of 2'], ['Row 1 of 2', 'Row 1 of 2'], ['1', '2']])('stops if the only visible button changes testId from row %s to row %s', async (before, after) => {
     const result = await runStaleTap({
       observe: (gen, performs) => performs === 0
         ? [listRow(gen, 'alpha', before, { testId: 'item-alpha' })]
@@ -489,6 +489,45 @@ describe('agent action on a stale node', () => {
       });
       expect(result.failure).toBeUndefined();
       expect(result.performedIds).toEqual([result.tappedId, `btn-alpha-${result.counts.observe}`]);
+    });
+
+    describe('a numbered row whose button sits in a named group', () => {
+      const groupName = 'Actions';
+      const firstCount = 'Row 1 of 2';
+      const secondCount = 'Row 2 of 2';
+      const groupedRow = (gen: number, key: string, count: string, name?: string): SemanticNode => {
+        const row = holder(gen, key, 'listitem', count, name);
+        const [label, button] = row.children!;
+        return {
+          ...row,
+          children: [label!, { ref: { id: `actions-${key}-${gen}`, revision: '' }, role: 'group', name: groupName, children: [button!] }],
+        };
+      };
+
+      it('retries when the row has its own name', async () => {
+        const result = await runStaleTap({
+          observe: (gen) => [groupedRow(gen, 'alpha', firstCount, 'Order Alpha'), groupedRow(gen, 'beta', secondCount, 'Order Beta')],
+          targetId: (gen) => `btn-alpha-${gen}`,
+        });
+        expect(result.failure).toBeUndefined();
+        expect(result.performedIds).toEqual([result.tappedId, `btn-alpha-${result.counts.observe}`]);
+      });
+
+      it.each([
+        { kind: 'its own name', alpha: () => 'Order Alpha', beta: () => 'Order Beta' },
+        { kind: 'a name every row has', alpha: () => 'Order', beta: () => 'Order' },
+        { kind: 'a name read from its content', alpha: (count: string) => `${count} ${buttonName}`, beta: (count: string) => `${count} ${buttonName}` },
+        { kind: 'no name', alpha: () => undefined, beta: () => undefined },
+      ])('never taps the row that took its place when the row has $kind', async ({ alpha, beta }) => {
+        const result = await runStaleTap({
+          observe: (gen, performs) => performs === 0
+            ? [groupedRow(gen, 'alpha', firstCount, alpha(firstCount)), groupedRow(gen, 'beta', secondCount, beta(secondCount))]
+            : [groupedRow(gen, 'beta', firstCount, beta(firstCount)), groupedRow(gen, 'alpha', secondCount, alpha(secondCount))],
+          targetId: (gen) => `btn-alpha-${gen}`,
+        });
+        expect(result.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+        expect(result.performedIds).toEqual([result.tappedId]);
+      });
     });
 
     it.each(['article', 'group', 'region'])('follows a reordered %s card by its count', async (role) => {

@@ -8,7 +8,7 @@ import { instructionDigest, paramsDigest } from '@e2e-dev/core/lib/cache/identit
 import { recordedProvenance } from '@e2e-dev/core/lib/cache/recorder';
 import { StoredRecordings } from '@e2e-dev/core/lib/cache/rekeyed';
 import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
-import { buildTraceEntry, TRACE_SCHEMA_VERSION, MAX_TRACE_DESCRIPTOR_CHARS, type ActionTrace, type DerivedReason, type TraceEntry } from '@e2e-dev/core/lib/cache/trace';
+import { buildTraceEntry, TRACE_SCHEMA_VERSION, MAX_TRACE_DESCRIPTOR_CHARS, type ActionTrace, type DerivedReason, type TraceEntry, type TraceTargetDescriptor } from '@e2e-dev/core/lib/cache/trace';
 import { failedStepOutcome, recordedVerdictOf, StepTraceSession, type StepCacheHost, type StepCacheOptions } from '@e2e-dev/core/lib/agent/step-cache';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import type { ExecutorActions, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
@@ -1071,6 +1071,107 @@ describe('StepTraceSession', () => {
     const [step] = await Promise.allSettled([fixtures.agent.act(counter ? 'check out' : 'allow voice notes')]);
     expect(step).toMatchObject(succeeds ? { status: 'fulfilled' } : { status: 'rejected', reason: { code: 'REPLAY_STALE' } });
     expect(taps).toEqual(succeeds ? ['old', 'new'] : ['old']);
+  });
+
+  describe('a stale tap in a row numbered with a total', () => {
+    const firstRow = 'Row 1 of 2';
+    const secondRow = 'Row 2 of 2';
+    const sharedId = 'open';
+    interface RowItem { readonly key: string; readonly name: string; readonly testId?: string; readonly rowTestId?: string }
+
+    async function replayStaleTap(before: readonly RowItem[], after: readonly RowItem[], target: TraceTargetDescriptor) {
+      const location = 'https://fixture.test/orders';
+      const taps: string[] = [];
+      const screen = (items: readonly RowItem[]): SemanticNode[] => items.map((item, index) => ({
+        ref: { id: `row-${item.key}-${taps.length}`, revision: '' },
+        role: 'listitem',
+        ...(item.rowTestId === undefined ? {} : { testId: item.rowTestId }),
+        children: [
+          { ref: { id: `label-${item.key}-${taps.length}`, revision: '' }, role: 'text', text: index === 0 ? firstRow : secondRow },
+          {
+            ref: { id: `${item.key}-${taps.length}`, revision: '' },
+            role: 'button',
+            name: item.name,
+            ...(item.testId === undefined ? {} : { testId: item.testId }),
+          },
+        ],
+      }));
+      const engine = defineEngine({
+        name: 'fake', version: '1', platform: 'custom', appIdentity: () => 'fake',
+        start: startWith({
+          actions: { kinds: LOCATOR_ACTION_KINDS },
+          observe: async () => engineSnapshot(taps.length === 2 ? [savedMarker] : screen(taps.length ? after : before), { location }),
+          perform: async (ref) => {
+            taps.push(ref.id);
+            if (taps.length === 1) throw new EngineError('NODE_STALE', 'remounted', { retryable: true });
+          },
+        }),
+      });
+      const context = entryContext({ startPath: location, actions: [{ name: 'tap', summary: 'tap', target: { role: 'button', ...target } }] });
+      const { fixtures } = await attemptFixtures(engine, {
+        cache: { ...context, mode: 'read-only', strict: { advice: 're-record', recordAdvice: 'record' } },
+        config: { agents: { default: { executor: { name: 'test', async runStep() { throw new Error('unexpected hand-off'); } } } } },
+      });
+      const [step] = await Promise.allSettled([fixtures.agent.act('open the order')]);
+      return { step, taps };
+    }
+
+    const uniqueIds: readonly RowItem[] = [{ key: 'alpha', name: 'Open', testId: 'open-alpha' }, { key: 'beta', name: 'Open', testId: 'open-beta' }];
+    const rowIds: readonly RowItem[] = [
+      { key: 'alpha', name: 'Open', testId: sharedId, rowTestId: 'order-alpha' },
+      { key: 'beta', name: 'Open', testId: sharedId, rowTestId: 'order-beta' },
+    ];
+    const sharedIds: readonly RowItem[] = [{ key: 'alpha', name: 'Open', testId: sharedId }, { key: 'beta', name: 'Open', testId: sharedId }];
+    const namedButtons: readonly RowItem[] = [{ key: 'alpha', name: 'Save', testId: sharedId }, { key: 'beta', name: 'Cancel', testId: sharedId }];
+    const countedButtons: readonly RowItem[] = [{ key: 'alpha', name: 'Open (3)', testId: sharedId }, { key: 'beta', name: 'Open (4)', testId: sharedId }];
+    const uniqueTarget: TraceTargetDescriptor = { testId: 'open-alpha', actionLabel: 'Open', within: firstRow };
+    const rowTarget: TraceTargetDescriptor = { testId: sharedId, actionLabel: 'Open', within: firstRow, withinTestId: 'order-alpha' };
+    const sharedTarget: TraceTargetDescriptor = { testId: sharedId, actionLabel: 'Open', within: firstRow };
+    const namedTarget: TraceTargetDescriptor = { testId: sharedId, actionLabel: 'Save', within: firstRow };
+    const countedTarget: TraceTargetDescriptor = { testId: sharedId, actionLabelPattern: 'Open ({integer})', within: firstRow };
+
+    it.each([
+      { identity: 'its own test ID', items: uniqueIds, target: uniqueTarget },
+      { identity: "the row's test ID", items: rowIds, target: rowTarget },
+      { identity: 'a shared test ID and its own name', items: namedButtons, target: namedTarget },
+    ])('retries an unchanged button known by $identity', async ({ items, target }) => {
+      const { step, taps } = await replayStaleTap(items, items, target);
+      expect(step).toMatchObject({ status: 'fulfilled' });
+      expect(taps).toEqual(['alpha-0', 'alpha-1']);
+    });
+
+    it('retries a button with its own test ID when only its count changed', async () => {
+      const target: TraceTargetDescriptor = { testId: 'open-alpha', actionLabelPattern: 'Open ({integer})', within: firstRow };
+      const counted = (count: number): readonly RowItem[] => [{ key: 'alpha', name: `Open (${String(count)})`, testId: 'open-alpha' }, uniqueIds[1]!];
+      const { step, taps } = await replayStaleTap(counted(3), counted(5), target);
+      expect(step).toMatchObject({ status: 'fulfilled' });
+      expect(taps).toEqual(['alpha-0', 'alpha-1']);
+    });
+
+    it.each([
+      { identity: 'its own test ID', items: uniqueIds, target: uniqueTarget },
+      { identity: "the row's test ID", items: rowIds, target: rowTarget },
+      { identity: 'only a shared test ID', items: sharedIds, target: sharedTarget },
+      { identity: 'a shared test ID and its own name', items: namedButtons, target: namedTarget },
+      { identity: 'a shared test ID and a count', items: countedButtons, target: countedTarget },
+    ])('never taps the row that took the place of a button known by $identity', async ({ items, target }) => {
+      const { step, taps } = await replayStaleTap(items, items.toReversed(), target);
+      expect(step).toMatchObject({ status: 'rejected', reason: { code: 'REPLAY_STALE' } });
+      expect(taps).toEqual(['alpha-0']);
+    });
+
+    it('stops when the row is gone and its lookalike moved into its place', async () => {
+      const { step, taps } = await replayStaleTap(sharedIds, sharedIds.slice(1), sharedTarget);
+      expect(step).toMatchObject({ status: 'rejected', reason: { code: 'REPLAY_STALE' } });
+      expect(taps).toEqual(['alpha-0']);
+    });
+
+    it('stops when the name that told a shared test ID apart is no longer unique', async () => {
+      const after: readonly RowItem[] = [{ key: 'beta', name: 'Save', testId: sharedId }, { key: 'alpha', name: 'Save', testId: sharedId }];
+      const { step, taps } = await replayStaleTap(namedButtons, after, namedTarget);
+      expect(step).toMatchObject({ status: 'rejected', reason: { code: 'REPLAY_STALE' } });
+      expect(taps).toEqual(['alpha-0']);
+    });
   });
 
   describe('replay on an engine', () => {
