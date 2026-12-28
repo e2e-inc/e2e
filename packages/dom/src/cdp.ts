@@ -1,0 +1,2 @@
+export { KEY_LAYOUT, MAC_EDITING_COMMANDS } from './cdp/keys.ts';
+export type { KeyDescription } from './cdp/keys.ts';
