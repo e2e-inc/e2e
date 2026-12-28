@@ -76,6 +76,8 @@ describe('withoutSentenceStop', () => {
     ['a sentence the goal gives after a colon', 'Type the following sentence exactly: Your order has shipped.', undefined, 'Your order has shipped.'],
     ['a value after a full-width colon, which takes no space', '在备注中输入：Done.', undefined, 'Done.'],
     ['a value after a numbered label with a full-width colon', '在备注1：Done.', undefined, 'Done.'],
+    ['a number after a full-width colon', '在备注中输入：42.', undefined, '42.'],
+    ['a full-width time the goal gives after a colon', 'Type exactly: 10：30.', undefined, '10：30.'],
     ['a domain the goal asks to end with a dot', 'Set the domain to example.com. Keep the trailing dot.', undefined, 'example.com.'],
     ['the word period when the goal asks to keep the period', 'Set the answer to period. Keep the period.', undefined, 'period.'],
     ['a value the goal does not spell out', 'Reply with a short greeting.', undefined, 'Hello there.'],
