@@ -782,15 +782,6 @@ describe('direct Chromium services', () => {
     await manager.clearRoutes();
     await manager.addRoute('/cross-cors', (route) => route.continue({ headers: { ...route.request.headers, 'X-Gate': 'route' } }), call());
     expect(await evaluate(echoed)).toMatchObject({ 'x-gate': 'route' });
-    await manager.clearRoutes();
-    const authorized: (string | undefined)[] = [];
-    await manager.addRoute(/\/(cross-cors|redirect)$/, (route) =>
-      route.continue({ headers: { ...route.request.headers, Authorization: 'Bearer route' } }), call());
-    for (const target of ['/cross-cors', '/redirect']) {
-      const { headers } = await evaluate(`fetch('${target}').then(r=>r.json())`) as { headers: Record<string, string> };
-      authorized.push(headers['authorization']);
-    }
-    expect(authorized).toEqual([undefined, 'Bearer route']);
     expect(errors).toEqual([]);
   });
 

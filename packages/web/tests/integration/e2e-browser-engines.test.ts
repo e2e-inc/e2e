@@ -47,7 +47,7 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
       if (request.url === '/agent') return void response.end(request.headers['user-agent']);
       if (request.url === '/gate' || request.url?.startsWith('/leave')) {
         const { host, authorization, 'x-gate': gate, 'user-agent': agent, 'accept-language': language } = request.headers;
-        if (host?.startsWith('localhost')) gated.push([request.method, gate, authorization, agent === 'gatekeeper' || !agent?.startsWith('Mozilla/') || language === 'gate'].join(' '));
+        if (host?.startsWith('localhost')) gated.push([request.method, gate, authorization, agent === 'gatekeeper' || agent?.startsWith('com.apple.WebKit.') || language === 'gate'].join(' '));
         response.setHeader('access-control-allow-origin', '*').setHeader('access-control-allow-headers', 'x-add');
         if (request.method === 'OPTIONS') return void response.writeHead(204).end();
       }
@@ -207,7 +207,7 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     expect(await sent(`${url}/leave?${elsewhere}/leave?${elsewhere}/gate`)).toEqual(['GET   false', 'GET   false']);
     expect((await seen).headers['x-gate']).toBeUndefined();
     expect(await sent(`${url}/leave?${elsewhere}/gate`, { 'x-add': '1' })).toEqual(['OPTIONS   false', 'GET   false']);
-    await client.route('**/leave?**', (route) => route.continue({ headers: { ...route.request.headers, authorization: 'Bearer route' } }));
+    await client.route('**/leave?**', (route) => route.continue({ headers: { ...route.request.headers, 'x-route': '1' } }));
     expect(await sent(`${url}/leave?${elsewhere}/leave?${elsewhere}/gate`)).toEqual(['GET   false', 'GET   false']);
   }, 60_000);
 

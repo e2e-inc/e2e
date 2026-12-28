@@ -63,8 +63,6 @@ interface InFlight {
 }
 
 interface RedirectHeaders {
-  readonly origin: string;
-  readonly leftOrigin?: boolean;
   readonly dropOnGet: readonly string[];
   readonly headers: HeadersMap;
   readonly beneathConfigured: HeadersMap | undefined;
@@ -369,7 +367,7 @@ const BODY_HEADERS = ['content-type', 'content-encoding', 'content-language', 'c
 function withoutConfigured(carried: HeadersMap, configured: HeadersMap, beneath: HeadersMap): HeadersMap {
   const headers = { ...carried };
   for (const name of Object.keys(configured)) {
-    const own = beneath[name];
+    const own = name === 'authorization' ? undefined : beneath[name];
     if (own === undefined) delete headers[name];
     else headers[name] = own;
   }
@@ -382,7 +380,6 @@ function redirectHeaders(request: WebRequest, carried: HeadersMap, replay: Redir
   if (request.method === 'GET') {
     for (const name of replay.dropOnGet) delete headers[name];
   }
-  if (replay.leftOrigin) delete headers['authorization'];
   return headers;
 }
 
@@ -845,10 +842,9 @@ export class CdpNetworkManager {
   ): HeadersMap | undefined {
     const configured = this.configured(request.url);
     if (known === undefined && configured === undefined) return undefined;
-    const { origin } = new URL(request.url);
-    const replay: RedirectHeaders = known === undefined
-      ? { origin, dropOnGet: request.method === 'GET' ? [] : BODY_HEADERS, headers: {}, beneathConfigured: undefined, replace: false }
-      : { ...known, origin, leftOrigin: known.leftOrigin === true || known.origin !== origin };
+    const replay: RedirectHeaders = known ?? {
+      dropOnGet: request.method === 'GET' ? [] : BODY_HEADERS, headers: {}, beneathConfigured: undefined, replace: false,
+    };
     const carried = replay.beneathConfigured === undefined
       ? request.headers
       : withoutConfigured(request.headers, this.headers ?? {}, replay.beneathConfigured);
@@ -1004,7 +1000,7 @@ export class CdpNetworkManager {
         const dropOnGet = (changes.method ?? request.method) === 'GET' ? [] : BODY_HEADERS.filter((name) =>
           overrides[name] === undefined || overrides[name] === request.headers[name]);
         state.redirects.set(networkId, {
-          origin: new URL(changes.url ?? request.url).origin, dropOnGet, headers: overrides,
+          dropOnGet, headers: overrides,
           beneathConfigured: configured && lowercaseNames(event.request.headers),
           replace: given !== undefined, browserAuthorization: passedThrough,
         });
