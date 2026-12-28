@@ -792,6 +792,12 @@ fn hidden(elements: &[Element], at: usize, end: usize) -> (bool, bool) {
     outside
 }
 
+/// Where the secure fields are that a read of everything has and `shown` lacks.
+pub fn secure_left_out(shown: &[Element], everything: &[Element]) -> Vec<Rect> {
+    let is_shown = |field: &Element| shown.iter().any(|other| other.is_secure() && other.address == field.address && other.frame == field.frame);
+    everything.iter().filter(|field| field.is_secure() && !field.frame.is_empty() && !is_shown(field)).map(|field| field.frame).collect()
+}
+
 /// Turns the frames of the home screen's process into the interface's, as an app's are.
 pub fn face_user(elements: &mut [Element], orientation: Orientation, upright: ViewportSize) {
     if orientation != Orientation::Portrait {
@@ -876,7 +882,7 @@ mod tests {
     use super::*;
 
     const SCREEN: ViewportSize = ViewportSize { width: 390.0, height: 844.0 };
-    const ALL: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None };
+    const ALL: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None, for_screenshot: None };
 
     fn el(depth: u32, kind: u16, label: &str, frame: [f64; 4]) -> Element {
         let [x, y, width, height] = frame;
@@ -1329,6 +1335,17 @@ mod tests {
         // The user dragged it to a height at which the screen behind it can be used.
         modals.note(front, &screen(&[&root, &page]));
         assert_eq!(left(&modals, front), ["root", "page", "closing"]);
+    }
+
+    /// An alert over a login screen, which shows the password field dimmed.
+    #[test]
+    fn a_password_field_behind_a_modal_screen_is_still_found() {
+        let secure = |address: &str, y: f64, height: f64| Element { address: address.into(), ..el(2, SECURE_TEXT_FIELD, "", [20.0, y, 300.0, height]) };
+        let (behind, front) = (secure("behind", 80.0, 44.0), secure("front", 400.0, 44.0));
+        let plain = el(2, TEXT_FIELD, "", [20.0, 200.0, 300.0, 44.0]);
+        let everything = [app(), vec![behind.clone(), secure("empty", 80.0, 0.0), front.clone(), plain]].concat();
+        assert_eq!(secure_left_out(&[app(), vec![front.clone()]].concat(), &everything), [behind.frame]);
+        assert_eq!(secure_left_out(&[app(), vec![behind, secure("front", 410.0, 44.0)]].concat(), &everything), [front.frame], "it moved in between");
     }
 
     /// UIKit gives the address of a view that is gone to the next one, and that one need not be modal.

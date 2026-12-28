@@ -197,6 +197,13 @@ impl Accessibility {
         Ok(Some(whole))
     }
 
+    /// The whole tree, with what is behind a modal screen.
+    pub fn everything(&self, app: &App, call: &Call) -> Outcome<Option<Elements>> {
+        let all = Extent { max_children: MAX_CHILDREN, behind_modals: true };
+        let Some(elements) = self.tree(&app.element, all, call)? else { return Ok(None) };
+        self.whole(app, elements, all, call).map(Some)
+    }
+
     fn whole(&self, app: &App, elements: Elements, extent: Extent, call: &Call) -> Outcome<Elements> {
         if elements.list.iter().any(is_remote) { self.with_remote(&app.element, elements, extent, 0, call) } else { Ok(elements) }
     }

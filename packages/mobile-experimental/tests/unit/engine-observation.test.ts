@@ -314,6 +314,26 @@ describe('observation', () => {
     await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('withheld') });
   });
 
+  it('asks for the secure fields behind a modal screen with every screenshot, and masks them', async () => {
+    const h = harness();
+    shoot(h, encodePng({ width: 390, height: 844, channels: 3, pixels: new Uint8Array(390 * 844 * 3).fill(255) }));
+    await openHandle(h);
+    h.fake.respond('snapshot', (params) => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: SETTINGS_NODES.slice(0, 1),
+      ...(params.forScreenshot === true ? { hiddenSecure: [{ x: 20, y: 80, width: 300, height: 44 }] } : {}),
+    }));
+
+    const seen = await h.handle.observe!({ pixels: true }, operation());
+    const shot = new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer());
+
+    expect(seen.maskedRegionCount).toBe(1);
+    for (const image of [decodePng(seen.pixels!.data), decodePng(shot)]) {
+      expect(pixelAt(image, 100, 100)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 100, 300)).toEqual([255, 255, 255]);
+    }
+  });
+
   it('masks a secure field on a screenshot that came back turned 90 degrees from the screen', async () => {
     const h = harness();
     shoot(h, encodePng({ width: 130, height: 282, channels: 3, pixels: new Uint8Array(130 * 282 * 3).fill(200) }));

@@ -375,9 +375,9 @@ export function samePlace(entry: NodeBinding, index: readonly ProjectedNode[]): 
   return found !== undefined && sameRect(found.node.rect, entry.node.rect) ? found : undefined;
 }
 
-export function secureBounds({ index, read }: Screen): readonly Rect[] | undefined {
+export function secureBounds({ index, read, capture }: Screen): readonly Rect[] | undefined {
   if (!read.complete) return undefined;
-  const bounds: Rect[] = [];
+  const bounds: Rect[] = [...(capture.raw.hiddenSecure ?? [])];
   for (const { node } of index) {
     if (node.states?.secure !== true) continue;
     if (node.rect === undefined) return undefined;
