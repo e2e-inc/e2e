@@ -72,7 +72,7 @@ import type { Session } from './cdp/connection.ts';
 import { CdpDownloadManager, downloadCancelSignal } from './downloads.ts';
 import { isDisconnectedError, isNavigationRaceError, isTabClosedError, translateCdpError, translateReadError } from './errors.ts';
 import type { LaunchedChromium } from './launch.ts';
-import { locate } from './locate.ts';
+import { locate, type Located } from './locate.ts';
 import { CdpNetworkManager } from './network.ts';
 import { CdpPage, clockScript, NavigationError, userAgentOverride, type ChildSessionInfo } from './page.ts';
 import { chromiumScreenHooks } from './page-members.ts';
@@ -1687,13 +1687,22 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       this.readingTab(current, (tab) => measureCdpViewportIntersection(tab.page, ref, tab.refs, current)), translateCdpError, 'full');
   }
 
-  locate(expression: LocatorExpression, operation: EngineCall): Promise<readonly SemanticNode[]> {
+  async locate(expression: LocatorExpression, operation: EngineCall): Promise<readonly SemanticNode[]> {
+    return (await this.located(expression, operation, false)).nodes;
+  }
+
+  async count(expression: LocatorExpression, operation: EngineCall): Promise<number> {
+    const located = await this.located(expression, operation, true);
+    return located.count ?? located.nodes.length;
+  }
+
+  private located(expression: LocatorExpression, operation: EngineCall, count: boolean): Promise<Located> {
     return this.guard(operation, 'locate', (current) => this.readingTab(current, async (tab) => {
       const located = await locate(tab.page, expression, {
-        registry: tab.refs, settings: this.readSettings(), deadline: Date.now() + current.timeoutMs, signal: current.signal,
+        registry: tab.refs, settings: this.readSettings(), deadline: Date.now() + current.timeoutMs, signal: current.signal, count,
       });
       tab.check();
-      return located.nodes;
+      return located;
     }), translateReadError, 'full');
   }
 

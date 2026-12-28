@@ -688,6 +688,7 @@ export interface Walk {
   readonly watch?: number;
   readonly scopeChains?: readonly (readonly string[])[];
   readonly keepWithin?: readonly ScopedKeep[];
+  readonly lean?: boolean;
   readonly deadline: number;
   readonly signal: AbortSignal;
 }
@@ -756,7 +757,7 @@ async function readFrame(walk: Walk, frameId: string, depth: number, budget: num
   const { page, registry, settings } = walk;
   const mode: ReadRequest['mode'] = walk.mode === 'tree'
     ? { kind: 'tree', maxNodes: budget, idSeed: registry.reserveIds(budget), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT }
-    : { kind: 'all', maxNodes: budget, idSeed: registry.reserveIds(budget), ...(filter === undefined ? {} : { filter }) };
+    : { kind: 'all', maxNodes: budget, idSeed: registry.reserveIds(budget), ...(filter === undefined ? {} : { filter }), ...(walk.lean === true ? { lean: true } : {}) };
   const until = depth === 0 ? walk.deadline : Math.min(walk.deadline, Date.now() + FRAME_READ_TIMEOUT_MS);
   const read = await withinBudget(
     readDocument(page, frameId, settings, {

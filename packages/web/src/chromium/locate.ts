@@ -7,6 +7,7 @@ import {
   type LocatorExpression,
   type QueryKind,
   type SemanticNode,
+  type SemanticQuery,
   type TextPattern,
 } from '@e2e-dev/core/engine';
 import type { AllCandidateFilter } from '@e2e-dev/dom';
@@ -108,15 +109,23 @@ function isMarkupSelector(selector: string): boolean {
   return !selector.includes(':') && !selector.includes('>>') && !/^\s*(?:\*?[a-z][a-z-]*=|["'/(]|\.(?:\.|\/|\s*$))/i.test(selector);
 }
 
+function isMarkupQuery(query: SemanticQuery): boolean {
+  return MARKUP_QUERY_KINDS.has(query.kind) && query.visible !== true;
+}
+
 function readsOnlyMarkup(expression: LocatorExpression): boolean {
   return allParts(expression).every((part) => {
-    if (part.kind === 'query') return MARKUP_QUERY_KINDS.has(part.query.kind) && part.query.visible !== true;
+    if (part.kind === 'query') return isMarkupQuery(part.query);
     if (part.kind === 'custom') {
       const node = webNode(part);
       return node.kind === 'selector' && isMarkupSelector(node.selector);
     }
     return true;
   });
+}
+
+function readsNoNodeFields(expression: LocatorExpression): boolean {
+  return allParts(expression).every((part) => part.kind !== 'query' || isMarkupQuery(part.query));
 }
 
 function hasFrame(expression: LocatorExpression): boolean {
@@ -544,6 +553,7 @@ function compileTestIdMatcher(pattern: TextPattern): (raw: string) => boolean {
 
 export interface Located {
   readonly nodes: readonly SemanticNode[];
+  readonly count?: number;
   readonly screen?: EngineSnapshot;
   readonly homes?: readonly (RefHome | undefined)[];
 }
@@ -554,6 +564,7 @@ export interface LocateOptions {
   readonly deadline: number;
   readonly signal: AbortSignal;
   readonly store?: boolean;
+  readonly count?: boolean;
 }
 
 export async function locate(page: CdpPage, requested: LocatorExpression, options: LocateOptions): Promise<Located> {
@@ -582,7 +593,10 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
   const frameSelectors = framed && steps === undefined ? new Set<string>() : undefined;
   const listed = narrowPlan === undefined ? selectorsOf(expression, new Set(), frameSelectors) : new Set([narrowPlan.selector]);
   const selectors = steps === undefined ? [...listed] : [];
-  const watch = framed || probe !== undefined || options.store === false || !readsOnlyMarkup(expression) ? undefined : registry.reserveIds(1);
+  const counting = options.count === true;
+  const lean = counting && readsNoNodeFields(expression);
+  const keepsNoRefs = options.store === false || counting;
+  const watch = framed || probe !== undefined || keepsNoRefs || !readsOnlyMarkup(expression) ? undefined : registry.reserveIds(1);
   const attempt = async (keepWithin: readonly ScopedKeep[]): Promise<Located> => {
     const main = page.mainFrame;
     const missed: ScopedKeep[] = [];
@@ -605,6 +619,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
         ...(watch === undefined ? {} : { watch }),
         ...(scopeChains.length === 0 ? {} : { scopeChains }),
         ...(keepWithin.length === 0 ? {} : { keepWithin }),
+        ...(lean ? { lean } : {}),
         deadline,
         signal,
       },
@@ -1134,6 +1149,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       throw stale(`the page was read only in part (a frame changed under the read), so its matches may not be all of them`);
     }
     if (probe !== undefined && !matched.some((node) => node.ref.id === probe.id)) return { nodes: [] };
+    if (counting) return { nodes: [], count: matched.length };
     if (options.store === false) {
       return { nodes: [], homes: matched.map((node) => (node.ref.id === ROOT_NODE_ID ? registry.lookup(node.ref) : read.homes.get(node.ref.id))) };
     }

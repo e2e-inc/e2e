@@ -163,6 +163,11 @@ export type SemanticMode =
       idSeed: number;
       /** Restricts emitted nodes to candidates for one locator query when set. */
       filter?: AllCandidateFilter;
+      /**
+       * Emits each node with only its test id and `placeholder` attribute, for
+       * a read that counts matches of a query that reads no other field.
+       */
+      lean?: boolean;
     };
 
 /** Result of one read, selected by the mode discriminant and by whether the read named a registry. */

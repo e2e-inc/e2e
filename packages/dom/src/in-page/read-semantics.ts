@@ -2749,8 +2749,30 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return register(el, id);
   };
 
-  const include = (el: Element, parent: number, style = styleOf(el)): number => {
-    const data = describe(el, style);
+  const lean = options.mode.kind === 'all' && options.mode.lean === true;
+  const leanDescribe = (el: Element): RawNodeData => {
+    const attributes = Object.create(null) as Record<string, string>;
+    const placeholder = getAttr(el, 'placeholder');
+    if (placeholder !== null) attributes['placeholder'] = placeholder;
+    return {
+      role: null,
+      name: null,
+      labels: null,
+      text: null,
+      value: null,
+      selection: null,
+      inputPurpose: 'none',
+      states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null },
+      level: null,
+      attributes,
+      testId: getAttr(el, options.testIdAttribute),
+      rect: null,
+      origin: null,
+    };
+  };
+
+  const include = (el: Element, parent: number, style?: CSSStyleDeclaration): number => {
+    const data = lean ? leanDescribe(el) : describe(el, style ?? styleOf(el));
     nodes.push({ ...data, parent });
     if (registry === undefined) elements.push(el);
     ids.push(stamp(el));
@@ -2892,7 +2914,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const matchesCandidate = (el: Element, tag: string, listed: boolean): boolean => matchesSingle(filter, el, tag, listed);
       let rootPlaceholder = false;
       const includeCandidate = (el: Element, parent: number, tag: string, ariaHidden: boolean): number | undefined => {
-        const style = styleOf(el);
+        const style = lean ? undefined : styleOf(el);
         if (filter.kind === 'role' && (isHidden(el) || style?.display === 'contents') && isHiddenForAria(el)) return undefined;
         if (nodes.length >= maxNodes + (rootPlaceholder ? 1 : 0)) {
           truncated = true;
@@ -2900,8 +2922,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }
         const index = include(el, parent, style);
         const node = nodes[index]!;
-        markRoleRead(node, el, ariaHidden);
-        if (tag === 'iframe' || tag === 'frame') markFrame(node, el, style);
+        if (!lean) markRoleRead(node, el, ariaHidden);
+        if (tag === 'iframe' || tag === 'frame') markFrame(node, el, style ?? styleOf(el));
         return index;
       };
       const rootTag = tagOf(element).toLowerCase();
@@ -2997,8 +3019,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (truncated) return;
       const tag = tagOf(el).toLowerCase();
       const unread = above.unread || SKIP_TAGS.indexOf(tag) !== -1;
-      const style = styleOf(el);
-      const ariaHidden = above.ariaHidden || slotPathOf(el).ariaHidden || (getAttr(el, 'aria-hidden') ?? '').toLowerCase() === 'true';
+      const style = lean ? undefined : styleOf(el);
+      const ariaHidden = !lean && (above.ariaHidden || slotPathOf(el).ariaHidden || (getAttr(el, 'aria-hidden') ?? '').toLowerCase() === 'true');
       let index = parent;
       if (!unread || requestedByLocator(el)) {
         if (nodes.length >= maxNodes) {
@@ -3007,9 +3029,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }
         index = include(el, parent, style);
         const node = nodes[index]!;
-        markRoleRead(node, el, ariaHidden);
+        if (!lean) markRoleRead(node, el, ariaHidden);
         if (tag === 'iframe' || tag === 'frame') {
-          markFrame(node, el, style);
+          markFrame(node, el, style ?? styleOf(el));
           return;
         }
       }
@@ -3020,10 +3042,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         for (const child of childrenOf(shadow)) walkAll(child, index, inner);
       }
     };
-    const rootStyle = styleOf(element);
-    const rootIndex = include(element, -1, rootStyle);
+    const rootIndex = include(element, -1);
     const root: Above = { unread: false, ariaHidden: (getAttr(element, 'aria-hidden') ?? '').toLowerCase() === 'true' };
-    markRoleRead(nodes[rootIndex]!, element, root.ariaHidden);
+    if (!lean) markRoleRead(nodes[rootIndex]!, element, root.ariaHidden);
     for (const child of childrenOf(element)) walkAll(child, rootIndex, root);
     return observation() as SemanticResult<Mode, Registry>;
   }
