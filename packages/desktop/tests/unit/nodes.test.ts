@@ -1330,7 +1330,6 @@ describe('projectSnapshot', () => {
                 role: 'treeitem',
                 ref_id: '@s:r2',
                 children: [
-                  // Missing middle cell: bounds matching still assigns column 0 and column 2 accurately.
                   { role: 'textfield', ref_id: '@s:c4', value: 'kernel_task', bounds: { x: 46, y: 60, width: 150, height: 18 } },
                   { role: 'textfield', ref_id: '@s:c5', value: '42', bounds: { x: 264, y: 60, width: 72, height: 18 } },
                 ],
@@ -1356,7 +1355,6 @@ describe('projectSnapshot', () => {
       ['kernel_task', 'Process Name'],
       ['42', 'Idle Wake Ups'],
     ]);
-    // Default (locator) projection omits observation-only `column` attributes and keeps text/displayValue queries unchanged.
     const locatorRoot = projectSnapshot(raw, minter()).root;
     const cpuTextMatches = resolveExpression({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: '% CPU', exact: true } } }, [locatorRoot]);
     expect(cpuTextMatches.map((node) => node.role)).toEqual(['columnheader']);
@@ -1364,7 +1362,6 @@ describe('projectSnapshot', () => {
     expect(cpuValueMatches).toHaveLength(1);
     expect(cpuValueMatches[0]?.attributes?.['column']).toBeUndefined();
 
-    // Preserves raw column header whitespace so core secret redaction matches padded secrets before display collapses whitespace.
     const padded = projectSnapshot(
       {
         snapshot_id: 's-pad',
@@ -1387,7 +1384,6 @@ describe('projectSnapshot', () => {
     );
     expect(all(padded.root).find((node) => node.role === 'cell')?.attributes?.['column']).toBe('  Q7pX9  ');
 
-    // Unnamed header buttons and columnheaders with child statictext also keep raw whitespace untrimmed for secret redaction.
     const paddedFromChild = projectSnapshot(
       {
         snapshot_id: 's-pad-child',
@@ -1571,7 +1567,6 @@ describe('projectSnapshot', () => {
       ['Safari', 'Process Name'],
       ['4.8', '% CPU'],
     ]);
-    // Inner text inside a tagged cell does not duplicate the column attribute.
     expect(dataRow?.children?.[0]?.children?.[0]?.attributes?.['column']).toBeUndefined();
     expect(shortRow?.children?.[0]?.attributes?.['column']).toBeUndefined();
   });
@@ -1622,7 +1617,6 @@ describe('projectSnapshot', () => {
     const parentCells = parentRow?.children?.filter((child) => child.role === 'textbox') ?? [];
     expect(parentCells.map((cell) => [cell.name, cell.attributes?.['column']])).toEqual([
       [undefined, 'Process Name'],
-      // Already named "% CPU": do not duplicate as column attribute.
       ['% CPU', undefined],
     ]);
     expect(nestedRow?.children?.map((cell) => [cell.value, cell.attributes?.['column']])).toEqual([
@@ -1632,7 +1626,6 @@ describe('projectSnapshot', () => {
   });
 
   it('ignores data cells exposed inside unnamed AXColumns, offscreen or footer buttons, and works when interactive pruning drops AXColumn nodes', () => {
-    // 1. Populated unnamed AXColumns holding data cells must not fabricate header names before sibling sort buttons resolve them.
     const populatedColumns = projectSnapshot(
       {
         snapshot_id: 's1',
@@ -1673,7 +1666,6 @@ describe('projectSnapshot', () => {
                     { role: 'button', name: '% CPU', ref_id: '@s1:h2', bounds: { x: 150, y: 20, width: 60, height: 20 } },
                   ],
                 },
-                // Footer / offscreen buttons aligned horizontally with columns must never supply column names.
                 { role: 'button', name: 'Add row', ref_id: '@s1:f1', states: ['offscreen'], bounds: { x: 150, y: 950, width: 60, height: 20 } },
                 { role: 'button', name: 'Remove row', ref_id: '@s1:f2', bounds: { x: 0, y: 400, width: 150, height: 20 } },
               ],
@@ -1690,7 +1682,6 @@ describe('projectSnapshot', () => {
       ['2.1', '% CPU'],
     ]);
 
-    // 2. Interactive snapshot: AXColumn leaves pruned, leaving only header sort buttons above data rows.
     const interactiveTable = projectSnapshot(
       {
         snapshot_id: 's2',
@@ -1732,7 +1723,6 @@ describe('projectSnapshot', () => {
   });
 
   it('prefers aligned sort strips over action groups, handles concealed header wrappers, partially scrolled rows, row wrappers, and partial AXColumn pruning', () => {
-    // 1. Named Actions group above anonymous sort-button strip must not override the sort buttons (both with and without AXColumns).
     const actionGroupAboveHeaders = projectSnapshot(
       {
         snapshot_id: 's1',
@@ -1785,7 +1775,6 @@ describe('projectSnapshot', () => {
       ['2.1', '% CPU'],
     ]);
 
-    // 1b. With bounded unnamed AXColumns, vertical overlap with bare sort buttons beats a grouped Actions row above.
     const actionGroupWithBoundedColumns = projectSnapshot(
       {
         snapshot_id: 's1b',
@@ -1828,7 +1817,6 @@ describe('projectSnapshot', () => {
       ['2.1', '% CPU'],
     ]);
 
-    // 1c. Two narrow action buttons sitting above a single wide column in a headerless table must not become column headers.
     const headerlessActionStrip = projectSnapshot(
       {
         snapshot_id: 's1c',
@@ -1861,7 +1849,6 @@ describe('projectSnapshot', () => {
       ['2.1', undefined],
     ]);
 
-    // 2. Data buttons and single data texts inside unnamed AXColumns must not override sibling sort buttons.
     const dataButtonsInColumns = projectSnapshot(
       {
         snapshot_id: 's2',
@@ -1913,7 +1900,6 @@ describe('projectSnapshot', () => {
       ['Retry', 'Details'],
     ]);
 
-    // 3. Offscreen anonymous header group must not supply labels over visible header buttons, and partially scrolled first row keeps fixed headers.
     const scrolledAndHiddenHeaders = projectSnapshot(
       {
         snapshot_id: 's3',
@@ -1973,7 +1959,6 @@ describe('projectSnapshot', () => {
       ['2.0', '% CPU'],
     ]);
 
-    // 4. Surviving unnamed unbounded AXColumns or partial interactive pruning still recover all sort-button columns.
     const partialPruning = projectSnapshot(
       {
         snapshot_id: 's4',
@@ -2030,7 +2015,6 @@ describe('projectSnapshot', () => {
       ['2.3', '% CPU'],
     ]);
 
-    // 5. Pruned first column merged ahead of surviving second column preserves horizontal positional order for unbounded rows.
     const prunedFirstColumn = projectSnapshot(
       {
         snapshot_id: 's5',
@@ -2077,8 +2061,6 @@ describe('projectSnapshot', () => {
       ['5.3', '% CPU'],
     ]);
 
-    // 6. Concealed columns inside an offscreen anonymous group, inline action strips between rows, unnamed bounded columns
-    //    under narrow action buttons, transparent cell wrappers, and single-column anonymous header groups all resolve cleanly.
     const edgeCases = projectSnapshot(
       {
         snapshot_id: 's6',
@@ -2259,7 +2241,6 @@ describe('projectSnapshot', () => {
           role: 'window',
           name: 'W',
           children: [
-            // Middle header lacks bounds: equal-count row with consistent geometric matches falls back for column 1.
             {
               role: 'table',
               name: 'PartialHeader',
@@ -2282,7 +2263,6 @@ describe('projectSnapshot', () => {
                 },
               ],
             },
-            // Horizontally scrolled cells with bounds overlapping no bounded header must not receive positional guesses.
             {
               role: 'table',
               name: 'Scrolled',
@@ -2303,7 +2283,6 @@ describe('projectSnapshot', () => {
                 },
               ],
             },
-            // Cell 0 matches column 1 geometrically: inconsistent positional alignment must not label unbounded cell 1 as column 1 too.
             {
               role: 'table',
               name: 'Shifted',
@@ -2477,7 +2456,6 @@ describe('projectSnapshot', () => {
     );
     expect(unboundedGroup.root.children?.[0]?.children?.map((child) => child.text)).toEqual(['Second', 'First']);
 
-    // A tall icon beside already-ordered label/value pairs does not trigger reordering or collapse the two rows.
     const orderedWithTallIcon = projectSnapshot(
       {
         snapshot_id: 's3',
@@ -2504,7 +2482,6 @@ describe('projectSnapshot', () => {
     );
     expect(orderedWithTallIcon.root.children?.[0]?.children?.map((child) => child.text)).toEqual(['Capacity:', '500 GB', 'Available:', '200 GB', 'Disk']);
 
-    // Even when text pairs ARE scrambled beside a tall icon, the icon never merges the two text rows together.
     const scrambledWithTallIcon = projectSnapshot(
       {
         snapshot_id: 's4',
@@ -2531,7 +2508,6 @@ describe('projectSnapshot', () => {
     );
     expect(scrambledWithTallIcon.root.children?.[0]?.children?.map((child) => child.text)).toEqual(['Disk', 'Capacity:', '500 GB', 'Available:', '200 GB']);
 
-    // Column-major stat tiles and multi-column prose keep their existing order.
     const statTiles = projectSnapshot(
       {
         snapshot_id: 's5',
@@ -2557,7 +2533,6 @@ describe('projectSnapshot', () => {
     );
     expect(statTiles.root.children?.[0]?.children?.map((child) => child.text)).toEqual(['Downloads', '1,234', 'Revenue', '$5,678']);
 
-    // RTL label/value rows keep their right-to-left reading order.
     const rtlSummary = projectSnapshot(
       {
         snapshot_id: 's6',
@@ -2583,7 +2558,6 @@ describe('projectSnapshot', () => {
     );
     expect(rtlSummary.root.children?.[0]?.children?.map((child) => child.text)).toEqual(['מעבד:', '12%', 'זיכרון:', '4 GB']);
 
-    // A tall heading spanning two short detail rows never merges both rows into one band.
     const tallHeadingBesidePairs = projectSnapshot(
       {
         snapshot_id: 's7',
@@ -2616,7 +2590,6 @@ describe('projectSnapshot', () => {
       '200 GB',
     ]);
 
-    // A tall heading whose vertical midpoint falls between two slightly offset boxes on one visual row does not split that row.
     const tallHeadingBetweenRowBoxes = projectSnapshot(
       {
         snapshot_id: 's7b',
@@ -2649,7 +2622,6 @@ describe('projectSnapshot', () => {
       '200 GB',
     ]);
 
-    // Small status icons centered vertically on each text row stay paired with their own row rather than sorting before the next row.
     const inlineIcons = projectSnapshot(
       {
         snapshot_id: 's8',
@@ -2677,7 +2649,6 @@ describe('projectSnapshot', () => {
     );
     expect(inlineIcons.root.children?.[0]?.children?.map((child) => child.text)).toEqual(['Warning', 'CPU:', '12%', 'OK', 'Memory:', '16 GB']);
 
-    // A wrapped multi-row grid of label-over-value tiles (lifted from anonymous wrappers) keeps each tile's label and value paired.
     const tileWrappers = [
       {
         role: 'group',
