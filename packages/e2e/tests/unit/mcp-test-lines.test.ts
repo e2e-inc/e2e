@@ -547,6 +547,27 @@ describe('SessionTestLines', () => {
     expect(noteOf(await session.run('tap', { target: 'n2' }))).toBe('No test line: #n2 is not on the newest screen.');
   });
 
+  it('finds an earlier id in a row whose title sits inside another node', async () => {
+    const row = (id: string, button: Fake): Fake => ({
+      id, role: 'listitem', y: 40,
+      children: [{ id: `${id}-cell`, y: 40, children: [{ id: `${id}-title`, role: 'text', text: 'Alpha', y: 40 }] }, button],
+    });
+    const renumbered: Fake = { ...save, id: 'n9' };
+    const session = await harness({ screen: [row('n1', save)], matches: { 'getByRole("button", name: "Save")': [renumbered] } });
+    session.show([row('n8', renumbered)]);
+    await session.context.observe();
+    expect(noteOf(await session.run('tap', { target: 'n2' }))).toBe('Test line: await screen.getByRole("button", "Save").tap();');
+  });
+
+  it('does not re-find an earlier id as the one left of two nodes that read alike, as the step does not', async () => {
+    const first: Fake = { id: 'n3', role: 'button', name: 'Delete', y: 40 };
+    const second: Fake = { id: 'n4', role: 'button', name: 'Delete', y: 80 };
+    const session = await harness({ screen: [first, second], matches: { 'getByRole("button", name: "Delete")': [second] } });
+    session.show([second]);
+    await session.context.observe();
+    expect(noteOf(await session.run('tap', { target: 'n3' }))).toBe('No test line: #n3 is not on the newest screen.');
+  });
+
   it('re-finds an earlier id by the test id the action goes by, so the line names the node the action touched', async () => {
     const first: Fake = { id: 'n3', role: 'button', name: 'Delete', testId: 'delete-1', y: 40 };
     const second: Fake = { id: 'n4', role: 'button', name: 'Delete', testId: 'delete-2', y: 80 };
