@@ -196,7 +196,7 @@ export class ScreenRest {
   }
 
   markAction(before: Screen | undefined): void {
-    const seen = before !== undefined && (this.readsLastAction(before.read) || (this.followsGesture && before.read.action === this.actions));
+    const seen = before !== undefined && (this.readsLastAction(before.read) || (this.link.seesFrames && this.followsGesture && before.read.action === this.actions));
     this.screenBeforeAction = seen ? before : undefined;
     this.followsGesture = false;
     this.stageBefore = this.screenBeforeAction?.read.stage;
