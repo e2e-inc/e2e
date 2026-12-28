@@ -132,7 +132,7 @@ it('tells the user to upgrade when an installed @e2e-dev package predates this e
   writeFileSync(path.join(projectRoot, 'package-lock.json'), '{}');
   writeFileSync(path.join(oldEngine, 'package.json'), JSON.stringify({ name: '@e2e-dev/web', version: '0.17.2', type: 'module', exports: './dist/index.js' }));
   writeFileSync(path.join(oldEngine, 'dist', 'index.js'), "import { removedHelper } from '@e2e-dev/core/engine';\nexport const web = removedHelper;\n");
-  const advice = `@e2e-dev/web 0.17.2 does not match e2e ${version}; in ${projectRoot}, run npm exec -- e2e upgrade ${version} to update every @e2e-dev/* package to match`;
+  const advice = `@e2e-dev/web 0.17.2 does not match e2e ${version}; update them together: npm exec -- e2e upgrade ${version} updates the @e2e-dev/* packages listed next to e2e in package.json`;
 
   writeFileSync(path.join(projectRoot, 'e2e.config.mjs'), "import { web } from '@e2e-dev/web';\nexport default { targets: [{ name: 'web', engine: web() }] };\n");
   const cli = spawnSync(process.execPath, [cliBin, 'list'], { cwd: projectRoot, encoding: 'utf8' });

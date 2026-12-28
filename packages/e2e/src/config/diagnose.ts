@@ -5,8 +5,8 @@ import { TRACE_SCHEMA_VERSION } from '@e2e-dev/core/lib/cache/trace';
 import { withHint } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
-import { addDevDependencyCommand, detectPackageManager, execCommand } from '../internal/package-manager.ts';
-import { declaringPackage, RUNNER, SCOPE } from '../internal/project-package.ts';
+import { addDevDependencyCommand, detectPackageManager, detectWorkspacePackageManager, execCommand } from '../internal/package-manager.ts';
+import { RUNNER, SCOPE } from '../internal/project-package.ts';
 import { didYouMean, suggest } from '@e2e-dev/core/lib/internal/suggest';
 
 export const RUNTIME_EXPORTS: readonly string[] = [
@@ -127,27 +127,18 @@ function moduleErrorHint(message: string, cause: unknown, importer: string): str
 }
 
 function versionMismatchHint(specifier: string, cause: unknown, importer: string): string | undefined {
-  const source = syntaxErrorSource(cause);
-  if (source === undefined || !isE2EPackage(packageNameOf(specifier))) return undefined;
-  const owner = nearestManifest(path.dirname(source.file));
-  if (owner?.name?.startsWith(SCOPE) !== true || owner.name === nearestManifest(path.dirname(importer))?.name) return undefined;
+  const file = syntaxErrorSource(cause)?.file;
+  if (file === undefined || !file.split(path.sep).includes('node_modules') || !isE2EPackage(packageNameOf(specifier))) return undefined;
+  const owner = nearestManifest(path.dirname(file));
+  if (owner?.name?.startsWith(SCOPE) !== true) return undefined;
   const installed = owner.version === undefined ? owner.name : `${owner.name} ${owner.version}`;
-  return `${installed} does not match e2e ${E2E_VERSION}; ${alignVersions(owner.name, importer)}`;
+  const project = nearestManifest(path.dirname(importer))?.dir ?? path.dirname(importer);
+  const upgrade = execCommand(detectWorkspacePackageManager(project).manager, `e2e upgrade ${E2E_VERSION}`);
+  return `${installed} does not match e2e ${E2E_VERSION}; update them together: ${upgrade} updates the ${SCOPE}* packages listed next to e2e in package.json`;
 }
 
 function isE2EPackage(name: string): boolean {
   return name === RUNNER || name.startsWith(SCOPE);
-}
-
-function alignVersions(name: string, importer: string): string {
-  const dir = path.dirname(importer);
-  const runner = declaringPackage(dir, RUNNER);
-  const owner = declaringPackage(dir, name);
-  if (runner !== undefined && owner?.dir === runner.dir) {
-    return `in ${runner.dir}, run ${execCommand(runner.manager, `e2e upgrade ${E2E_VERSION}`)} to update every ${SCOPE}* package to match`;
-  }
-  const declared = owner === undefined ? '' : ` in ${path.join(owner.dir, 'package.json')}`;
-  return `update ${name}${declared} to its newest release that accepts this e2e`;
 }
 
 function commonJsErrorHint(message: string, cause: unknown): string {
