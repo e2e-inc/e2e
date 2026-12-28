@@ -172,7 +172,8 @@ impl Target {
     fn has_focus(&self, elements: &[Element]) -> bool {
         match self {
             Self::Named(named) => named.find(elements).is_some(),
-            Self::Hidden => focused(elements).is_none(),
+            // The screen of an app has at least the app. One with nothing is of another app.
+            Self::Hidden => !elements.is_empty() && focused(elements).is_none(),
         }
     }
 }
@@ -561,8 +562,8 @@ pub trait Keyboard: Sized {
             let elements = state.shown(call)?;
             match target {
                 Target::Named(named) => named.find(&elements).map(|field| !field.is_filled()).ok_or_else(|| lost_focus(call)),
-                Target::Hidden if focused(&elements).is_some() => Err(lost_focus(call)),
-                Target::Hidden => Ok(true),
+                Target::Hidden if target.has_focus(&elements) => Ok(true),
+                Target::Hidden => Err(lost_focus(call)),
             }
         })?;
         if empty { Ok(()) } else { Err(DriverFailure::engine("the field did not clear")) }
@@ -735,6 +736,8 @@ mod tests {
         /// Vertical offset applied to all fields, simulating a banner pushing the form down.
         shift: f64,
         keyboard: bool,
+        /// Whether another app is in front, so that nothing of this one shows.
+        is_away: bool,
     }
 
     impl Form {
@@ -756,6 +759,7 @@ mod tests {
                 placeholder: "",
                 shift: 0.0,
                 keyboard: true,
+                is_away: false,
             }
         }
 
@@ -820,7 +824,7 @@ mod tests {
 
     impl Keyboard for Form {
         fn shown(&mut self, _call: &Call) -> Outcome<Vec<Element>> {
-            let elements = self.elements();
+            let elements = if self.is_away { Vec::new() } else { self.elements() };
             if self.values[0].is_empty()
                 && let Some(value) = &self.put_back
             {
@@ -996,6 +1000,20 @@ mod tests {
         let mut form = Form { secure: true, full: 4, ..Form::holding("") };
         form.fill("1234").expect("the last digit sends it off");
         assert_eq!(form.values, ["1234".to_owned(), String::new()]);
+    }
+
+    #[test]
+    fn a_field_that_hides_gets_no_key_once_another_app_is_in_front() {
+        let call = Call::new("fill", Duration::from_secs(60), CancelToken::default());
+        Form { focus: 9, ..Form::holding("") }.confirm(&Target::Hidden, &call).expect("no other field has the focus");
+        let on = Focused { field: None, target: Target::Hidden, newly: true };
+        let params = FillParams { point: Point { x: 0.0, y: 0.0 }, target: None, text: "Ada".into(), sensitive: false, key_delay_ms: None };
+        // Shift is confirmed at first, and what is selected is deleted without it.
+        for drops_shift in [true, false] {
+            let mut form = Form { is_away: true, drops_shift, ..Form::holding("") };
+            let failure = form.fill_field("Ada", &params, &on, &call).expect_err("the field is not on the screen");
+            assert_eq!((failure.code, form.keys), (DriverErrorCode::ElementNotActionable, 0));
+        }
     }
 
     #[test]
