@@ -47,7 +47,12 @@ function installFieldMask() {
   const inView = (r: DOMRect) => r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
   const fields = Array.from(document.querySelectorAll(selector), field => ({ field, rect: nativeBounds(field) }))
     .filter(({ rect }) => inView(rect));
-  const overlaps: { target: Element; field: Element }[] = [];
+  const stacking = (target: Element, field: Element) => {
+    const order: number[] = [];
+    for (let node: Element | null = target; node && !nativeContains(node, field); node = nativeParent(node)) order.push(Number(getComputedStyle(node).zIndex) || 0);
+    return order.join();
+  };
+  const overlaps: { target: Element; field: Element; order: string }[] = [];
   for (const target of fields.length ? document.querySelectorAll('body *') : []) {
     if (Element.prototype.matches.call(target, selector)) continue;
     const box = nativeBounds(target);
@@ -55,16 +60,17 @@ function installFieldMask() {
     for (const { field, rect } of fields) {
       const point = overlap(box, rect);
       if (!point || nativeContains(target, field)) continue;
-      if (nativeContains(target, document.elementFromPoint(point.x, point.y))) overlaps.push({ target, field });
+      if (nativeContains(target, document.elementFromPoint(point.x, point.y))) overlaps.push({ target, field, order: stacking(target, field) });
     }
   }
 
   const layers: Animation[] = [];
   const preserveTargets = () => {
     for (const layer of layers.splice(0)) layer.cancel();
-    for (const { target, field } of overlaps) {
+    for (const { target, field, order } of overlaps) {
       const point = overlap(nativeBounds(target), nativeBounds(field));
       if (!point || document.elementFromPoint(point.x, point.y) !== field) continue;
+      if (stacking(target, field) !== order) continue;
       for (let node: Element | null = target; node && !nativeContains(node, field); node = nativeParent(node)) {
         const lift = getComputedStyle(node).position === 'static'
           ? { position: ['relative', 'relative'], inset: ['auto', 'auto'], zIndex: ['1', '1'] }

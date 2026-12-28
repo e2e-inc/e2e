@@ -1376,6 +1376,9 @@ describe('web engine lifecycle', () => {
       await expect.poll(() => targets()).toEqual(['input', 'button']);
       expect(await targets('focus')).toEqual(['input', 'section']);
       expect(await targets('blur')).toEqual(['input', 'button']);
+      await page.evaluate(() => { document.querySelector('span')!.style.zIndex = '0'; });
+      expect(await targets()).toEqual(['input', 'button']);
+      await page.evaluate(() => { document.querySelector('span')!.style.zIndex = ''; });
       await expect(handle.artifacts.stopVideo!(operation())).resolves.toHaveLength(1);
       expect(await page.evaluate(() => getComputedStyle(document.querySelector('span')!).zIndex)).toBe('auto');
     });
@@ -1650,6 +1653,29 @@ describe('web engine lifecycle', () => {
       });
       await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('Could not inspect') });
       expect(existsSync(path.join(handle.dir, 'video.webm'))).toBe(false);
+    });
+  });
+
+  it.each(['overlay', 'child of the overlay'] as const)('taps a masked field after the app moves the %s behind it', async (covering) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      await page.setContent(`
+        <div style="position:relative; width:300px; height:60px">
+          <input style="position:absolute; inset:0">
+          <div id="overlay" style="position:absolute; inset:0">${covering === 'overlay' ? 'Cover' : '<p style="margin:0; height:60px">Cover</p>'}</div>
+        </div>
+      `);
+      const target = () => page.evaluate(() => document.elementFromPoint(150, 30)!.localName);
+      await handle.artifacts.startVideo!(operation());
+      expect(await target()).not.toBe('input');
+      await page.evaluate(() => { document.getElementById('overlay')!.style.zIndex = '-1'; });
+      const [field] = await handle.locate(byRole('textbox'), operation());
+      await handle.perform(field!.ref, { kind: 'tap' }, call({ timeoutMs: 5_000 }));
+      expect(await page.evaluate(() => document.activeElement!.localName)).toBe('input');
+      await page.evaluate(() => { document.getElementById('overlay')!.style.zIndex = ''; });
+      expect(await target()).not.toBe('input');
     });
   });
 
