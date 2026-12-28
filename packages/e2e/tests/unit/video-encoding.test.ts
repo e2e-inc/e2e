@@ -94,7 +94,6 @@ describe.skipIf(!supported)('source frames in the comparison clip', () => {
     return file;
   };
   const side = (file: string, start: number) => ({ videos: [{ path: file, startedAt: new Date(0).toISOString() }] as const, start });
-  /** Each side as one letter per frame (W white, B black), and the clip's own timestamps. */
   const read = ({ bytes }: { bytes: Buffer }) => {
     const gray = execFileSync(ffmpeg, ['-v', 'error', '-i', 'pipe:0', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1'], { input: bytes });
     const shades = (x: number) => Array.from({ length: gray.length / (400 * 120) }, (_, frame) => gray[frame * 400 * 120 + 60 * 400 + x]! > 128 ? 'W' : 'B').join('');

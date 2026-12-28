@@ -71,10 +71,6 @@ function sourceWindow({ videos, start }: VideoWindow, durationMs: number) {
 
 type SourceWindow = ReturnType<typeof sourceWindow>;
 
-/**
- * Finds the frames recorded inside the window, refusing any 40 ms interval that does not hold exactly one.
- * FFmpeg would otherwise repeat or drop frames to fill the clip, and the model would review footage nobody recorded.
- */
 function framesInWindow(times: readonly number[], start: number, end: number): { first: number; end: number } {
   if (times.some((time, i) => i > 0 && time <= times[i - 1]!)) throw invalid('cannot use a recording with frame times that do not increase.');
   for (let from = start; from < end; from += FRAME_MS) {
