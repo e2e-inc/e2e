@@ -64,7 +64,7 @@ async function runInstall({ browsers, withDeps, onlyShell }: InstallRequest): Pr
         const present = await installedExecutable(name, process.env, headed);
         if (present === false) await installBrowsers([name], { log, signal: cancel.signal, env: process.env, headed });
         const executable = present || await installedExecutable(name, process.env, headed);
-        const gaps = libraryGapsMessage(name, await requireSupportedLibraries(name, process.env, headed));
+        const gaps = libraryGapsMessage(name, await requireSupportedLibraries(name, process.env, headed, { signal: cancel.signal }));
         cancel.signal.throwIfAborted();
         log(`${BROWSER_TITLES[name]}${name === 'chromium' && !headed ? ' headless shell' : ''} is ${present === false ? '' : 'already '}installed at ${String(executable)}${gaps === undefined ? '' : `, but ${gaps}`}`);
       }

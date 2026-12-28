@@ -103,6 +103,9 @@ exit 1`);
       expect(libraryGapsMessage('firefox', gaps)).toBe(
         'firefox cannot launch: it needs glibc 2.39 or newer (this system has glibc 2.31) and a libstdc++.so.6 that provides GLIBCXX_3.4.29; installing packages does not fix this, so use a newer Linux release or container image',
       );
+      expect(libraryGapsMessage('firefox', { missing: [], outdated: gaps.outdated.slice(1) })).toBe(
+        'firefox cannot launch: it needs a libstdc++.so.6 that provides GLIBCXX_3.4.29; update it, or fix the LD_LIBRARY_PATH that selects an older copy',
+      );
     });
 
     it.skipIf(process.platform === 'win32')('kills an ldd that outlives its time or the signal, with the loader it started, and reports nothing', async () => {

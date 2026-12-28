@@ -95,7 +95,10 @@ function outdatedRequirement({ library, needed, present }: OutdatedLibrary): str
 
 export function libraryGapsMessage(name: string, { missing, outdated }: HostLibraryGaps): string | undefined {
   if (outdated.length > 0) {
-    return `${name} cannot launch: it needs ${outdated.map(outdatedRequirement).join(' and ')}; installing packages does not fix this, so use a newer Linux release or container image`;
+    const fix = outdated.some(({ library }) => library === 'glibc')
+      ? 'installing packages does not fix this, so use a newer Linux release or container image'
+      : 'update it, or fix the LD_LIBRARY_PATH that selects an older copy';
+    return `${name} cannot launch: it needs ${outdated.map(outdatedRequirement).join(' and ')}; ${fix}`;
   }
   if (missing.length === 0) return undefined;
   const listed = missing.slice(0, LISTED_LIBRARIES).join(', ');

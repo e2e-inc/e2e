@@ -127,8 +127,8 @@ export async function browserLibraryGaps(name: BrowserName, env: NodeJS.ProcessE
   return hostLibraryGaps(name === 'firefox' ? [path.join(directory, 'e2e-cdp'), path.join(directory, 'build', 'engines', 'gecko', 'firefox')] : [executable], env, probe);
 }
 
-export async function requireSupportedLibraries(name: BrowserName, env: NodeJS.ProcessEnv, headed: boolean): Promise<HostLibraryGaps> {
-  const gaps = await browserLibraryGaps(name, env, headed);
+export async function requireSupportedLibraries(name: BrowserName, env: NodeJS.ProcessEnv, headed: boolean, probe: HostLibraryProbe): Promise<HostLibraryGaps> {
+  const gaps = await browserLibraryGaps(name, env, headed, probe);
   if (gaps.outdated.length > 0) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', libraryGapsMessage(name, gaps)!);
   return gaps;
 }
@@ -208,7 +208,6 @@ export async function ensureBrowsersInstalled(
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   log(`Downloading missing ${missing.map((name) => BROWSER_TITLES[name]).join(', ')} (first run)...`);
   await (options.install ?? installBrowsers)(missing, { log, signal: options.signal, env, headed });
-  for (const name of missing) await requireSupportedLibraries(name, env, headed);
   log('Browser download complete.');
 }
 
