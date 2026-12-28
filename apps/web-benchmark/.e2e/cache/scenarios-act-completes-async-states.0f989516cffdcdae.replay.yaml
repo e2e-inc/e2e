@@ -1,0 +1,35 @@
+# Edit checks and steps here. Delete this file to record again.
+
+format: trace-2
+test: tests-agent/scenarios.e2e.ts::act completes async-states
+target: web
+
+prompt: "Complete this scenario as the page instructs: wait for the page to finish loading, read the verification code it shows, enter it, and submit once the button enables"
+summary: step passed
+
+startPath: /e/async-states
+
+verify: []
+
+steps:
+  - name: tap
+    summary: tap button "Send code"
+    target:
+      role: button
+      name: Send code
+      testId: send-code-button
+
+  - name: tool
+    summary: tool type (run-time value)
+    derived: minted-token
+
+metadata:
+  key: 0f989516cffdcdae2aa015bd7d4e5c3e384c5072befc2e468a9176469dcaaa05
+  recordedAt: 2026-12-18T22:51:16.253Z
+  call: d90f8d0e8f8d94a703ee2910f5d36fbdf1e75ae007710f8cfcee5281236864d2
+  context: da62c78e70ffad402413a78c4b5e57f64b5e57f6460b8b675f9d32db
+  recordedBy:
+    provider: gateway
+    model: openai/gpt-6-luna-fast
+
+# e2e-checksum: 4c188683e63cf78329c2089f35aca8d41adc8f2198fd79f90c93734b6ff1f8b1

@@ -1,12 +1,12 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, existsSync, fstatSync, linkSync, openSync, renameSync, rmSync, statSync, type Stats } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { ConfigurationError, EngineError, InfrastructureError, raceAbort, sleep, type EngineDoctorCheck } from '@e2e-dev/core/engine';
+import { browserCacheDirectory } from '@e2e-dev/dom';
 import { BROWSER_TITLES, type BrowserName } from './browser-connection.ts';
 import { missingHostLibraries, missingLibrariesMessage, type HostLibraryProbe } from './host-libraries.ts';
 import { message } from './support.ts';
@@ -45,14 +45,6 @@ const DOWNLOAD_PLATFORMS: Readonly<Record<string, string>> = {
   'win32-arm64': 'win64',
   'win32-ia32': 'win32',
 };
-
-export function browserCacheDirectory(env: Env): string {
-  const configured = env['E2E_BROWSERS_PATH'];
-  if (configured) return path.resolve(configured);
-  if (process.platform === 'win32') return path.join(env['LOCALAPPDATA'] || path.join(os.homedir(), 'AppData', 'Local'), 'e2e', 'browsers');
-  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'e2e', 'browsers');
-  return path.join(env['XDG_CACHE_HOME'] || path.join(os.homedir(), '.cache'), 'e2e', 'browsers');
-}
 
 interface BrowserBuild {
   readonly title: string;
@@ -135,6 +127,23 @@ export async function missingBrowserLibraries(name: BrowserName, env: NodeJS.Pro
   return missingHostLibraries(name === 'firefox' ? path.join(path.dirname(executable), 'build', 'engines', 'gecko', 'firefox') : executable, env, probe);
 }
 
+async function webkitSandboxProblem(executable: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const root = path.join(path.dirname(executable), 'rootfs');
+  const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+  const lib = path.join(root, 'usr', 'lib', `${arch}-linux-gnu`);
+  const loader = path.join(lib, arch === 'aarch64' ? 'ld-linux-aarch64.so.1' : 'ld-linux-x86-64.so.2');
+  const args = [
+    '--library-path', lib, path.join(root, 'usr', 'bin', 'bwrap'),
+    '--unshare-user', '--unshare-pid', '--die-with-parent', '--ro-bind', root, '/', '--proc', '/proc', '--', '/usr/bin/true',
+  ];
+  return new Promise((resolve) => {
+    execFile(loader, args, { env, timeout: 5_000 }, (error, _stdout, stderr) => {
+      if (error === null) return resolve(undefined);
+      resolve(`Linux WebKit cannot start its bwrap sandbox. Use a host or container that allows unprivileged user namespaces and mounting /proc. ${stderr.trim() || message(error)}`);
+    });
+  });
+}
+
 export async function browserCheck(
   name: BrowserName,
   env: NodeJS.ProcessEnv,
@@ -144,8 +153,9 @@ export async function browserCheck(
 ): Promise<EngineDoctorCheck[]> {
   const problem = launchSupportProblem(name, headed);
   if (problem !== undefined) return [{ id: 'browser', status: 'fail', message: problem }];
+  const build = browserBuild(name, env, headed);
+  if (build === undefined) return [{ id: 'browser', status: 'fail', message: unsupportedPlatform(name) }];
   if (!await isInstalled(name)) {
-    if (browserBuild(name, env, headed) === undefined) return [{ id: 'browser', status: 'fail', message: unsupportedPlatform(name) }];
     return [
       {
         id: 'browser',
@@ -153,6 +163,10 @@ export async function browserCheck(
         message: `${name} is not installed; the first run downloads it, or run "npx @e2e-dev/web install ${name}" now`,
       },
     ];
+  }
+  if (name === 'webkit' && process.platform === 'linux') {
+    const sandbox = await webkitSandboxProblem(build.executable, env);
+    if (sandbox !== undefined) return [{ id: 'browser', status: 'fail', message: sandbox }];
   }
   const missing = await missingLibraries(name);
   if (missing.length > 0) return [{ id: 'browser', status: 'fail', message: missingLibrariesMessage(name, missing) }];
@@ -225,11 +239,53 @@ export async function installBrowsers(names: readonly BrowserName[], { log, sign
   }
 }
 
+function errorCode(value: unknown): string {
+  const code = (value as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' ? code : '';
+}
+
+function installCauseHint(build: BrowserBuild, env: Env, cause: unknown, proxied: boolean): string {
+  const details = [
+    message(cause),
+    cause instanceof Error && cause.cause instanceof Error ? cause.cause.message : '',
+    errorCode(cause),
+    cause instanceof Error ? errorCode(cause.cause) : '',
+  ].join(' ');
+  const cacheDir = path.dirname(build.directory);
+  if (/(?:UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|unable to verify the first certificate|self-signed certificate)/i.test(details)) {
+    return '; if behind a corporate proxy or TLS inspection, set NODE_USE_SYSTEM_CA=1 (or NODE_EXTRA_CA_CERTS=<ca.pem>) or set E2E_DOWNLOAD_HOST to an internal mirror';
+  }
+  if (/(?:CERT_HAS_EXPIRED|ERR_TLS_CERT_ALTNAME_INVALID)/i.test(details)) {
+    return '; check your system clock, the server TLS certificate, or the E2E_DOWNLOAD_HOST hostname';
+  }
+  if (/\bENOSPC\b/.test(details)) {
+    return `; free disk space in ${cacheDir} or set E2E_BROWSERS_PATH to another directory`;
+  }
+  if (/\b(?:EACCES|EPERM|EBUSY)\b/.test(details)) {
+    return `; check write permissions on ${cacheDir} (close running browsers or exclude it from antivirus if locked), or set E2E_BROWSERS_PATH to a writable directory`;
+  }
+  if (/\bspawn tar ENOENT\b/i.test(details)) {
+    return '; install tar or ensure it is on PATH';
+  }
+  if (/(?:SHA-256|truncated|ended after \d+ of \d+ bytes)/i.test(details)) {
+    return '; the download may have been cut short or altered by a proxy: retry or check E2E_DOWNLOAD_HOST';
+  }
+  if (
+    !proxied &&
+    !env['E2E_DOWNLOAD_HOST'] &&
+    /(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|HTTP 403|HTTP 407)/i.test(details)
+  ) {
+    return '; check network access or set E2E_DOWNLOAD_HOST to an internal mirror';
+  }
+  return '';
+}
+
 function installFailure(name: BrowserName, build: BrowserBuild, env: Env, cause: unknown): string {
   const nested = cause instanceof Error && cause.cause instanceof Error ? ` (${cause.cause.message})` : '';
-  const proxied = (env['HTTPS_PROXY'] || env['https_proxy']) && !env['NODE_USE_ENV_PROXY'];
+  const proxied = Boolean((env['HTTPS_PROXY'] || env['https_proxy']) && !env['NODE_USE_ENV_PROXY']);
   const proxyHint = proxied ? '; set NODE_USE_ENV_PROXY=1 to download through HTTPS_PROXY' : '';
-  return `installing ${build.title} from ${build.url} failed: ${message(cause)}${nested}${proxyHint}; run "npx @e2e-dev/web install ${name}" (pnpm: "pnpm exec e2e-web install ${name}") manually`;
+  const causeHint = installCauseHint(build, env, cause, proxied);
+  return `installing ${build.title} from ${build.url} failed: ${message(cause)}${nested}${proxyHint}${causeHint}; run "npx @e2e-dev/web install ${name}" (pnpm: "pnpm exec e2e-web install ${name}") manually, then verify with "e2e doctor"`;
 }
 
 async function installOnce(build: BrowserBuild, log: (line: string) => void, signal: AbortSignal): Promise<void> {

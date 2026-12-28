@@ -149,14 +149,25 @@ steps:
     expect(await readFile(file, 'utf8')).toBe('steps: [torn');
   });
 
-  it('names the invalid field in a hand-edited check without printing its value', async () => {
+  it('names the field and the broken rule in a hand-edited check without printing its value', async () => {
     const { directory, store } = await makeStore();
     await store.write(KEY, payload);
     const file = path.join(directory, FILE);
-    await writeFile(file, (await readFile(file, 'utf8')).replace('expected: Paid', 'expected: 654321'));
-    const read = await store.read(KEY);
-    expect(read).toMatchObject({ status: 'invalid', reason: expect.stringContaining('verify[0].expected'), edited: true });
-    expect(read.status === 'invalid' ? read.reason : '').not.toContain('654321');
+    const recorded = await readFile(file, 'utf8');
+    const check = '  - testId: receipt\n    check: exact\n    expected: Paid\n';
+    expect(recorded).toContain(check);
+    for (const [edited, reason] of [
+      [check.replace('Paid', '654321'), 'verify[0].expected: must be a quoted string'],
+      [check.replace('exact', 'exactly'), 'verify[0].check: must be one of visible, hidden'],
+      [`${check}    note: "654321"\n`, 'verify[0]: has an unknown field'],
+      [check.replace('exact', 'contains'), 'verify: needs a positive check such as exact'],
+      [check.repeat(7), 'verify: must be a list of 1 to 6 checks'],
+    ] as const) {
+      await writeFile(file, recorded.replace(check, edited));
+      const read = await store.read(KEY);
+      expect(read).toMatchObject({ status: 'invalid', reason: expect.stringContaining(reason), edited: true });
+      expect(read.status === 'invalid' ? read.reason : '').not.toContain('654321');
+    }
   });
 
   it('accepts custom store provenance extensions but rejects extra action and target fields', async () => {

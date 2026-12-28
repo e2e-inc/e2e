@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { flatten, openDomPage, testIdSelector, type DomPage } from '../helpers/dom-page.ts';
-import { labelNode, roleNode } from '../helpers/locators.ts';
+import { labelNode, roleNode, selectorNode } from '../helpers/locators.ts';
 
 let page: DomPage;
 
@@ -222,6 +222,40 @@ describe('names from content and precedence', () => {
     }
   });
 
+  it('leaves the alt text and labels of the parts a native select does not draw out of an option\'s name', async () => {
+    await page.setContent(`
+      <table><tr data-testid="row"><td>Language</td><td><select aria-label="Language">
+        <option data-testid="img"><img src="${PIXEL}" alt="Germany flag"> Deutsch</option>
+        <option data-testid="svg"><svg role="img" aria-label="France flag" width="9" height="9"></svg> Français</option>
+        <option data-testid="svg-title"><svg width="9" height="9"><title>Spain flag</title></svg> Español</option>
+        <option data-testid="titled"><i title="Italy flag"></i> Italiano</option>
+        <option data-testid="span">Nederlands <span>NL</span></option>
+        <option data-testid="contents"><span style="display: contents"><img src="${PIXEL}" alt="Austria flag"></span> Österreich</option>
+      </select></td></tr></table>
+      <select size="5"><option data-testid="listbox"><img src="${PIXEL}" alt="Japan flag"> 日本語</option></select>
+      <style>.custom, .custom::picker(select) { appearance: base-select }</style>
+      <select class="custom" aria-label="Region"><option data-testid="drawn"><span style="display: contents"><img src="${PIXEL}" alt="Swiss flag"></span> Schweiz</option></select>
+    `);
+    await page.act(selectorNode('.custom'), { kind: 'tap' });
+    await expect.poll(() => page.evaluate(() => document.querySelector('.custom')!.matches(':open'))).toBe(true);
+    const byTestId = await page.nodesByTestId();
+    const cases: readonly [testId: string, role: 'option' | 'row', name: string][] = [
+      ['img', 'option', 'Deutsch'],
+      ['svg', 'option', 'Français'],
+      ['svg-title', 'option', 'Español'],
+      ['titled', 'option', 'Italiano'],
+      ['listbox', 'option', '日本語'],
+      ['contents', 'option', 'Österreich'],
+      ['drawn', 'option', 'Swiss flag Schweiz'],
+      ['row', 'row', 'Language Deutsch'],
+    ];
+    for (const [testId, role, name] of cases) {
+      expect(byTestId.get(testId), testId).toMatchObject({ role, name });
+      expect(await locatedTestIds(role, name), name).toEqual([testId]);
+    }
+    expect(byTestId.get('span')).toMatchObject({ role: 'option', name: 'Nederlands NL' });
+  });
+
   it('keeps an embedded control\'s value out of label text and a secure field\'s value out of every name', async () => {
     await page.setContent(`
       <label for="qty">Qty <input value="5"> items</label><input id="qty" data-testid="label-for">
@@ -235,6 +269,26 @@ describe('names from content and precedence', () => {
     expect(byTestId.get('secure')?.name).toBe('Unlock now');
     expect(byTestId.get('secure-label')?.name).toBe('PIN field');
     expect(JSON.stringify(reads)).not.toContain('hunter2');
+  });
+
+  it('reads a button input\'s caption as its text, as the text selector does, and no other input\'s value', async () => {
+    await page.setContent(`
+      <input type="submit" value="Save" data-testid="submit">
+      <input type="button" value="Cancel" data-testid="button">
+      <input type="reset" value="Clear" data-testid="reset">
+      <input type="submit" data-testid="submit-default">
+      <input type="text" value="typed" data-testid="text">
+    `);
+    await page.on(testIdSelector('submit'), (el) => { (el as HTMLInputElement).value = 'Saving…'; });
+    const reads = await Promise.all(['submit', 'button', 'reset', 'submit-default', 'text'].map((id) => page.readNode(testIdSelector(id))));
+    expect(reads.map((raw) => [raw.testId, raw.text])).toEqual([
+      ['submit', 'Saving…'],
+      ['button', 'Cancel'],
+      ['reset', 'Clear'],
+      ['submit-default', ''],
+      ['text', ''],
+    ]);
+    expect(await page.testIds({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Saving…', exact: true } } })).toEqual(['submit']);
   });
 
   it('leaves noscript fallback markup out of names and label text, as the role and label selectors do', async () => {
@@ -376,6 +430,7 @@ describe('names from content and precedence', () => {
       <button data-testid="cycle"><span id="c1" aria-labelledby="c2">A</span><span id="c2" aria-labelledby="c1">B</span></button>
       <button id="ancestor" data-testid="ancestor-reference"><span aria-labelledby="ancestor">A</span>B</button>
       <button id="me" aria-labelledby="me" data-testid="self-reference">Self</button>
+      <button data-testid="descendant-self-reference"><span id="act" aria-labelledby="act p1">Download</span></button>
       <button aria-labelledby="r1" data-testid="nested-reference">x</button>
       <span id="r1"><span aria-labelledby="r2">Ref text</span></span><span id="r2">Nested</span>
     `);
@@ -389,6 +444,7 @@ describe('names from content and precedence', () => {
       ['cycle', 'B'],
       ['ancestor-reference', 'AB'],
       ['self-reference', 'Self'],
+      ['descendant-self-reference', 'Download One'],
       ['nested-reference', 'Ref text'],
     ];
     for (const [testId, name] of cases) {

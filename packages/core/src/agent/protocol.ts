@@ -1,4 +1,5 @@
 import type { JSONSchema7 } from 'ai';
+import { isPlainObject } from '../internal/options.ts';
 
 type JudgmentVerdict = 'holds' | 'fails' | 'inconclusive';
 
@@ -161,13 +162,11 @@ function asClosedRecord(
   value: unknown,
   allowed: readonly string[],
 ): Record<string, unknown> | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return null;
+  if (!isPlainObject(value)) return null;
   for (const key of Object.keys(value)) {
     if (!allowed.includes(key)) return null;
   }
-  return value as Record<string, unknown>;
+  return value;
 }
 
 function asExplanation(value: unknown): string | null {

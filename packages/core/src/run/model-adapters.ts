@@ -40,7 +40,7 @@ export class ModelAdapters {
 
   readonly build = (model: ResolvedModel | undefined, name: string): ModelAdapter => {
     if (model === undefined) return createModelAdapter(model, name);
-    const key = modelKey(model);
+    const key = model.model;
     let adapter = this.adapters.get(key);
     if (adapter === undefined) {
       adapter = createModelAdapter(model);
@@ -48,8 +48,4 @@ export class ModelAdapters {
     }
     return adapter;
   };
-}
-
-function modelKey(model: ResolvedModel): unknown {
-  return model.model;
 }

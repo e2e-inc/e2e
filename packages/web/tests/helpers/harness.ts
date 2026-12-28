@@ -10,12 +10,12 @@ import {
   type EngineStepFactory,
 } from '@e2e-dev/core/engine';
 import { createScreen, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
+import { Connection } from '@e2e-dev/dom/cdp';
 import type { WebScreenMembers, WebScreen } from '../../src/fixtures.ts';
 import { web, type WebEngine } from '../../src/engine.ts';
 import type { WebOptions } from '../../src/options.ts';
 import type { WebResource } from '../../src/provider.ts';
 import { urlResolver } from '../../src/page-members.ts';
-import { Connection } from '../../src/chromium/cdp/connection.ts';
 import type { LaunchedChromium } from '../../src/chromium/launch.ts';
 import { createChromiumBrowser } from '../../src/chromium/browser.ts';
 import { chromiumScreenHooks } from '../../src/chromium/page-members.ts';
@@ -74,6 +74,21 @@ export async function openHandle(worker: AnyWorker, options: Partial<EngineLaunc
     ...options,
   });
   return { handle, events, errors, close: () => handle.dispose({ signal: AbortSignal.timeout(10_000) }) };
+}
+
+export interface BootedWorker {
+  readonly worker: AnyWorker;
+  readonly opened: OpenedHandle;
+}
+
+export async function bootWorker(url: string): Promise<BootedWorker> {
+  const { worker } = await startWorker({ app: { url } });
+  return { worker, opened: await openHandle(worker) };
+}
+
+export async function shutdownWorker(booted: BootedWorker | undefined): Promise<void> {
+  await booted?.opened.close();
+  await booted?.worker.dispose({ signal: AbortSignal.timeout(30_000) });
 }
 
 export function chromiumOf(handle: AnySurface): ChromiumSurface {

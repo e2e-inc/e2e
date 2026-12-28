@@ -13,6 +13,7 @@ import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import type { AppError, LogEntry } from '@e2e-dev/core/lib/types';
 import { createAttemptArtifacts, writeAppLogFile, type AttemptArtifacts } from '../../src/run/artifacts.ts';
 import type { TestWindowContext } from '../../src/types/context.ts';
+import { failure } from '../helpers/failure.ts';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
 import { createFakeEngine, type FakeEngineBehavior } from '../helpers/fake-engine.ts';
@@ -29,15 +30,6 @@ async function attempt(behavior: FakeEngineBehavior = {}, options: { readonly re
     app: fixtures.app,
     report: (entry: AppLogEntry, at = AT) => steps.recordAppEvent({ kind: 'log', entry }, at),
   };
-}
-
-async function failure(act: () => unknown): Promise<unknown> {
-  try {
-    await act();
-    return undefined;
-  } catch (error) {
-    return error;
-  }
 }
 
 function redactor(known: Set<string>): (text: string) => string {

@@ -1,7 +1,7 @@
 import { callAborted, ConfigurationError, raceAbort, withTimeout } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol';
+import type { Connection, Session } from '@e2e-dev/dom/cdp';
 import { isOrigin, type StorageSnapshot, type StoredOrigin as Origin } from '../storage-state.ts';
-import type { Connection, Session } from './cdp/connection.ts';
 import { savedCookieParams } from './cookies.ts';
 import { isDisconnectedError, isNavigationRaceError } from './errors.ts';
 import type { TargetRouter } from './targets.ts';
@@ -320,8 +320,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
     }
   }
   await Promise.all(readBlobs.map((read) => read()));
-  const entries = Object.keys(localStorage).filter((name) => !name.startsWith('__pwCoverage.'))
-    .map((name) => ({ name, value: localStorage.getItem(name)! }));
+  const entries = Object.keys(localStorage).map((name) => ({ name, value: localStorage.getItem(name)! }));
   return { origin, localStorage: entries, indexedDB: databases };
 }
 

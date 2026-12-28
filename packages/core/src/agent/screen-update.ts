@@ -1,6 +1,7 @@
 import type { ToolResultPart } from 'ai';
 import type { ExecutorObservation, ExecutorPixels } from './executor.ts';
-import { interactiveNodeCount, pixelDigest } from './observation.ts';
+import { sha256Hex } from '../internal/ids.ts';
+import { interactiveNodeCount } from './observation.ts';
 import { foldListing } from './screen-fold.ts';
 import type { VisionDegradation } from '../run/steps.ts';
 
@@ -65,6 +66,12 @@ const TAB_SHOWN = 'The screen shows tab ';
 const LOCATION_CHANGED = 'The location changed to ';
 const CURRENT_SCREEN = 'Current screen (';
 const NO_TREE = 'semantic capture unavailable';
+
+const REFS = /\b(?:revision|observation) [\w-]+|#(?=\D)[\w-]+/g;
+
+export function withoutRefs(text: string): string {
+  return text.replace(REFS, '');
+}
 
 export function reportsScreenChange(text: string): boolean {
   const headline = text.split('\n').find((line) => line.trim() !== '' && line.trim() !== 'Observed.') ?? '';
@@ -198,7 +205,7 @@ export class ScreenPresenter {
   private attach(observation: ExecutorObservation): PixelEvidence {
     if (observation.pixelsWithheld === 'UNSUPPORTED_CAPABILITY') this.pixelsDenied = true;
     if (observation.pixels === undefined) return 'none';
-    const digest = pixelDigest(observation.pixels.data);
+    const digest = sha256Hex(observation.pixels.data);
     const previous = this.screenshotDigest;
     this.screenshot = { pixels: observation.pixels, viewport: observation.viewport };
     this.screenshotDigest = digest;

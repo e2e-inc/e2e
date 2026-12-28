@@ -516,10 +516,9 @@ Each message carries the step, its non-secret params, the steps done so
 far, and the current screen. Action results say what changed on screen, and
 a `screenshot` reaches the agent as an image.
 
-An assertion can't change the screen. `observe`, `screenshot`, scrolling,
-and hovering still work. The agent ends every step with `complete_step`:
-`passed`, `failed`, or `blocked` with an error code, as the built-in agent
-does.
+An assertion can't change the screen. `observe`, `screenshot`, and scrolling
+still work. The agent ends every step with `complete_step`: `passed`,
+`failed`, or `blocked` with an error code, as the built-in agent does.
   </Accordion>
   <Accordion title="Limits">
   - The Agent Client Protocol doesn't report model requests. Each prompt

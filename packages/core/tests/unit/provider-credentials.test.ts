@@ -7,7 +7,6 @@ import {
   PROVIDER_KEY_VARIABLES,
   processSecrets,
   redactProviderKeys,
-  redactsDownloads,
   registerEngineRedactions,
   registerStaticSecrets,
   releaseSessionLedger,
@@ -149,7 +148,7 @@ describe('provider credentials leave the rest of secrecy as it was', () => {
     vi.stubEnv('OPENAI_API_KEY', fakeKey());
     const ledger = sessionLedger(newSession(), NO_SECRETS);
     expect(ledger.redact(process.env['OPENAI_API_KEY']!)).toBe('<secret:OPENAI_API_KEY>');
-    expect(redactsDownloads(ledger)).toBe(true);
+    expect(ledger.redactsAnything).toBe(true);
   });
 
   it('does not carry a key into a saved session', () => {
@@ -217,7 +216,7 @@ describe('provider keys and the rest of redaction', () => {
     const ledger = sessionLedger(newSession(), NO_SECRETS);
     ledger.register('apiKey', key);
     expect(ledger.redact(key)).toBe('<secret:apiKey>');
-    expect(redactsDownloads(ledger)).toBe(true);
+    expect(ledger.redactsAnything).toBe(true);
     expect(ledger.redactFragments(key)).toBe('<secret:apiKey>');
   });
 });
@@ -292,7 +291,7 @@ describe('the ledger and what is beside it', () => {
     const ledger = sessionLedger(newSession(), NO_SECRETS);
     expect(ledger.redactFragments('adjacent-ledger-token-8812')).toBe('adjacent-ledger-token-8812');
     sessionLedger(newSession(), new Map([['beside', { name: 'beside', purpose: 'generic-secret', value: 'adjacent-ledger-token-8812' }]]) as never);
-    expect(redactsDownloads(ledger)).toBe(true);
+    expect(ledger.redactsAnything).toBe(true);
     expect(ledger.redactFragments('adjacent-ledger-token-8812')).toBe('<secret:beside>');
   });
 

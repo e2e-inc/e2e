@@ -763,8 +763,7 @@ test('marks', async ({ screen }) => {
       project?.cleanup();
     });
 
-    it('runs none of a test whose open was cancelled while it waited for its turn', async () => {
-      const sessions = inProcessHost(project);
+    const gate = () => {
       const shared = globalThis as unknown as { f1Held: () => void; f1Gate: Promise<void> };
       let release = (): void => undefined;
       const held = new Promise<void>((resolve) => {
@@ -773,6 +772,12 @@ test('marks', async ({ screen }) => {
       shared.f1Gate = new Promise<void>((resolve) => {
         release = resolve;
       });
+      return { held, release: () => release() };
+    };
+
+    it('runs none of a test whose open was cancelled while it waited for its turn', async () => {
+      const sessions = inProcessHost(project);
+      const { held, release } = gate();
       const holding = sessions.open({ test: 'tests/held.e2e.ts' });
       await held;
       const cancel = new AbortController();
@@ -785,18 +790,6 @@ test('marks', async ({ screen }) => {
       await sessions.closeAll('done');
       expect(existsSync(path.join(project.dir, 'marked.txt'))).toBe(false);
     });
-
-    const gate = () => {
-      const shared = globalThis as unknown as { f1Held: () => void; f1Gate: Promise<void> };
-      let release = (): void => undefined;
-      const held = new Promise<void>((resolve) => {
-        shared.f1Held = resolve;
-      });
-      shared.f1Gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      return { held, release: () => release() };
-    };
 
     const textOf = (result: { readonly content: readonly { readonly type: string; readonly text?: string }[] }): string =>
       result.content.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('\n');

@@ -53,15 +53,24 @@ runs:
         if [ -n "$AGENT_DEVICE_VERSION" ]; then
           node "$GITHUB_WORKSPACE/.github/scripts/agent-device.cjs" override npm
         fi
-        for attempt in 1 2 3; do
-          if npm install --no-audit --no-fund; then
+        # Freshly published tarballs can return 404 on npm's CDN for several
+        # minutes after packument metadata updates; retry up to 5 minutes with
+        # clean state and online revalidation.
+        for attempt in 1 2 3 4 5; do
+          flags=(--no-audit --no-fund)
+          if [ "$attempt" -gt 1 ]; then
+            rm -rf node_modules package-lock.json
+            flags+=(--prefer-online)
+          fi
+          if npm install "${flags[@]}"; then
             break
           fi
-          if [ "$attempt" = 3 ]; then
+          if [ "$attempt" -eq 5 ]; then
             exit 1
           fi
-          echo "::warning::npm install attempt $attempt failed"
-          sleep $((attempt * 20))
+          delay=$((attempt * 30))
+          echo "::warning::npm install attempt $attempt failed; retrying in ${delay}s"
+          sleep "$delay"
         done
         if [ -n "$AGENT_DEVICE_VERSION" ]; then
           node "$GITHUB_WORKSPACE/.github/scripts/agent-device.cjs" verify npm

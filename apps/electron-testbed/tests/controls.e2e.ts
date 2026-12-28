@@ -3,10 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
-
-function failure(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(() => undefined, (error: unknown) => error);
-}
+import { failure } from './helpers.ts';
 
 test.describe('controls page', () => {
   test.beforeEach(async ({ app, screen }) => {

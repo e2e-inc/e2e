@@ -2,6 +2,7 @@ import type { ParamTemplate } from '../cache/template.ts';
 import type { ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import { enclosingRow, firstLeafText, ownLabel, rowLabel, rowTitle, sectionHeading } from './container-label.ts';
 import { redactNode, type NodeRedaction, type RedactedNode } from './observation.ts';
+import { normalizeReading } from './reading.ts';
 import {
   isNodeAction,
   MAX_TRACE_DESCRIPTOR_CHARS,
@@ -17,6 +18,8 @@ import { sanitizeText } from '../internal/errors.ts';
 import type { KeyModifier } from '../engine/contract.ts';
 import { bound, collapseText } from '../internal/text.ts';
 import type { ActionDetails, ActionEvent, ScrollDirection, Secret } from '../types.ts';
+
+export const DISMISS_KEYBOARD_SUMMARY = 'dismiss the keyboard';
 
 type TextFill = { readonly kind: 'literal'; readonly value: string } | ({ readonly kind: 'param' } & ParamTemplate);
 export type FillSource = TextFill | { readonly kind: 'secret'; readonly secret: Secret };
@@ -81,7 +84,7 @@ export function containerKey(
   parents: ReadonlyMap<string, string>,
 ): string | undefined {
   const node = nodes.get(id);
-  const own = node === undefined ? '' : squash(node.name ?? node.text ?? '');
+  const own = node === undefined ? '' : normalizeReading(node.name ?? node.text ?? '');
   const record = enclosingRow(id, nodes, parents);
   const groups: string[] = [];
   let came = id;
@@ -99,7 +102,7 @@ export function containerKey(
       const alert = container.role === 'alert' || container.role === 'alertdialog';
       const label = ownLabel(container);
       if (row) {
-        if (!groups.length && leaf && squash(leaf) === own) return undefined;
+        if (!groups.length && leaf && normalizeReading(leaf) === own) return undefined;
         return rowLabel(container, id, leaf, groups);
       }
       const section = container.role === 'region' || container.role === 'group';
@@ -109,7 +112,7 @@ export function containerKey(
       }
       const key = alert || (section && label) ? label : leaf ?? label;
       const clean = key === undefined ? '' : collapseText(key);
-      return clean === '' || squash(clean) === own ? undefined : clean;
+      return clean === '' || normalizeReading(clean) === own ? undefined : clean;
     }
     came = cursor;
     cursor = parents.get(cursor);
@@ -133,10 +136,6 @@ export function parentsOf(nodes: ReadonlyMap<string, RedactedNode>): ReadonlyMap
     for (const child of node.children ?? []) parents.set(child.ref.id, node.ref.id);
   }
   return parents;
-}
-
-function squash(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 export interface DescribedAction {
@@ -256,7 +255,7 @@ export function describeAction(action: RecordableAction, redaction: NodeRedactio
       case 'pressKey':
         return `press ${safe(action.key)} on the focused field`;
       case 'dismissKeyboard':
-        return 'dismiss the keyboard';
+        return DISMISS_KEYBOARD_SUMMARY;
       case 'tapAt':
       case 'hoverAt': {
         const at = `${POINT_ACTION_PROSE[action.name]} the point (${String(action.point.x)}, ${String(action.point.y)})`;

@@ -14,10 +14,6 @@ export function pixelsProvenMasked(redaction: { readonly secureNodeCount: number
   return redaction.maskedRegionCount >= redaction.secureNodeCount;
 }
 
-export function redactsDownloads(ledger: SecretLedger): boolean {
-  return ledger.redactsAnything;
-}
-
 interface SharedSecrets {
   readonly values: Map<string, { readonly entry: readonly [string, string]; owners: number }>;
   revision: number;
@@ -27,12 +23,7 @@ interface SharedSecrets {
 const sharedSlot = realmSlot<SharedSecrets>(sharedSecretsBrand);
 
 function shared(): SharedSecrets {
-  let state = sharedSlot.get(globalThis);
-  if (state === undefined) {
-    state = { values: new Map(), revision: 0 };
-    sharedSlot.set(globalThis, state);
-  }
-  return state;
+  return sharedSlot.getOrCreate(globalThis, () => ({ values: new Map(), revision: 0 }));
 }
 
 interface Sharing {
@@ -142,12 +133,7 @@ interface ProviderKeys {
 const providerKeySlot = realmSlot<ProviderKeys>('e2e.providerKeys.v1');
 
 function providerKeys(): ProviderKeys {
-  let state = providerKeySlot.get(globalThis);
-  if (state === undefined) {
-    state = { values: new Map(), refused: new Set() };
-    providerKeySlot.set(globalThis, state);
-  }
-  return state;
+  return providerKeySlot.getOrCreate(globalThis, () => ({ values: new Map(), refused: new Set() }));
 }
 
 /**

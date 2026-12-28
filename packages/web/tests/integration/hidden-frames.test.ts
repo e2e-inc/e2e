@@ -122,6 +122,7 @@ const SHOWN_LATER = `<!doctype html>
 const BROWSERS: readonly { readonly name: BrowserName; readonly installed: boolean }[] = [
   { name: 'chromium', installed: true },
   { name: 'firefox', installed: await installedExecutable('firefox', process.env, false) !== false },
+  { name: 'webkit', installed: await installedExecutable('webkit', process.env, false) !== false },
 ];
 
 describe.each(BROWSERS)('a frame the app shows after it sets up its controls, in $name', ({ name, installed }) => {

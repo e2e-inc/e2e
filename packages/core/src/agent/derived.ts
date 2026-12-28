@@ -3,6 +3,7 @@ import type { SemanticNode } from '../engine/surface.ts';
 import { CLOCK_TIME, DAY_MONTH_DATE, ISO_DATE, MONTH_DAY_DATE } from '../internal/dates.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
 import type { JsonValue } from '../types.ts';
+import { hasWord, normalizeReading } from './reading.ts';
 
 export interface StepEvidence {
   readonly shown?: Iterable<string>;
@@ -16,7 +17,7 @@ export function derivedReason(
   params: Readonly<Record<string, JsonValue>> | undefined,
   evidence: StepEvidence = {},
 ): DerivedReason | undefined {
-  const needle = normalize(value);
+  const needle = normalizeReading(value);
   if (needle === '') return undefined;
   if (evidence.inputPurpose === 'one-time-code') {
     return [...needle].length > 1 && spellsOutWhole(needle, instruction, params) ? undefined : 'minted-token';
@@ -35,7 +36,7 @@ export function derivedJoinReason(
   params: Readonly<Record<string, JsonValue>> | undefined,
   evidence: Pick<StepEvidence, 'shown'> = {},
 ): 'whole-node' | 'minted-token' | undefined {
-  const needle = normalize(joined);
+  const needle = normalizeReading(joined);
   if (needle === '' || isLiteral(needle, instruction, params)) return undefined;
   return shownReason(needle, evidence.shown ?? []);
 }
@@ -44,7 +45,7 @@ function shownReason(needle: string, shown: Iterable<string>): 'whole-node' | 'm
   const dataShaped = isDataShaped(needle);
   let mintedToken = false;
   for (const text of shown) {
-    const normalized = normalize(text);
+    const normalized = normalizeReading(text);
     if (normalized === needle) return 'whole-node';
     if (dataShaped && hasWord(normalized, needle)) mintedToken = true;
   }
@@ -52,31 +53,17 @@ function shownReason(needle: string, shown: Iterable<string>): 'whole-node' | 'm
 }
 
 export function isLiteral(value: string, instruction: string, params: Readonly<Record<string, JsonValue>> | undefined): boolean {
-  const needle = normalize(value);
-  return normalize(instruction).includes(needle) || paramStrings(params).some((text) => normalize(text).includes(needle));
+  const needle = normalizeReading(value);
+  return normalizeReading(instruction).includes(needle) || paramStrings(params).some((text) => normalizeReading(text).includes(needle));
 }
 
 function spellsOutWhole(needle: string, instruction: string, params: Readonly<Record<string, JsonValue>> | undefined): boolean {
-  return hasWord(normalize(instruction), needle) || paramStrings(params).some((text) => normalize(text) === needle);
+  return hasWord(normalizeReading(instruction), needle) || paramStrings(params).some((text) => normalizeReading(text) === needle);
 }
 
 function isDataShaped(needle: string): boolean {
   return !/\s/u.test(needle) && /\p{N}/u.test(needle);
 }
-
-export function hasWord(text: string, needle: string): boolean {
-  let from = 0;
-  for (;;) {
-    const at = text.indexOf(needle, from);
-    if (at === -1) return false;
-    const before = at === 0 ? ' ' : text[at - 1]!;
-    const after = at + needle.length >= text.length ? ' ' : text[at + needle.length]!;
-    if (!WORD_CHAR.test(before) && !WORD_CHAR.test(after)) return true;
-    from = at + 1;
-  }
-}
-
-const WORD_CHAR = /[\p{L}\p{N}]/u;
 
 const DATE_OR_TIME = new RegExp(
   [
@@ -99,8 +86,4 @@ function paramStrings(params: Readonly<Record<string, JsonValue>> | undefined): 
   };
   if (params !== undefined) visit(params);
   return out;
-}
-
-function normalize(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, ' ').trim();
 }
