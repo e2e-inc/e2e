@@ -359,6 +359,7 @@ function heldFailure(before: MaskState, now: MaskState | undefined): string | un
   if (!now.placed) return 'the masks did not last through the screenshot (the page loaded another document, or removed them), so the screenshot is withheld';
   if (now.count > before.count) return 'a secure field appeared while the screenshot was taken, after its masks were placed, so the screenshot is withheld';
   if (now.boxes !== before.boxes) return 'a secure field moved while the screenshot was taken, out from under its mask, so the screenshot is withheld';
+  if (before.extraBoxes !== undefined && now.extraBoxes !== before.extraBoxes) return 'an element to mask moved or went away while the screenshot was taken, out from under its mask, so the screenshot is withheld';
   return undefined;
 }
 

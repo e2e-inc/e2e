@@ -475,8 +475,8 @@ a side in Electron).
   its box, such as one under `visibility: hidden`, is painted over too. On the
   web, each box is drawn inside its match's own document, where the screenshot
   shows the match, so a hidden frame hides it and content the page draws above
-  a frame stays visible. On Electron, a hidden match inside a frame is not
-  painted.
+  a frame stays visible. A screenshot taken while a match moved is taken
+  again. On Electron, a hidden match inside a frame is not painted.
 - `maskRegions` lists rectangles painted over beside the `mask` boxes, for
   content no locator reaches, such as part of a canvas.
 - `maskColor` is the color of the `mask` boxes and `maskRegions`, as `#rrggbb`.

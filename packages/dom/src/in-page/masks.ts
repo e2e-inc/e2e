@@ -7,6 +7,13 @@ export interface MaskState {
   readonly placed: boolean;
   /** How many of the extra elements were covered, each still in this document. */
   readonly extra?: number;
+  /** The covered extra elements' boxes in the viewport, as one comparable string. */
+  readonly extraBoxes?: string;
+}
+
+interface RemovedMasks {
+  readonly whole: boolean;
+  readonly extraBoxes: string;
 }
 
 /** Elements to cover beside the ones `selector` matches, in their own color, left out of `count` and `boxes`. */
@@ -44,6 +51,8 @@ export function placeMasks(selector: string, extra?: ExtraMasks): MaskState {
   const rawGetAttribute = Element.prototype.getAttribute;
   const rawParentNode: ((this: Node) => ParentNode | null) | undefined = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode')?.get;
   const rawAssignedSlot: ((this: Element) => HTMLSlotElement | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot')?.get;
+  const rawConnected: ((this: Node) => boolean) | undefined = Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected')?.get;
+  const rawOwnerDocument: ((this: Node) => Document | null) | undefined = Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument')?.get;
   const rawSetAttribute = Element.prototype.setAttribute;
   const shadowOf = (el: Element): ShadowRoot | null => (rawShadowRoot !== undefined ? rawShadowRoot.call(el) : el.shadowRoot) ?? closed?.get(el) ?? null;
   const styleOf = (el: Element): CSSStyleDeclaration | undefined => {
@@ -132,8 +141,8 @@ export function placeMasks(selector: string, extra?: ExtraMasks): MaskState {
     }
 
     const important = (declarations: readonly string[]): string => declarations.map((declaration) => `${declaration} !important;`).join(' ');
-    const extras = (extra?.elements ?? []).filter((element) => element.isConnected && element.ownerDocument === document);
-    const covers = elements.length > 0 || extras.length > 0;
+    const candidates = extra?.elements ?? [];
+    const covers = elements.length > 0 || candidates.length > 0;
     const popover = covers && typeof layer.showPopover === 'function';
     if (popover) {
       layer.popover = 'manual';
@@ -154,6 +163,7 @@ export function placeMasks(selector: string, extra?: ExtraMasks): MaskState {
         covered = false;
       }
     }
+    const extras = candidates.filter((element) => (rawConnected?.call(element) ?? element.isConnected) && (rawOwnerDocument?.call(element) ?? element.ownerDocument) === document);
     const zoom = (layer as { readonly currentCSSZoom?: number }).currentCSSZoom ?? 1;
     const root = document.scrollingElement ?? document.documentElement;
     const { clientWidth, clientHeight, scrollWidth, scrollHeight } = root;
@@ -224,14 +234,16 @@ export function placeMasks(selector: string, extra?: ExtraMasks): MaskState {
     }
     const color = extra !== undefined && /^#[0-9a-f]{6}$/i.test(extra.color) ? extra.color : '#000000';
     for (const element of extras) cover(element, color);
+    const extraBoxes = extras.map(rectOf).join(';');
     const painted = layer.outerHTML;
-    Reflect.set(globalThis, 'e2eRemoveMasks', (measure?: () => void): boolean => {
+    Reflect.set(globalThis, 'e2eRemoveMasks', (measure?: () => void): RemovedMasks => {
       const whole = layer.parentNode === document.documentElement && (!popover || layer.matches(':popover-open')) && layer.outerHTML === painted;
       Reflect.deleteProperty(globalThis, 'e2eRemoveMasks');
+      const after = extras.map(rectOf).join(';');
       undo(measure);
-      return whole;
+      return { whole, extraBoxes: after };
     });
-    return { count: elements.length, boxes: boxes.join(';'), placed: covered, ...(extra === undefined ? {} : { extra: extras.length }) };
+    return { count: elements.length, boxes: boxes.join(';'), placed: covered, ...(extra === undefined ? {} : { extra: extras.length, extraBoxes }) };
   } catch (cause) {
     undo();
     throw cause;
@@ -240,7 +252,7 @@ export function placeMasks(selector: string, extra?: ExtraMasks): MaskState {
 
 /** Takes the masks away, and says what `selector` matches now: an element that appeared or moved since was not under one. */
 export function removeMasks(selector: string): MaskState {
-  const remove = (globalThis as { e2eRemoveMasks?: (measure: () => void) => boolean }).e2eRemoveMasks;
+  const remove = (globalThis as { e2eRemoveMasks?: (measure: () => void) => RemovedMasks }).e2eRemoveMasks;
   const boxes: string[] = [];
   const closed = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
   const rawShadowRoot: ((this: Element) => ShadowRoot | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
@@ -262,8 +274,8 @@ export function removeMasks(selector: string): MaskState {
     measured = true;
     visit(document);
   };
-  const placed = typeof remove === 'function' && remove(measure) === true;
+  const removed = typeof remove === 'function' ? remove(measure) : undefined;
   measure();
-  return { count: boxes.length, boxes: boxes.join(';'), placed };
+  return { count: boxes.length, boxes: boxes.join(';'), placed: removed?.whole === true, ...(removed === undefined ? {} : { extraBoxes: removed.extraBoxes }) };
 }
 
