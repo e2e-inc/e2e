@@ -5668,6 +5668,7 @@ server.listen(Number(process.env.PORT), '127.0.0.1', () => {
           };
         },
         loadEngineConfig: async () => { throw new Error('no engine sessions here'); },
+        loadEngine: async () => { throw new Error('no engine sessions here'); },
         env: {},
         headed: false,
         log: (level, message) => { if (level === 'warning') warnings.push(message); },

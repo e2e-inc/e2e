@@ -1,11 +1,10 @@
 import path from 'node:path';
-import type { Engine } from '@e2e-dev/core/lib/engine/index';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { resolveConfig, type ResolvedRunConfig } from '../config/resolve-run.ts';
 import { preloadBuiltinReportersIfNeeded } from '../report/builtin.ts';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { sessionHints, type SessionGateway } from '../session-tools/surface.ts';
-import { loadEngine, type EngineLookup, type FactoryRef } from './default-engine.ts';
+import { loadAppDiscovery, loadEngine, type DiscoveryEngine, type EngineLookup, type FactoryRef } from './default-engine.ts';
 
 export interface ProjectOptions {
   readonly cwd: string;
@@ -43,10 +42,10 @@ export function refuseEngineWithConfig(
 export async function loadDiscoveryEngine(
   options: ProjectOptions & { readonly gateway?: SessionGateway | undefined } & Pick<EngineLookup, 'enginesDir'>,
   ref: FactoryRef,
-): Promise<Engine> {
+): Promise<DiscoveryEngine> {
   const gateway = options.gateway ?? 'mcp';
   refuseEngineWithConfig(options.cwd, options.configPath, gateway, 'list_apps');
-  return loadEngine(ref, { cwd: options.cwd, enginesDir: options.enginesDir, gateway }, 'list_apps');
+  return loadAppDiscovery(ref, { cwd: options.cwd, enginesDir: options.enginesDir, gateway });
 }
 
 export async function loadEngineConfig(

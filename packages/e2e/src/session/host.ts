@@ -1,4 +1,4 @@
-import type { Engine, EngineDiscoveredApp } from '@e2e-dev/core/lib/engine/index';
+import type { EngineDiscoveredApp } from '@e2e-dev/core/lib/engine/index';
 import { openInteractiveSession } from '../agent/interactive-session.ts';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
@@ -21,7 +21,7 @@ import { sessionFills, sessionSecretLines, sessionSecretParams } from '../sessio
 import { appLines } from './app-lines.ts';
 import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import type { EngineSession, LoadedConfig } from './config.ts';
-import type { FactoryRef } from './default-engine.ts';
+import type { DiscoveryEngine, FactoryRef } from './default-engine.ts';
 import { SessionRecorder } from '../session-tools/recording.ts';
 import { sessionHints, type SessionGateway, type SessionHints } from '../session-tools/surface.ts';
 import { SessionRegistry } from './registry.ts';
@@ -110,7 +110,7 @@ export interface SessionHostOptions {
   readonly locateConfig: (configPath: string | undefined) => string;
   readonly loadConfig: (configPath: string, graph: string) => Promise<LoadedConfig>;
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
-  readonly loadEngine: (ref: FactoryRef) => Promise<Engine>;
+  readonly loadEngine: (ref: FactoryRef) => Promise<DiscoveryEngine>;
   readonly withholdOutput?: (<T>(load: () => Promise<T>) => Promise<T>) | undefined;
   readonly trackWork?: ((work: Promise<unknown>) => void) | undefined;
   readonly env: NodeJS.ProcessEnv;
@@ -203,20 +203,21 @@ export class SessionHost {
     }
     const ref: FactoryRef = typeof options.engine === 'string' ? { package: options.engine } : options.engine;
     const withhold = this.options.withholdOutput ?? ((load) => load());
-    const loadPending = Promise.resolve(withhold(() => this.options.loadEngine(ref)));
-    // Absorb a late rejection if `withAbort` abandons a slow loader after cancellation.
+    const loadPending = startAsync(() => withhold(() => this.options.loadEngine(ref)));
+    this.options.trackWork?.(loadPending);
     void loadPending.catch(() => undefined);
     const engine = await withAbort(loadPending, effectiveSignal, cancelledError);
     if (effectiveSignal.aborted) {
       throw abortError(effectiveSignal, cancelledError);
     }
-    if (engine.listApps === undefined) {
+    const listAppsHook = engine.listApps;
+    if (listAppsHook === undefined) {
       throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine "${engine.name}" (${ref.package}) does not support listing apps`);
     }
     let rawApps: unknown;
     try {
-      const listPending = Promise.resolve(engine.listApps({ signal: effectiveSignal }));
-      // Absorb a late rejection if `withAbort` abandons a hook that ignores `signal`.
+      const listPending = startAsync(() => listAppsHook.call(engine, { signal: effectiveSignal }));
+      this.options.trackWork?.(listPending);
       void listPending.catch(() => undefined);
       rawApps = await withAbort(listPending, effectiveSignal, cancelledError);
     } catch (cause) {
@@ -757,6 +758,14 @@ export class SessionHost {
   }
 }
 
+function startAsync<T>(fn: () => Promise<T> | T): Promise<T> {
+  try {
+    return Promise.resolve(fn());
+  } catch (cause) {
+    return Promise.reject(cause);
+  }
+}
+
 function translateListAppsError(cause: unknown): E2EError {
   if (isE2EError(cause)) return classifyError(cause);
   const engineError = asEngineError(cause);
@@ -896,7 +905,7 @@ function formatDiscoveredApps(
   ];
   const filterClause = filterParts.length === 0 ? '' : ` (${filterParts.join(', ')})`;
   const runningClause = runningOnly ? '' : `, ${runningCount} running`;
-  const header = `${filtered.length} ${noun} on ${safeEngineName}${filterClause}${runningClause}. Pass app: {bundleId: "<id>"} to open_session:`;
+  const header = `${filtered.length} ${noun} on ${safeEngineName}${filterClause}${runningClause}. Pass {app: {bundleId: "<id>"}} in engine.options to open_session:`;
   const lines = filtered.map((app) => {
     const display = formatAppDisplay(app);
     const status = app.running ? ' [running]' : '';
