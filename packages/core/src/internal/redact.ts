@@ -9,7 +9,10 @@ export function createRedactor(secrets: Iterable<readonly [string, string]>): (t
     markers.set(marker, marker);
     for (const form of writtenForms(value)) if (!forms.has(form)) forms.set(form, marker);
   }
-  const replacements = [...markers, ...[...forms].toSorted(([a], [b]) => b.length - a.length)];
+  const replacements = [
+    ...[...markers].toSorted(([a], [b]) => b.length - a.length),
+    ...[...forms].toSorted(([a], [b]) => b.length - a.length),
+  ];
   return (text) => {
     let pieces = [text];
     for (const [form, marker] of replacements) {

@@ -265,7 +265,7 @@ agent's `system`, and an `e2e explore` goal.
 | Titles | Redacted when the runner collects the test file. The test id, `--grep`, reporters, and artifact and failure-page file names see `<secret:name>`. Two titles that differ only in a secret value are a duplicate title path. |
 | Tags | `--tag` and `--exclude-tag` match the original tags. Listings, reports, custom test filters, and tag diagnostics mask registered values. Marker commas appear as `%2C`. If the resulting tag contains a registered secret, the whole tag is replaced with `…`. |
 | Executors | A custom executor's `ctx.step` and the built-in agent's prompt carry the marker, so only a handle can type the real value. |
-| Config output | Output printed while the config loads appears on stderr right away, before the config's own secrets are known. Only provider keys already in the environment are masked in it. |
+| Config output | Output printed while the config loads streams as lines finish (to stderr during `run`, `explore`, and `merge-reports`, and to stdout during commands like `list` and `doctor`), before the config's own secrets are known. Only provider keys already in the environment are masked in it. |
 | Minimum length | A static value shorter than 6 characters is `INVALID_CONFIG`. A provider that returns one fails the fill. |
 | Assertions | Unaffected. Redaction rewrites only what the runner reports. |
 | Cache entries | e2e redacts secrets known when a step is recorded, so those values aren't written to the cache. If a value becomes a secret later in the run, such as when a secret provider returns it in a later step or later in the same step after a tool call recorded its input or output digest, it can remain in the cache entry. |
