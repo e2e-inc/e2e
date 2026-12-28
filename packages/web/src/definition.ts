@@ -106,7 +106,7 @@ function validateWebApp(options: WebOptions, settings: WebSettings): ValidatedWe
   if (Object.hasOwn(app, 'readyUrl')) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath }). If the runner does not start the app's server, remove app.readyUrl.",
+      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath, autoStart: false }). If the runner does not start the app's server, remove app.readyUrl.",
     );
   }
   rejectUnknownKeys('app', app, WEB_APP_KEYS);
