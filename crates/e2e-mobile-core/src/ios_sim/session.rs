@@ -1,9 +1,9 @@
 //! One open simulator: every operation of the driver, made of the parts beside this file.
 
-use super::ax::{Accessibility, App};
+use super::ax::{Accessibility, App, draws_home};
 use super::device::{
-    Build, Device, Family, Keyboards, LinkPrompt, LocaleSetting, Simulators, bundle_info, bundle_of_process, ends_within, is_running, privacy_services,
-    process_name,
+    Build, Device, Family, Keyboards, LinkPrompt, LocaleSetting, Simulators, bundle_info, bundle_of_process, claims_link, ends_within, is_running,
+    privacy_services, process_name,
 };
 use super::field::{Focused, Keyboard, POLL, Target, Touch, check_typeable, focused, needs_paste, needs_shift, took_paste};
 use super::hid::{self, Ending, Hid};
@@ -96,6 +96,9 @@ const PERMISSION_END: Duration = Duration::from_millis(500);
 /// How long putting a setting back may take once the call it belongs to has no time left.
 const RESTORE_LIMIT: Duration = Duration::from_secs(5);
 
+/// How long an app that a link opens gets to start, or the one before it to end.
+const LINK_STARTS: Duration = Duration::from_secs(5);
+
 const DEFAULT_QUALITY: u8 = 80;
 
 pub fn boot(udid: &str, call: &Call) -> Outcome<DeviceInfo> {
@@ -156,7 +159,7 @@ struct State {
     rested: Option<(Thumbnail, Instant)>,
     /// When the simulator last answered after it was held up.
     resumed: Cell<Option<Instant>>,
-    /// Until when what the last swipe set in motion may go on, until a touch waited for that.
+    /// Until when what the last swipe set in motion may go on, until a touch waited for that or the screen was seen at rest.
     in_motion: Option<Instant>,
 }
 
@@ -381,8 +384,12 @@ impl State {
     }
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
-        let result = self.come_to_rest(params, self.quiet_for().min(self.acted.elapsed()), call)?;
+        let result = self.come_to_rest(params, self.quiet_since_action(), call)?;
         let rests = result.settled && ms(params.quiet_ms) >= AT_REST;
+        // What is too small to count as motion here, such as a row of cards that coasts on, still draws frames.
+        if rests && self.quiet_for() >= AT_REST {
+            self.in_motion = None;
+        }
         self.rested = if rests { Some((self.screen.thumbnail()?, Instant::now())) } else { None };
         Ok(result)
     }
@@ -441,6 +448,11 @@ impl State {
     /// How long nothing was drawn, by an app that could.
     fn quiet_for(&self) -> Duration {
         self.resumed.get().map_or(Duration::MAX, |resumed| resumed.elapsed()).min(self.screen.quiet_for())
+    }
+
+    /// The same, but only since the last action, which may have set something in motion.
+    fn quiet_since_action(&self) -> Duration {
+        self.quiet_for().min(self.acted.elapsed())
     }
 
     /// Whether nothing on the screen moves. What is too small to count as motion, such as a caret, still draws frames.
@@ -562,11 +574,22 @@ impl State {
         let Look { orientation, viewport, .. } = look;
         let tree = tree::read(&look.list, viewport, params);
         let info = self.describe(look.app.pid);
-        let truncated = look.truncated || tree.truncated;
+        let mut truncated = look.truncated || tree.truncated;
+        let mut hidden_secure = Vec::new();
+        if params.for_screenshot == Some(true) {
+            let everything = call.until(Duration::MAX, POLL, || self.accessibility.everything(&look.app, call))?;
+            truncated |= everything.as_ref().is_none_or(|everything| everything.truncated);
+            let mut everything = everything.map(|everything| everything.list).unwrap_or_default();
+            if is_home(look.app.pid) {
+                tree::face_user(&mut everything, orientation, self.size);
+            }
+            hidden_secure = tree::secure_left_out(&look.list, &everything);
+        }
         let keyboard = if look.keyboard_truncated && tree.keyboard == KeyboardInfo::Absent { KeyboardInfo::Unknown } else { tree.keyboard };
         self.seen = params.max_children.is_none().then_some(LastLook { look, at, frames });
         Ok(RawSnapshot {
             nodes: tree.nodes,
+            hidden_secure: Some(hidden_secure).filter(|fields| !fields.is_empty()),
             viewport,
             scale: self.scale,
             unit: CoordinateUnit::Pt,
@@ -634,13 +657,13 @@ impl State {
 
     /// Where a tap reaches the target, and the look that found it there. `None` once the interface no longer faces `orientation`.
     fn locate(&mut self, target: &NodeTarget, orientation: Orientation, call: &Call) -> Outcome<Option<(Point, Look)>> {
-        const ALL: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None };
+        const ALL: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None, for_screenshot: None };
         let viewport = self.viewport(orientation);
         let started = Instant::now();
         let (mut last, mut tap, mut turned) = (None, None, false);
         let mut missing: Option<Instant> = None;
         let in_motion = self.in_motion.take();
-        // Nobody watched whether the screen could be drawn on since a swipe, so it has to be still from here on.
+        // Nobody watched whether the screen could be drawn on since a swipe, so `come_to_rest` has to ask.
         let rests = in_motion.is_none() && self.is_at_rest()? && self.keeps_up(call)?;
         // Nothing was drawn since the last snapshot, so the element is where that one found it.
         let fresh = |seen: &LastLook| rests && seen.at.elapsed() < FRESH && seen.frames == self.screen.frames();
@@ -672,9 +695,10 @@ impl State {
         };
         let still = rests || {
             let moves = in_motion.map_or(Duration::ZERO, |end| end.saturating_duration_since(Instant::now()));
-            let quiet = if moves.is_zero() { AT_REST / 2 } else { AT_REST };
+            // What a swipe set in motion draws from the moment the finger lifts. What a tap did may take a while to show.
+            let (quiet, already) = if moves.is_zero() { (AT_REST / 2, Duration::ZERO) } else { (AT_REST, self.quiet_since_action()) };
             let params = SettleParams { quiet_ms: quiet.as_millis() as u32, timeout_ms: moves.max(MOTION_LIMIT).as_millis() as u32 };
-            self.come_to_rest(&params, Duration::ZERO, call)?.settled
+            self.come_to_rest(&params, already, call)?.settled
         };
         // What still slides can be too small a part of the screen for that to show, such as a row of cards on an iPad.
         let coasts_until = in_motion.filter(|_| self.quiet_for() < AT_REST);
@@ -981,7 +1005,7 @@ impl State {
         let Some(bundle_id) = &params.bundle_id else {
             let url = params.url.as_deref().ok_or_else(|| DriverFailure::invalid_argument("openApp takes an app, a url, or both"))?;
             let before = self.accessibility.front(call)?.pid;
-            self.open_url(url, call)?;
+            self.open_url(url, None, call)?;
             // The app that is in front may handle the link itself, so no change is an answer too.
             self.until(Duration::from_secs(2), call, |state, call| Ok(state.accessibility.frontmost(call)?.is_some_and(|front| front.pid != before)))?;
             return self.foreground_app(call)?.ok_or_else(|| {
@@ -992,22 +1016,47 @@ impl State {
         // The app may be up already, and then needs no time to start.
         let warm =
             !params.relaunch && self.accessibility.frontmost(call)?.and_then(|app| self.describe(app.pid)).is_some_and(|app| app.bundle_id == *bundle_id);
-        let launch = |state: &Self| change(&state.touched, call, || state.device.launch(bundle_id, &params.arguments, &params.environment, params.relaunch));
+        let plain = params.arguments.is_empty() && params.environment.is_empty();
+        let link = params.url.as_deref().filter(|url| plain && !warm && app.bundle.as_deref().is_some_and(|bundle| claims_link(bundle, url)));
+        let running = if link.is_some() { self.device.app_pid(bundle_id, call)? } else { None };
+        let first_link = link.filter(|_| params.relaunch || running.is_none());
+        let launch = |state: &mut Self| match first_link {
+            Some(url) => state.start_with_link(bundle_id, url, call),
+            None => change(&state.touched, call, || state.device.launch(bundle_id, &params.arguments, &params.environment, params.relaunch)),
+        };
         let mut pid = launch(self)?;
         if !warm {
             self.wait_for_launch(pid, bundle_id, call)?;
-            // On a busy Mac the request that found the app up can come too early for it, and then none gets an answer.
-            if params.relaunch && self.never_answers(pid, call)? {
+            // On a busy Mac the request that found the app up can come too early for it, and then none gets an answer. A link
+            // may do something each time it opens, so an app that one started is not started again.
+            if params.relaunch && first_link.is_none() && self.never_answers(pid, call)? {
                 pid = launch(self)?;
                 self.wait_for_launch(pid, bundle_id, call)?;
             }
         }
         let info = ForegroundAppInfo { bundle_id: bundle_id.clone(), name: app.info.name, pid: u32::try_from(pid).ok() };
         self.app = Some((pid, info.clone()));
-        if let Some(url) = &params.url {
-            self.open_url(url, call)?;
+        if let Some(url) = params.url.as_deref().filter(|_| first_link.is_none()) {
+            self.open_url(url, None, call).map_err(DriverFailure::delivered)?;
         }
         Ok(info)
+    }
+
+    /// Starts an app that is not running, or ends it first, with a link. Many apps build the screens behind the one a link names
+    /// only from the link they start with, and may lose one that comes while they start.
+    fn start_with_link(&mut self, bundle_id: &str, url: &str, call: &Call) -> Outcome<i32> {
+        if let Some(pid) = self.device.app_pid(bundle_id, call)? {
+            change(&self.touched, call, || self.device.terminate(bundle_id))?;
+            if !ends_within(pid, LINK_STARTS, call)? {
+                return Err(DriverFailure::engine(format!("{bundle_id} did not end, so the link was not opened")).delivered());
+            }
+        }
+        self.open_url(url, Some(bundle_id), call)?;
+        call.until(LINK_STARTS, POLL, || self.device.app_pid(bundle_id, call))?.ok_or_else(|| {
+            DriverFailure::new(DriverErrorCode::AppNotOpen, format!("the link did not start {bundle_id}"))
+                .delivered()
+                .with_hint("another installed app may claim the same scheme")
+        })
     }
 
     /// Waits until the app is in front and draws. A request it gets before that may stay without an answer for good.
@@ -1040,7 +1089,7 @@ impl State {
     }
 
     /// Whether the app that just started has no answer to a request for its elements, however long it gets.
-    fn never_answers(&self, pid: i32, call: &Call) -> Outcome<bool> {
+    fn never_answers(&mut self, pid: i32, call: &Call) -> Outcome<bool> {
         let patience = call.capped(FIRST_ANSWER);
         loop {
             let Some(app) = self.accessibility.frontmost(&patience).or_else(|failure| timed_out(failure, call))?.filter(|app| app.pid == pid) else {
@@ -1056,26 +1105,29 @@ impl State {
         }
     }
 
-    fn shows_alert(&self, app: &App, call: &Call) -> Outcome<bool> {
+    fn shows_alert(&mut self, app: &App, call: &Call) -> Outcome<bool> {
         let elements = self.accessibility.elements(app, None, call)?;
         Ok(elements.is_some_and(|elements| elements.list.iter().any(|element| element.kind == tree::kind::ALERT)))
     }
 
-    /// Opens a link, and answers the question whether to leave the app in front for the one that handles it.
-    fn open_url(&mut self, url: &str, call: &Call) -> Outcome<()> {
+    /// Opens a link, and answers the question whether to leave the app in front for the one that handles it. An app the link
+    /// `starts` is up only after that question, so it ends the wait for one, also when it asks for a permission first.
+    fn open_url(&mut self, url: &str, starts: Option<&str>, call: &Call) -> Outcome<()> {
         change(&self.touched, call, || self.device.open_url(url))?;
         if url.starts_with("https:") || url.starts_with("http:") {
             return Ok(());
         }
         let mut found = None;
-        self.until(Duration::from_millis(1200), call, |state, call| {
-            if state.accessibility.frontmost(call)?.is_none_or(|front| !is_home(front.pid)) {
-                return Ok(false);
+        self.until(if starts.is_some() { LINK_STARTS } else { Duration::from_millis(1200) }, call, |state, call| {
+            let Some(front) = state.accessibility.frontmost(call)? else { return Ok(false) };
+            if !is_home(front.pid) {
+                return Ok(starts.is_some_and(|app| state.describe(front.pid).is_some_and(|front| front.bundle_id == app)));
             }
             let asked = state.look(None, call)?.list;
             // Another prompt that came up just then is the test's to answer.
+            let alert = asked.iter().any(|element| element.kind == tree::kind::ALERT);
             found = tree::link_button(&asked, state.link_prompts()).map(|button| (button, asked));
-            Ok(found.is_some())
+            Ok(found.is_some() || (alert && starts.map_or(Ok(None), |app| state.device.app_pid(app, call))?.is_some()))
         })?;
         found.map_or(Ok(()), |(button, asked)| self.answer(&button, &asked, call))
     }
@@ -1350,7 +1402,7 @@ fn drops_shift(os_version: &str) -> bool {
 
 /// Whether the process is the one that draws the home screen.
 fn is_home(pid: i32) -> bool {
-    process_name(pid).is_some_and(|name| matches!(name.as_str(), "SpringBoard" | "PineBoard" | "HeadBoard"))
+    process_name(pid).is_some_and(|name| draws_home(&name))
 }
 
 /// Runs `read` until the interface faces the same way before and after it, since frames that were read while the device

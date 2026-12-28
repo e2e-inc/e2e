@@ -1,8 +1,9 @@
 //! What a snapshot says, from the elements the accessibility reader delivers.
 
-use super::device::LinkPrompt;
+use super::device::{LinkPrompt, is_running};
 use crate::ios_tree::{self, ElementType, Nested, Spoken, spoken, subtree_ends, toggled};
 use crate::types::*;
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Raw values of `XCUIElementType`.
@@ -30,11 +31,11 @@ pub mod kind {
     pub const STATUS_BAR: u16 = ElementType::StatusBar as u16;
     pub const TABLE: u16 = ElementType::Table as u16;
     pub const COLLECTION_VIEW: u16 = ElementType::CollectionView as u16;
+    pub const SLIDER: u16 = ElementType::Slider as u16;
     pub const PAGE_INDICATOR: u16 = ElementType::PageIndicator as u16;
     pub const PROGRESS_INDICATOR: u16 = ElementType::ProgressIndicator as u16;
     pub const ACTIVITY_INDICATOR: u16 = ElementType::ActivityIndicator as u16;
     pub const PICKER_WHEEL: u16 = ElementType::PickerWheel as u16;
-    pub const SLIDER: u16 = ElementType::Slider as u16;
     pub const SWITCH: u16 = ElementType::Switch as u16;
     pub const TOGGLE: u16 = ElementType::Toggle as u16;
     pub const LINK: u16 = ElementType::Link as u16;
@@ -107,6 +108,12 @@ const TALLEST_BAR: f64 = 0.4;
 /// How far beyond its frame a floating search bar of iOS 26 and later takes the touches of a simulator: up to 29 points
 /// above it. Beside it was not measured, and counts alike.
 const SEARCH_BAR_REACH: f64 = 30.0;
+
+/// The tabs at the top of an iPad. They float over the navigation bar of a pushed screen, which the system lists after them.
+const FLOATING_TAB_BAR: &str = "_UIFloatingTabBar";
+
+/// A column of a split view on iOS 26 and later. The last one fills the screen, and the columns before it float over it.
+const SPLIT_COLUMN: &str = "_UISplitViewControllerAdaptiveColumnView";
 
 /// The least width and height of a clear part of an element that a tap aims for.
 const CLEAR_PART: f64 = 8.0;
@@ -236,6 +243,8 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
         // A checkbox of a web page, which has no UIKit class. A toggle button of UIKit stays a button.
         kind::BUTTON if has(TOGGLE_BUTTON) && class == "NSObject" => SWITCH,
         0 if has(TEXT_ENTRY) && has(SECURE) => SECURE_TEXT_FIELD,
+        // A range input of a web page.
+        0 if class == "UISlider" => SLIDER,
         0 => BY_TRAIT.iter().find(|(bit, _)| has(*bit)).map_or(OTHER, |(_, kind)| *kind),
         1..=8 => [APPLICATION, WINDOW, SHEET, DRAWER, GROUP, kind::ALERT, DIALOG, REMOTE][usize::from(automation) - 1],
         kind => kind,
@@ -349,7 +358,9 @@ pub fn read(elements: &[Element], viewport: ViewportSize, params: &SnapshotParam
     let on_keyboard = keyboard_parts(elements, &ends, &screen);
     let keyboard = keyboard(elements, &on_keyboard, &screen);
     let (on_screen, controls) = on_screen(elements, screen);
-    let front = Front { elements, ends: &ends, covers: covers(elements, &ends, viewport, &keyboard), controls };
+    let presentation_ends = presentation_ends(elements, &ends);
+    let covers = covers(elements, &ends, &presentation_ends, viewport, &keyboard);
+    let front = Front { elements, ends: &ends, covers, presentation_ends: &presentation_ends, controls };
 
     let mut taps: Vec<Point> = Vec::with_capacity(elements.len());
     let mut nodes: Vec<RawNode> = Vec::with_capacity(elements.len());
@@ -384,7 +395,12 @@ pub fn read(elements: &[Element], viewport: ViewportSize, params: &SnapshotParam
         // All that is in a link or a heading of a web page has its trait too.
         let is_part_of =
             |bit: u32| open.iter().rev().skip(1).map(|(holder, ..)| &elements[*holder]).any(|holder| holder.has(bit) && holder.label.contains(&element.label));
-        let kind = if element.kind == LINK && element.has(trait_bit::STATIC_TEXT) && is_part_of(trait_bit::LINK) { STATIC_TEXT } else { element.kind };
+        let is_content = [trait_bit::STATIC_TEXT, trait_bit::IMAGE, trait_bit::HEADING].into_iter().any(|bit| element.has(bit));
+        let kind = if element.kind == LINK && is_content && is_part_of(trait_bit::LINK) {
+            element_kind(0, element.traits & !(1 << trait_bit::LINK), &element.class)
+        } else {
+            element.kind
+        };
         nodes.push(RawNode {
             subrole: text(&element.class),
             role_description: role.map(str::to_owned),
@@ -505,13 +521,14 @@ fn keyboard(elements: &[Element], on_keyboard: &[bool], screen: &Rect) -> Keyboa
     KeyboardInfo::Visible { frame: band.clip(screen) }
 }
 
-/// For each element, where the presentation it is in ends. The ones after it in the same window are in front of it.
+/// For each element, where the presentation it is in ends, or its window. The ones after that are in front of it.
 fn presentation_ends(elements: &[Element], ends: &[usize]) -> Vec<usize> {
     let mut within = vec![elements.len(); elements.len()];
     let mut window: Option<usize> = None;
     for (at, element) in elements.iter().enumerate() {
         if element.kind == WINDOW {
             window = Some(at);
+            within[at..ends[at]].fill(ends[at]);
         } else if let Some(window) = window.filter(|window| element.class == PRESENTATION && elements[*window].depth + 1 == element.depth) {
             within[window..at].iter_mut().for_each(|end| *end = (*end).min(at));
             within[at..ends[at]].fill(ends[at]);
@@ -520,8 +537,101 @@ fn presentation_ends(elements: &[Element], ends: &[usize]) -> Vec<usize> {
     within
 }
 
-fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard: &KeyboardInfo) -> Vec<Cover> {
-    let presentation_ends = presentation_ends(elements, ends);
+/// Each window, with the presentations right under it, the one in front last.
+fn presentations<'a>(elements: &'a [Element], ends: &'a [usize]) -> impl Iterator<Item = (usize, Vec<usize>)> + 'a {
+    let windows = elements.iter().enumerate().filter(|(_, element)| element.kind == WINDOW).map(|(window, _)| window);
+    windows.map(|window| {
+        let children = std::iter::successors(Some(window + 1), |child| ends.get(*child).copied()).take_while(|child| *child < ends[window]);
+        (window, children.filter(|child| elements[*child].class == PRESENTATION).collect())
+    })
+}
+
+/// Whether the user sees nothing of what a presentation holds. The rows that a list has scrolled away do not count, though
+/// they can be where the screen is.
+fn has_left(parts: &[Element], screen: Rect) -> bool {
+    let (shown, _) = on_screen(parts, screen);
+    parts.iter().zip(shown).all(|(part, shown)| part.class == DIMMING || part.frame.is_empty() || !shown)
+}
+
+/// Whether all that a modal screen shows has left the screen, and nothing else is listed. A sheet that closes is below it at
+/// once and drawn on its way there, while UIKit holds on to its presentation for half a second more and lists nothing of the
+/// screen that comes back.
+pub fn shows_what_is_behind(elements: &[Element]) -> bool {
+    let Some(screen) = elements.first().map(|app| app.frame).filter(|screen| !screen.is_empty()) else { return false };
+    let ends = subtree_ends(elements);
+    let leaves = |at: &usize| {
+        let parts = &elements[at + 1..ends[*at]];
+        parts.iter().any(|part| part.class != DIMMING) && has_left(parts, screen)
+    };
+    presentations(elements, &ends).any(|(_, held)| !held.is_empty() && held.iter().all(leaves))
+}
+
+/// The presentations that hide what is behind them from VoiceOver. While a sheet closes UIKit tells it of that one alone, and
+/// no element says it of itself: a sheet that leaves the screen behind it usable has a dimming view as well.
+///
+/// By process, then by window: their addresses, the one in front last. A view that is gone can leave its address to another.
+#[derive(Default)]
+pub struct Modals(HashMap<i32, HashMap<String, Vec<String>>>);
+
+impl Modals {
+    /// Learns it from a read that left out what is behind a modal screen, and that was not cut: the first one listed is what
+    /// the others are behind. One that it knew to be in front of that and is not listed was dismissed.
+    pub fn note(&mut self, pid: i32, elements: &[Element]) {
+        let mut known = self.0.remove(&pid).unwrap_or_default();
+        self.0.retain(|pid, _| is_running(*pid));
+        let mut windows = HashMap::new();
+        for (window, held) in presentations(elements, &subtree_ends(elements)) {
+            let Some(first) = held.first().filter(|at| **at == window + 1 && !elements[**at].address.is_empty()) else { continue };
+            let (window, modal) = (&elements[window].address, &elements[*first].address);
+            // The first presentation of a window dims nothing. A new one means that the app replaced its screens.
+            let is_first = elements.get(first + 1).is_some_and(|part| part.class == PRESENTED && part.depth > elements[*first].depth);
+            // An app can come up with a modal screen. What that one hides has no address yet, so its window gives it one.
+            let unseen = || if is_first { Vec::new() } else { vec![window.clone()] };
+            let mut modals = known.remove(window).filter(|_| !is_first).unwrap_or_else(unseen);
+            modals.truncate(modals.iter().position(|address| address == modal).unwrap_or(modals.len()));
+            modals.retain(|address| held.iter().all(|at| elements[*at].address != *address));
+            modals.push(modal.clone());
+            windows.insert(window.clone(), modals);
+        }
+        if !windows.is_empty() {
+            self.0.insert(pid, windows);
+        }
+    }
+
+    /// Lists the first presentation of a window again, with nothing in it, where a modal screen hides it. That there is one
+    /// more tells a screen that is presented from the first one.
+    pub fn stand_in_for_first(&self, pid: i32, elements: &mut Vec<Element>) {
+        let Some(windows) = self.0.get(&pid) else { return };
+        let ends = subtree_ends(elements);
+        let hidden = presentations(elements, &ends).filter_map(|(window, held)| {
+            let (first, modal) = (windows.get(&elements[window].address)?.first()?, *held.first()?);
+            let is_hidden = held.iter().all(|at| elements[*at].address != *first);
+            is_hidden.then(|| (modal, Element { address: first.clone(), ..elements[modal].clone() }))
+        });
+        for (at, first) in hidden.collect::<Vec<_>>().into_iter().rev() {
+            elements.insert(at, first);
+        }
+    }
+
+    /// Takes what is behind the modal screens that stay out of a read of everything, but for the first presentation itself.
+    pub fn leave_out_what_is_behind(&self, pid: i32, elements: &mut Vec<Element>) {
+        let (Some(windows), Some(screen)) = (self.0.get(&pid), elements.first().map(|app| app.frame)) else { return };
+        let ends = subtree_ends(elements);
+        let mut behind = vec![false; elements.len()];
+        for (window, held) in presentations(elements, &ends) {
+            let Some(modals) = windows.get(&elements[window].address) else { continue };
+            let stays = |at: &&usize| modals.contains(&elements[**at].address) && !has_left(&elements[**at + 1..ends[**at]], screen);
+            if let Some(modal) = held.iter().rev().find(stays) {
+                behind[window + 1..*modal].fill(true);
+                behind[held[0]] = false;
+            }
+        }
+        let mut behind = behind.into_iter();
+        elements.retain(|_| behind.next() == Some(false));
+    }
+}
+
+fn covers(elements: &[Element], ends: &[usize], presentation_ends: &[usize], viewport: ViewportSize, keyboard: &KeyboardInfo) -> Vec<Cover> {
     let screen = viewport.rect();
     let mut covers: Vec<Cover> = Vec::new();
     // The position of each open ancestor.
@@ -536,7 +646,8 @@ fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard
             NAVIGATION_BAR if elements[at + 1..end].iter().all(|part| part.frame.is_empty()) => (None, 0..0),
             NAVIGATION_BAR | TAB_BAR | TOOLBAR if rect.height <= viewport.height * TALLEST_BAR => {
                 let above = parent.filter(|_| element.kind == NAVIGATION_BAR).map_or(end, |parent| ends[parent]);
-                (Some(CoverKind::Bar { above }), 0..presentation_ends[at])
+                let column = open.iter().rev().copied().find(|holder| elements[*holder].class == SPLIT_COLUMN);
+                (Some(CoverKind::Bar { above }), column.unwrap_or(0)..presentation_ends[at])
             }
             _ if element.class == PRESENTED && parent.is_some_and(|parent| elements[parent].class == PRESENTATION) => {
                 // A page may embed another app's screen, as a contact does its poster. That one covers nothing outside it.
@@ -552,7 +663,7 @@ fn covers(elements: &[Element], ends: &[usize], viewport: ViewportSize, keyboard
             }
             // UIKit has what it presented at the end of its way out at once, and gives the screen behind no touch until this view
             // is gone as well, about half a second later. By then little moves on the screen.
-            _ if element.class == PRESENTATION && elements[at + 1..end].iter().all(|part| part.class == DIMMING || part.frame.clip(&screen).is_empty()) => {
+            _ if element.class == PRESENTATION && has_left(&elements[at + 1..end], screen) => {
                 let window = parent.filter(|parent| elements[*parent].kind == WINDOW);
                 (window.map(|_| CoverKind::Presented), window.unwrap_or(at)..at)
             }
@@ -590,6 +701,7 @@ struct Front<'a> {
     elements: &'a [Element],
     ends: &'a [usize],
     covers: Vec<Cover>,
+    presentation_ends: &'a [usize],
     controls: Vec<(usize, Rect)>,
 }
 
@@ -626,6 +738,11 @@ impl Front<'_> {
         self.covers.iter().filter(takes).any(|cover| self.is_in_front(cover, at, on_keyboard))
     }
 
+    fn is_floating_tab(&self, at: usize) -> bool {
+        let bar = self.elements[..=at].iter().rposition(|element| element.class == FLOATING_TAB_BAR);
+        bar.is_some_and(|bar| at < self.ends[bar])
+    }
+
     fn is_in_front(&self, cover: &Cover, at: usize, on_keyboard: bool) -> bool {
         let Self { elements, ends, covers, .. } = self;
         let bar_of = covers.iter().find(|cover| matches!(cover.kind, CoverKind::Bar { .. }) && (cover.at..cover.end).contains(&at));
@@ -634,6 +751,7 @@ impl Front<'_> {
         let is_behind = match (&cover.kind, bar_of.map(|bar| (bar.end, &bar.kind))) {
             (CoverKind::Keyboard, _) => on_keyboard,
             (CoverKind::Bar { .. }, Some((end, CoverKind::Bar { above }))) => (end..*above).contains(&cover.at),
+            (CoverKind::Bar { .. }, None) => cover.at < self.presentation_ends[at] && self.is_floating_tab(at),
             _ => false,
         };
         if inside || is_ancestor || is_behind || !cover.over.contains(&at) {
@@ -699,6 +817,12 @@ fn hidden(elements: &[Element], at: usize, end: usize) -> (bool, bool) {
         }
     }
     outside
+}
+
+/// Where the secure fields are that a read of everything has and `shown` lacks.
+pub fn secure_left_out(shown: &[Element], everything: &[Element]) -> Vec<Rect> {
+    let is_shown = |field: &Element| shown.iter().any(|other| other.is_secure() && other.address == field.address && other.frame == field.frame);
+    everything.iter().filter(|field| field.is_secure() && !is_shown(field)).map(|field| field.frame).collect()
 }
 
 /// Turns the frames of the home screen's process into the interface's, as an app's are.
@@ -785,7 +909,7 @@ mod tests {
     use super::*;
 
     const SCREEN: ViewportSize = ViewportSize { width: 390.0, height: 844.0 };
-    const ALL: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None };
+    const ALL: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None, for_screenshot: None };
 
     fn el(depth: u32, kind: u16, label: &str, frame: [f64; 4]) -> Element {
         let [x, y, width, height] = frame;
@@ -823,6 +947,7 @@ mod tests {
         assert_eq!(name(element_kind(9, 1 | 1 << 53, "NSObject")), "Switch");
         assert_eq!(name(element_kind(9, 1 | 1 << 53, "UIButton")), "Button");
         assert_eq!(name(element_kind(0, 1 << 28, "_UIFloatingTabBarItemView")), "Button");
+        assert_eq!(name(element_kind(0, 0, "UISlider")), "Slider");
         assert_eq!(name(element_kind(0, 0, "")), "Other");
         assert_eq!(name(element_kind(8, 0, "")), "Other", "content of another process has no name of its own");
         // `kAXLaunchIconTrait`, for which XCTest answers Icon as well.
@@ -970,10 +1095,11 @@ mod tests {
     }
 
     #[test]
-    fn the_words_of_a_link_or_a_heading_of_a_page_are_not_another_one() {
+    fn the_content_of_a_link_or_a_heading_of_a_page_is_not_another_one() {
         const TITLE: u64 = 1 << trait_bit::HEADING;
         const WORDS: u64 = 1 << trait_bit::STATIC_TEXT;
         const ANCHOR: u64 = 1 << trait_bit::LINK;
+        const PICTURE: u64 = 1 << trait_bit::IMAGE;
         let mut elements = app();
         elements.push(el(2, WEB_VIEW, "", [0.0, 100.0, 390.0, 600.0]));
         for (depth, traits, label, y) in [
@@ -984,14 +1110,19 @@ mod tests {
             (3, TITLE, "News", 300.0),
             (4, TITLE | ANCHOR, "News", 300.0),
             (5, TITLE | ANCHOR | WORDS, "News", 300.0),
+            (3, ANCHOR, "Logo Terms", 400.0),
+            (4, ANCHOR | PICTURE, "Logo", 400.0),
+            (4, ANCHOR | TITLE, "Terms", 400.0),
+            (5, ANCHOR | TITLE | WORDS, "Terms", 400.0),
         ] {
             elements.push(Element { traits, ..el(depth, element_kind(0, traits, "NSObject"), label, [20.0, y, 200.0, 30.0]) });
         }
         let tree = read(&elements, SCREEN, &ALL);
         let page: Vec<_> = tree.nodes.iter().skip_while(|node| node.role != "WebView").skip(1).map(|node| (node.role.as_str(), node.heading)).collect();
-        let expected =
-            [("Other", true), ("StaticText", false), ("Link", false), ("StaticText", false), ("Other", true), ("Link", false), ("StaticText", false)];
-        assert_eq!(page, expected);
+        const TEXT: (&str, bool) = ("StaticText", false);
+        const LINK: (&str, bool) = ("Link", false);
+        const HEADING: (&str, bool) = ("Other", true);
+        assert_eq!(page, [HEADING, TEXT, LINK, TEXT, HEADING, LINK, TEXT, LINK, ("Image", false), HEADING, TEXT]);
     }
 
     #[test]
@@ -1193,6 +1324,139 @@ mod tests {
         assert_eq!(items, ["Button"]);
     }
 
+    /// Classes and frames of UIKit on iOS 26.5: a page sheet or one that dims nothing, and a sheet over it that closes.
+    #[test]
+    fn a_sheet_that_closes_brings_back_only_what_no_other_modal_screen_is_in_front_of() {
+        let full = [0.0, 0.0, 390.0, 844.0];
+        let of = |class: &str, address: &str, element: Element| Element { class: class.into(), address: address.into(), ..element };
+        let held = |name: &str, top: f64| {
+            let row = |y: f64| el(5, BUTTON, "row", [0.0, y, 390.0, 40.0]);
+            vec![
+                of(PRESENTATION, name, el(2, OTHER, "", full)),
+                of(DIMMING, "", el(3, OTHER, "", [-390.0, -844.0, 1170.0, 2532.0])),
+                of(PRESENTED, "", el(3, OTHER, "", [0.0, top, 390.0, 782.0])),
+                el(4, BUTTON, name, [20.0, top + 20.0, 300.0, 40.0]),
+                // Scrolled so far that a row it hides is where the screen is.
+                el(4, TABLE, "", [0.0, top + 100.0, 390.0, 600.0]),
+                row(top - 400.0),
+            ]
+        };
+        let screen = |parts: &[&[Element]]| [app(), parts.concat()].concat();
+        let (root, page, closing) = (held("root", 0.0), held("page", 62.0), held("closing", 844.0));
+        let (front, springboard) = (std::process::id() as i32, std::os::unix::process::parent_id() as i32);
+        let left = |modals: &Modals, pid: i32| {
+            let mut elements = screen(&[&root, &page, &closing]);
+            modals.leave_out_what_is_behind(pid, &mut elements);
+            elements.into_iter().filter(|element| element.kind == BUTTON && element.depth == 4).map(|element| element.label).collect::<Vec<_>>()
+        };
+
+        assert!(shows_what_is_behind(&screen(&[&closing])));
+        assert!(!shows_what_is_behind(&screen(&[&held("closing", 62.0)])), "it is up");
+        assert!(!shows_what_is_behind(&screen(&[&root, &closing])), "what is behind it is listed");
+        let mut unplaced = screen(&[&closing]);
+        unplaced[0].frame = Rect::default();
+        assert!(!shows_what_is_behind(&unplaced));
+
+        let mut modals = Modals::default();
+        modals.note(front, &screen(&[&root]));
+        modals.note(front, &screen(&[&page]));
+        modals.note(front, &screen(&[&held("closing", 62.0)]));
+        assert_eq!(left(&modals, front), ["page", "closing"]);
+        let mut elements = screen(&[&root, &page, &closing]);
+        modals.leave_out_what_is_behind(front, &mut elements);
+        let listed: Vec<_> = elements.iter().filter(|element| element.class == PRESENTATION).map(|element| element.address.as_str()).collect();
+        assert_eq!((listed, elements.len()), (vec!["root", "page", "closing"], app().len() + 1 + page.len() + closing.len()));
+        // An alert of SpringBoard, which runs beside the app.
+        modals.note(springboard, &screen(&[&held("alert", 0.0)]));
+        assert_eq!(left(&modals, front), ["page", "closing"]);
+        assert_eq!(left(&modals, springboard), ["root", "page", "closing"], "the same addresses in another process");
+        // The user dragged it to a height at which the screen behind it can be used.
+        modals.note(front, &screen(&[&root, &page]));
+        assert_eq!(left(&modals, front), ["root", "page", "closing"]);
+    }
+
+    /// An alert over a login screen, which shows the password field dimmed.
+    #[test]
+    fn a_password_field_behind_a_modal_screen_is_still_found() {
+        let secure = |address: &str, y: f64, height: f64| Element { address: address.into(), ..el(2, SECURE_TEXT_FIELD, "", [20.0, y, 300.0, height]) };
+        let (behind, front) = (secure("behind", 80.0, 44.0), secure("front", 400.0, 44.0));
+        let plain = el(2, TEXT_FIELD, "", [20.0, 200.0, 300.0, 44.0]);
+        let unplaced = secure("unplaced", 80.0, 0.0);
+        let everything = [app(), vec![behind.clone(), front.clone(), plain, unplaced.clone()]].concat();
+        assert_eq!(secure_left_out(&[app(), vec![front.clone()]].concat(), &everything), [behind.frame, unplaced.frame]);
+        assert_eq!(
+            secure_left_out(&[app(), vec![behind, secure("front", 410.0, 44.0)]].concat(), &everything),
+            [front.frame, unplaced.frame],
+            "it moved in between"
+        );
+    }
+
+    #[test]
+    fn the_first_presentation_is_listed_again_without_what_it_holds_while_a_modal_screen_hides_it() {
+        let full = [0.0, 0.0, 390.0, 844.0];
+        let held = |address: &str, class: &str| {
+            let part = |class: &str, address: &str, depth: u32| Element { class: class.into(), address: address.into(), ..el(depth, OTHER, "", full) };
+            vec![part(PRESENTATION, address, 2), part(class, "", 3)]
+        };
+        let pid = std::process::id() as i32;
+        let mut modals = Modals::default();
+        for (listed, read) in [
+            (vec![held("root", PRESENTED)], vec!["root"]),
+            (vec![held("page", DIMMING)], vec!["root", "page"]),
+            (vec![held("over", "UIView")], vec!["root", "over"]),
+            (vec![held("root", PRESENTED), held("undimmed", DIMMING)], vec!["root", "undimmed"]),
+            // The app shows its home screen in place of the login screen.
+            (vec![held("page", DIMMING)], vec!["root", "page"]),
+            (vec![held("home", PRESENTED)], vec!["home"]),
+        ] {
+            let mut elements = [app(), listed.concat()].concat();
+            let count = elements.len();
+            modals.note(pid, &elements);
+            modals.stand_in_for_first(pid, &mut elements);
+            let shown: Vec<_> = elements.iter().filter(|element| element.class == PRESENTATION).map(|element| element.address.as_str()).collect();
+            assert_eq!((shown, elements.len()), (read.clone(), count + read.len() - listed.len()));
+        }
+
+        let mut elements = [app(), held("login", DIMMING)].concat();
+        elements[1].address = "window".into();
+        let mut modals = Modals::default();
+        modals.note(pid, &elements);
+        modals.stand_in_for_first(pid, &mut elements);
+        let shown: Vec<_> = elements[2..].iter().map(|element| (element.class.as_str(), element.address.as_str())).collect();
+        assert_eq!(shown, [(PRESENTATION, "window"), (PRESENTATION, "login"), (DIMMING, "")], "the app came up with a modal screen");
+    }
+
+    /// UIKit gives the address of a view that is gone to the next one, and that one need not be modal.
+    #[test]
+    fn a_dismissed_modal_screen_and_an_app_that_ended_are_forgotten() {
+        let held = |address: &&str| {
+            let part = |class: &str, address: &str, depth: u32| Element {
+                class: class.into(),
+                address: address.into(),
+                ..el(depth, OTHER, "", [0.0, 0.0, 390.0, 844.0])
+            };
+            vec![part(PRESENTATION, address, 2), part(if *address == "root" { PRESENTED } else { DIMMING }, "", 3)]
+        };
+        let (ended, running) = (i32::MAX, std::process::id() as i32);
+        let mut modals = Modals::default();
+        modals.note(ended, &[app(), held(&"root")].concat());
+        assert!(modals.0.contains_key(&ended));
+        for (listed, left) in [
+            (vec!["root"], vec!["root"]),
+            (vec!["page"], vec!["root", "page"]),
+            (vec!["over", "undimmed"], vec!["root", "page", "over"]),
+            (vec!["page"], vec!["root", "page"]),
+            (vec!["root", "page"], vec!["root"]),
+            (vec!["page"], vec!["root", "page"]),
+            (vec![], vec![]),
+        ] {
+            modals.note(running, &[app(), listed.iter().flat_map(held).collect()].concat());
+            let known: Vec<_> = modals.0.iter().flat_map(|(pid, windows)| windows.values().flatten().map(|address| (*pid, address.as_str()))).collect();
+            assert_eq!(known, left.into_iter().map(|address| (running, address)).collect::<Vec<_>>(), "{listed:?}");
+        }
+        assert!(modals.0.is_empty());
+    }
+
     /// Frames of the home screen of Bluesky on iOS 26.2, and of General in Settings.
     #[test]
     fn a_navigation_bar_covers_the_rows_under_it_only_when_it_shows_something() {
@@ -1206,6 +1470,56 @@ mod tests {
             elements[3] = shown;
             assert!(!node(&read(&elements, SCREEN, &ALL), "Open drawer menu").hittable, "{} is on the bar", elements[3].label);
         }
+    }
+
+    /// Frames and classes of an iPad Air on iOS 26.5, with a screen pushed in a tab of Router Tester.
+    #[test]
+    fn a_floating_tab_bar_is_in_front_of_the_navigation_bar_it_shares_the_top_with() {
+        let tablet = ViewportSize { width: 1024.0, height: 1366.0 };
+        let full = [0.0, 0.0, 1024.0, 1366.0];
+        let of = |class: &str, element: Element| Element { class: class.into(), ..element };
+        let elements = [
+            el(0, APPLICATION, "Router Tester", full),
+            el(1, WINDOW, "", full),
+            of(FLOATING_TAB_BAR, el(2, OTHER, "", [0.0, 32.0, 1024.0, 44.0])),
+            of("_UIFloatingTabBarItemCell", el(3, CELL, "Home", [429.25, 36.0, 78.5, 36.0])),
+            el(2, NAVIGATION_BAR, "Library details", [0.0, 32.0, 1024.0, 100.0]),
+            el(3, BUTTON, "Library root", [10.0, 32.0, 143.0, 44.0]),
+            el(2, SCROLL_VIEW, "", full),
+            el(3, CELL, "Row", [0.0, 80.0, 1024.0, 44.0]),
+        ];
+        let tree = read(&elements, tablet, &ALL);
+        assert_eq!(["Home", "Library root", "Row"].map(|label| node(&tree, label).hittable), [true, true, false]);
+
+        let window = || el(1, WINDOW, "", full);
+        let presentation = || of(PRESENTATION, el(2, OTHER, "", full));
+        for over in [vec![presentation()], vec![window(), presentation()], vec![window()]] {
+            let bar = [el(3, NAVIGATION_BAR, "Over it", [0.0, 32.0, 1024.0, 100.0]), el(4, BUTTON, "Done", [900.0, 36.0, 80.0, 36.0])];
+            let tree = read(&[&elements[..], &over, &bar].concat(), tablet, &ALL);
+            assert_eq!(["Home", "Done"].map(|label| node(&tree, label).hittable), [false, true]);
+        }
+    }
+
+    /// Frames and classes of an iPad Air on iOS 26.5, with the split view of Expo Router.
+    #[test]
+    fn a_navigation_bar_in_a_split_view_covers_nothing_in_the_columns_that_float_over_its_own() {
+        let tablet = ViewportSize { width: 1024.0, height: 1366.0 };
+        let full = [0.0, 0.0, 1024.0, 1366.0];
+        let column = |frame| Element { class: SPLIT_COLUMN.into(), ..el(2, OTHER, "", frame) };
+        let elements = [
+            el(0, APPLICATION, "Router Tester", full),
+            el(1, WINDOW, "", full),
+            column([10.0, 32.0, 320.0, 1324.0]),
+            el(3, NAVIGATION_BAR, "Sidebar", [10.0, 32.0, 320.0, 54.0]),
+            el(4, BUTTON, "Hide Sidebar", [272.0, 36.0, 54.0, 36.0]),
+            el(3, CELL, "Sidebar row", [30.0, 40.0, 280.0, 38.0]),
+            column(full),
+            el(3, NAVIGATION_BAR, "Detail", [0.0, 32.0, 1024.0, 54.0]),
+            el(4, STATIC_TEXT, "Detail", [659.0, 44.0, 46.0, 21.0]),
+            el(3, CELL, "Detail row", [350.0, 54.0, 654.0, 17.0]),
+        ];
+        let tree = read(&elements, tablet, &ALL);
+        assert_eq!(["Hide Sidebar", "Sidebar row", "Detail row"].map(|label| node(&tree, label).hittable), [true, false, false]);
     }
 
     #[test]

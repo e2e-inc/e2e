@@ -98,6 +98,9 @@ fn served(
                 if status == 0 && operation == Operation::LockState as u8 && answer.is_empty() {
                     answer = vec![0, 1, 0];
                 }
+                if status == 0 && operation == Operation::HasCrashed as u8 && answer.is_empty() {
+                    answer = vec![0];
+                }
                 server::answer(stream, id, status, false, &answer);
             }
         } else if service(asked, stream) {
@@ -185,8 +188,12 @@ fn front(package: &str, pid: i32, home: bool) -> Vec<u8> {
 fn shows_after_a_start(locked: bool, shown: impl Fn(usize) -> Vec<u8> + Send + Sync + 'static) -> (FakeAdb, AndroidSession) {
     let looks = AtomicUsize::new(0);
     let service = |asked: &str, stream: &mut TcpStream| {
-        let start = words(asked).is_some_and(|command| command.starts_with("package resolve-activity"));
-        start && stream.write_all(b"dev.app/.Main").is_ok()
+        let answer: &[u8] = match words(asked) {
+            Some(command) if command.starts_with("package resolve-activity") => b"dev.app/.Main",
+            Some(command) if command.starts_with("package path") => b"package:/data/app/dev.app/base.apk",
+            _ => return false,
+        };
+        stream.write_all(answer).is_ok()
     };
     phone(service, move |operation, _| match operation {
         value if value == Operation::Foreground as u8 => shown(looks.fetch_add(1, Ordering::SeqCst)),
@@ -219,6 +226,96 @@ fn a_locked_screen_refuses_an_app_relaunch_before_stopping_the_app() {
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, false));
     assert!(failure.hint.is_some_and(|hint| hint.contains("unlock")));
     assert!(commands(&adb).iter().all(|command| !command.starts_with("activity force-stop ") && !command.starts_with("activity start-activity ")));
+}
+
+#[test]
+fn an_app_at_its_crash_dialog_is_left_for_a_relaunch_with_the_options_it_starts_with() {
+    let bring_forward = AppOpenParams { relaunch: false, ..relaunch() };
+    for (crashed, opens) in [(Ok(vec![1]), false), (Ok(vec![0]), true), (Err(1), true)] {
+        let service = |asked: &str, stream: &mut TcpStream| {
+            words(asked).is_some_and(|command| command.starts_with("package resolve-activity")) && stream.write_all(b"dev.app/.Main").is_ok()
+        };
+        let (adb, mut session) = served("R58M123", service, move |operation, _| match operation {
+            value if value == Operation::Foreground as u8 => Ok(front("dev.app", 7, false)),
+            value if value == Operation::HasCrashed as u8 => crashed.clone(),
+            _ => Ok(Vec::new()),
+        });
+        let failure = session.open_app(&bring_forward, &call(5000)).err().map(|failure| (failure.code, failure.delivered));
+        assert_eq!(failure, (!opens).then_some((DriverErrorCode::AppCrashed, false)));
+        let changes = |command: &&String| command.starts_with("activity force-stop ") || command.starts_with("activity start-activity ");
+        assert_eq!(commands(&adb).iter().filter(changes).count(), usize::from(opens));
+    }
+}
+
+#[test]
+fn an_app_that_crashes_as_it_starts_is_not_open_under_its_crash_dialog() {
+    let service = |asked: &str, stream: &mut TcpStream| {
+        words(asked).is_some_and(|command| command.starts_with("package resolve-activity")) && stream.write_all(b"dev.app/.Main").is_ok()
+    };
+    for shown in ["android", "dev.app"] {
+        let (_adb, mut session) = phone(service, move |operation, _| match operation {
+            value if value == Operation::Foreground as u8 => front(shown, 3, false),
+            value if value == Operation::HasCrashed as u8 => vec![1],
+            _ => Vec::new(),
+        });
+        let failure = session.open_app(&relaunch(), &call(5000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, true));
+        assert!(failure.message.contains("crashed"), "{}", failure.message);
+    }
+}
+
+/// An app builds its screens from the link it starts with, so the link has to be what starts it, whatever its own arguments name.
+#[test]
+fn a_relaunch_on_a_link_starts_the_app_with_that_link_alone() {
+    let (adb, mut session) = shows_after_a_start(false, |_| front("dev.app", 7, false));
+    let arguments = ["-d", "shop://welcome"].map(String::from).to_vec();
+    session.open_app(&AppOpenParams { url: Some("app://orders/42".into()), arguments, ..relaunch() }, &call(5000)).unwrap();
+    let sent: Vec<_> =
+        commands(&adb).into_iter().filter(|command| command.starts_with("activity force-stop ") || command.starts_with("activity start-activity ")).collect();
+    let link = "-a android.intent.action.VIEW -d app://orders/42";
+    let start = format!("activity start-activity -W {link} -c android.intent.category.BROWSABLE -p dev.app -f 0x10208000 -d shop://welcome {link}");
+    assert_eq!(sent, ["activity force-stop dev.app", &start]);
+}
+
+#[test]
+fn a_link_that_an_app_starts_with_and_does_not_survive_is_a_failure() {
+    let (_adb, mut session) = shows_after_a_start(false, |_| front("dev.launcher", 5, true));
+    let link = AppOpenParams { url: Some("app://orders/42".into()), ..relaunch() };
+    let failure = session.open_app(&link, &call(60_000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, true));
+}
+
+/// Android ends an app whose permission is taken away, and the link that comes next starts it again. One that runs may leave
+/// for another app.
+#[test]
+fn a_link_that_starts_an_app_that_was_open_before_waits_for_it() {
+    for (pid, other_opened, opens) in [("", false, false), ("", true, false), ("7", false, true)] {
+        let service = move |asked: &str, stream: &mut TcpStream| {
+            let answer = match words(asked) {
+                Some(command) if command.starts_with("package resolve-activity") => b"dev.app/.Main\ndev.other/.Main".to_vec(),
+                Some(command) if command.starts_with("package path") => b"package:/data/app/dev.app/base.apk".to_vec(),
+                None if asked.contains("pidof 'dev.app'") => [packet(1, pid.as_bytes()), packet(3, &[0])].concat(),
+                _ => return false,
+            };
+            stream.write_all(&answer).is_ok()
+        };
+        let looks = AtomicUsize::new(0);
+        let (_adb, mut session) = phone(service, move |operation, _| match operation {
+            value if value == Operation::Foreground as u8 => match looks.fetch_add(1, Ordering::SeqCst) {
+                0 => front("dev.app", 7, false),
+                1 if other_opened => front("dev.other", 8, false),
+                _ => front("dev.launcher", 5, true),
+            },
+            _ => Vec::new(),
+        });
+        session.open_app(&relaunch(), &call(5000)).unwrap();
+        if other_opened {
+            session.open_app(&AppOpenParams { bundle_id: Some("dev.other".into()), ..relaunch() }, &call(5000)).unwrap();
+        }
+        let link = AppOpenParams { url: Some("app://orders/42".into()), relaunch: false, ..relaunch() };
+        let failure = session.open_app(&link, &call(60_000)).err().map(|failure| failure.code);
+        assert_eq!(failure, (!opens).then_some(DriverErrorCode::AppNotOpen));
+    }
 }
 
 #[test]
@@ -318,7 +415,7 @@ fn silent_screen() -> Vec<u8> {
 
 #[test]
 fn a_screen_no_window_answers_for_is_a_failure_to_retry_and_an_empty_one_is_not() {
-    let params = SnapshotParams { interactive_only: true, max_depth: None, max_children: None };
+    let params = SnapshotParams { interactive_only: true, max_depth: None, max_children: None, for_screenshot: None };
     let (_adb, mut session) = phone(|_, _| false, |operation, _| if operation == Operation::Tree as u8 { silent_screen() } else { Vec::new() });
     let failure = session.snapshot(&params, &call(5000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered, failure.retryable), (DriverErrorCode::EngineFailure, false, true));
@@ -335,7 +432,7 @@ fn a_screen_no_window_answers_for_is_a_failure_to_retry_and_an_empty_one_is_not(
 
 #[test]
 fn a_read_that_a_change_of_the_screen_tore_is_done_again_and_a_gap_that_stays_is_told() {
-    let params = SnapshotParams { interactive_only: false, max_depth: None, max_children: None };
+    let params = SnapshotParams { interactive_only: false, max_depth: None, max_children: None, for_screenshot: None };
     for (torn, expected) in [(1, (false, 2)), (usize::MAX, (true, 2))] {
         let reads = Arc::new(AtomicUsize::new(0));
         let asked = reads.clone();
@@ -495,7 +592,8 @@ fn a_field_under_the_keyboard_takes_a_text_only_where_the_device_finds_the_focus
         );
         let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
         let node = tree::nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
-        let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: node.secure };
+        let target =
+            NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: node.secure, content: None };
         let fill = FillParams { point: node.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
         let outcome = session.fill(&fill, &call(if expected.len() == 2 { 5000 } else { 1000 }));
         let sent = sent.lock().unwrap();
@@ -530,7 +628,7 @@ fn a_focused_field_takes_no_text_behind_an_overlay_or_under_another_parent() {
     );
     let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
     let node = tree::nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
-    let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: false };
+    let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: false, content: None };
     let fill = FillParams { point: node.rect.center(), target: Some(target.clone()), text: "".into(), sensitive: true, key_delay_ms: None };
     let failure = session.fill(&fill, &call(300)).unwrap_err();
     assert_eq!(
@@ -570,7 +668,8 @@ fn a_secret_for_a_password_field_stays_out_of_a_plain_one_in_its_place() {
         );
         let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
         let node = tree::nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
-        let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: node.secure };
+        let target =
+            NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: node.secure, content: None };
         let fill = FillParams { point: node.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
         plain.store(true, Ordering::SeqCst);
         let failure = session.fill(&fill, &call(5000)).unwrap_err();
@@ -676,8 +775,15 @@ fn a_tap_at_a_covered_element_waits_until_it_is_uncovered() {
     let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
     let nodes = tree::nodes(&tree, &session.geometry);
     let node = nodes.iter().find(|node| node.label.as_deref() == Some("Submit") || node.value.as_deref() == Some("Submit")).unwrap();
-    let target =
-        NodeTarget { role: node.role.clone(), identifier: node.identifier.clone(), label: node.label.clone(), rect: node.rect, parent: None, secure: false };
+    let target = NodeTarget {
+        role: node.role.clone(),
+        identifier: node.identifier.clone(),
+        label: node.label.clone(),
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        content: None,
+    };
     let tap = TapParams { point: node.rect.center(), target: Some(target) };
     let failure = session.tap(&tap, &call(200)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
@@ -717,7 +823,7 @@ fn frames_that_look_the_same_hold_a_tap_only_until_the_last_change_showed() {
     );
     let tree = session.agent.tree(None, None, false, &call(5000)).unwrap();
     let node = tree::nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
-    let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: false };
+    let target = NodeTarget { role: node.role, identifier: node.identifier, label: node.label, rect: node.rect, parent: None, secure: false, content: None };
     let tap = TapParams { point: node.rect.center(), target: Some(target) };
     session.changed_at = Instant::now() - Duration::from_secs(60);
     session.tap(&tap, &call(5000)).unwrap();

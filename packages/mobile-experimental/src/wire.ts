@@ -152,6 +152,10 @@ hiddenBelow: boolean,
  */
 hittable: boolean,
 /**
+ * Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
+ */
+touchable?: boolean,
+/**
  * The system says the user cannot see the node.
  */
 invisible: boolean,
@@ -172,7 +176,11 @@ bundleId?: string, appName?: string,
  */
 onKeyboard: boolean, };
 
-export type RawSnapshot = { nodes: Array<RawNode>, viewport: ViewportSize,
+export type RawSnapshot = { nodes: Array<RawNode>,
+/**
+ * Where the secure fields are that `nodes` leaves out as hidden. A screenshot can still show one, so it is masked there.
+ */
+hiddenSecure?: Array<Rect>, viewport: ViewportSize,
 /**
  * Screenshot pixels per unit of `rect`.
  */
@@ -188,7 +196,8 @@ export type AppOpenParams = {
  */
 bundleId?: string,
 /**
- * A link to open in the app.
+ * A link to open in the app. It is what starts one that does not run, unless iOS would open the link elsewhere or the app
+ * needs arguments, which a link cannot carry there.
  */
 url?: string,
 /**
@@ -234,7 +243,11 @@ interactiveOnly: boolean, maxDepth?: number,
 /**
  * Children read per node. A node with more marks the snapshot `truncated`.
  */
-maxChildren?: number, };
+maxChildren?: number,
+/**
+ * Whether a screenshot goes with it, which needs `hidden_secure`. An iOS simulator is read a second time for that.
+ */
+forScreenshot?: boolean, };
 
 export type ImageFormat = "png" | "jpeg";
 
@@ -256,7 +269,11 @@ export type NodeTarget = { role: string, identifier?: string, label?: string, re
 /**
  * A password field that a text is for. One that shows what is in it is another field.
  */
-secure?: boolean, };
+secure?: boolean,
+/**
+ * The texts shown inside an element that nothing of its own tells from others. One that shows others is another element.
+ */
+content?: Array<string>, };
 
 export type NodeTargetParent = { role: string, identifier?: string, label?: string, };
 
@@ -403,7 +420,7 @@ export type DoctorReport = {
  */
 ok: boolean, checks: Array<DoctorCheck>, };
 
-export type DriverErrorCode = "INVALID_CONFIG" | "INVALID_ARGUMENT" | "APP_NOT_OPEN" | "APP_NOT_INSTALLED" | "ELEMENT_NOT_FOUND" | "ELEMENT_NOT_ACTIONABLE" | "UNSUPPORTED_CAPABILITY" | "DEVICE_BUSY" | "ENGINE_FAILURE" | "TIMEOUT" | "CANCELLED";
+export type DriverErrorCode = "INVALID_CONFIG" | "INVALID_ARGUMENT" | "APP_NOT_OPEN" | "APP_CRASHED" | "APP_NOT_INSTALLED" | "ELEMENT_NOT_FOUND" | "ELEMENT_NOT_ACTIONABLE" | "UNSUPPORTED_CAPABILITY" | "DEVICE_BUSY" | "ENGINE_FAILURE" | "TIMEOUT" | "CANCELLED";
 
 export type DriverFailure = { code: DriverErrorCode, message: string,
 /**

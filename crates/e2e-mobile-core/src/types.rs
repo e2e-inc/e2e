@@ -300,6 +300,9 @@ pub struct RawNode {
     pub hidden_below: bool,
     /// A tap at the node's center reaches it: on screen, enabled, and with nothing in front.
     pub hittable: bool,
+    /// Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub touchable: Option<bool>,
     /// The system says the user cannot see the node.
     pub invisible: bool,
     /// The names of the accessibility actions the app defined on the node.
@@ -334,6 +337,9 @@ impl RawNode {
 #[serde(rename_all = "camelCase")]
 pub struct RawSnapshot {
     pub nodes: Vec<RawNode>,
+    /// Where the secure fields are that `nodes` leaves out as hidden. A screenshot can still show one, so it is masked there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_secure: Option<Vec<Rect>>,
     pub viewport: ViewportSize,
     /// Screenshot pixels per unit of `rect`.
     pub scale: f64,
@@ -357,7 +363,8 @@ pub struct AppOpenParams {
     /// May be left out only with a `url`, which Android then opens in the app that handles it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
-    /// A link to open in the app.
+    /// A link to open in the app. It is what starts one that does not run, unless iOS would open the link elsewhere or the app
+    /// needs arguments, which a link cannot carry there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// Ends a running copy first. Without it, a running app comes to the front as it is.
@@ -416,6 +423,9 @@ pub struct SnapshotParams {
     /// Children read per node. A node with more marks the snapshot `truncated`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_children: Option<u32>,
+    /// Whether a screenshot goes with it, which needs `hidden_secure`. An iOS simulator is read a second time for that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub for_screenshot: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,6 +478,9 @@ pub struct NodeTarget {
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     pub secure: bool,
+    /// The texts shown inside an element that nothing of its own tells from others. One that shows others is another element.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -486,15 +499,16 @@ impl NodeTarget {
         node.role == self.role && node.identifier == self.identifier && node.label == self.label && (node.secure || !self.secure)
     }
 
-    /// The node that is this element in a newer snapshot: the same role, identifier, and label, a password field if it was
-    /// one, and the nearest one when several match, as the rows of a list do.
+    /// The node that is this element in a newer snapshot: the same role, identifier, label, and content, a password field if it
+    /// was one, and the nearest one when several match, as the rows of a list do.
     pub fn find<'a>(&self, nodes: &'a [RawNode]) -> Option<&'a RawNode> {
         let from = self.rect.center();
         let distance = |node: &RawNode| (node.rect.center().x - from.x).hypot(node.rect.center().y - from.y);
         let nearest = |a: &&RawNode, b: &&RawNode| distance(a).total_cmp(&distance(b));
+        let shows_content = |at: usize| self.content.as_ref().is_none_or(|content| content.iter().map(String::as_str).eq(content_of(&nodes[at..])));
         let matches = |node: &&RawNode| self.is_like(node);
         let Some(parent) = &self.parent else {
-            return nodes.iter().filter(matches).min_by(nearest);
+            return nodes.iter().enumerate().filter(|(at, node)| self.is_like(node) && shows_content(*at)).map(|(_, node)| node).min_by(nearest);
         };
         let mut scopes = Vec::new();
         nodes
@@ -510,6 +524,19 @@ impl NodeTarget {
             .filter(matches)
             .min_by(nearest)
     }
+}
+
+/// The texts that the user can see inside the first of these nodes, without the ones of fields.
+fn content_of(nodes: &[RawNode]) -> impl Iterator<Item = &str> {
+    let depth = nodes.first().map_or(0, |node| node.depth);
+    let mut hidden: Option<u32> = None;
+    nodes.iter().skip(1).take_while(move |node| node.depth > depth).filter_map(move |node| {
+        hidden = hidden.filter(|depth| *depth < node.depth).or_else(|| node.invisible.then_some(node.depth));
+        if hidden.is_some() || node.secure || node.editable == Some(true) {
+            return None;
+        }
+        [&node.content_description, &node.label].into_iter().flatten().map(String::as_str).find(|text| !text.is_empty())
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -866,6 +893,8 @@ pub enum DriverErrorCode {
     /// One call's arguments cannot work, or name a session that is not open.
     InvalidArgument,
     AppNotOpen,
+    /// The app sits at the dialog of its crash, and only a relaunch opens it.
+    AppCrashed,
     AppNotInstalled,
     ElementNotFound,
     ElementNotActionable,
