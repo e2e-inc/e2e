@@ -111,6 +111,16 @@ export class InputBudget {
       : new EngineError('OPERATION_TIMEOUT', `${this.label} timed out before it was sent`, { retryable: false, cause });
   }
 
+  async attempt(run: () => Promise<unknown>, refused: (error: unknown) => boolean): Promise<void> {
+    const previous = this.sent;
+    try {
+      await run();
+    } catch (error) {
+      if (refused(error)) this.sent = previous;
+      throw error;
+    }
+  }
+
   get hasSent(): boolean {
     return this.sent;
   }
@@ -149,10 +159,6 @@ export function notActionable(text: string): EngineError {
 
 export function unsupported(text: string): EngineError {
   return new EngineError('UNSUPPORTED_CAPABILITY', text, { retryable: false });
-}
-
-export function sanitizeFilename(name: string): string {
-  return name.replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 64).replace(/^\.+/, '') || 'artifact';
 }
 
 export interface Drag {

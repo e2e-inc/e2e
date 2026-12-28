@@ -1,7 +1,6 @@
 import type { Protocol } from 'devtools-protocol';
 import { sleep, TestError, type KeyModifier } from '@e2e-dev/core/engine';
-import type { Session } from './connection.ts';
-import { KEY_LAYOUT, MAC_EDITING_COMMANDS, type KeyDescription } from './keys.ts';
+import { KEY_LAYOUT, type KeyDescription, MAC_EDITING_COMMANDS, type Session } from '@e2e-dev/dom/cdp';
 
 type Modifier = Exclude<KeyModifier, 'ControlOrMeta'>;
 export type MouseButton = 'left' | 'right' | 'middle';
@@ -83,7 +82,7 @@ export class Keyboard {
   constructor(
     private readonly session: Session,
     readonly held = new HeldInput(),
-    private readonly browserIsMac = IS_MAC,
+    private readonly macEditingCommands = IS_MAC,
   ) {}
 
   modifiers(): ReadonlySet<Modifier> {
@@ -125,7 +124,7 @@ export class Keyboard {
     this.held.keyboards.add(this);
     const modifiers = this.modifiers();
     const chord = [...(['Shift', 'Control', 'Alt', 'Meta'] as const).filter((mod) => modifiers.has(mod)), key.code].join('+');
-    const commands = this.browserIsMac ? (MAC_EDITING_COMMANDS[chord] ?? []).filter((command) => !command.startsWith('insert')) : [];
+    const commands = this.macEditingCommands ? (MAC_EDITING_COMMANDS[chord] ?? []).filter((command) => !command.startsWith('insert')) : [];
     try {
       await this.session.send('Input.dispatchKeyEvent', {
         type: key.text === '' && key.code !== '' ? 'rawKeyDown' : 'keyDown',
@@ -514,10 +513,6 @@ export class Mouse {
         }
       }
     }, modifiers.length > 0);
-  }
-
-  dblclick(x: number, y: number, options: ClickOptions = {}): Promise<void> {
-    return this.click(x, y, { ...options, clickCount: 2 });
   }
 
   async wheelAt(x: number, y: number, deltaX: number, deltaY: number): Promise<void> {

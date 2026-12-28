@@ -1,8 +1,8 @@
-import { appendFileSync, lstatSync, readFileSync, statSync, type Stats } from 'node:fs';
+import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { onDiskPath, realpathOfExisting } from '@e2e-dev/core/lib/internal/paths';
 import { SKILL_NAME } from '../skill.ts';
-import type { SkillInstall } from './agent-skill.ts';
+import { lstatOrUndefined, type SkillInstall } from './agent-skill.ts';
 
 const INSTRUCTIONS_FILES: readonly { readonly file: string; readonly skillDir: string }[] = [
   { file: 'AGENTS.md', skillDir: '.agents/skills' },
@@ -194,13 +194,5 @@ function isFile(target: string): boolean {
     return statSync(target).isFile();
   } catch {
     return false;
-  }
-}
-
-function lstatOrUndefined(target: string): Stats | undefined {
-  try {
-    return lstatSync(target);
-  } catch {
-    return undefined;
   }
 }

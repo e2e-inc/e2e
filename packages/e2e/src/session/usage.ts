@@ -6,6 +6,7 @@ export interface McpSessionSummary {
   readonly openErrorCode: string | undefined;
   readonly platform: string | undefined;
   readonly engine: SessionEngine | undefined;
+  readonly browser?: string | undefined;
   readonly headed: boolean;
   readonly attached: boolean;
   readonly durationMs: number;
@@ -28,6 +29,7 @@ export class SessionUsage {
   private failedCalls = 0;
   private readonly errorCodes = new Map<string, number>();
   private target: { readonly platform: string; readonly engine: SessionEngine } | undefined;
+  private browser: string | undefined;
 
   constructor(
     private readonly concurrent: number,
@@ -35,9 +37,14 @@ export class SessionUsage {
     private readonly attached: boolean,
   ) {}
 
-  resolved(platform: string, engine: SessionEngine, headed = this.headed): void {
+  resolved(platform: string, engine: SessionEngine, headed = this.headed, browser?: string): void {
     this.headed = headed;
     this.target = { platform, engine };
+    if (browser !== undefined) this.browser = browser;
+  }
+
+  resolvedBrowser(browser: string | undefined): void {
+    if (browser !== undefined) this.browser = browser;
   }
 
   called(name: string, project: boolean): void {
@@ -50,13 +57,11 @@ export class SessionUsage {
     if (code !== undefined) this.errorCodes.set(code, (this.errorCodes.get(code) ?? 0) + 1);
   }
 
-  closed(endedBy: SessionEndedBy): McpSessionSummary {
+  private baseSummary() {
     return {
-      outcome: 'closed',
-      endedBy,
-      openErrorCode: undefined,
       platform: this.target?.platform,
       engine: this.target?.engine,
+      browser: this.browser,
       headed: this.headed,
       attached: this.attached,
       durationMs: Date.now() - this.startedAt,
@@ -68,21 +73,11 @@ export class SessionUsage {
     };
   }
 
+  closed(endedBy: SessionEndedBy): McpSessionSummary {
+    return { outcome: 'closed', endedBy, openErrorCode: undefined, ...this.baseSummary() };
+  }
+
   openFailed(code: string): McpSessionSummary {
-    return {
-      outcome: 'open-failed',
-      endedBy: undefined,
-      openErrorCode: code,
-      platform: this.target?.platform,
-      engine: this.target?.engine,
-      headed: this.headed,
-      attached: this.attached,
-      durationMs: Date.now() - this.startedAt,
-      concurrent: this.concurrent,
-      toolCalls: new Map(),
-      projectToolCalls: 0,
-      failedCalls: 0,
-      errorCodes: new Map(),
-    };
+    return { outcome: 'open-failed', endedBy: undefined, openErrorCode: code, ...this.baseSummary() };
   }
 }

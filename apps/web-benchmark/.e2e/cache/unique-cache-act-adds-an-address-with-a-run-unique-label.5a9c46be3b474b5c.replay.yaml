@@ -1,0 +1,55 @@
+# Edit checks and steps here. Delete this file to record again.
+
+format: trace-2
+test: tests-agent/unique-cache.e2e.ts::act adds an address with a run-unique label
+target: web
+
+prompt: add address labelled {label} at {line}
+summary: Added address labelled Cabin mxyk16nr with line 7 Pine Way, Bend. The address appears in the saved-address list and the app confirmed “Address saved.”
+
+startPath: /e/saved-addresses
+endPath: /e/saved-addresses
+
+verify:
+  - role: listitem
+    name: "{{param:/label}} 7 Pine Way, Bend Delete"
+    withinTestId: address-list
+    check: visible
+
+steps:
+  - name: type
+    summary: type param "/label" into textbox "Label (e.g. Cabin)"
+    target:
+      role: textbox
+      name: Label (e.g. Cabin)
+      testId: label-input
+      placeholder: Label (e.g. Cabin)
+    value:
+      param: /label
+
+  - name: type
+    summary: type "7 Pine Way, Bend" into textbox "Street address"
+    target:
+      role: textbox
+      name: Street address
+      testId: line-input
+      placeholder: Street address
+    value: 7 Pine Way, Bend
+
+  - name: tap
+    summary: tap button "Add address"
+    target:
+      role: button
+      name: Add address
+      testId: add-button
+
+metadata:
+  key: 5a9c46be3b474b5c3ea9c7e8cdb53b2e664161f703abe7c87d78ac3e16c6c519
+  recordedAt: 2026-12-22T10:22:08.150Z
+  call: 7edcfd536773daa8be97f4e580724ce363e7515c36b3049daab9c2a1856bb806
+  context: da62c78e70ffad402413a78c4b5e57f64b5e57f6460b8b675f9d32db
+  recordedBy:
+    provider: gateway
+    model: openai/gpt-6-luna-fast
+
+# e2e-checksum: f22396bf4125c20d5fa9c34264a733a2d80261be20ac68c359b8742eb91f7c03

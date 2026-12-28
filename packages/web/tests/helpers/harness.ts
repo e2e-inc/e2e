@@ -10,24 +10,21 @@ import {
   type EngineStepFactory,
 } from '@e2e-dev/core/engine';
 import { createScreen, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
-import { createBrowser } from '../../src/browser.ts';
+import { Connection } from '@e2e-dev/dom/cdp';
 import type { WebScreenMembers, WebScreen } from '../../src/fixtures.ts';
 import { web, type WebEngine } from '../../src/engine.ts';
 import type { WebOptions } from '../../src/options.ts';
 import type { WebResource } from '../../src/provider.ts';
-import { screenHooks, urlResolver } from '../../src/page-members.ts';
-import { PlaywrightSurface } from '../../src/surface.ts';
-import { WebWorker } from '../../src/worker.ts';
-import { Connection } from '../../src/chromium/cdp/connection.ts';
+import { urlResolver } from '../../src/page-members.ts';
 import type { LaunchedChromium } from '../../src/chromium/launch.ts';
 import { createChromiumBrowser } from '../../src/chromium/browser.ts';
 import { chromiumScreenHooks } from '../../src/chromium/page-members.ts';
 import { ChromiumSurface } from '../../src/chromium/surface.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 
-export type AnyWorker = WebWorker | ChromiumWorker;
+export type AnyWorker = ChromiumWorker;
 
-export type AnySurface = PlaywrightSurface | ChromiumSurface;
+export type AnySurface = ChromiumSurface;
 
 function stepTimeout(timeout: number, api: string): number {
   if (!Number.isFinite(timeout) || timeout < 0) throw new TestError('INVALID_ARGUMENT', `${api} timeout must be a finite number of milliseconds, 0 or more; got ${String(timeout)}`);
@@ -57,7 +54,7 @@ export async function startWorker(
     onEvent: (event) => notices.push(event.message),
     ...start,
   });
-  if (!(worker instanceof WebWorker) && !(worker instanceof ChromiumWorker)) throw new Error('web() started a worker that is not a web worker');
+  if (!(worker instanceof ChromiumWorker)) throw new Error('web() started a worker that is not a Chromium worker');
   return { engine, worker, notices };
 }
 
@@ -79,9 +76,19 @@ export async function openHandle(worker: AnyWorker, options: Partial<EngineLaunc
   return { handle, events, errors, close: () => handle.dispose({ signal: AbortSignal.timeout(10_000) }) };
 }
 
-export function playwrightOf(handle: AnySurface): PlaywrightSurface {
-  if (handle instanceof PlaywrightSurface) return handle;
-  throw new Error('this test drives Playwright objects, which a Chromium (CDP) handle does not have; port it to testPage() or the handle members');
+export interface BootedWorker {
+  readonly worker: AnyWorker;
+  readonly opened: OpenedHandle;
+}
+
+export async function bootWorker(url: string): Promise<BootedWorker> {
+  const { worker } = await startWorker({ app: { url } });
+  return { worker, opened: await openHandle(worker) };
+}
+
+export async function shutdownWorker(booted: BootedWorker | undefined): Promise<void> {
+  await booted?.opened.close();
+  await booted?.worker.dispose({ signal: AbortSignal.timeout(30_000) });
 }
 
 export function chromiumOf(handle: AnySurface): ChromiumSurface {
@@ -101,16 +108,6 @@ function pageSource(fn: string | ((arg: never) => unknown)): string {
 }
 
 export async function testPage(handle: AnySurface): Promise<TestPage> {
-  if (handle instanceof PlaywrightSurface) {
-    const page = await handle.ensurePage();
-    return {
-      goto: async (url) => { await page.goto(url, { waitUntil: 'load' }); },
-      setContent: (html) => page.setContent(html),
-      evaluate: <R, A>(fn: string | ((arg: A) => R | Promise<R>), arg?: A) =>
-        page.evaluate(`(${pageSource(fn as (arg: never) => unknown)})(${JSON.stringify(arg) ?? 'undefined'})`) as Promise<R>,
-      url: () => page.url(),
-    };
-  }
   const shown = () => handle.target(undefined).page;
   await handle.targetOf(call({ timeoutMs: 10_000 }), { openPage: true });
   const evaluate = async <R, A>(fn: string | ((arg: A) => R | Promise<R>), arg?: A): Promise<R> => {
@@ -188,8 +185,8 @@ export async function focusOpened(handle: AnySurface, trigger: () => Promise<voi
 }
 
 export function drive(handle: AnySurface, step: EngineStepFactory, resolveUrl = urlResolver(handle.worker.app)) {
-  const { members, metadata } = handle instanceof ChromiumSurface ? createChromiumBrowser(handle, step, resolveUrl) : createBrowser(handle, step, resolveUrl);
-  const hooks = handle instanceof ChromiumSurface ? chromiumScreenHooks(handle, resolveUrl) : screenHooks(handle, resolveUrl);
+  const { members, metadata } = createChromiumBrowser(handle, step, resolveUrl);
+  const hooks = chromiumScreenHooks(handle, resolveUrl);
   // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- this harness tests the web extensions without a core locator engine
   const core = createScreen({ engine: {} } as ScreenContext);
   const extension = hooks.screen(core, step);
@@ -240,6 +237,7 @@ export function fakeChromium(defaultBrowserContextId: string): LaunchedChromium 
   });
   return {
     connection,
+    browser: 'chromium',
     version: '123',
     isConnected: () => !connection.isClosed(),
     onDisconnect: (handler) => connection.onClose(handler),

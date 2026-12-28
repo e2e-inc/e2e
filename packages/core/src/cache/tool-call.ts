@@ -46,7 +46,7 @@ export function holdsSecret(value: JsonValue, redact: (text: string) => string):
   return false;
 }
 
-function storableInput(input: unknown): JsonValue | undefined {
+export function storableInput(input: unknown): JsonValue | undefined {
   const json = jsonSnapshot(input);
   if (json === undefined || !isDeepStrictEqual(input, json) || Buffer.byteLength(JSON.stringify(json), 'utf8') > MAX_TRACE_TOOL_INPUT_BYTES) return undefined;
   for (const word of jsonWords(json, { keys: false })) {
@@ -63,8 +63,4 @@ export function plainToolOutput(value: unknown, redact: (text: string) => string
 export function sanitizeToolInput(value: unknown, redact: (text: string) => string): JsonValue | undefined {
   const input = storableInput(value === undefined ? {} : value);
   return input === undefined || holdsSecret(input, redact) ? undefined : input;
-}
-
-export function readToolInputJson(document: unknown): JsonValue | undefined {
-  return storableInput(document);
 }

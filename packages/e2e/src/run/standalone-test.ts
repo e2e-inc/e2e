@@ -248,6 +248,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
           testKind: 'test',
           assertionTimeout: config.assertionTimeout,
           toPass: config.toPass,
+          pollIntervals: config.pollIntervals,
           recordSecondaryError: (error) => { secondaryErrors.push(serialize(error, phase)); },
           step: attemptStep(steps, budget),
           budget,
@@ -355,17 +356,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         interrupt: env.signal,
       }).catch(() => undefined);
     }
-    if (recordings !== undefined) {
-      await recordings.settle(
-        status === 'interrupted'
-          ? undefined
-          : {
-              lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
-              implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-              survived: soft.survived,
-            },
-      );
-    }
     budget.end();
     const verdict: { status: StandaloneTestOutcome['status']; error?: SerializedError; skip?: string; secondaryErrors: SerializedError[]; expectedFailure?: ExpectedFailureInfo } = {
       status,
@@ -374,6 +364,16 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       secondaryErrors,
     };
     settleExpectedFailure(verdict, expectedFailure, { serialize: (error) => serialize(error, 'body'), redact: env.redact });
+    if (recordings !== undefined) {
+      await recordings.settle({
+        status: verdict.status,
+        failed: failure !== undefined,
+        lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
+        lastVerifiedAtFailure,
+        implicatesUnconfirmed,
+        survived: soft.survived,
+      });
+    }
     const outcome: StandaloneTestOutcome = {
       status: verdict.status,
       ...(verdict.error === undefined ? {} : { error: verdict.error }),
@@ -418,7 +418,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       try {
         publishAttempt({
           attemptId, testKind: 'test', assertionTimeout: config.assertionTimeout, toPass: config.toPass,
-          budget, soft, setTimeout: () => 'teardown',
+          pollIntervals: config.pollIntervals, budget, soft, setTimeout: () => 'teardown',
           expectFailure: () => { throw lateExpectedFailureError(); },
           step: attemptStep(steps, budget),
           recordSecondaryError: (error) => { retryErrors.push(serialize(error, 'afterEach')); },
