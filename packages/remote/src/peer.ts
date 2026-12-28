@@ -25,7 +25,10 @@ export class Peer implements SessionChannel {
 
   private readonly early = new Set<string>();
 
-  constructor(private readonly send: (message: Message, signal?: AbortSignal) => Promise<void>) {}
+  constructor(
+    private readonly send: (message: Message, signal?: AbortSignal) => Promise<void>,
+    readonly deadline?: (timeoutMs: number) => number,
+  ) {}
 
   get idle() {
     return this.pending.size === 0 && this.active.size === 0;

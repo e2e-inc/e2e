@@ -291,6 +291,10 @@ export class Transport {
     return secretProofs(engine, this.token).map(({ proof }) => proof);
   }
 
+  clean(text: string) {
+    return text.replaceAll(this.token, '[redacted]');
+  }
+
   body(data: unknown): Body {
     const attachments: Blob[] = [];
     let offset = 0;
@@ -466,14 +470,17 @@ export class Client {
   }
 
   private channel(session: string) {
-    const peer = new Peer((message, signal) => {
-      this.touch(session);
-      return this.deliver(
-        '/channel',
-        { id: randomUUID(), session, message },
-        signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal,
-      );
-    });
+    const peer = new Peer(
+      (message, signal) => {
+        this.touch(session);
+        return this.deliver(
+          '/channel',
+          { id: randomUUID(), session, message },
+          signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal,
+        );
+      },
+      (timeoutMs) => this.hostDeadline(timeoutMs),
+    );
     this.peers.set(session, peer);
     return peer;
   }
@@ -649,7 +656,7 @@ export class Client {
     if (body.size <= partBytes) return this.resend(path, body, signal, method);
     const id = randomUUID();
     try {
-      const count = await this.sendParts(id, slices(body), signal);
+      const count = await this.sendParts(id, slices(body), signal, true);
       return await this.resend(path, { text: '', attachments: [], size: 0, parts: id + ':' + count }, signal, method);
     } catch (error) {
       this.forgetParts(id);
@@ -687,15 +694,16 @@ export class Client {
     return this.persist(path, signal, (each) => this.exchange(path, body, each, method));
   }
 
-  private async sendParts(id: string, parts: AsyncIterable<Buffer<ArrayBuffer>>, signal: AbortSignal) {
+  private async sendParts(id: string, parts: AsyncIterable<Buffer<ArrayBuffer>>, signal: AbortSignal, memory = false) {
     const stop = new AbortController();
     const each = AbortSignal.any([signal, stop.signal]);
     const sending = new Set<Promise<void>>();
     let failed: { error: unknown } | undefined;
     let count = 0;
+    const suffix = memory ? '?memory' : '';
     try {
       for await (const bytes of parts) {
-        const task: Promise<void> = this.resend('/part/' + id + '/' + count++, { text: bytes, attachments: [], size: bytes.length }, each)
+        const task: Promise<void> = this.resend('/part/' + id + '/' + count++ + suffix, { text: bytes, attachments: [], size: bytes.length }, each)
           .catch((error: unknown) => {
             failed ??= { error };
           })
@@ -898,6 +906,10 @@ export class Client {
     if (this.leads.length > 5) this.leads.shift();
   }
 
+  private hostDeadline(timeoutMs: number) {
+    return Date.now() + Math.ceil(timeoutMs) + Math.max(...this.leads);
+  }
+
   private async call<T>(
     path: string,
     command: Command,
@@ -911,7 +923,7 @@ export class Client {
     if (this.closed.aborted) throw this.gone(false);
     const { id } = command;
     const ends = budget === undefined ? undefined : performance.now() + Math.ceil(budget);
-    if (budget !== undefined) command.deadline = Date.now() + Math.ceil(budget) + Math.max(...this.leads);
+    if (budget !== undefined) command.deadline = this.hostDeadline(budget);
     let expired = false;
     let arrived: Promise<boolean> | undefined;
     const abort = () => {
@@ -1125,7 +1137,7 @@ export class Client {
       );
       opened = true;
       const extend = await raceAbort(
-        () => importExtension({ engine: this.engine, channel, opened: extension, files, projectRoot }),
+        () => importExtension({ engine: this.engine, channel, opened: extension, files, projectRoot, clean: (text) => this.http.clean(text) }),
         signal,
         'Opening remote session',
       );

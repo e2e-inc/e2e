@@ -89,11 +89,13 @@ export class RunnerExtension {
     channel: SessionChannel,
     private readonly files: SessionFiles,
     private readonly projectRoot: string,
+    clean?: (text: string) => string,
   ) {
     this.reads = fileReads(engine);
     this.peer = new Peer({
       channel,
       unsupported: (message) => new EngineError('UNSUPPORTED_CAPABILITY', message, { retryable: false }),
+      clean,
       encodeHook: (value, name) => this.encodeHook(value, name),
       decodeHook: (tag, context) => this.decodeHook(tag, context),
       prepareInvoke: (place, args, signal) => sendArgs(this.files, this.projectRoot, this.reads, place, args, signal),
@@ -344,22 +346,30 @@ export class RunnerExtension {
       const pending = reached === undefined ? undefined : sendArgs(this.files, this.projectRoot, this.reads, reached, args, call.signal);
       if (pending !== undefined) prepared = await pending;
       const sent = prepared?.args ?? args;
-      let invocation = 0;
+      call.signal.throwIfAborted();
+      const invocation = this.nextInvocation++;
       const controller = new AbortController();
       const onAbort = (): void => {
         const reason: unknown = call.signal.reason;
-        void this.peer.channel
-          .request(METHOD.cancel, { invocation, reason: this.peer.encodeThrown(reason) })
-          .catch(() => undefined)
-          .finally(() => controller.abort(reason));
+        if (!this.peer.channel.closed.aborted) {
+          void this.peer.channel
+            .request(METHOD.cancel, { invocation, reason: this.peer.encodeThrown(reason) })
+            .catch(() => undefined);
+        }
+        controller.abort(reason);
       };
       call.signal.addEventListener('abort', onAbort, { once: true });
-      const facts: CallFacts = { timeoutMs: call.timeoutMs, origin: call.origin, ...(call.screenId === undefined ? {} : { screenId: call.screenId }) };
+      const deadline = this.peer.channel.deadline?.(call.timeoutMs);
+      const facts: CallFacts = {
+        timeoutMs: call.timeoutMs,
+        origin: call.origin,
+        ...(call.screenId === undefined ? {} : { screenId: call.screenId }),
+        ...(deadline === undefined ? {} : { deadline }),
+      };
       try {
         return await this.peer.send(METHOD.run, reached ?? name, (encode) => {
           call.signal.throwIfAborted();
           const encoded = encode(sent);
-          invocation = this.nextInvocation++;
           return { ref, args: encoded, call: { ...facts }, binding: binding.id, invocation };
         }, { signal: controller.signal, ticket, context: { binding: binding.id, at: reached === undefined ? undefined : `${reached} result` }, placed: reached !== undefined });
       } finally {

@@ -66,6 +66,7 @@ interface Incoming {
 interface PeerOptions {
   readonly channel: SessionChannel;
   readonly unsupported: (message: string) => Error;
+  readonly clean?: ((text: string) => string) | undefined;
   readonly prepareInvoke?: (place: string, args: readonly unknown[], signal: AbortSignal | undefined) => Promise<SentArgs> | undefined;
   readonly sendsSource?: boolean;
   readonly readsSource?: boolean;
@@ -430,7 +431,8 @@ export class Peer {
   encodeThrown(cause: unknown, name = 'the call', taken?: Taken): Wire {
     try {
       if (cause instanceof Error) return this.encodeError(cause);
-      return { $t: 'thrown', v: taken === undefined ? this.encode(cause, `${name} thrown value`) : this.encodeTaking(cause, `${name} thrown value`, taken) };
+      const value = typeof cause === 'string' && this.options.clean !== undefined ? this.options.clean(cause) : cause;
+      return { $t: 'thrown', v: taken === undefined ? this.encode(value, `${name} thrown value`) : this.encodeTaking(value, `${name} thrown value`, taken) };
     } catch {
       return { $t: 'error', kind: 'engine', name: 'EngineError', message: `${name} threw ${safeKind(cause)}, which cannot cross to a remote target`, code: 'UNSUPPORTED_CAPABILITY', retryable: false };
     }
@@ -688,7 +690,7 @@ export class Peer {
   }
 
   private encodeError(error: Error): Tag {
-    return { ...errorFields(error), $t: 'error' };
+    return { ...errorFields(error, this.options.clean), $t: 'error' };
   }
 
   private decodeRecord(record: { readonly [key: string]: Wire }, context: DecodeContext): Record<string, unknown> {

@@ -1748,6 +1748,14 @@ it('creates the hosted engine from the options the runner config gave the factor
   expect(() => remote({ ...options, engine: scripted, options: { seen: new Map() } })).toThrow(
     expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('options.seen') }),
   );
+  expect(() =>
+    remote({
+      ...options,
+      engine: scripted,
+      options: { browser: { name: 'cloud', acquire: async () => ({}), release: async () => {} } },
+    }),
+  ).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('options.browser') }));
+  expect(remote({ ...options, engine: scripted }).redactions?.()).toContainEqual({ name: 'remote.token', values: [token] });
   const open = (id: string) =>
     fetch(options.endpoint + '/run', {
       method: 'POST',
@@ -1759,4 +1767,35 @@ it('creates the hosted engine from the options the runner config gave the factor
   expect(engines).toBe(before);
   await runtime.dispose({ signal });
   expect(await (await open('second-runner-lease')).text()).toContain('Invalid remote engine options.locale');
+});
+
+it('keeps multi-part storage.set transfers in memory without spooling credentials to disk', async () => {
+  const marker = 'session-credential-never-on-disk';
+  const payload = Buffer.concat([Buffer.from(marker), Buffer.alloc(600 * 1024, 0x61)]);
+  let received: Buffer | undefined;
+  let diskParts: string[] = [];
+  const { start } = await setup(() => ({
+    storage: {
+      async get() {
+        return { data: new Blob([]) };
+      },
+      async set(storage) {
+        received = Buffer.from(await storage.data.arrayBuffer());
+        const dirs = (await readdir(tmpdir())).filter((entry) => entry.startsWith('e2e-remote-'));
+        for (const dir of dirs) {
+          const files = await readdir(join(tmpdir(), dir)).catch(() => []);
+          for (const file of files) {
+            if (file.startsWith('parts-')) diskParts.push(join(dir, file));
+          }
+        }
+      },
+    },
+    async dispose() {},
+  }));
+  const runtime = await start();
+  const handle = await runtime.launch({ signal });
+  await handle.storage!.set({ data: new Blob([payload], { type: 'application/octet-stream' }) }, call);
+  expect(received?.equals(payload)).toBe(true);
+  expect(diskParts).toEqual([]);
+  await runtime.dispose({ signal });
 });

@@ -51,13 +51,16 @@ export function remote<const O, E extends Engine>({ engine: factory, options, en
   const build = uploadApp ? appPathOf(options) : undefined;
   const http = new Transport(endpoint, token);
   const link = new Link();
+  const tokenRedactions = [...token].length >= 6 ? [{ name: 'remote.token', values: [token] }] : [];
   const result = defineEngine<Ticket>({
     name: engine.name,
     version: engine.version,
     platform: engine.platform,
     appIdentity: engine.appIdentity.bind(engine),
     ...(engine.service !== undefined && { service: engine.service }),
-    ...(engine.redactions && { redactions: engine.redactions.bind(engine) }),
+    ...((engine.redactions !== undefined || tokenRedactions.length > 0) && {
+      redactions: () => [...(engine.redactions?.() ?? []), ...tokenRedactions],
+    }),
     ...(engine.validateOverrides && { validateOverrides: engine.validateOverrides.bind(engine) }),
     ...(engine.replayProfile && { replayProfile: engine.replayProfile.bind(engine) }),
     async doctor({ signal, headed, onEvent, projectRoot }) {

@@ -3,9 +3,9 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { defineEngine, type Engine } from '@e2e-dev/core/engine';
-import { afterEach, expect, it } from 'vitest';
-import { serveEngine, type EngineHost } from '../../src/index.ts';
+import { defineEngine, type Engine, type EngineStepFactory } from '@e2e-dev/core/engine';
+import { afterEach, expect, it, vi } from 'vitest';
+import { remote, serveEngine, type EngineHost } from '../../src/index.ts';
 
 const token = 'loopback-test-credential';
 const hello = { protocol: 10, name: 'scripted', version: '1.2.3', platform: 'test' };
@@ -112,5 +112,99 @@ it.skipIf(process.platform === 'win32')('sweeps the files of a dead host that ha
     expect([existsSync(dead), existsSync(live)]).toEqual([false, true]);
   } finally {
     for (const dir of [dead, live]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('reports failed background cleanup through onError and marks /health unclean', async () => {
+  const errors: Error[] = [];
+  const engine = defineEngine({
+    ...scripted,
+    async start() {
+      return {
+        async launch() {
+          return {
+            async dispose() {
+              throw new Error('simulator stuck');
+            },
+          };
+        },
+        async dispose() {},
+      };
+    },
+  });
+  const host = await serveEngine({
+    engine: () => engine,
+    token,
+    leaseMs: 1000,
+    onError: (error) => errors.push(error),
+  });
+  hosts.push(host);
+  const run = 'abandoned-runner-lease';
+  const send = (path: string, body: unknown) =>
+    fetch(host.endpoint + path, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'x-run': run },
+      body: JSON.stringify(body),
+    });
+  const result = async (response: Response) => {
+    const lines = (await response.text()).trimEnd().split('\n');
+    return (JSON.parse(lines.at(-1)!) as { result?: unknown }).result;
+  };
+  await send('/run', { ...hello, id: run });
+  const runtime = await result(await send('/start', { id: 'r', options: { headed: false } }));
+  await send('/session', { id: 's', runtime, options: {} });
+  await vi.waitFor(() => expect(errors).toHaveLength(1), { timeout: 5000 });
+  expect(errors[0]?.message).toContain('simulator stuck');
+  const health = (await (await fetch(host.endpoint + '/health')).json()) as { busy: boolean; unclean?: boolean };
+  expect(health.busy).toBe(false);
+  expect(health.unclean).toBe(true);
+});
+
+it('redacts the bearer token from errors thrown inside extension members', async () => {
+  const factory = () =>
+    defineEngine({
+      ...scripted,
+      async start() {
+        return {
+          async launch() {
+            return {
+              extend(step: EngineStepFactory) {
+                return {
+                  context: {
+                    boom: step({ name: 'context.boom' }, async () => {
+                      throw new Error(`failed with ${token}`);
+                    }),
+                  },
+                };
+              },
+              async dispose() {},
+            };
+          },
+          async dispose() {},
+        };
+      },
+    });
+  const host = await serveEngine({ engine: factory, token });
+  hosts.push(host);
+  const signal = new AbortController().signal;
+  const runtime = await remote({ engine: factory, endpoint: host.endpoint, token }).start!({
+    projectRoot: '.',
+    headed: false,
+    signal,
+    onEvent: () => {},
+  });
+  try {
+    const handle = await runtime.launch({ signal });
+    const step: EngineStepFactory = (_options, run) => (...args) => run({ signal, timeoutMs: 5000, origin: 'test' }, ...args);
+    const context = handle.extend!(step, {} as never).context as { boom(): Promise<void> };
+    const thrown = await context.boom().then(
+      () => undefined,
+      (error: Error) => error,
+    );
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown!.message).toContain('[redacted]');
+    expect(thrown!.message).not.toContain(token);
+  } finally {
+    await runtime.dispose({ signal });
   }
 });

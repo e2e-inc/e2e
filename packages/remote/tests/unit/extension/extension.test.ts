@@ -922,6 +922,37 @@ describe('the extension proxy', () => {
     const opened = await exportExtension({ engine, handle: { dispose: async () => undefined }, channel: pair.host, files: noFiles, signal: pair.host.closed });
     expect(await importExtension({ engine, channel: pair.runner, opened, files: noFiles, projectRoot: '/nonexistent' })).toBeUndefined();
   });
+
+  it('aborts a cancelled call immediately even when extension.cancel stalls, and refuses calls past their deadline', async () => {
+    const log = newLog();
+    let releaseRun!: () => void;
+    const runGate = new Promise<void>((resolve) => (releaseRun = resolve));
+    const { extend } = await connect(scriptedHandle(log), async (method, payload, send) => {
+      if (method === 'extension.cancel') return new Promise(() => undefined);
+      if (method === 'extension.run' && payload.includes('"stalled"')) await runGate;
+      return send();
+    });
+    const cancel = new AbortController();
+    const context = extend(recorder({ cancel: cancel.signal }).factory, runnerScreen).context as Members;
+    const stalled = context['poke']!('stalled' as never);
+    cancel.abort(new TestError('CANCELLED', 'cancelled before run arrived'));
+    await expect(stalled).rejects.toMatchObject({ code: 'CANCELLED', message: 'cancelled before run arrived' });
+    releaseRun();
+    await vi.waitFor(() => expect(log.ran).toEqual([]));
+
+    const pair = channelPair();
+    const expiredRunner: SessionChannel = {
+      closed: pair.runner.closed,
+      handle: (method, handler) => pair.runner.handle(method, handler),
+      request: (method, payload, options) => pair.runner.request(method, payload, options),
+      deadline: () => Date.now() - 10,
+    };
+    const opened = await exportExtension({ engine, handle: scriptedHandle(log), channel: pair.host, files: noFiles, signal: pair.host.closed });
+    const expiredExtend = await importExtension({ engine, channel: expiredRunner, opened, files: noFiles, projectRoot: '/nonexistent' });
+    const expiredContext = expiredExtend!(recorder().factory, runnerScreen).context as Members;
+    await expect(expiredContext['poke']!('late' as never)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(log.ran).toEqual([]);
+  });
 });
 
 it('refuses a host that asks for a built-in member of the runner screen', async () => {

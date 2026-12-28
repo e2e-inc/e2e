@@ -1,5 +1,6 @@
 import { EngineError, type JsonValue } from '@e2e-dev/core/engine';
 import type { ChannelHandler, ChannelRequestOptions, SessionChannel } from '../../../src/channel.ts';
+import { errorFields, errorFrom, failure } from '../../../src/wire.ts';
 
 export interface ChannelPair {
   readonly host: SessionChannel;
@@ -12,12 +13,7 @@ function overTheWire(payload: JsonValue): JsonValue {
 }
 
 function asRejection(cause: unknown): Error {
-  if (cause instanceof EngineError) {
-    return new EngineError(cause.code, cause.message, { retryable: cause.retryable });
-  }
-  const error = new Error(cause instanceof Error ? cause.message : String(cause));
-  error.name = cause instanceof Error ? cause.name : 'Error';
-  return error;
+  return errorFrom(errorFields(failure(cause)));
 }
 
 export function channelPair(): ChannelPair {
@@ -36,13 +32,13 @@ export function channelPair(): ChannelPair {
       if (handler === undefined) throw new EngineError('UNSUPPORTED_CAPABILITY', `no handler for ${method}`, { retryable: false });
       const sent = overTheWire(payload);
       const remote = new AbortController();
-      const abortRemote = (): void => remote.abort();
+      const abortRemote = (): void => remote.abort(options.signal?.aborted ? asRejection(options.signal.reason) : closed());
       session.signal.addEventListener('abort', abortRemote, { once: true });
       options.signal?.addEventListener('abort', abortRemote, { once: true });
       const reply = Promise.resolve().then(() => handler(sent, { signal: remote.signal })).then(overTheWire, (cause: unknown) => Promise.reject(asRejection(cause)));
       let stop!: () => void;
       const stopped = new Promise<never>((_resolve, reject) => {
-        stop = (): void => reject(options.signal?.aborted ? new Error('request aborted') : closed());
+        stop = (): void => reject(options.signal?.aborted ? options.signal.reason : closed());
         session.signal.addEventListener('abort', stop, { once: true });
         options.signal?.addEventListener('abort', stop, { once: true });
       });

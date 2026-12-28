@@ -239,9 +239,9 @@ export class Run {
     }
   }
 
-  async part(id: string, index: number, bytes: Buffer) {
+  async part(id: string, index: number, bytes: Buffer, memory = false) {
     this.lifetime.signal.throwIfAborted();
-    await this.parts.write(id, index, bytes);
+    await this.parts.write(id, index, bytes, memory);
   }
 
   async forget(id: string) {
@@ -250,7 +250,7 @@ export class Run {
 
   async command(sent: string, parse: (bytes: Buffer<ArrayBuffer>) => Command): Promise<Command> {
     try {
-      const body = await this.parts.open(sent);
+      const body = await this.parts.open(sent, true);
       if (body.bytes > requestBytes + blobBytes) {
         await this.parts.drop(body.id);
         throw new Error('Remote request exceeds 16 MiB');
@@ -546,7 +546,14 @@ export class Run {
             this.blobs.delete(reference);
           }
         });
-        const extension = await exportExtension({ engine: this.engine, handle, channel: peer, files, signal });
+        const extension = await exportExtension({
+          engine: this.engine,
+          handle,
+          channel: peer,
+          files,
+          signal,
+          clean: (text) => text.replaceAll(this.token, '[redacted]'),
+        });
         return {
           manifest,
           ...(extension !== undefined && { extension }),

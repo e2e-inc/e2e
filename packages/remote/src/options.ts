@@ -3,6 +3,11 @@ import { errorFields, errorFrom, isUnsafeKey } from './wire.ts';
 
 type Packed = null | boolean | number | string | { u: true } | { f: string } | { x: true } | { d: number } | { r: [string, string] } | { b: string } | { i: string } | { c: number } | { e: ReturnType<typeof errorFields> } | { a: Packed[] } | { o: Record<string, Packed> };
 
+function isProvider(value: object): boolean {
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate['name'] === 'string' && typeof candidate['acquire'] === 'function' && typeof candidate['release'] === 'function';
+}
+
 export function packOptions(value: unknown, path = 'options', lenient = false, inside: readonly unknown[] = []): Packed {
   if (value === undefined) return { u: true };
   if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') return value;
@@ -22,6 +27,12 @@ export function packOptions(value: unknown, path = 'options', lenient = false, i
     throw new ConfigurationError(
       'INVALID_CONFIG',
       `remote() cannot send ${path} to the host: it is a ${kind}, and only plain data, dates, regular expressions, bytes, errors and functions cross. To use one, give serveEngine() a factory that creates it on the host`,
+    );
+  }
+  if (!lenient && isProvider(value)) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `remote() cannot send ${path} to the host: it is a provider whose functions run on the host. To use one, give serveEngine() a factory that creates it on the host`,
     );
   }
   return { o: Object.fromEntries(Object.entries(value).map(([key, item]) => [key, packOptions(item, `${path}.${key}`, lenient, within)])) };

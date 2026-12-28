@@ -144,9 +144,11 @@ way options do.
 Options cross as data: plain values, dates, and regular expressions. A
 function is sent as its source, which is enough for one the engine runs in
 the app, such as a web init script, and fails with `INVALID_CONFIG` if the
-engine calls it on the host. A class instance, such as a browser provider,
-can't cross and fails when the config loads. A file path in an option is
-read on the host, relative to the host's `projectRoot`.
+engine calls it on the host. A class instance or a browser or device
+provider (`kernel()`, `e2b()`, and similar) can't cross and fails when the
+config loads: create it inside the function you pass to `serveEngine()`,
+with its API key set on the host. A file path in an option is read on the
+host, relative to the host's `projectRoot`.
 
 Agent tools the hosted engine offers cross too. Set `tools` on `mobile()`,
 for example
@@ -371,10 +373,13 @@ docker run --init --rm --env E2E_REMOTE_TOKEN --publish 127.0.0.1:4310:4310 e2e-
 ```
 
 `GET /health` needs no token and answers `200` once the host listens, with
-`busy` (`true` while it serves a run), the `protocol` number and `engine`
+`busy` (`true` while it serves a run), `unclean: true` if an earlier run's
+cleanup failed, the `protocol` number and `engine`
 with the engine's `name` and `version`, which a runner must match, and
 `remoteVersion` and `coreVersion` (the host's `@e2e-dev/remote` and
-`@e2e-dev/core`), which are there to read and aren't compared. A host given a function of your own that wraps a factory
+`@e2e-dev/core`), which are there to read and aren't compared. Pass
+`onError` to `serveEngine()` to handle background cleanup errors after a
+runner disappears (by default the host writes a redacted line to stderr). A host given a function of your own that wraps a factory
 reports `engine` only once a first runner has reached it: pass `web`,
 `mobile`, `desktop` or `electron` itself to have it from the start.
 The factory of an engine of your own says it the same way:

@@ -15,6 +15,7 @@ export interface SessionChannel {
   request(method: string, payload: JsonValue, options?: ChannelRequestOptions): Promise<JsonValue>;
   handle(method: string, handler: ChannelHandler): void;
   readonly closed: AbortSignal;
+  readonly deadline?: ((timeoutMs: number) => number) | undefined;
 }
 
 export interface FileTransferOptions {

@@ -54,6 +54,8 @@ export interface ServeEngineOptions {
   projectRoot?: string;
   /** How long a runner can stay silent before the host frees its lease. At least 1000. */
   leaseMs?: number;
+  /** Called when background cleanup after a lost runner fails. Defaults to writing a line to stderr. */
+  onError?: (error: Error) => void;
 }
 
 const minTokenLength = 16;
@@ -105,6 +107,7 @@ export async function serveEngine({
   token,
   projectRoot = process.cwd(),
   leaseMs = defaultLeaseMs,
+  onError,
 }: ServeEngineOptions): Promise<EngineHost> {
   if (typeof token !== 'string' || token.length < minTokenLength) {
     throw new ConfigurationError('INVALID_CONFIG', `serveEngine() needs a token of at least ${minTokenLength} characters`);
@@ -132,6 +135,7 @@ export async function serveEngine({
   const quota = new Quota();
   let active: string | undefined;
   let closed = false;
+  let unclean = false;
 
   const hostId = randomUUID();
 
@@ -164,6 +168,15 @@ export async function serveEngine({
     );
   }
 
+  function report(error: unknown) {
+    const cause = failure(error);
+    if (onError) {
+      onError(cause);
+      return;
+    }
+    process.stderr.write(`@e2e-dev/remote: cleanup failed after runner left: ${cause.message.replaceAll(token, '[redacted]')}\n`);
+  }
+
   async function release(run: Run, timeoutMs?: number) {
     const budget =
       timeoutMs !== undefined && Number.isFinite(timeoutMs)
@@ -181,6 +194,9 @@ export async function serveEngine({
       await run.close(budget);
       const failed = workers.find((worker) => worker.status === 'rejected');
       if (failed) throw failed.reason;
+    } catch (error) {
+      unclean = true;
+      throw error;
     } finally {
       if (connections.get(run.id) === run) connections.delete(run.id);
       clearTimeout(leases.get(run));
@@ -191,7 +207,9 @@ export async function serveEngine({
       }
       const owner = run.owner;
       if (owner?.gone && !owner.releasing && ![...connections.values()].some((worker) => worker.owner === owner)) {
-        await release(owner);
+        await release(owner).catch((error: unknown) => {
+          report(error);
+        });
       }
     }
   }
@@ -204,7 +222,9 @@ export async function serveEngine({
   function expire(run: Run) {
     run.gone = true;
     if (run.releasing || [...connections.values()].some((worker) => worker.owner === run)) return;
-    void release(run).catch(() => {});
+    void release(run).catch((error: unknown) => {
+      report(error);
+    });
   }
 
   function answer(run: Run, res: ServerResponse) {
@@ -316,6 +336,23 @@ export async function serveEngine({
     res.end(encode({ value: ready(engine) }, token));
   }
 
+  async function handlePart(run: Run, match: RegExpExecArray, method: string | undefined, bytes: Buffer) {
+    const [, id = '', index, memory] = match;
+    if (method === 'POST' && index !== undefined) await run.part(id, Number(index), bytes, Boolean(memory));
+    else if (method === 'DELETE' && index === undefined && !memory) await run.forget(id);
+    else throw new Error('Invalid remote method');
+  }
+
+  function healthBody() {
+    return JSON.stringify({
+      busy: active !== undefined,
+      ...(unclean && { unclean: true }),
+      protocol,
+      ...versions,
+      ...(served && { engine: served }),
+    });
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse) {
     if (local && !loopback((req.headers.host ?? '').replace(/:\d+$/, ''))) {
       throw new Refusal(
@@ -325,7 +362,7 @@ export async function serveEngine({
     }
     if (req.method === 'GET' && req.url === '/health') {
       req.resume();
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ busy: active !== undefined, protocol, ...versions, ...(served && { engine: served }) }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(healthBody());
       return;
     }
     if (!timingSafeEqual(credential, digest(req.headers.authorization ?? ''))) {
@@ -367,7 +404,7 @@ export async function serveEngine({
       res.end('{}');
       return;
     }
-    const part = /^\/part\/([^/]+)(?:\/(\d{1,5}))?$/.exec(req.url ?? '');
+    const part = /^\/part\/([^/]+)(?:\/(\d{1,5}))?(\?memory)?$/.exec(req.url ?? '');
     const limit = part ? partBytes : requestBytes;
     const chunks: Buffer[] = [];
     let bodySize = 0;
@@ -400,10 +437,7 @@ export async function serveEngine({
       return;
     }
     if (part) {
-      const [, id = '', index] = part;
-      if (req.method === 'POST' && index !== undefined) await run.part(id, Number(index), bytes);
-      else if (req.method === 'DELETE' && index === undefined) await run.forget(id);
-      else throw new Error('Invalid remote method');
+      await handlePart(run, part, req.method, bytes);
       answer(run, res);
       return;
     }

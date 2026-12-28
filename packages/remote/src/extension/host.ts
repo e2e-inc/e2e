@@ -40,6 +40,7 @@ export type CallFacts = {
   readonly timeoutMs: number;
   readonly origin: EngineCall['origin'];
   readonly screenId?: string;
+  readonly deadline?: number;
 };
 
 interface Built {
@@ -91,12 +92,14 @@ export class HostExtension {
     private readonly handle: EngineSessionHandle,
     channel: SessionChannel,
     private readonly files: SessionFiles,
+    clean?: (text: string) => string,
   ) {
     this.order = orderOf(channel);
     this.writes = fileWrites(engine);
     this.peer = new Peer({
       channel,
       unsupported: (message) => new EngineError('UNSUPPORTED_CAPABILITY', message, { retryable: false }),
+      clean,
       encodeHook: (value, name) => this.encodeHook(value, name),
       replyState: () => this.changedState(),
       readsSource: true,
@@ -140,21 +143,37 @@ export class HostExtension {
         controller.abort(this.peer.decode(this.cancelled.get(invocation) as Wire));
         this.cancelled.delete(invocation);
       }
+      let timer: NodeJS.Timeout | undefined;
+      if (call.deadline !== undefined && !controller.signal.aborted) {
+        const remaining = call.deadline - Date.now();
+        if (remaining <= 0) {
+          controller.abort(new EngineError('OPERATION_TIMEOUT', 'Remote operation timed out', { retryable: false }));
+        } else if (Number.isFinite(remaining)) {
+          timer = setTimeout(
+            () => controller.abort(new EngineError('OPERATION_TIMEOUT', 'Remote operation timed out', { retryable: false })),
+            Math.min(2147483647, Math.ceil(remaining)),
+          ).unref();
+        }
+      }
       this.invocations.set(invocation, controller);
       const owner = this.peer.callOwner();
       const incoming = this.peer.incoming(args);
-      const engineCall: EngineCall = {
-        signal: controller.signal,
-        timeoutMs: call.timeoutMs,
-        origin: call.origin,
-        ...(call.screenId === undefined ? {} : { screenId: call.screenId }),
-      };
       try {
         return await this.peer.ordered(seq, controller.signal, (started) => {
+          const budget = call.deadline === undefined ? call.timeoutMs : Math.max(0, Math.min(call.timeoutMs, call.deadline - Date.now()));
+          if (call.deadline !== undefined && budget <= 0 && !controller.signal.aborted) {
+            controller.abort(new EngineError('OPERATION_TIMEOUT', 'Remote operation timed out', { retryable: false }));
+          }
           controller.signal.throwIfAborted();
+          const engineCall: EngineCall = {
+            signal: controller.signal,
+            timeoutMs: budget,
+            origin: call.origin,
+            ...(call.screenId === undefined ? {} : { screenId: call.screenId }),
+          };
           const { record, target } = this.stepRecord(ref);
           const { name } = record.options;
-          const patience = waitDeadline(call.timeoutMs);
+          const patience = waitDeadline(budget);
           const places = this.placesOf(target);
           const run = (): Promise<unknown> => {
             const taken = incoming.take({ owner });
@@ -163,6 +182,7 @@ export class HostExtension {
           return this.peer.reply(`${name} result`, run, { binding, signal: controller.signal, started, owner, patience });
         });
       } finally {
+        clearTimeout(timer);
         incoming.drop();
         this.invocations.delete(invocation);
         context.signal.removeEventListener('abort', forward);
@@ -425,11 +445,18 @@ export class HostExtension {
 }
 
 function callFacts(wire: Wire | undefined): CallFacts {
-  const { timeoutMs, origin, screenId } = isPlainObject(wire) ? wire : {};
-  if (typeof timeoutMs !== 'number' || typeof origin !== 'string' || (screenId !== undefined && typeof screenId !== 'string')) {
+  const { timeoutMs, origin, screenId, deadline } = isPlainObject(wire) ? wire : {};
+  const validScreen = screenId === undefined || typeof screenId === 'string';
+  const validDeadline = deadline === undefined || (typeof deadline === 'number' && Number.isFinite(deadline));
+  if (typeof timeoutMs !== 'number' || typeof origin !== 'string' || !validScreen || !validDeadline) {
     throw new EngineError('ENGINE_FAILURE', `the remote extension sent a malformed ${METHOD.run} request: call is not the facts of a call`, { retryable: false });
   }
-  return { timeoutMs, origin: origin as CallFacts['origin'], ...(screenId === undefined ? {} : { screenId }) };
+  return {
+    timeoutMs,
+    origin: origin as CallFacts['origin'],
+    ...(screenId === undefined ? {} : { screenId }),
+    ...(deadline === undefined ? {} : { deadline }),
+  };
 }
 
 function hookRef(ref: Wire): HookRef {
