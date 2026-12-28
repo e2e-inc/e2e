@@ -1,7 +1,10 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseDocument } from 'yaml';
+import { z } from 'zod';
 import { afterAll, aroundAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createGrammarTools } from '@e2e-dev/core/lib/agent/primitives';
+import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { EngineError } from '@e2e-dev/core/lib/engine/index';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -343,7 +346,7 @@ it('does not save a partial trace when the engine lost the first tap acknowledge
   }
 }, 60_000);
 
-it('lets an executor propose checks before it acts, and refuses its actions only after a proposal rejected later', async () => {
+it('allows a tap after a failed lookup and rejected checks, then refuses repeats once the executor has acted', async () => {
   const project = createProject({ 'tests/act.e2e.ts': SUITE });
   let dispatched = 0;
   const target = counterTarget('counter', { perform: () => { dispatched += 1; } });
@@ -354,6 +357,8 @@ it('lets an executor propose checks before it acts, and refuses its actions only
       const screen = async () => (await context.observe()).text;
       const tap = async () => context.actions.tap({ id: nodeIdFor(await screen(), /button "Increment"/u) });
       const propose = async (expected: string) => context.recordChecks!([{ node: nodeIdFor(await screen(), /status/u), check: 'exact', expected }]);
+      await screen();
+      await expect(context.actions.tap({ id: 'missing' })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
       const early = typeof (await propose('2'));
       const afterEarly = context.verifyOnly;
       await tap();
@@ -378,6 +383,34 @@ it('lets an executor propose checks before it acts, and refuses its actions only
     const [recording] = await readEntries(project);
     expect(recording?.entry.payload.actions).toHaveLength(2);
     expect(recording?.entry.payload.verify).toMatchObject([{ check: 'exact', expected: '2' }]);
+  } finally {
+    project.cleanup();
+  }
+}, 60_000);
+
+it('still offers tap after a custom screen read and a rejected verdict', async () => {
+  const project = createProject({ 'tests/act.e2e.ts': SUITE });
+  const executor = createToolLoopExecutor({
+    name: 'custom-read',
+    buildPrompt: (ctx) => ctx.step.instruction,
+    tools: (ctx, { guard }) => ({
+      ...createGrammarTools(ctx, { guard }),
+      read_screen: { inputSchema: z.object({}), execute: () => guard(async () => (await ctx.observe()).text) },
+    }),
+  });
+  const model = installFakeLoopModel(({ turn, toolResults }) => {
+    if (turn === 1) return [{ toolName: 'read_screen', input: {} }];
+    if (turn === 2) return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done', verify: [{ role: 'status', check: 'exact', expected: '2' }] } }];
+    if (turn <= 4) return [{ toolName: 'tap', input: { target: nodeIdFor(toolResults[0]!, /button "Increment"/u) } }];
+    return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Counter reached two' } }];
+  });
+  try {
+    const result = await runExisting(project, {
+      config: { targets: [counterTarget('counter')], agents: { default: { executor, model } }, cache: 'read-write' },
+    });
+    expect(loopCalls[2]?.lastToolResult).toContain('Rejected:');
+    expect(loopCalls[2]?.toolNames).toContain('tap');
+    expect(result.exitCode, actStep(result).error?.message).toBe(0);
   } finally {
     project.cleanup();
   }

@@ -70,7 +70,7 @@ export function createStepExecution(runtime: AgentContext, options: StepExecutio
   };
   toolRunners.set(bindings.budgets, runTool);
   toolGaps.set(bindings.budgets, (name) => {
-    if (!accounting.replayingTrace) options.actions.trace()?.recordGap(name);
+    if (!accounting.replayingTrace) options.actions.trace()?.recordToolCall(name);
   });
   return { accounting, feed, bindings, cutToolCalls: () => dispatcher.cutToolCalls() };
 }

@@ -193,6 +193,9 @@ export class StepTraceSession {
       this.guardReplay?.(screen);
       this.beforeAction = screen;
     }
+  }
+
+  markDispatched(): void {
     this.acted = true;
   }
 
@@ -246,10 +249,9 @@ export class StepTraceSession {
     return this.options.templates.map(({ value }) => value);
   }
 
-  recordGap(toolName: string): void {
-    if (toolName === this.toolStop?.tool) this.calledStopTool = true;
-    this.acted = true;
-    this.recorder?.recordGap(toolName);
+  recordMutatingTool(toolName: string): void {
+    this.markDispatched();
+    this.recordToolCall(toolName);
   }
 
   recordToolCall(toolName: string, completed?: CompletedToolCall, derived?: DerivedReason): void {

@@ -1,7 +1,7 @@
 import { redactToolResult } from './redaction.ts';
 import type { StepResult, Tool, ToolSet } from 'ai';
 import { z } from 'zod';
-import { MAX_VERIFY_CHECKS, REPLAY_PREDICATES, readChecks, type ReplayCheck } from '../cache/checks.ts';
+import { MAX_VERIFY_CHECKS, REPLAY_PREDICATES, readChecks, unprovenResult, type ReplayCheck } from '../cache/checks.ts';
 import { fillWithKeyboardRecovery } from './fill.ts';
 import { isTapActionName, type NodeActionName, type PointActionName } from '../cache/trace.ts';
 import { KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
@@ -154,7 +154,9 @@ function locatorChecks(proposal: unknown): readonly ReplayCheck[] | string {
   }
   let problem = '';
   const checks = readChecks(proposal, { invalid: (found) => { problem = found; } });
-  return checks ?? `verify${problem}`;
+  if (!checks) return `verify${problem}`;
+  const unproven = unprovenResult(checks);
+  return unproven ? `verify ${unproven}` : checks;
 }
 
 /** What `createVerdictTool` builds beyond the step's kind. */

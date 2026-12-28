@@ -253,12 +253,12 @@ function isInput({ check }: ReplayCheck): boolean {
   return check === 'value' || check === 'checked' || check === 'unchecked';
 }
 
-export function unprovenResult(checks: readonly ReplayCheck[], actions: readonly RecordedAction[]): string | undefined {
-  if (!actions.length) return 'there is no step to verify';
+export function unprovenResult(checks: readonly ReplayCheck[], actions?: readonly RecordedAction[]): string | undefined {
+  if (actions?.length === 0) return 'there is no step to verify';
   if (!outcomeChecks(checks).length) {
     return 'needs a positive check such as exact, because contains, hidden, and a count that is zero or has no withinTestId cannot verify a step alone';
   }
-  if (!checks.every(isInput)) return undefined;
+  if (!actions || !checks.every(isInput)) return undefined;
   const last = actions.findLast((action) => action.name !== 'callTool');
   if (last?.name === 'type' || last?.name === 'typeText' || last?.name === 'select') {
     return checks.some((clause) => clause.check === 'value') ? undefined : 'needs a value check, because the last step fills a control';

@@ -170,7 +170,7 @@ export class ActionDispatcher {
       throw new TestError('INVALID_ARGUMENT', 'typeText value must be a string');
     }
     return this.runAction('typeText', async () => {
-      await this.session.keyboard.type(value, { replace }, this.accounting.actionOperation());
+      await this.sessionForDispatch().keyboard.type(value, { replace }, this.accounting.actionOperation());
       return { name: 'typeText', value, replace };
     });
   }
@@ -178,14 +178,14 @@ export class ActionDispatcher {
   private pressKey(key: string): Promise<void> {
     requireKey(key);
     return this.runAction('pressKey', async () => {
-      await this.session.keyboard.press(key, this.accounting.actionOperation());
+      await this.sessionForDispatch().keyboard.press(key, this.accounting.actionOperation());
       return { name: 'pressKey', key };
     });
   }
 
   private dismissKeyboard(): Promise<void> {
     return this.runAction('dismissKeyboard', async () => {
-      await this.session.keyboard.dismiss(this.accounting.actionOperation());
+      await this.sessionForDispatch().keyboard.dismiss(this.accounting.actionOperation());
       return { name: 'dismissKeyboard' };
     });
   }
@@ -239,7 +239,7 @@ export class ActionDispatcher {
       }
       const handle = this.traceHandle(observation, hit.under);
       await this.runActionNow(verb, async () => {
-        await this.session.performAt(clamped, { kind: nodeVerb }, this.accounting.actionOperation());
+        await this.sessionForDispatch().performAt(clamped, { kind: nodeVerb }, this.accounting.actionOperation());
         return {
           name: verb,
           point: clamped,
@@ -296,7 +296,7 @@ export class ActionDispatcher {
       const fromHandle = this.traceHandle(observation, fromHit.under);
       const toHandle = this.traceHandle(observation, toHit.under);
       await this.runActionNow(verb, async () => {
-        await this.session.performAt(start, { kind: verb === 'dragAt' ? 'dragTo' : 'swipeTo', target: end }, this.accounting.actionOperation());
+        await this.sessionForDispatch().performAt(start, { kind: verb === 'dragAt' ? 'dragTo' : 'swipeTo', target: end }, this.accounting.actionOperation());
         return {
           name: verb,
           from: { point: start, ...fromHandle },
@@ -334,7 +334,7 @@ export class ActionDispatcher {
       if (queued !== undefined) this.toolCalls.push(queued);
       if (call.mutates) {
         this.cutToolCalls();
-        trace?.recordGap(call.name);
+        trace?.recordMutatingTool(call.name);
       }
       const replay = !call.mutates && trace?.recording === true && call.replay !== undefined && this.options.replaysTool?.(call.name) === true ? call.replay : undefined;
       const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`;
@@ -393,8 +393,9 @@ export class ActionDispatcher {
     }
   }
 
-  private get session() {
+  private sessionForDispatch() {
     this.assertMutable('input');
+    this.options.trace()?.markDispatched();
     return this.runtime.engine.session;
   }
 
@@ -405,7 +406,7 @@ export class ActionDispatcher {
   private async performNode(name: NodeActionName, node: RedactedNode, modifiers?: readonly KeyModifier[]): Promise<RecordableAction> {
     const kind = NODE_ACTION_KINDS[name];
     const action: LocatorAction = modifiers !== undefined && isTapActionName(kind) ? { kind, modifiers } : { kind };
-    await this.session.perform(node.ref, action, this.accounting.actionOperation());
+    await this.sessionForDispatch().perform(node.ref, action, this.accounting.actionOperation());
     return { name, node, ...(modifiers === undefined ? {} : { modifiers }) };
   }
 
@@ -415,7 +416,7 @@ export class ActionDispatcher {
     }
     const kind = checked ? 'check' : 'uncheck';
     return this.commitTargeted(kind, target, async (node) => {
-      await this.session.perform(node.ref, { kind }, this.accounting.actionOperation());
+      await this.sessionForDispatch().perform(node.ref, { kind }, this.accounting.actionOperation());
       return { name: 'check', node, checked };
     });
   }
@@ -426,21 +427,21 @@ export class ActionDispatcher {
 
   private async dragOnto(node: RedactedNode, destination: ExecutorTarget): Promise<RecordableAction> {
     const dropped = this.feed.resolve(destination);
-    await this.session.perform(node.ref, { kind: 'dragTo', target: dropped.node.ref }, this.accounting.actionOperation());
+    await this.sessionForDispatch().perform(node.ref, { kind: 'dragTo', target: dropped.node.ref }, this.accounting.actionOperation());
     return { name: 'drag', node, destination: { node: dropped.node, ...this.placementOf(dropped) } };
   }
 
   private upload(target: ExecutorTarget, paths: readonly string[]): Promise<void> {
     const authorized = authorizeUploadPaths(this.policyHost(), paths, this.runtime.config.projectRoot);
     return this.commitTargeted('setInputFiles', target, async (node) => {
-      await this.session.perform(node.ref, { kind: 'setInputFiles', paths: authorized.resolved }, this.accounting.actionOperation());
+      await this.sessionForDispatch().perform(node.ref, { kind: 'setInputFiles', paths: authorized.resolved }, this.accounting.actionOperation());
       return { name: 'upload', node, paths: authorized.given };
     });
   }
 
   private back(): Promise<void> {
     return this.runAction('back', async () => {
-      await this.session.app.back(this.accounting.operation());
+      await this.sessionForDispatch().app.back(this.accounting.operation());
       return { name: 'back' };
     });
   }
@@ -448,7 +449,7 @@ export class ActionDispatcher {
   private async resize(size: ViewportSize): Promise<void> {
     const { width, height } = requireViewportSize(size);
     await this.runAction('resize', async () => {
-      await this.session.app.resize({ width, height }, this.accounting.operation());
+      await this.sessionForDispatch().app.resize({ width, height }, this.accounting.operation());
       this.runtime.steps.attachViewport({ width, height, scale: 1 });
       return { name: 'resize', size: { width, height } };
     });
@@ -459,7 +460,7 @@ export class ActionDispatcher {
       throw new TestError('INVALID_ARGUMENT', 'switchTab requires a tab number from 1');
     }
     await this.runAction('switchTab', async () => {
-      await this.session.app.switchTab(tab - 1, this.accounting.operation());
+      await this.sessionForDispatch().app.switchTab(tab - 1, this.accounting.operation());
       return { name: 'switchTab', tab: tab - 1 };
     });
   }
@@ -469,7 +470,7 @@ export class ActionDispatcher {
       throw new TestError('INVALID_ARGUMENT', 'closeTab requires a tab number from 1');
     }
     await this.runAction('closeTab', async () => {
-      await this.session.app.closeTab(tab - 1, this.accounting.operation());
+      await this.sessionForDispatch().app.closeTab(tab - 1, this.accounting.operation());
       return { name: 'closeTab', tab: tab - 1 };
     });
   }
@@ -490,7 +491,7 @@ export class ActionDispatcher {
     const name = source.kind === 'secret' ? 'typeSecret' : 'type';
     return this.commitTargeted(name, target, async (node) => {
       const value = source.kind === 'secret' ? await authorizeSecretFill(this.policyHost(), this.runtime, source.secret, node) : source.value;
-      await this.session.perform(node.ref, { kind: 'fill', value, sensitive: source.kind === 'secret' }, this.accounting.actionOperation());
+      await this.sessionForDispatch().perform(node.ref, { kind: 'fill', value, sensitive: source.kind === 'secret' }, this.accounting.actionOperation());
       return source.kind === 'secret' ? { name: 'typeSecret', node, secret: source.secret.name } : { name: 'type', node, source };
     });
   }
@@ -498,7 +499,7 @@ export class ActionDispatcher {
   private press(target: ExecutorTarget, key: string): Promise<void> {
     requireKey(key);
     return this.commitTargeted('press', target, async (node) => {
-      await this.session.perform(node.ref, { kind: 'press', key }, this.accounting.actionOperation());
+      await this.sessionForDispatch().perform(node.ref, { kind: 'press', key }, this.accounting.actionOperation());
       return { name: 'press', node, key };
     });
   }
@@ -508,7 +509,7 @@ export class ActionDispatcher {
       throw new TestError('INVALID_ARGUMENT', 'select value must be a non-empty option label');
     }
     return this.commitTargeted('selectOption', target, async (node) => {
-      await this.session.perform(node.ref, { kind: 'selectOption', value }, this.accounting.actionOperation());
+      await this.sessionForDispatch().perform(node.ref, { kind: 'selectOption', value }, this.accounting.actionOperation());
       return { name: 'select', node, value };
     });
   }
@@ -516,7 +517,7 @@ export class ActionDispatcher {
   private async scroll(direction: unknown, target: ExecutorTarget | undefined): Promise<void> {
     requireScrollDirection(direction);
     const viewport = async (): Promise<RecordableAction> => {
-      await this.session.swipe({ kind: 'swipe', direction, ...SWIPE }, this.accounting.actionOperation());
+      await this.sessionForDispatch().swipe({ kind: 'swipe', direction, ...SWIPE }, this.accounting.actionOperation());
       return { name: 'scroll', direction };
     };
     if (target === undefined) return this.runAction('scroll', viewport);
@@ -524,7 +525,7 @@ export class ActionDispatcher {
       const resolved = target instanceof ReplayTarget ? this.feed.resolve(target) : resolveScrollTarget(this.feed, target);
       if (resolved === undefined) return viewport();
       return this.targeted(target, async (node, observation) => {
-        await this.session.perform(
+        await this.sessionForDispatch().perform(
           node.ref,
           { kind: 'swipe', direction, ...SWIPE },
           this.accounting.actionOperation(),
@@ -568,7 +569,7 @@ export class ActionDispatcher {
           } else {
             const operation = this.accounting.actionOperation();
             try {
-              await this.session.perform(found.ref, { kind: 'scrollIntoView' }, { ...operation, timeoutMs: Math.min(operation.timeoutMs, SCROLL_INTO_VIEW_LIMIT_MS) });
+              await this.sessionForDispatch().perform(found.ref, { kind: 'scrollIntoView' }, { ...operation, timeoutMs: Math.min(operation.timeoutMs, SCROLL_INTO_VIEW_LIMIT_MS) });
             } catch (cause) {
               this.accounting.checkpoint(cause);
               const engineError = asEngineError(cause);
@@ -639,11 +640,11 @@ export class ActionDispatcher {
     const resolved = list === undefined ? undefined : this.scrollTargetOrLost(list);
     const swipe = { kind: 'swipe', direction, ...SCROLL_STEP } as const;
     if (resolved === undefined) {
-      await this.session.swipe(continuation ? { ...swipe, continuation: true } : swipe, this.accounting.actionOperation());
+      await this.sessionForDispatch().swipe(continuation ? { ...swipe, continuation: true } : swipe, this.accounting.actionOperation());
       return { paged: {}, within: undefined };
     }
     const { node, observation } = resolved;
-    await this.session.perform(node.ref, swipe, this.accounting.actionOperation());
+    await this.sessionForDispatch().perform(node.ref, swipe, this.accounting.actionOperation());
     return { paged: { node, ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }) }, within: list };
   }
 
@@ -668,7 +669,7 @@ export class ActionDispatcher {
       }
     }
     await this.runAction('navigate', async () => {
-      await this.session.app.navigate(trimmed, this.accounting.operation());
+      await this.sessionForDispatch().app.navigate(trimmed, this.accounting.operation());
       return { name: 'navigate', url: appNavigation(trimmed, this.runtime.engine.session.baseUrl?.origin) };
     });
   }

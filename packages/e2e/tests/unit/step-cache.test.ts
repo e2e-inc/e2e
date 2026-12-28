@@ -537,7 +537,7 @@ describe('StepTraceSession', () => {
     const wrong = [{ node: 'm1', check: 'exact', expected: 'deleted' }];
     expect(session.recordChecks(wrong)).toBeTypeOf('string');
     expect(session.verifyOnly).toBe(false);
-    session.recordGap('seed_order');
+    session.recordMutatingTool('seed_order');
     expect(session.recordChecks(wrong)).toBeTypeOf('string');
     expect(session.verifyOnly).toBe(true);
   });

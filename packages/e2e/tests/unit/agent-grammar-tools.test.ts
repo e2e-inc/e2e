@@ -187,6 +187,7 @@ describe('the grammar tools have closed schemas', () => {
     const passed = { status: 'passed', summary: 'saved' };
     expect(await conclusion.tool.execute!({ ...passed, verify: [{ node: 'n42', check: 'exact', expected: 'Saved' }] }, options)).toMatch(/^Rejected: verify\[0\] names a node id/);
     expect(await conclusion.tool.execute!({ ...passed, verify: [{ role: 'status', check: 'exact' }] }, options)).toMatch(/^Rejected: verify\[0\]\.expected/);
+    expect(await conclusion.tool.execute!({ ...passed, verify: [{ role: 'status', check: 'contains', expected: 'Saved' }] }, options)).toMatch(/^Rejected: .*positive check/);
     expect(conclusion.concluded()).toBe(false);
     const verify = [{ role: 'status', check: 'exact', expected: 'Saved' }];
     expect(await conclusion.tool.execute!({ ...passed, verify }, options)).toBe('Step concluded.');
