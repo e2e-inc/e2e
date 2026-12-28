@@ -346,7 +346,8 @@ export function groupTitles(group: GroupNode | undefined): string[] {
 
 export function redactTag(tag: string, secrets: CollectionSecrets): string {
   if (!secrets.containsSecret(tag)) return tag;
-  const label = secrets.redact(tag).replaceAll(',', '%2C');
+  const masked = secrets.redact(tag);
+  const label = isTagName(tag) ? masked.replaceAll(',', '%2C') : masked;
   return secrets.containsSecret(label) ? '…' : label;
 }
 

@@ -192,9 +192,9 @@ test('literal', { tags: ['${marker}'] }, () => {});` },
   });
 
   it.each([
-    ['test', [SECRET, SECRET], 'twice'],
-    ['describe', [`bad,${SECRET}`], 'no comma'],
-  ] as const)('masks invalid tags in %s collection errors', async (kind, tags, message) => {
+    ['test', [SECRET, SECRET], 'twice', MARKER],
+    ['describe', [`bad,${SECRET}`], 'no comma', `bad,${MARKER}`],
+  ] as const)('masks invalid tags in %s collection errors', async (kind, tags, message, display) => {
     const local = createProject({
       'tests/invalid.e2e.ts': `import { ${kind} } from 'e2e';
 ${kind}('invalid', { tags: ${JSON.stringify(tags)} }, () => {});`,
@@ -204,7 +204,7 @@ ${kind}('invalid', { tags: ${JSON.stringify(tags)} }, () => {});`,
       const error = await listExisting(local, { config }).catch((cause: unknown) => cause);
       expect(error).toBeInstanceOf(Error);
       expect(String(error)).toContain(message);
-      expect(String(error)).toContain(MARKER);
+      expect(String(error)).toContain(display);
       expect(String(error)).not.toContain(SECRET);
     } finally {
       local.cleanup();
