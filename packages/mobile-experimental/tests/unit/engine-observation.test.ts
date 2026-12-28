@@ -620,6 +620,9 @@ describe('Android coordinates', () => {
 
     expect(pixelAt(shot, 540, 2175)).toEqual([0, 0, 0]);
     expect(pixelAt(shot, 540, 2090)).toEqual([255, 255, 255]);
+
+    h.fake.respond('snapshot', () => ({ ...screen(1080, 2400, 2.625, []), hiddenSecure: [...hiddenSecure, NOWHERE] }));
+    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED' });
   });
 
   it('reads a landscape screenshot at the display density when the window beside a side navigation bar is narrower than the image', async () => {

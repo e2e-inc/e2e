@@ -301,7 +301,7 @@ pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_n
     let (shown, hidden): (Vec<_>, Vec<_>) = judged(tree, geometry).partition(|(_, _, seen)| *seen);
     let shown = shown.into_iter().map(|(node, source, _)| (node, source));
     let mut nodes = if params.interactive_only { interactive(shown) } else { shown.map(|(node, _)| node).collect() };
-    let hidden_secure: Vec<_> = hidden.into_iter().filter(|(node, ..)| node.secure && !node.rect.is_empty()).map(|(node, ..)| node.rect).collect();
+    let hidden_secure: Vec<_> = hidden.into_iter().filter(|(node, ..)| node.secure).map(|(node, ..)| node.rect).collect();
     (0..).zip(&mut nodes).for_each(|(index, node)| node.index = index);
     let is_whole = tree.windows.iter().any(holds_content) && gaps(tree).is_empty();
     let mut warnings: Vec<String> = unanswered(tree).map(str::to_owned).into_iter().collect();

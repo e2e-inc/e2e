@@ -151,12 +151,12 @@ fn what_the_user_sees_nothing_of_is_left_out() {
 #[test]
 fn a_hidden_password_field_is_left_out_and_still_masked() {
     let field = |bits: u32, top: i32| Node { bits: bits | bits::EDITABLE | bits::PASSWORD, ..node(1, 0, [0, top, 1080, top + 210]) };
-    let empty = Node { bounds: Bounds { left: 0, top: 1050, right: 0, bottom: 1050 }, ..field(0, 0) };
-    let shown = tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), field(SHOWN, 210), field(0, 630), empty])]);
+    let unplaced = Node { bounds: Bounds::default(), ..field(0, 0) };
+    let shown = tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), field(SHOWN, 210), field(0, 630), unplaced])]);
     for interactive_only in [false, true] {
         let read = read(&shown, interactive_only);
         assert_eq!(read.nodes.iter().filter(|node| node.secure).map(|node| node.rect.y).collect::<Vec<_>>(), [80.0]);
-        assert_eq!(read.hidden_secure, Some(vec![Rect { x: 0.0, y: 240.0, width: 1080.0 / 2.625, height: 80.0 }]));
+        assert_eq!(read.hidden_secure, Some(vec![Rect { x: 0.0, y: 240.0, width: 1080.0 / 2.625, height: 80.0 }, Rect::default()]));
     }
 }
 
