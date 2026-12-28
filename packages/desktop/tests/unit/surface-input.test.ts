@@ -771,7 +771,7 @@ describe('DesktopSurface: points', () => {
     const agent = await launched(
       {
         listWindows: [windows(() => [{ id: 'w-a', bounds: { x: 100, y: 0, width: 200, height: 100 } }, { id: 'w-b', is_focused: true, bounds: { x: 500, y: 0, width: 200, height: 100 } }])],
-        snapshot: [button('w-a', 100), button('w-b', 500)],
+        snapshot: [button('w-a', 100), button('w-a', 100), button('w-b', 500)],
         screenshot: [{ ok: true, writePng: { width: 200, height: 100 }, data: { scale_factor: 1 } }, failure('INTERNAL', 'not_delivered', 'capture failed')],
       },
       { observe: false, options: { physicalInput: true } },

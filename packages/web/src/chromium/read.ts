@@ -1002,11 +1002,13 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
     await pixels;
     const shot = await capturePixels(page, { ...call, timeoutMs: Math.max(1, deadline - Date.now()) }, pixelOptions).catch(() => undefined);
     if (shot === undefined) throw cause;
+    const viewport = await page.viewportSize();
+    if (page.generation !== shot.generation) throw cause;
     registry.publish(capture, new Map(), true);
     snapshot = {
       location: page.url(),
       root: { ref: { id: ROOT_NODE_ID, revision: '' } },
-      viewport: await page.viewportSize(),
+      viewport,
       truncated: true,
       treeUnavailable: true,
       pixels: shot.pixels,

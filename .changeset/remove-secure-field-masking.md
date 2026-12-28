@@ -16,7 +16,7 @@ Reports and `artifacts.store` now label screenshots `redaction: 'incomplete'`. A
 
 #### Migration
 
-Update stored screenshots that show a password field with `e2e run --update-snapshots`, or paint over the field yourself:
+Update stored screenshots that show a password field with `e2e run --update-snapshots`, or paint over the field yourself and refresh affected baselines (explicit masks default to magenta, not black):
 
 ```diff
 - await expect(screen).toHaveScreenshot('sign-in.png');
