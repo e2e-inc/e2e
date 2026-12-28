@@ -28,6 +28,10 @@ Good targets:
 
 Not bugs: intended behavior, behavior that matches Playwright or the docs, documented limits, planted bugs in `apps/web-benchmark`, `apps/mobile-benchmark`, or the testbed bug pages (those are test targets, not defects), style, missing tests, performance without a user-visible effect, failures from missing optional native dependencies, no network, or no credentials.
 
+## Fixture projects
+
+The repository root has no `e2e` package to import. In each fixture project under your repro directory, symlink `node_modules` to the matching app's: `apps/testbed/node_modules` for web, `apps/electron-testbed/node_modules` for Electron, `apps/mobile-benchmark/node_modules` for mobile. Run the project with `node <relative path>/packages/e2e/dist/cli/bin.js run` from its directory, and call `await app.open()` before you use `screen`.
+
 ## Method (web areas)
 
 1. Write a small fixture page and a test, serve the page from your repro directory on `127.0.0.1`, and run the test on all three browsers through the built CLI: a target per browser with `web({ browser: 'chromium' | 'firefox' | 'webkit', app: { url } })`. `apps/testbed/e2e.firefox.config.ts` shows the shape.

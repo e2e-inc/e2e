@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const fields = ['area', 'repo', 'engine', 'title', 'severity', 'proof', 'steps', 'expected', 'actual', 'source', 'repro', 'evidence'];
@@ -85,7 +84,7 @@ function start({ count, duration, until, workers = '8', scope = 'input,navigatio
     reviewed: {},
     stopped: null,
   };
-  const base = process.cwd().includes(`${sep}.t3${sep}worktrees${sep}`) ? resolve('.t3-tmp') : tmpdir();
+  const base = resolve('.bug-bash');
   mkdirSync(base, { recursive: true });
   const date = new Date(started * 1000).toISOString().slice(0, 10).replaceAll('-', '');
   const run = mkdtempSync(join(base, `bug-bash-${date}-`));
@@ -93,7 +92,7 @@ function start({ count, duration, until, workers = '8', scope = 'input,navigatio
   mkdirSync(join(run, 'repro'));
   state.run = basename(run);
   write(join(run, 'run.json'), JSON.stringify(state));
-  return run;
+  return relative(process.cwd(), run);
 }
 
 function countReached(state) {
@@ -141,8 +140,8 @@ function sourceIn(dir, file, line) {
 function browserCheckout(run, state, engines) {
   const browsers = ['firefox', 'webkit'].filter((name) => engines.includes(`web-${name}`));
   check(browsers.length > 0, 'An e2e-browser finding must reproduce on web-firefox or web-webkit');
-  const versions = new Set(browsers.map((name) => state.browsers?.[name]));
-  check(versions.size === 1 && !versions.has(null) && !versions.has(undefined), 'Firefox and WebKit pins differ or are missing: split the finding by browser');
+  const versions = new Set(browsers.map((name) => state.browsers[name]));
+  check(versions.size === 1 && !versions.has(null), 'Firefox and WebKit pins differ or are missing: split the finding by browser');
   const [version] = versions;
   const dir = join(run, `e2e-browser-${version}`);
   check(existsSync(dir), `Check out e2e-inc/e2e-browser at ${version} into ${dir}`);
@@ -234,7 +233,7 @@ function exportResults(run, state) {
   const summary = [
     `# Bug bash: ${state.scope}`,
     '',
-    `${rows.length} findings (${rows.filter((row) => row.repo === 'e2e').length} e2e, ${rows.filter((row) => row.repo === 'e2e-browser').length} e2e-browser) · ${rejected.length} rejected · ${unreviewed.length} unreviewed · stopped by ${state.stopped} · ${minutes} min · e2e \`${state.revision}\` · e2e-browser firefox ${state.browsers?.firefox ?? 'unpinned'}, webkit ${state.browsers?.webkit ?? 'unpinned'}`,
+    `${rows.length} findings (${rows.filter((row) => row.repo === 'e2e').length} e2e, ${rows.filter((row) => row.repo === 'e2e-browser').length} e2e-browser) · ${rejected.length} rejected · ${unreviewed.length} unreviewed · stopped by ${state.stopped} · ${minutes} min · e2e \`${state.revision}\` · e2e-browser firefox ${state.browsers.firefox ?? 'unpinned'}, webkit ${state.browsers.webkit ?? 'unpinned'}`,
     '',
   ];
   for (const row of rows.toSorted((a, b) => b.severity - a.severity || a.id.localeCompare(b.id))) {
@@ -274,7 +273,6 @@ function main([command, ...args]) {
   const [run, input] = positionals;
   const path = join(run, 'run.json');
   const state = JSON.parse(readFileSync(path, 'utf8'));
-  state.reviewed ??= {};
   if (command === 'pending') {
     const rows = pending(run, state);
     return { stop: stopReason(state, Date.now() / 1000), pending: rows };

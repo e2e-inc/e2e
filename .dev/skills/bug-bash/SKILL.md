@@ -34,7 +34,7 @@ node "$ledger" status "$run"     # prints the pinned e2e-browser versions as "br
 git clone --quiet --depth 1 --branch <pinned version> https://github.com/e2e-inc/e2e-browser "$run/e2e-browser-<pinned version>"
 ```
 
-Workers must not run `pnpm build`, `pnpm install`, or anything that writes outside `$run`: they share one checkout.
+`start` prints the run directory relative to the repository root, under the gitignored `.bug-bash/`, which lint and dead-code checks skip. Workers must not run `pnpm build`, `pnpm install`, or anything that writes outside `$run`: they share one checkout.
 
 ## 3. Split the work
 
@@ -82,7 +82,7 @@ node "$ledger" reject "$run" --ref input:3 --ref network:1 --reason "matches Pla
 Overwrite `reviewed.jsonl` before each `accept` with only the rows you just confirmed, one line of English JSON each, with the `ref` kept (`accept` refuses a ref it has already reviewed):
 
 ```json
-{"ref":"input:1","area":"input","repo":"e2e-browser","engine":"web-webkit","title":"drop the second click of a dblclick on WebKit","severity":4,"proof":"Test","steps":"Double-click a button that counts dblclick events.","expected":"One dblclick event, as on Chromium.","actual":"Zero dblclick events on WebKit; Chromium and Firefox report one.","source":"engines/webkit/Input.m:212","repro":"node .t3-tmp/bug-bash-20261228-abc/repro/input/dblclick.mjs","evidence":"chromium=1 firefox=1 webkit=0; raw CDP Input.dispatchMouseEvent clickCount=2 also gives 0"}
+{"ref":"input:1","area":"input","repo":"e2e-browser","engine":"web-webkit","title":"drop the second click of a dblclick on WebKit","severity":4,"proof":"Test","steps":"Double-click a button that counts dblclick events.","expected":"One dblclick event, as on Chromium.","actual":"Zero dblclick events on WebKit; Chromium and Firefox report one.","source":"engines/webkit/Input.m:212","repro":"node .bug-bash/bug-bash-20261228-abc/repro/input/dblclick.mjs","evidence":"chromium=1 firefox=1 webkit=0; raw CDP Input.dispatchMouseEvent clickCount=2 also gives 0"}
 ```
 
 - `repo`: `e2e` (source is a tracked file in this repository) or `e2e-browser` (source is a tracked file in `$run/e2e-browser-<version>`).
