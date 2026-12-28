@@ -177,6 +177,19 @@ describe('context apps and settings', () => {
     await expect(read('com.example.other')).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 
+  it('reads no screen after the restart of a crashed app ran out of time', async () => {
+    const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE });
+    const handle = await openHandle(h);
+    h.fake.respond('openApp', ({ relaunch }) => {
+      throw relaunch ? new Refusal('TIMEOUT', 'ran out of time', { delivered: true }) : new Refusal('APP_CRASHED', 'crashed');
+    });
+    h.fake.respond('foregroundApp', () => {
+      throw new Refusal('TIMEOUT', 'no time left');
+    });
+    await expect(navigatorFor(h)('myapp://orders/42')).rejects.toMatchObject({ code: expect.any(String) });
+    await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
+
   it('starts an app afresh after a link failed to bring it to the front, and can still close it', async () => {
     const h = harness();
     const handle = await openHandle(h);

@@ -321,7 +321,7 @@ export class SurfaceApps {
     const shows = await this.isInFront(id, operation);
     if (this.open !== open) return;
     if (shows === true) open.session = { id };
-    else if (shows === false && open.session?.id === id) open.session = undefined;
+    else if (open.session?.id === id) open.session = undefined;
     open.launched.set(id, id);
     open.launched.set(target, id);
     open.suspects.set(id, shows === true ? 'unknown' : 'no');
