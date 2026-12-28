@@ -1331,9 +1331,12 @@ mod tests {
 
     #[test]
     fn a_plain_text_stops_at_the_key_before_which_another_app_came_to_the_front() {
-        let mut form = Form { leaves_after: Some(2), ..Form::holding("") };
-        let failure = form.fill("Ada Lovelace").expect_err("the rest would go to the other app");
-        assert_eq!((failure.code, form.keys), (DriverErrorCode::ElementNotActionable, 2));
+        // A code with a field for each digit waits for each key to show, which none does in the other app.
+        for (text, in_a_row) in [("Ada Lovelace", false), ("1234", true)] {
+            let mut form = Form { leaves_after: Some(2), in_a_row, ..Form::holding("") };
+            let failure = form.fill(text).expect_err("the rest would go to the other app");
+            assert_eq!((failure.code, form.keys), (DriverErrorCode::ElementNotActionable, 2), "{text}");
+        }
     }
 
     #[test]
