@@ -231,6 +231,7 @@ export class SurfaceApps {
         const read = { signal, timeoutMs: until.remaining() };
         const { raw } = await this.host.readInteractive(read, this.host.rest.inputBudget(label, read));
         instead = await this.inFrontInstead(app, raw, read);
+        sameHandle();
         if (instead === undefined) return;
         away ??= new Deadline(LAUNCH_FRONT_CAP_MS);
       } catch (cause) {
