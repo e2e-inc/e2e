@@ -72,10 +72,8 @@ function installFieldMask() {
       if (!point || document.elementFromPoint(point.x, point.y) !== field) continue;
       if (stacking(target, field) !== order) continue;
       for (let node: Element | null = target; node && !nativeContains(node, field); node = nativeParent(node)) {
-        const lift = getComputedStyle(node).position === 'static'
-          ? { position: ['relative', 'relative'], inset: ['auto', 'auto'], zIndex: ['1', '1'] }
-          : { zIndex: ['1', '1'] };
-        const layer = Element.prototype.animate.call(node, lift, { fill: 'both' });
+        const liftInPlace = { isolation: ['isolate', 'isolate'], zIndex: ['1', '1'] };
+        const layer = Element.prototype.animate.call(node, liftInPlace, { fill: 'both' });
         layer.finish();
         if (nativeContains(target, document.elementFromPoint(point.x, point.y))) {
           layers.push(layer);

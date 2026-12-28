@@ -1679,6 +1679,28 @@ describe('web engine lifecycle', () => {
     });
   });
 
+  it('keeps absolutely positioned content in place while it preserves a click target', async () => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      await page.setContent(`
+        <input><span style="display:inline-block; width:60px; height:20px; margin-left:-60px">
+          <i style="position:absolute; left:300px; top:90px">x</i>
+        </span>
+      `);
+      const layout = () => page.evaluate(() => {
+        const target = document.querySelector('span')!.getBoundingClientRect();
+        const { x, y } = document.querySelector('i')!.getBoundingClientRect();
+        return { x, y, target: document.elementFromPoint(target.x + 20, target.y + 10)!.localName };
+      });
+      const before = await layout();
+      expect(before).toEqual({ x: 300, y: 90, target: 'span' });
+      await handle.artifacts.startVideo!(operation());
+      expect(await layout()).toEqual(before);
+    });
+  });
+
   it('withholds masked video when a form that hides querySelectorAll drops a shadow tree during capture', async () => {
     const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
     await withHandle(engine, async (handle) => {
