@@ -220,7 +220,7 @@ async function inAttempt<T>(run: (attempt: { cancel(): void; secondary: E2EError
   const secondary: E2EError[] = [];
   publishAttempt({
     attemptId: 'video', testKind: 'test', assertionTimeout: 5000, budget: new AttemptBudget(cancel.signal, new Deadline(10_000)),
-    soft: new SoftFailures(), toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: error => { secondary.push(error); },
+    soft: new SoftFailures(), toPass: DEFAULT_PASS_OPTIONS, pollIntervals: DEFAULT_PASS_OPTIONS.intervals, recordSecondaryError: error => { secondary.push(error); },
   }, end.signal);
   try {
     return await run({ cancel: () => cancel.abort(), secondary });
