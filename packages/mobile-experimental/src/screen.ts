@@ -406,12 +406,13 @@ export function scrolledTo(entry: NodeBinding, index: readonly ProjectedNode[]):
     if (candidates.length === 1) return candidates;
     return candidates.length === count ? candidates.slice(ordinal, ordinal + 1) : [];
   };
-  const candidates = entry.node.name === undefined ? [] : alike(entry, index);
-  if (candidates.length > 0) return inPlace(candidates, entry.ordinal, entry.lookalikes);
-  const { ordinal, lookalikes } = entry.unnamed;
   const others = alikeButForContent(entry, index);
   const view = entry.viewId === undefined ? undefined : others.find(({ raw }) => raw.viewId === entry.viewId);
-  return (view === undefined ? inPlace(others, ordinal, lookalikes) : [view]).filter((candidate) => sharesContent(entry, candidate));
+  if (view !== undefined && sharesContent(entry, view)) return [view];
+  const candidates = entry.node.name === undefined ? [] : alike(entry, index);
+  if (candidates.length > 0) return inPlace(candidates, entry.ordinal, entry.lookalikes);
+  if (view !== undefined) return [];
+  return inPlace(others, entry.unnamed.ordinal, entry.unnamed.lookalikes).filter((candidate) => sharesContent(entry, candidate));
 }
 
 export function samePlace(entry: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode | undefined {

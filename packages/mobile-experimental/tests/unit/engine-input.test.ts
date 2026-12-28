@@ -1736,6 +1736,31 @@ describe('deterministic actions', () => {
       expect(pans(h)).toHaveLength(1);
     });
 
+    it('scrolls until an Android control is in view though more of its text came into view first and another one has the name it had', async () => {
+      const button = (viewId: number, y: number, ...texts: readonly string[]) => [
+        { depth: 2, role: 'android.widget.Button', viewId, rect: { x: 0, y, width: 390, height: 40 } },
+        ...texts.map((label) => ({ depth: 3, role: 'android.widget.TextView', label, rect: { x: 0, y, width: 390, height: 20 } })),
+      ];
+      const h = harness({ platform: 'android', settle: false, transition: 0 });
+      h.fake.respond('snapshot', () => {
+        const drags = pans(h).length;
+        return {
+          ...LIST_SNAPSHOT,
+          nodes: [
+            { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
+            { depth: 1, role: 'android.widget.ScrollView', hiddenAbove: true, hiddenBelow: true, rect: { x: 0, y: 100, width: 390, height: 600 } },
+            ...button(8, 400 - 10 * drags, 'Save'),
+            ...(drags === 0 ? button(7, 720, 'Save') : button(7, drags > 1 ? 380 : 710, 'Save', 'Changes')),
+          ],
+        };
+      });
+      await openHandle(h);
+      const { root } = await h.handle.observe!({}, operation());
+      const control = [...walk(root)].findLast((node) => node.role === 'button');
+      await h.handle.perform!(control!.ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toHaveLength(2);
+    });
+
     it('tells the driver what is in an Android control that has no label and no test ID of its own, which tells it from one that looks the same', async () => {
       const button = (y: number, text: string, identifier?: string) => [
         { depth: 1, role: 'android.widget.Button', ...(identifier === undefined ? {} : { identifier }), rect: { x: 0, y, width: 390, height: 40 } },
