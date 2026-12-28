@@ -1598,9 +1598,12 @@ export class CdpPage {
   }
 
   private watchDocumentRequests(): DocumentRequests {
-    const requests: { readonly requestId: string; readonly url: string }[] = [];
+    const requests: { readonly requestId: string; url: string }[] = [];
     const offSent = this.session.on('Network.requestWillBeSent', ({ type, frameId, requestId, request, redirectResponse }) => {
-      if (type === 'Document' && frameId === this.mainFrameId && redirectResponse === undefined) requests.push({ requestId, url: request.url });
+      if (type !== 'Document' || frameId !== this.mainFrameId) return;
+      const redirected = redirectResponse === undefined ? undefined : requests.findLast((sent) => sent.requestId === requestId);
+      if (redirected !== undefined) redirected.url = request.url;
+      else if (redirectResponse === undefined) requests.push({ requestId, url: request.url });
     });
     const offFailed = this.session.on('Network.loadingFailed', ({ requestId }) => {
       const failed = requests.findIndex((request) => request.requestId === requestId);
@@ -1619,7 +1622,7 @@ export class CdpPage {
     const announced = this.session.send('Runtime.evaluate', { expression: '0' })
       .catch(() => undefined)
       .then(() => this.session.send('Page.getNavigationHistory'));
-    await this.raceWait(announced, Math.max(1, Math.min(REPLACEMENT_PROBE_MS, deadline - Date.now())), signal, 'navigation').catch(() => undefined);
+    await this.raceWait(announced, Math.max(1, Math.min(REPLACEMENT_PROBE_MS, (deadline - Date.now()) / 2)), signal, 'navigation').catch(() => undefined);
     return documents.latest();
   }
 
