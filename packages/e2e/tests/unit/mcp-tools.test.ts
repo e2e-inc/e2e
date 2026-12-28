@@ -243,6 +243,7 @@ describe('invokeTool', () => {
       locator: {
         readAllNow: async () => [],
         operation: () => ({ signal: extra.signal, timeoutMs: 5_000, origin: 'test' }),
+        forAgent: () => ({ readAllNow: async () => [] }),
       },
       session: {
         artifacts: {},
@@ -272,7 +273,6 @@ describe('invokeTool', () => {
     const draftText = draft.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
     expect(draftText).toContain('// activate: no test line: foreground activation has no test equivalent');
 
-    // Once screenshot enables pixel mode, activate attaches a fresh screenshot on both success and failure.
     await invokeTool('screenshot', tools['screenshot']!, {}, extra);
     expect(screen.showingPixels).toBe(true);
     const withImage = await invokeTool('activate', tools['activate']!, {}, extra);

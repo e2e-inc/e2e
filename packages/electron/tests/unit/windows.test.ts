@@ -292,11 +292,9 @@ describe('ElectronSurface.activateWindow', () => {
     expect(focusApp.mock.calls[0]![0]).toBe(page);
     expect(bringToFront).toHaveBeenCalledTimes(2);
 
-    // Foreground focus failures are not swallowed.
     bringToFront.mockRejectedValueOnce(new Error('cdp bringToFront failed'));
     await expect(surface.activateWindow(window, surfaceCall(), { foreground: true })).rejects.toThrow(/cdp bringToFront failed/);
 
-    // Without a main-process inspector, foreground focus fails with UNSUPPORTED_CAPABILITY.
     app.focusApp = realFocusApp;
     try {
       app.app = { main: Promise.resolve(undefined) };
@@ -304,7 +302,6 @@ describe('ElectronSurface.activateWindow', () => {
         code: 'UNSUPPORTED_CAPABILITY',
       });
 
-      // Cancellation while awaiting the inspector never dispatches main.evaluate.
       let resolveMain!: (value: unknown) => void;
       const evaluate = vi.fn(async () => undefined);
       app.app = { main: new Promise((resolve) => { resolveMain = resolve; }) };
