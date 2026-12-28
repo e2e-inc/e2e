@@ -294,6 +294,10 @@ pub struct RawNode {
     pub hint_showing: bool,
     pub heading: bool,
     pub scrollable: bool,
+    /// A descendant outside this scroller's frame passed UIKit's hit test with a visible point on screen.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub overflows: bool,
     /// Content a vertical scroller holds above what it shows.
     pub hidden_above: bool,
     /// Content a vertical scroller holds below what it shows.
@@ -337,6 +341,9 @@ impl RawNode {
 #[serde(rename_all = "camelCase")]
 pub struct RawSnapshot {
     pub nodes: Vec<RawNode>,
+    /// Where the secure fields are that `nodes` leaves out as hidden. A screenshot can still show one, so it is masked there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_secure: Option<Vec<Rect>>,
     pub viewport: ViewportSize,
     /// Screenshot pixels per unit of `rect`.
     pub scale: f64,
@@ -360,7 +367,8 @@ pub struct AppOpenParams {
     /// May be left out only with a `url`, which Android then opens in the app that handles it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
-    /// A link to open in the app.
+    /// A link to open in the app. It is what starts one that does not run, unless iOS would open the link elsewhere or the app
+    /// needs arguments, which a link cannot carry there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// Ends a running copy first. Without it, a running app comes to the front as it is.
@@ -419,6 +427,9 @@ pub struct SnapshotParams {
     /// Children read per node. A node with more marks the snapshot `truncated`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_children: Option<u32>,
+    /// Whether a screenshot goes with it, which needs `hidden_secure`. An iOS simulator is read a second time for that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub for_screenshot: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -891,6 +902,8 @@ pub enum DriverErrorCode {
     /// One call's arguments cannot work, or name a session that is not open.
     InvalidArgument,
     AppNotOpen,
+    /// The app sits at the dialog of its crash, and only a relaunch opens it.
+    AppCrashed,
     AppNotInstalled,
     ElementNotFound,
     ElementNotActionable,

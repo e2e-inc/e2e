@@ -324,7 +324,7 @@ export interface ViewportIntersection {
 }
 
 /**
- * Masked viewport pixels captured for one observation revision.
+ * Viewport pixels captured for one observation revision.
  *
  * e2e reads the image's size off the PNG's header, so an engine reports only
  * how the image relates to the CSS pixels of `SemanticNode.rect`, the space
@@ -461,7 +461,7 @@ export type SwipeAction = {
    * both cases so `scrollUntilVisible` treats it as a timeout.
    */
   readonly durationMs: number;
-  /** Set after rechecking the target on repeat viewport swipes in `screen.scrollUntilVisible()` or a replayed `scroll_to` text search. */
+  /** Set after rechecking the target on repeat swipes in `scrollUntilVisible()`, of the screen or of a locator, or in a replayed `scroll_to` text search. */
   readonly continuation?: true;
 };
 

@@ -915,6 +915,63 @@ describe('deterministic actions', () => {
     expect(Date.now() - tappedAt).toBe(expected);
   });
 
+  const STEP = { kind: 'swipe', direction: 'down', distance: 0.65, durationMs: 800 } as const;
+
+  async function scrollHarness(): Promise<Harness> {
+    const h = harness({ transition: 1_500 });
+    h.fake.respond('snapshot', () => staged(['a'], 'none', { ...SHEET_BUTTON, label: 'Row', rect: { x: 0, y: 700 - 10 * h.fake.of('swipe').length, width: 390, height: 44 } }));
+    h.fake.respond('settle', async ({ quietMs }) => {
+      await sleep(quietMs);
+      return { settled: true, waitedMs: quietMs, frames: 0 };
+    });
+    await openHandle(h);
+    await sleep(1_600);
+    return h;
+  }
+
+  const scrollers = {
+    list: (h: Harness) => observed(h, 'Scroller'),
+    screen: screenRootOf,
+  };
+
+  it.each(['list', 'screen'] as const)('sends repeat swipes of a %s search on the read before each, and taps after them once frames stop', async (scope) => {
+    const h = await scrollHarness();
+    await h.handle.perform!((await scrollers[scope](h)).ref, STEP, test());
+    const scrolledAt = Date.now();
+    const reads = h.fake.of('snapshot').length;
+
+    for (let repeat = 0; repeat < 3; repeat += 1) {
+      await h.handle.perform!((await scrollers[scope](h)).ref, { ...STEP, continuation: true }, test());
+    }
+
+    expect(Date.now()).toBe(scrolledAt);
+    expect(h.fake.of('snapshot')).toHaveLength(reads + 3);
+    expect(h.fake.of('swipe')).toHaveLength(4);
+
+    await h.handle.perform!((await observed(h, 'Row')).ref, { kind: 'tap' }, test());
+    expect(Date.now() - scrolledAt).toBe(100);
+    expect(h.fake.lastArgs('tap')).toMatchObject({ point: { x: 195, y: 682 } });
+  });
+
+  it.each([
+    ['a sheet came in', STEP, staged(['a'], 'full')],
+    ['the read left nodes out', STEP, { ...staged(['a'], 'none'), truncated: true }],
+    ['the swipe is short enough to fling the list', { ...STEP, durationMs: 150 }, staged(['a'], 'none')],
+  ])('waits for the screen to rest before a repeat swipe when %s', async (_name, step, shown) => {
+    for (const scope of ['list', 'screen'] as const) {
+      const h = await scrollHarness();
+      await h.handle.perform!((await scrollers[scope](h)).ref, step, test());
+      h.fake.respond('snapshot', () => shown);
+      const target = await scrollers[scope](h);
+      const before = h.fake.calls.length;
+
+      await h.handle.perform!(target.ref, { ...step, continuation: true }, test());
+
+      expect(h.fake.methods(before), scope).toContain('settle');
+      expect(h.fake.methods(before).slice(-2), scope).toEqual(['snapshot', 'swipe']);
+    }
+  });
+
   const LIST: Rect = { x: 0, y: 100, width: 390, height: 700 };
 
   function androidStage(views: Readonly<Record<number, Rect>>, windowId = 'app', ...content: NodeFixture[]) {
@@ -947,6 +1004,26 @@ describe('deterministic actions', () => {
     expect(Date.now() - tappedAt).toBe(expected);
   });
 
+  it.each([
+    ['at once after a swipe of 800 ms, which the driver slows to a stop', 800, []],
+    ['only after a wait and another read when longer swipes may fling the list', 1_000, ['settle', 'snapshot']],
+  ])('sends a repeat swipe on an Android emulator %s', async (_name, durationMs, waits) => {
+    for (const scope of ['list', 'screen'] as const) {
+      const h = harness({ platform: 'android', transition: 1_500 });
+      h.fake.respond('snapshot', () => androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! }));
+      h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+      await openHandle(h);
+      await sleep(1_600);
+      await h.handle.perform!((await scrollers[scope](h)).ref, { ...STEP, durationMs }, test());
+      const target = await scrollers[scope](h);
+      const before = h.fake.calls.length;
+
+      await h.handle.perform!(target.ref, { ...STEP, durationMs, continuation: true }, test());
+
+      expect(h.fake.methods(before), scope).toEqual([...waits, 'swipe']);
+    }
+  });
+
   it('finds a control of the screen a push leaves only until the push ends, and one of the next screen at once', async () => {
     const h = harness({ transition: 2_000 });
     const page = (identifier: string): NodeFixture => ({ depth: 5, role: 'Button', label: identifier, identifier, rect: { x: 0, y: 200, width: 390, height: 44 } });
@@ -968,10 +1045,13 @@ describe('deterministic actions', () => {
   });
 
   it.each([
-    ['holds a tap in a dialog that came in after the transition until 650 ms after it was read', 'Sheet', SETTINGS_SNAPSHOT, 650],
-    ['holds a tap in a dialog that came in after the transition in a window that was there before', 'Sheet', staged(['a'], 'none'), 650],
-    ['taps at once on other content that came in after the transition', 'Other', SETTINGS_SNAPSHOT, 0],
-  ] as const)('%s', async (_name, container, before, expected) => {
+    ['holds a tap in a dialog that came in after the transition until 650 ms after it was read', 'Sheet', SETTINGS_SNAPSHOT, 'control', 650],
+    ['holds a tap in a dialog that came in after the transition in a window that was there before', 'Sheet', staged(['a'], 'none'), 'control', 650],
+    ['holds a swipe between points over a dialog that came in after the transition', 'Sheet', staged(['a'], 'none'), 'swipeTo', 650],
+    ['holds a tap at a point over a dialog that came in after the transition', 'Sheet', staged(['a'], 'none'), 'tap', 650],
+    ['taps at once on other content that came in after the transition', 'Other', SETTINGS_SNAPSHOT, 'control', 0],
+    ['taps at once at a point over other content that came into a sheet that was there before', 'Other', staged(['a'], 'full'), 'tap', 0],
+  ] as const)('%s', async (_name, container, before, act, expected) => {
     const h = harness({ transition: 120 });
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
@@ -992,10 +1072,45 @@ describe('deterministic actions', () => {
     const readAt = Date.now();
     const notNow = await observed(h, 'Not Now');
 
-    await h.handle.perform!(notNow.ref, { kind: 'tap' }, test());
+    let actedAt = 0;
+    const noted = (): object => ((actedAt = Date.now()), {});
+    h.fake.respond('tap', noted);
+    h.fake.respond('swipe', noted);
+    const point = { x: 130, y: 544 };
 
-    expect(Date.now() - readAt).toBe(expected);
-    expect(h.fake.tapped().at(-1)).toBe('Not Now');
+    if (act === 'control') await h.handle.perform!(notNow.ref, { kind: 'tap' }, test());
+    else await h.handle.performAt!(point, act === 'tap' ? { kind: 'tap' } : { kind: 'swipeTo', target: { x: 130, y: 800 } }, test());
+
+    expect(actedAt - readAt).toBe(expected);
+  });
+
+  it.each([
+    ['holds a swipe after one that brought in a sheet', staged(['a'], 'none'), 'read', 650],
+    ['holds a swipe after one that brought in a sheet over a screen that was not read since the tap before it', staged(['a'], 'none'), 'tap', 650],
+    ['swipes on within a sheet that was there before', staged(['a'], 'full'), 'read', 10],
+  ] as const)('%s', async (_name, before, first, expected) => {
+    const h = harness({ transition: 120 });
+    h.fake.respond('snapshot', () => before);
+    h.fake.respond('settle', async ({ quietMs }) => {
+      await sleep(quietMs);
+      return { settled: true, waitedMs: quietMs, frames: 0 };
+    });
+    await openHandle(h);
+    await sleep(150);
+    const swipe = async (): Promise<void> => h.handle.performAt!({ x: 130, y: 300 }, { kind: 'swipeTo', target: { x: 130, y: 700 } }, test());
+    await screenRootOf(h);
+    if (first === 'tap') await h.handle.performAt!({ x: 130, y: 300 }, { kind: 'tap' }, test());
+    await swipe();
+    h.fake.respond('snapshot', () => staged(['a'], 'full', { depth: 3, role: 'Button', label: 'Later', rect: { x: 20, y: 700, width: 200, height: 48 } }));
+    await sleep(110);
+    const readAt = Date.now();
+    await screenRootOf(h);
+    let swipedAt = 0;
+    h.fake.respond('swipe', () => ((swipedAt = Date.now()), {}));
+
+    await swipe();
+
+    expect(swipedAt - readAt).toBe(expected);
   });
 
   it('waits out the transition when a read right after the last action still listed the screen before it', async () => {
@@ -1857,6 +1972,70 @@ describe('deterministic actions', () => {
         await h.handle.perform!((await observed(h, name)).ref, { kind: 'scrollIntoView' }, operation());
       }
       expect(pans(h)).toEqual([]);
+    });
+
+    const bar = { role: 'ScrollView', rect: { x: 20, y: 60, width: 200, height: 80 }, scrollable: true, overflows: true };
+
+    it('leaves visible buttons hanging outside an overflowing bar in place', async () => {
+      const h = await listHarness({
+        ...LIST_SNAPSHOT,
+        keyboard: { state: 'visible', frame: { x: 230, y: 500, width: 160, height: 250 } },
+        nodes: [
+          SETTINGS_NODES[0]!,
+          { depth: 1, ...bar },
+          { depth: 2, role: 'button', label: 'Below', rect: { x: 30, y: 180, width: 160, height: 40 } },
+          { depth: 2, role: 'button', label: 'Disabled', enabled: false, rect: { x: 30, y: 240, width: 160, height: 40 } },
+          { depth: 2, role: 'button', label: 'Beside keyboard', rect: { x: 30, y: 540, width: 160, height: 40 } },
+          { depth: 2, role: 'button', label: 'Right', enabled: false, rect: { x: 240, y: 80, width: 120, height: 40 } },
+        ],
+      });
+      for (const name of ['Below', 'Disabled', 'Beside keyboard', 'Right']) {
+        await h.handle.perform!((await observed(h, name)).ref, { kind: 'scrollIntoView' }, operation());
+      }
+      expect(pans(h)).toEqual([]);
+    });
+
+    it('drags the outer list only for clipped buttons hanging outside an overflowing bar', async () => {
+      const h = await listHarness({
+        ...LIST_SNAPSHOT,
+        keyboard: { state: 'visible', frame: { x: 230, y: 500, width: 160, height: 250 } },
+        nodes: [
+          SETTINGS_NODES[0]!,
+          { depth: 1, role: 'ScrollView', rect: SCROLLER_RECT, hiddenAbove: true },
+          { depth: 2, ...bar },
+          { depth: 3, role: 'button', label: 'Inside', rect: { x: 30, y: 80, width: 160, height: 40 } },
+          { depth: 3, role: 'button', label: 'Beside keyboard', rect: { x: 30, y: 540, width: 160, height: 40 } },
+          { depth: 3, role: 'button', label: 'Clipped', rect: { x: 30, y: 820, width: 160, height: 40 } },
+          { depth: 3, role: 'button', label: 'Right', rect: { x: 360, y: 90, width: 50, height: 40 } },
+        ],
+      });
+      await h.handle.perform!((await observed(h, 'Inside')).ref, { kind: 'scrollIntoView' }, operation());
+      await h.handle.perform!((await observed(h, 'Beside keyboard')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toEqual([]);
+      await h.handle.perform!((await observed(h, 'Clipped')).ref, { kind: 'scrollIntoView' }, operation());
+      await h.handle.perform!((await observed(h, 'Right')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toMatchObject([{ from: { x: 115, y: 653 } }, { from: { x: 292.5, y: 290 } }]);
+    });
+
+    it('finishes when dragging an overflowing scroller brings its hanging button onto the screen', async () => {
+      let revealed = false;
+      const h = harness({ settle: false, transition: 0 });
+      h.fake.respond('snapshot', () => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          SETTINGS_NODES[0]!,
+          { depth: 1, role: 'ScrollView', rect: { x: 20, y: 680, width: 200, height: 60 }, scrollable: true, overflows: true, hiddenBelow: !revealed },
+          { depth: 2, role: 'button', label: 'Hanging', rect: { x: 30, y: revealed ? 743 : 823, width: 160, height: 40 } },
+        ],
+      }));
+      h.fake.respond('swipe', () => {
+        revealed = true;
+        return {};
+      });
+      await openHandle(h);
+      await h.handle.perform!((await observed(h, 'Hanging')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(revealed).toBe(true);
+      expect(pans(h)).toHaveLength(2);
     });
 
     it('drags a card whose middle is past the side of its scroll container to the middle, and stops when that hardly moves it', async () => {
