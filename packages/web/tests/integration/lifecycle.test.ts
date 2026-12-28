@@ -1526,17 +1526,9 @@ describe('web engine lifecycle', () => {
       const { connection } = chromiumOf(handle).target(undefined).page;
       const send = connection.send.bind(connection);
       using spy = vi.spyOn(connection, 'send');
-      let pending = 0;
-      let peak = 0;
+      let calls = 0;
       spy.mockImplementation(async (method, params, session) => {
-        if (method === 'DOM.describeNode') {
-          peak = Math.max(peak, ++pending);
-          try {
-            return await send(method, params, session);
-          } finally {
-            pending -= 1;
-          }
-        }
+        calls += 1;
         if (method !== 'Page.captureScreenshot') return send(method, params, session);
         await page.evaluate((kind) => {
           const wrapper = document.createElement('div');
@@ -1555,8 +1547,7 @@ describe('web engine lifecycle', () => {
       const result = await handle.artifacts.stopVideo!(operation()).then(files => ({ count: files.length }), (error: unknown) => error);
       const denied = { code: 'POLICY_DENIED', message: expect.stringContaining('shadow tree') };
       expect(result).toMatchObject(mode === 'none' ? { count: 1 } : denied);
-      expect(peak > 1).toBe(mode !== 'open');
-      expect(peak).toBeLessThan(200);
+      expect(calls).toBeLessThan(20);
       expect(existsSync(path.join(handle.dir, 'video.webm'))).toBe(mode === 'none');
       expect(await page.evaluate(() => getComputedStyle(document.querySelector('input')!).opacity)).toBe('1');
     });
@@ -1623,6 +1614,45 @@ describe('web engine lifecycle', () => {
     });
   });
 
+  it.each(['open', 'closed'] as const)('refuses a masked recording on a page with an empty %s shadow root', async (mode) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      const page = await testPage(handle);
+      const denied = { code: 'POLICY_DENIED', message: expect.stringContaining('shadow tree') };
+      const attach = () => page.evaluate((kind) => { document.body.appendChild(document.createElement('x-host')).attachShadow({ mode: kind }); }, mode);
+      await handle.artifacts.startVideo!(operation());
+      await attach();
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject(denied);
+      await expect(handle.artifacts.startVideo!(operation())).rejects.toMatchObject(denied);
+      expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
+    });
+  });
+
+  it.each(['deepSerializedValue', 'shadowRoot'] as const)('withholds masked video when Chromium leaves out %s', async (missing) => {
+    const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
+    await withHandle(engine, async (handle) => {
+      await openHome(engine, handle, app);
+      await handle.artifacts.startVideo!(operation());
+      const { connection } = chromiumOf(handle).target(undefined).page;
+      const send = connection.send.bind(connection);
+      using spy = vi.spyOn(connection, 'send');
+      spy.mockImplementation(async (method, params, session) => {
+        const reply = await send(method, params, session);
+        if (method === 'Runtime.callFunctionOn') {
+          const { result } = reply as { result: { subtype?: string; deepSerializedValue?: { value?: { value?: { shadowRoot?: unknown } }[] } } };
+          if (result.subtype === 'array') {
+            if (missing === 'deepSerializedValue') delete result.deepSerializedValue;
+            else for (const host of result.deepSerializedValue?.value ?? []) delete host.value?.shadowRoot;
+          }
+        }
+        return reply;
+      });
+      await expect(handle.artifacts.stopVideo!(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('Could not inspect') });
+      expect(existsSync(path.join(handle.dir, 'video.webm'))).toBe(false);
+    });
+  });
+
   it('withholds masked video when a form that hides querySelectorAll drops a shadow tree during capture', async () => {
     const engine = web({ app: { url: app.url }, screencast: { maskFields: true } });
     await withHandle(engine, async (handle) => {
@@ -1651,7 +1681,6 @@ describe('web engine lifecycle', () => {
 
   it.each([
     ['Runtime.callFunctionOn', true],
-    ['DOMSnapshot.captureSnapshot', undefined],
     ['Page.captureScreenshot', undefined],
     ['Runtime.callFunctionOn', false],
   ])('withholds masked video when the page does not answer %s (capturing: %s)', async (command, capturing) => {

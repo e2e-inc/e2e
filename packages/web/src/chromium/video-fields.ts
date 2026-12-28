@@ -136,6 +136,7 @@ function installFieldMask() {
       if (watchedFrames === before) failure ??= 'A frame was painted without a check';
     });
   };
+  const acceptsAttachShadow = /^(?:article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span|[^-]+-.*)$/;
   let removed: Set<Element> | undefined;
   const observer = new MutationObserver((changes) => {
     if (removed) {
@@ -168,7 +169,9 @@ function installFieldMask() {
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(item => item !== sheet);
       for (const field of document.querySelectorAll(selector)) cancelFade(field);
     }
-    return failure ?? (!stop && detached?.size ? Array.from(detached) : null);
+    if (stop || capturing || failure !== null) return failure;
+    const elements = new Set([...document.querySelectorAll('*'), ...(detached ?? [])]);
+    return Array.from(elements).filter(element => acceptsAttachShadow.test(element.localName));
   };
 }
 
@@ -180,28 +183,13 @@ export function answered<T>(work: Promise<T>): Promise<T> {
   return withTimeout(work, 2_000, () => withheld('The page did not answer a mask check within 2 seconds'));
 }
 
-async function checkDocument(session: Session): Promise<void> {
-  const { documents, strings } = await answered(session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] }));
-  const document = documents[0];
-  if (documents.length !== 1 || !document) throw withheld('The page must contain a single document');
-  const roots = document.nodes.shadowRootType;
-  if (roots?.value.some(index => strings[index] !== 'user-agent')) throw withheld('The page contains a shadow tree');
-}
+const listWithShadowRoots = { serialization: 'deep', maxDepth: 2, additionalParameters: { maxNodeDepth: 0, includeShadowTree: 'none' } } as const;
 
-async function checkDetachedShadowHosts(session: Session, objectId: string): Promise<void> {
-  const { result, exceptionDetails } = await session.send('Runtime.getProperties', { objectId, ownProperties: true });
-  const nodes = result.filter(property => property.name !== 'length');
-  if (exceptionDetails || result.find(property => property.name === 'length')?.value?.value !== nodes.length) {
-    throw new Error('Could not inspect removed elements during video capture.');
-  }
-  const checkHost = async (id: string | undefined) => {
-    if (!id) throw new Error('Could not inspect a removed element during video capture.');
-    const { node } = await session.send('DOM.describeNode', { objectId: id, depth: 0 });
-    if (node.shadowRoots?.some(root => root.shadowRootType !== 'user-agent')) throw withheld('The page contains a shadow tree');
-  };
-  const batchSize = 64;
-  for (let start = 0; start < nodes.length; start += batchSize) {
-    await Promise.all(nodes.slice(start, start + batchSize).map(({ value }) => checkHost(value?.objectId)));
+function checkShadowHosts(hosts: readonly unknown[]): void {
+  for (const host of hosts as readonly { value?: { shadowRoot?: unknown } }[]) {
+    if (host.value?.shadowRoot === null) continue;
+    if (host.value?.shadowRoot === undefined) throw new Error('Could not inspect the masked controls.');
+    throw withheld('The page contains a shadow tree');
   }
 }
 
@@ -254,15 +242,17 @@ export async function recordMaskedFields(
       const { result, exceptionDetails } = await answered(session.send('Runtime.callFunctionOn', {
         objectId: id, objectGroup, functionDeclaration: 'function(stop, capturing) { return this(stop, capturing); }',
         arguments: [{ value: phase === 'remove' }, { value: phase === 'before' }],
+        serializationOptions: listWithShadowRoots,
       }));
       if (exceptionDetails) throw new Error(phase === 'remove' ? 'Could not remove the video field mask.' : 'Could not check the video field mask.');
-      if (phase === 'remove' && result.value === false) return fail(new Error('Could not inspect the masked controls.'));
-      if (typeof result.value === 'string') {
-        if (phase === 'remove') return fail(withheld(result.value));
-        throw withheld(result.value);
+      const answer: unknown = result.deepSerializedValue?.value;
+      if (phase === 'remove' && answer === false) return fail(new Error('Could not inspect the masked controls.'));
+      if (typeof answer === 'string') {
+        if (phase === 'remove') return fail(withheld(answer));
+        throw withheld(answer);
       }
-      if (result.subtype === 'array' && result.objectId) return await answered(checkDetachedShadowHosts(session, result.objectId));
-      if (result.value !== null) throw new Error('Could not inspect the masked controls.');
+      if (Array.isArray(answer)) return checkShadowHosts(answer);
+      if (phase === 'after' || result.subtype !== 'null') throw new Error('Could not inspect the masked controls.');
     } finally {
       void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
     }
@@ -307,9 +297,7 @@ export async function recordMaskedFields(
     if (failure) return;
     if (!objectId) throw new Error('Missing video field mask.');
     await check(objectId, 'before');
-    await checkDocument(session);
     const shot = await answered(session.send('Page.captureScreenshot', { format: 'jpeg', quality }));
-    await checkDocument(session);
     await check(objectId, 'after');
     if (failure) return;
     await withTimeout(frame(Buffer.from(shot.data, 'base64')), 2_000, () => new EngineError('OPERATION_TIMEOUT', 'Timed out encoding a masked video frame.', { retryable: false }));
