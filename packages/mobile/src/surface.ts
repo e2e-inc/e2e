@@ -1234,20 +1234,30 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private async openReadable(app: string, options: StartAppOptions, signal: AbortSignal, budget?: InputBudget): Promise<void> {
-    const mayHaveCrashed = options.relaunch !== true && this.options.platform === 'android' && (await this.isAway(app, signal));
+    const resumes = options.relaunch !== true;
+    const android = this.options.platform === 'android';
+    const before = resumes && android ? await this.frontPackage(signal) : undefined;
     await this.startApp(app, options, signal);
-    const opened = await this.ensureReadable(app, signal, budget);
-    if (!mayHaveCrashed || !showsCrashDialog(opened.nodes ?? [])) return;
-    await this.startApp(app, { ...options, relaunch: true }, signal);
-    await this.ensureReadable(app, signal, budget);
+    let opened = await this.ensureReadable(app, signal, budget);
+    if (!android || !showsCrashDialog(opened.nodes ?? [])) return;
+    const id = this.handle?.launched.get(app) ?? app;
+    if (resumes) {
+      if (before === undefined || before === id) return;
+      await this.startApp(app, { ...options, relaunch: true }, signal);
+      opened = await this.ensureReadable(app, signal, budget);
+    }
+    const front = await this.frontPackage(signal);
+    if (front !== undefined && front !== id && (front === before || showsCrashDialog(opened.nodes ?? []))) {
+      throw new EngineError('ENGINE_FAILURE', `open ${app} failed: the app crashed as it started`, { retryable: false });
+    }
   }
 
-  private async isAway(app: string, signal: AbortSignal): Promise<boolean> {
+  private async frontPackage(signal: AbortSignal): Promise<string | undefined> {
     const front = await this.command('foreground app', (client) => client.command.appState({}), signal).catch((cause: unknown) => {
       if (signal.aborted) throw cause;
       return undefined;
     });
-    return front !== undefined && 'package' in front && front.package !== (this.handle?.launched.get(app) ?? app);
+    return front !== undefined && 'package' in front ? front.package : undefined;
   }
 
   private async lifecycle<T>(signal: AbortSignal, work: () => Promise<T>, beforeOpen = false): Promise<T> {

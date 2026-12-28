@@ -589,25 +589,41 @@ describe('context apps and settings', () => {
   });
 
   it.each([
-    ['restarts an Android app that stays behind its crash dialog', 'com.android.launcher', ['aerr_app_info', 'aerr_close'], [undefined, true]],
-    ['leaves an Android app that may still answer as it is', 'com.android.launcher', ['aerr_close', 'aerr_wait'], [undefined]],
-    ['leaves an Android app in front as it is behind the crash dialog of another app', ANDROID_APP_PACKAGE, ['aerr_app_info', 'aerr_close'], [undefined]],
-  ])('%s', async (_name, inFront, buttons, relaunches) => {
+    ['restarts an Android app that stays behind its crash dialog', 'com.android.launcher', ANDROID_APP_PACKAGE, ['aerr_app_info', 'aerr_close'], [undefined, true], /^opened$/],
+    ['fails when an Android app crashes again on that restart', 'com.android.launcher', 'com.android.launcher', ['aerr_app_info', 'aerr_close'], [undefined, true], /crashed as it started/],
+    ['leaves an Android app that may still answer as it is', 'com.android.launcher', ANDROID_APP_PACKAGE, ['aerr_close', 'aerr_wait'], [undefined], /^opened$/],
+    ['leaves an Android app in front as it is behind the crash dialog of another app', ANDROID_APP_PACKAGE, ANDROID_APP_PACKAGE, ['aerr_app_info', 'aerr_close'], [undefined], /^opened$/],
+  ])('%s', async (_name, front, frontAfterRestart, buttons, relaunches, outcome) => {
     const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE, launchArguments: { deviceId: 'default' } });
     h.fake.respond('apps.open', () => ({ session: 's', appName: ANDROID_APP_PACKAGE, appBundleId: ANDROID_APP_PACKAGE, identifiers: {} }));
     await h.start();
     const handle = await h.open();
     await handle.openApp!(undefined, operation());
     const before = h.fake.calls.length;
+    const restarted = (): boolean => h.fake.calls.slice(before).some((call) => call.method === 'apps.open' && (call.args as { relaunch?: boolean }).relaunch === true);
+    h.fake.respond('command.appState', () => ({ platform: 'android', package: restarted() ? frontAfterRestart : front, activity: '.Main' }));
+    h.fake.respond('capture.snapshot', () =>
+      restarted() ? SETTINGS_SNAPSHOT : { nodes: buttons.map((id, position) => ({ ref: `@e${position + 1}`, type: 'android.widget.Button', label: id, identifier: `android:id/${id}` })) });
+    const said = await handle.openApp!(undefined, operation()).then(() => 'opened', (cause: unknown) => (cause as Error).message);
+    expect(said).toMatch(outcome);
+    const launches = h.fake.calls.slice(before).filter((call) => call.method === 'apps.open').map((call) => call.args as { relaunch?: boolean; launchArgs?: string[] });
+    expect(launches.map((open) => open.relaunch)).toEqual(relaunches);
+    expect(launches.map((open) => open.launchArgs !== undefined)).toEqual(relaunches.map((relaunch) => relaunch === true));
+  });
+
+  it.each([
+    ['fails when the app crashes as it starts', 'com.android.launcher', /crashed as it started/],
+    ['opens an app that starts behind the crash dialog of another app', ANDROID_APP_PACKAGE, /^opened$/],
+  ])('%s', async (_name, inFront, outcome) => {
+    const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: ANDROID_APP_PACKAGE, appBundleId: ANDROID_APP_PACKAGE, identifiers: {} }));
     h.fake.respond('command.appState', () => ({ platform: 'android', package: inFront, activity: '.Main' }));
-    h.fake.respond('capture.snapshot', () => {
-      const restarted = h.fake.calls.slice(before).some((call) => call.method === 'apps.open' && (call.args as { relaunch?: boolean }).relaunch === true);
-      return restarted ? SETTINGS_SNAPSHOT : { nodes: buttons.map((id, position) => ({ ref: `@e${position + 1}`, type: 'android.widget.Button', label: id, identifier: `android:id/${id}` })) };
-    });
-    await handle.openApp!(undefined, operation());
-    const opens = h.fake.calls.slice(before).filter((call) => call.method === 'apps.open').map((call) => call.args as { relaunch?: boolean; launchArgs?: string[] });
-    expect(opens.map((open) => open.relaunch)).toEqual(relaunches);
-    expect(opens.map((open) => open.launchArgs !== undefined)).toEqual(relaunches.map((relaunch) => relaunch === true));
+    h.fake.respond('capture.snapshot', () => ({ nodes: [{ ref: '@e1', type: 'android.widget.Button', label: 'Close app', identifier: 'android:id/aerr_close' }] }));
+    await h.start();
+    const handle = await h.open();
+    const said = await handle.openApp!(undefined, operation()).then(() => 'opened', (cause: unknown) => (cause as Error).message);
+    expect(said).toMatch(outcome);
+    expect(h.fake.methods().filter((method) => method === 'apps.open')).toHaveLength(1);
   });
 
   it('leaves the first Android launch after a storage clear to the test, with its own extras', async () => {
