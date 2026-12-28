@@ -252,14 +252,16 @@ fn an_app_that_crashes_as_it_starts_is_not_open_under_its_crash_dialog() {
     let service = |asked: &str, stream: &mut TcpStream| {
         words(asked).is_some_and(|command| command.starts_with("package resolve-activity")) && stream.write_all(b"dev.app/.Main").is_ok()
     };
-    let (_adb, mut session) = phone(service, |operation, _| match operation {
-        value if value == Operation::Foreground as u8 => front("android", 3, false),
-        value if value == Operation::HasCrashed as u8 => vec![1],
-        _ => Vec::new(),
-    });
-    let failure = session.open_app(&relaunch(), &call(5000)).unwrap_err();
-    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, true));
-    assert!(failure.message.contains("crashed"), "{}", failure.message);
+    for shown in ["android", "dev.app"] {
+        let (_adb, mut session) = phone(service, move |operation, _| match operation {
+            value if value == Operation::Foreground as u8 => front(shown, 3, false),
+            value if value == Operation::HasCrashed as u8 => vec![1],
+            _ => Vec::new(),
+        });
+        let failure = session.open_app(&relaunch(), &call(5000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, true));
+        assert!(failure.message.contains("crashed"), "{}", failure.message);
+    }
 }
 
 /// An app builds its screens from the link it starts with, so the link has to be what starts it, whatever its own arguments name.
@@ -281,16 +283,16 @@ fn a_link_that_an_app_starts_with_and_does_not_survive_is_a_failure() {
     let link = AppOpenParams { url: Some("app://orders/42".into()), ..relaunch() };
     let failure = session.open_app(&link, &call(60_000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, true));
-    session.open_app(&AppOpenParams { relaunch: false, ..link }, &call(5000)).expect("a link may leave an app that ran for another one");
 }
 
-/// Android ends an app whose permission is taken away, and the link that comes next starts it again.
+/// Android ends an app whose permission is taken away, and the link that comes next starts it again. One that runs may leave
+/// for another app.
 #[test]
 fn a_link_that_starts_an_app_that_was_open_before_waits_for_it() {
-    for (pid, opens) in [("", false), ("7", true)] {
+    for (pid, other_opened, opens) in [("", false, false), ("", true, false), ("7", false, true)] {
         let service = move |asked: &str, stream: &mut TcpStream| {
             let answer = match words(asked) {
-                Some(command) if command.starts_with("package resolve-activity") => b"dev.app/.Main".to_vec(),
+                Some(command) if command.starts_with("package resolve-activity") => b"dev.app/.Main\ndev.other/.Main".to_vec(),
                 Some(command) if command.starts_with("package path") => b"package:/data/app/dev.app/base.apk".to_vec(),
                 None if asked.contains("pidof 'dev.app'") => [packet(1, pid.as_bytes()), packet(3, &[0])].concat(),
                 _ => return false,
@@ -299,11 +301,17 @@ fn a_link_that_starts_an_app_that_was_open_before_waits_for_it() {
         };
         let looks = AtomicUsize::new(0);
         let (_adb, mut session) = phone(service, move |operation, _| match operation {
-            value if value == Operation::Foreground as u8 && looks.fetch_add(1, Ordering::SeqCst) == 0 => front("dev.app", 7, false),
-            value if value == Operation::Foreground as u8 => front("dev.launcher", 5, true),
+            value if value == Operation::Foreground as u8 => match looks.fetch_add(1, Ordering::SeqCst) {
+                0 => front("dev.app", 7, false),
+                1 if other_opened => front("dev.other", 8, false),
+                _ => front("dev.launcher", 5, true),
+            },
             _ => Vec::new(),
         });
         session.open_app(&relaunch(), &call(5000)).unwrap();
+        if other_opened {
+            session.open_app(&AppOpenParams { bundle_id: Some("dev.other".into()), ..relaunch() }, &call(5000)).unwrap();
+        }
         let link = AppOpenParams { url: Some("app://orders/42".into()), relaunch: false, ..relaunch() };
         let failure = session.open_app(&link, &call(60_000)).err().map(|failure| failure.code);
         assert_eq!(failure, (!opens).then_some(DriverErrorCode::AppNotOpen));

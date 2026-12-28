@@ -163,8 +163,7 @@ impl AndroidSession {
             return Err(DriverFailure::new(DriverErrorCode::AppCrashed, format!("{}: {package} crashed, and its crash dialog is up", call.label()))
                 .with_hint("relaunch the app"));
         }
-        let starts =
-            ended.is_some() || bundle_id.is_some_and(|package| link.is_some() && self.opened.as_deref() == Some(package) && self.is_gone(package, call));
+        let starts = ended.is_some() || bundle_id.is_some_and(|package| link.is_some() && self.is_gone(package, call));
         let started = self.device.cmd(&command, call).and_then(|answer| {
             let started = started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;
             let package = bundle_id.or(started).map(str::to_owned);
@@ -187,7 +186,8 @@ impl AndroidSession {
         let mut other = None;
         let front = call.until(COMES_TO_FRONT, POLL, || {
             let front = self.foreground(call)?;
-            if front.package.as_deref() != Some(package) && self.has_crashed(package, call)? {
+            // Android names a crashed app as the one in front when a screen from before is left under the crash dialog.
+            if self.has_crashed(package, call)? {
                 return Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: {package} crashed as it started", call.label()))
                     .with_hint("look for its crash in logcat"));
             }
@@ -237,7 +237,7 @@ impl AndroidSession {
         self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())
     }
 
-    /// Whether an app that was opened runs no more, as after a permission was taken from it.
+    /// Whether the app does not run, as after a permission was taken from it, so that a link starts it.
     fn is_gone(&self, package: &str, call: &Call) -> bool {
         self.device.shell(&format!("pidof {}", quote(package)), call).is_ok_and(|answer| answer.text().is_empty())
     }
