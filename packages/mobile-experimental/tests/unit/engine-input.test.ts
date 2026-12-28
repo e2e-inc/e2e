@@ -1883,14 +1883,22 @@ describe('deterministic actions', () => {
       expect(outcome).toBe(code);
     });
 
-    it('scrolls to a control whose locator stops matching once it is in view', async () => {
-      const save = (y: number) => ({
+    it.each([
+      { it: 'locator stops matching once it is in view', selector: 'id=save hittable=false', label: 'Save' },
+      { it: 'locator matches another control once it is in view', selector: 'text=Save hittable=false', label: 'Save' },
+      { it: 'label changes once it is in view', selector: 'id=save', label: 'Save all' },
+    ])('scrolls to a control whose $it', async ({ selector, label }) => {
+      const form = (scrolled: number) => ({
         ...LIST_SNAPSHOT,
-        nodes: [...LIST_SNAPSHOT.nodes.slice(0, 2), { depth: 2, role: 'button', identifier: 'save', label: 'Save', hittable: y < 700, rect: { x: 0, y, width: 390, height: 40 } }],
+        nodes: [
+          ...LIST_SNAPSHOT.nodes.slice(0, 2),
+          ...[{ identifier: 'save-draft', y: 300 - scrolled }, { identifier: 'save', y: 720 - scrolled }].map(({ identifier, y }) => (
+            { depth: 2, role: 'button', identifier, label: scrolled === 0 ? 'Save' : label, hittable: y > 100 && y < 700, rect: { x: 0, y, width: 390, height: 40 } })),
+        ],
       });
-      const h = await listHarness(save(720));
-      h.fake.respond('snapshot', () => save(pans(h).length === 0 ? 720 : 380));
-      await scrollMatch(h, { kind: 'custom', type: 'selector', value: 'id=save hittable=false' });
+      const h = await listHarness(form(0));
+      h.fake.respond('snapshot', () => form(pans(h).length === 0 ? 0 : 340));
+      await scrollMatch(h, { kind: 'custom', type: 'selector', value: selector });
       expect(pans(h)).toHaveLength(1);
     });
 

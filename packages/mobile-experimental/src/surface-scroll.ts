@@ -3,7 +3,7 @@ import { cancelled } from './errors.ts';
 import { picksByPosition, resolveExpression } from './locate.ts';
 import { scrollBoxAt, scrollBoxOf, scrollerBeside, startClear, type ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
-import { bindNode, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
+import { bindNode, looksLike, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature, showsEdge } from './scroll-to.ts';
 import { centreOf, centringDrags, dragWithin, measuresInDp, notActionable, sameRect, sleep, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -160,8 +160,10 @@ export class SurfaceScroll {
     const { locatedBy } = entry;
     if (locatedBy === undefined || picksByPosition(locatedBy)) return scrolledTo(entry, index, () => true);
     const matches = resolveExpression(locatedBy, index, this.host.options.platform);
-    if (matches.length === 1) return matches;
-    return scrolledTo(entry, index, (survivor) => matches.includes(survivor));
+    const [match] = matches.length === 1 ? matches : [];
+    if (match !== undefined && looksLike(entry, match)) return matches;
+    const places = scrolledTo(entry, index, (survivor) => matches.includes(survivor));
+    return places.length === 0 && match !== undefined ? matches : places;
   }
 
   private centring(found: ProjectedNode, screen: Screen): Centring | undefined {
