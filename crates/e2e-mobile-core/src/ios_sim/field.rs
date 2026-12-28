@@ -87,11 +87,20 @@ fn took(typed: &str, named: &Naming, elements: &[Element]) -> bool {
     !waits && matches!(spread(typed, named, elements), Spread::Whole | Spread::Unknown)
 }
 
+/// What one of the fields of a code holds, where `rest` comes next. The focus leaves a box once it is filled, so one with a
+/// placeholder of `0` holds a zero then.
+fn held_in_row<'a>(field: &'a Element, rest: &str) -> &'a str {
+    let holds_hint = !field.is_focused() && field.may_be_filled() && rest.starts_with(&field.value);
+    if holds_hint { &field.value } else { held_by(field) }
+}
+
 /// Looks for the text in its field and those beside it, since a code may have a field for each digit.
 fn spread(text: &str, named: &Naming, elements: &[Element]) -> Spread {
     let fields: Vec<&Element> = elements.iter().filter(|element| element.is_field()).collect();
     let Some(first) = named.whereabouts(&fields) else { return Spread::Unknown };
-    let value = held_by(fields[first]).trim_end_matches('\n');
+    // An app that sent the text off may have emptied all of them.
+    let is_in_use = row(&fields[first..]).any(|field| field.is_focused() || field.is_filled());
+    let value = if is_in_use { held_in_row(fields[first], text).trim_end_matches('\n') } else { "" };
     match kept(value, "", text) {
         _ if value.is_empty() => return Spread::Unknown,
         Kept::Whole => return Spread::Whole,
@@ -101,9 +110,7 @@ fn spread(text: &str, named: &Naming, elements: &[Element]) -> Spread {
     let (mut rest, mut takes_keys, mut shows_rest) = (text, false, false);
     for field in row(&fields[first..]) {
         takes_keys = field.is_focused();
-        // The focus leaves a box once it is filled, so one with a placeholder of `0` holds a zero then.
-        let holds_hint = !takes_keys && field.may_be_filled() && rest.starts_with(&field.value);
-        let value = if holds_hint { &field.value } else { held_by(field) };
+        let value = held_in_row(field, rest);
         if value.is_empty() {
             shows_rest = field.may_be_filled() && field.value == rest;
             break;
@@ -1212,6 +1219,13 @@ mod tests {
         (boxes[1].traits, boxes[2].traits) = (EDITING, 0);
         assert_eq!(spread("102", &named, &boxes), Spread::Lacks("02".into()));
         assert_eq!(spread("10", &named, &boxes), Spread::Unclear("0".into()));
+        // So does the first one, unless the app emptied them all.
+        for (at, value) in ["0", "1", "0"].into_iter().enumerate() {
+            boxes[at] = Element { value: value.into(), traits: if at == 2 { EDITING } else { 0 }, ..boxes[at].clone() };
+        }
+        assert_eq!([spread("01", &named, &boxes), spread("0123", &named, &boxes)], [Spread::Whole, Spread::Lacks("23".into())]);
+        (boxes[1].value, boxes[2].traits) = ("0".into(), 0);
+        assert_eq!(spread("0123", &named, &boxes), Spread::Unknown);
         // The last box keeps the focus.
         let mut form = Form { full: 1, in_a_row: true, placeholder: "0", ..Form::holding("") };
         form.fill("10").expect("all keys were typed");
