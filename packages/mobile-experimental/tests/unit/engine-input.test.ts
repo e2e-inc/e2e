@@ -1715,6 +1715,24 @@ describe('deterministic actions', () => {
       expect(pans(h)).toHaveLength(1);
     });
 
+    it('does not take rows of the list beside it for the target that scrolled away', async () => {
+      const lists = (...tops: readonly number[]) => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          LIST_SNAPSHOT.nodes[0],
+          ...[0, 195].flatMap((x) => [
+            { depth: 1, role: 'ScrollView', rect: { x, y: 100, width: 195, height: 600 } },
+            ...(x === 0 ? [100, 300] : tops).map((y) => ({ depth: 2, role: 'button', label: 'Add', rect: { x, y, width: 195, height: 40 } })),
+          ]),
+        ],
+      });
+      const h = await listHarness(lists(300, 680));
+      h.fake.respond('snapshot', () => (pans(h).length === 0 ? lists(300, 680) : lists()));
+      const node = [...walk((await h.handle.observe!({}, operation())).root)].findLast(({ name }) => name === 'Add');
+      await expect(h.handle.perform!(node!.ref, { kind: 'scrollIntoView' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(pans(h)).toHaveLength(1);
+    });
+
     it('drags every part of a move longer than one drag', async () => {
       const h = await listHarness();
       await h.handle.perform!((await observed(h, 'Card')).ref, { kind: 'scrollIntoView' }, operation());

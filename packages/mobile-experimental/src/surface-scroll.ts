@@ -55,6 +55,11 @@ function isInView({ node: { rect } }: ProjectedNode, region: Rect): boolean {
   return rect !== undefined && rect.y + rect.height > region.y && rect.y < region.y + region.height;
 }
 
+function isInRegion(entry: ProjectedNode, region: Rect): boolean {
+  const { rect } = entry.node;
+  return rect !== undefined && rect.x + rect.width > region.x && rect.x < region.x + region.width && isInView(entry, region);
+}
+
 export class SurfaceScroll {
   constructor(private readonly host: SurfaceHost) {}
 
@@ -142,7 +147,7 @@ export class SurfaceScroll {
       const places = scrolledTo(entry, screen.index);
       if (places.some((place) => isInView(place, region))) return;
       [found] = places;
-      if (found === undefined && (!screen.read.complete || alike(entry, screen.index).length > 0)) return;
+      if (found === undefined && (!screen.read.complete || alike(entry, screen.index).some((place) => isInRegion(place, region)))) return;
       centring = found === undefined ? undefined : this.centring(found, screen);
       if (centring === undefined || regionSignature(screen.index, region) === before) {
         throw notActionable(`node ${target.id} is still out of view after its container was scrolled`);
