@@ -200,6 +200,7 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         scrollable: node.has(bits::SCROLLABLE),
         hidden_above: node.has(bits::MORE_ABOVE),
         hidden_below: node.has(bits::MORE_BELOW),
+        touchable: Some(takes_touches(node)),
         invisible: !node.has(bits::VISIBLE),
         actions: node.actions.clone(),
         view_id: Some(node.view),
@@ -315,6 +316,10 @@ fn center(Bounds { left, top, right, bottom }: &Bounds) -> (i32, i32) {
     (left + (right - left) / 2, top + (bottom - top) / 2)
 }
 
+fn takes_touches(node: &Node) -> bool {
+    node.has(bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE)
+}
+
 /// What takes the touches meant for the views of a window: other windows, and views of its own.
 struct Front<'a> {
     nodes: &'a [Node],
@@ -326,11 +331,10 @@ struct Front<'a> {
 impl<'a> Front<'a> {
     fn of(tree: &'a Tree, window: &'a Window, counts: fn(&Window) -> bool) -> Self {
         let nodes = &window.nodes;
-        let takes_touches = |node: &Node| node.has(bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE) && node.has(bits::VISIBLE);
         Self {
             nodes,
             parents: parents(nodes),
-            touched: (0..nodes.len()).filter(|at| takes_touches(&nodes[*at])).collect(),
+            touched: (0..nodes.len()).filter(|at| takes_touches(&nodes[*at]) && nodes[*at].has(bits::VISIBLE)).collect(),
             above: tree.windows.iter().filter(|other| other.layer > window.layer && counts(other)).collect(),
         }
     }
@@ -382,10 +386,12 @@ fn is_drawn_over(a: usize, b: usize, nodes: &[Node], parents: &[Option<usize>]) 
 /// Whether the engine names a node by what is in it, which are the roles in its `NAMED_BY_CONTENT`.
 fn is_named_by_content(node: &RawNode) -> bool {
     const CONTROLS: [&str; 8] = ["Button", "CheckBox", "Switch", "SwitchCompat", "SwitchMaterial", "Spinner", "TabView", "BottomNavigationItemView"];
+    const IN_WORDS: [&str; 7] = ["checkbox", "combo box", "link", "menu item", "radio button", "switch", "tab"];
     let is_empty = |text: &Option<String>| text.as_deref().unwrap_or_default().is_empty();
+    let words = node.role_description.as_deref().unwrap_or_default();
     is_empty(&node.label)
         && is_empty(&node.content_description)
-        && (!is_empty(&node.role_description) || CONTROLS.iter().any(|control| node.role.ends_with(control)))
+        && (IN_WORDS.iter().any(|role| words.eq_ignore_ascii_case(role)) || CONTROLS.iter().any(|control| node.role.ends_with(control)))
 }
 
 /// Keeps what a user can act on, each under the nearest ancestor that was kept, and what is shown in a control named by it.

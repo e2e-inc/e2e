@@ -68,7 +68,7 @@ export class SurfaceScroll {
     const container = scrollBoxAt(screen.index, { x: bounds.width / 2, y: bounds.height / 2 }, action.direction);
     const region = scrollRegion(container ?? bounds, screen.viewport, screen.read, 'the screen');
     const drags = swipeDrags(region, action.direction, action.distance);
-    return container === undefined ? drags : drags.map((drag) => startClear(drag, region, container.entry, screen.index));
+    return container === undefined ? drags : drags.flatMap((drag) => startClear(drag, region, container.entry, screen.index));
   }
 
   async swipeNode(target: NodeBinding, action: SwipeAction, input: InputBudget, signal: AbortSignal): Promise<void> {
@@ -78,7 +78,7 @@ export class SurfaceScroll {
     const index = this.host.rest.reusable?.index;
     const scroller = index === undefined ? undefined : refind(target, index);
     const drags = swipeDrags(region, action.direction, action.distance);
-    const clear = index === undefined || scroller === undefined ? drags : drags.map((drag) => startClear(drag, region, scroller, index));
+    const clear = index === undefined || scroller === undefined ? drags : drags.flatMap((drag) => startClear(drag, region, scroller, index));
     await this.pan(clear, action.durationMs, input, signal);
   }
 
@@ -170,7 +170,7 @@ export class SurfaceScroll {
     const androidUnit = measuresInDp(options) ? 'dp' : 'px';
     const covered = container.hittable && bindNode(found, screen).aim?.blocked === 'covered';
     const drags = centringDrags(rect, visible, options.platform === 'ios' ? 'points' : androidUnit, covered);
-    return { region, drags: drags.map((drag) => startClear(drag, region, container.entry, screen.index)) };
+    return { region, drags: drags.flatMap((drag) => startClear(drag, region, container.entry, screen.index)) };
   }
 
   async toEdge(entry: NodeBinding | undefined, edge: ScrollEdge, operation: EngineCall, input: InputBudget, recheck = false): Promise<void> {
@@ -185,7 +185,8 @@ export class SurfaceScroll {
     const drag = dragWithin(region, direction, 0.5);
     const scroller = entry === undefined ? scrollBoxAt(first.index, drag, direction)?.entry : refind(entry, first.index);
     const shownPart = scroller?.node.rect === undefined ? region : above(clipTo(scroller.node.rect, first.viewport), first.read.keyboardTop);
-    const { x, y, dx, dy } = scroller === undefined ? drag : startClear(drag, shownPart, scroller, first.index);
+    const [clear = drag] = scroller === undefined ? [] : startClear(drag, shownPart, scroller, first.index);
+    const { x, y, dx, dy } = clear;
     const { seesFrames } = link;
     const { durationMs, gapMs } = seesFrames ? EDGE_DRAG[platform] : SLOW_EDGE_DRAG;
     const swipe = { from: { x, y }, to: { x: x + dx, y: y + dy }, durationMs };

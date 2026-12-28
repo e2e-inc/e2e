@@ -92,6 +92,8 @@ fn a_tap_reaches_what_nothing_covers() {
     keyboard.touchable = Bounds { left: 0, top: 1600, right: 1080, bottom: 2100 };
     let read = read(&tree(vec![app, keyboard]), false);
     assert_eq!(read.nodes.iter().map(|node| node.hittable).collect::<Vec<_>>(), [true, true, false, true, true, false, true, false]);
+    let through = read.nodes.iter().filter(|node| node.touchable == Some(false)).map(|node| node.index);
+    assert_eq!(through.collect::<Vec<_>>(), [0, 4], "what takes no click lets a touch through");
     let KeyboardInfo::Visible { frame } = read.keyboard else { panic!("{:?}", read.keyboard) };
     assert_eq!((frame.y, frame.height), (1600.0 / 2.625, 500.0 / 2.625));
 }
@@ -145,9 +147,10 @@ fn a_control_named_by_its_content_keeps_it_among_the_interactive_nodes() {
         ..node(1, bits::CLICKABLE, ROW)
     };
     let tab = Node { role_description: Some("Tab".into()), ..view(1, bits::SELECTED) };
+    let menu = Node { role_description: Some("Menu".into()), ..view(1, bits::FOCUSABLE) };
     let hidden = Node { bits: bits::ENABLED, ..view(2, 0) };
     let controls = vec![button(None), view(2, 0), text(3, "Save"), tab, text(2, "Home"), hidden, text(3, "Draft")];
-    let others = vec![button(Some("Close")), text(2, "x"), view(1, bits::CLICKABLE), text(2, "Card")];
+    let others = vec![button(Some("Close")), text(2, "x"), view(1, bits::CLICKABLE), text(2, "Card"), menu, text(2, "Open")];
     let nodes = [vec![view(0, bits::SCROLLABLE)], controls, others].concat();
     let labels = |interactive_only| {
         let read = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, nodes.clone())]), interactive_only);
@@ -155,7 +158,11 @@ fn a_control_named_by_its_content_keeps_it_among_the_interactive_nodes() {
     };
     let (full, interactive) = (labels(false), labels(true));
     assert_eq!(interactive[..6], full[..6]);
-    assert_eq!(interactive[6..], [full[8].clone(), full[10].clone()], "no hidden part of a control, a control with a name, and a view with no role");
+    assert_eq!(
+        interactive[6..],
+        [8, 10, 12].map(|at| full[at].clone()),
+        "no hidden part of a control, a control with a name, and a view with no role that its content names"
+    );
 }
 
 #[test]
