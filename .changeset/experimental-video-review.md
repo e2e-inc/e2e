@@ -7,7 +7,7 @@ Add the experimental `expect(candidate).toHaveVideo()` matcher, which asks a mod
 ```ts
 await expect(candidate).toHaveVideo({
   reference,
-  durationMs: 2800,
+  duration: 2800,
   native: {
     provider: openai,
     model: 'gpt-6.3-astra',

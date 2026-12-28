@@ -39,7 +39,7 @@ it.skipIf(!supported).each([120, 119])('omits out-of-window chapters and encodes
       '-of', 'json', typeof input === 'string' ? input : 'pipe:0',
     ], { encoding: 'utf8', input: typeof input === 'string' ? undefined : input }));
     expect(inspect(file)).toMatchObject({ streams: [{ width: 200, height }], chapters: [{ tags: { title } }] });
-    const side = { videos: [{ path: file, startedAt: new Date(0).toISOString() }], startMs: 0 };
+    const side = { videos: [{ path: file, startedAt: new Date(0).toISOString() }], start: 0 };
     const { bytes: clip, width, height: rows } = await preparePair(side, side, 200);
     expect([width, rows]).toEqual([400, 120]);
     expect(clip.includes(title)).toBe(false);
@@ -60,13 +60,13 @@ it.skipIf(!supported)('puts the reference on the left and starts each side at it
   const dir = mkdtempSync(path.join(tmpdir(), 'e2e-encode-'));
   try {
     vi.stubEnv('E2E_FFMPEG_PATH', ffmpeg);
-    const turnsBlackAt = (seconds: number, startMs: number) => {
-      const file = path.join(dir, `${startMs}.webm`);
+    const turnsBlackAt = (seconds: number, start: number) => {
+      const file = path.join(dir, `${start}.webm`);
       execFileSync(ffmpeg, [
         '-v', 'error', '-f', 'lavfi', '-i', `color=white:size=200x120:rate=25:duration=1,drawbox=color=black:t=fill:enable='gte(t,${seconds})'`,
         '-c:v', 'libvpx-vp9', '-speed', '8', '-threads', '1', file,
       ]);
-      return { videos: [{ path: file, startedAt: new Date(0).toISOString() }] as const, startMs };
+      return { videos: [{ path: file, startedAt: new Date(0).toISOString() }] as const, start };
     };
     const { bytes } = await preparePair(turnsBlackAt(0.4, 320), turnsBlackAt(0.6, 480), 200);
     const gray = execFileSync(ffmpeg, ['-v', 'error', '-i', 'pipe:0', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1'], { input: bytes });

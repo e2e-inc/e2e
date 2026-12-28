@@ -262,15 +262,15 @@ export interface PollOptions {
 export interface VideoWindow {
   /** The array `screen.stopRecording()` returned, unchanged, with one local WebM. */
   readonly videos: readonly RecordedVideo[];
-  /** Start of the aligned action on this recording's own clock. */
-  readonly startMs: number;
+  /** Start of the aligned action on this recording's own clock, in whole milliseconds. */
+  readonly start: number;
 }
 
 export interface VideoAssertionOptions {
   /** The recording that shows the expected behavior, from the same process. */
   readonly reference: VideoWindow;
-  /** Common action length, from 200 to 10000 ms in 40 ms steps. */
-  readonly durationMs: number;
+  /** Common action length in milliseconds, from 200 to 10000 in steps of 40. */
+  readonly duration: number;
   readonly native: {
     /** The OpenAI client from `@ai-sdk/openai`, for the upload, the review and the deletion. */
     readonly provider: {

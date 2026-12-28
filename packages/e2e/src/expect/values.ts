@@ -160,7 +160,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       requireOutsideRead(label);
       const context = currentAttempt() ?? runningSuiteHook();
       const signal = anySignal([trackSignal, context?.budget.signal]);
-      rejectUnknownOptions(label, options, ['reference', 'durationMs', 'native']);
+      rejectUnknownOptions(label, options, ['reference', 'duration', 'native']);
       if (!options?.native) throw new TestError('INVALID_ARGUMENT', `${label} requires native video review.`);
       rejectUnknownOptions(`${label} native`, options.native, ['provider', 'model', 'prompt', 'allowUnredactedUpload']);
       if (!this.actual?.videos || !options.reference?.videos) throw new TestError('INVALID_ARGUMENT', `${label} requires candidate and reference recordings.`);
@@ -175,7 +175,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       const result = await review;
       if (result.outcome === 'uncertain') throw new AgentError('ASSERTION_INCONCLUSIVE', withMessage(this.message, `${label} failed because the video review was uncertain: ${result.evidence}`));
       if (result.outcome === 'defect') {
-        if (!this.negated) this.fail(`${label} found a defect from ${result.fromMs} to ${result.toMs} ms after startMs: ${result.evidence}`);
+        if (!this.negated) this.fail(`${label} found a defect from ${result.fromMs} to ${result.toMs} ms after start: ${result.evidence}`);
       } else if (this.negated) {
         this.fail(`${label} found no defect: ${result.evidence}`);
       }

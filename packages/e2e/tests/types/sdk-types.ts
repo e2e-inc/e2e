@@ -204,9 +204,9 @@ void (async () => {
   await screen.startRecording({ name: 'dialog' });
   const videos = await screen.stopRecording();
   const [video] = videos;
-  const reference: VideoWindow = { videos, startMs: 0 };
+  const reference: VideoWindow = { videos, start: 0 };
   const native = { prompt: 'Check rotation', model: 'gpt-6.3-astra', provider: (await import('@ai-sdk/openai')).openai };
-  const review: VideoAssertionOptions = { reference, durationMs: 800, native: { ...native, allowUnredactedUpload: true } };
+  const review: VideoAssertionOptions = { reference, duration: 800, native: { ...native, allowUnredactedUpload: true } };
   await (expect(reference, 'playback').toHaveVideo(review) satisfies Promise<void>);
   await expect(reference).not.toHaveVideo(review);
   await expect.soft(reference).toHaveVideo(review);
@@ -217,9 +217,9 @@ void (async () => {
   // @ts-expect-error no repeated, billable video reads from polling
   void expect.poll(() => reference).toHaveVideo(review);
   // @ts-expect-error uploading requires affirmative consent
-  void expect(reference).toHaveVideo({ reference, durationMs: 800, native });
+  void expect(reference).toHaveVideo({ reference, duration: 800, native });
   // @ts-expect-error no implicit model or provider
-  void expect(reference).toHaveVideo({ reference, durationMs: 800 });
+  void expect(reference).toHaveVideo({ reference, duration: 800 });
   if ('path' in video) video.path satisfies string;
   else video.url satisfies string;
   // @ts-expect-error a video is a file or a link; narrow before reading the path

@@ -55,8 +55,8 @@ function uploadableRecording(videos: readonly RecordedVideo[]) {
   return recording;
 }
 
-function sourceWindow({ videos, startMs: start }: VideoWindow, durationMs: number) {
-  if (!Number.isSafeInteger(start) || start < 0) throw invalid('needs a nonnegative integer startMs.');
+function sourceWindow({ videos, start }: VideoWindow, durationMs: number) {
+  if (!Number.isSafeInteger(start) || start < 0) throw invalid('needs a nonnegative integer start, in milliseconds.');
   const recording = uploadableRecording(videos);
   if (!recording?.file.endsWith('.webm')) throw invalid('requires the unchanged array screen.stopRecording() returned, with one WebM the web engine recorded from an HTTP(S) app.');
   const { file, capturedMs } = recording;
@@ -114,7 +114,7 @@ async function encoderTools() {
 
 export async function preparePair(reference: VideoWindow, candidate: VideoWindow, durationMs: number, signal?: AbortSignal) {
   if (!Number.isInteger(durationMs) || durationMs < 200 || durationMs > 10_000 || durationMs % 40 !== 0) {
-    throw invalid('needs a durationMs of 200 to 10000 in 40 ms steps.');
+    throw invalid('needs a duration of 200 to 10000 ms in 40 ms steps.');
   }
   const before = sourceWindow(reference, durationMs);
   const after = sourceWindow(candidate, durationMs);

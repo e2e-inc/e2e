@@ -211,14 +211,14 @@ test('the checkout panel stays visible', { video: 'off' }, async ({ screen }) =>
     await checkout.tap();
     await expect(screen.getByRole('status')).toHaveText('Complete');
     const videos = await screen.stopRecording();
-    return { videos, startMs: actionAt - Date.parse(videos[0].startedAt) };
+    return { videos, start: actionAt - Date.parse(videos[0].startedAt) };
   }
 
   const reference = await record('/reference');
   const candidate = await record('/candidate');
   await expect(candidate).toHaveVideo({
     reference,
-    durationMs: 2800,
+    duration: 2800,
     native: {
       provider: openai,
       model: 'gpt-6.3-astra',

@@ -154,7 +154,7 @@ function deletionFailure(filename: string, fileId: string | undefined, result: V
 }
 
 export async function reviewVideo(candidate: VideoWindow, options: VideoAssertionOptions, signal?: AbortSignal): Promise<VideoVerdict> {
-  const { reference, durationMs, native } = options;
+  const { reference, duration: durationMs, native } = options;
   requireConsent(native);
   const { generateText, Output, uploadFile } = await loadVideoSdk(native.model);
   const { client, files, tools } = videoClient(native);

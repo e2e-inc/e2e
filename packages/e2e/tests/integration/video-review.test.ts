@@ -26,8 +26,8 @@ test('check recording', { video: 'off' }, async ({ app, screen }) => {
 const suite = `${recording}
   ${nativeReview}
   const compare = (items) => {
-    const side = { videos: items, startMs: 0 };
-    return expect(side).toHaveVideo({ reference: side, durationMs: 200, native });
+    const side = { videos: items, start: 0 };
+    return expect(side).toHaveVideo({ reference: side, duration: 200, native });
   };
   const denied = /unchanged array screen.stopRecording\\(\\) returned/;
   if (videos.length > 1) {
@@ -66,7 +66,7 @@ it.each([false, true])('rejects altered or split recording results (includes hos
 
 const denyReview = `
   ${nativeReview}
-  await assert.rejects(expect(side).toHaveVideo({ reference: side, durationMs: 200, native }), reason);
+  await assert.rejects(expect(side).toHaveVideo({ reference: side, duration: 200, native }), reason);
   assert.equal(calls, 0);`;
 
 it.each(['static', 'unused provider', 'prepared password', 'prepared provider', 'restored'])('denies uploads after a launch with an app secret closes (%s)', async when => {
@@ -98,7 +98,7 @@ test('closed launch', { video: 'off' }, async ({ app, screen }) => {
     await using other = await launch(peer.engine, { secrets: { CODE: when === 'static' ? 'fixture-only-code' : never } });
   }
   const videos = clean;
-  const side = { videos, startMs: 0 };
+  const side = { videos, start: 0 };
   const reason = /known app secrets/;
   ${denyReview}
   assert.equal(recordedVideoInfo(videos)?.hasAppSecrets, true);
@@ -120,7 +120,7 @@ export default { workers: 1, targets: [{ name: 'fake', engine: createFakeEngine(
 it('rejects windows past the stop request before decoding or uploading', async () => {
   const fake = createFakeEngine({ video: true });
   const test = `${recording}
-  const side = { videos, startMs: 10_000 };
+  const side = { videos, start: 10_000 };
   videos[0].startedAt = new Date(0).toISOString();
   const reason = /continuous coverage/;
   ${denyReview}
@@ -141,7 +141,7 @@ it('denies native video review for a file app without any secrets', async () => 
   assert.equal(videos.length, 1);
   assert.ok(videos[0].path.endsWith('.webm'));
   assert.equal(recordedVideoInfo(videos), undefined);
-  const side = { videos, startMs: 0 };
+  const side = { videos, start: 0 };
   const reason = /one WebM the web engine recorded from an HTTP/;
   ${denyReview}
 });`,
@@ -160,14 +160,14 @@ it('denies native video review for a file app without any secrets', async () => 
 it.each([
   [0, 200, /set E2E_FFMPEG_PATH/],
   [1500, 1200, /continuous coverage up to the end/],
-])('checks a clean recording against the time stop was requested (recorder takes %i ms to stop)', async (stopMs, durationMs, reason) => {
+])('checks a clean recording against the time stop was requested (recorder takes %i ms to stop)', async (stopMs, duration, reason) => {
   // oxlint-disable-next-line e2e/no-test-sleep -- models a recorder that is slow to flush
   const fake = createFakeEngine({ video: true, onStopVideo: () => delay(stopMs) });
   const test = `${recording.replace('await screen.startRecording();', 'await screen.startRecording();\n  await new Promise(resolve => setTimeout(resolve, 300));')}
   delete process.env.E2E_FFMPEG_PATH;
   ${nativeReview}
-  const side = { videos, startMs: 0 };
-  await assert.rejects(expect(side).toHaveVideo({ reference: side, durationMs: ${durationMs}, native }), ${String(reason)});
+  const side = { videos, start: 0 };
+  await assert.rejects(expect(side).toHaveVideo({ reference: side, duration: ${duration}, native }), ${String(reason)});
   assert.equal(calls, 0);
 });`;
   const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, { config: engineConfig(fake.engine) });
@@ -195,8 +195,8 @@ it.each([
   await new Promise(resolve => setTimeout(resolve, 1500));`)}
   delete process.env.E2E_FFMPEG_PATH;
   ${nativeReview}
-  const side = { videos, startMs: 0 };
-  const compare = durationMs => expect(side).toHaveVideo({ reference: side, durationMs, native });
+  const side = { videos, start: 0 };
+  const compare = duration => expect(side).toHaveVideo({ reference: side, duration, native });
   await assert.rejects(compare(200), /set E2E_FFMPEG_PATH/);
   await assert.rejects(compare(1600), ${String(reason)});
   assert.equal(calls, 0);
@@ -240,9 +240,9 @@ test('review', { video: 'off', timeout: 2500 }, async ({ app, screen }) => {
   await app.open();
   await screen.startRecording();
   await new Promise(resolve => setTimeout(resolve, 300));
-  const side = { videos: await screen.stopRecording(), startMs: 0 };
+  const side = { videos: await screen.stopRecording(), start: 0 };
   const native = { provider, model: 'gpt-6.3-astra', prompt: 'Check movement.', allowUnredactedUpload: true };
-  const pending = expect(side).toHaveVideo({ reference: side, durationMs: 200, native });
+  const pending = expect(side).toHaveVideo({ reference: side, duration: 200, native });
   if (${when === 'not awaited'}) await reviewing.promise;
   else await pending;
 });`,

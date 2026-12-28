@@ -7,8 +7,8 @@ vi.mock('node:child_process', () => ({ execFile: execute }));
 vi.mock('node:fs/promises', () => ({ lstat: stat, stat: executable }));
 vi.mock('@e2e-dev/core/lib/run/recordings', () => ({ recordedVideoInfo: eligible }));
 
-const reference = { videos: [], startMs: 0 };
-const candidate = { videos: [], startMs: 40 };
+const reference = { videos: [], start: 0 };
+const candidate = { videos: [], start: 40 };
 const ffmpeg = path.resolve('trusted tools', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
 const ffprobe = path.resolve('trusted tools', process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
 const clip = Buffer.from('silent clip');
@@ -206,12 +206,12 @@ it('does not expose subprocess diagnostics or accept empty output', async () => 
 });
 
 it.each([0, 160, 201, 200.5, 10_040])('refuses an invalid duration of %d ms without reading a file', async duration => {
-  await expect(preparePair(reference, candidate, duration)).rejects.toThrow('durationMs');
+  await expect(preparePair(reference, candidate, duration)).rejects.toThrow('duration');
   expect(eligible).not.toHaveBeenCalled();
 });
 
 it('rejects a file or clock outside the supported recording bounds', async () => {
-  for (const startMs of [0.5, Number.NaN, -1]) await expect(preparePair({ ...reference, startMs }, candidate, 200)).rejects.toThrow('startMs');
+  for (const start of [0.5, Number.NaN, -1]) await expect(preparePair({ ...reference, start }, candidate, 200)).rejects.toThrow('start');
   eligible.mockReturnValue({ ...left, file: '/video.mp4' });
   await expect(preparePair(reference, candidate, 200)).rejects.toThrow('from an HTTP(S) app');
   eligible.mockReturnValue(left);
@@ -224,7 +224,7 @@ it('rejects a file or clock outside the supported recording bounds', async () =>
 });
 
 it('allows a 120 ms gap and ignores pauses entirely outside the requested window', async () => {
-  const offset = { ...reference, startMs: 200 };
+  const offset = { ...reference, start: 200 };
   const metadata = probe([0, 200, 320, 360, 400, 560]);
   outputs(metadata, metadata, 'native');
   await expect(preparePair(offset, offset, 200)).resolves.toEqual({ bytes: Buffer.from('native'), width: 1600, height: 480 });
