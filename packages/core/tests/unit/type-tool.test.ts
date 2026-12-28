@@ -1,10 +1,3 @@
-/**
- * The `type` and `type_at` grammar tools honor `replace: false` with a target
- * by focusing the target and inserting through the keyboard instead of calling
- * `fill()`, while keeping `fill()` as the default when `replace` is `true` or
- * omitted, and preserving focused-field behavior when `target` is omitted.
- */
-
 import type { ToolSet } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
 import type { z } from 'zod';
@@ -16,7 +9,6 @@ import { TestError } from '../../src/internal/errors.ts';
 
 const CALL_OPTIONS = { toolCallId: 'type-test', messages: [], context: undefined };
 
-/** Builds a minimal `ActionContext` whose typing actions record every call in order. */
 function makeContext(options: {
   readonly verbs?: readonly ExecutorVerb[];
   readonly actions?: Partial<ExecutorActions>;
@@ -36,6 +28,7 @@ function makeContext(options: {
     type: vi.fn(async (target, value) => {
       calls.push(['type', target, value]);
     }),
+    typeParam: unused('typeParam'),
     typeSecret: unused('typeSecret'),
     press: unused('press'),
     select: unused('select'),
@@ -90,12 +83,10 @@ function makeContext(options: {
   return { context, calls };
 }
 
-/** Extracts plain text from a grammar tool result. */
 function textOf(result: unknown): string {
   return typeof result === 'string' ? result : (result as { readonly text: string }).text;
 }
 
-/** Reads the Zod input schema off one tool in a toolset. */
 function schemaOf(tools: ToolSet, name: string): z.ZodType {
   return tools[name]!.inputSchema as z.ZodType;
 }
@@ -143,7 +134,7 @@ describe('grammar type tool replace contract', () => {
     expect(schema.safeParse({ target: 'n772', value: 'ok' }).success).toBe(true);
     const rejected = schema.safeParse({ target: 'n772', value: 'ok', replace: false });
     expect(rejected.success).toBe(false);
-    if (!rejected.success) expect(rejected.error.issues.map((issue) => issue.code)).toEqual(['unrecognized_keys']);
+    expect(rejected.success ? [] : rejected.error.issues.map((issue) => issue.code)).toEqual(['unrecognized_keys']);
   });
 
   it('fails cleanly instead of calling fill() when target + replace: false runs on an engine without tap', async () => {
@@ -204,7 +195,6 @@ describe('grammar type tool replace contract', () => {
     expect(typedThroughKeyboard(inputResult)).toBe(false);
     expect(reportsNoEffect(inputResult)).toBe(true);
 
-    // Remounted non-input addressed by its earlier id still suppresses false no-effect reporting.
     rev = 2;
     screenText = '#n772 textbox "Document"\n#n192 application "Pad"\n#n5 gridcell "Cell" value="abc"';
     await tools['observe']!.execute!({}, CALL_OPTIONS);
