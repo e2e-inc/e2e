@@ -16,19 +16,29 @@ export async function webSocketTransport(url: string, timeoutMs: number): Promis
       reject(new Error(`cannot connect to ${url}`));
     }, { once: true });
   });
+  const closes: (() => void)[] = [];
+  let closed = false;
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    socket.close();
+    for (const handler of closes) handler();
+  };
+  socket.addEventListener('close', close);
   return {
     send: (message) => socket.send(JSON.stringify(message)),
     onMessage: (handler) => socket.addEventListener('message', (event) => {
+      if (closed) return;
       let message: unknown;
       try {
         message = JSON.parse(String(event.data));
       } catch {
-        socket.close();
+        close();
         return;
       }
       handler(message);
     }),
-    onClose: (handler) => socket.addEventListener('close', () => handler()),
-    close: () => socket.close(),
+    onClose: (handler) => void closes.push(handler),
+    close,
   };
 }
