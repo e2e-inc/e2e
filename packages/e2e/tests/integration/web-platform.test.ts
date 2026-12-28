@@ -779,6 +779,53 @@ export default { targets: [{ name: 'scaled', engine: web({ browser: 'chromium', 
     }
   }, 60_000);
 
+  it('masks a frame element inside its frame and an animated element where the capture draws it', async () => {
+    const masked = await runProjectWithConfigFile({
+      'tests/layers.e2e.ts': `import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('layers', async ({ app, screen }) => {
+  await app.open();
+  await screen.evaluate(() => {
+    document.documentElement.style.background = 'rgb(255, 255, 255)';
+    document.body.style.margin = '0';
+    document.body.innerHTML = '<style>@keyframes slide { from { transform: translateX(130px); } to { transform: translateX(260px); } }</style>'
+      + '<section data-testid="widget" style="position: relative; width: 240px; height: 100px"><iframe srcdoc="<body style=&quot;margin: 0&quot;><div id=&quot;feed&quot; style=&quot;height: 100px; background: rgb(0, 0, 255)&quot;></div></body>" style="display: block; width: 240px; height: 100px; border: 0"></iframe>'
+      + '<span style="position: absolute; top: 10px; left: 10px; width: 60px; height: 25px; background: rgb(255, 0, 0)"></span></section>'
+      + '<div id="ticker" style="position: absolute; top: 150px; left: 0; width: 90px; height: 25px; background: rgb(0, 0, 255); animation: slide 60s linear infinite"></div>';
+  });
+  const options = { maskColor: '#00ff00' };
+  await expect(screen.getByTestId('widget')).toHaveScreenshot('frame', { ...options, mask: [screen.frameLocator('iframe').locator('#feed')] });
+  await expect(screen).toHaveScreenshot('ticker', { ...options, mask: [screen.locator('#ticker')], clip: { x: 0, y: 150, width: 400, height: 25 } });
+});`,
+    }, {
+      appUrl: app.url,
+      configSource: `import { web } from '@e2e-dev/web';
+export default { targets: [{ name: 'chromium', engine: web({ browser: 'chromium', app: { url: process.env.APP_URL } }) }] };`,
+      runOptions: { updateSnapshots: true },
+    });
+    try {
+      const result = resultByTitle(masked.outcome, 'layers');
+      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+      const colors = (name: string) => {
+        const file = path.join(masked.project.dir, 'tests', 'layers.e2e.ts-snapshots', `${name}-chromium-${process.platform}.png`);
+        const { width, height, data } = decodeSync(readFileSync(file), { formats: ['png'] });
+        const count: Record<string, number> = {};
+        let green: number | undefined;
+        for (let index = 0; index < width * height; index += 1) {
+          const color = [data[index * 4], data[index * 4 + 1], data[index * 4 + 2]].join();
+          count[color] = (count[color] ?? 0) + 1;
+          if (color === '0,255,0') green ??= index % width;
+        }
+        return { size: [width, height], count, green };
+      };
+      expect(colors('frame')).toEqual({ size: [240, 100], count: { '0,255,0': 240 * 100 - 60 * 25, '255,0,0': 60 * 25 }, green: 0 });
+      expect(colors('ticker')).toEqual({ size: [400, 25], count: { '0,255,0': 90 * 25, '255,255,255': 310 * 25 }, green: 0 });
+    } finally {
+      masked.project.cleanup();
+    }
+  }, 60_000);
+
   it('scrolls a locator screenshot into view again once later content pushes it out of the viewport', async () => {
     const pushed = await runProjectWithConfigFile({
       'tests/pushed.e2e.ts': `import { test } from '@e2e-dev/web';

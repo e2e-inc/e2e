@@ -1,5 +1,5 @@
 import { CallBudget, callAborted, ConfigurationError, EngineError, raceAbort, TestError, withTimeout, type EngineCall, type EngineScreenshotOptions, type ObservationPixels, type ScreenshotScale } from '@e2e-dev/core/engine';
-import { CLOSED_SHADOW_ROOTS_KEY, placeMasks, removeMasks, SECURE_FIELD_SELECTOR, type MaskState } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, placeMasks, REGISTRY_KEY, removeMasks, SECURE_FIELD_SELECTOR, type MaskState } from '@e2e-dev/dom';
 import type { Session } from './cdp/connection.ts';
 import { translateCdpError } from './errors.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
@@ -110,10 +110,12 @@ const WATCH = `async function (selector) {
   return true;
 }`;
 
-const PLACE = `async function (selector) {
+const PLACE = `async function (selector, ids, color) {
   if (!(await (${PARSED})())) return undefined;
   const tracked = Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}) in globalThis;
-  const masks = (${placeMasks.toString()})(selector);
+  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
+  const extra = ids === null ? undefined : { color, elements: ids.flatMap((id) => { const element = registry?.get(id)?.deref(); return element === undefined ? [] : [element]; }) };
+  const masks = (${placeMasks.toString()})(selector, extra);
   globalThis[Symbol.for(${JSON.stringify(VIEWPORT_WATCH_KEY)})]?.cover(masks.count);
   const viewport = { width: innerWidth, height: innerHeight, x: scrollX, y: scrollY, ratio: devicePixelRatio };
   return { ...masks, tracked, viewport };
@@ -259,14 +261,14 @@ function inFrame<T>(page: CdpPage, frameId: string, world: 'engine' | 'isolated'
   });
 }
 
-async function placeInFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget): Promise<FrameMasks | undefined> {
+async function placeInFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget, extra: FrameExtra | undefined): Promise<FrameMasks | undefined> {
   const step = <T>(world: 'engine' | 'isolated', source: string, args: readonly unknown[]): Promise<T | undefined> => {
     if (budget.call.signal.aborted) return Promise.reject(callAborted(budget.call.signal, 'screenshot masks'));
     if (!budget.live()) return Promise.reject(busy());
     return inFrame<T>(page, frameId, world, source, args, budget.deadline.remaining(), budget.call.signal);
   };
   if (watch && await step<boolean>('isolated', WATCH, [SECURE_FIELD_SELECTOR]) !== true) return undefined;
-  const own = await step<FrameMasks>('engine', PLACE, [selector]);
+  const own = await step<FrameMasks>('engine', PLACE, [selector, extra?.ids ?? null, extra?.color ?? null]);
   if (page.isolatedEngine || own === undefined) return own;
   const guard = await step<FrameMasks>('isolated', GUARD, [SECURE_FIELD_SELECTOR, own.count]);
   return guard === undefined ? undefined : { ...own, ...(guard.viewport === undefined ? {} : { viewport: guard.viewport }), guard };
@@ -301,15 +303,37 @@ async function removeFromFrame(page: CdpPage, frameId: string, selector: string,
   return { ...own, ...(guard.disturbed === undefined ? {} : { disturbed: guard.disturbed }), guard };
 }
 
+export interface LocatorMasks {
+  readonly color: string;
+  readonly homes: readonly { readonly frameId: string; readonly registryId: string }[];
+}
+
+interface FrameExtra {
+  readonly ids: readonly string[];
+  readonly color: string;
+}
+
+function extraByFrame(masks: LocatorMasks | undefined): ReadonlyMap<string, FrameExtra> {
+  const byFrame = new Map<string, { readonly ids: string[]; readonly color: string }>();
+  if (masks === undefined) return byFrame;
+  for (const { frameId, registryId } of masks.homes) {
+    const listed = byFrame.get(frameId);
+    if (listed === undefined) byFrame.set(frameId, { ids: [registryId], color: masks.color });
+    else listed.ids.push(registryId);
+  }
+  return byFrame;
+}
+
 function maskSelector(extra: readonly string[]): string {
   return [SECURE_FIELD_SELECTOR, ...extra].join(', ');
 }
 
-function placementFailure(placed: readonly (FrameMasks | undefined)[], main: FrameMasks | undefined): string | undefined {
+function placementFailure(placed: readonly (FrameMasks | undefined)[], main: FrameMasks | undefined, extras: readonly (FrameExtra | undefined)[]): string | undefined {
   if (main?.viewport === undefined) return 'the main document could not be masked, so the screenshot is withheld';
   if (placed.some((masks) => masks === undefined)) return 'a frame on the page could not be masked, so the screenshot is withheld';
   if (placed.some((masks) => masks?.tracked !== true)) return 'a document on the page keeps no record of its closed shadow roots, so no mask is known to reach a secure field inside one, and the screenshot is withheld';
   if (placed.some((masks) => masks?.placed !== true || masks.guard?.placed === false)) return 'a mask did not cover the secure field it was placed over, so the screenshot is withheld';
+  if (placed.some((masks, index) => (masks?.extra ?? 0) !== (extras[index]?.ids.length ?? 0))) return 'an element to mask left the page before its mask was drawn, so the screenshot is withheld';
   return undefined;
 }
 
@@ -353,7 +377,7 @@ async function settleFonts(page: CdpPage, budget: CallBudget, wholeTimeout: bool
   await withTimeout(raceAbort(ready, budget.call.signal, 'screenshot fonts'), timeoutMs, busy).catch(() => undefined);
 }
 
-async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | 'device', selector: string, budget: CallBudget, wholeFontWait: boolean): Promise<MaskedCapture> {
+async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | 'device', selector: string, budget: CallBudget, wholeFontWait: boolean, locatorMasks?: LocatorMasks): Promise<MaskedCapture> {
   const generation = page.generation;
   await settleFonts(page, budget, wholeFontWait);
   budget.check();
@@ -364,13 +388,18 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
     return { masked: 0, withheld: 'a frame on the page could not be masked, so the screenshot is withheld' };
   }
   const frames = all.filter((frame) => frame.mainWorldId !== undefined).map((frame) => frame.frameId);
+  const extra = extraByFrame(locatorMasks);
+  if ([...extra.keys()].some((frameId) => !frames.includes(frameId))) {
+    return { masked: 0, withheld: 'an element to mask is in a frame that could not be masked, so the screenshot is withheld' };
+  }
+  const extras = frames.map((frameId) => extra.get(frameId));
   const watch = region.fullPage;
-  const placing = await Promise.allSettled(frames.map((frameId) => placeInFrame(page, frameId, selector, watch, budget)));
+  const placing = await Promise.allSettled(frames.map((frameId, index) => placeInFrame(page, frameId, selector, watch, budget, extras[index])));
   const placed = placing.map((result) => (result.status === 'fulfilled' ? result.value : undefined));
   const unplaced = placing.find((result) => result.status === 'rejected');
   const masked = placed.reduce((sum, masks) => sum + Math.max(masks?.count ?? 0, masks?.guard?.count ?? 0), 0);
   const main = placed[frames.indexOf(page.mainFrame)];
-  let refused = placementFailure(placed, main);
+  let refused = placementFailure(placed, main, extras);
   let shot: Shot | undefined;
   let after: (FrameMasks | undefined)[] = [];
   let removeError: unknown;
@@ -467,11 +496,12 @@ export function capturePixels(
     fullPage = false,
     scale = 'css',
     deviceScaleFactor,
-  }: { readonly fullPage?: boolean; readonly scale?: ScreenshotScale; readonly deviceScaleFactor?: number | undefined } = {},
+    masks,
+  }: { readonly fullPage?: boolean; readonly scale?: ScreenshotScale; readonly deviceScaleFactor?: number | undefined; readonly masks?: LocatorMasks | undefined } = {},
 ): Promise<PixelCapture> {
   const budget = new CallBudget({ ...call, timeoutMs: Math.max(1, Math.min(call.timeoutMs, PIXEL_CAPTURE_TIMEOUT_MS)) }, 'observation screenshot', translateCdpError);
   return budget.run(async () => {
-    const capture = await inTurn(page, budget, () => captureUnderMasks(page, { fullPage }, scale, SECURE_FIELD_SELECTOR, budget, false));
+    const capture = await inTurn(page, budget, () => captureUnderMasks(page, { fullPage }, scale, SECURE_FIELD_SELECTOR, budget, false, masks));
     if ('withheld' in capture) throw new ConfigurationError('POLICY_DENIED', capture.withheld);
     return {
       pixels: {

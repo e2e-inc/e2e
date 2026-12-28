@@ -259,6 +259,12 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
    * elements.
    */
   readonly domClasses?: boolean;
+  /**
+   * `observe` honors `EngineObserveOptions.masks`: `toHaveScreenshot()`
+   * hands it the `mask` locators to cover in the page, and does not paint
+   * their boxes over the image itself.
+   */
+  readonly masksInPage?: boolean;
 
   /** Screenshots and videos. */
   readonly artifacts?: EngineArtifacts;
@@ -601,6 +607,15 @@ export interface EngineObserveOptions {
    * still normalizes `toHaveScreenshot` to CSS pixels when `'css'` is requested.
    */
   readonly scale?: ScreenshotScale;
+  /**
+   * With `pixels`, on an engine that declares `masksInPage`: cover every
+   * match of these locators with a box of `color` (`#rrggbb`), drawn inside
+   * the match's own document at the box the image shows it in, while the
+   * capture holds the page still. Content the page draws above that
+   * document, such as a parent page's element over a frame, stays visible.
+   * Return no pixels when a match could not be covered.
+   */
+  readonly masks?: { readonly locators: readonly LocatorExpression[]; readonly color: string };
 }
 
 /**

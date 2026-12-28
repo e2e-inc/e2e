@@ -90,15 +90,17 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   const { pixels } = observation;
   if (pixels === undefined) return { missing: 'the engine returned no screenshot' };
   const masked: ImageBox[] = [];
-  for (const mask of request.masks) {
-    const hiddenKeepBox = engine.session.domClasses && !inNestedDocument(mask);
-    for (const node of await engine.readAllNow(mask, reads)) {
-      if (node.rect !== undefined && (hiddenKeepBox || isNodeVisible(node))) masked.push(node.rect);
+  if (!masksInPage(context, request)) {
+    for (const mask of request.masks) {
+      const hiddenKeepBox = engine.session.domClasses && !inNestedDocument(mask);
+      for (const node of await engine.readAllNow(mask, reads)) {
+        if (node.rect !== undefined && (hiddenKeepBox || isNodeVisible(node))) masked.push(node.rect);
+      }
     }
   }
   const pixelScale = pixels.scale > 0 ? pixels.scale : 1;
   const native = request.scale === 'device' || pixelScale === 1;
-  if (native && cut.keep === undefined && request.masks.length === 0 && request.maskRegions.length === 0) {
+  if (native && cut.keep === undefined && masked.length === 0 && request.maskRegions.length === 0) {
     return { image: rawPngImage(pixels.data) };
   }
   const boxScale = request.scale === 'device' ? pixelScale : 1;
@@ -188,6 +190,14 @@ function regionCut(api: string, { fullPage, clip }: ScreenshotRegion): Cut {
   };
 }
 
+function masksInPage(context: ScreenContext, request: CaptureRequest): boolean {
+  return request.masks.length > 0 && context.engine.session.masksInPage;
+}
+
+function hexColor(color: readonly [number, number, number]): string {
+  return `#${color.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
+}
+
 function observePixels(context: ScreenContext, request: CaptureRequest, reads: ReadWindow, fullPage: boolean) {
   const { engine } = context;
   return reads.read((timeoutMs) => engine.session.observe(engine.readOperation(timeoutMs), {
@@ -195,6 +205,7 @@ function observePixels(context: ScreenContext, request: CaptureRequest, reads: R
     comparable: true,
     ...(fullPage ? { fullPage: true } : {}),
     ...(request.scale === 'device' ? { scale: 'device' as const } : {}),
+    ...(masksInPage(context, request) ? { masks: { locators: request.masks, color: hexColor(request.maskColor) } } : {}),
   }));
 }
 

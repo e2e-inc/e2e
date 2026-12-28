@@ -32,7 +32,7 @@ import { scaledChild, withFrameBox, withoutBoxes, type FrameRead } from '../fram
 import { RefIds } from '../refs.ts';
 import { invalidState } from '../support.ts';
 import { measureViewportIntersection as measureInPage } from '../viewport-measure.ts';
-import { capturePixels } from './capture.ts';
+import { capturePixels, type LocatorMasks, type PixelCapture } from './capture.ts';
 import { isDisconnectedError, isNavigationRaceError, isStaleProtocolError, stale } from './errors.ts';
 import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
 import { newObjectGroup, type CdpFrame, type CdpPage } from './page.ts';
@@ -972,7 +972,9 @@ export async function readThroughNavigation<T>(page: CdpPage, deadline: number, 
   }
 }
 
-export async function observePage(page: CdpPage, registry: CdpRefRegistry, settings: ReadSettings, options: EngineObserveOptions | undefined, call: EngineCall): Promise<EngineSnapshot> {
+export type FindMasks = (deadline: number) => Promise<LocatorMasks>;
+
+export async function observePage(page: CdpPage, registry: CdpRefRegistry, settings: ReadSettings, options: EngineObserveOptions | undefined, call: EngineCall, findMasks?: FindMasks): Promise<EngineSnapshot> {
   const deadline = Date.now() + call.timeoutMs;
   const settle = Math.min(deadline, Date.now() + SETTLE_TIMEOUT_MS) - Date.now();
   await page.waitForLoadState('domcontentloaded', Math.max(1, settle), call.signal).catch(() => undefined);
@@ -984,9 +986,12 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
     ...(options?.scale === undefined ? {} : { scale: options.scale }),
     ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
   };
-  const pixels = options?.pixels === true
-    ? capturePixels(page, { ...call, timeoutMs: Math.max(1, semanticDeadline - Date.now()) }, pixelOptions).catch(() => undefined)
-    : Promise.resolve(undefined);
+  const shoot = async (until: number): Promise<PixelCapture | undefined> => {
+    const masks = findMasks === undefined ? undefined : await findMasks(until);
+    return capturePixels(page, { ...call, timeoutMs: Math.max(1, until - Date.now()) }, { ...pixelOptions, masks }).catch(() => undefined);
+  };
+  const pixels = options?.pixels === true ? shoot(semanticDeadline) : Promise.resolve(undefined);
+  pixels.catch(() => undefined);
   let snapshot: EngineSnapshot;
   try {
     let firstAttempt = true;
@@ -999,9 +1004,7 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
       firstAttempt = false;
       if (shouldRetryShot) {
         const left = deadline - Date.now();
-        captured = left < MIN_PIXEL_RETRY_MS || page.generation !== generation
-          ? undefined
-          : await capturePixels(page, { ...call, timeoutMs: left }, pixelOptions).catch(() => undefined);
+        captured = left < MIN_PIXEL_RETRY_MS || page.generation !== generation ? undefined : await shoot(deadline);
         if (captured?.generation !== generation) captured = undefined;
       }
       return { walked: read, shot: captured };
@@ -1018,7 +1021,7 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
   } catch (cause) {
     if (options?.pixelFallback !== true || !(cause instanceof EngineError) || cause.code !== 'OPERATION_TIMEOUT') throw cause;
     await pixels;
-    const shot = await capturePixels(page, { ...call, timeoutMs: Math.max(1, deadline - Date.now()) }, pixelOptions).catch(() => undefined);
+    const shot = await shoot(deadline);
     if (shot === undefined || !shot.maskingProven) throw cause;
     registry.publish(capture, new Map(), true);
     snapshot = {

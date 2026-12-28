@@ -72,7 +72,7 @@ import type { Session } from './cdp/connection.ts';
 import { CdpDownloadManager, downloadCancelSignal } from './downloads.ts';
 import { isDisconnectedError, isNavigationRaceError, isTabClosedError, translateCdpError, translateReadError } from './errors.ts';
 import type { LaunchedChromium } from './launch.ts';
-import { locate } from './locate.ts';
+import { locate, locateMasks } from './locate.ts';
 import { CdpNetworkManager } from './network.ts';
 import { CdpPage, clockScript, NavigationError, userAgentOverride, type ChildSessionInfo } from './page.ts';
 import { chromiumScreenHooks } from './page-members.ts';
@@ -280,6 +280,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
   readonly domClasses = true;
+  readonly masksInPage = true;
   readonly logs = true;
   readonly errors = true;
   readonly keyboard: EngineKeyboard = {
@@ -1797,7 +1798,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   observe(options: EngineObserveOptions, operation: EngineCall): Promise<EngineSnapshot> {
     return this.guard(operation, 'observe', (current) => this.readingTab(current, (tab) => tab.observeInTurn(current, async (turn) => {
-      const snapshot = await observePage(tab.page, tab.refs, this.readSettings(), options, turn);
+      const { masks } = options;
+      const findMasks = options.pixels !== true || masks === undefined
+        ? undefined
+        : (deadline: number) => locateMasks(tab.page, masks.locators, masks.color, { registry: tab.refs, settings: this.readSettings(), deadline, signal: turn.signal });
+      const snapshot = await observePage(tab.page, tab.refs, this.readSettings(), options, turn, findMasks);
       if (turn.signal.aborted) throw callAborted(turn.signal, 'observe');
       tab.observed();
       return this.withScreens(snapshot, tab.tab);

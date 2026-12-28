@@ -5,6 +5,14 @@ export interface MaskState {
   readonly boxes: string;
   /** Whether the masks were in place, whole, on top, and over every element: false once their document is gone, or the page took one away. */
   readonly placed: boolean;
+  /** How many of the extra elements were covered, each still in this document. */
+  readonly extra?: number;
+}
+
+/** Elements to cover beside the ones `selector` matches, in their own color, left out of `count` and `boxes`. */
+export interface ExtraMasks {
+  readonly elements: readonly Element[];
+  readonly color: string;
 }
 
 /**
@@ -14,9 +22,11 @@ export interface MaskState {
  * delay, drawn without the animation, so a field an animation
  * moves stays under the box measured for it. A scroll-driven one keeps the
  * progress its scroller gives it. Removing the masks lets an endless one go on
- * from where it was, still under the page's `animation-play-state`.
+ * from where it was, still under the page's `animation-play-state`. Each of
+ * `extra`'s elements still in this document is covered in its color too,
+ * measured the same way.
  */
-export function placeMasks(selector: string): MaskState {
+export function placeMasks(selector: string, extra?: ExtraMasks): MaskState {
   const earlier = (globalThis as { e2eRemoveMasks?: () => boolean }).e2eRemoveMasks;
   if (typeof earlier === 'function') earlier();
   const elements: Element[] = [];
@@ -117,7 +127,9 @@ export function placeMasks(selector: string): MaskState {
     }
 
     const important = (declarations: readonly string[]): string => declarations.map((declaration) => `${declaration} !important;`).join(' ');
-    const popover = elements.length > 0 && typeof layer.showPopover === 'function';
+    const extras = (extra?.elements ?? []).filter((element) => element.isConnected && element.ownerDocument === document);
+    const covers = elements.length > 0 || extras.length > 0;
+    const popover = covers && typeof layer.showPopover === 'function';
     if (popover) {
       layer.popover = 'manual';
       layer.setAttribute('data-e2e-mask', '');
@@ -143,7 +155,7 @@ export function placeMasks(selector: string): MaskState {
     let covered = true;
     if (popover) {
       layer.showPopover();
-    } else if (elements.length > 0) {
+    } else if (covers) {
       try {
         covered = document.querySelector('dialog:modal, :fullscreen') === null;
       } catch {
@@ -152,15 +164,18 @@ export function placeMasks(selector: string): MaskState {
     }
     const zoom = (layer as { readonly currentCSSZoom?: number }).currentCSSZoom ?? 1;
     const boxes: string[] = [];
-    for (const element of elements) {
+    const cover = (element: Element, color: string): string => {
       const { x, y, width, height } = rawRect.call(element);
-      boxes.push([x, y, width, height].map(Math.round).join(','));
       const box = document.createElement('div');
-      box.style.cssText = important(['all: initial', 'display: block', 'position: fixed', `left: ${x / zoom}px`, `top: ${y / zoom}px`, `width: ${width / zoom}px`, `height: ${height / zoom}px`, 'background: #000000', 'opacity: 1', 'visibility: visible']);
+      box.style.cssText = important(['all: initial', 'display: block', 'position: fixed', `left: ${x / zoom}px`, `top: ${y / zoom}px`, `width: ${width / zoom}px`, `height: ${height / zoom}px`, `background: ${color}`, 'opacity: 1', 'visibility: visible']);
       layer.append(box);
       const drawn = box.getBoundingClientRect();
       covered &&= drawn.left <= x + 1 && drawn.top <= y + 1 && drawn.right >= x + width - 1 && drawn.bottom >= y + height - 1;
-    }
+      return [x, y, width, height].map(Math.round).join(',');
+    };
+    for (const element of elements) boxes.push(cover(element, '#000000'));
+    const color = extra !== undefined && /^#[0-9a-f]{6}$/i.test(extra.color) ? extra.color : '#000000';
+    for (const element of extras) cover(element, color);
     const painted = layer.outerHTML;
     Reflect.set(globalThis, 'e2eRemoveMasks', (measure?: () => void): boolean => {
       const whole = layer.parentNode === document.documentElement && (!popover || layer.matches(':popover-open')) && layer.outerHTML === painted;
@@ -168,7 +183,7 @@ export function placeMasks(selector: string): MaskState {
       undo(measure);
       return whole;
     });
-    return { count: elements.length, boxes: boxes.join(';'), placed: covered };
+    return { count: elements.length, boxes: boxes.join(';'), placed: covered, ...(extra === undefined ? {} : { extra: extras.length }) };
   } catch (cause) {
     undo();
     throw cause;

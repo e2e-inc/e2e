@@ -12,6 +12,7 @@ import {
 import type { AllCandidateFilter } from '@e2e-dev/dom';
 import { REGISTRY_KEY } from '@e2e-dev/dom';
 import { frameProbe } from '../frame-probe.ts';
+import type { LocatorMasks } from './capture.ts';
 import { stale, unsupported } from './errors.ts';
 import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
 import type { CdpPage } from './page.ts';
@@ -1152,6 +1153,21 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
     return { nodes, screen };
   };
   return readThroughNavigation(page, deadline, signal, () => attempt([]));
+}
+
+export async function locateMasks(page: CdpPage, locators: readonly LocatorExpression[], color: string, options: Omit<LocateOptions, 'store'>): Promise<LocatorMasks> {
+  const homes: { readonly frameId: string; readonly registryId: string }[] = [];
+  for (const expression of locators) {
+    const { homes: found = [] } = await locate(page, expression, { ...options, store: false }).catch((cause: unknown): Located => {
+      if (cause instanceof EngineError && cause.code === 'FRAME_NOT_FOUND' && cause.retryable) return { nodes: [] };
+      throw cause;
+    });
+    for (const home of found) {
+      if (home === undefined) throw stale('a mask matched a node that is no longer in the page');
+      homes.push({ frameId: home.frameId, registryId: home.registryId });
+    }
+  }
+  return { color, homes };
 }
 
 async function validateSelectors(page: CdpPage, settings: ReadSettings, registry: CdpRefRegistry, steps: readonly WalkStep[]): Promise<void> {
