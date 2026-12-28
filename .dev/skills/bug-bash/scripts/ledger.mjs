@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, join, relative, resolve, sep } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const fields = ['area', 'repo', 'engine', 'title', 'severity', 'proof', 'steps', 'expected', 'actual', 'source', 'repro', 'evidence'];
 const host = `${process.platform}-${process.arch}`;
+const privateText = /\/Users\/|\/home\/[^/\s]+\/|bearer\s+[\w.-]{12,}|-----BEGIN .*PRIVATE KEY|\beyJ[\w-]{15,}\.|\bsk-[\w-]{20,}/imu;
 const usage = `Usage: node .dev/skills/bug-bash/scripts/ledger.mjs <command>
   start [--count N] [--duration 45s|30m|1h] [--until TEXT] [--workers N] [--scope NAME]
   status RUN
@@ -116,7 +117,7 @@ function candidates(run) {
       if (!line.trim()) return;
       const ref = `${file.slice(0, -'.jsonl'.length)}:${index + 1}`;
       try {
-        rows.push({ ref, ...JSON.parse(line) });
+        rows.push({ ...JSON.parse(line), ref });
       } catch {
         rows.push({ ref, invalid: 'Not valid JSON' });
       }
@@ -130,9 +131,9 @@ function pending(run, state) {
 }
 
 function sourceIn(dir, file, line) {
-  const tracked = new Set(git('-C', dir, 'ls-files', '-z').split('\0'));
-  check(tracked.has(file) && realpathSync(join(dir, file)).startsWith(realpathSync(dir) + sep), `Use a file tracked in ${basename(dir)} and a line number`);
-  const content = readFileSync(join(dir, file), 'utf8');
+  const committed = new Set(git('-C', dir, 'ls-tree', '-r', '-z', '--name-only', 'HEAD').split('\0'));
+  check(committed.has(file), `Use a file committed in ${basename(dir)} and a line number`);
+  const content = execFileSync('git', ['-C', dir, 'show', `HEAD:${file}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const lineCount = content.split(/\r\n?|\n/u).length - Number(/[\r\n]$/u.test(content));
   check(Number(line) > 0 && Number(line) <= lineCount, 'Bad source line');
 }
@@ -167,7 +168,6 @@ function review(row, run, state) {
   const source = /^(.+):(\d+)$/u.exec(item.source);
   check(source, 'Use file:line for source');
   sourceIn(item.repo === 'e2e' ? process.cwd() : browserCheckout(run, state, item.engine.split(',')), source[1], source[2]);
-  const privateText = /\/Users\/|\/home\/[^/\s]+\/|bearer\s+[\w.-]{12,}|-----BEGIN .*PRIVATE KEY|\beyJ[\w-]{15,}\.|\bsk-[\w-]{20,}/imu;
   check(!Object.values(item).some((value) => privateText.test(String(value))), 'Remove private paths or credentials before accepting');
   if (row.ref !== undefined) {
     check(typeof row.ref === 'string' && /^[a-z][a-z0-9-]*:[1-9]\d*$/u.test(row.ref), 'Use the ref that pending printed');
@@ -186,9 +186,12 @@ function accept(run, state, input) {
   const known = new Set(candidates(run).map((row) => row.ref));
   const titles = new Map(state.findings.map((item) => [titleKey(item), item.id]));
   const items = readJsonLines(input).map((row) => review(row, run, state));
+  const batch = new Set();
   for (const item of items) {
-    check(item.ref === undefined || known.has(item.ref), `Unknown ref ${item.ref}`);
-    check(item.ref === undefined || !Object.hasOwn(state.reviewed, item.ref), `Already reviewed ${item.ref}`);
+    if (item.ref === undefined) continue;
+    check(known.has(item.ref), `Unknown ref ${item.ref}`);
+    check(!Object.hasOwn(state.reviewed, item.ref) && !batch.has(item.ref), `Already reviewed ${item.ref}`);
+    batch.add(item.ref);
   }
   const added = [];
   const duplicates = [];
@@ -245,7 +248,8 @@ function exportResults(run, state) {
   const list = (heading, items, note) => {
     if (items.length === 0) return;
     summary.push(`## ${heading}`, '');
-    for (const row of items) summary.push(`- \`${row.ref}\` ${row.title ?? row.invalid ?? 'untitled'}${note(row)}`);
+    const redact = (text) => String(text).replace(new RegExp(privateText.source, 'gimu'), '[redacted]');
+    for (const row of items) summary.push(`- \`${row.ref}\` ${redact(row.title ?? row.invalid ?? 'untitled')}${redact(note(row))}`);
     summary.push('');
   };
   list('Rejected candidates', rejected, (row) => `: ${state.reviewed[row.ref].reason}`);
