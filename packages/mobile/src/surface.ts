@@ -1234,11 +1234,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private async openReadable(app: string, options: StartAppOptions, signal: AbortSignal, budget?: InputBudget): Promise<void> {
+    const mayHaveCrashed = options.relaunch !== true && this.options.platform === 'android' && (await this.isAway(app, signal));
     await this.startApp(app, options, signal);
     const opened = await this.ensureReadable(app, signal, budget);
-    if (options.relaunch === true || this.options.platform !== 'android' || !showsCrashDialog(opened.nodes ?? [])) return;
+    if (!mayHaveCrashed || !showsCrashDialog(opened.nodes ?? [])) return;
     await this.startApp(app, { ...options, relaunch: true }, signal);
     await this.ensureReadable(app, signal, budget);
+  }
+
+  private async isAway(app: string, signal: AbortSignal): Promise<boolean> {
+    const front = await this.command('foreground app', (client) => client.command.appState({}), signal).catch((cause: unknown) => {
+      if (signal.aborted) throw cause;
+      return undefined;
+    });
+    return front !== undefined && 'package' in front && front.package !== (this.handle?.launched.get(app) ?? app);
   }
 
   private async lifecycle<T>(signal: AbortSignal, work: () => Promise<T>, beforeOpen = false): Promise<T> {

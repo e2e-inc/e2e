@@ -589,14 +589,17 @@ describe('context apps and settings', () => {
   });
 
   it.each([
-    ['restarts an Android app that stays behind its crash dialog', ['aerr_app_info', 'aerr_close'], [undefined, true]],
-    ['leaves an Android app that may still answer as it is', ['aerr_close', 'aerr_wait'], [undefined]],
-  ])('%s', async (_name, buttons, relaunches) => {
+    ['restarts an Android app that stays behind its crash dialog', 'com.android.launcher', ['aerr_app_info', 'aerr_close'], [undefined, true]],
+    ['leaves an Android app that may still answer as it is', 'com.android.launcher', ['aerr_close', 'aerr_wait'], [undefined]],
+    ['leaves an Android app in front as it is behind the crash dialog of another app', ANDROID_APP_PACKAGE, ['aerr_app_info', 'aerr_close'], [undefined]],
+  ])('%s', async (_name, inFront, buttons, relaunches) => {
     const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE, launchArguments: { deviceId: 'default' } });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: ANDROID_APP_PACKAGE, appBundleId: ANDROID_APP_PACKAGE, identifiers: {} }));
     await h.start();
     const handle = await h.open();
     await handle.openApp!(undefined, operation());
     const before = h.fake.calls.length;
+    h.fake.respond('command.appState', () => ({ platform: 'android', package: inFront, activity: '.Main' }));
     h.fake.respond('capture.snapshot', () => {
       const restarted = h.fake.calls.slice(before).some((call) => call.method === 'apps.open' && (call.args as { relaunch?: boolean }).relaunch === true);
       return restarted ? SETTINGS_SNAPSHOT : { nodes: buttons.map((id, position) => ({ ref: `@e${position + 1}`, type: 'android.widget.Button', label: id, identifier: `android:id/${id}` })) };
