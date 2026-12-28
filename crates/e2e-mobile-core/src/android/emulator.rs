@@ -133,7 +133,9 @@ fn boot_on(server: &Server, avd: &str, port: u16, options: &[&str], call: &Call)
             .with_hint("install the Android emulator, and set ANDROID_HOME to the SDK that has it")
     })?;
     let serial = format!("emulator-{port}");
-    let booted = wait_until_booted(server, &serial, Some((&mut child, &log)), call).and_then(|info| {
+    let booted = wait_until_booted(server, &serial, Some((&mut child, &log)), call);
+    let came_up = booted.is_ok();
+    let booted = booted.and_then(|info| {
         // The boot worked, and an app that is opened on a lock screen fails with a reason of its own.
         let unlocking = call.capped(LOCK_LEAVES);
         let _ = server.device(&serial, &unlocking).and_then(|device| leave_lock_screen(&device, &unlocking));
@@ -142,7 +144,7 @@ fn boot_on(server: &Server, avd: &str, port: u16, options: &[&str], call: &Call)
     });
     match booted {
         Ok(_) => drop(reap(child)),
-        Err(_) => end(&mut child, avd, port, call),
+        Err(_) => end(&mut child, avd, port, came_up, call),
     }
     let _ = std::fs::remove_file(&log);
     booted
@@ -200,10 +202,10 @@ fn ended(child: &mut Child) -> Option<ExitStatus> {
     child.try_wait().ok().flatten().filter(|status| !(cfg!(windows) && status.success()))
 }
 
-fn end(child: &mut Child, avd: &str, port: u16, call: &Call) {
-    // On Windows ending the child leaves the emulator, which its console ends. Once the child is gone, nothing tells
-    // whether the emulator on the port is the one it started.
-    if cfg!(windows) && matches!(child.try_wait(), Ok(None)) {
+fn end(child: &mut Child, avd: &str, port: u16, came_up: bool, call: &Call) {
+    // On Windows ending the child leaves the emulator, which its console ends. Once the child is gone, only a boot that
+    // came up tells that the emulator on the port is the one it started.
+    if cfg!(windows) && (came_up || matches!(child.try_wait(), Ok(None))) {
         let ending = call.cleanup(Duration::from_secs(2));
         let _ = Console::open(port, &ending).and_then(|mut console| if console.avd(&ending)? == avd { console.kill(&ending) } else { Ok(()) });
     }
