@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
-import { mobileTools } from '../../src/tools.ts';
 import { createFakeDriver } from '../helpers/fake-driver.ts';
 import { SETTINGS_ID } from '../helpers/screens.ts';
 
@@ -41,7 +40,7 @@ it('offers pixel verbs after a secret fill', async () => {
     const outcome = await run({ cwd: project, quiet: true, env: {}, rawConfig: {
       tests: '*.e2e.ts', targets: [{ name: 'ios', engine }], cache: 'off',
       credentials: { audit: { username: 'audit', password: () => 'synthetic-device-secret' } },
-      agents: { default: { tools: mobileTools(engine), model } },
+      agents: { default: { model } },
     } });
     expect(outcome.status).toBe('passed');
     expect(offered).toContain('open_app');

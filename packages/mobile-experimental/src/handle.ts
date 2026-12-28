@@ -39,7 +39,10 @@ async function operate<T>(
   }
 }
 
-export function sessionHandle(held: RevocableHandle<NativeMobileSurface>): MobileHandle {
+export type AgentTools = (active: () => NativeMobileSurface) => NonNullable<MobileExtension['agentTools']>;
+
+export function sessionHandle(held: RevocableHandle<NativeMobileSurface>, tools: AgentTools): MobileHandle {
+  const agentTools = tools(() => held.value);
   const handle: MobileHandle = {
     observe: (options, call) => operate(held, 'observe', call, (surface, budget) => surface.observe(call, options, budget)),
     locate: (expression, call) => operate(held, 'locate', call, (surface, budget) => surface.locate(expression, call, budget)),
@@ -86,6 +89,7 @@ export function sessionHandle(held: RevocableHandle<NativeMobileSurface>): Mobil
       return {
         context: contextMembers(held, step),
         metadata: deviceMetadata(held),
+        agentTools,
         app: {
           install: step(
             { name: 'app.install', label: (appPath?: string) => appPath ?? held.current?.appPath ?? 'appPath' },

@@ -22,6 +22,7 @@ export interface FakeDriver {
   respond(method: DriverMethod, responder: Responder): void;
   holdElsewhere(...ids: readonly string[]): void;
   list(...devices: readonly (string | Partial<DeviceInfo>)[]): void;
+  readonly hinged: Set<string>;
   methods(from?: number): DriverMethod[];
   steps(from?: number): DriverMethod[];
   sent(from?: number): unknown[][];
@@ -68,6 +69,7 @@ function described({ method, args }: RecordedCall): unknown[] {
 export function createFakeDriver(platform: MobilePlatform = 'ios', coordinates: 'dp' | 'px' = 'dp'): FakeDriver {
   const calls: RecordedCall[] = [];
   const reserved = new Set<string>();
+  const hinged = new Set<string>();
   let sessions = 0;
   let recording = '';
   const unit = platform === 'ios' ? 'pt' : coordinates;
@@ -112,7 +114,7 @@ export function createFakeDriver(platform: MobilePlatform = 'ios', coordinates: 
   function openDriver(given: Partial<DeviceInfo>): OpenMobileDriver {
     sessions += 1;
     const device = deviceInfo(platform, given);
-    const session = { sessionId: `s${sessions}`, unit, scale, device };
+    const session = { sessionId: `s${sessions}`, unit, scale, device, folds: hinged.has(device.id) };
     return new Proxy({ session } as unknown as OpenMobileDriver, {
       get: (target, name) => {
         if (typeof name === 'symbol' || name === 'then' || name in target) return Reflect.get(target, name);
@@ -149,6 +151,7 @@ export function createFakeDriver(platform: MobilePlatform = 'ios', coordinates: 
     },
     calls,
     reserved,
+    hinged,
     holdElsewhere: (...ids) => {
       for (const id of ids) reserved.add(id);
     },

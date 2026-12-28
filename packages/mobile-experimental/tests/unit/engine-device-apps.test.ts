@@ -273,7 +273,7 @@ describe('context apps and settings', () => {
     { platform: 'android' as const, device: 'emulator-5556' },
   ])('sends one driver command per method to the selected $platform device before the app opens and after it closes, without opening it', async ({ platform, device }) => {
     const h = harness({ platform, device, bundleId: 'com.example.app' });
-    h.fake.respond('listDevices', () => ({ devices: [deviceInfo(platform, { id: device })], warnings: [] }));
+    h.fake.respond('listDevices', () => ({ devices: [deviceInfo(platform, { id: device, kind: 'tv' })], warnings: [] }));
     const resource = { binding: { deviceId: device, device: device }, session: 's' };
     await h.start({ resource });
     await h.open();

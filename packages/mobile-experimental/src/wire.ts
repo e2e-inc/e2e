@@ -60,7 +60,11 @@ export type SessionInfo = { sessionId: string, device: DeviceInfo, backend: Devi
 /**
  * Screen pixels per unit when the session opened. A snapshot carries its own, since a density can change.
  */
-scale: number, };
+scale: number,
+/**
+ * The device has a hinge, which `fold` moves.
+ */
+folds: boolean, };
 
 export type Rect = { x: number, y: number, width: number, height: number, };
 

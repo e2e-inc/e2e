@@ -309,6 +309,17 @@ fn a_fold_ends_only_after_the_lock_screen_that_comes_late() {
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, true), "a lock screen that stays: {}", failure.message);
 }
 
+#[test]
+fn only_an_emulator_with_a_hinge_folds() {
+    let folds = |serial: &str| {
+        let (_adb, mut session) = device(serial, |_, _| false, |_, _| Vec::new());
+        session.folds(&call(5000))
+    };
+    assert!(folds(&foldable()));
+    assert!(!folds("R58M123"), "a phone has no console to ask");
+    assert!(!folds("emulator-1"), "a console that does not answer");
+}
+
 /// A tree of one window with no node, which is what comes when the app does not answer.
 fn silent_screen() -> Vec<u8> {
     let whole = |wire: Wire| [0, 0, 1080, 2400].into_iter().fold(wire, Wire::int);

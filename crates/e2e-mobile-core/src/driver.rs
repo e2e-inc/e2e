@@ -103,6 +103,11 @@ pub trait MobileSession: Send {
     /// Ends the session and leaves the app and the device as they are.
     fn close(&mut self, call: &Call) -> Outcome<()>;
 
+    /// Whether the device has a hinge that `fold` moves. One that cannot tell has none.
+    fn folds(&mut self, _call: &Call) -> bool {
+        false
+    }
+
     operations! {
         fn open_app(params: &AppOpenParams) -> ForegroundAppInfo;
         fn close_app(bundle_id: &str) -> ();
@@ -464,13 +469,18 @@ impl SessionManager {
         })?;
         let claim = claimed.ok_or_else(|| session_has(&config.device_id))?;
         call.check()?;
-        let opened = guarded(call, || self.backends.get(backend).open(config, &claim, call)).unwrap_or_else(Err)?;
+        let (opened, folds) = guarded(call, || {
+            let mut opened = self.backends.get(backend).open(config, &claim, call)?;
+            let folds = opened.session.folds(call);
+            Ok((opened, folds))
+        })
+        .unwrap_or_else(Err)?;
         if call.token().is_cancelled() {
             // Its caller is gone, and would never close it.
             return Err(call.check().expect_err("a cancelled call fails its check"));
         }
         let session_id = format!("{}-{}", backend_name(backend), self.opened.fetch_add(1, Ordering::Relaxed) + 1);
-        let info = SessionInfo { session_id: session_id.clone(), device: opened.device, backend, unit: opened.unit, scale: opened.scale };
+        let info = SessionInfo { session_id: session_id.clone(), device: opened.device, backend, unit: opened.unit, scale: opened.scale, folds };
         lock(&self.sessions).insert(session_id, Arc::new(Slot::new(opened.session, claim, ticket.owner.clone())));
         // Its owner may have ended while it opened, and looked for its sessions before this one was there.
         if let Some(owner) = ticket.owner.as_ref().filter(|owner| owner.is_gone()) {

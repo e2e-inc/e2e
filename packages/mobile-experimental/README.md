@@ -6,10 +6,7 @@ phones through a Rust driver loaded into the test process, with no daemon.
 
 A test written against `screen`, `expect`, `app`, `agent`, and `context`
 for [`@e2e-dev/mobile`](https://www.npmjs.com/package/@e2e-dev/mobile) runs
-on either one. The engine's own options differ: it adds agent tools with
-`mobileTools()`, not the `tools` option. Those tools drive the device from
-the test process, so they don't work on an engine hosted through
-`@e2e-dev/remote`.
+on either one.
 
 > [!WARNING]
 > **This package is experimental.** Its API and behavior can change in any
@@ -50,6 +47,20 @@ export default {
 ```
 
 `npx e2e doctor` checks the setup before a run.
+
+### Agent tools
+
+An agent gets the tools of the device it runs on, with nothing to configure. They
+also work on an engine hosted through `@e2e-dev/remote`.
+
+| Tool | Offered on | What it does |
+| --- | --- | --- |
+| `open_app` | Every device | Opens any installed app, or returns to the app under test |
+| `alert` | Every device | Accepts or dismisses a system alert |
+| `tv_remote` | Android TV and Apple TV | Presses a button on the remote |
+| `fold` | Foldable Android emulators | Folds or unfolds the device |
+
+A tool of your own cannot reuse one of these names (`INVALID_CONFIG`).
 
 ### iPhones and iPads
 
@@ -188,11 +199,14 @@ What to expect:
 
 ## Move from `@e2e-dev/mobile`
 
-Change every import, including `@e2e-dev/mobile/tools`: device tools take only
-engines from their own package. `mobile()` takes the same options for local
-devices, and the [mobile reference](https://e2e.com/docs/reference/mobile)
-covers them. These parts differ:
+Change every import, including `@e2e-dev/mobile/tools`: `unstable_deviceSession()`
+takes only engines from its own package. `mobile()` takes the same options for
+local devices, and the
+[mobile reference](https://e2e.com/docs/reference/mobile) covers them. These
+parts differ:
 
+- **Agent tools:** there is no `tools` option. An agent has the
+  [tools of its device](#agent-tools) without it.
 - **Hosted devices:** `device` names local devices only. Device providers and
   the `/lease` entry stay in `@e2e-dev/mobile`.
 - **Open sessions:** a run always opens a session of its own.
@@ -236,7 +250,7 @@ covers them. These parts differ:
 | --- | --- |
 | `@e2e-dev/mobile-experimental` | `mobile()`, its types, and `test` with typed device methods on `context` |
 | `@e2e-dev/mobile-experimental/engine` | `mobile()` and its types without the test runner, for `@e2e-dev/core` programs |
-| `@e2e-dev/mobile-experimental/tools` | `mobileTools()`, `tvTools()`, `foldTools()`, and `unstable_deviceSession()` for agents |
+| `@e2e-dev/mobile-experimental/tools` | `unstable_deviceSession()`, for agent tools of your own that drive a local device |
 
 ## Building the driver
 

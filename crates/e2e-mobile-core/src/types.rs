@@ -119,6 +119,8 @@ pub struct SessionInfo {
     pub unit: CoordinateUnit,
     /// Screen pixels per unit when the session opened. A snapshot carries its own, since a density can change.
     pub scale: f64,
+    /// The device has a hinge, which `fold` moves.
+    pub folds: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

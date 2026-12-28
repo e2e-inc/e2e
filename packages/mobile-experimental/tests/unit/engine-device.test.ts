@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { launch, secrets } from '@e2e-dev/core';
-import { Refusal } from '../helpers/fake-driver.ts';
+import { IPHONE_ID, Refusal } from '../helpers/fake-driver.ts';
 import { SETTINGS_NODES, SETTINGS_SNAPSHOT, type NodeFixture } from '../helpers/screens.ts';
 import type { KeyboardInfo } from '../../src/wire.ts';
 import { cleanup, keyboardOn, harness, openHandle, operation, recordedExtensions, stepFactory, testCall, UNREAD_SCREEN, IOS_TARGET } from '../helpers/harness.ts';
@@ -371,6 +371,7 @@ describe('context device members', () => {
   it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, rotation, fold, or locale change as an action, so a control that arrives with it waits out the transition budget', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 120 });
+    h.fake.list({ id: IPHONE_ID, name: 'Apple TV', kind: 'tv' });
     await openHandle(h);
     await observed(h, 'Back');
     const device = contextFor(h);

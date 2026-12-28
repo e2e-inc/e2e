@@ -87,6 +87,8 @@ export interface DriverSessionInfo {
   readonly unit: CoordinateUnit;
   /** Pixels per unit. */
   readonly scale: number;
+  /** Whether the device has a hinge, which `fold` moves. */
+  readonly folds: boolean;
   readonly device: Omit<DeviceInfo, 'backend'>;
 }
 
