@@ -1124,7 +1124,8 @@ mod tests {
         assert!(!database.exists(), "it was made");
         assert!(grant(Path::new("Cargo.toml"), "app.shop").is_err(), "a path that depends on where this runs");
 
-        let query = |sql: &str| run(std::process::Command::new("/usr/bin/sqlite3").arg(&database).arg(sql), &call).expect("sqlite").text();
+        let query =
+            |sql: &str| run(std::process::Command::new("/usr/bin/sqlite3").args(["-init", "/dev/null"]).arg(&database).arg(sql), &call).expect("sqlite").text();
         query(
             "CREATE TABLE access (service TEXT, client TEXT, client_type INTEGER, auth_value INTEGER, auth_version INTEGER);
              INSERT INTO access VALUES ('kTCCServicePhotos', 'app.shop', 0, 2, 1), ('kTCCServicePhotosAdd', 'app.shop', 0, 2, 1),
