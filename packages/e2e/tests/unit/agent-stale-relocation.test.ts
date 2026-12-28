@@ -492,6 +492,41 @@ describe('agent action on a stale node', () => {
       expectStop(await tapAlpha([{ ...alpha, ...shared }, retry], [{ ...retry, label: firstRow, name: 'Open' }]));
     });
 
+    it.each([
+      { change: 'leaves', neighbours: [] },
+      { change: 'renames its button', neighbours: [{ ...beta, ...shared, label: '2', name: 'Restore Beta' }] },
+    ])('retries a uniquely named button in a plain numbered row when a neighbour $change', async ({ neighbours }) => {
+      const tapped = { ...alpha, ...shared, label: '1', name: 'Delete Alpha' };
+      expectRetry(await tapAlpha([tapped, { ...beta, ...shared, label: '2', name: 'Delete Beta' }], [tapped, ...neighbours]));
+    });
+
+    describe('rows with their own test IDs', () => {
+      const row = (gen: number, key: string, label: string, name: string, button: string): SemanticNode => ({
+        ...listRow(gen, key, label, { name: button, testId: sharedId }),
+        name,
+        testId: `order-${key}`,
+      });
+
+      it('retries when the row name changes', async () => {
+        expectRetry(await runStaleTap({
+          observe: (gen, performs) => [
+            row(gen, 'alpha', firstRow, performs === 0 ? 'Order Alpha' : 'Order Alpha, paid', 'Open'),
+            row(gen, 'beta', secondRow, 'Order Beta', 'Cancel'),
+          ],
+          targetId: (gen) => `btn-alpha-${gen}`,
+        }));
+      });
+
+      it('stops when a neighbour takes over the row and the button name', async () => {
+        expectStop(await runStaleTap({
+          observe: (gen, performs) => performs === 0
+            ? [row(gen, 'alpha', firstRow, 'Order Alpha', 'Open'), row(gen, 'beta', secondRow, 'Order Beta', 'Cancel')]
+            : [row(gen, 'beta', firstRow, 'Order Beta', 'Open')],
+          targetId: (gen) => `btn-alpha-${gen}`,
+        }));
+      });
+    });
+
     it('retries next to a new row when the earlier neighbours are unchanged', async () => {
       const items = [{ ...alpha, ...shared, label: 'Row 1 of 3' }, { ...beta, ...shared, label: 'Row 2 of 3', name: 'Cancel' }];
       expectRetry(await tapAlpha(items, [...items, { key: 'gamma', label: 'Row 3 of 3', name: 'Cancel', ...shared }]));

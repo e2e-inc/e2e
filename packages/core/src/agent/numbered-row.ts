@@ -90,10 +90,11 @@ export function isSameNumberedRow(
   if (testId !== undefined && !sharedTestId) {
     return (stayed && sameName) || hasNumberedPeer(stale.ref.id, before) || (hasNumberedPeer(found.ref.id, after) && controlsWith(testId, after).length === 1);
   }
+  if (rowTestId !== undefined && landed?.testId === rowTestId) return true;
   if (row.named) return sameName;
   if (!stayed) return !row.totalled || testId === undefined ? hasNumberedPeer(stale.ref.id, before) : false;
   if (!sameName) return false;
-  if (testId === undefined || (rowTestId !== undefined && landed?.testId === rowTestId)) return true;
+  if (testId === undefined || !row.totalled) return true;
   const shown = new Set(controlsWith(testId, after));
   return controlsWith(testId, before).every((control) => shown.has(control));
 }
