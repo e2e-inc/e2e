@@ -299,7 +299,11 @@ interface ServerFields<AutoStart extends boolean, Needs extends ServiceNeeds> {
   readyPath?: string;
   /** Milliseconds the `args` and `env` functions get to return together, and then the readiness probe gets; default 60000 each. */
   startupTimeout?: number;
-  /** Grace period before the process group is force-killed, in milliseconds; default 10000. */
+  /**
+   * Grace period before force-killing the process group, in milliseconds.
+   * Defaults to 10000. On Windows this limits the process-tree stop request,
+   * up to 5000 milliseconds.
+   */
   shutdownTimeout?: number;
   /** File inside the project root that receives the process's stdout and stderr, appended. Omitted discards output. */
   log?: string;

@@ -32,11 +32,16 @@ describe('ManagedProcess', () => {
   it.each(['preflight', 'startup'] as const)('cancels an in-flight %s readiness probe', async (phase) => {
     let probing!: () => void;
     const probeStarted = new Promise<void>((resolve) => { probing = resolve; });
+    let probeClosed!: () => void;
+    const closed = new Promise<void>((resolve) => { probeClosed = resolve; });
     let requests = 0;
     const server = http.createServer((_request, response) => {
       requests += 1;
       if (phase === 'startup' && requests === 1) response.writeHead(503).end();
-      else probing();
+      else {
+        response.once('close', probeClosed);
+        probing();
+      }
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -60,10 +65,11 @@ describe('ManagedProcess', () => {
       clearTimeout(timer);
       controller.abort();
       const completed = await Promise.race([
-        pending.then(() => true),
+        closed.then(() => true),
         new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 500); }),
       ]);
       expect(completed).toBe(true);
+      await pending;
       expect(fs.existsSync(path.join(dir, 'server.log'))).toBe(phase === 'startup');
     } finally {
       clearTimeout(timer);

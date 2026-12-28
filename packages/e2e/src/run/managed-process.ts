@@ -342,21 +342,26 @@ export class ManagedProcess {
     const exited = child.exitCode !== null || child.signalCode !== null
       ? Promise.resolve()
       : new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    const shutdownTimeout = this.command.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     if (process.platform === 'win32') {
       if (processGroupRunning(child)) {
-        await new Promise<void>((resolve) => {
-          execFile(TASKKILL, taskkillArgs(pid), TASKKILL_OPTIONS, (error) => {
-            if (error !== null) signalProcessGroup(child, 'SIGKILL');
-            resolve();
-          });
+        const error = await new Promise<Error | null>((resolve) => {
+          execFile(TASKKILL, taskkillArgs(pid), {
+            ...TASKKILL_OPTIONS,
+            timeout: Math.min(TASKKILL_OPTIONS.timeout, shutdownTimeout),
+            ...(force === undefined ? {} : { signal: force }),
+          }, resolve);
         });
+        if (error !== null) {
+          signalProcessGroup(child, 'SIGKILL');
+          this.hooks.notice?.(`${this.label} could not stop its Windows process tree. Child processes may still be running.`, 'warning');
+        }
       }
       await exited;
       live.delete(child);
       return;
     }
 
-    const shutdownTimeout = this.command.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     signalProcessGroup(child, 'SIGTERM');
     const timer = new AbortController();
     const timedOut = sleep(shutdownTimeout, timer.signal).then(
