@@ -73,13 +73,13 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
   const { signal, projectRoot, getReservedResources, resource } = options;
   const settings = { projectRoot, ...(getReservedResources === undefined ? {} : { getReservedResources }) };
   const notice = (message: string): void => options.onEvent({ type: 'notice', message });
-  if (resource === undefined) return startUnprepared(runtime, settings, signal, notice);
+  if (resource === undefined) return startUnprepared(runtime, options, settings, notice);
   return new MobileWorkerScope(runtime, await startSurface(runtime, projectRoot, resource, signal), resource, settings, notice);
 }
 
-async function startUnprepared(runtime: MobileRuntime, settings: WorkerSettings, signal: AbortSignal, notice: (line: string) => void): Promise<MobileWorkerScope> {
+async function startUnprepared(runtime: MobileRuntime, { device, signal }: EngineStartOptions<MobileResource>, settings: WorkerSettings, notice: (line: string) => void): Promise<MobileWorkerScope> {
   const own = { session: runtime.pool.sessionFor(randomUUID(), 0, 'unprepared'), receiptDir: receiptDirectory() };
-  const started = await startOnFreeDevice(runtime, { ...own, ...settings, primary: true }, new Set(), signal, notice);
+  const started = await startOnFreeDevice(runtime, { ...own, ...settings, primary: true, device }, new Set(), signal, notice);
   if (started === undefined) {
     throw new EngineError(
       'ENGINE_FAILURE',
