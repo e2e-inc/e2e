@@ -2,7 +2,7 @@
 '@e2e-dev/remote': patch
 ---
 
-Add `@e2e-dev/remote`: run tests on one machine and drive the app on another. `serveEngine()` hosts any engine where the app can be driven, and `remote()` is the engine a runner elsewhere puts on a target.
+Add `@e2e-dev/remote` (experimental): run tests on one machine and drive the app on another. `serveEngine()` hosts any engine where the app can be driven, and `remote()` is the engine a runner elsewhere puts on a target.
 
 ```ts
 // On the machine that can drive the app

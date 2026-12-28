@@ -6,6 +6,10 @@ engine on the machine that can drive the app, and `remote()` is the engine a
 test runner elsewhere puts in its config. Tests, assertions, the agent, and
 reports stay on the runner.
 
+> **Experimental.** The `@e2e-dev/remote` API, protocol, and behavior can
+> change in any release, including a patch. Pin `@e2e-dev/remote` to an exact
+> version on both machines.
+
 ## Install
 
 Install it on both machines, next to the engine you host:

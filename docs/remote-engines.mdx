@@ -14,6 +14,14 @@ The host runs the real engine, so an action is one request to the host
 instead of a chain of protocol calls. That means fewer network round trips
 per action than driving a remote browser over CDP.
 
+<Warning>
+  **Remote engines are experimental.** The `@e2e-dev/remote` API, protocol,
+  and behavior can change in any release, including a patch. Pin
+  `@e2e-dev/remote` to an exact version on both machines and read the
+  [release notes](https://github.com/e2e-inc/e2e/releases) before you
+  upgrade.
+</Warning>
+
 ## Setup
 
 Install the package on both machines, next to the engine you host:
