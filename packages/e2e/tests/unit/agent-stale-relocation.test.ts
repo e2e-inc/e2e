@@ -529,6 +529,12 @@ describe('agent action on a stale node', () => {
         expectRetry(await tapAlpha(named('r1', 'r2'), [{ ...a!, label: second }]));
       });
 
+      it('stops when the tapped button kept its test ID but moved and changed its name', async () => {
+        const [a, b] = named('r1', 'r2');
+        const moved = { ...a!, label: second, name: 'Restore Alpha' };
+        expectStop(await tapAlpha([a!, b!], [{ key: 'gamma', label: first, name: a!.name, testId: 'r3' }, moved]));
+      });
+
       it('stops when the new test ID belonged to a neighbour', async () => {
         expectStop(await tapAlpha(named('r1', 'r2'), named('r2', 'r4')));
       });
@@ -555,6 +561,21 @@ describe('agent action on a stale node', () => {
       it('stops when a row with another name and test ID replaces the only visible one', async () => {
         const [a, b] = orders('Order Alpha', 'Order Beta');
         expectStop(await tapAlpha([{ ...a!, testId: 'item-alpha' }], [{ ...b!, label: firstRow, testId: 'item-beta' }]));
+      });
+
+      it('stops when a row with the same name but another test ID replaces the only visible one', async () => {
+        const [a, b] = orders('Order', 'Order');
+        expectStop(await tapAlpha([{ ...a!, testId: 'item-alpha' }], [{ ...b!, label: firstRow, testId: 'item-beta' }]));
+      });
+
+      it.each([{ ids: 'no test ID', extra: {}, label: firstRow }, { ids: 'a shared test ID', extra: shared, label: '1' }])('stops when a row with another name replaces the only visible one ($ids)', async ({ extra, label }) => {
+        const [a, b] = orders('Order Alpha', 'Order Beta');
+        expectStop(await tapAlpha([{ ...a!, ...extra, label }], [{ ...b!, ...extra, label }]));
+      });
+
+      it('retries the only visible named row when it did not move', async () => {
+        const [a] = orders('Order Alpha', 'Order Beta');
+        expectRetry(await tapAlpha([a!], [a!]));
       });
 
       it('follows a uniquely named button when the names of plain numbered rows go by place', async () => {
@@ -591,7 +612,7 @@ describe('agent action on a stale node', () => {
       ));
     });
 
-    it.each([['Due 12/25', 'Due 12/26'], ['Best of 2024', 'Best of 2025'], ['Order 1000', 'Order 1001']])('follows moved rows named %s and %s', async (first, second) => {
+    it.each([['Due 12/25', 'Due 12/26'], ['Best of 2024', 'Best of 2025'], ['Order 1000', 'Order 1001'], ['1,250', '1,300'], ['0.125', '0.250']])('follows moved rows named %s and %s', async (first, second) => {
       const items = [{ ...alpha, label: first }, { ...beta, label: second }];
       expectRetry(await tapAlpha(items, items.toReversed()));
     });

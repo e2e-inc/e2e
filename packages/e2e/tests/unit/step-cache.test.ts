@@ -1160,6 +1160,15 @@ describe('StepTraceSession', () => {
       expect(taps).toEqual(['alpha-0']);
     });
 
+    it.each([
+      { change: 'leaves', after: rowIds.slice(0, 1) },
+      { change: 'renames its button', after: [rowIds[0]!, { ...rowIds[1]!, name: 'Close' }] },
+    ])("retries a button known by the row's test ID when a neighbour $change", async ({ after }) => {
+      const { step, taps } = await replayStaleTap(rowIds, after, rowTarget);
+      expect(step).toMatchObject({ status: 'fulfilled' });
+      expect(taps).toEqual(['alpha-0', 'alpha-1']);
+    });
+
     it('stops when the row is gone and its lookalike moved into its place', async () => {
       const { step, taps } = await replayStaleTap(sharedIds, sharedIds.slice(1), sharedTarget);
       expect(step).toMatchObject({ status: 'rejected', reason: { code: 'REPLAY_STALE' } });

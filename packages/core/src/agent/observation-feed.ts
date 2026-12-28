@@ -217,7 +217,7 @@ export class ObservationFeed {
       relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
     const rawWithin = placement?.within;
     const row = rawWithin === undefined ? undefined : numberedRow(stale.ref.id, previous, rawWithin);
-    const totalled = row?.totalled === true && row.name === undefined;
+    const totalled = row?.totalled === true && !row.named;
     const scope = placement?.idScope;
     const rowTestId = scope === 'ambiguous' ? undefined : scope?.withinTestId;
     const replaysTotalled =
@@ -242,7 +242,7 @@ export class ObservationFeed {
     const accept = (id: string): Resolved | undefined => {
       const node = observation.nodes.get(id);
       if (node === undefined) return undefined;
-      const same = row === undefined || isSameNumberedRow(row, stale, node, previous, observation, !allowGlobalStrict);
+      const same = row === undefined || isSameNumberedRow(row, stale, node, previous, observation, !allowGlobalStrict, rowTestId);
       return same ? { node, observation } : undefined;
     };
     if (this.accounting.replayingTrace) {
