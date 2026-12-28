@@ -121,15 +121,22 @@ it('selects the two requested windows and removes audio and metadata from native
 });
 
 it.each([
-  ['late start', [40, 80, 120, 160, 200]],
-  ['truncated end', [0, 40, 80, 120]],
-  ['gap', [0, 121, 160, 200]],
-  ['gap before the final frame', [0, 40, 165, 210]],
-  ['backwards frame', [0, 40, 35, 120, 160, 200]],
-  ['duplicate frame', [0, 40, 40, 120, 160, 200]],
-] as const)('rejects a %s before resampling', async (_, times) => {
+  ['late start', [40, 80, 120, 160, 200], '0 from 0 to 40 ms'],
+  ['truncated end', [0, 40, 80, 120], '0 from 160 to 200 ms'],
+  ['single missing frame', [0, 40, 120, 160, 200], '0 from 80 to 120 ms'],
+  ['extra frame', [0, 40, 60, 80, 120, 160, 200], '2 from 40 to 80 ms'],
+] as const)('refuses a %s before encoding', async (_, times, found) => {
   outputs(probe([...times]));
-  await expect(preparePair(reference, candidate, 200)).rejects.toThrow('continuous coverage');
+  await expect(preparePair(reference, candidate, 200)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(`the recording has ${found}`) });
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['backwards', [0, 40, 35, 120, 160, 200]],
+  ['repeated', [0, 40, 40, 120, 160, 200]],
+] as const)('refuses %s frame times', async (_, times) => {
+  outputs(probe([...times]));
+  await expect(preparePair(reference, candidate, 200)).rejects.toThrow('frame times that do not increase');
   expect(execute).toHaveBeenCalledOnce();
 });
 
@@ -223,9 +230,9 @@ it('rejects a file or clock outside the supported recording bounds', async () =>
   await expect(preparePair(reference, candidate, 200)).resolves.toEqual({ bytes: Buffer.from('ok'), width: 1600, height: 480 });
 });
 
-it('allows a 120 ms gap and ignores pauses entirely outside the requested window', async () => {
+it('ignores missing frames outside the requested window', async () => {
   const offset = { ...reference, start: 200 };
-  const metadata = probe([0, 200, 320, 360, 400, 560]);
+  const metadata = probe([0, 200, 240, 280, 320, 360, 560]);
   outputs(metadata, metadata, 'native');
   await expect(preparePair(offset, offset, 200)).resolves.toEqual({ bytes: Buffer.from('native'), width: 1600, height: 480 });
 });

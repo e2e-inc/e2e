@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { preparePair } from '../../src/expect/video-media.ts';
 
 vi.mock('@e2e-dev/core/lib/run/recordings', () => ({
@@ -76,4 +76,67 @@ it.skipIf(!supported)('puts the reference on the left and starts each side at it
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe.skipIf(!supported)('source frames in the comparison clip', () => {
+  const FLASH_MS = 200;
+  let dir: string;
+  let plain: string;
+  let flash: string;
+  let gap: string;
+
+  const record = (name: string, filter = '', rate = 25) => {
+    const file = path.join(dir, `${name}.webm`);
+    execFileSync(ffmpeg, [
+      '-v', 'error', '-f', 'lavfi', '-i', `color=white:size=200x120:rate=${rate}:duration=1${filter}`,
+      '-c:v', 'libvpx-vp9', '-speed', '8', '-threads', '1', file,
+    ]);
+    return file;
+  };
+  const side = (file: string, start: number) => ({ videos: [{ path: file, startedAt: new Date(0).toISOString() }] as const, start });
+  /** Each side as one letter per frame (W white, B black), and the clip's own timestamps. */
+  const read = ({ bytes }: { bytes: Buffer }) => {
+    const gray = execFileSync(ffmpeg, ['-v', 'error', '-i', 'pipe:0', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1'], { input: bytes });
+    const shades = (x: number) => Array.from({ length: gray.length / (400 * 120) }, (_, frame) => gray[frame * 400 * 120 + 60 * 400 + x]! > 128 ? 'W' : 'B').join('');
+    const { frames } = JSON.parse(execFileSync(ffprobe, [
+      '-v', 'error', '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'json', 'pipe:0',
+    ], { encoding: 'utf8', input: bytes })) as { frames: { best_effort_timestamp_time: string }[] };
+    return { reference: shades(100), candidate: shades(300), times: frames.map(frame => Math.round(Number(frame.best_effort_timestamp_time) * 1000)) };
+  };
+
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'e2e-frames-'));
+    plain = record('plain');
+    flash = record('flash', `,drawbox=color=black:t=fill:enable='eq(n,${FLASH_MS / 40})'`);
+    gap = record('gap', `,select='not(between(n,2,3))'`);
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  beforeEach(() => vi.stubEnv('E2E_FFMPEG_PATH', ffmpeg));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    [0, 'WWWWW'],
+    [39, 'WWWWB'],
+    [40, 'WWWWB'],
+    [201, 'WWWWW'],
+  ])('keeps exactly the frames recorded from %i ms until the window ends', async (start, shades) => {
+    const times = [0, 40, 80, 120, 160];
+    expect(read(await preparePair(side(plain, 0), side(flash, start), 200))).toEqual({ reference: 'WWWWW', candidate: shades, times });
+    expect(read(await preparePair(side(flash, start), side(plain, 0), 200))).toEqual({ reference: shades, candidate: 'WWWWW', times });
+  });
+
+  it('refuses a recording with missing frames instead of repeating the last one', async () => {
+    const message = 'the recording has 0 from 80 to 120 ms';
+    await expect(preparePair(side(plain, 0), side(gap, 0), 200)).rejects.toThrow(message);
+    await expect(preparePair(side(gap, 0), side(plain, 0), 200)).rejects.toThrow(message);
+  });
+
+  it('keeps the clip on a 40 ms clock when a hosted browser recorded at 24 fps', async () => {
+    const hosted = side(record('hosted', '', 24), 0);
+    expect(read(await preparePair(hosted, hosted, 200)).times).toEqual([0, 40, 80, 120, 160]);
+  });
+
+  it('accepts missing frames outside the window', async () => {
+    expect(read(await preparePair(side(gap, 160), side(plain, 39), 200))).toMatchObject({ reference: 'WWWWW', candidate: 'WWWWW' });
+  });
 });

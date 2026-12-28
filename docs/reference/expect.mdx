@@ -584,7 +584,13 @@ Before the first run:
   `web({ screencast: { size } })`. Both recordings need equal dimensions.
 - Each recording holds up to 500 frames, about 19 seconds, including time
   outside the window.
-- The matcher cannot tell a recording stall from an app freeze. It manages no
+- Each window needs exactly one recorded frame every 40 ms, which is how the
+  web engine records. The matcher refuses a recording with missing or extra
+  frames there before it uploads anything.
+- The window starts at the first frame recorded at or after `start`, so a
+  reported time can be up to 39 ms early.
+- When the browser sends no new image, the recorder repeats the last one. The
+  matcher cannot tell that recording stall from an app freeze. It manages no
   baselines.
 - A verdict counts only when the model read an uncropped frame every 40 ms
   across the window.
