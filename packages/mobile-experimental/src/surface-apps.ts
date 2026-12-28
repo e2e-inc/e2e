@@ -315,14 +315,14 @@ export class SurfaceApps {
     this.host.rest.noteOpened();
   }
 
-  private mayRun(target: string | undefined, id: string | undefined): void {
-    if (target === undefined || id === undefined) return;
-    const open = this.requireOpen('launch');
-    open.session = { id };
+  private async mayRun(target: string | undefined, id: string | undefined, operation: Operation): Promise<void> {
+    const { open } = this;
+    if (open === undefined || target === undefined || id === undefined) return;
+    if (await this.isInFront(id, operation) === true) open.session = { id };
+    if (this.open !== open) return;
     open.launched.set(id, id);
     open.launched.set(target, id);
     open.suspects.set(id, 'unknown');
-    this.launching = true;
     this.host.screenReplaced();
   }
 
@@ -396,13 +396,13 @@ export class SurfaceApps {
         const refused = linkFailure(translateError(cause, 'screen.navigate', this.link.where), url, target, this.link.where);
         const failure = start !== undefined && refused instanceof EngineError ? this.startFailure(refused, start) : refused;
         let delivered = driverFailure(cause)?.delivered;
-        if (pending !== undefined && failure.code === 'ACTION_MAY_HAVE_COMMITTED') {
+        if (delivered === undefined && pending !== undefined && failure.code === 'ACTION_MAY_HAVE_COMMITTED') {
           timeout.abort(failure);
           const late = await pending;
           if (late.ok && this.open === open) linked(late.value);
           delivered = late.ok ? undefined : late.error.delivered;
         }
-        if (delivered === true && start !== undefined && this.open === open) this.mayRun(target, bundleId);
+        if (delivered === true && start !== undefined && this.open === open) await this.mayRun(target, bundleId, operation);
         throw failure;
       }
     });

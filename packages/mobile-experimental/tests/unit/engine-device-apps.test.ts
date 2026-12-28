@@ -160,15 +160,20 @@ describe('context apps and settings', () => {
     await expect(handle.measureViewportIntersection!(about!.ref, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
   });
 
-  it('reads an app whose first link started it and failed', async () => {
-    const h = harness();
-    await h.start();
-    await h.open();
-    h.fake.respond('openApp', () => {
-      throw new Refusal('ENGINE_FAILURE', 'the link was refused', { delivered: true });
-    });
-    await expect(navigatorFor(h)('myapp://orders/42')).rejects.toMatchObject({ code: expect.any(String) });
-    await expect(h.handle.observe!({}, operation())).resolves.toBeDefined();
+  it('reads an app whose first link failed only when it is in front', async () => {
+    const read = async (front: string): Promise<unknown> => {
+      const h = harness();
+      await h.start();
+      await h.open();
+      h.fake.respond('foregroundApp', () => ({ bundleId: front }));
+      h.fake.respond('openApp', () => {
+        throw new Refusal('ENGINE_FAILURE', 'the link was refused', { delivered: true });
+      });
+      await expect(navigatorFor(h)('myapp://orders/42')).rejects.toMatchObject({ code: expect.any(String) });
+      return h.handle.observe!({}, operation());
+    };
+    await expect(read(SETTINGS_ID)).resolves.toBeDefined();
+    await expect(read('com.example.other')).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 
   it('closes only a pinned app the handle launched, once, even across an unfinished launch', async () => {
