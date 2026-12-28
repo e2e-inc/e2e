@@ -242,7 +242,7 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
   /**
    * Named values the model must never see: API keys, tokens, anything sourced
    * from the environment. `secrets.get(name)` hands a test the opaque handle;
-   * the value is filled by the runner, masked in every observation, and
+   * the value is filled by the runner, masked in text observations, and
    * redacted from logs and the report. An `undefined` entry takes its value
    * from `E2E_SECRET_<NAME>`.
    */

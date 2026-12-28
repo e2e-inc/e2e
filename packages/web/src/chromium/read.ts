@@ -995,13 +995,13 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
       root: walked.tree,
       viewport: walked.main.viewport,
       ...(walked.truncated ? { truncated: true } : {}),
-      ...(shot === undefined ? {} : { pixels: shot.pixels, maskedRegionCount: shot.maskedRegionCount }),
+      ...(shot === undefined ? {} : { pixels: shot.pixels }),
     };
   } catch (cause) {
     if (options?.pixelFallback !== true || !(cause instanceof EngineError) || cause.code !== 'OPERATION_TIMEOUT') throw cause;
     await pixels;
     const shot = await capturePixels(page, { ...call, timeoutMs: Math.max(1, deadline - Date.now()) }, pixelOptions).catch(() => undefined);
-    if (shot === undefined || !shot.maskingProven) throw cause;
+    if (shot === undefined) throw cause;
     registry.publish(capture, new Map(), true);
     snapshot = {
       location: page.url(),
@@ -1010,7 +1010,6 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
       truncated: true,
       treeUnavailable: true,
       pixels: shot.pixels,
-      maskedRegionCount: shot.maskedRegionCount,
     };
   }
   return snapshot;
