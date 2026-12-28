@@ -49,8 +49,10 @@ pub enum Typed {
 /// What became of a text whose field lost the focus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Spread {
-    /// It is there, or nothing says that it is not: the app may have sent it off, or left the screen.
-    Done,
+    /// The fields show all of it.
+    Whole,
+    /// Nothing says that it is not there: the app may have sent it off, or left the screen.
+    Unknown,
     /// This is missing at its end, and the keys go to where it belongs.
     Lacks(String),
     /// The same, but the field with the focus shows this. That is its text, or its placeholder while it is empty.
@@ -82,16 +84,19 @@ fn has_a_row(elements: &[Element]) -> bool {
 /// Whether the app took all that was typed of a code so far. A field that is empty did only if the focus left it.
 fn took(typed: &str, named: &Naming, elements: &[Element]) -> bool {
     let waits = named.find(elements).is_some_and(|field| compare(typed, "", "", field) == Typed::Nothing);
-    !waits && spread(typed, named, elements) == Spread::Done
+    !waits && matches!(spread(typed, named, elements), Spread::Whole | Spread::Unknown)
 }
 
 /// Looks for the text in its field and those beside it, since a code may have a field for each digit.
 fn spread(text: &str, named: &Naming, elements: &[Element]) -> Spread {
     let fields: Vec<&Element> = elements.iter().filter(|element| element.is_field()).collect();
-    let Some(first) = named.whereabouts(&fields) else { return Spread::Done };
+    let Some(first) = named.whereabouts(&fields) else { return Spread::Unknown };
     let value = held_by(fields[first]).trim_end_matches('\n');
-    if value.is_empty() || !matches!(kept(value, "", text), Kept::Start(_) | Kept::Part) {
-        return Spread::Done;
+    match kept(value, "", text) {
+        _ if value.is_empty() => return Spread::Unknown,
+        Kept::Whole => return Spread::Whole,
+        Kept::Start(_) | Kept::Part => {}
+        Kept::Unsure | Kept::Old => return Spread::Unknown,
     }
     let (mut rest, mut takes_keys, mut shows_rest) = (text, false, false);
     for field in row(&fields[first..]) {
@@ -106,7 +111,7 @@ fn spread(text: &str, named: &Naming, elements: &[Element]) -> Spread {
         let Some(after) = rest.strip_prefix(value) else { return Spread::Lost };
         rest = after;
         if rest.is_empty() {
-            return Spread::Done;
+            return Spread::Whole;
         }
         if takes_keys {
             break;
@@ -611,11 +616,12 @@ pub trait Keyboard: Sized {
                 if now != found {
                     (found, since) = (now, Instant::now());
                 }
-                Ok(found == Spread::Done || since.elapsed() >= UNCHANGED)
+                Ok(matches!(found, Spread::Whole | Spread::Unknown) || since.elapsed() >= UNCHANGED)
             })?;
             refused = if found == earlier { refused + 1 } else { 0 };
             match &found {
-                Spread::Done => return Ok(unsent),
+                Spread::Whole => return Ok(String::new()),
+                Spread::Unknown => return Ok(unsent),
                 Spread::Unclear(_) if unsent.is_empty() => return Ok(unsent),
                 Spread::Lacks(rest) | Spread::Unclear(rest) if refused < 2 => {
                     self.type_keys(rest.chars().take(1), pace, call)?;
@@ -1200,7 +1206,7 @@ mod tests {
         for (at, value) in ["1", "0", "0"].into_iter().enumerate() {
             boxes[at] = Element { value: value.into(), traits: if at == 2 { EDITING } else { 0 }, ..boxes[at].clone() };
         }
-        assert_eq!(spread("10", &named, &boxes), Spread::Done);
+        assert_eq!(spread("10", &named, &boxes), Spread::Whole);
         assert_eq!(spread("1023", &named, &boxes), Spread::Lacks("23".into()));
         // The focus is still there, so the zero may be only the placeholder.
         (boxes[1].traits, boxes[2].traits) = (EDITING, 0);
@@ -1256,6 +1262,10 @@ mod tests {
         form.follow_all("567", "", &named, Duration::ZERO, &call).expect("all of it was typed, and the app may have sent it off");
         let failure = form.follow_all("567", "67", &named, Duration::ZERO, &call).expect_err("two keys were never typed");
         assert_eq!((failure.code, form.keys), (DriverErrorCode::EngineFailure, 0));
+        // A key that showed late was typed twice, so the fields have all of it sooner.
+        let mut form = Form { focus: 1, in_a_row: true, values: ["1".into(), "00".into()], ..Form::holding("") };
+        form.follow_all("100", "0", &named, Duration::ZERO, &call).expect("the fields show all of it");
+        assert_eq!(form.keys, 0);
         // The rest is typed into the fields that are still there.
         let mut form = Form { focus: 1, in_a_row: true, ..Form::holding("5") };
         form.follow_all("567", "67", &named, Duration::ZERO, &call).expect("the second field takes the rest");
