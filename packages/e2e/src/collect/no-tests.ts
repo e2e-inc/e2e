@@ -124,10 +124,10 @@ export function describeNoTests(
     ids.add(test.id);
     reasons.set(reason, ids);
   };
-  const { redact } = staticSecretLedger(config.allSecrets);
+  const secrets = staticSecretLedger(config.allSecrets);
   const declaredTags = [...new Set(pairs.flatMap(({ test }) => test.tags.filter((tag) => test.matchesOriginalTag?.(tag) ?? true)))];
   const nameTag = (tag: string): string => {
-    const label = redactTag(tag, redact);
+    const label = redactTag(tag, secrets);
     if (declaredTags.includes(tag) || pairs.some(({ test }) => test.matchesOriginalTag?.(tag))) return label;
     const suggestion = label === tag ? suggestionNote(tag, declaredTags) : '';
     return label + (suggestion || ' (no test declares it)');

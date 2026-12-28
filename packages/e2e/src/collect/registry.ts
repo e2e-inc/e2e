@@ -9,6 +9,7 @@ import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '../run/re
 import { CollectionError } from '@e2e-dev/core/lib/internal/errors';
 import { cancelledError, MAX_TIMER_MS, NEVER_ABORTS, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { validateTitle } from '@e2e-dev/core/lib/internal/ids';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import { abandonedLoadSlot, registrarModuleSlot } from '../internal/registrar-modules.ts';
 import { expectedFailureOption, markRunningTestExpectedToFail } from '../internal/expected-failure.ts';
@@ -163,6 +164,8 @@ export interface ModuleRegistration {
 
 const SESSION_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
 
+export type CollectionSecrets = Pick<SecretLedger, 'redact' | 'containsSecret'>;
+
 class Collector {
   readonly tests: RegisteredTest[] = [];
   readonly hooks: RegisteredHook[] = [];
@@ -173,10 +176,11 @@ class Collector {
   private readonly groups: GroupNode[] = [];
   private readonly moduleFile: string | undefined;
   readonly sourceMaps = new Map<string, SourceMap | undefined>();
+  private readonly tagLabel = (tag: string): string => redactTag(tag, this.secrets);
 
   constructor(
     moduleFile: string | undefined,
-    private readonly redact: (text: string) => string,
+    private readonly secrets: CollectionSecrets,
     readonly activeConfig?: ActiveConfigContext,
   ) {
     this.moduleFile = moduleFile === undefined ? undefined : realPath(moduleFile);
@@ -191,7 +195,7 @@ class Collector {
   private title(raw: string): string {
     const rawError = validateTitle(raw);
     if (rawError !== null) throw new CollectionError(rawError);
-    const title = this.redact(raw).normalize('NFC');
+    const title = this.secrets.redact(raw).normalize('NFC');
     const error = title === raw.normalize('NFC') ? null : validateTitle(title);
     if (error !== null) throw new CollectionError(`${error} once secret values are redacted`);
     return title;
@@ -246,11 +250,11 @@ class Collector {
         throw new CollectionError('duplicate session names in one setup declaration');
       }
     }
-    validateTestOptions(options, this.currentGroup, kind, this.redact);
+    validateTestOptions(options, this.currentGroup, kind, this.tagLabel);
     const titlePath = [...groupTitles(this.currentGroup), normalizedTitle];
     const source = captureSource(this.moduleFile, frames);
     const declared = declaredTags(this.currentGroup, options);
-    const tags = declared.map((tag) => redactTag(tag, this.redact));
+    const tags = declared.map(this.tagLabel);
     const registered: RegisteredTest = {
       kind,
       title: normalizedTitle,
@@ -276,7 +280,7 @@ class Collector {
     this.assertOpen(api);
     const normalizedTitle = this.title(title);
     if (typeof body !== 'function') throw new CollectionError('describe body must be a function');
-    validateDescribeOptions(given, this.currentGroup, mark, this.redact);
+    validateDescribeOptions(given, this.currentGroup, mark, this.tagLabel);
     checkParallel('describe options', given.parallel, given.serial === true);
     const options = mark === undefined ? given : { ...given, [mark]: true };
     const group: GroupNode = {
@@ -340,9 +344,10 @@ export function groupTitles(group: GroupNode | undefined): string[] {
   return groupChain(group).map((node) => node.title);
 }
 
-export function redactTag(tag: string, redact: (text: string) => string): string {
-  const masked = redact(tag);
-  return masked === tag ? tag : masked.replaceAll(',', '%2C');
+export function redactTag(tag: string, secrets: CollectionSecrets): string {
+  if (!secrets.containsSecret(tag)) return tag;
+  const label = secrets.redact(tag).replaceAll(',', '%2C');
+  return secrets.containsSecret(label) ? '…' : label;
 }
 
 function declaredTags(group: GroupNode | undefined, options: TestOptions): string[] {
@@ -595,14 +600,14 @@ const collectorSlot = realmSlot<Collector>('e2e.activeCollector.v1');
 export async function collectModule(
   load: () => Promise<unknown>,
   moduleFile?: string,
-  redact: (text: string) => string = (text) => text,
+  secrets: CollectionSecrets = new SecretLedger(),
   activeConfig?: ActiveConfigContext,
   signal: AbortSignal = NEVER_ABORTS,
 ): Promise<ModuleRegistration> {
   if (collectorSlot.get(globalThis) !== undefined) {
     throw new CollectionError('collection is already in progress');
   }
-  const collector = new Collector(moduleFile, redact, activeConfig);
+  const collector = new Collector(moduleFile, secrets, activeConfig);
   collectorSlot.set(globalThis, collector);
   try {
     await withAbort(load, signal, cancelledError);

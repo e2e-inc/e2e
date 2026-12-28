@@ -265,7 +265,7 @@ agent's `system`, and an `e2e explore` goal.
 | Cut text | Text cut at a length limit is masked when it ends with the first 8 or more characters of a value, or half of a value shorter than 16, as written or whitespace collapsed. |
 | Observed screen | Every string (names, text, values, test ids, attributes, selectors, frame paths) is redacted once, before the model, an executor's tree, a replay cache descriptor, or a replay check reads it. |
 | Titles | Redacted when the runner collects the test file. The test id, `--grep`, reporters, and artifact and failure-page file names see `<secret:name>`. Two titles that differ only in a secret value are a duplicate title path. |
-| Tags | `--tag` and `--exclude-tag` match the original tags. Listings, reports, custom test filters, and tag diagnostics mask registered values. Commas in a marker appear as `%2C` so the tag remains valid. |
+| Tags | `--tag` and `--exclude-tag` match the original tags. Listings, reports, custom test filters, and tag diagnostics mask registered values. Marker commas appear as `%2C`. If the resulting tag contains a registered secret, the whole tag is replaced with `…`. |
 | Executors | A custom executor's `ctx.step` and the built-in agent's prompt carry the marker, so only a handle can type the real value. |
 | Config output | Output printed while the config loads appears after it loads. If the load fails, it's withheld. |
 | Minimum length | A static value shorter than 6 characters is `INVALID_CONFIG`. A provider that returns one fails the fill. |

@@ -150,6 +150,28 @@ test('unrelated', { tags: ['smoke'] }, () => {});`;
     }
   }, 30_000);
 
+  it('hides the whole tag when encoding a marker would reveal another secret', async () => {
+    const config = { targets: [counterTarget('fake')], secrets: { 'qa,prod': SECRET, other: 'qa%2Cprod' } };
+    const { outcome: result, project: local } = await runProject(
+      { 'tests/tags.e2e.ts': `import { test } from 'e2e';
+test('selected', { tags: ['${SECRET}', 'smoke'] }, () => {});
+test('literal', { tags: ['…'] }, () => {});` },
+      { config, runOptions: { tags: [SECRET] } },
+    );
+    try {
+      assertValidReport(result.report);
+      expect(result.report.run.results).toMatchObject([
+        { tags: ['…', 'smoke'], selected: true, status: 'passed' },
+        { tags: ['…'], selected: false },
+      ]);
+      const excluded = await listExisting(local, { config, excludeTags: [SECRET] });
+      expect(excluded.pairs.filter((pair) => pair.disposition === 'run').map((pair) => pair.title)).toEqual(['literal']);
+      await expect(listExisting(local, { config, tags: [SECRET, 'absent'], tagMode: 'all' })).rejects.toThrow('all of the tags …, absent');
+    } finally {
+      local.cleanup();
+    }
+  });
+
   it('keeps masked tags unique and comma-free in the report', async () => {
     const marker = '<secret:qa%2Cprod>';
     const { outcome: result, project: local } = await runProject(
