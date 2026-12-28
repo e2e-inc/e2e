@@ -1,13 +1,3 @@
-/**
- * Session adapter for interactive `run_code`: reads and actions that target
- * `FIRST_SCREEN` stay on the first screen while it is open (even when another
- * window or popup takes focus, with zero extra window listings), and fall back
- * to the active open screen only when the engine reports that the first screen
- * has closed while another screen remains open. Window lifecycle commands and
- * status/log history (`close`, `focus`, `isClosed`, `isActive`, `logs`, `errors`)
- * stay strictly pinned to the first screen.
- */
-
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isClosedFirstScreenError } from '../engine/closed-screen.ts';
 import { FIRST_SCREEN } from '../engine/contract.ts';
@@ -16,33 +6,22 @@ import { isPendingError } from '../engine/pending-errors.ts';
 import { diagnosticCall, EngineError, type EngineCall, type SessionCall, type TargetSession } from '../engine/surface.ts';
 import { asEngineError } from '../internal/errors.ts';
 
-/** Options for adapting a session's `FIRST_SCREEN` fallback. */
 interface FirstScreenFallbackOptions {
-  /** Called when an operation targeting `FIRST_SCREEN` falls back to the active screen. */
   readonly onFallback?: (() => void) | undefined;
 }
 
 const fallbackStepWrappers = new WeakMap<TargetSession, (inner: EngineStepFactory) => EngineStepFactory>();
 const unwrappedSessions = new WeakMap<TargetSession, TargetSession>();
-/** Tracks whether a compound locator action's initial focus step triggered `FIRST_SCREEN` fallback. */
 const compoundFallbackScope = new AsyncLocalStorage<{ fellBack: boolean; screenId: string | undefined }>();
 
-/** Returns the step-factory wrapper for an adapted session, or `undefined` for an unadapted session. */
 export function firstScreenFallbackStepWrapper(session: TargetSession): ((inner: EngineStepFactory) => EngineStepFactory) | undefined {
   return fallbackStepWrappers.get(session);
 }
 
-/** Returns the underlying unadapted session for a first-screen fallback adapter, or `session` itself. */
 export function unwrapFirstScreenSession(session: TargetSession): TargetSession {
   return unwrappedSessions.get(session) ?? session;
 }
 
-/**
- * Runs `focus()` while observing whether `FIRST_SCREEN` fallback triggered,
- * then returns the unwrapped session and concrete `screenId` so subsequent
- * keystrokes of a compound locator action (`pressSequentially`) stay bound to
- * the window that received focus and fail if it closes mid-action.
- */
 export async function resolveCompoundTarget(
   session: TargetSession,
   screen: string | undefined,
@@ -62,17 +41,11 @@ export async function resolveCompoundTarget(
   return { session: raw, screenId: scope.screenId };
 }
 
-/** Strips `screenId` from an operation so the engine targets the active screen. */
 function withoutScreen<O extends SessionCall>(operation: O): O {
   const { screenId: _screen, ...rest } = operation;
   return rest as O;
 }
 
-/**
- * Returns `operation` with the budget remaining since `startedAt`, throwing
- * `OPERATION_TIMEOUT` when the initial attempt spent the whole budget so
- * nothing is dispatched after the deadline.
- */
 function leftSince<O extends SessionCall>(operation: O, startedAt: number): O {
   const timeoutMs = operation.timeoutMs - (Date.now() - startedAt);
   if (timeoutMs <= 0) {
@@ -81,22 +54,11 @@ function leftSince<O extends SessionCall>(operation: O, startedAt: number): O {
   return { ...operation, timeoutMs };
 }
 
-/**
- * True only when `cause` is a non-pending, engine-originated `closedScreenError(FIRST_SCREEN)`
- * refusal thrown before dispatch. Never matches untrusted error message substrings,
- * `EngineError` (including `ACTION_MAY_HAVE_COMMITTED`), or pending engine errors.
- */
 function canFallbackOnError(cause: unknown): boolean {
   if (asEngineError(cause) !== undefined || isPendingError(cause)) return false;
   return isClosedFirstScreenError(cause);
 }
 
-/**
- * Runs `run(operation)` on `FIRST_SCREEN` directly (no extra `windows.list`
- * round-trip while the first screen is open) and falls back to the active open
- * screen (`screenId: undefined`) only when the engine confirms before dispatch
- * that the first screen has closed while another screen remains open.
- */
 async function withFirstFallback<T, O extends SessionCall>(
   session: TargetSession,
   operation: O,
@@ -131,10 +93,6 @@ async function withFirstFallback<T, O extends SessionCall>(
   }
 }
 
-/**
- * Wraps `session` so `FIRST_SCREEN` reads and actions fall back to the active
- * open screen after the first screen closes while another screen remains open.
- */
 export function followClosedFirstScreen(session: TargetSession, options?: FirstScreenFallbackOptions): TargetSession {
   const onFallback = options?.onFallback;
   const wrapStep =
@@ -145,6 +103,15 @@ export function followClosedFirstScreen(session: TargetSession, options?: FirstS
       );
 
   const adapted: TargetSession = {
+    get baseUrl() {
+      return session.baseUrl;
+    },
+    get fileApp() {
+      return session.fileApp;
+    },
+    get hasObserve() {
+      return session.hasObserve;
+    },
     get verbs() {
       return session.verbs;
     },
@@ -192,7 +159,6 @@ export function followClosedFirstScreen(session: TargetSession, options?: FirstS
         withFirstFallback(session, operation, onFallback, (next) => session.keyboard.dismiss(next)),
     },
     app: {
-      // `navigate` keeps `FIRST_SCREEN` so web's documented revival of a closed first tab stays intact.
       navigate: (url, operation, navOptions) => session.app.navigate(url, operation, navOptions),
       back: (operation) =>
         withFirstFallback(session, operation, onFallback, (next) => session.app.back(next)),
@@ -215,7 +181,6 @@ export function followClosedFirstScreen(session: TargetSession, options?: FirstS
         return session.windows.opens;
       },
       list: (operation) => session.windows.list(operation),
-      // `focus` and `close` stay strictly pinned so `screen.close()` stays idempotent and never closes an unrelated window.
       focus: (id, operation) => session.windows.focus(id, operation),
       close: (id, operation) => session.windows.close(id, operation),
       open: (operation) => session.windows.open(operation),
@@ -262,7 +227,7 @@ export function followClosedFirstScreen(session: TargetSession, options?: FirstS
     },
     throwPending: () => session.throwPending(),
     verify: (operation, run) => session.verify(operation, run),
-    settle: (operation) => session.settle(operation),
+    settle: (operation, settleOptions) => session.settle(operation, settleOptions),
     close: (operation) => session.close(operation),
     extend: (step, screen) => session.extend(step, screen),
   };

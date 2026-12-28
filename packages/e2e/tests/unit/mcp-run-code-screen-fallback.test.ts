@@ -1,12 +1,3 @@
-/**
- * Interactive `run_code` screen fallback: while the first screen is open,
- * `screen` stays pinned to `FIRST_SCREEN` even if another window takes focus.
- * Once an app closes its startup window while another window is open (such as
- * TextEdit closing its Open dialog when a new document opens), `run_code`'s
- * `screen` falls back to the active open window while `attempt.client.screen`
- * (real `e2e run` test semantics) remains strictly pinned to `FIRST_SCREEN`.
- */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -33,11 +24,6 @@ interface WindowState {
   taps: number;
 }
 
-/**
- * In-memory desktop-like windowed engine modeling an app that opens on a
- * startup dialog (`Open`) and replaces it with a new document window
- * (`Untitled`) when `ControlOrMeta+n` is pressed or `New Document` is tapped.
- */
 function createStartupWindowEngine() {
   let seq = 1;
   let firstId: string | undefined;
@@ -133,6 +119,7 @@ function createStartupWindowEngine() {
     name: 'fake-desktop',
     version: '0.0.0',
     platform: 'macos',
+    appIdentity: () => 'com.apple.TextEdit',
     async start() {
       return {
         async launch(launchOptions) {
@@ -319,7 +306,6 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-/** Opens a standalone MCP-like session harness with `run_code`, single-action tools, and `test_lines`. */
 async function openHarness(
   engine: ReturnType<typeof createStartupWindowEngine>['engine'],
   options?: { readonly secrets?: Record<string, () => string> | undefined },
@@ -328,7 +314,7 @@ async function openHarness(
   const signal = new AbortController().signal;
   const config = resolveConfig(
     {
-      targets: [{ name: 'desktop', engine, app: { bundleId: 'com.apple.TextEdit' } }],
+      targets: [{ name: 'desktop', engine }],
       cache: 'off',
       ...(options?.secrets === undefined ? {} : { secrets: options.secrets }),
     },
@@ -398,18 +384,15 @@ describe('run_code startup-window replacement fallback', () => {
     const fake = createStartupWindowEngine();
     const { attempt, callTool, runCode, testLines } = await openHarness(fake.engine);
 
-    // Single-action press (like TextEdit Cmd+N) closes the Open dialog and opens Untitled.
     const pressed = await callTool('press', { key: 'ControlOrMeta+n' });
     expect(pressed.failed, pressed.text).toBe(false);
     expect(fake.open.map((win) => win.title)).toEqual(['Untitled']);
 
-    // Deterministic test fixture (`attempt.client.screen`) remains strictly pinned to FIRST_SCREEN.
     await expect(attempt.client.screen.getByRole('textbox').count()).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringMatching(/the first screen, the one `screen` stays on, has closed/),
     });
 
-    // Interactive `run_code` falls back cleanly to the active open document window.
     const result = await runCode(`
 const same = screen === context.screen && app === context.app;
 const title = await screen.title();
@@ -425,7 +408,6 @@ return { same, title, custom, closed: await screen.isClosed(), active: await scr
     expect(result.text).toContain('Returned: {"same":true,"title":"Untitled","custom":"Untitled","closed":true,"active":false,"hasUntitled":true}');
     expect(fake.open[0]?.text).toBe('Edited body');
 
-    // Recorded non-read lines carry guidance for deterministic test files; reads stay excluded.
     const drafted = await testLines();
     expect(drafted).toContain("await screen.keyboard.type('Hello TextEdit'); // the first screen closed; in a test take the new screen with context.waitForScreen() or context.screens()");
     expect(drafted).toContain("await screen.getByRole('textbox', 'Document').fill('Edited body'); // the first screen closed; in a test take the new screen with context.waitForScreen() or context.screens()");
@@ -451,9 +433,7 @@ return { before, after };
     expect(fake.open[0]?.text).toBe('Typed right after');
 
     const drafted = await testLines();
-    // The tap ran while the first screen was still open, so it carries no fallback comment.
     expect(drafted).toContain("await screen.getByRole('button', 'New Document').tap();\n");
-    // Lines after the startup window closed carry the fallback guidance comment.
     expect(drafted).toContain("await screen.keyboard.type('Typed right after'); // the first screen closed; in a test take the new screen with context.waitForScreen() or context.screens()");
   });
 
@@ -513,7 +493,6 @@ try {
     expect(pinnedClosed.failed, pinnedClosed.text).toBe(false);
     expect(pinnedClosed.text).toContain('Returned: {"code":"ACTION_FAILED","screenClosed":true}');
 
-    // Opening a fresh window after closing all windows resets FIRST_SCREEN.
     fake.addWindow('Fresh', 'Save', true);
     const reopened = await runCode(`
 await screen.close();
@@ -532,7 +511,6 @@ return await screen.isClosed();
     const result = await runCode("await screen.keyboard.press('ControlOrMeta+w');");
     expect(result.failed).toBe(true);
     expect(result.text).toContain('ACTION_FAILED');
-    // Only the first window closed; the second window stayed open and received no duplicate key press.
     expect(fake.open.map((win) => win.title)).toEqual(['Second']);
     expect(fake.keyboardEvents.filter((event) => event.value === 'ControlOrMeta+w')).toHaveLength(1);
   });
@@ -565,7 +543,6 @@ return { closedAfterFirst, count: remaining.length, activeTitle: await screen.ti
     expect(closedTwice.text).toContain('Returned: {"closedAfterFirst":true,"count":1,"activeTitle":"Document A"}');
     expect(fake.open.map((win) => win.title)).toEqual(['Document A']);
 
-    // Polling screen.isClosed() resolves to true once the startup window closes while another stays open.
     const waited = await runCode(`
 await expect.poll(() => screen.isClosed()).toBe(true);
 return await screen.isClosed();
@@ -626,14 +603,12 @@ return 'ok';
 
     const started = await runCode("await screen.startRecording({ name: 'clip' });");
     expect(started.failed, started.text).toBe(false);
-    // The real client sees the running span and enforces one-recorder mutual exclusion.
     await expect(attempt.client.screen.startRecording({ name: 'dup' })).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
       message: expect.stringMatching(/already running/),
     });
     expect(fake.videoEvents).toEqual(['start']);
 
-    // Closing the underlying session finalizes the span that run_code started.
     await attempt.close();
     expect(fake.videoEvents).toEqual(['start', 'stop']);
   });
@@ -643,11 +618,9 @@ return 'ok';
     const fake = createStartupWindowEngine();
     const first = await openHarness(fake.engine, { secrets: { otp: () => otp } });
 
-    // Triggering the client's lazy extension still invokes handle.extend() only once across client and run_code.
     expect(first.attempt.client.context.platform).toBe('macos');
     expect(fake.extendCalls()).toBe(1);
 
-    // Fill a provider secret on the original client, capture storage via run_code, close the source, and verify redaction after restore.
     await first.attempt.client.screen.getByRole('textbox', 'Document').fill(secretHandles.get('otp'));
     let capturedBlob: Blob | undefined;
     const captureSession = runCodeSession(first.attempt).attempt(undefined);
@@ -661,14 +634,12 @@ return 'ok';
     expect(restored.attempt.redact(`code=${otp}`)).toBe('code=<secret:otp>');
     await restored.cleanup();
 
-    // Also resolve a provider secret directly in run_code and verify its shared redaction withdraws when the session closes.
     const otp2 = 'synthetic-run-code-secret-774411';
     const second = await openHarness(createStartupWindowEngine().engine, { secrets: { otp2: () => otp2 } });
     const filled = await second.runCode("await screen.getByRole('textbox', 'Document').fill(secrets.get('otp2'));");
     expect(filled.failed, filled.text).toBe(false);
     expect(second.attempt.redact(`code=${otp2}`)).toBe('code=<secret:otp2>');
     await second.cleanup();
-    // After the session closes, a fresh session's ledger does not inherit the withdrawn shared secret.
     const third = await openHarness(createStartupWindowEngine().engine);
     expect(third.attempt.redact(`code=${otp2}`)).toBe(`code=${otp2}`);
     expect(processSecrets.redact(`code=${otp2}`)).toBe('code=<secret:otp2>');
@@ -682,7 +653,6 @@ return 'ok';
     fake.emit({ type: 'console', level: 'info', text: 'first-log', screenId: firstId, firstScreen: true });
     fake.emit({ type: 'pageError', error: { name: 'Error', message: 'first-err', stack: '' }, screenId: firstId, firstScreen: true });
 
-    // Immediate microtask replay while the first window is open is preserved.
     const immediate = await runCode(`
 const streamed = [];
 const stop = screen.logs.subscribe((entry) => streamed.push(entry.text));
@@ -697,7 +667,6 @@ return streamed;
     fake.emit({ type: 'console', level: 'info', text: 'second-log', screenId: doc.id, firstScreen: false });
     fake.emit({ type: 'pageError', error: { name: 'Error', message: 'second-err', stack: '' }, screenId: doc.id, firstScreen: false });
 
-    // screen.logs / screen.errors keep the first screen's history; explicit context.screens() reads the replacement.
     const result = await runCode(`
 const firstLogs = (await screen.logs.snapshot()).map((entry) => entry.text);
 const firstErrors = (await screen.errors.snapshot()).map((entry) => entry.message);
@@ -727,7 +696,6 @@ return { firstLogs, firstErrors, replacementLogs, replacementErrors };
 
     fake.addWindow('Other', 'Save', true);
     const firstWinId = fake.open[0]!.id;
-    // Close the first window deterministically right after 'A' lands so remaining characters must not leak into Other.
     fake.setOnAfterType(({ windowId, text }) => {
       if (windowId === firstWinId && text === 'A') {
         fake.closeWindowById(firstWinId);
@@ -744,7 +712,6 @@ return { firstLogs, firstErrors, replacementLogs, replacementErrors };
       { windowId: firstWinId, method: 'type', value: 'A' },
     ]);
 
-    // Starting pressSequentially after the first window already closed targets the replacement window and annotates the line.
     const afterClose = await runCode("await screen.getByRole('textbox', 'Document').pressSequentially('XY', { delay: 0 });");
     expect(afterClose.failed, afterClose.text).toBe(false);
     expect(fake.open[0]?.text).toBe('XY');
@@ -757,7 +724,6 @@ return { firstLogs, firstErrors, replacementLogs, replacementErrors };
     const fake = createStartupWindowEngine();
     const { attempt, runCode } = await openHarness(fake.engine);
 
-    // Initialize the engine extension through attempt.client first so its focused ScreenScope holds the unwrapped session.
     expect(attempt.client.context.platform).toBe('macos');
     expect(fake.extendCalls()).toBe(1);
 
@@ -774,7 +740,6 @@ return { unionFromScreen, filterWithScoped, customWithinScreen, unionFromScoped 
     );
     expect(fake.extendCalls()).toBe(1);
 
-    // After the startup window closes, combined locators keep working through the fallback screen.
     fake.replaceStartupWithDocument('Untitled');
     const afterFallback = await runCode(`
 const unionFromScreen = await screen.getByRole('button', 'Save').or(context.byName('Document')).count();
@@ -787,7 +752,6 @@ return { unionFromScreen, filterWithScoped, unionFromScoped };
     expect(afterFallback.text).toContain('Returned: {"unionFromScreen":2,"filterWithScoped":1,"unionFromScoped":2}');
     expect(fake.open[0]?.text).toBe('Combined edit');
 
-    // A locator from a different engine session is still rejected with INVALID_LOCATOR.
     const other = await openHarness(createStartupWindowEngine().engine);
     const adaptedScreen = runCodeSession(attempt).attempt(undefined).client.screen;
     expect(() => adaptedScreen.getByRole('textbox').or(other.attempt.client.screen.getByRole('textbox'))).toThrowError(
@@ -839,13 +803,11 @@ return await next.title();
 
     fake.replaceStartupWithDocument('Untitled');
 
-    // Held test's own screen fixture remains strictly pinned to FIRST_SCREEN.
     await expect(attempt.client.screen.getByRole('textbox').count()).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringMatching(/the first screen, the one `screen` stays on, has closed/),
     });
 
-    // Attached run_code falls back to the active replacement window and annotates drafted test_lines.
     const ran = await tools.request('req-run', {
       kind: 'call',
       attachmentId,

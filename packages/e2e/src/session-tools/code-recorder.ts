@@ -74,10 +74,8 @@ export class KeptFailure {
 
 const insideFunction = new AsyncLocalStorage<true>();
 
-/** Tracks whether the currently running recorded line fell back from a closed first screen to the active screen. */
 const lineFallback = new AsyncLocalStorage<{ fellBack: boolean }>();
 
-/** Marks the currently running recorded line as having fallen back from a closed first screen to the active screen. */
 export function markFirstScreenFallback(): void {
   const store = lineFallback.getStore();
   if (store !== undefined) store.fellBack = true;
@@ -252,7 +250,6 @@ export class Recorder {
     };
     let returned: unknown;
     try {
-      // Only a recorded line owns a fresh fallback flag; unrecorded nested calls inside callbacks inherit the enclosing line's flag.
       returned = recording ? lineFallback.run(fallback, invoke) : invoke();
     } catch (cause) {
       if (recording) this.reserve({ source: `${called};`, error: classifyError(cause) });
@@ -476,7 +473,6 @@ export class Recorder {
     if (known !== undefined) return known;
     const inCall = AsyncLocalStorage.snapshot();
     const handler = function (this: unknown, ...args: unknown[]): unknown {
-      // Preserve the enclosing recorded line's fallback tracker even if this callback wrapper was cached by an earlier call.
       const activeFallback = lineFallback.getStore();
       return inCall(() => {
         const run = (): unknown => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));

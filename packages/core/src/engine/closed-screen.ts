@@ -1,14 +1,6 @@
-/**
- * Structured pre-dispatch refusal thrown by engines when a named screen has
- * closed while another screen remains open. Marking `FIRST_SCREEN` refusals
- * with a non-enumerable symbol brand lets interactive `run_code` fall back to
- * the active open screen without matching untrusted error message text.
- */
-
 import { isE2EError, TestError } from '../internal/errors.ts';
 import { FIRST_SCREEN } from './contract.ts';
 
-/** Non-spoofable cross-realm symbol attached to `closedScreenError(FIRST_SCREEN)`. */
 const CLOSED_FIRST_SCREEN_BRAND = Symbol.for('e2e.closedFirstScreen.v1');
 
 /**
@@ -28,7 +20,6 @@ export function closedScreenError(screen: string): TestError {
   return error;
 }
 
-/** True only when `cause` was created by `closedScreenError(FIRST_SCREEN)`. */
 export function isClosedFirstScreenError(cause: unknown): boolean {
   return (
     typeof cause === 'object' &&

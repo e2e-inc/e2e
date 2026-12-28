@@ -487,7 +487,6 @@ export class SessionHost {
       const recordFailure = (code: string, category: ErrorCategory): void => {
         if (liveRef !== undefined) liveRef.lastFailure = { code, category };
       };
-      // Another session's test or hook may have its turn while this code runs.
       const runCode: RunCodeSession = { ...runCodeSession(attempt), outsideAttempt: true };
       const catalog = createSessionCatalog({
         gateway: this.hints.gateway,

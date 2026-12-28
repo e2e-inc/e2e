@@ -35,11 +35,6 @@ export interface RunCodeSession {
   readonly outsideAttempt?: boolean | undefined;
 }
 
-/**
- * Builds a `RunCodeSession` over `attempt` whose `screen` stays on `FIRST_SCREEN`
- * while it is open and falls back to the active open screen once the first screen
- * closes while another screen remains open, leaving `attempt.client` untouched.
- */
 export function runCodeSession(attempt: AutomationSession): RunCodeSession {
   let cached: RunCodeAttempt | undefined;
   return {

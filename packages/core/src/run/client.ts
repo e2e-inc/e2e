@@ -83,7 +83,6 @@ export interface Client {
 
 interface ScreenWiring {
   readonly session: TargetSession;
-  /** Optional pre-built locator engine sharing mutable timeout defaults with another client on the same session. */
   readonly engine?: LocatorEngine | undefined;
   readonly budget: AttemptBudget;
   readonly runId: string;
@@ -314,10 +313,6 @@ export interface EngineMembers {
 interface EngineMemberOptions {
   readonly followClosedFirstScreen?: boolean | undefined;
   readonly onFirstScreenFallback?: (() => void) | undefined;
-  /**
-   * When given, reuses the client's lazy engine extension and shared timeout
-   * defaults so `handle.extend()` runs at most once per session.
-   */
   readonly reuseFrom?: Client | undefined;
 }
 
