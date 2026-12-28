@@ -52,7 +52,6 @@ export interface StepCacheOptions {
   readonly maxActions: number;
   readonly hasExplicitTimeout: boolean;
   readonly step: Readonly<TraceStep>;
-  /** Screen terminology for recorded `switchTab`/`closeTab` summaries (`tab` or `window`). */
   readonly screenKind?: ScreenKind;
 }
 
