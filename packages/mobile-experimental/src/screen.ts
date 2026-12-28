@@ -395,7 +395,7 @@ export function focusAfterTap(entry: NodeBinding, index: readonly ProjectedNode[
   if (field?.node.states?.focused === true) return 'here';
   if (focused.length === 0) return 'unreported';
   const isField = (candidate: ProjectedNode): boolean =>
-    field === undefined ? candidate.node.role === entry.node.role && sameRect(candidate.node.rect, entry.node.rect) : isWithin(candidate, field) || isWithin(field, candidate);
+    field === undefined ? candidate.app === entry.app && candidate.node.role === entry.node.role && sameRect(candidate.node.rect, entry.node.rect) : isWithin(candidate, field) || isWithin(field, candidate);
   return focused.some(isField) ? 'here' : 'elsewhere';
 }
 
