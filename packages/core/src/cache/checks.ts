@@ -281,7 +281,7 @@ function nearest(text: string, expected: string): number {
     while (same < expected.length && text[start + same] === expected[same]) same += 1;
     if (same > longest) [at, longest] = [start, same];
   }
-  return at;
+  return longest >= 4 ? at : 0;
 }
 
 function contrast(shown: string, expected: string, start = 0): readonly [shown: string, expected: string] {

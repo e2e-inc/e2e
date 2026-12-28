@@ -186,6 +186,8 @@ describe('replay checks', () => {
     expect(checkFailure([{ ...saved, expected: `${shared} two` }], [], [long])).toBe(`check 1 (exact) failed: the element shows "…${'a'.repeat(39)} one", not "…${'a'.repeat(39)} two"`);
     const buried = node('status', { testId: 'result', text: `${'x'.repeat(150)} ${shared} one` });
     expect(checkFailure([{ ...saved, check: 'contains', expected: `${shared} two` }], [], [buried])).toBe(`check 1 (contains) failed: the element shows "…${'a'.repeat(39)} one", which does not contain "…${'a'.repeat(39)} two"`);
+    const unrelated = node('status', { testId: 'result', text: `Order ${'x'.repeat(150)} Saved` });
+    expect(checkFailure([{ ...saved, check: 'contains', expected: 'Sent' }], [], [unrelated])).toContain('the element shows "Order xxx');
     const reading = node('status', { testId: 'result', text: `${shared} 0 Mbps` });
     expect(checkFailure([{ ...saved, check: 'pattern', expected: `${shared} {positive} Mbps` }], [], [reading])).toBe(`check 1 (pattern) failed: the element shows "…${'a'.repeat(39)} 0 Mbps", which does not match "…${'a'.repeat(39)} {positive} Mbps"`);
     const edge = 'a'.repeat(118);

@@ -620,8 +620,8 @@ export class StepTraceSession {
       }
       const before = last.path === screen.path ? prior : opening;
       const checks = bindRowChecks(trace.verify, this.rowTaps, this.redaction, screen.path, after);
-      mismatch = checks ? checkFailure(checks, before, after, prior) : 'ambiguous-baseline';
-      if (!checks) return 'reject' as const;
+      mismatch = sincePrior ?? (checks ? checkFailure(checks, before, after, prior) : 'ambiguous-baseline');
+      if (!checks || sincePrior !== undefined) return 'reject' as const;
       if (checksHold(trace.verify, before)) {
         mismatch = 'already-showing';
         return 'reject' as const;

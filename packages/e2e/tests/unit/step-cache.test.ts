@@ -974,6 +974,15 @@ describe('StepTraceSession', () => {
       expect((await fading.begin())?.status).toBe(detail === undefined ? 'passed' : undefined);
       expect(fading.cacheInfo?.detail).toBe(detail);
     }
+
+    const openedWithToast = { ...trace, actions: [{ ...trace.actions[0]!, alertDigest: alertDigest([redacted(added)])! }, ...trace.actions.slice(1)] };
+    const raisedAgain = makeSession(entryContext(openedWithToast), {
+      ...makeHost(['/cart', '/cart', '/receipt', '/receipt'], [[added], [], [added, savedMarker], [savedMarker]]),
+      remainingMs: () => 30_000,
+      actions: { pressKey: vi.fn() } as unknown as ExecutorActions,
+    });
+    expect(await raisedAgain.begin()).toBeUndefined();
+    expect(raisedAgain.cacheInfo?.detail).toBe(`${missed}the screen shows an alert that no check matches: "Added to cart"`);
   });
 
   it('stages nothing when a step changes nothing, and keeps a recording preflight did not exercise', async () => {
