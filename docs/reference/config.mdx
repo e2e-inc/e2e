@@ -198,6 +198,7 @@ The defaults of the matchers.
 expect: {
   timeout: 10_000,
   toPass: { timeout: 10_000, intervals: [100, 250, 500] },
+  poll: { intervals: [100] },
   toHaveScreenshot: { maxDiffPixelRatio: 0.01 },
 },
 ```
@@ -206,6 +207,7 @@ expect: {
 | --- | --- | --- |
 | [`timeout`](#expect-timeout) | `number` | `5000` |
 | [`toPass`](#expect-topass) | `PassOptions` | [See defaults](#expect-topass) |
+| [`poll`](#expect-poll) | `object` | [See defaults](#expect-poll) |
 | [`toHaveScreenshot`](#expect-tohavescreenshot) | `object` | [See defaults](#expect-tohavescreenshot) |
 
 Invalid values or unknown keys are reported as `INVALID_CONFIG` at config load.
@@ -237,6 +239,21 @@ Each call option takes precedence over the corresponding config field.
 In `beforeAll`, `afterAll`, and worker fixture teardown, the configured
 defaults apply to `expect.poll` and `toPass`. Retries are capped by the
 hook deadline.
+
+#### `expect.poll`
+
+The default pauses between the reads of [`expect.poll`](/reference/expect#polling-a-value).
+The `intervals` or deprecated `interval` of a call wins over them.
+
+| Option | Type | Default |
+| --- | --- | --- |
+| `intervals` | `readonly number[]` | `[100, 250, 500, 1000]` |
+
+- `intervals` is a non-empty list of positive integers in milliseconds.
+  The last pause is repeated.
+- `intervals: [100]` reads every 100 ms, so a poll ends sooner after the value
+  settles and calls `read` more often.
+- The default deadline of a poll is [`expect.timeout`](#expect-timeout).
 
 #### `expect.toHaveScreenshot`
 
@@ -312,7 +329,8 @@ failOnSkippedFailure: true, // default: false
 - Its failures remain in the report, and the CLI shows them under
   `Skipped After Failure` with either setting.
 - Clean skips, successful retries, and engine cleanup diagnostics do not
-  trigger it.
+  trigger it. A serial retry that never reaches the tests, for example
+  because its session failed to launch, does not count against a member.
 
 <Note>
 A skip after a failed `expect.soft` needs no option: it
@@ -1665,7 +1683,7 @@ A filter is `{ name, filter(tests, context) }`. `filter` gets one
 | `TestFilterCandidate.id` | The report's `testId`, and the key `exclude` and `relevance` take. |
 | `TestFilterCandidate.file` | Project-relative path of the test file. |
 | `TestFilterCandidate.titlePath` | The describe titles, then the test title. |
-| `TestFilterCandidate.tags` | The describe chain's tags, then the test's own. |
+| `TestFilterCandidate.tags` | The describe chain's tags, then the test's own, with registered secrets masked. |
 | `TestFilterCandidate.setupFile` | Project-relative path of the setup test file that saves the test's session. Absent without one. |
 | `TestFilterCandidate.setupFiles` | Project-relative paths of the setup test files that save the test's `session` and each of its [`sessions`](/reference/test#sessions). Absent without any. |
 | `TestFilterContext.projectRoot` | Absolute project root, spelled as on disk like `changes.root`. |

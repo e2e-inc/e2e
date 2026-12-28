@@ -9,8 +9,9 @@ use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-/// How long one way of starting the server may take before the other is tried.
-const START: Duration = Duration::from_secs(10);
+/// How long the server may take to start. It is up in about a second, but a device that just booted on a busy machine needs
+/// more than ten. It is less than the minute a run gives an engine to start, so that the reason is what the run shows.
+const START: Duration = Duration::from_secs(45);
 
 /// Android has one place for a UiAutomation client, and frees it a moment after the last one is gone.
 const PLACE_FREES: Duration = Duration::from_secs(2);
@@ -50,9 +51,8 @@ impl Operation {
     fn changes(self) -> bool {
         use Operation::*;
         match self {
-            Hello | Tree | Shot | Settle | ReadClipboard | LockState | ReadLocale | Foreground | App | Apps | Permissions | Keyboard | NewestApp | Bind => {
-                false
-            }
+            Hello | Tree | Shot | Settle | ReadClipboard | LockState | ReadLocale | Foreground | App | Apps | Permissions | Keyboard | NewestApp | Bind
+            | HasCrashed => false,
             Touch | Drag | Hover | Key | Type | Focus | SetText | Paste | WriteClipboard | WriteLocale => true,
         }
     }

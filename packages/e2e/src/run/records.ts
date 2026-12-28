@@ -87,7 +87,7 @@ export interface TestIdentity {
   readonly titlePath: readonly string[];
   readonly declarationIndex: number;
   readonly sessions: readonly string[];
-  /** The tags the test declares, outermost describe first, each once; what `--tag` selects on. */
+  /** The tags with registered secrets masked, outermost describe first, each once. */
   readonly tags: readonly string[];
   readonly source: SourceLocation | undefined;
   /** Normalized project-root-relative file path with `/` separators. */
@@ -340,11 +340,13 @@ export function failureBeforeSkip(
   const runs =
     result.serialGroupId === undefined
       ? result.attempts
-      : (groupOf(result.serialGroupId)?.attempts ?? []).flatMap((attempt) =>
-          attempt.members
-            .filter((member) => member.testId === result.test.id)
-            .map((member) => ({ ...member, artifacts: attempt.artifacts })),
-        );
+      : (groupOf(result.serialGroupId)?.attempts ?? [])
+          .filter((attempt) => !attempt.cutRetry)
+          .flatMap((attempt) =>
+            attempt.members
+              .filter((member) => member.testId === result.test.id)
+              .map((member) => ({ ...member, artifacts: attempt.artifacts })),
+          );
   for (const run of runs.toReversed()) {
     const error = run.error ?? run.secondaryErrors.find((secondary) => secondary.phase !== 'cleanup');
     if (error !== undefined) return { error, failure: run.failure, artifacts: run.artifacts };

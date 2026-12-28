@@ -1,5 +1,5 @@
 import type { ScrollDirection, SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
-import { centreOf, contains, type ScrollBox } from './support.ts';
+import { centreOf, contains, type Drag, type ScrollBox } from './support.ts';
 import type { Point, RawNode, Rect } from './wire.ts';
 
 export interface ProjectedNode {
@@ -11,6 +11,7 @@ export interface ProjectedNode {
   readonly parent: ProjectedNode | undefined;
   readonly onKeyboard: boolean;
   readonly behindKeyboard: boolean;
+  readonly content: string[] | undefined;
 }
 
 export interface ProjectedSnapshot {
@@ -76,7 +77,7 @@ const CHECKABLE_ROLES = new Set(['switch', 'checkbox']);
 const CHECKED_VALUES = new Set(['1', 'on', 'true', 'checked', 'selected']);
 const UNCHECKED_VALUES = new Set(['0', 'off', 'false', 'unchecked']);
 
-export function rectOf({ rect }: RawNode): Rect | undefined {
+export function rectOf({ rect }: Pick<RawNode, 'rect'>): Rect | undefined {
   return rect.x === 0 && rect.y === 0 && rect.width === 0 && rect.height === 0 ? undefined : rect;
 }
 
@@ -182,6 +183,19 @@ const ANDROID_ROLE_MAP: Readonly<Record<string, string>> = {
   'card-view': 'group',
 };
 
+const NAMED_BY_CONTENT: ReadonlySet<string | undefined> = new Set([
+  'button',
+  'checkbox',
+  'combobox',
+  'link',
+  'menuitem',
+  'radio',
+  'switch',
+  'tab',
+]);
+
+const NAMES_NO_OWNER: ReadonlySet<string | undefined> = new Set([...NAMED_BY_CONTENT, ...TEXT_INPUT_ROLES, 'slider', 'spinbutton']);
+
 const ANDROID_TITLE_IDS = [':id/collapsing_toolbar', ':id/action_bar', ':id/toolbar'];
 
 function kindOf(raw: RawNode): string {
@@ -208,9 +222,15 @@ function normalizeKind(type: string): string {
 
 const TAB_CONTAINER_KINDS = new Set(['tab-bar', 'segmented-control']);
 
-function roleOf(kind: string, android: boolean, parentKind: string | undefined): string | undefined {
+export const FLOATING_TAB = '_UIFloatingTabBarItemCell';
+
+export const FLOATING_TAB_BAR = '_UIFloatingTabBar';
+
+function roleOf(kind: string, android: boolean, subrole: string | undefined, parentKind: string | undefined): string | undefined {
   if (kind === '') return undefined;
   if (android) return ANDROID_ROLE_MAP[kind] ?? (kind.endsWith('layout') ? 'group' : kind);
+  if (subrole === FLOATING_TAB) return 'tab';
+  if (subrole === FLOATING_TAB_BAR) return 'tablist';
   if (kind === 'button' && parentKind !== undefined && TAB_CONTAINER_KINDS.has(parentKind)) return 'tab';
   return ROLE_MAP[kind] ?? kind;
 }
@@ -383,6 +403,20 @@ export function projectSnapshot(
   });
 
   const index: ProjectedNode[] = [];
+  const placed = new Map<number, ProjectedNode>();
+  const contentNames = (position: number): string[] =>
+    (children.get(position) ?? []).flatMap((child) => {
+      const { raw: { invisible }, node } = placed.get(child) as ProjectedNode;
+      if (invisible || NAMES_NO_OWNER.has(node.role)) return [];
+      return node.name === undefined ? contentNames(child) : [node.name];
+    });
+  const contentOf = (position: number): string[] =>
+    (children.get(position) ?? []).flatMap((child) => {
+      const part = raw[child] as RawNode;
+      if (part.invisible) return [];
+      const text = part.secure || part.editable === true ? undefined : rawName(part);
+      return [...(text === undefined ? [] : [text]), ...contentOf(child)];
+    });
   const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean): SemanticNode => {
     const source = raw[position] as RawNode;
     const id = options.mintId();
@@ -391,7 +425,7 @@ export function projectSnapshot(
     const rect = rectOf(source);
     const android = isAndroidClass(source.role);
     const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source);
-    const nativeRole = isMenuTrigger(source, parent) ? 'group' : roleOf(kind, android, containerKind(parent));
+    const nativeRole = isMenuTrigger(source, parent) ? 'group' : roleOf(kind, android, source.subrole, containerKind(parent));
     const role = editableRole(describedRole(source, echoedTexts.has(position)) ?? nativeRole, source.editable);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
     const fieldValue = spelled === undefined ? source.value : spelled.value;
@@ -403,9 +437,10 @@ export function projectSnapshot(
     const blank = editable && !secure && (value === undefined || value === '') && nonEmpty(source.placeholder) === undefined;
     const folded = !android && blank ? foldedPlaceholder(source, kids, raw, children) : undefined;
     const label = folded === undefined ? nonEmpty(source.label) : folded.label;
-    const name = nonEmpty(source.contentDescription) ?? label;
     const placeholder = folded?.placeholder ?? nonEmpty(source.placeholder);
     const attributes = nodeAttributes(source, android, { identifier, placeholder });
+    const ownName = nonEmpty(source.contentDescription) ?? label;
+    const namedByContent = android && ownName === undefined && NAMED_BY_CONTENT.has(role);
     const projected: { node: SemanticNode | undefined; behindKeyboard: boolean } = { node: undefined, behindKeyboard: false };
     const entry: ProjectedNode = {
       id,
@@ -414,6 +449,7 @@ export function projectSnapshot(
       appName: source.bundleId === undefined && !onKeyboard ? options.appName : undefined,
       parent,
       onKeyboard,
+      content: namedByContent ? contentOf(position) : undefined,
       get node(): SemanticNode {
         return projected.node as SemanticNode;
       },
@@ -422,7 +458,9 @@ export function projectSnapshot(
       },
     };
     index.push(entry);
+    placed.set(position, entry);
     const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard));
+    const name = namedByContent ? nonEmpty(contentNames(position).join(', ')) : ownName;
     projected.behindKeyboard = !onKeyboard && !source.focused && isBehind(options.keyboard, rect, viewport, android) && childNodes.every((child) => child.states?.hidden === true);
     const echoedText = echoes.get(position);
     const disabled = !source.enabled || (echoedText !== undefined && !(raw[echoedText] as RawNode).enabled);
@@ -505,20 +543,43 @@ export function isWithin(entry: ProjectedNode, ancestor: ProjectedNode): boolean
   return false;
 }
 
-export function scrollBoxOf(entry: ProjectedNode | undefined): (ScrollBox & { readonly hittable: boolean }) | undefined {
-  for (let current = entry; current !== undefined; current = current.parent) {
-    const box = current.kind === HORIZONTAL_SCROLL_KIND ? undefined : scrollBox(current);
-    if (box !== undefined) return box;
-  }
-  return undefined;
+interface Scroller extends ScrollBox {
+  readonly entry: ProjectedNode;
+  readonly hittable: boolean;
 }
 
-export function scrollerBeside(point: Point, { parent }: ProjectedNode): ProjectedNode | undefined {
-  for (let current = parent; current !== undefined; current = current.parent) {
-    const box = scrollsSideways(current) ? scrollBox(current) : undefined;
-    if (box !== undefined && !contains(box, point) && contains(box, { ...point, x: box.x })) return current;
+function overlaps(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+export function scrollBoxOf(found: ProjectedNode, viewportSize: number, keyboard: Rect | undefined, beside?: Point): Scroller | undefined {
+  const axis = beside === undefined ? 'y' : 'x';
+  const size = beside === undefined ? 'height' : 'width';
+  const { rect } = found.raw;
+  const start = rect[axis];
+  const end = start + rect[size];
+  const reachable = !found.raw.enabled || found.raw.hittable;
+  const onScreen = !found.raw.invisible && start >= 0 && end <= viewportSize;
+  const clearOfKeys = keyboard === undefined || !overlaps(rect, keyboard);
+  const fullyShown = reachable && onScreen && clearOfKeys;
+  let fallback: Scroller | undefined;
+  for (let current = found.parent; current !== undefined; current = current.parent) {
+    if (beside === undefined ? current.kind === HORIZONTAL_SCROLL_KIND : !scrollsSideways(current)) continue;
+    const box = scrollBox(current);
+    if (box === undefined) continue;
+    if (beside !== undefined && (beside.y < box.y || beside.y > box.y + box.height)) continue;
+    const hangsOutside = start < box[axis] || end > box[axis] + box[size];
+    if (current.raw.overflows && hangsOutside) {
+      if (!fullyShown) fallback ??= box;
+      continue;
+    }
+    if (beside === undefined || fallback !== undefined || !contains(box, beside)) return box;
   }
-  return undefined;
+  return fallback;
+}
+
+export function scrollerBeside(point: Point, found: ProjectedNode, viewportWidth: number, keyboard: Rect | undefined): ProjectedNode | undefined {
+  return scrollBoxOf(found, viewportWidth, keyboard, point)?.entry;
 }
 
 export function isScrolledAway(point: Point, { parent }: ProjectedNode): boolean {
@@ -551,20 +612,52 @@ function scrollsSideways({ kind, raw }: ProjectedNode): boolean {
   return !isAndroidClass(raw.role) || (kind !== 'scroll-view' && !raw.hiddenAbove && !raw.hiddenBelow);
 }
 
-function scrollBox(entry: ProjectedNode): (ScrollBox & { readonly hittable: boolean }) | undefined {
+function scrollBox(entry: ProjectedNode): Scroller | undefined {
   const rect = entry.node.rect;
   const scrolls = SCROLL_KINDS.has(entry.kind) || entry.raw.scrollable;
   if (!scrolls || entry.node.states?.hidden === true) return undefined;
   if (rect === undefined || rect.width <= 0 || rect.height <= 0) return undefined;
-  return { ...rect, hiddenAbove: entry.raw.hiddenAbove, hiddenBelow: entry.raw.hiddenBelow, hittable: entry.raw.hittable };
+  return { ...rect, hiddenAbove: entry.raw.hiddenAbove, hiddenBelow: entry.raw.hiddenBelow, entry, hittable: entry.raw.hittable };
 }
 
-export function scrollBoxAt(index: readonly ProjectedNode[], point: Point, direction: ScrollDirection): ScrollBox | undefined {
+export function scrollBoxAt(index: readonly ProjectedNode[], point: Point, direction: ScrollDirection): Scroller | undefined {
   const vertical = direction === 'up' || direction === 'down';
-  let found: ScrollBox | undefined;
+  let found: Scroller | undefined;
   for (const entry of index) {
     const box = vertical && entry.kind === HORIZONTAL_SCROLL_KIND ? undefined : scrollBox(entry);
-    if (box !== undefined && contains(box, point) && (found === undefined || box.width * box.height < found.width * found.height)) found = box;
+    if (box !== undefined && contains(box, point) && (found === undefined || box.width * box.height <= found.width * found.height)) found = box;
   }
   return found;
+}
+
+const BAR_KINDS: ReadonlySet<string> = new Set(['navigation-bar', 'toolbar', 'tab-bar']);
+const TOUCH_THROUGH_KINDS: ReadonlySet<string> = new Set(['static-text', 'image']);
+const DRAG_CLEARANCE = 8;
+
+function takesTouches({ kind, raw }: ProjectedNode): boolean {
+  return BAR_KINDS.has(kind) || (raw.touchable ?? !TOUCH_THROUGH_KINDS.has(kind));
+}
+
+export function startClear(drag: Drag, region: Rect, scroller: ProjectedNode, index: readonly ProjectedNode[]): Drag[] {
+  const start = index.indexOf(scroller);
+  if (drag.dy === 0 || start < 0) return [drag];
+  let end = start + 1;
+  while (end < index.length && isWithin(index[end] as ProjectedNode, scroller)) end += 1;
+  const isPart = ({ raw }: ProjectedNode): boolean => raw.rect.height < region.height / 2;
+  const inFront = index.filter((entry, at) =>
+    isPart(entry) && entry.raw.hittable && takesTouches(entry) && (at >= end || (BAR_KINDS.has(entry.kind) && !isWithin(entry, scroller))));
+  const nested = index.slice(start + 1, end).filter((entry) => isPart(entry) && entry.kind !== HORIZONTAL_SCROLL_KIND && scrollBox(entry) !== undefined);
+  let { y } = drag;
+  for (;;) {
+    const passed = y === drag.y ? inFront : [...inFront, ...nested];
+    const cover = passed.find(({ raw }) => contains(raw.rect, { x: drag.x, y }))?.raw.rect;
+    if (cover === undefined) break;
+    y = drag.dy > 0 ? cover.y + cover.height + DRAG_CLEARANCE : cover.y - DRAG_CLEARANCE;
+  }
+  if (y === drag.y) return [drag];
+  const room = drag.dy > 0 ? region.y + region.height - DRAG_CLEARANCE - y : y - region.y - DRAG_CLEARANCE;
+  const moved = { ...drag, y };
+  if (room >= Math.abs(drag.dy)) return [moved];
+  const half = { ...moved, dy: drag.dy / 2 };
+  return room >= Math.abs(half.dy) ? [half, half] : [drag];
 }
