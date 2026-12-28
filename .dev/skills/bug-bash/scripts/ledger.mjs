@@ -126,8 +126,22 @@ function candidates(run) {
   return rows;
 }
 
+function sourceKey(row) {
+  return typeof row.repo === 'string' && typeof row.source === 'string' ? `${row.repo.trim()}:${row.source.trim()}` : null;
+}
+
 function pending(run, state) {
-  return candidates(run).filter((row) => !Object.hasOwn(state.reviewed, row.ref));
+  const all = candidates(run);
+  const bySource = new Map();
+  const note = (key, label) => key !== null && bySource.set(key, [...(bySource.get(key) ?? []), label]);
+  for (const item of state.findings) note(sourceKey(item), item.id);
+  for (const row of all) if (state.reviewed[row.ref]?.outcome !== 'accepted') note(sourceKey(row), row.ref);
+  return all
+    .filter((row) => !Object.hasOwn(state.reviewed, row.ref))
+    .map((row) => {
+      const sameSource = (bySource.get(sourceKey(row)) ?? []).filter((label) => label !== row.ref);
+      return sameSource.length > 0 ? { ...row, sameSource } : row;
+    });
 }
 
 function sourceIn(dir, file, line) {

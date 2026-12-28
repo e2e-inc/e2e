@@ -66,12 +66,12 @@ Workers append candidates to `$run/workers/<area>.jsonl`. The deadline ends disc
 node "$ledger" pending "$run"
 ```
 
-`pending` prints each candidate not yet reviewed, with a `ref` such as `input:3`, and the current `stop` value. Workers report faster than one coordinator can re-run repros one by one, so start the `repro` commands of all pending candidates at once, each in its own background shell, and review each one as its run ends. Run repros that share one simulator, emulator, or desktop session one at a time. For each candidate:
+`pending` prints each candidate not yet reviewed, with a `ref` such as `input:3`, and the current `stop` value. A `sameSource` list names the accepted findings and other candidates that cite the same `repo` and `source`. Workers report faster than one coordinator can re-run repros one by one, so start the `repro` commands of all pending candidates at once, each in its own background shell, and review each one as its run ends. Run repros that share one simulator, emulator, or desktop session one at a time. For each candidate:
 
 1. Read the result of its `repro` run. It must still show the `actual` behavior on the engines it lists. For a browser difference, it must also show the Chromium control behaving as expected.
 2. Check the owner. `e2e-browser` needs evidence below `packages/web`: a raw CDP exchange against the `e2e-browser-cdp` executable that differs from Chromium's, or a cited line in the e2e-browser checkout that causes it. Otherwise the owner is `e2e`, including browser-specific branches in `packages/web` that handle Firefox or WebKit wrongly.
 3. Read the cited `source` line and the owning docs or tests. It must be the line whose change would fix the defect. If it only shows the symptom, find the cause and correct `source`, or reject the candidate when you cannot. Reject intended behavior, behavior that matches Playwright or the docs, documented limits (for example the WebKit time zone note in `docs/reference/web.mdx`), planted bugs in benchmark or testbed apps, missing optional dependencies, sandbox or network failures, and code-only speculation.
-4. Check it against the accepted findings. Set the severity yourself: 1 (cosmetic) to 5 (data loss, wrong pass/fail result, security invariant broken).
+4. Check it against the accepted findings, starting with its `sameSource` entries: a second symptom of one cause is a duplicate, even when another area found it. Set the severity yourself: 1 (cosmetic) to 5 (data loss, wrong pass/fail result, security invariant broken).
 5. Admit it, or reject it with the reason:
 
 ```sh
