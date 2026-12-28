@@ -1,8 +1,9 @@
 //! What a snapshot says, from the elements the accessibility reader delivers.
 
-use super::device::LinkPrompt;
+use super::device::{LinkPrompt, is_running};
 use crate::ios_tree::{self, ElementType, Nested, Spoken, spoken, subtree_ends, toggled};
 use crate::types::*;
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Raw values of `XCUIElementType`.
@@ -529,6 +530,80 @@ fn presentation_ends(elements: &[Element], ends: &[usize]) -> Vec<usize> {
     within
 }
 
+/// Each window, with the presentations right under it, the one in front last.
+fn presentations<'a>(elements: &'a [Element], ends: &'a [usize]) -> impl Iterator<Item = (usize, Vec<usize>)> + 'a {
+    let windows = elements.iter().enumerate().filter(|(_, element)| element.kind == WINDOW).map(|(window, _)| window);
+    windows.map(|window| {
+        let children = std::iter::successors(Some(window + 1), |child| ends.get(*child).copied()).take_while(|child| *child < ends[window]);
+        (window, children.filter(|child| elements[*child].class == PRESENTATION).collect())
+    })
+}
+
+/// Whether the user sees nothing of what a presentation holds. The rows that a list has scrolled away do not count, though
+/// they can be where the screen is.
+fn has_left(parts: &[Element], screen: Rect) -> bool {
+    let (shown, _) = on_screen(parts, screen);
+    parts.iter().zip(shown).all(|(part, shown)| part.class == DIMMING || part.frame.is_empty() || !shown)
+}
+
+/// Whether all that a modal screen shows has left the screen, and nothing else is listed. A sheet that closes is below it at
+/// once and drawn on its way there, while UIKit holds on to its presentation for half a second more and lists nothing of the
+/// screen that comes back.
+pub fn shows_what_is_behind(elements: &[Element]) -> bool {
+    let Some(screen) = elements.first().map(|app| app.frame).filter(|screen| !screen.is_empty()) else { return false };
+    let ends = subtree_ends(elements);
+    let leaves = |at: &usize| {
+        let parts = &elements[at + 1..ends[*at]];
+        parts.iter().any(|part| part.class != DIMMING) && has_left(parts, screen)
+    };
+    presentations(elements, &ends).any(|(_, held)| !held.is_empty() && held.iter().all(leaves))
+}
+
+/// The presentations that hide what is behind them from VoiceOver. While a sheet closes UIKit tells it of that one alone, and
+/// no element says it of itself: a sheet that leaves the screen behind it usable has a dimming view as well.
+///
+/// By process, then by window: their addresses, the one in front last. A view that is gone can leave its address to another.
+#[derive(Default)]
+pub struct Modals(HashMap<i32, HashMap<String, Vec<String>>>);
+
+impl Modals {
+    /// Learns it from a read that left out what is behind a modal screen, and that was not cut: the first one listed is what
+    /// the others are behind. One that it knew to be in front of that and is not listed was dismissed.
+    pub fn note(&mut self, pid: i32, elements: &[Element]) {
+        let mut known = self.0.remove(&pid).unwrap_or_default();
+        self.0.retain(|pid, _| is_running(*pid));
+        let mut windows = HashMap::new();
+        for (window, held) in presentations(elements, &subtree_ends(elements)) {
+            let Some(first) = held.first().filter(|at| **at == window + 1 && !elements[**at].address.is_empty()) else { continue };
+            let (window, modal) = (&elements[window].address, &elements[*first].address);
+            let mut modals = known.remove(window).unwrap_or_default();
+            modals.truncate(modals.iter().position(|address| address == modal).unwrap_or(modals.len()));
+            modals.retain(|address| held.iter().all(|at| elements[*at].address != *address));
+            modals.push(modal.clone());
+            windows.insert(window.clone(), modals);
+        }
+        if !windows.is_empty() {
+            self.0.insert(pid, windows);
+        }
+    }
+
+    /// Takes what is behind the modal screens that stay out of a read of everything.
+    pub fn leave_out_what_is_behind(&self, pid: i32, elements: &mut Vec<Element>) {
+        let (Some(windows), Some(screen)) = (self.0.get(&pid), elements.first().map(|app| app.frame)) else { return };
+        let ends = subtree_ends(elements);
+        let mut behind = vec![false; elements.len()];
+        for (window, held) in presentations(elements, &ends) {
+            let Some(modals) = windows.get(&elements[window].address) else { continue };
+            let stays = |at: &&usize| modals.contains(&elements[**at].address) && !has_left(&elements[**at + 1..ends[**at]], screen);
+            if let Some(modal) = held.iter().rev().find(stays) {
+                behind[window + 1..*modal].fill(true);
+            }
+        }
+        let mut behind = behind.into_iter();
+        elements.retain(|_| behind.next() == Some(false));
+    }
+}
+
 fn covers(elements: &[Element], ends: &[usize], presentation_ends: &[usize], viewport: ViewportSize, keyboard: &KeyboardInfo) -> Vec<Cover> {
     let screen = viewport.rect();
     let mut covers: Vec<Cover> = Vec::new();
@@ -561,7 +636,7 @@ fn covers(elements: &[Element], ends: &[usize], presentation_ends: &[usize], vie
             }
             // UIKit has what it presented at the end of its way out at once, and gives the screen behind no touch until this view
             // is gone as well, about half a second later. By then little moves on the screen.
-            _ if element.class == PRESENTATION && elements[at + 1..end].iter().all(|part| part.class == DIMMING || part.frame.clip(&screen).is_empty()) => {
+            _ if element.class == PRESENTATION && has_left(&elements[at + 1..end], screen) => {
                 let window = parent.filter(|parent| elements[*parent].kind == WINDOW);
                 (window.map(|_| CoverKind::Presented), window.unwrap_or(at)..at)
             }
@@ -1207,6 +1282,77 @@ mod tests {
         assert!(node(&tree, "Copy").hittable && !node(&tree, "Behind").hittable, "a tap around the menu dismisses it");
         let items: Vec<_> = tree.nodes.iter().filter(|node| node.label.as_deref() == Some("Copy")).map(|node| node.role.as_str()).collect();
         assert_eq!(items, ["Button"]);
+    }
+
+    /// Classes and frames of UIKit on iOS 26.5: a page sheet or one that dims nothing, and a sheet over it that closes.
+    #[test]
+    fn a_sheet_that_closes_brings_back_only_what_no_other_modal_screen_is_in_front_of() {
+        let full = [0.0, 0.0, 390.0, 844.0];
+        let of = |class: &str, address: &str, element: Element| Element { class: class.into(), address: address.into(), ..element };
+        let held = |name: &str, top: f64| {
+            let row = |y: f64| el(5, BUTTON, "row", [0.0, y, 390.0, 40.0]);
+            vec![
+                of(PRESENTATION, name, el(2, OTHER, "", full)),
+                of(DIMMING, "", el(3, OTHER, "", [-390.0, -844.0, 1170.0, 2532.0])),
+                of(PRESENTED, "", el(3, OTHER, "", [0.0, top, 390.0, 782.0])),
+                el(4, BUTTON, name, [20.0, top + 20.0, 300.0, 40.0]),
+                // Scrolled so far that a row it hides is where the screen is.
+                el(4, TABLE, "", [0.0, top + 100.0, 390.0, 600.0]),
+                row(top - 400.0),
+            ]
+        };
+        let screen = |parts: &[&[Element]]| [app(), parts.concat()].concat();
+        let (root, page, closing) = (held("root", 0.0), held("page", 62.0), held("closing", 844.0));
+        let (front, springboard) = (std::process::id() as i32, std::os::unix::process::parent_id() as i32);
+        let left = |modals: &Modals, pid: i32| {
+            let mut elements = screen(&[&root, &page, &closing]);
+            modals.leave_out_what_is_behind(pid, &mut elements);
+            elements.into_iter().filter(|element| element.kind == BUTTON && element.depth == 4).map(|element| element.label).collect::<Vec<_>>()
+        };
+
+        assert!(shows_what_is_behind(&screen(&[&closing])));
+        assert!(!shows_what_is_behind(&screen(&[&held("closing", 62.0)])), "it is up");
+        assert!(!shows_what_is_behind(&screen(&[&root, &closing])), "what is behind it is listed");
+        let mut unplaced = screen(&[&closing]);
+        unplaced[0].frame = Rect::default();
+        assert!(!shows_what_is_behind(&unplaced));
+
+        let mut modals = Modals::default();
+        modals.note(front, &screen(&[&root]));
+        modals.note(front, &screen(&[&page]));
+        modals.note(front, &screen(&[&held("closing", 62.0)]));
+        assert_eq!(left(&modals, front), ["page", "closing"]);
+        // An alert of SpringBoard, which runs beside the app.
+        modals.note(springboard, &screen(&[&held("alert", 0.0)]));
+        assert_eq!(left(&modals, front), ["page", "closing"]);
+        assert_eq!(left(&modals, springboard), ["root", "page", "closing"], "the same addresses in another process");
+        // The user dragged it to a height at which the screen behind it can be used.
+        modals.note(front, &screen(&[&root, &page]));
+        assert_eq!(left(&modals, front), ["root", "page", "closing"]);
+    }
+
+    /// UIKit gives the address of a view that is gone to the next one, and that one need not be modal.
+    #[test]
+    fn a_dismissed_modal_screen_and_an_app_that_ended_are_forgotten() {
+        let held = |address: &&str| Element { class: PRESENTATION.into(), address: (*address).into(), ..el(2, OTHER, "", [0.0, 0.0, 390.0, 844.0]) };
+        let (ended, running) = (i32::MAX, std::process::id() as i32);
+        let mut modals = Modals::default();
+        modals.note(ended, &[app(), vec![held(&"root")]].concat());
+        assert!(modals.0.contains_key(&ended));
+        for (listed, left) in [
+            (vec!["root"], vec!["root"]),
+            (vec!["page"], vec!["root", "page"]),
+            (vec!["over", "undimmed"], vec!["root", "page", "over"]),
+            (vec!["page"], vec!["root", "page"]),
+            (vec!["root", "page"], vec!["root"]),
+            (vec!["page"], vec!["root", "page"]),
+            (vec![], vec![]),
+        ] {
+            modals.note(running, &[app(), listed.iter().map(held).collect()].concat());
+            let known: Vec<_> = modals.0.iter().flat_map(|(pid, windows)| windows.values().flatten().map(|address| (*pid, address.as_str()))).collect();
+            assert_eq!(known, left.into_iter().map(|address| (running, address)).collect::<Vec<_>>(), "{listed:?}");
+        }
+        assert!(modals.0.is_empty());
     }
 
     /// Frames of the home screen of Bluesky on iOS 26.2, and of General in Settings.

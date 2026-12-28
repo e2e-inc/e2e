@@ -1040,7 +1040,7 @@ impl State {
     }
 
     /// Whether the app that just started has no answer to a request for its elements, however long it gets.
-    fn never_answers(&self, pid: i32, call: &Call) -> Outcome<bool> {
+    fn never_answers(&mut self, pid: i32, call: &Call) -> Outcome<bool> {
         let patience = call.capped(FIRST_ANSWER);
         loop {
             let Some(app) = self.accessibility.frontmost(&patience).or_else(|failure| timed_out(failure, call))?.filter(|app| app.pid == pid) else {
@@ -1056,7 +1056,7 @@ impl State {
         }
     }
 
-    fn shows_alert(&self, app: &App, call: &Call) -> Outcome<bool> {
+    fn shows_alert(&mut self, app: &App, call: &Call) -> Outcome<bool> {
         let elements = self.accessibility.elements(app, None, call)?;
         Ok(elements.is_some_and(|elements| elements.list.iter().any(|element| element.kind == tree::kind::ALERT)))
     }
