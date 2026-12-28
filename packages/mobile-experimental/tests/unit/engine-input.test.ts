@@ -1861,22 +1861,37 @@ describe('deterministic actions', () => {
       expect(topOf(8)).toBeLessThanOrEqual(440);
     });
 
-    it('fails when the target stays under the keyboard at the end of its list, though look-alikes are in view', async () => {
+    it.each([
+      { it: 'fails when the target stays under the keyboard at the end of its list, though look-alikes are in view', products: 4, scrolled: 55, code: 'NOT_ACTIONABLE' },
+      { it: 'finds the target by its locator once the drag changed how many look-alikes there are', products: 5, scrolled: 300, code: undefined },
+    ])('$it', async ({ products, scrolled, code }) => {
       const shop = (shift: number) => ({
         ...LIST_SNAPSHOT,
         keyboard: { state: 'visible', frame: { x: 0, y: 500, width: 390, height: 344 } },
         nodes: [
           LIST_SNAPSHOT.nodes[0],
-          { depth: 1, role: 'ScrollView', rect: { x: 0, y: 100, width: 390, height: 744 } },
-          ...[1, 2, 3, 4].map((id) => ({ id, y: id * 150 - 50 - shift })).filter(({ y }) => y > 60).flatMap(({ id, y }) => [
+          { depth: 1, role: 'ScrollView', rect: { x: 0, y: 100, width: 390, height: 600 } },
+          ...Array.from({ length: products }, (_, n) => ({ id: n + 1, y: 100 + n * 150 - shift })).filter(({ y }) => y > 60 && y < 700).flatMap(({ id, y }) => [
             { depth: 2, role: 'other', identifier: `product-${id}`, rect: { x: 0, y, width: 390, height: 140 } },
             { depth: 3, role: 'button', label: 'Add', rect: { x: 300, y: y + 10, width: 80, height: 30 } },
           ]),
         ],
       });
       const h = await listHarness(shop(0));
-      h.fake.respond('snapshot', () => shop(pans(h).length === 0 ? 0 : 55));
-      await expect(scrollMatch(h, labelled('Add', testIdQuery('product-4')))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      h.fake.respond('snapshot', () => shop(pans(h).length === 0 ? 0 : scrolled));
+      const outcome = await scrollMatch(h, labelled('Add', testIdQuery('product-4'))).then(() => undefined, (error: EngineError) => error.code);
+      expect(outcome).toBe(code);
+    });
+
+    it('scrolls to a control whose locator stops matching once it is in view', async () => {
+      const save = (y: number) => ({
+        ...LIST_SNAPSHOT,
+        nodes: [...LIST_SNAPSHOT.nodes.slice(0, 2), { depth: 2, role: 'button', identifier: 'save', label: 'Save', hittable: y < 700, rect: { x: 0, y, width: 390, height: 40 } }],
+      });
+      const h = await listHarness(save(720));
+      h.fake.respond('snapshot', () => save(pans(h).length === 0 ? 720 : 380));
+      await scrollMatch(h, { kind: 'custom', type: 'selector', value: 'id=save hittable=false' });
+      expect(pans(h)).toHaveLength(1);
     });
 
     it('does not take a row of the list beside it for the target that scrolled away', async () => {

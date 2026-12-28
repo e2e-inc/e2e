@@ -157,12 +157,11 @@ export class SurfaceScroll {
   }
 
   private placesOf(entry: NodeBinding, { index }: Screen): readonly ProjectedNode[] {
-    const { locatedBy, viewId } = entry;
-    const places = scrolledTo(entry, index);
-    if (locatedBy === undefined || picksByPosition(locatedBy)) return places;
+    const { locatedBy } = entry;
+    if (locatedBy === undefined || picksByPosition(locatedBy)) return scrolledTo(entry, index, () => true);
     const matches = resolveExpression(locatedBy, index, this.host.options.platform);
     if (matches.length === 1) return matches;
-    return places.filter((place) => matches.includes(place) || place.node.states?.hidden === true || (viewId !== undefined && place.raw.viewId === viewId));
+    return scrolledTo(entry, index, (survivor) => matches.includes(survivor));
   }
 
   private centring(found: ProjectedNode, screen: Screen): Centring | undefined {
