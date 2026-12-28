@@ -378,8 +378,9 @@ impl AndroidSession {
             return self.replace_text(params, call).map_err(DriverFailure::delivered);
         }
         let at = self.aim(params.point, params.target.as_ref(), call)?;
-        let timeout = millis(FOCUS, call);
-        self.agent.request(Operation::Focus, &Arguments::default().float(at.x).float(at.y).count(timeout).flag(params.sensitive), call)?;
+        let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
+        let arguments = Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).text(app);
+        self.agent.request(Operation::Focus, &arguments, call)?;
         // The tap that gave the field its focus may already have gone out.
         self.replace_text(params, call).map_err(DriverFailure::delivered)
     }

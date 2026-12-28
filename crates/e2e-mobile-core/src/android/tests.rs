@@ -575,12 +575,14 @@ fn a_secret_for_a_password_field_stays_out_of_a_plain_one_in_its_place() {
         let (log, shows) = (sent.clone(), plain.clone());
         let (_adb, mut session) = phone(
             |_, _| false,
-            move |operation, _| {
+            move |operation, arguments| {
                 if operation == Operation::Tree as u8 {
                     let hides = if shows.load(Ordering::SeqCst) { 0 } else { PASSWORD };
                     return window_of(420, &[(EDITABLE | focused | hides, "android.widget.EditText", "", [0, 200, 1080, 300])]);
                 }
                 if [Operation::Touch, Operation::Focus, Operation::Bind, Operation::SetText].map(|sent| sent as u8).contains(&operation) {
+                    // The device checks that the field it taps is of the app the element is in.
+                    assert!(operation != Operation::Focus as u8 || arguments[13..] == *b"dev.app");
                     log.lock().unwrap().push(operation);
                 }
                 if operation == Operation::Settle as u8 { Wire::default().byte(1).int(1).0 } else { Vec::new() }

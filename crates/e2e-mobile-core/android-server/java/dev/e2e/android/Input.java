@@ -44,6 +44,8 @@ final class Input {
   private boolean direct = true;
   /** The one field a secret may go into: the one the last secret fill gave the focus, or found it in. */
   private AccessibilityNodeInfo handed;
+  /** The app of the field that the last fill gave the focus, or found it in. */
+  private CharSequence filled;
 
   Input(UiAutomation ui, Screen screen, Nodes nodes) {
     this.ui = ui;
@@ -231,27 +233,35 @@ final class Input {
 
   /**
    * Taps the point unless the field there has the focus already, and returns once a field has it. For a secret that is the
-   * field at the point and no other, and it is remembered. A field of another app that came to the front has nothing to do
-   * with the tap, but a search bar that is no field itself may open the search of another app.
+   * field at the point and no other, and it is remembered. `aimed` is the app that the point was found in, and empty when
+   * that is not known. A field of another app that came to the front has nothing to do with the tap, but a search bar that is
+   * no field itself may open the search of another app.
    */
-  void focus(float x, float y, int timeout, boolean sensitive) throws Exception {
+  void focus(float x, float y, int timeout, boolean sensitive, String aimed) throws Exception {
     handed = null;
     AccessibilityNodeInfo before = field();
     if (before != null && covers(before, x, y)) {
-      if (sensitive) handed = before;
+      requireOf(aimed, before);
+      hand(before, sensitive);
       return;
     }
     AccessibilityNodeInfo wanted = null;
     for (AccessibilityNodeInfo field : nodes.fields()) if (field.isVisibleToUser() && covers(field, x, y)) wanted = field;
-    AccessibilityNodeInfo tapped = wanted == null && sensitive ? ui.getRootInActiveWindow() : wanted;
-    CharSequence app = tapped == null ? null : tapped.getPackageName();
+    if (wanted != null) requireOf(aimed, wanted);
+    else if (!aimed.isEmpty() && !isUp(aimed)) throw elsewhere();
+    boolean mayOpenApp = wanted == null && !sensitive;
+    CharSequence app = aimed;
+    if (aimed.isEmpty() && !mayOpenApp) {
+      AccessibilityNodeInfo tapped = wanted == null ? ui.getRootInActiveWindow() : wanted;
+      app = tapped == null ? null : tapped.getPackageName();
+    }
     touch(x, y, 1, 0, 0);
     long deadline = SystemClock.uptimeMillis() + timeout;
     while (true) {
       AccessibilityNodeInfo now = field();
-      boolean isOfApp = now != null && (app == null || TextUtils.equals(app, now.getPackageName()));
+      boolean isOfApp = now != null && (mayOpenApp || app == null || TextUtils.equals(app, now.getPackageName()));
       if (isOfApp && (covers(now, x, y) || now.equals(wanted) || !sensitive && !now.equals(before) && !isThere(wanted))) {
-        if (sensitive) handed = now;
+        hand(now, sensitive);
         return;
       }
       if (SystemClock.uptimeMillis() >= deadline) throw new Refusal(Refusal.NO_FIELD, "a tap there gave no text field the focus");
@@ -264,7 +274,26 @@ final class Input {
     handed = null;
     AccessibilityNodeInfo field = field();
     if (field == null || field.hashCode() != view || !covers(field, x, y)) throw new Refusal(Refusal.NO_FIELD, "the focus is not in that field");
-    if (sensitive) handed = field;
+    hand(field, sensitive);
+  }
+
+  private void hand(AccessibilityNodeInfo field, boolean sensitive) {
+    handed = sensitive ? field : null;
+    filled = field.getPackageName();
+  }
+
+  private static void requireOf(String aimed, AccessibilityNodeInfo field) throws Refusal {
+    if (!aimed.isEmpty() && !TextUtils.equals(aimed, field.getPackageName())) throw elsewhere();
+  }
+
+  private static Refusal elsewhere() {
+    return new Refusal(Refusal.NO_FIELD, "another app came to the front");
+  }
+
+  /** Whether an app has a window on the screen. */
+  private boolean isUp(String app) throws Exception {
+    for (AccessibilityNodeInfo root : nodes.roots(nodes.windows())) if (root != null && TextUtils.equals(app, root.getPackageName())) return true;
+    return false;
   }
 
   /**
@@ -289,6 +318,7 @@ final class Input {
       AccessibilityNodeInfo field = field();
       if (field == null) throw new Refusal(Refusal.NO_FIELD, "no text field has the focus");
       if (sensitive) requireHanded(field);
+      else if (!TextUtils.equals(filled, field.getPackageName())) throw elsewhere();
       boolean taken = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
       editedAt = SystemClock.uptimeMillis();
       screen.stirred();

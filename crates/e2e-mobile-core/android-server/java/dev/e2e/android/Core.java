@@ -143,7 +143,7 @@ final class Core {
         input.type(in.readBoolean(), text(in));
         return null;
       case FOCUS:
-        input.focus(in.readFloat(), in.readFloat(), in.readInt(), in.readBoolean());
+        input.focus(in.readFloat(), in.readFloat(), in.readInt(), in.readBoolean(), text(in));
         return null;
       case BIND:
         input.bind(in.readInt(), in.readFloat(), in.readFloat(), in.readBoolean());
