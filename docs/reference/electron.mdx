@@ -883,8 +883,7 @@ await settings.reload();
 
 - `title()` returns the document title. If it is empty, the engine reads
   the OS window title. If the renderer does not answer before the action
-  timeout, the read fails with `ACTION_FAILED`. A local file outside the
-  app directory fails with `POLICY_DENIED`.
+  timeout, the read fails with `ACTION_FAILED`.
 - After a renderer crash, `context.screens({ title })` can still find the
   window by its OS title. Both `screen.title()` and `toHaveTitle()` fail
   with `APP_NOT_OPEN` until the renderer reloads.
