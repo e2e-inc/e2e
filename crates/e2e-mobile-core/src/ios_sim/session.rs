@@ -1016,7 +1016,7 @@ impl State {
         let info = ForegroundAppInfo { bundle_id: bundle_id.clone(), name: app.info.name, pid: u32::try_from(pid).ok() };
         self.app = Some((pid, info.clone()));
         if let Some(url) = params.url.as_deref().filter(|_| first_link.is_none()) {
-            self.open_url(url, None, call)?;
+            self.open_url(url, None, call).map_err(DriverFailure::delivered)?;
         }
         Ok(info)
     }

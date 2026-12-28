@@ -180,12 +180,14 @@ final class Device {
 
   /** Whether the app sits at its crash dialog. Its process stays until the dialog goes, and takes no intent. */
   boolean hasCrashed(String name) throws Exception {
-    int uid = installed(name, 0).applicationInfo.uid;
+    PackageInfo app = installed(name, 0);
     Object broken = Class.forName("android.app.IActivityManager").getMethod("getProcessesInErrorState").invoke(activityManager());
     if (broken == null) return false;
     for (Object process : (List<?>) broken) {
       ActivityManager.ProcessErrorStateInfo info = (ActivityManager.ProcessErrorStateInfo) process;
-      if (info.uid == uid && info.condition == ActivityManager.ProcessErrorStateInfo.CRASHED) return true;
+      // Apps that share a user id are told apart by the name of the process.
+      boolean owns = app.sharedUserId == null || info.processName.equals(app.applicationInfo.processName) || info.processName.startsWith(name + ":");
+      if (owns && info.uid == app.applicationInfo.uid && info.condition == ActivityManager.ProcessErrorStateInfo.CRASHED) return true;
     }
     return false;
   }

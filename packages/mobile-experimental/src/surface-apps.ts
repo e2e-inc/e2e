@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { LaunchArguments } from '@e2e-dev/core';
 import { ConfigurationError, Deadline, EngineError, OperationQueue, TestError, waitDeadline } from '@e2e-dev/core/engine';
 import type { MobileAppDeclaration } from './app.ts';
-import { answered, appNotInstalled, cancelled, DriverCallError, isAppCrashed, isAppNotInstalled, isAppNotOpen, isUnreadableScreen, message, runCommand, translateError } from './errors.ts';
+import { answered, appNotInstalled, cancelled, DriverCallError, driverFailure, isAppCrashed, isAppNotInstalled, isAppNotOpen, isUnreadableScreen, message, runCommand, translateError } from './errors.ts';
 import { launchArgumentList, launchArgumentsForOpen } from './launch-arguments.ts';
 import { assertAppId, linkLabel } from './links.ts';
 import type { DevicePermission, LaunchPermissions, MobileOptions } from './options.ts';
@@ -315,6 +315,14 @@ export class SurfaceApps {
     this.host.rest.noteOpened();
   }
 
+  private mayRun(target: string | undefined, id: string | undefined): void {
+    if (target === undefined || id === undefined) return;
+    const { launched, suspects } = this.requireOpen('launch');
+    launched.set(id, id);
+    launched.set(target, id);
+    suspects.set(id, 'unknown');
+  }
+
   closeApp(operation: Operation): Promise<void> {
     return this.lifecycle(operation.signal, async () => {
       const { pinnedApp: pinned, open } = this;
@@ -333,7 +341,7 @@ export class SurfaceApps {
       const running = options.restart === true ? 'no' : await this.isRunning(app, operation);
       if ((running === 'yes' || running === 'unknown') && hasLaunchOptions(options)) {
         const hint = app === this.pinnedApp ? ' or call app.close() first' : '';
-        const problem = running === 'yes' ? 'the app is already running' : 'the app may still be running after its permission changed';
+        const problem = running === 'yes' ? 'the app is already running' : 'the app may still be running';
         throw new TestError('INVALID_ARGUMENT', `${problem}; pass { restart: true }${hint}`);
       }
       await this.startApp(app, running, options, operation);
@@ -384,11 +392,14 @@ export class SurfaceApps {
       } catch (cause) {
         const refused = linkFailure(translateError(cause, 'screen.navigate', this.link.where), url, target, this.link.where);
         const failure = start !== undefined && refused instanceof EngineError ? this.startFailure(refused, start) : refused;
+        let delivered = driverFailure(cause)?.delivered;
         if (pending !== undefined && failure.code === 'ACTION_MAY_HAVE_COMMITTED') {
           timeout.abort(failure);
           const late = await pending;
           if (late.ok && this.open === open) linked(late.value);
+          delivered = late.ok ? undefined : late.error.delivered;
         }
+        if (delivered === true && start !== undefined && this.open === open) this.mayRun(target, bundleId);
         throw failure;
       }
     });

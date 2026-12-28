@@ -187,6 +187,10 @@ impl AndroidSession {
         let mut other = None;
         let front = call.until(COMES_TO_FRONT, POLL, || {
             let front = self.foreground(call)?;
+            if front.package.as_deref() != Some(package) && self.has_crashed(package, call)? {
+                return Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: {package} crashed as it started", call.label()))
+                    .with_hint("look for its crash in logcat"));
+            }
             Ok(match front.package {
                 Some(shown) if shown == package => Some(ForegroundAppInfo { bundle_id: shown, name: front.label, pid: front.pid }),
                 Some(shown) if PROMPTS.contains(&shown.as_str()) => Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }),

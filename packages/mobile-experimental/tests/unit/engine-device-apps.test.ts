@@ -134,6 +134,18 @@ describe('context apps and settings', () => {
     }
   });
 
+  it.each([[true, 1], [false, 0]])('closes an app whose first link failed after it was delivered: %s', async (delivered, closes) => {
+    const h = harness();
+    await h.start();
+    await h.open();
+    h.fake.respond('openApp', () => {
+      throw new Refusal('ENGINE_FAILURE', 'the link was refused', { delivered });
+    });
+    await expect(navigatorFor(h)('myapp://orders/42')).rejects.toMatchObject({ code: expect.any(String) });
+    await h.handle.closeApp!(operation());
+    expect(h.fake.of('closeApp')).toHaveLength(closes);
+  });
+
   it('closes only a pinned app the handle launched, once, even across an unfinished launch', async () => {
     const h = harness();
     await h.start();

@@ -247,6 +247,21 @@ fn an_app_at_its_crash_dialog_is_left_for_a_relaunch_with_the_options_it_starts_
     }
 }
 
+#[test]
+fn an_app_that_crashes_as_it_starts_is_not_open_under_its_crash_dialog() {
+    let service = |asked: &str, stream: &mut TcpStream| {
+        words(asked).is_some_and(|command| command.starts_with("package resolve-activity")) && stream.write_all(b"dev.app/.Main").is_ok()
+    };
+    let (_adb, mut session) = phone(service, |operation, _| match operation {
+        value if value == Operation::Foreground as u8 => front("android", 3, false),
+        value if value == Operation::HasCrashed as u8 => vec![1],
+        _ => Vec::new(),
+    });
+    let failure = session.open_app(&relaunch(), &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, true));
+    assert!(failure.message.contains("crashed"), "{}", failure.message);
+}
+
 /// An app builds its screens from the link it starts with, so the link has to be what starts it, whatever its own arguments name.
 #[test]
 fn a_relaunch_on_a_link_starts_the_app_with_that_link_alone() {
