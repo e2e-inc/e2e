@@ -40,9 +40,9 @@ export interface AppLaunchOptions {
   readonly permissions?: LaunchPermissions | undefined;
 }
 
-type Suspicion = 'ended' | 'unknown';
+type Suspicion = 'no' | 'ended' | 'unknown';
 
-type Running = 'yes' | 'no' | Suspicion;
+type Running = 'yes' | Suspicion;
 
 type StartAppOptions = Pick<AppLaunchOptions, 'launchArguments' | 'permissions'>;
 
@@ -318,11 +318,13 @@ export class SurfaceApps {
   private async mayRun(target: string | undefined, id: string | undefined, operation: Operation): Promise<void> {
     const { open } = this;
     if (open === undefined || target === undefined || id === undefined) return;
-    if (await this.isInFront(id, operation) === true) open.session = { id };
+    const shows = await this.isInFront(id, operation);
     if (this.open !== open) return;
+    if (shows === true) open.session = { id };
+    else if (shows === false && open.session?.id === id) open.session = undefined;
     open.launched.set(id, id);
     open.launched.set(target, id);
-    open.suspects.set(id, 'unknown');
+    open.suspects.set(id, shows === true ? 'unknown' : 'no');
     this.host.screenReplaced();
   }
 
