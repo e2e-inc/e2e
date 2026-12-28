@@ -146,6 +146,31 @@ describe('context apps and settings', () => {
     expect(h.fake.of('closeApp')).toHaveLength(closes);
   });
 
+  it('drops the nodes of the last screen after a link started the app again and failed', async () => {
+    const h = harness();
+    const handle = await openHandle(h);
+    const [about] = await handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } }, operation());
+    h.fake.respond('foregroundApp', () => ({ bundleId: SETTINGS_ID }));
+    h.fake.respond('setPermission', () => h.fake.respond('foregroundApp', () => null));
+    await contextFor(h).setPermission('camera', 'deny');
+    h.fake.respond('openApp', () => {
+      throw new Refusal('ENGINE_FAILURE', 'the link was refused', { delivered: true });
+    });
+    await expect(navigatorFor(h)('myapp://orders/42')).rejects.toMatchObject({ code: expect.any(String) });
+    await expect(handle.measureViewportIntersection!(about!.ref, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
+  });
+
+  it('reads an app whose first link started it and failed', async () => {
+    const h = harness();
+    await h.start();
+    await h.open();
+    h.fake.respond('openApp', () => {
+      throw new Refusal('ENGINE_FAILURE', 'the link was refused', { delivered: true });
+    });
+    await expect(navigatorFor(h)('myapp://orders/42')).rejects.toMatchObject({ code: expect.any(String) });
+    await expect(h.handle.observe!({}, operation())).resolves.toBeDefined();
+  });
+
   it('closes only a pinned app the handle launched, once, even across an unfinished launch', async () => {
     const h = harness();
     await h.start();

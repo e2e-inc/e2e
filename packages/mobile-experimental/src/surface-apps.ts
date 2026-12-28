@@ -317,10 +317,13 @@ export class SurfaceApps {
 
   private mayRun(target: string | undefined, id: string | undefined): void {
     if (target === undefined || id === undefined) return;
-    const { launched, suspects } = this.requireOpen('launch');
-    launched.set(id, id);
-    launched.set(target, id);
-    suspects.set(id, 'unknown');
+    const open = this.requireOpen('launch');
+    open.session = { id };
+    open.launched.set(id, id);
+    open.launched.set(target, id);
+    open.suspects.set(id, 'unknown');
+    this.launching = true;
+    this.host.screenReplaced();
   }
 
   closeApp(operation: Operation): Promise<void> {
