@@ -301,8 +301,7 @@ interface ServerFields<AutoStart extends boolean, Needs extends ServiceNeeds> {
   startupTimeout?: number;
   /**
    * Grace period before force-killing the process group, in milliseconds.
-   * Defaults to 10000. On Windows this limits the process-tree stop request,
-   * up to 5000 milliseconds.
+   * Defaults to 10000. Windows requests a force-stop immediately.
    */
   shutdownTimeout?: number;
   /** File inside the project root that receives the process's stdout and stderr, appended. Omitted discards output. */

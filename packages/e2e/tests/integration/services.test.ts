@@ -978,7 +978,7 @@ test('reads both servers', async ({ services }) => {
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
 export default {
   targets: [{ name: 'fake', engine: createFakeEngine().engine }],
-  services: { app: server({ executable: process.execPath, args: ['launcher.cjs'], port: ${port} }) },
+  services: { app: server({ executable: process.execPath, args: ['launcher.cjs'], port: ${port}, shutdownTimeout: process.platform === 'win32' ? 1 : 10_000 }) },
 };`,
       'launcher.cjs': `const { exec } = require('node:child_process');
 exec('node "' + require.resolve('./worker.cjs') + '"', { cwd: require('node:os').tmpdir() });`,
