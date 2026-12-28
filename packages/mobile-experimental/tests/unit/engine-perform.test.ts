@@ -63,7 +63,7 @@ describe('perform', () => {
     ]);
     expect(h.fake.of('tap', before)[0]).toEqual({
       point: { x: 195, y: 142 },
-      target: { role: 'Cell', identifier: 'ABOUT', label: 'About', rect: { x: 0, y: 120, width: 390, height: 44 } },
+      target: { role: 'Cell', identifier: 'ABOUT', label: 'About', rect: { x: 0, y: 120, width: 390, height: 44 }, bundleId: SETTINGS_ID },
     });
     expect(h.fake.of('settle', before)).not.toHaveLength(0);
     expect(h.fake.calls.every(({ signal }) => signal instanceof AbortSignal)).toBe(true);

@@ -246,7 +246,7 @@ impl Session {
             if !std::mem::take(&mut read) {
                 screen = self.look(&WHOLE, call)?;
             }
-            Ok(target.find(&screen.nodes).map(Seen::from))
+            Ok(target.find(&screen.nodes, screen.app_bundle_id.as_deref()).map(Seen::from))
         })?;
         if tree::is_presented(&screen.nodes, rect) {
             // The picture only says when, so one that cannot be read is no reason not to tap.
@@ -626,6 +626,7 @@ impl Naming {
 
 /// The field that a text goes into, told from every other one for as long as it keeps the focus.
 struct Filled {
+    app: Option<String>,
     /// What had the focus when the text was typed: the field, or something around it.
     holder: Option<Naming>,
     point: Point,
@@ -633,13 +634,13 @@ struct Filled {
 
 impl Filled {
     fn of(screen: &RawSnapshot, point: Point) -> Self {
-        Self { holder: in_focus(screen).map(|at| Naming::of(&screen.nodes, at)), point }
+        Self { app: screen.app_bundle_id.clone(), holder: in_focus(screen).map(|at| Naming::of(&screen.nodes, at)), point }
     }
 
     /// The field on a later screen, and `None` once something else has the focus, or nothing.
     fn find<'a>(&self, screen: &'a RawSnapshot) -> Option<&'a RawNode> {
         let holder = in_focus(screen).map(|at| Naming::of(&screen.nodes, at));
-        if holder == self.holder { active_field(screen, self.point) } else { None }
+        if (&holder, &screen.app_bundle_id) == (&self.holder, &self.app) { active_field(screen, self.point) } else { None }
     }
 }
 
@@ -652,7 +653,7 @@ fn takes_none(call: &Call) -> DriverFailure {
 fn is_meant(screen: &RawSnapshot, point: Point, params: &FillParams) -> bool {
     let Some(target) = &params.target else { return true };
     let nodes = &screen.nodes;
-    let Some(found) = target.find(nodes).filter(|found| found.rect.contains(point)) else { return false };
+    let Some(found) = target.find(nodes, screen.app_bundle_id.as_deref()).filter(|found| found.rect.contains(point)) else { return false };
     if !params.sensitive {
         return true;
     }
@@ -1079,6 +1080,7 @@ impl MobileSession for Session {
             rect: buttons[chosen].rect,
             parent: None,
             secure: false,
+            bundle_id: None,
         };
         let shown = alert_text(&screen);
         // An alert grows as it appears, and a tap on its first frame misses the button.

@@ -148,6 +148,8 @@ struct State {
     status_bar: StatusBar,
     /// The app that was last seen in front.
     app: Option<(i32, ForegroundAppInfo)>,
+    /// The process of the app that a text is for, while it is typed.
+    filled: Option<i32>,
     link_prompts: Option<Vec<LinkPrompt>>,
     /// When the last operation that acts on the device ended. What it set off may not have been drawn yet.
     acted: Instant,
@@ -303,6 +305,7 @@ impl State {
             first_keyboards,
             status_bar,
             app: None,
+            filled: None,
             link_prompts: None,
             acted: Instant::now(),
             seen: None,
@@ -656,7 +659,8 @@ impl State {
             }
             let dropped = tree::drops_touches(&look.list) && started.elapsed() < TRANSITION;
             let tree = tree::read(&look.list, viewport, &ALL);
-            let found = target.find(&tree.nodes);
+            let app = target.bundle_id.as_ref().and_then(|_| state.describe(look.app.pid)).map(|app| app.bundle_id);
+            let found = target.find(&tree.nodes, app.as_deref());
             tap = found.map(|node| tree.taps[node.index as usize]);
             let seen = found.map(Seen::from);
             last = Some(look);
@@ -727,9 +731,16 @@ impl State {
     // Typing.
 
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
+        let outcome = self.fill_at(params, call);
+        self.filled = None;
+        outcome
+    }
+
+    fn fill_at(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
         let text = params.text.replace("\r\n", "\n");
         check_typeable(&text, params.sensitive)?;
         let field = self.aim_at_field(params, call)?;
+        self.filled = Some(field.0.app.pid);
         let in_page = tree::is_field_of_page(&field.0.list, field.1);
         let mut focused = self.focus(&field, params.sensitive, if in_page { PAGE_TAKES_FOCUS } else { TAKES_FOCUS }, call)?;
         if focused.is_none() && in_page {
@@ -1216,8 +1227,10 @@ impl State {
 }
 
 impl Keyboard for State {
+    /// Nothing once another app is in front, whose field may be called the same.
     fn shown(&mut self, call: &Call) -> Outcome<Vec<Element>> {
-        Ok(self.look(None, call)?.list)
+        let look = self.look(None, call)?;
+        Ok(if self.filled.is_none_or(|app| app == look.app.pid) { look.list } else { Vec::new() })
     }
 
     fn shows_keyboard(&self, shown: &[Element]) -> bool {

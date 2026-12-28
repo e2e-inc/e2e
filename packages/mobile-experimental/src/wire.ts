@@ -256,7 +256,11 @@ export type NodeTarget = { role: string, identifier?: string, label?: string, re
 /**
  * A password field that a text is for. One that shows what is in it is another field.
  */
-secure?: boolean, };
+secure?: boolean,
+/**
+ * The app the element is in. One that looks the same in another app is another element.
+ */
+bundleId?: string, };
 
 export type NodeTargetParent = { role: string, identifier?: string, label?: string, };
 

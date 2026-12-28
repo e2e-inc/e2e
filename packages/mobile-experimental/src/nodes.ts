@@ -5,6 +5,7 @@ import type { Point, RawNode, Rect } from './wire.ts';
 export interface ProjectedNode {
   readonly id: string;
   readonly kind: string;
+  readonly app: string | undefined;
   readonly raw: RawNode;
   readonly node: SemanticNode;
   readonly parent: ProjectedNode | undefined;
@@ -367,6 +368,7 @@ export function projectSnapshot(
     readonly mintId: () => string;
     readonly viewport: ViewportSize;
     readonly keyboard?: Rect | undefined;
+    readonly app?: string | undefined;
   },
 ): ProjectedSnapshot {
   const { viewport } = options;
@@ -413,6 +415,7 @@ export function projectSnapshot(
     const entry: ProjectedNode = {
       id,
       kind,
+      app: source.bundleId ?? options.app,
       raw: source,
       parent,
       onKeyboard,

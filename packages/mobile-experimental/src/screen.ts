@@ -37,7 +37,7 @@ export function readScreen(capture: Capture, mintId: () => string): Screen {
   const shown = raw.keyboard.state === 'visible' ? raw.keyboard.frame : undefined;
   const drawn = shown ?? keyboardBand(raw.nodes, viewport);
   const keyboard = raw.keyboard.state === 'unknown' ? drawn : shown;
-  const projection = projectSnapshot(raw.nodes, { mintId, viewport, keyboard });
+  const projection = projectSnapshot(raw.nodes, { mintId, viewport, keyboard, app: raw.appBundleId });
   return {
     ...projection,
     capture,
@@ -171,6 +171,7 @@ export interface Aim {
 
 export interface NodeBinding {
   readonly id: string;
+  readonly app: string | undefined;
   readonly node: SemanticNode;
   readonly aim: Aim | undefined;
   readonly controlAim: Aim | undefined;
@@ -199,6 +200,7 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
   const control = trigger ?? controlOf(entry, screen.index);
   return {
     id: entry.id,
+    app: entry.app,
     node,
     aim,
     controlAim: control === entry ? aim : aimAt(control, screen, trigger === undefined ? undefined : targetIdentity(entry)),
@@ -224,7 +226,7 @@ function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen, pare
   const point = centreOf(rect);
   return {
     point,
-    target: obj({ ...targetIdentity(entry), rect: { ...rect }, parent }),
+    target: obj({ ...targetIdentity(entry), rect: { ...rect }, parent, bundleId: entry.app }),
     blocked: blockedAt(point, entry, index, viewport, keyboard),
   };
 }
@@ -279,8 +281,8 @@ interface Lookalikes {
   readonly places: ReadonlyMap<ProjectedNode, { readonly position: number; readonly ordinal: number; readonly group: readonly ProjectedNode[] }>;
 }
 
-function lookalikeKey({ role, testId, name, text }: SemanticNode): string {
-  return JSON.stringify([role, testId, name, text]);
+function lookalikeKey({ app, node: { role, testId, name, text } }: Pick<ProjectedNode, 'app' | 'node'>): string {
+  return JSON.stringify([app, role, testId, name, text]);
 }
 
 const lookalikesByIndex = new WeakMap<readonly ProjectedNode[], Lookalikes>();
@@ -292,7 +294,7 @@ function lookalikesIn(index: readonly ProjectedNode[]): Lookalikes {
   const groups = new Map<string, ProjectedNode[]>();
   const places = new Map<ProjectedNode, { position: number; ordinal: number; group: readonly ProjectedNode[] }>();
   for (const [position, entry] of index.entries()) {
-    const key = lookalikeKey(entry.node);
+    const key = lookalikeKey(entry);
     const group = groups.get(key) ?? [];
     places.set(entry, { position, ordinal: group.length, group });
     group.push(entry);
@@ -304,16 +306,16 @@ function lookalikesIn(index: readonly ProjectedNode[]): Lookalikes {
   return grouped;
 }
 
-export function wasOn({ node }: ProjectedNode, { index }: ProjectedSnapshot): boolean {
-  return lookalikesIn(index).groups.has(lookalikeKey(node));
+export function wasOn(entry: ProjectedNode, { index }: ProjectedSnapshot): boolean {
+  return lookalikesIn(index).groups.has(lookalikeKey(entry));
 }
 
-function alike({ node }: NodeBinding, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
-  return lookalikesIn(index).groups.get(lookalikeKey(node)) ?? [];
+function alike(entry: NodeBinding, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
+  return lookalikesIn(index).groups.get(lookalikeKey(entry)) ?? [];
 }
 
-function named({ node }: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode[] {
-  return index.filter((candidate) => candidate.node.role === node.role && candidate.node.testId === node.testId);
+function named({ app, node }: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode[] {
+  return index.filter((candidate) => candidate.app === app && candidate.node.role === node.role && candidate.node.testId === node.testId);
 }
 
 export function standsAlone(entry: NodeBinding, before: readonly ProjectedNode[]): boolean {

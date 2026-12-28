@@ -565,6 +565,7 @@ fn a_tap_goes_where_the_element_is_once_it_holds_still() {
         rect: Rect { x: 0.0, y: 700.0, width: 400.0, height: 40.0 },
         parent: None,
         secure: false,
+        bundle_id: None,
     };
     runner.session().tap(&TapParams { point: Point { x: 200.0, y: 720.0 }, target: Some(target) }, &call(5000)).unwrap();
     assert_eq!(runner.requests().pop().unwrap(), json!({ "op": "tap", "x": 200.0, "y": 320.0 }));
@@ -626,7 +627,7 @@ fn input_cancelled_while_its_runner_starts_is_never_sent() {
 }
 
 fn target(role: &str, identifier: &str, rect: Rect) -> NodeTarget {
-    NodeTarget { role: role.into(), identifier: Some(identifier.into()), label: None, rect, parent: None, secure: false }
+    NodeTarget { role: role.into(), identifier: Some(identifier.into()), label: None, rect, parent: None, secure: false, bundle_id: None }
 }
 
 #[test]
@@ -710,14 +711,21 @@ fn a_secret_never_goes_to_a_field_that_took_the_focus_from_its_own() {
 #[test]
 fn a_secret_is_typed_only_while_its_own_field_is_there_and_hides_it() {
     let password = |kind: u32, identifier: &str| vec![json!([2, kind, 4, 20, 100, 360, 40, identifier, ""])];
-    for (after, is_typed) in [(password(50, "password"), true), (password(49, "password"), false), (password(50, "confirm"), false)] {
+    let (shop, other) = ("com.example.shop", "com.example.other");
+    for (app, after, is_typed) in [
+        (shop, password(50, "password"), true),
+        (shop, password(49, "password"), false),
+        (shop, password(50, "confirm"), false),
+        (other, password(50, "password"), false),
+    ] {
         // The field changes after it was seen to hold still.
         let runner = Runner::start(move |request, count| match request["op"].as_str() {
-            Some("snapshot") => Answer::Json(screen("com.example.shop", if count < 2 { password(50, "password") } else { after.clone() })),
+            Some("snapshot") if count < 2 => Answer::Json(screen(shop, password(50, "password"))),
+            Some("snapshot") => Answer::Json(screen(app, after.clone())),
             _ => Answer::Json(Value::Null),
         });
         let of = target("SecureTextField", "password", Rect { x: 20.0, y: 100.0, width: 360.0, height: 40.0 });
-        let secret = FillParams { target: Some(of), sensitive: true, ..fill("1234") };
+        let secret = FillParams { target: Some(NodeTarget { bundle_id: Some(shop.into()), ..of }), sensitive: true, ..fill("1234") };
         let outcome = runner.session().fill(&secret, &call(20_000));
         assert_eq!(runner.ops().contains(&"type_text".into()), is_typed);
         let failure = outcome.err().map(|failure| (failure.code, failure.delivered));

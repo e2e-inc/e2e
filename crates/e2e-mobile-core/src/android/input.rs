@@ -1,7 +1,7 @@
 //! Touches, keys, and text.
 
 use super::protocol::{Arguments, Node, Operation, Reader, Refusal, Tree, bits};
-use super::tree::{Geometry, alert_button, is_covered_by_app, nodes};
+use super::tree::{Geometry, alert_button, app_of, is_covered_by_app, nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
 use crate::settle::{BoundsTracker, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
@@ -208,7 +208,7 @@ pub(super) trait Screen {
     fn place_of(&mut self, target: &NodeTarget, call: &Call) -> Outcome<(Option<Seen>, bool)> {
         let tree = self.read_tree(call)?;
         let quiet = self.is_quiet(&tree);
-        Ok((target.find(&nodes(&tree, &self.geometry())).map(Seen::from), quiet))
+        Ok((target.find(&nodes(&tree, &self.geometry()), app_of(&tree.windows)).map(Seen::from), quiet))
     }
 
     /// Waits for an alert, and answers where the button is that `action` means.
@@ -222,6 +222,7 @@ pub(super) trait Screen {
                 rect: button.rect,
                 parent: None,
                 secure: false,
+                bundle_id: None,
             }))
         })?;
         let button = button.ok_or_else(|| {
@@ -233,9 +234,9 @@ pub(super) trait Screen {
 }
 
 /// The view and the center of the target, if it is a field that has the focus and nothing else looks the same.
-fn focused_target(target: &NodeTarget, nodes: &[RawNode]) -> Option<(u32, Point)> {
-    let is_only = nodes.iter().filter(|node| target.is_like(node)).count() == 1;
-    let field = target.find(nodes).filter(|field| is_only && field.focused && field.enabled && field.editable == Some(true))?;
+fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> Option<(u32, Point)> {
+    let is_only = nodes.iter().filter(|node| target.is_like(node, app)).count() == 1;
+    let field = target.find(nodes, app).filter(|field| is_only && field.focused && field.enabled && field.editable == Some(true))?;
     Some((field.view_id?, field.rect.center()))
 }
 
@@ -389,7 +390,7 @@ impl AndroidSession {
         let mut is_covered = false;
         let found = call.until(Duration::MAX, POLL, || {
             let tree = self.read_tree(call)?;
-            let Some((view, at)) = focused_target(target, &nodes(&tree, &self.geometry)) else { return Ok(Some(None)) };
+            let Some((view, at)) = focused_target(target, &nodes(&tree, &self.geometry), app_of(&tree.windows)) else { return Ok(Some(None)) };
             is_covered = is_covered_by_app(&tree, view);
             Ok((!is_covered).then_some(Some((view, self.geometry.pixels(at)))))
         });
