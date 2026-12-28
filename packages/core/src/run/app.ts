@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { addMembers } from './context.ts';
-import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
+import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, hasCause, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { stepTimeout } from '../internal/time.ts';
 import { containsSensitiveUrl, hasResidualSensitiveUrl, navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
@@ -69,6 +69,20 @@ function echoesNavigation(message: string, input: string): boolean {
 
 const SETUP_DIAGNOSTICS = new Set(['APP_URL_REQUIRED', 'TEST_SETUP_FAILED', 'POLICY_DENIED', 'INVALID_ARGUMENT']);
 
+const BROWSER_ERROR_TEXT = /^[\w:. ()-]{1,80}$/;
+
+function navigationReason(cause: unknown): string | undefined {
+  if (asEngineError(cause)?.code === 'OPERATION_TIMEOUT') return classifyError(cause).message;
+  let reason: string | undefined;
+  hasCause(cause, (error) => {
+    const { errorText } = error as { readonly errorText?: unknown };
+    if (typeof errorText !== 'string' || !BROWSER_ERROR_TEXT.test(errorText)) return false;
+    reason = errorText;
+    return true;
+  });
+  return reason;
+}
+
 function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: LocatorEngine['session']['baseUrl'], url: string, cause: unknown): unknown {
   const resolved = URL.parse(url, base?.href);
   if (resolved !== null && ['http:', 'https:'].includes(resolved.protocol)) {
@@ -83,7 +97,8 @@ function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: Locat
   const setupDiagnostic = isE2EError(cause) && SETUP_DIAGNOSTICS.has(cause.code) && !echoesNavigation(cause.message, trimmed);
   if ((!sensitiveInput || setupDiagnostic) && !causeHasSensitiveUrl(cause)) return cause;
   const { category, code, retryable } = classifyError(cause);
-  const fallback = label === '' ? 'navigation failed' : `navigation to ${label} failed`;
+  const reason = navigationReason(cause);
+  const fallback = `navigation${label === '' ? '' : ` to ${label}`} failed${reason === undefined ? '' : `: ${reason}`}`;
   if (sensitiveInput) return new E2EError(category, code, fallback, { retryable });
   const scrubbed = redactUrlsInText(errorMessage(cause));
   const safe = scrubbed.trim() === '' || hasResidualSensitiveUrl(scrubbed) ? fallback : scrubbed;
