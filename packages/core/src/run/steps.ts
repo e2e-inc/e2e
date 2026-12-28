@@ -18,7 +18,7 @@ import type { AppEvent, AppLogEntry, AppLogSource, AppNetworkEvent } from '../en
 import { APP_LOG_LIMITS, CUT_MARKERS, isNetworkErrorOrWarning, NETWORK_LOG_LIMITS, networkUrlLabel } from '../engine/session-routes.ts';
 import { MAX_EVENT_DETAIL_CHARS, type STEP_KINDS, type StepEvent, type StepEventNetwork } from './step-event.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
-import { currentOperationScope, readAfterHandover, readSignal, withReadSignal, type OperationScope } from './operation-scope.ts';
+import { currentOperationScope, interruptedDuringSetup, readAfterHandover, readSignal, withReadSignal, type OperationScope } from './operation-scope.ts';
 import { processSecrets, redactError, registerProviderKeys } from './secrecy.ts';
 import { redactedCopy } from './redact-opening.ts';
 import { AppLogStore } from './log-stream.ts';
@@ -882,6 +882,8 @@ export class StepRecorder {
   private async execute<T>(step: ActiveStep, body: () => Promise<T>): Promise<T> {
     const { record } = step;
     const startedMs = Date.now();
+    const fixture = step.operation?.fixture;
+    const startedWith = fixture?.signal;
     const reading = readSignal();
     const signal = this.cutSignal(reading, step.interrupt?.signal);
     try {
@@ -919,7 +921,7 @@ export class StepRecorder {
       const onward = safeFailure ?? (asEngineError(cause) !== undefined ? error : cause);
       this.recordError(step, error, cause, onward);
       const readCancelled = reading?.aborted === true && (error.code === 'CANCELLED' || thrown === reading.reason);
-      const setupCancelled = step.operation?.fixture?.wait !== undefined && error.code === 'CANCELLED';
+      const setupCancelled = error.code === 'CANCELLED' && interruptedDuringSetup(fixture, startedWith);
       if (readCancelled || setupCancelled) markAbandonedRejection(onward);
       step.group?.rethrown.add(onward);
       throw onward;

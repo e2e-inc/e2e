@@ -23,14 +23,17 @@ export function withReadSignal<T>(run: () => T, signal: AbortSignal): T {
   return active.run({ ...owner, scope: owner?.scope, readSignal: signal }, run);
 }
 
+export function interruptedDuringSetup(fixture: OperationScope['fixture'], startedWith: AbortSignal | undefined): boolean {
+  return fixture !== undefined && (fixture.wait !== undefined || fixture.signal !== startedWith);
+}
+
 export function readAfterHandover<T>(read: () => Promise<T>): Promise<T> {
   const fixture = currentOperationScope()?.fixture;
   if (fixture === undefined) return read();
   if (fixture.wait !== undefined) return fixture.wait.then(read);
   const startedWith = fixture.signal;
   return read().catch((cause: unknown) => {
-    const interrupted = fixture.wait !== undefined || fixture.signal !== startedWith;
-    if (!interrupted) throw cause;
+    if (!interruptedDuringSetup(fixture, startedWith)) throw cause;
     const error = classifyError(cause);
     if (error.code !== 'CANCELLED') throw cause;
     markAbandonedRejection(error);
