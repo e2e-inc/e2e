@@ -140,6 +140,18 @@ describe('explainModuleError', () => {
       );
     });
 
+    it('names the package.json to edit when e2e upgrade would not reach the package', () => {
+      const app = path.join(dir, 'apps', 'web');
+      mkdirSync(app, { recursive: true });
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { 'e2e': '*' } }));
+      writeFileSync(path.join(app, 'package.json'), JSON.stringify({ devDependencies: { '@e2e-dev/web': '^0.17.2' } }));
+      const explained = explainModuleError(missingExport('@e2e-dev/web', '@e2e-dev/core/engine', 'obj'), path.join(app, 'e2e.config.ts'));
+      expect(explained).toContain(
+        `@e2e-dev/web 0.17.2 does not match e2e ${version}; update @e2e-dev/web in ${path.join(app, 'package.json')} to the release made for that e2e`,
+      );
+      expect(explained).not.toContain('e2e upgrade');
+    });
+
     it('leaves a third-party package and an unrelated module without that advice', () => {
       expect(explainModuleError(missingExport('@testingbot/e2e', 'e2e/engine', 'obj'), importer)).not.toContain('upgrade');
       expect(explainModuleError(missingExport('@e2e-dev/web', 'ws', 'nope'), importer)).not.toContain('upgrade');
@@ -178,11 +190,6 @@ describe('explainModuleError on Bun', () => {
     expect(explainModuleError(missing, importer)).toContain('did you mean "expect"?');
     const removed = new SyntaxError(`Export named 'createAgent' not found in module '${entry.replace('index.js', 'agent/public.js')}'.`);
     expect(explainModuleError(removed, importer)).toContain('createAgent was removed from e2e/agent:');
-    const engine = new SyntaxError(`Export named 'isProviderRecording' not found in module '${fileURLToPath(import.meta.resolve('@e2e-dev/core/engine'))}'.`);
-    expect(explainModuleError(engine, importer)).toContain('if an @e2e-dev/* package imports isProviderRecording, its version does not match e2e');
-    const runnerEngine = new SyntaxError(`Export named 'obj' not found in module '${entry.replace('index.js', 'engine/index.js')}'.`);
-    expect(explainModuleError(runnerEngine, importer)).toContain('if an @e2e-dev/* package imports obj, its version does not match e2e');
-    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'my-app' }));
     const other = new SyntaxError(`Export named 'nope' not found in module '${path.join(dir, 'lib.ts')}'.`);
     expect(explainModuleError(other, importer)).toBe(other.message);
   });

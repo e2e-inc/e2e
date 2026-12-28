@@ -128,7 +128,7 @@ it('tells the user to upgrade when an installed @e2e-dev package predates this e
   mkdirSync(path.join(projectRoot, 'tests'));
   symlinkSync(coreRoot, path.join(scope, 'core'), 'junction');
   symlinkSync(e2eRoot, path.join(projectRoot, 'node_modules', 'e2e'), 'junction');
-  writeFileSync(path.join(projectRoot, 'package.json'), JSON.stringify({ type: 'module', devDependencies: { 'e2e': '*' } }));
+  writeFileSync(path.join(projectRoot, 'package.json'), JSON.stringify({ type: 'module', devDependencies: { 'e2e': '*', '@e2e-dev/web': '^0.17.2' } }));
   writeFileSync(path.join(projectRoot, 'package-lock.json'), '{}');
   writeFileSync(path.join(oldEngine, 'package.json'), JSON.stringify({ name: '@e2e-dev/web', version: '0.17.2', type: 'module', exports: './dist/index.js' }));
   writeFileSync(path.join(oldEngine, 'dist', 'index.js'), "import { removedHelper } from '@e2e-dev/core/engine';\nexport const web = removedHelper;\n");

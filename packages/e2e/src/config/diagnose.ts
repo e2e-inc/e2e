@@ -123,7 +123,7 @@ function moduleErrorHint(message: string, cause: unknown, importer: string): str
     return versionMismatchHint(missingExport[1]!, cause, importer) ?? missingExportHint(missingExport[1]!, missingExport[2]!);
   }
   const bunMissingExport = /^Export named '([^']+)' not found in module '([^']+)'/.exec(message);
-  return bunMissingExport === null ? '' : bunMissingExportHint(bunMissingExport[2]!, bunMissingExport[1]!, importer);
+  return bunMissingExport === null ? '' : missingExportHint(ownEntrySpecifier(bunMissingExport[2]!) ?? bunMissingExport[2]!, bunMissingExport[1]!);
 }
 
 function versionMismatchHint(specifier: string, cause: unknown, importer: string): string | undefined {
@@ -132,23 +132,21 @@ function versionMismatchHint(specifier: string, cause: unknown, importer: string
   const owner = nearestManifest(path.dirname(source.file));
   if (owner?.name?.startsWith(SCOPE) !== true) return undefined;
   const installed = owner.version === undefined ? owner.name : `${owner.name} ${owner.version}`;
-  return `${installed} does not match e2e ${E2E_VERSION}; ${alignVersions(importer)}`;
-}
-
-function bunMissingExportHint(file: string, exportName: string, importer: string): string {
-  const entry = ownEntrySpecifier(file);
-  const owner = entry === undefined ? nearestManifest(path.dirname(file))?.name : undefined;
-  if (owner === undefined || !isE2EPackage(owner)) return missingExportHint(entry ?? file, exportName);
-  return `if an ${SCOPE}* package imports ${exportName}, its version does not match e2e ${E2E_VERSION}; ${alignVersions(importer)}`;
+  return `${installed} does not match e2e ${E2E_VERSION}; ${alignVersions(owner.name, importer)}`;
 }
 
 function isE2EPackage(name: string): boolean {
   return name === RUNNER || name.startsWith(SCOPE);
 }
 
-function alignVersions(importer: string): string {
+function alignVersions(name: string, importer: string): string {
   const dir = path.dirname(importer);
-  const manager = declaringPackage(dir, RUNNER)?.manager ?? detectWorkspacePackageManager(dir).manager;
+  const runner = declaringPackage(dir, RUNNER);
+  const owner = declaringPackage(dir, name);
+  if (runner !== undefined && owner !== undefined && owner.dir !== runner.dir) {
+    return `update ${name} in ${path.join(owner.dir, 'package.json')} to the release made for that e2e`;
+  }
+  const manager = runner?.manager ?? detectWorkspacePackageManager(dir).manager;
   return `update every ${SCOPE}* package to match: ${execCommand(manager, `e2e upgrade ${E2E_VERSION}`)}`;
 }
 
