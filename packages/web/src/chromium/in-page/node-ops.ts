@@ -54,7 +54,6 @@ type CheckState =
 
 type FileInputState =
   | { readonly kind: 'chooser' }
-  | { readonly kind: 'notReady'; readonly reason: string }
   | { readonly kind: 'invalid'; readonly reason: string }
   | { readonly kind: 'ready' };
 
@@ -72,10 +71,6 @@ interface PendingUpload {
 }
 
 export interface NodeOps {
-  isVisible(): boolean;
-  isHidden(): boolean;
-  isEditable(): boolean;
-  activeUnder(): Element | null;
   followLabel(): Element | null;
   checkControlEnabled(): Readiness;
   readCheckedAsLeft(): boolean | null;
@@ -91,7 +86,6 @@ export interface NodeOps {
   blur(): void;
   checkEditable(): Readiness;
   selectContents(allowUnfocusable: boolean): 'held' | 'lostFocus' | 'replaced';
-  insertText(text: string): boolean;
   readChecked(): boolean | null;
   checkSelect(wanted: WantedOption): Readiness;
   selectOption(wanted: WantedOption): Readiness;
@@ -115,7 +109,6 @@ export interface NodeOps {
   stableBox(wait?: boolean): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
   scrollIntoViewIfNeeded(label?: boolean): boolean;
   selectAll(): boolean;
-  scrollBy(dx: number, dy: number): { readonly moved: boolean };
   findScrollContainer(edge: 'top' | 'bottom' | 'left' | 'right', fromCenter?: boolean): Element | null;
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): Promise<{ readonly state: 'settled' | 'moved' | 'detached'; readonly from: number; readonly extent: number }>;
   probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
@@ -166,38 +159,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, option, optgroup';
   const FOLLOW_LABEL_ROLES = new Set(['link', 'button', 'checkbox', 'radio']);
   const explicitRole = (element: Element): string => (Element.prototype.getAttribute.call(element, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => VALID_ARIA_ROLES.has(token)) ?? '';
-  const pointerWatches = (): WeakMap<Element, { reached: boolean; readonly stop: () => void }> => {
-    const key = Symbol.for('e2e.pointerWatches');
-    const known = Reflect.get(globalThis, key) as WeakMap<Element, { reached: boolean; readonly stop: () => void }> | undefined;
+  const globalWeakMap = <Key extends WeakKey, Val>(symbolName: string): WeakMap<Key, Val> => {
+    const key = Symbol.for(symbolName);
+    const known = Reflect.get(globalThis, key) as WeakMap<Key, Val> | undefined;
     if (known !== undefined) return known;
-    const created = new WeakMap<Element, { reached: boolean; readonly stop: () => void }>();
+    const created = new WeakMap<Key, Val>();
     Reflect.set(globalThis, key, created);
     return created;
   };
-  const pendingUploads = (): WeakMap<HTMLInputElement, PendingUpload> => {
-    const key = Symbol.for('e2e.pendingUploadFiles');
-    const known = Reflect.get(globalThis, key) as WeakMap<HTMLInputElement, PendingUpload> | undefined;
-    if (known !== undefined) return known;
-    const created = new WeakMap<HTMLInputElement, PendingUpload>();
-    Reflect.set(globalThis, key, created);
-    return created;
-  };
-  const touchWatches = (): WeakMap<Element, { landing: TouchLanding; readonly stop: () => void }> => {
-    const key = Symbol.for('e2e.touchWatches');
-    const known = Reflect.get(globalThis, key) as WeakMap<Element, { landing: TouchLanding; readonly stop: () => void }> | undefined;
-    if (known !== undefined) return known;
-    const created = new WeakMap<Element, { landing: TouchLanding; readonly stop: () => void }>();
-    Reflect.set(globalThis, key, created);
-    return created;
-  };
-  const pressGuards = (): WeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }> => {
-    const key = Symbol.for('e2e.pressGuards');
-    const known = Reflect.get(globalThis, key) as WeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }> | undefined;
-    if (known !== undefined) return known;
-    const created = new WeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }>();
-    Reflect.set(globalThis, key, created);
-    return created;
-  };
+  const pointerWatches = () => globalWeakMap<Element, { reached: boolean; readonly stop: () => void }>('e2e.pointerWatches');
+  const pendingUploads = () => globalWeakMap<HTMLInputElement, PendingUpload>('e2e.pendingUploadFiles');
+  const retainedUploads = () => globalWeakMap<object, unknown>('e2e.retainedUploadFiles');
+  const touchWatches = () => globalWeakMap<Element, { landing: TouchLanding; readonly stop: () => void }>('e2e.touchWatches');
+  const pressGuards = () => globalWeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }>('e2e.pressGuards');
   const live = (beforeMutation = true): Element => {
     if (owner?.isConnected !== true) {
       throw new Error(beforeMutation ? 'Node is detached before action: it is no longer in the document' : 'Node is detached: it is no longer in the document');
@@ -227,7 +201,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const rawId: ((this: Element) => string) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'id')?.get;
   const rawShadowRoot: ((this: Element) => ShadowRoot | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
   const rawAssignedSlot: ((this: Element) => HTMLSlotElement | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot')?.get;
-  const rawFirstElementChild: ((this: Element) => Element | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
   const rawChecked: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.get;
   const rawInputType: ((this: HTMLInputElement) => string) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'type')?.get;
   const rawInputReadOnly: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'readOnly')?.get;
@@ -238,11 +211,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const rawSetFiles: ((this: HTMLInputElement, files: FileList) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files')?.set;
   const rawSetSelectedIndex: ((this: HTMLSelectElement, index: number) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex')?.set;
   const rawSetOptionSelected: ((this: HTMLOptionElement, selected: boolean) => void) | undefined = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'selected')?.set;
-  const rawExecCommand = typeof Document.prototype.execCommand === 'function' ? Document.prototype.execCommand : undefined;
   const rawParentElement: ((this: Node) => HTMLElement | null) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'parentElement')?.get : undefined;
   const rawChildNodes: ((this: Node) => NodeListOf<ChildNode>) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'childNodes')?.get : undefined;
   const rawOwnerDocument: ((this: Node) => Document | null) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'ownerDocument')?.get : undefined;
-  const rawTextContent: ((this: Node) => string | null) | undefined = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'textContent')?.get : undefined;
   const rawGetRootNode = nodeProto !== null && typeof nodeProto === 'object'
     ? (Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value as ((this: Node) => Node) | undefined)
     : undefined;
@@ -255,11 +226,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const elCheckVisible = (el: Element): boolean => (rawCheckVisibility !== undefined ? rawCheckVisibility.call(el, { visibilityProperty: true }) : el.checkVisibility({ visibilityProperty: true }));
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const idOf = (el: Element): string => (rawId !== undefined ? rawId.call(el) : el.id);
-  const firstElChild = (el: Element): Element | null => (rawFirstElementChild !== undefined ? rawFirstElementChild.call(el) : el.firstElementChild);
   const parentElOf = (el: Element): HTMLElement | null => (rawParentElement !== undefined ? rawParentElement.call(el) : el.parentElement);
   const childNodesOf = (target: Node): NodeListOf<ChildNode> => (rawChildNodes !== undefined ? rawChildNodes.call(target) : target.childNodes);
   const ownerDocOf = (target: Node): Document => ((rawOwnerDocument !== undefined ? rawOwnerDocument.call(target) : target.ownerDocument) as Document);
-  const textContentOf = (target: Node): string => (rawTextContent !== undefined ? rawTextContent.call(target) : target.textContent) ?? '';
   const rootNodeOf = (el: Element): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(el) : el.getRootNode());
   const assignedSlotOf = (el: Element): HTMLSlotElement | null => (rawAssignedSlot !== undefined ? rawAssignedSlot.call(el) : el.assignedSlot);
   const checkedOf = (input: HTMLInputElement): boolean => (rawChecked !== undefined ? rawChecked.call(input) : input.checked);
@@ -269,12 +238,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const setFilesOf = (input: HTMLInputElement, files: FileList): void => {
     if (rawSetFiles !== undefined) rawSetFiles.call(input, files);
     else input.files = files;
-  };
-  const execDocCommand = (doc: Document, command: string, value?: string): boolean => {
-    if (rawExecCommand !== undefined) {
-      return value === undefined ? rawExecCommand.call(doc, command, false) : rawExecCommand.call(doc, command, false, value);
-    }
-    return value === undefined ? doc.execCommand(command, false) : doc.execCommand(command, false, value);
   };
   const namespaceOf = (el: Element): string | null => (rawNamespaceURI !== undefined ? rawNamespaceURI.call(el) : el.namespaceURI);
   const isHtmlEl = (el: Element): el is HTMLElement => namespaceOf(el) === 'http://www.w3.org/1999/xhtml';
@@ -310,11 +273,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isAriaDisabled = (widget: Element): boolean =>
     above(widget, '[aria-disabled="true" i]') !== null &&
     readSemanticsFunction(widget, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.disabled;
+  const isNativelyDisabled = (widget: Element): boolean => {
+    const control = elClosest(widget, 'button, input, select, textarea, option, optgroup');
+    return control !== null && elMatches(control, ':disabled');
+  };
   const isDisabled = (target: Element): boolean => {
     const widget = labelled(target);
-    const control = elClosest(widget, 'button, input, select, textarea, option, optgroup');
-    if (control !== null && elMatches(control, ':disabled')) return true;
-    return isAriaDisabled(widget);
+    return isNativelyDisabled(widget) || isAriaDisabled(widget);
   };
   const closedRoots = (globalThis as Record<symbol, (WeakMap<Element, ShadowRoot> & { readonly count?: number }) | undefined>)[Symbol.for('e2e.closedShadowRoots')];
   const modalOrder = (globalThis as Record<symbol, WeakMap<Element, number> | undefined>)[Symbol.for('e2e.modalDialogOrder')];
@@ -450,6 +415,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return kind;
   };
+  const scrollScale = (
+    at: Element,
+    bounds: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } | null,
+  ): { readonly x: number; readonly y: number } => {
+    const zoom = cssZoomOf(at);
+    const x = bounds !== null && at instanceof HTMLElement && at.offsetWidth > 0 ? (bounds.right - bounds.left) / at.offsetWidth : zoom;
+    const y = bounds !== null && at instanceof HTMLElement && at.offsetHeight > 0 ? (bounds.bottom - bounds.top) / at.offsetHeight : zoom;
+    return { x: x > 0 ? x : 1, y: y > 0 ? y : 1 };
+  };
   const scrollBoxIntoView = (
     anchor: Element,
     initial: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
@@ -481,16 +455,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const needY = canY && (force || current.y < bounds.top || current.y + current.height > bounds.bottom);
       const needX = canX && (force || current.x < bounds.left || current.x + current.width > bounds.right);
       if (needX || needY) {
-        const zoom = cssZoomOf(at);
-        const scaleX = !isRoot && at instanceof HTMLElement && at.offsetWidth > 0 ? (bounds.right - bounds.left) / at.offsetWidth : zoom;
-        const scaleY = !isRoot && at instanceof HTMLElement && at.offsetHeight > 0 ? (bounds.bottom - bounds.top) / at.offsetHeight : zoom;
-        const divX = scaleX > 0 ? scaleX : 1;
-        const divY = scaleY > 0 ? scaleY : 1;
+        const div = scrollScale(at, isRoot ? null : bounds);
         const beforeX = at.scrollLeft;
         const beforeY = at.scrollTop;
         at.scrollBy({
-          left: needX ? alignDelta(current.x, current.width, bounds.left, bounds.right) / divX : 0,
-          top: needY ? alignDelta(current.y, current.height, bounds.top, bounds.bottom) / divY : 0,
+          left: needX ? alignDelta(current.x, current.width, bounds.left, bounds.right) / div.x : 0,
+          top: needY ? alignDelta(current.y, current.height, bounds.top, bounds.bottom) / div.y : 0,
           behavior: 'instant',
         });
         if (at.scrollLeft !== beforeX || at.scrollTop !== beforeY) {
@@ -644,9 +614,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const root = rootNodeOf(target);
     return (isDocument(root) || isShadowRoot(root)) && root.activeElement === target;
   };
+  const takesOwnInput = (el: Element): boolean => isInput(el) || isTextArea(el) || ['IFRAME', 'FRAME', 'WEBVIEW'].includes(tagOf(el)) || (shadowOf(el)?.activeElement ?? null) !== null;
+  const focusInHost = (host: Element): boolean => {
+    if (holdsFocus(host)) return true;
+    const root = rootNodeOf(host);
+    const active = isDocument(root) || isShadowRoot(root) ? root.activeElement : null;
+    if (active === null || !isEditableEl(active) || takesOwnInput(active)) return false;
+    return editingHost(active) === host;
+  };
   const unfocusableHost = (host: Element): boolean => getComputedStyle(host).display === 'contents';
   const keepsInput = (host: Element): boolean => {
-    if (holdsFocus(host)) return true;
+    if (focusInHost(host)) return true;
     if (!unfocusableHost(host)) return false;
     const doc = ownerDocOf(host);
     if (!doc.hasFocus()) return false;
@@ -807,16 +785,45 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (own !== null && ownPointReachable(element, own)) return null;
     return labelFallback(element)?.label ?? null;
   };
+  const contained = (style: CSSStyleDeclaration): boolean =>
+    style.contain !== 'none' || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
+  const bodyGivesOverflow = (rootStyle: CSSStyleDeclaration, bodyStyle: CSSStyleDeclaration): boolean =>
+    rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible' && !contained(rootStyle) && !contained(bodyStyle);
+  const holdsFixed = (style: CSSStyleDeclaration): boolean => {
+    const changes = style.willChange.split(',').map((change) => change.trim());
+    if ([style.filter, style.backdropFilter].some((value) => value !== 'none') || changes.some((change) => change === 'filter' || change === 'backdrop-filter')) return true;
+    if (style.display === 'inline') return false;
+    return [style.transform, style.translate, style.rotate, style.scale, style.perspective].some((value) => value !== 'none') ||
+      /layout|paint|strict|content/.test(style.contain) ||
+      changes.some((change) => ['transform', 'translate', 'rotate', 'scale', 'perspective'].includes(change)) ||
+      style.contentVisibility !== 'visible';
+  };
+  const containsFrom = (position: string, style: CSSStyleDeclaration): boolean => (position === 'fixed' ? holdsFixed(style) : position !== 'absolute' || style.position !== 'static');
+  const clippingAncestors = (target: Element): ReadonlyArray<readonly [Element, CSSStyleDeclaration]> => {
+    const found: Array<readonly [Element, CSSStyleDeclaration]> = [];
+    let position = getComputedStyle(target).position;
+    for (let parent = inTopLayer(target) ? null : flatParent(target); parent !== null; parent = inTopLayer(parent) ? null : flatParent(parent)) {
+      const style = getComputedStyle(parent);
+      if (style.display === 'contents' || !containsFrom(position, style)) continue;
+      position = style.position;
+      found.push([parent, style]);
+    }
+    return found;
+  };
   const clippedRect = (
     target: Element,
     box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
+    within?: Element | null,
+    padded = false,
   ): { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } => {
-    let left = Math.max(0, box.left);
-    let top = Math.max(0, box.top);
-    let right = Math.min(viewWidth(), box.right);
-    let bottom = Math.min(viewHeight(), box.bottom);
-    const clip = (parent: Element, style: CSSStyleDeclaration): void => {
-      if (parent === document.documentElement || parent === document.body || style.overflow === 'visible' || style.display === 'inline') return;
+    const inView = within === undefined || within === null;
+    let left = inView ? Math.max(0, box.left) : box.left;
+    let top = inView ? Math.max(0, box.top) : box.top;
+    let right = inView ? Math.min(viewWidth(), box.right) : box.right;
+    let bottom = inView ? Math.min(viewHeight(), box.bottom) : box.bottom;
+    const clip = (parent: Element, style: CSSStyleDeclaration, scroller = false): void => {
+      const viewportOwned = parent === document.documentElement || (parent === document.body && !scroller);
+      if (viewportOwned || style.overflow === 'visible' || style.display === 'inline') return;
       if (isSvgEl(parent) && parent.ownerSVGElement !== null && tagOf(parent) !== 'foreignObject') return;
       const inner = elRect(parent);
       const zoom = cssZoomOf(parent);
@@ -831,7 +838,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         return outset;
       };
       const { offsetWidth, offsetHeight } = parent instanceof HTMLElement ? parent : { offsetWidth: 0, offsetHeight: 0 };
-      const span = (low: number, size: number, offset: number, client: number, clientLow: number, overflow: string, edges: readonly string[]): readonly [number, number] => {
+      const span = (low: number, size: number, offset: number, client: number, clientLow: number, overflow: string, edges: readonly string[], snap: readonly string[]): readonly [number, number] => {
         const [borderLow = 0, borderHigh = 0, paddingLow = 0, paddingHigh = 0] = edges.map(px);
         const scale = transform === 'scaled' && offset > 0 ? size / (offset * zoom) : 1;
         const rotated = transform === 'turned';
@@ -841,28 +848,43 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         const farInset = farGutter > zoom ? borderHigh + farGutter : borderHigh;
         const start = rotated ? low : low + (borderLow + lowGutter) * scale;
         const end = rotated ? low + size : low + size - farInset * scale;
-        if (overflow !== 'clip') return [start, end];
-        return [start - visualOutset(borderLow, paddingLow) * scale, end + visualOutset(borderHigh, paddingHigh) * scale];
+        if (overflow === 'clip') return [start - visualOutset(borderLow, paddingLow) * scale, end + visualOutset(borderHigh, paddingHigh) * scale];
+        if (!padded) return [start, end];
+        const [snapLow = 0, snapHigh = 0] = snap.map((value) => (value.endsWith('%') ? ((end - start) * Number.parseFloat(value)) / 100 : px(value) * scale));
+        return [start + snapLow, end - snapHigh];
       };
       if (style.overflowX !== 'visible') {
-        const [start, end] = span(inner.left, inner.width, offsetWidth, parent.clientWidth, parent.clientLeft, style.overflowX, [style.borderLeftWidth, style.borderRightWidth, style.paddingLeft, style.paddingRight]);
+        const [start, end] = span(inner.left, inner.width, offsetWidth, parent.clientWidth, parent.clientLeft, style.overflowX, [style.borderLeftWidth, style.borderRightWidth, style.paddingLeft, style.paddingRight], [style.scrollPaddingLeft, style.scrollPaddingRight]);
         left = Math.max(left, start);
         right = Math.min(right, end);
       }
       if (style.overflowY !== 'visible') {
-        const [start, end] = span(inner.top, inner.height, offsetHeight, parent.clientHeight, parent.clientTop, style.overflowY, [style.borderTopWidth, style.borderBottomWidth, style.paddingTop, style.paddingBottom]);
+        const [start, end] = span(inner.top, inner.height, offsetHeight, parent.clientHeight, parent.clientTop, style.overflowY, [style.borderTopWidth, style.borderBottomWidth, style.paddingTop, style.paddingBottom], [style.scrollPaddingTop, style.scrollPaddingBottom]);
         top = Math.max(top, start);
         bottom = Math.min(bottom, end);
       }
     };
-    let position = getComputedStyle(target).position;
-    for (let parent = inTopLayer(target) ? null : flatParent(target); parent !== null && position !== 'fixed'; parent = inTopLayer(parent) ? null : flatParent(parent)) {
-      const style = getComputedStyle(parent);
-      if (style.display === 'contents' || (position === 'absolute' && style.position === 'static')) continue;
-      position = style.position;
-      clip(parent, style);
+    if (within !== undefined) {
+      if (within !== null) clip(within, getComputedStyle(within), true);
+      return { left, top, right, bottom };
     }
+    for (const [parent, style] of clippingAncestors(target)) clip(parent, style);
     return { left, top, right, bottom };
+  };
+  const scrollChain = (target: Element): Element[] => {
+    const chain: Element[] = [];
+    const doc = ownerDocOf(target);
+    const root = doc.scrollingElement;
+    let position = getComputedStyle(target).position;
+    for (let parent = inTopLayer(target) ? null : flatParent(target); parent !== null; parent = inTopLayer(parent) ? null : flatParent(parent)) {
+      if (parent === doc.documentElement) break;
+      const style = getComputedStyle(parent);
+      if (style.display === 'contents' || !containsFrom(position, style)) continue;
+      position = style.position;
+      if (parent === root || (parent === doc.body && bodyGivesOverflow(getComputedStyle(doc.documentElement), style))) continue;
+      if ([style.overflowX, style.overflowY].some((overflow) => overflow !== 'visible' && overflow !== 'clip')) chain.push(parent);
+    }
+    return root === null ? chain : [...chain, root];
   };
   const intersection = (
     target: Element,
@@ -910,22 +932,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const view = doc.defaultView ?? window;
     const scrolling = doc.scrollingElement ?? doc.documentElement;
     const overflowOf = (style: CSSStyleDeclaration): string => (vertical ? style.overflowY : style.overflowX);
-    const contained = (style: CSSStyleDeclaration): boolean =>
-      style.contain !== 'none' || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
 
     const rootStyle = view.getComputedStyle(doc.documentElement);
     const bodyStyle = doc.body === null ? undefined : view.getComputedStyle(doc.body);
-    const bodyGivesOverflow = bodyStyle !== undefined && rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible'
-      && !contained(rootStyle) && !contained(bodyStyle);
+    const bodyGives = bodyStyle !== undefined && bodyGivesOverflow(rootStyle, bodyStyle);
     const viewportScrolls = (): boolean => {
-      const overflow = overflowOf(bodyGivesOverflow && bodyStyle !== undefined ? bodyStyle : rootStyle);
+      const overflow = overflowOf(bodyGives && bodyStyle !== undefined ? bodyStyle : rootStyle);
       return overflow !== 'hidden' && overflow !== 'clip';
     };
     const scrolls = (element: Element): boolean => {
       const room = vertical ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth;
       if (room < 1) return false;
       if (element === scrolling) return viewportScrolls();
-      if (element === doc.body && bodyGivesOverflow) return false;
+      if (element === doc.body && bodyGives) return false;
       const overflow = overflowOf(view.getComputedStyle(element));
       return overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay';
     };
@@ -1017,24 +1036,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return { ok: true, value: value.trim() };
   };
   const ops: NodeOps = {
-    isVisible() {
-      return owner?.isConnected === true && visible(owner);
-    },
-    isHidden() {
-      return !ops.isVisible();
-    },
-    isEditable() {
-      return owner?.isConnected === true && ops.checkEditable().ok;
-    },
-    activeUnder() {
-      let active = isDocument(node) || isShadowRoot(node) ? node.activeElement : shadowOf(live())?.activeElement ?? null;
-      while (active !== null) {
-        const inner = shadowOf(active)?.activeElement ?? null;
-        if (inner === null) break;
-        active = inner;
-      }
-      return active;
-    },
     followLabel() {
       const control = labelled();
       return control === owner ? null : control;
@@ -1170,25 +1171,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (took && !target.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return 'replaced';
       live(false);
       const selectsUnfocused = allowUnfocusable && !field && !took && unfocusableHost(host);
-      if (!holdsFocus(host) && !selectsUnfocused) return 'lostFocus';
+      if (!focusInHost(host) && !selectsUnfocused) return 'lostFocus';
       if (field) return 'held';
-      if (!holdsFocus(host)) (doc.defaultView ?? window).focus();
+      if (!focusInHost(host)) (doc.defaultView ?? window).focus();
       const range = doc.createRange();
       range.selectNodeContents(target);
       const selection = doc.getSelection();
       selection?.removeAllRanges();
       selection?.addRange(range);
       return keepsInput(host) ? 'held' : 'lostFocus';
-    },
-    insertText(text) {
-      const target = live();
-      if (!holdsFocus(editingHost(target))) return false;
-      const doc = ownerDocOf(target);
-      const empty = isInput(target) || isTextArea(target)
-        ? target.value === ''
-        : firstElChild(target) === null && textContentOf(target) === '';
-      if (text === '') return empty || execDocCommand(doc, 'delete');
-      return execDocCommand(doc, 'insertText', text);
     },
     readChecked() {
       const target = live();
@@ -1230,6 +1221,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (files.length > 1 && !input.multiple && !input.webkitdirectory) throw new Error('Non-multiple file input can only accept single file');
       const transfer = new globalThis.DataTransfer();
       const attached: AttachedFile[] = [];
+      const stamped: File[] = [];
       for (const file of files) {
         const entry = new globalThis.File(
           [globalThis.Uint8Array.from(globalThis.atob(file.base64), (character) => character.charCodeAt(0))],
@@ -1238,6 +1230,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         );
         if (fireEvents && file.relativePath !== undefined) {
           Object.defineProperty(entry, 'webkitRelativePath', { value: file.relativePath, enumerable: true, configurable: true });
+          stamped.push(entry);
         }
         transfer.items.add(entry);
         attached.push({ name: entry.name, size: entry.size, type: entry.type, lastModified: entry.lastModified, relativePath: file.relativePath ?? '' });
@@ -1248,6 +1241,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         pendingUploads().set(input, { files: selection, length: selection.length });
         return attached;
       }
+      if (stamped.length > 0) retainedUploads().set(selection, stamped).set(input, selection);
       fire(input);
       return undefined;
     },
@@ -1382,25 +1376,33 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const guards = pressGuards();
       guards.get(element)?.stop();
       const types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
+      const moves = ['pointermove', 'mousemove'];
+      const readiness = (): Readiness => (isNativelyDisabled(labelled(element)) ? { ok: false, reason: 'it is disabled' } : ops.checkEnabled(false));
+      let enabled = readiness();
       const guard: { verdict: Readiness | undefined; blocked: number; readonly stop: () => void } = {
         verdict: undefined,
         blocked: 0,
         stop: () => {
+          for (const target of [view, element]) for (const type of moves) EventTarget.prototype.removeEventListener.call(target, type, approach);
           for (const type of types) EventTarget.prototype.removeEventListener.call(view, type, judge, true);
         },
+      };
+      const approach = (event: Event): void => {
+        if (event.isTrusted && guard.verdict === undefined && element.isConnected) enabled = readiness();
       };
       const judge = (event: Event): void => {
         if (!event.isTrusted) return;
         if (guard.verdict === undefined) {
           const { clientX, clientY } = event as MouseEvent;
-          const ready = element.isConnected ? ops.checkEnabled(true) : { ok: false as const, reason: 'it left the document' };
-          guard.verdict = ready.ok ? hitTestFor(element, clientX, clientY) : ready;
+          const ready = element.isConnected ? enabled : { ok: false as const, reason: 'it left the document' };
+          guard.verdict = ready.ok && !event.composedPath().includes(element) ? hitTestFor(element, clientX, clientY) : ready;
         }
         if (guard.verdict.ok) return;
         if (event.type === 'pointerdown' || event.type === 'pointerup') guard.blocked += 1;
         event.preventDefault();
         event.stopImmediatePropagation();
       };
+      for (const target of [view, element]) for (const type of moves) EventTarget.prototype.addEventListener.call(target, type, approach);
       for (const type of types) EventTarget.prototype.addEventListener.call(view, type, judge, true);
       guards.set(element, guard);
       return element;
@@ -1575,17 +1577,70 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         scrolled = rect.left !== after.left || rect.top !== after.top;
       } else {
         const horizontal = getComputedStyle(target).writingMode.startsWith('horizontal');
-        const aligns = (box: DOMRect): readonly [block: ScrollLogicalPosition, inline: ScrollLogicalPosition] => {
-          const shown = clippedRect(target, box);
+        const aligns = (box: DOMRect, within?: Element | null): readonly [block: ScrollLogicalPosition, inline: ScrollLogicalPosition] => {
+          const shown = clippedRect(target, box, within, true);
           const across = shown.right > shown.left;
           const down = shown.bottom > shown.top;
           const [block, inline] = horizontal ? [down, across] : [across, down];
           return [block ? 'nearest' : 'center', inline ? 'nearest' : 'center'];
         };
-        const [block, inline] = aligns(rect);
+        const chain = scrollChain(target);
+        const root = ownerDocOf(target).scrollingElement;
+        const port = (at: Element | undefined): Element | null => at === undefined || at === root ? null : at;
+        const [block, inline] = aligns(rect, port(chain[0]));
         scroll(target, block, rect, inline, 'nearest');
-        const [outerBlock, outerInline] = aligns(elRect(target));
+        for (const [at, style] of clippingAncestors(target)) {
+          if (at === root) break;
+          if (!(at instanceof HTMLElement) || at.offsetWidth === 0 || at.offsetHeight === 0) continue;
+          const outer = elRect(at);
+          const shown = elRect(target);
+          const scaleX = outer.width / at.offsetWidth;
+          const scaleY = outer.height / at.offsetHeight;
+          const offset = (overflow: string, range: number, low: number, high: number, start: number, size: number): number =>
+            /hidden|auto|scroll|overlay/.test(overflow) && range > 0 && (high <= start || low >= start + size) ? (low + high - size) / 2 - start : 0;
+          const dx = offset(style.overflowX, at.scrollWidth - at.clientWidth, shown.left, shown.right, outer.left + at.clientLeft * scaleX, at.clientWidth * scaleX);
+          const dy = offset(style.overflowY, at.scrollHeight - at.clientHeight, shown.top, shown.bottom, outer.top + at.clientTop * scaleY, at.clientHeight * scaleY);
+          if (dx !== 0 || dy !== 0) at.scrollBy({ left: dx / scaleX, top: dy / scaleY, behavior: 'instant' });
+        }
+        const settled = elRect(target);
+        const [outerBlock, outerInline] = aligns(settled);
+        const holds = chain.map((at) => {
+          const shown = clippedRect(target, settled, port(at), true);
+          return {
+            x: shown.left <= settled.left && shown.right >= settled.right,
+            y: shown.top <= settled.top && shown.bottom >= settled.bottom,
+            left: at.scrollLeft,
+            top: at.scrollTop,
+          };
+        });
         scroll(target, outerBlock, rect, outerInline);
+        const placed = elRect(target);
+        const extent = (): { readonly x: number; readonly y: number } => {
+          const shown = clippedRect(target, elRect(target));
+          return { x: Math.max(0, shown.right - shown.left), y: Math.max(0, shown.bottom - shown.top) };
+        };
+        const shownAt = extent();
+        const offsets = chain.map((at) => ({ left: at.scrollLeft, top: at.scrollTop }));
+        const restored = chain.findIndex((at, index) => {
+          const hold = holds[index]!;
+          return (hold.x && at.scrollLeft !== hold.left) || (hold.y && at.scrollTop !== hold.top);
+        });
+        if (restored !== -1) {
+          chain.forEach((at, index) => {
+            const hold = holds[index]!;
+            if (hold.x || hold.y) at.scrollTo({ left: hold.x ? hold.left : at.scrollLeft, top: hold.y ? hold.top : at.scrollTop, behavior: 'instant' });
+          });
+          chain.slice(restored + 1).forEach((at, index) => {
+            const hold = holds[restored + 1 + index]!;
+            const now = elRect(target);
+            const div = scrollScale(at, at === root ? null : elRect(at));
+            at.scrollBy({ left: hold.x ? 0 : (now.left - placed.left) / div.x, top: hold.y ? 0 : (now.top - placed.top) / div.y, behavior: 'instant' });
+          });
+          const shown = extent();
+          if (shown.x < shownAt.x - 1 || shown.y < shownAt.y - 1) chain.forEach((at, index) => at.scrollTo({ ...offsets[index]!, behavior: 'instant' }));
+          const after = elRect(target);
+          scrolled = rect.left !== after.left || rect.top !== after.top;
+        }
       }
       return true;
     },
@@ -1606,13 +1661,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       selection?.removeAllRanges();
       selection?.addRange(range);
       return true;
-    },
-    scrollBy(dx, dy) {
-      const target = scrollContainer(live(), dx === 0, isDocument(node));
-      if (target === null) return { moved: false };
-      const before = [target.scrollLeft, target.scrollTop];
-      target.scrollBy({ left: dx, top: dy, behavior: 'instant' });
-      return { moved: target.scrollLeft !== before[0] || target.scrollTop !== before[1] };
     },
     findScrollContainer(edge, fromCenter = isDocument(node)) {
       const horizontal = edge === 'left' || edge === 'right';
@@ -1789,7 +1837,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!initial.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return { kind: 'replaced' };
       const target = live(false);
       const host = editingHost(target);
-      if (!(value === '' ? holdsFocus(host) : keepsInput(host))) return { kind: 'lostFocus' };
+      if (!(value === '' ? focusInHost(host) : keepsInput(host))) return { kind: 'lostFocus' };
       return { kind: 'insert' };
     },
     checkState(want) {
@@ -3464,16 +3512,16 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const ownedHiddenFromName = (element: Element, style: CSSStyleDeclaration): boolean => hiddenFromName(element, style) || isAriaHidden(element);
     const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false, inDescription?: boolean): string => {
       if (skipForText(el) || visited.has(el)) return '';
-      visited.add(el);
       if (!inReference) {
         const refTargets = labelledByTargetsOf(el);
         if (refTargets.length > 0) {
           const refParts = refTargets
-            .map((node) => rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false, false).trim())
+            .map((node) => rawAccTextOf(node, visited, true, hiddenAllowed || (node !== el && isAriaHidden(node)), false, false).trim())
             .filter(Boolean);
           if (refParts.length > 0) return refParts.join(' ');
         }
       }
+      visited.add(el);
       if ((embedded || inReference) && !labelledByTargetsOf(el).includes(el)) {
         const embeddedVal = embeddedControlValueOf(el, visited, inReference, hiddenAllowed);
         if (embeddedVal !== null) return embeddedVal;
@@ -3538,17 +3586,17 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         );
         if (isTableOrNonContent) {
           if (visited.has(childEl)) return;
-          visited.add(childEl);
           let childLabel: string | null = null;
           const refTargets = inReference ? [] : labelledByTargetsOf(childEl);
           if (refTargets.length > 0) {
             const named = refTargets
               .filter((node) => !visited.has(node))
-              .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false, false)))
+              .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || (node !== childEl && isAriaHidden(node)), false, false)))
               .filter(Boolean)
               .join(' ');
             if (named !== '') childLabel = named;
           }
+          visited.add(childEl);
           if (childLabel === null) {
             const childAriaLabel = getAttr(childEl, 'aria-label');
             if (childAriaLabel !== null && childAriaLabel.trim() !== '') childLabel = childAriaLabel;
@@ -3727,7 +3775,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const captionElement = tag === 'table' || labelledByTargets.length === 0 ? namingChild(el, tag) : undefined;
       if (captionElement !== undefined) {
         const caption = normalizeText(rawAccTextOf(captionElement, new Set([el]), false, includeHidden || isAriaHidden(captionElement), false));
-        if (caption !== '') return caption;
+        if (caption !== '' || (tag === 'table' && !isAriaHidden(captionElement))) return caption;
       } else if (tag === 'table') {
         const summary = getAttr(el, 'summary');
         if (summary !== null && summary !== '') return normalizeText(summary);

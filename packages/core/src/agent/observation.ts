@@ -388,11 +388,7 @@ export function observationShape(observation: AgentObservation): string | undefi
     })
     .replaceAll(CLOCK_PATTERN, CLOCK_MASK);
   const pixels = observation.pixels;
-  return pixels === undefined ? text : `${text}\n<pixels ${pixelDigest(pixels.data)}>`;
-}
-
-export function pixelDigest(bytes: Uint8Array): string {
-  return sha256Hex(bytes);
+  return pixels === undefined ? text : `${text}\n<pixels ${sha256Hex(pixels.data)}>`;
 }
 
 const CLOCK_PATTERN = new RegExp(CLOCK_TIME.source, `${CLOCK_TIME.flags}g`);
@@ -410,20 +406,22 @@ export function changeShape(observation: AgentObservation): string | undefined {
 
 export const SETTLE_POLL_MS = 75;
 
-interface SettleClock {
+export interface SettleClock {
   remainingMs(): number;
   readonly signal: AbortSignal;
 }
 
-export interface PendingChange {
+export type ConfirmsChange<T> = (previous: T, current: T, firstPair: boolean) => boolean;
+
+export interface PendingChange<T> {
   readonly shape: string;
   readonly deadlineMs: number;
+  readonly confirmsChange?: ConfirmsChange<T> | undefined;
 }
 
 export interface SettleOptions<T> {
-  readonly changedFrom?: PendingChange | undefined;
+  readonly changedFrom?: PendingChange<T> | undefined;
   readonly changeShapeOf?: ((value: T) => string | undefined) | undefined;
-  readonly confirmsChange?: ((previous: T, current: T) => boolean) | undefined;
   readonly transitional?: ((value: T) => boolean) | undefined;
   readonly stableWaitMs: number;
   readonly settledWhen?: ((value: T) => boolean) | undefined;
@@ -444,6 +442,7 @@ export async function settleObservation<T>(
   let held = false;
   if (options.changedFrom !== undefined) {
     const changeShapeOf = options.changeShapeOf ?? shapeOf;
+    let firstPair = true;
     while (
       (changeShapeOf(value) === options.changedFrom.shape || transitional(value)) &&
       Date.now() < options.changedFrom.deadlineMs &&
@@ -455,7 +454,8 @@ export async function settleObservation<T>(
       const next = shapeOf(value);
       if (next === undefined) return value;
       held = next === shape && !transitional(value);
-      if (held && options.confirmsChange?.(previous, value) === true) return value;
+      if (held && options.changedFrom.confirmsChange?.(previous, value, firstPair) === true) return value;
+      firstPair = false;
       shape = next;
     }
   }

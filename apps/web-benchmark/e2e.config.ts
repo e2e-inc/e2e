@@ -3,7 +3,17 @@ import { web } from '@e2e-dev/web';
 import { github } from '@e2e-dev/github';
 import { htmlReport } from '@e2e-dev/html-reporter';
 
-const app = server({ executable: 'pnpm', args: ['run', 'start'], port: 4280, reuseExisting: true });
+const devServerPort = process.env.E2E_WEB_BENCHMARK_PORT;
+
+const start = {
+  executable: 'pnpm',
+  args: ({ port }: { port: number }) => ['exec', 'next', 'start', 'app', '--port', String(port)],
+};
+
+const app =
+  devServerPort === undefined
+    ? server(start)
+    : server({ ...start, port: Number(devServerPort), reuseExisting: true });
 
 export default {
   projectId: 'dev.e2e.web-benchmark',
@@ -12,7 +22,7 @@ export default {
   targets: [
     {
       name: 'web',
-      engine: web({ app: { url: 'http://127.0.0.1:4280' } }),
+      engine: web({ app: { service: 'app' } }),
       needs: { app },
     },
   ],

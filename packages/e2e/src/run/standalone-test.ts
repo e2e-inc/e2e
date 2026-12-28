@@ -207,6 +207,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     let skipped: CaughtRuntimeSkip | undefined;
     let expectedFailure = pair.options.expectedFailure;
     let timedOut = false;
+    const soft = new SoftFailures(steps);
     let lastVerifiedAtFailure = -1;
     let implicatesUnconfirmed = false;
     const fail = (cause: unknown, phase: RunPhase): void => {
@@ -239,7 +240,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         afterEach: realms.hooksFor(realm, registered, 'afterEach'),
       }).open({ builtIns, pool: workerFixtures, signal: budget.signal });
       fixtures = attemptFixtures;
-      const soft = new SoftFailures();
       const polls = new PollScope('the test body');
       const publication = new AbortController();
       publishAttempt(
@@ -355,16 +355,6 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         interrupt: env.signal,
       }).catch(() => undefined);
     }
-    if (recordings !== undefined) {
-      await recordings.settle(
-        status === 'interrupted'
-          ? undefined
-          : {
-              lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
-              implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-            },
-      );
-    }
     budget.end();
     const verdict: { status: StandaloneTestOutcome['status']; error?: SerializedError; skip?: string; secondaryErrors: SerializedError[]; expectedFailure?: ExpectedFailureInfo } = {
       status,
@@ -373,6 +363,16 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       secondaryErrors,
     };
     settleExpectedFailure(verdict, expectedFailure, { serialize: (error) => serialize(error, 'body'), redact: env.redact });
+    if (recordings !== undefined) {
+      await recordings.settle({
+        status: verdict.status,
+        failed: failure !== undefined,
+        lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
+        lastVerifiedAtFailure,
+        implicatesUnconfirmed,
+        survived: soft.survived,
+      });
+    }
     const outcome: StandaloneTestOutcome = {
       status: verdict.status,
       ...(verdict.error === undefined ? {} : { error: verdict.error }),

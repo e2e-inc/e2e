@@ -30,9 +30,9 @@ from the directory it runs in.
   the two Apple Pay scenarios.
 - `e2e.config.ts` + `tests/`: the deterministic suite, locators only.
 - `e2e.agent.config.ts` + `tests-agent/`: the agentic suite, derived from the
-  deterministic config. One `agent.act` per scenario (Control Inventory
-  and Tap After Scroll excepted) with the catalog description as its goal
-  and a deterministic check on the success message.
+  deterministic config. One `agent.act` per scenario (Control Inventory,
+  Tap After Scroll, and Stack Transitions excepted) with the catalog
+  description as its goal and a deterministic check on the success message.
   A scenario whose tree is merged or hidden on purpose tells the model so
   and is judged from a screenshot; one whose surface renders out of process
   (PassKit, the photo picker) says the sheet is not in the tree, and the
@@ -58,16 +58,20 @@ the model: a recording that no longer replays fails its step as
 `REPLAY_MISSING`. The scenarios tagged `live` type a value read off the
 screen, which records as a gap, so the strict
 pass leaves them out and a second pass runs them with the model.
-iOS replays leniently: three recordings hand off on every run, three more
-on the CI simulator only, and strict mode waits on them.
+iOS replays leniently, and strict mode waits on the scenarios below. Three
+have no iOS recording, so the model runs them on every run, while every
+Android scenario has one. The iOS recordings of the `live` scenarios and of
+Apple Pay Billing Address stop at a gap. Of the other iOS recordings, two
+hand off on every run and three more on the CI simulator only.
 
+- Vision Only and Product Catalog: no iOS recording is committed.
+- Stripe PaymentSheet: no recording is committed. The card form's fields are
+  not in the tree after the Card tab is tapped on the sheet.
 - Debounced Search: the replay looks before the debounced results render,
   and relocation settles on the search field's wrapper, which reads
   "Benchmark Target" too, instead of waiting for the result row.
 - Choice Controls: the keyboard the notes field raises covers the Mushrooms
   checkbox, which iOS then drops from the tree.
-- Stripe PaymentSheet: the card form's fields are not in the tree after the
-  Card tab is tapped on the sheet.
 - Login Form (CI only): the CI simulator reads the screen's route as its
   title, `Login Form`, where a Mac reads the back button's `Benchmark
   Examples`, so the recorded start route does not match.
@@ -75,6 +79,7 @@ on the CI simulator only, and strict mode waits on them.
   names the photo by its capture time, `Photo, October 15, 10:27 AM`.
 - Permission Prompt (CI only): every recorded action replays, but the
   recorded end state, `Microphone enabled`, does not show.
+
 Each job posts its run to the pull request as one comment (`e2e ios:
 44 passed`, `e2e android agent: ...`) through `@e2e-dev/github`, like the web
 benchmark's two. A fork's pull request has a read-only token and manual or
@@ -102,6 +107,19 @@ pnpm --filter @e2e-dev/mobile-benchmark android          # same for the running 
 pnpm --filter @e2e-dev/mobile-benchmark test             # tests/ on both targets
 AI_GATEWAY_API_KEY=... pnpm --filter @e2e-dev/mobile-benchmark test:agent
 ```
+
+`e2e.experimental.config.ts` runs the same `tests/` on
+`@e2e-dev/mobile-experimental`, to compare it with `@e2e-dev/mobile`. Build its
+native driver first (needs [rustup](https://rustup.rs)):
+
+```bash
+pnpm --filter @e2e-dev/mobile-experimental run build:native
+cd apps/mobile-benchmark
+node node_modules/e2e/dist/cli/bin.js run --config e2e.experimental.config.ts --target ios-simulator
+```
+
+The `unstable_raw` test in `tests/device-fixture.e2e.ts` fails there: it reads
+`client`, which the experimental engine replaces with `driver`.
 
 The configs pin the app by bundle id (`dev.e2e.benchmark`) and expect it
 installed. To install a build first, point `E2E_MOBILE_BENCHMARK_IOS_APP` at
@@ -141,6 +159,13 @@ the agentic suite leaves it out. Tap After Scroll is the same kind of
 screen: a long list under a fixed header that shows the last pressed row
 and the press count, for `tests/scroll-and-tap.e2e.ts`.
 
+Stack Transitions lives only in this repo, since the e2e-inc monorepo does
+not include it. It checks that a test tap waits for a native stack push to
+finish when the new screen places its Continue button in the same spot as the
+old one, both with a header and without one. Its deterministic tests live in
+`tests/stack-transitions.e2e.ts`. Agent steps wait for the screen to settle
+before reading it, so the agentic suite leaves this scenario out.
+
 The Login Form and Flattened Login account is declared as the `benchmark`
 credential in `e2e.config.ts`, so tests reach it through
 `credentials.user('benchmark')`.
@@ -171,6 +196,7 @@ credential in `e2e.config.ts`, so tests reach it through
 | Sequential Onboarding       | Auto-focused wizard steps where the keyboard covers Continue                |
 | Apple Pay (iOS)             | Out-of-process PassKit sheet the agent must authorize                       |
 | Apple Pay Billing (iOS)     | PassKit sheet requiring a billing address filled from vision before paying  |
+| Stack Transitions           | Test tap during a native stack push when the target button stays in place   |
 | Control Inventory           | Plain controls, one exercise per runner verb, read, and matcher             |
 | Tap After Scroll            | A fixed header proves each row press after long scrolls in both directions  |
 
