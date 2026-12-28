@@ -905,8 +905,16 @@ export class CdpPage {
   }
 
   private async shownTitle(): Promise<string> {
-    const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
-    return entries[currentIndex]?.title ?? '';
+    try {
+      const history = await Promise.race([
+        this.session.send('Page.getNavigationHistory'),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), TITLE_TIMEOUT_MS).unref()),
+      ]);
+      return history === undefined ? '' : (history.entries[history.currentIndex]?.title ?? '');
+    } catch (cause) {
+      if (cause instanceof ProtocolError && cause.code === -32000 && COMMITTING_PAGE.test(cause.message)) return '';
+      throw cause;
+    }
   }
 
   async nonStallingEvaluate(expression: string): Promise<void> {
