@@ -1266,12 +1266,15 @@ Per attempt:
    fails a passing attempt in phase `afterEach` and joins `secondaryErrors`
    after a body failure.
 
-If execution is interrupted during pending test fixture setup, the runner waits
-up to `cleanupTimeout` for that fixture to finish before tearing down its
-dependencies. Only the fixture still in setup gets this extra time to perform UI
-steps, read locators, invoke `test.step`, or send requests. A late `use` call
-never starts the test body. Contexts opened with `launch()` keep their own
-cancellation signal. The worker shutdown deadline still applies.
+If a run is interrupted during test fixture setup, the runner immediately
+cancels pending `context.waitForScreen()` calls, held steps, and pauses in that
+test session. Only the fixture still in setup gets up to `cleanupTimeout` to
+finish before the runner tears down its dependencies. During cleanup, that
+fixture can start a new screen wait, run UI steps, read locators, call
+`test.step`, or send requests.
+
+A late `use` call never starts the test body. Contexts opened with `launch()`
+keep their own cancellation signal. The worker shutdown deadline still applies.
 
 A mistake that fails at collection is one run error with the file and line of
 the code, and no test runs. A test that does not run on a target is not
