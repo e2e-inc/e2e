@@ -1247,7 +1247,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       opened = await this.ensureReadable(app, signal, budget);
     }
     const front = await this.frontPackage(signal);
-    if (front !== undefined && front !== id && (front === before || showsCrashDialog(opened.nodes ?? []))) {
+    const crashed = showsCrashDialog(opened.nodes ?? []) ? front !== undefined || resumes : front !== undefined && front === before;
+    if (front !== id && crashed) {
       throw new EngineError('ENGINE_FAILURE', `open ${app} failed: the app crashed as it started`, { retryable: false });
     }
   }
