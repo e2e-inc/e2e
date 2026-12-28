@@ -9,7 +9,6 @@ import { writeFileAtomic } from '../internal/atomic-write.ts';
 import { joinInside } from '../internal/paths.ts';
 import type { SecretLedger } from '../internal/redact.ts';
 import type { ArtifactSink } from './client.ts';
-import { redactsDownloads } from './secrecy.ts';
 
 export function localArtifacts(dir: string, id: string, ledger: () => SecretLedger | undefined) {
   mkdirSync(dir, { recursive: true });
@@ -53,8 +52,19 @@ export function artifactFile(dir: string, relativePath: string): string {
   return absolute;
 }
 
+const TEXT_MEDIA_TYPES: ReadonlySet<string> = new Set([
+  'application/json',
+  'application/rtf',
+  'application/x-ndjson',
+  'application/xml',
+  'application/yaml',
+  'application/javascript',
+  'image/svg+xml',
+]);
+
 function isTextLike(mediaType: string): boolean {
-  return mediaType.startsWith('text/') || mediaType === 'application/json';
+  const base = mediaType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return base.startsWith('text/') || TEXT_MEDIA_TYPES.has(base);
 }
 
 export async function writeNumberedArtifact(dir: string, relative: string, bytes: Uint8Array): Promise<string> {
@@ -79,7 +89,7 @@ export async function writeScreenshot(dir: string, label: string, bytes: Uint8Ar
 }
 
 export async function redactDownloadBlob(relativePath: string, data: Blob, ledger: SecretLedger | undefined): Promise<{ readonly data: Blob; readonly redaction?: 'complete' | 'incomplete' }> {
-  if (ledger === undefined || !isTextLike(mediaTypeFor(relativePath)) || !redactsDownloads(ledger)) return { data };
+  if (ledger === undefined || !isTextLike(mediaTypeFor(relativePath)) || !ledger.redactsAnything) return { data };
   if (!ledger.hasAppSecrets && data.size > MAX_PROVIDER_KEY_DOWNLOAD_BYTES) return { data, redaction: 'incomplete' };
   const bytes = await data.arrayBuffer();
   let text: string;
@@ -96,7 +106,7 @@ export async function redactDownloadBlob(relativePath: string, data: Blob, ledge
 const MAX_PROVIDER_KEY_DOWNLOAD_BYTES = 16 * 1024 * 1024;
 
 export function scanDownload(file: string, ledger: SecretLedger | undefined) {
-  if (ledger && isTextLike(mediaTypeFor(file)) && redactsDownloads(ledger)) return redactDownload(file, ledger);
+  if (ledger && isTextLike(mediaTypeFor(file)) && ledger.redactsAnything) return redactDownload(file, ledger);
 }
 
 async function redactDownload(absolute: string, ledger: SecretLedger): Promise<'complete' | 'incomplete'> {
@@ -132,10 +142,23 @@ const MEDIA_TYPES: Readonly<Record<string, string>> = {
   '.zip': 'application/zip',
   '.webm': 'video/webm',
   '.mp4': 'video/mp4',
-  '.txt': 'text/plain',
+  '.css': 'text/css',
   '.csv': 'text/csv',
+  '.htm': 'text/html',
+  '.html': 'text/html',
+  '.ics': 'text/calendar',
+  '.js': 'text/javascript',
   '.json': 'application/json',
   '.jsonl': 'application/x-ndjson',
-  '.html': 'text/html',
-  '.htm': 'text/html',
+  '.log': 'text/plain',
+  '.md': 'text/markdown',
+  '.ndjson': 'application/x-ndjson',
+  '.rtf': 'application/rtf',
+  '.svg': 'image/svg+xml',
+  '.tsv': 'text/tab-separated-values',
+  '.txt': 'text/plain',
+  '.vcf': 'text/vcard',
+  '.xml': 'application/xml',
+  '.yaml': 'application/yaml',
+  '.yml': 'application/yaml',
 };

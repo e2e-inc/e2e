@@ -1,11 +1,6 @@
 /** What `encodeJsonTransfer` answers: `b:` and base64 of the UTF-8 JSON, the JSON text itself, or the value as it is. */
 export type JsonTransfer<T extends object> = T | string;
 
-/** Whether `browser` takes JSON with non-ASCII text faster as base64 (`encodeJsonTransfer`'s `base64`). */
-export function prefersBase64Transfer(browser: 'chromium' | 'firefox' | 'webkit'): boolean {
-  return browser !== 'firefox';
-}
-
 /**
  * Encodes `value` in the page for one protocol answer. A page that replaced
  * the serializer or put a `toJSON` on the prototypes every value inherits

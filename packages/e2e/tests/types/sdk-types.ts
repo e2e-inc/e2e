@@ -54,6 +54,7 @@ import {
   type StepExecutor,
   type StepExecutorContext,
   type StepVerdict,
+  type ReplayCheck,
   type StepTurn,
   type StoredArtifact,
   type StoredArtifactLink,
@@ -304,6 +305,9 @@ customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 // @ts-expect-error Only timeout and intervals are valid in toPass config.
 ({ targets, toPass: { timeout: 200, interval: 10 } }) satisfies E2EConfig;
 ({ targets, expect: { timeout: 250, toPass: { timeout: 200, intervals: [10, 20] } } }) satisfies E2EConfig;
+({ targets, expect: { poll: { intervals: [100] } } }) satisfies E2EConfig;
+// @ts-expect-error Only intervals is valid in expect.poll config.
+({ targets, expect: { poll: { interval: 100 } } }) satisfies E2EConfig;
 // @ts-expect-error The deadline under expect is timeout.
 ({ targets, expect: { assertionTimeout: 250 } }) satisfies E2EConfig;
 ({ targets, expect: { toHaveScreenshot: { threshold: 0.1, maxDiffPixels: 10, maxDiffPixelRatio: 0.01, scale: 'device' } } }) satisfies E2EConfig;
@@ -796,6 +800,12 @@ void expect(screen.getByRole('button')).toHaveScreenshot({ clip: { x: 0, y: 0, w
 void expect(screen).toHaveScreenshot({ animations: 'disabled' });
 // @ts-expect-error masks are locators, not selectors
 void expect(screen).toHaveScreenshot({ mask: ['#clock'] });
+void (expect(screen).toHaveScreenshot({ clip: { x: 0, y: 0, width: 200, height: 100 }, mask: [screen.getByTestId('clock')], maskRegions: [{ x: 10, y: 10, width: 20, height: 20 }] }) satisfies Promise<void>);
+void (expect(screen.getByRole('button')).toHaveScreenshot({ maskRegions: [] }) satisfies Promise<void>);
+// @ts-expect-error a mask region is a rectangle in CSS pixels
+void expect(screen).toHaveScreenshot({ maskRegions: [{ x: 0, y: 0 }] });
+// @ts-expect-error mask regions are rectangles, not locators
+void expect(screen).toHaveScreenshot({ maskRegions: [screen.getByTestId('clock')] });
 // @ts-expect-error screen is not a locator
 void expect(screen).toBeVisible();
 screen.getByRole('button', { name: 'Save', visible: true });
@@ -2982,6 +2992,9 @@ createGrammarTools(executorContext, { onActionFailed: () => undefined });
 const conclusion = createVerdictTool();
 ({ complete_step: conclusion.tool }) satisfies ToolSet;
 conclusion.verdict() satisfies StepVerdict | undefined;
+const recorder = createVerdictTool('act', { checks: executorContext.recordChecks ?? false });
+recorder.verdict()?.verify satisfies readonly ReplayCheck[] | undefined;
+executorContext.verifyOnly satisfies boolean | undefined;
 VERDICT_RULES satisfies string;
 declare const thrown: unknown;
 if (isRuntimeHardStop(thrown)) thrown.code satisfies string;

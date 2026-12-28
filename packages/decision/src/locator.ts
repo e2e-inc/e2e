@@ -11,7 +11,7 @@ const LOOKS: Readonly<Record<Aim, readonly number[]>> = { control: ZOOM_BOXES, f
 const ZOOM_FACTOR = 2;
 const ZOOM_CELLS = 8;
 export class PointLocator {
-  private readonly landed = new Map<string, Point>();
+  private landed: Map<string, Point> | undefined;
   private pending: { readonly key: string; readonly point: Point; readonly before: string | undefined } | undefined;
   constructor(
     private readonly ctx: StepExecutorContext,
@@ -19,12 +19,24 @@ export class PointLocator {
     private readonly gates: Gates,
   ) {}
   known(path: string, wanted: string, aim: Aim): Point | undefined {
-    return this.landed.get(key(path, wanted, aim));
+    return this.landed?.get(key(path, wanted, aim));
   }
   async tapped(path: string, wanted: string, aim: Aim, point: Point, screenshot: Screenshot): Promise<void> {
+    if (!this.landed) return;
     this.pending = { key: key(path, wanted, aim), point, before: await regionHash(screenshot, point, ZOOM_BOXES[0]) };
   }
-  async settle(screenshot: Screenshot | undefined): Promise<void> {
+  discardPending(): void {
+    if (!this.pending) return;
+    this.landed?.delete(this.pending.key);
+    this.pending = undefined;
+  }
+  async settle(screenshot: Screenshot | undefined, keyboardVisible: boolean): Promise<void> {
+    if (keyboardVisible) {
+      this.landed = undefined;
+      this.pending = undefined;
+      return;
+    }
+    this.landed ??= new Map();
     if (this.pending === undefined) return;
     const after = await regionHash(screenshot, this.pending.point, ZOOM_BOXES[0]);
     if (after !== undefined && after !== this.pending.before) this.landed.set(this.pending.key, this.pending.point);
@@ -39,13 +51,13 @@ export class PointLocator {
     if ('uncertain' in first) return first;
     let point = pointOf(grid, first.x, first.y);
     for (const box of LOOKS[aim]) {
-      const closer = await this.closer(screenshot, path, wanted, aim, point, box);
+      const closer = await this.closer(screenshot, path, wanted, point, box);
       if (closer === undefined || 'uncertain' in closer) return closer;
       point = closer;
     }
     return point;
   }
-  private async closer(screenshot: Screenshot, path: string, wanted: string, aim: Aim, point: Point, box: number): Promise<Located | undefined> {
+  private async closer(screenshot: Screenshot, path: string, wanted: string, point: Point, box: number): Promise<Located | undefined> {
     const zoom = await zoomAround(screenshot, point, box, ZOOM_FACTOR);
     if (zoom === undefined) return point;
     const side = zoom.screenshot.width;

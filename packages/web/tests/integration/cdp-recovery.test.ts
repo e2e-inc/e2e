@@ -3,16 +3,16 @@ import { Session } from 'node:inspector/promises';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { chromium } from 'playwright-core';
 import { launch } from '@e2e-dev/core';
 import { FIRST_SCREEN, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
-import { Connection } from '../../src/chromium/cdp/connection.ts';
+import { Connection } from '@e2e-dev/dom/cdp';
 import { connectChromium } from '../../src/chromium/launch.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
 import { ChromiumSurface } from '../../src/chromium/surface.ts';
 import { VideoRecorder } from '../../src/chromium/video.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { web, type WebConnectOptions, type WebEngine, type WebOptions } from '../../src/index.ts';
+import { connectClient } from '../helpers/cdp-client.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { decodePng } from '../helpers/png.ts';
@@ -226,11 +226,11 @@ describe('CDP session recovery', () => {
     expect(await browser.shown.evaluate(answered)).toBe(true);
     await browser.setNetwork('offline');
     await handle.worker.dispose(cleanup());
-    const direct = await chromium.connectOverCDP(remote.endpoint);
+    const direct = await connectClient(remote.endpoint);
     try {
-      const page = direct.contexts()[0]?.pages().find((open) => open.url().endsWith('/login'));
+      const page = (await direct.tabs()).find((open) => open.url.endsWith('/login'));
       expect(page).toBeDefined();
-      expect(await page!.evaluate(answered)).toBe(true);
+      expect(await (await direct.attach(page!.targetId)).evaluate(`(${String(answered)})()`)).toBe(true);
     } finally {
       await direct.close();
     }
@@ -339,6 +339,12 @@ describe('CDP session recovery', () => {
       await expect(handle.observe({}, operation())).rejects.toThrow(/different browser/);
       expect(provisioned).toBe(1);
       expect(replacement.proc.exitCode).toBeNull();
+      const surface = chromiumOf(handle);
+      expect(() => surface.requireBrowserSession()).toThrow(/different browser/);
+      await surface.dispose(cleanup());
+      for (const read of [() => surface.requirePageSession(), () => surface.requireBrowserSession(), () => surface.requireContextId(), () => surface.requireTargetId()]) {
+        expect(read).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+      }
     } finally {
       await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
@@ -352,15 +358,11 @@ describe('CDP session recovery', () => {
     try {
       const { targetId, connection } = chromiumOf(handle).target(undefined).page;
       connection.close();
-      const control = await chromium.connectOverCDP(remote.endpoint);
+      const control = await connectClient(remote.endpoint);
       try {
-        const context = control.contexts()[0]!;
-        const original = context.pages()[0]!;
-        const other = await context.newPage();
-        await other.goto(original.url());
-        const browser = await control.newBrowserCDPSession();
-        await browser.send('Target.closeTarget', { targetId });
-        await expect.poll(() => original.isClosed()).toBe(true);
+        const original = (await control.tabs()).find((open) => open.targetId === targetId)!;
+        await (await control.newTab()).goto(original.url);
+        await (await control.attach(targetId)).close();
       } finally {
         await control.close();
       }
@@ -940,17 +942,18 @@ describe('CDP session recovery', () => {
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     connectionOf(handle).close();
     const navigateAway = async (): Promise<void> => {
-      const hostControl = await chromium.connectOverCDP(remote.endpoint);
+      const hostControl = await connectClient(remote.endpoint);
       try {
-        const page = hostControl.contexts()[0]!.pages().find((candidate) => candidate.url().endsWith('/login'))!;
+        const login = (await hostControl.tabs()).find((candidate) => candidate.url.endsWith('/login'))!;
+        const page = await hostControl.attach(login.targetId);
         await page.goto(`${app.url}/form`);
-        await page.evaluate(() => {
+        await page.evaluate(`(() => {
           const shadowHost = document.createElement('div');
           document.body.append(shadowHost);
           const root = shadowHost.attachShadow({ mode: 'closed' });
           root.innerHTML = '<input type="password" value="private">';
-        });
-        expect(await page.locator('body').count()).toBe(1);
+        })()`);
+        expect(await page.evaluate("document.querySelectorAll('body').length")).toBe(1);
       } finally {
         await hostControl.close();
       }

@@ -13,19 +13,9 @@ import {
   runScriptCommand,
   type PackageManager,
 } from '../../src/internal/package-manager.ts';
+import { supportsFileSymlinks } from '../helpers/symlinks.ts';
 
-const symlinks = ((): boolean => {
-  const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-pm-symlink-'));
-  try {
-    writeFileSync(path.join(probe, 'file'), '');
-    symlinkSync(path.join(probe, 'file'), path.join(probe, 'link'));
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(probe, { recursive: true, force: true });
-  }
-})();
+const symlinks = supportsFileSymlinks('e2e-pm-symlink-');
 
 let dir: string;
 

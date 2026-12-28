@@ -18,7 +18,9 @@ async function describe(surface: ChromiumSurface, tab: ChromiumTab): Promise<Eng
 function listScreens(surface: ChromiumSurface, call: EngineCall, bound: 'deadline' | 'cleanup'): Promise<EngineScreenList> {
   return surface.guard(call, 'screens', async () => {
     const connection = surface.listingConnection();
-    const tabs = surface.openTabs().filter((tab) => surface.isOpen(tab));
+    const known = surface.openTabs();
+    const tabs = known.filter((tab) => surface.isOpen(tab));
+    const closing = tabs.length !== known.length;
     const listed = await Promise.all(tabs.map(async (tab) => {
       const { page } = tab;
       try {
@@ -28,6 +30,7 @@ function listScreens(surface: ChromiumSurface, call: EngineCall, bound: 'deadlin
         throw cause;
       }
     }));
+    if (closing || listed.includes(undefined)) await surface.tabsSettled();
     if (connection !== undefined && !connection.browser.isConnected()) {
       const message = 'the browser disconnected while listing screens';
       if (connection.identity !== undefined) throw new EngineError('NODE_STALE', message, { retryable: true });

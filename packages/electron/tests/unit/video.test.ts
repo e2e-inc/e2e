@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PageTarget } from '../../src/page.ts';
 import { Recorder } from '../../src/video.ts';
 
@@ -92,5 +92,34 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     expect(two.sent).not.toContain('Page.startScreencast');
     expect(two.recording).toBe(false);
     expect(two.listeners).toBe(0);
+  });
+
+  it('encodes the repeats of a still window as it stays still, not all at once when the recording stops', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'e2e-electron-video-'));
+    directories.push(directory);
+    const encoder = path.join(directory, 'ffmpeg.sh');
+    writeFileSync(encoder, '#!/bin/sh\nfor output; do :; done\ncat > "$output"\n', { mode: 0o755 });
+    const output = path.join(directory, 'video.webm');
+    const frames = (): number => (statSync(output, { throwIfNoEntry: false })?.size ?? 0) / 3;
+    const until = async (count: number): Promise<void> => {
+      const deadline = Date.now() + 5_000;
+      while (frames() < count) {
+        if (Date.now() > deadline) throw new Error(`the encoder took ${String(frames())} frames, expected ${String(count)}`);
+        await wait(20);
+      }
+    };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const recorder = new Recorder(encoder, directory, 'video.webm', () => true);
+    try {
+      recorder.follow(new FakePage().asTarget());
+      await until(1);
+      vi.advanceTimersByTime(1_000);
+      await until(25);
+      expect(frames()).toBe(25);
+      expect(await recorder.stop()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      await recorder.abandon();
+    }
   });
 });

@@ -5,7 +5,7 @@ import type { StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import { asEngineError, classifyError, codedMessage, isE2EError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
-import { contextMembers } from './engine-context.ts';
+import { CORE_CONTEXT_MEMBERS } from '@e2e-dev/core/lib/run/context';
 import type { AutomationSession } from '@e2e-dev/core/lib/run/automation-session';
 import { createRequest } from '../run/request.ts';
 import { credentialIn, secrets } from '@e2e-dev/core/lib/secrets';
@@ -67,7 +67,7 @@ export function runCodeApi(session: RunCodeSession, gateway: SessionGateway = 'm
   try {
     const attempt = session.attempt(undefined);
     context = attempt.client.context;
-    members = contextMembers(context);
+    members = context === undefined ? [] : Object.keys(context).filter((name) => !CORE_CONTEXT_MEMBERS.has(name));
     screen = Object.entries(Object.getOwnPropertyDescriptors(attempt.client.screen))
       .filter(([name]) => (name !== 'navigate' && name !== 'back') || attempt.session.verbs.has(name))
       .map(([name, descriptor]) => SCREEN_HINTS.get(name) ?? (typeof descriptor.value === 'function' ? `${name}()` : name));

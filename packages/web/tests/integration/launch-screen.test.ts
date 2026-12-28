@@ -1,26 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { firefox, webkit } from 'playwright-core';
 import { launch, prepare, secrets } from '@e2e-dev/core';
-import { missingBrowserLibraries } from '../../src/install.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { surfaceOf, web } from '../../src/engine.ts';
-import { WebWorker } from '../../src/worker.ts';
 import { closeRemoteChrome, launchRemoteChrome } from '../helpers/cdp-host.ts';
 import { call } from '../helpers/harness.ts';
-
-let hasWebKit = existsSync(webkit.executablePath());
-if (hasWebKit && process.platform === 'linux') {
-  const missing = await missingBrowserLibraries('webkit', process.env, false);
-  const browser = missing.length === 0 ? await webkit.launch({ timeout: 10_000 }).catch(() => undefined) : undefined;
-  hasWebKit = browser !== undefined;
-  await browser?.close();
-}
 
 const TIMEOUT_MS = 1_500;
 const AT_TIMEOUT_MS = TIMEOUT_MS - 50;
@@ -134,127 +123,114 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  const open = (timeout?: number, browser: 'chromium' | 'webkit' = 'chromium') => launch(web({ browser, app: { url } }), { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), ...(timeout === undefined ? {} : { timeout }) });
+  const open = (timeout?: number) => launch(web({ app: { url } }), { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), ...(timeout === undefined ? {} : { timeout }) });
 
-  for (const browserName of ['chromium', 'webkit'] as const) {
-    describe.runIf(browserName === 'chromium' || hasWebKit)(`screen listings in ${browserName}`, () => {
-      it.each(['clear', 'restore', 'failed restore'])('lists the current tabs while storage %s prepares a replacement context', async (change) => {
-        using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
-        await using context = await open(undefined, browserName);
-        const handle = await launched.mock.results.at(-1)?.value;
-        await context.app.open();
-        const saved = await context.storage.get();
-        const popup = await context.newScreen();
-        const [first] = await context.screens();
-        let entered!: () => void;
-        let release!: () => void;
-        const started = new Promise<void>((resolve) => { entered = resolve; });
-        const resume = new Promise<void>((resolve) => { release = resolve; });
-        const hold = async () => {
-          entered();
-          await resume;
-          if (change === 'failed restore') throw new Error('context creation failed');
-        };
-        if (handle !== undefined) {
-          const { connection } = handle.target(undefined).page;
-          const send = connection.send.bind(connection);
-          vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
-            if (method === 'Target.createBrowserContext') await hold();
-            return send(method, params, session);
-          });
-        } else {
-          const browser = surfaceOf(context)!.context().browser()!;
-          const create = browser.newContext.bind(browser);
-          vi.spyOn(browser, 'newContext').mockImplementationOnce(async (options) => {
-            await hold();
-            return create(options);
-          });
-        }
-        const cleared = change === 'clear';
-        const replacing = cleared ? context.storage.clear() : context.storage.set(saved);
-        const kept = change === 'failed restore';
-        let outcome = 'pending';
-        try {
-          await Promise.race([started, replacing.then(() => { throw new Error('expected to start opening a replacement context'); })]);
-          const listing = context.screens();
-          await expect(listing).resolves.toHaveLength(cleared ? 0 : 2);
-          const listed = await listing;
-          expect(listed[0]).toBe(cleared ? undefined : first);
-          expect(listed[1]).toBe(cleared ? undefined : popup);
-          expect(await context.screen.isClosed()).toBe(cleared);
-          expect(await popup.isClosed()).toBe(cleared);
-        } finally {
-          release();
-          outcome = await replacing.then(() => 'replaced', (error: { code: string }) => error.code);
-        }
-        expect(outcome).toBe(kept ? 'ENGINE_FAILURE' : 'replaced');
-        const after = await context.screens();
-        expect(after).toHaveLength(kept ? 2 : 0);
-        expect(after[0]).toBe(kept ? first : undefined);
-        expect(after[1]).toBe(kept ? popup : undefined);
+  describe('screen listings', () => {
+    it.each(['clear', 'restore', 'failed restore'])('lists the current tabs while storage %s prepares a replacement context', async (change) => {
+      using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+      await using context = await open();
+      const handle = await launched.mock.results.at(-1)!.value;
+      await context.app.open();
+      const saved = await context.storage.get();
+      const popup = await context.newScreen();
+      const [first] = await context.screens();
+      let entered!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      const resume = new Promise<void>((resolve) => { release = resolve; });
+      const hold = async () => {
+        entered();
+        await resume;
+        if (change === 'failed restore') throw new Error('context creation failed');
+      };
+      const { connection } = handle.target(undefined).page;
+      const send = connection.send.bind(connection);
+      vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
+        if (method === 'Target.createBrowserContext') await hold();
+        return send(method, params, session);
       });
-
-      it('treats screens as closed when the local browser closed before the listing', async () => {
-        using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
-        await using context = await open(undefined, browserName);
-        const handle = await launched.mock.results.at(-1)?.value;
-        await context.app.open();
-        const popup = await context.newScreen();
-        if (handle !== undefined) handle.target(undefined).page.connection.close();
-        else await surfaceOf(context)!.context().browser()!.close();
-        await expect(context.screens()).resolves.toEqual([]);
-        expect(await context.screen.isClosed()).toBe(true);
-        expect(await popup.isClosed()).toBe(true);
-        await popup.close();
-        await context.screen.close();
-      });
-
-      it.each(['tab', 'browser'])('distinguishes a closed tab from a lost browser when the %s closes during listing', async (closed) => {
-        using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
-        await using context = await open(undefined, browserName);
-        const handle = await launched.mock.results.at(-1)?.value;
-        await context.app.open();
-        const [primary] = await context.screens();
-        await context.newScreen();
-        const page = handle === undefined ? surfaceOf(context)!.context().pages()[1]! : handle.openTabs()[1]!.page;
-        const title = page.title.bind(page);
-        vi.spyOn(page, 'title').mockImplementationOnce(async () => {
-          if (closed === 'tab') await page.close();
-          else if (handle !== undefined) handle.target(undefined).page.connection.close();
-          else await surfaceOf(context)!.context().browser()!.close();
-          return title();
-        });
-        const lost = closed === 'browser';
-        const { screens, code } = await context.screens().then(
-          (listed) => ({ screens: listed, code: 'listed' }),
-          (error: { code: string }) => ({ screens: [], code: error.code }),
-        );
-        expect(code).toBe(lost ? 'ENGINE_FAILURE' : 'listed');
-        expect(screens).toHaveLength(lost ? 0 : 1);
-        expect(screens[0]).toBe(lost ? undefined : primary);
-      });
+      const cleared = change === 'clear';
+      const replacing = cleared ? context.storage.clear() : context.storage.set(saved);
+      const kept = change === 'failed restore';
+      let outcome = 'pending';
+      try {
+        await Promise.race([started, replacing.then(() => { throw new Error('expected to start opening a replacement context'); })]);
+        const listing = context.screens();
+        await expect(listing).resolves.toHaveLength(cleared ? 0 : 2);
+        const listed = await listing;
+        expect(listed[0]).toBe(cleared ? undefined : first);
+        expect(listed[1]).toBe(cleared ? undefined : popup);
+        expect(await context.screen.isClosed()).toBe(cleared);
+        expect(await popup.isClosed()).toBe(cleared);
+      } finally {
+        release();
+        outcome = await replacing.then(() => 'replaced', (error: { code: string }) => error.code);
+      }
+      expect(outcome).toBe(kept ? 'ENGINE_FAILURE' : 'replaced');
+      const after = await context.screens();
+      expect(after).toHaveLength(kept ? 2 : 0);
+      expect(after[0]).toBe(kept ? first : undefined);
+      expect(after[1]).toBe(kept ? popup : undefined);
     });
-  }
 
-  it.runIf(hasWebKit)('lists the opener as active when the shown WebKit tab closes during listing', async () => {
-    using launched = vi.spyOn(WebWorker.prototype, 'launch');
-    await using context = await open(undefined, 'webkit');
-    await context.app.open();
-    const popup = await context.newScreen();
-    await popup.activate();
-    const handle = await launched.mock.results.at(-1)!.value;
-    const before = await handle.screens.list(call());
-    expect(before.activeId).toBe(before.screens[1]!.id);
-    const [opener, shown] = surfaceOf(context)!.context().pages();
-    vi.spyOn(opener!, 'title').mockResolvedValueOnce('Ready');
-    vi.spyOn(shown!, 'title').mockImplementationOnce(async () => {
-      await new Promise<void>((resolve, reject) => {
-        shown!.once('close', () => { resolve(); });
-        void shown!.close().catch(reject);
-      });
-      throw new Error('tab closed during title read');
+    it('treats screens as closed when the local browser closed before the listing', async () => {
+      using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+      await using context = await open();
+      const handle = await launched.mock.results.at(-1)!.value;
+      await context.app.open();
+      const popup = await context.newScreen();
+      handle.target(undefined).page.connection.close();
+      await expect(context.screens()).resolves.toEqual([]);
+      expect(await context.screen.isClosed()).toBe(true);
+      expect(await popup.isClosed()).toBe(true);
+      await popup.close();
+      await context.screen.close();
     });
-    await expect(handle.screens.list(call())).resolves.toMatchObject({ activeId: before.screens[0]!.id });
+
+    it.each(['tab', 'browser'])('distinguishes a closed tab from a lost browser when the %s closes during listing', async (closed) => {
+      using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+      await using context = await open();
+      const handle = await launched.mock.results.at(-1)!.value;
+      await context.app.open();
+      const [primary] = await context.screens();
+      await context.newScreen();
+      const page = handle.openTabs()[1]!.page;
+      const title = page.title.bind(page);
+      vi.spyOn(page, 'title').mockImplementationOnce(async () => {
+        if (closed === 'tab') await page.close();
+        else handle.target(undefined).page.connection.close();
+        return title();
+      });
+      const lost = closed === 'browser';
+      const { screens, code } = await context.screens().then(
+        (listed) => ({ screens: listed, code: 'listed' }),
+        (error: { code: string }) => ({ screens: [], code: error.code }),
+      );
+      expect(code).toBe(lost ? 'ENGINE_FAILURE' : 'listed');
+      expect(screens).toHaveLength(lost ? 0 : 1);
+      expect(screens[0]).toBe(lost ? undefined : primary);
+    });
+
+    it('lists the opener as active when the shown tab closes during listing', async () => {
+      using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+      await using context = await open();
+      await context.app.open();
+      const popup = await context.newScreen();
+      await popup.activate();
+      const handle = await launched.mock.results.at(-1)!.value;
+      const before = await handle.screens.list(call());
+      expect(before.activeId).toBe(before.screens[1]!.id);
+      const shown = handle.openTabs()[1]!.page;
+      vi.spyOn(shown, 'title').mockImplementationOnce(async () => {
+        const closed = new Promise<void>((resolve) => { shown.onClose(() => { resolve(); }); });
+        await shown.close();
+        await closed;
+        throw new Error('tab closed during title read');
+      });
+      const after = await handle.screens.list(call());
+      expect(after.screens).toHaveLength(1);
+      expect(after.activeId).toBe(before.screens[0]!.id);
+    });
   });
 
   it('opens the caller-provided service URL in direct and prepared contexts', async () => {
@@ -343,21 +319,90 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(() => surfaceOf(engine)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('surfaceOf(context)') }));
     expect(surfaceOf({ ...engine, name: 'mobile' })).toBeUndefined();
     expect(surfaceOf(prepared)).toBeUndefined();
-    expect(surfaceOf(alice)).toBeUndefined();
-    expect(surfaceOf(bob)).toBeUndefined();
+    expect(surfaceOf(alice)!.contextId()).not.toBe(surfaceOf(bob)!.contextId());
     await alice.dispose();
     expect(await bob.screen.evaluate(profile)).toEqual(defaults);
   });
 
-  it.runIf(hasWebKit)('exposes the live Playwright page and context until the client closes', async () => {
-    await using client = await launch(web({ browser: 'webkit', app: { url } }));
-    await client.app.open();
+  it('exposes the live CDP page, browser, and ids until the client closes', async () => {
+    await using client = await launch(web({ app: { url } }));
     const live = surfaceOf(client)!;
-    expect(live.page().context()).toBe(live.context());
-    expect(await live.page().title()).toBe('Form');
+    const invalidState = expect.objectContaining({ code: 'INVALID_STATE' });
+    expect(() => live.page()).toThrow(invalidState);
+    expect(() => live.targetId()).toThrow(invalidState);
+
+    await client.app.open();
+
+    const { result } = await live.page().send<{ result: { value: unknown } }>('Runtime.evaluate', { expression: 'document.title', returnByValue: true });
+    expect(result.value).toBe('Form');
+    expect((await live.browser().send<{ product: string }>('Browser.getVersion')).product).toContain(client.metadata.version);
+    const { targetInfo } = await live.browser().send('Target.getTargetInfo', { targetId: live.targetId() });
+    expect(targetInfo).toMatchObject({ type: 'page', title: 'Form', browserContextId: live.contextId() });
+
     await client.dispose();
-    expect(() => live.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
-    expect(() => live.page()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    for (const read of [live.page, live.browser, live.contextId, live.targetId]) expect(read).toThrow(invalidState);
+  });
+
+  it('ends a held browser session with its own client while another client shares the browser', async () => {
+    await using prepared = prepare(web({ app: { url } }));
+    await using alice = await launch(prepared, { name: 'alice' });
+    await using bob = await launch(prepared, { name: 'bob' });
+    await Promise.all([alice.app.open(), bob.app.open()]);
+    const held = surfaceOf(alice)!.browser();
+    const watching = surfaceOf(bob)!.browser();
+    const seen = vi.fn();
+    held.on('Target.targetCreated', seen);
+    const pending = held.once('Target.targetCreated', () => false);
+    const invalidState = expect.objectContaining({ code: 'INVALID_STATE' });
+    const ended = expect(pending).rejects.toEqual(invalidState);
+
+    await held.send('Target.setDiscoverTargets', { discover: true });
+    expect(seen).toHaveBeenCalled();
+    await alice.dispose();
+    await ended;
+    seen.mockClear();
+    await expect(held.send('Browser.getVersion')).rejects.toEqual(invalidState);
+    await expect(held.once('Target.targetCreated')).rejects.toEqual(invalidState);
+    expect(() => held.on('Target.targetCreated', seen)).toThrow(invalidState);
+
+    const created = watching.once<{ targetInfo: { browserContextId?: string } }>('Target.targetCreated', ({ targetInfo }) => targetInfo.browserContextId === surfaceOf(bob)!.contextId());
+    await bob.newScreen();
+    await created;
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('delivers page events to surfaceOf(context).page() until the listener is removed', async () => {
+    await using client = await launch(web({ app: { url } }));
+    await client.app.open();
+    const page = surfaceOf(client)!.page();
+    const seen: string[] = [];
+    const stop = page.on('Page.navigatedWithinDocument', ({ url: shown }) => seen.push(new URL(String(shown)).hash));
+    const first = page.once('Page.navigatedWithinDocument');
+    await client.screen.evaluate("void (location.hash = 'first')");
+    await first;
+    stop();
+    const second = page.once('Page.navigatedWithinDocument');
+    await client.screen.evaluate("void (location.hash = 'second')");
+    await second;
+    expect(seen).toEqual(['#first']);
+  });
+
+  it('fails the next step and dispose() on an error a surfaceOf(context) listener throws, sync or async', async () => {
+    const errors: unknown[] = [];
+    const client = await launch(web({ app: { url } }), { onEvent: (event) => { if (event.type === 'error') errors.push(event.error); } });
+    try {
+      await client.app.open();
+      const page = surfaceOf(client)!.page();
+      page.on('Runtime.consoleAPICalled', () => { throw new Error('boom'); });
+      page.on('Runtime.consoleAPICalled', async () => { throw new Error('late boom'); });
+      await page.send('Runtime.evaluate', { expression: "console.log('hello')" });
+      await vi.waitFor(() => expect(errors).toEqual(['boom', 'late boom'].map((text) => (
+        expect.objectContaining({ code: 'ENGINE_FAILURE', message: `Runtime.consoleAPICalled listener failed: ${text}` })
+      ))));
+      await expect(client.screen.title()).rejects.toThrow('Runtime.consoleAPICalled listener failed: boom');
+    } finally {
+      await expect(client.dispose()).rejects.toThrow('Runtime.consoleAPICalled listener failed: late boom');
+    }
   });
 
   it('redacts configured secrets in override validation errors', async () => {
@@ -394,42 +439,39 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await expect(popup.url()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  for (const browser of ['chromium', 'firefox', 'webkit'] as const) {
-    const available = browser === 'chromium' || (browser === 'webkit' ? hasWebKit : existsSync(firefox.executablePath()));
-    it.runIf(available)(`reports navigations without a document as test failures in ${browser}`, async () => {
-      await using context = await launch(web({ browser, app: { url } }));
-      await context.app.open();
-      await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-      await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    });
+  it('reports navigations without a document as test failures', async () => {
+    await using context = await launch(web({ app: { url } }));
+    await context.app.open();
+    await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
 
-    it.runIf(available && browser !== 'webkit')(`taps from the border inset of SVG embedded HTML in ${browser}`, async () => {
-      await using context = await launch(web({ browser, app: { url } }));
-      await context.app.open();
-      for (const [caseZoom, caseViewBox, caseScale] of [[1, '0 0 200 100', 2], [2, '0 0 200 100', 1], [2, '0 0 400 200', 3]] as const) {
-        await context.screen.evaluate(({ zoom, viewBox, scale }) => {
-          document.body.style.margin = '80px';
-          document.body.innerHTML = `
-            <div style="zoom:${zoom}">
-              <svg width="200" height="100" viewBox="${viewBox}">
-                <g transform="scale(${scale})">
-                  <foreignObject width="100" height="60">
-                    <div id="target" style="border:5px solid;width:30px;height:20px">
-                      <button id="inside" style="display:block;width:30px;height:20px;border:0;padding:0">OK</button>
-                    </div>
-                  </foreignObject>
-                </g>
-              </svg>
-            </div>`;
-          document.body.dataset.clicked = '';
-          document.getElementById('inside')!.addEventListener('click', () => { document.body.dataset.clicked = 'inside'; });
-          return null;
-        }, { zoom: caseZoom, viewBox: caseViewBox, scale: caseScale });
-        await context.screen.locator('#target').tap({ position: { x: 2, y: 2 } });
-        expect(await context.screen.evaluate(() => document.body.dataset.clicked ?? ''), `zoom ${caseZoom}, viewBox ${caseViewBox}, scale ${caseScale}`).toBe('inside');
-      }
-    });
-  }
+  it('taps from the border inset of SVG embedded HTML', async () => {
+    await using context = await launch(web({ app: { url } }));
+    await context.app.open();
+    for (const [caseZoom, caseViewBox, caseScale] of [[1, '0 0 200 100', 2], [2, '0 0 200 100', 1], [2, '0 0 400 200', 3]] as const) {
+      await context.screen.evaluate(({ zoom, viewBox, scale }) => {
+        document.body.style.margin = '80px';
+        document.body.innerHTML = `
+          <div style="zoom:${zoom}">
+            <svg width="200" height="100" viewBox="${viewBox}">
+              <g transform="scale(${scale})">
+                <foreignObject width="100" height="60">
+                  <div id="target" style="border:5px solid;width:30px;height:20px">
+                    <button id="inside" style="display:block;width:30px;height:20px;border:0;padding:0">OK</button>
+                  </div>
+                </foreignObject>
+              </g>
+            </svg>
+          </div>`;
+        document.body.dataset.clicked = '';
+        document.getElementById('inside')!.addEventListener('click', () => { document.body.dataset.clicked = 'inside'; });
+        return null;
+      }, { zoom: caseZoom, viewBox: caseViewBox, scale: caseScale });
+      await context.screen.locator('#target').tap({ position: { x: 2, y: 2 } });
+      expect(await context.screen.evaluate(() => document.body.dataset.clicked ?? ''), `zoom ${caseZoom}, viewBox ${caseViewBox}, scale ${caseScale}`).toBe('inside');
+    }
+  });
 
   it('retries the app URL after a failed first navigation and respects an explicit blank page', async () => {
     const context = await open();
@@ -612,7 +654,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.locator('input').inputValue()).toBe('5');
   });
 
-  it('focuses a focusable MathML formula for focus() and press(), as Playwright does', async () => {
+  it('focuses a focusable MathML formula for focus() and press()', async () => {
     await using context = await open();
     const formula = context.screen.locator('math');
     await context.screen.navigate('/equation');
@@ -623,7 +665,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.getByRole('textbox', { name: 'Formula input' }).isVisible()).toBe(true);
   });
 
-  it('presses Playwright key names and a character off the US layout on screen.keyboard', async () => {
+  it('presses named keys and a character off the US layout on screen.keyboard', async () => {
     const context = await open();
     try {
       await context.screen.navigate('/');
