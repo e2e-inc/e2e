@@ -164,6 +164,9 @@ yang diterapkan browser, bukan atributnya saja, seperti di Playwright:
   `<legend>` pertama fieldset itu.
 - `aria-disabled="true"` pada leluhur menonaktifkan widget di bawahnya sampai
   `aria-disabled="false"` memutus rantainya.
+- `aria-disabled` hanya diperhitungkan pada peran yang mendukungnya, seperti
+  `button`, `link`, `textbox`, atau `option`. `<div>`, `<li>`, atau `<a>` tanpa
+  `href` tetap aktif.
 
 #### `toBeEditable`
 
@@ -346,7 +349,6 @@ await expect(screen.locator('.card')).toHaveClass(/active/);
   pun terus di-polling, dinegasikan atau tidak, sampai batas waktu assertion
   habis.
 - Locator yang ambigu langsung gagal dengan `LOCATOR_AMBIGUOUS`.
-- Pembacaan field aman ditolak dengan `POLICY_DENIED`, dinegasikan atau tidak.
 - Fungsi ini membaca atribut `class`, jadi `''` cocok dengan `class=""` dan
   bukan elemen tanpa atribut `class` sama sekali. `toHaveClass('')` milik
   Playwright menerima keduanya.
@@ -421,8 +423,12 @@ await expect(screen).toHaveScreenshot('feed.png', { mask: [screen.getByTestId('t
 await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 ```
 
-Kedua bentuk menerima [Opsi screenshot](#screenshot-options). `fullPage` dan
-`clip` hanya untuk `expect(screen)`: locator membandingkan kotak kecocokannya.
+Kedua bentuk menerima [Opsi screenshot](#screenshot-options). `fullPage` dan `clip`
+hanya untuk `expect(screen)`: locator membandingkan kotak kecocokannya. Elemen yang
+cocok dan lebih besar dari viewport dibandingkan secara utuh pada engine yang
+menangkap `fullPage`. Pada engine lain atau jika halaman melebihi ukuran yang bisa
+ditangkap browser dalam satu screenshot (16.384 piksel per sisi di Electron), hanya
+bagian dalam viewport yang dibandingkan.
 
 | Properti | Nilai |
 | --- | --- |
@@ -441,7 +447,6 @@ Kedua bentuk menerima [Opsi screenshot](#screenshot-options). `fullPage` dan
 | `INVALID_ARGUMENT` | Sebelum layar dibaca: nama dengan pemisah jalur, opsi yang tidak diterima matcher (`animations`, `caret` milik Playwright), `fullPage` atau `clip` pada locator, atau nilai di luar rentang. Setelah pembacaan pertama: `clip` yang tidak memiliki apa pun dari viewport di dalamnya |
 | `UNSUPPORTED_CAPABILITY` | `fullPage` pada engine yang tidak dapat mengambil gambar di luar viewport, seperti mobile dan desktop |
 | `ASSERTION_FAILED` | Screenshot tersimpan yang belum ada, berbeda, atau berasal dari eksekusi yang sama, seperti pada tabel di atas |
-| `POLICY_DENIED` | Engine tidak dapat membuktikan setiap field aman di layar disamarkan |
 
 #### Opsi screenshot
 
@@ -452,6 +457,7 @@ Kedua bentuk menerima [Opsi screenshot](#screenshot-options). `fullPage` dan
 | `maxDiffPixelRatio` | `number` | `0` |
 | `scale` | `'css' \| 'device'` | `'css'` |
 | `mask` | `readonly Locator[]` | - |
+| `maskRegions` | `readonly { x, y, width, height }[]` | - |
 | `maskColor` | `string` | `#ff00ff` |
 | `timeout` | `number` | `config.expect.timeout` |
 | `fullPage` | `boolean` | `false` |
@@ -471,9 +477,14 @@ Kedua bentuk menerima [Opsi screenshot](#screenshot-options). `fullPage` dan
 - [`config.expect.toHaveScreenshot`](/reference/config#expect-tohavescreenshot)
   menetapkan nilai bawaan `threshold` dan `scale`, serta `maxDiffPixels` dan
   `maxDiffPixelRatio` bawaan untuk pemanggilan yang tidak mengatur keduanya.
-- `mask` mencantumkan locator yang dicat sebelum membandingkan, untuk konten
-  yang berubah dari eksekusi ke eksekusi.
-- `maskColor` adalah warna kotak `mask`, sebagai `#rrggbb`.
+- `mask` mencantumkan locator yang dicat sebelum membandingkan, untuk konten yang
+  berubah dari eksekusi ke eksekusi. Di web dan Electron, elemen tersembunyi yang
+  masih memiliki kotak pembatas seperti pada `visibility: hidden` juga ditutupi,
+  kecuali jika berada dalam frame. Jika frame tersembunyi, elemen ikut tersembunyi
+  sehingga tidak ada yang ditutupi.
+- `maskRegions` mencantumkan persegi panjang yang ditutupi selain kotak `mask` untuk
+  konten yang tidak terjangkau locator, seperti bagian kanvas.
+- `maskColor` menentukan warna kotak `mask` dan `maskRegions` dalam format `#rrggbb`.
 - `timeout` adalah anggaran assertion dalam milidetik.
 
 Tipe opsinya adalah `ScreenshotOptions`.
@@ -489,6 +500,19 @@ Tipe opsinya adalah `ScreenshotOptions`.
   pun dari viewport di dalamnya langsung menjadi `INVALID_ARGUMENT`; yang
   melewati ujung halaman dicoba ulang sampai batas waktu, karena halaman
   mungkin masih bertambah panjang.
+- `maskRegions` diukur seperti `clip` dalam satuan yang sama untuk kedua nilai
+  `scale`, dari sudut kiri atas viewport atau halaman jika menggunakan `fullPage`.
+  Pengukuran tidak pernah dimulai dari sudut potongan gambar atau kotak locator
+  sehingga satu wilayah menutupi titik yang sama apa pun bagian yang disimpan.
+  Setiap wilayah memerlukan angka berhingga serta lebar dan tinggi di atas 0. Jika
+  tidak, panggilan menghasilkan `INVALID_ARGUMENT` sebelum layar dibaca. Bagian
+  wilayah di luar gambar yang disimpan diabaikan. Wilayah yang seluruhnya di luar
+  gambar tidak menutupi apa pun.
+- Pada locator, wilayah tetap di koordinat viewport setelah elemen digulir hingga
+  terlihat. Posisinya dalam elemen bergantung pada ukuran viewport dan konten di
+  atas elemen. Locator `mask` tetap mengikuti node di mana pun posisinya.
+- Hanya `mask` dan `maskRegions` yang ditutupi. Kolom kata sandi disimpan sesuai
+  tampilan aplikasi.
 
 </Fold>
 
@@ -589,10 +613,11 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
 
 - Primitif dibandingkan dengan `Object.is`, jadi `NaN` sama dengan `NaN` dan
   `0` tidak sama dengan `-0`.
-- Array dan objek biasa dibandingkan dari isinya, `Date` dari waktunya,
-  `RegExp` dari source dan flag-nya, `Map` dan `Set` dari entri-nya. Setiap
-  entri harus cocok dengan entri yang berbeda di koleksi lainnya, dalam urutan
-  apa pun.
+- Array dan objek biasa dibandingkan berdasarkan isinya, `Date` berdasarkan waktu,
+  `RegExp` berdasarkan sumber dan flag, `ArrayBuffer` berdasarkan byte, `DataView`
+  berdasarkan byte dalam view, serta `Map` dan `Set` berdasarkan entri. Setiap entri
+  harus cocok dengan entri yang berbeda di koleksi lainnya, dalam urutan apa pun.
+  Subkelas `Map` atau `Set` bisa sama dengan tipe dasarnya jika entrinya cocok.
 - Properti bernilai `undefined` dianggap tidak ada, dan array renggang sama
   dengan array yang berisi `undefined`.
 - Tipe class tidak dibandingkan: instance class sama dengan objek biasa
@@ -634,6 +659,8 @@ expect(order).toMatchObject({ customer: { name: 'Ada' }, lines: [{ sku: 'a' }, {
   elemen, masing-masing lagi sebagai subset.
 - `RegExp` di `expected` cocok dengan `RegExp` lain dengan source dan flag yang
   sama. Untuk menguji string, gunakan `expect.stringMatching(/^paid$/)`.
+- `ArrayBuffer` atau `DataView` dalam `expected` cocok dengan tipe yang sama dengan
+  byte yang sama, bukan `null` atau objek lain.
 - Kedua sisi harus berupa objek; primitif di salah satu sisi ditolak.
 
 #### `toBeTruthy` dan `toBeFalsy`
@@ -979,6 +1006,9 @@ ASSERTION_FAILED: 2 soft assertions failed
 - Setelah isi tes selesai, dan sebelum `afterEach`, percobaan gagal dengan satu
   `ASSERTION_FAILED` yang mencantumkan setiap kegagalan yang disimpan secara
   berurutan. Baris sumber error adalah matcher soft pertama yang gagal.
+- Matcher locator lunak juga mencatat error `LOCATOR_AMBIGUOUS` dari locator yang
+  cocok dengan lebih dari satu node sebagai kegagalan. Error lain seperti opsi tidak
+  valid atau pembacaan yang ditolak tetap dilempar.
 - Matcher locator atau browser yang soft tetap merupakan langkah
   `expect.<matcher>` yang direkam, ditandai gagal, sehingga laporan
   menunjukkan di mana ia berada dalam alur.
@@ -996,9 +1026,11 @@ ASSERTION_FAILED: 2 soft assertions failed
   dikembalikan tetap terpenuhi setelah kegagalan disimpan.
 
 <Note>
-Di luar isi tes tidak ada tempat menyimpan kegagalan, jadi `expect.soft`
-langsung melempar seperti `expect`: di skrip mandiri, dan di hook
-`afterEach`, yang berjalan setelah kegagalan soft diselesaikan. Tidak ada
+Di luar isi tes tidak ada tempat menyimpan kegagalan, jadi `expect.soft` langsung
+melempar seperti `expect`: di skrip mandiri, dan di hook `afterEach`, yang berjalan
+setelah kegagalan soft diselesaikan. Kegagalan lunak dari kode yang masih berjalan
+setelah badan tes kehabisan waktu diabaikan. Tes tersebut sudah memiliki keputusan
+dan tes yang sedang berjalan tidak ikut menanggung kegagalan itu. Tidak ada
 `expect.soft.poll`; `expect.poll` memiliki batas waktunya sendiri untuk gagal.
 </Note>
 
@@ -1022,7 +1054,7 @@ await expect.poll(() => readStatus(), { message: 'the batch never finished' }).n
 | --- | --- | --- |
 | `timeout` | `number` | `config.expect.timeout` selama percobaan atau hook, 5000 ms di luar keduanya |
 | `interval` (deprecated) | `number` | - |
-| `intervals` | `readonly number[]` | `[100, 250, 500, 1000]` |
+| `intervals` | `readonly number[]` | [`config.expect.poll.intervals`](/reference/config#expect-poll) selama percobaan atau hook, `[100, 250, 500, 1000]` di luar keduanya |
 | `message` | `string` | - |
 
 - `timeout` adalah tenggat dalam milidetik, angka terhingga 0 atau lebih. Nilai
@@ -1223,14 +1255,13 @@ sebelum batas waktu.
 
 ### Field aman
 
-Field aman, seperti input kata sandi, tidak pernah dinilai: engine menahan
-nilai dan teksnya.
+Nilai dan teks kolom aman seperti input kata sandi tidak pernah dinilai.
 
 | Matcher | Pada field aman |
 | --- | --- |
 | `toHaveValue`, `toHaveText`, `toContainText`, `toBeEmpty` | `POLICY_DENIED`, seperti `inputValue()` dan `textContent()`, dinegasikan atau dalam bentuk daftar juga |
-| `toHaveAttribute` | `POLICY_DENIED`, seperti `getAttribute()`, untuk setiap nama atribut dan dinegasikan juga |
-| `toHaveAccessibleName`, `toHaveRole`, dan matcher state | Menjawab seperti biasa |
+| `toHaveAttribute` | `POLICY_DENIED` untuk `value`, seperti `getAttribute('value')`, termasuk jika dinegasikan. Atribut lain seperti `type` merespons seperti biasa |
+| `toHaveClass`, `toHaveAccessibleName`, `toHaveRole`, dan matcher status | Menjawab seperti biasa |
 
 Lakukan assertion pada hasil pengisian, bukan pada field-nya.
 

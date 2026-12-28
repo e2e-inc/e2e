@@ -48,7 +48,7 @@ import { typeSafeAi } from '@ai-sdk/typesafe-ai';
 import { openrouter } from '@openrouter/ai-sdk-provider';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: {
       executor: decisionExecutor({
@@ -107,16 +107,18 @@ const executor = decisionExecutor({
 
 ## Yang dapat dilakukan model
 
-Setiap giliran menawarkan operasi yang didukung engine pada elemen di layar
-terbaru: `tap`, `type`, `typeSecret`, `submit`, `select`, `check`, `upload`,
-`hover`, `secondary_tap` (klik kanan), `double_tap`, `long_press`, `drag`,
-`scroll_to`, `scroll_up`, `scroll_down`, dan `back`. Hover, klik kanan, drag,
-dan scroll-to juga menjangkau node berlabel yang bukan kontrol, seperti kartu
-yang membuka menu saat di-hover, dan drag dapat dijatuhkan ke salah satunya.
-`tap` juga menjangkau field teks, untuk membuka pemilih tanggal atau daftar
-saran. Selama keyboard di layar tampil pada engine yang dapat menutupnya,
-seperti engine mobile, executor juga menawarkan `dismiss_keyboard`, bahkan
-ketika keyboard tidak ada di pohon.
+Setiap giliran menawarkan operasi yang didukung engine pada elemen di layar terbaru:
+`tap`, `type`, `typeSecret`, `submit`, `select`, `check`, `upload`, `hover`,
+`secondary_tap` (klik kanan), `double_tap`, `long_press`, `drag`, `scroll_to`,
+`scroll_up`, `scroll_down`, dan `back`. Hover, klik kanan, drag, dan scroll-to juga
+menjangkau node berlabel yang bukan kontrol, seperti kartu yang membuka menu saat
+di-hover, dan drag dapat dijatuhkan ke salah satunya. `tap` juga menjangkau field
+teks, untuk membuka pemilih tanggal atau daftar saran. Selama keyboard di layar
+tampil pada engine yang dapat menutupnya, seperti engine mobile, executor juga
+menawarkan `dismiss_keyboard`, bahkan ketika keyboard tidak ada di pohon. Jika upaya
+menutup keyboard oleh agent atau replay mungkin telah menggeser layar sebelum gagal,
+Decision menunda upaya berikutnya dalam langkah itu hingga engine melaporkan
+keyboard tertutup dan keyboard muncul kembali.
 
 Setiap operasi yang bertindak pada elemen menanyakan targetnya, bahkan ketika
 hanya satu elemen yang cocok. Setiap pertanyaan target memiliki opsi `none`,
@@ -125,12 +127,21 @@ alih-alih menolak. `none` memblokir langkah.
 
 ## Cara teks diketik
 
-Ketika model keputusan memilih `type`, model teks menulis nilainya dari
-tujuan, param, label field, dan teks halaman. Executor mengetik persis string
-itu. Tanpa nilai di tujuan, executor tidak mengetik apa pun dan model
-keputusan memilih lagi. Untuk `upload`, model teks mencantumkan jalur relatif
-terhadap proyek yang disebut tujuan atau param, dan runner mengotorisasi
-masing-masing. Output model tidak pernah menjadi selector, URL, atau key.
+Saat model keputusan memilih `type`, model teks menggunakan tujuan, parameter, label
+kolom, dan teks halaman untuk menentukan nilai yang akan dimasukkan. Model dapat
+mengembalikan string literal atau menunjuk [input baru](/reference/agent#unique)
+agar replay mengisi kolom dengan nilai terkini. Jika tujuan tidak menyebutkan nilai,
+model keputusan memilih lagi.
+
+Titik penutup instruksi tidak ikut diketik, sehingga `Add a todo named Buy coffee.`
+mengetik `Buy coffee`. Untuk menyertakan titik akhir, apit nilai dengan tanda kutip
+seperti `Type "Done." into the note field`, letakkan setelah titik dua dan spasi
+seperti `Type exactly: Done.`, atau berikan melalui `params`. Titik dua lebar penuh
+(`：`) tidak memerlukan spasi.
+
+Untuk `upload`, model teks mencantumkan jalur relatif terhadap proyek yang disebut
+tujuan atau param, dan runner mengotorisasi masing-masing. Output model tidak pernah
+menjadi selector, URL, atau key.
 
 Field kata sandi tidak pernah sampai ke model teks, kecuali skrip halaman
 menyembunyikannya dari e2e. Dalam kasus itu model teks melihat nilainya, dan
@@ -169,11 +180,10 @@ sendiri sebelum menetapkan ambang batas.
 
 ## Vision
 
-`vision: true` menambahkan screenshot yang disamarkan pada setiap observasi.
-Assertion dan pemeriksaan penyelesaian melihatnya, sehingga model dapat
-menilai konten yang digambar yang tidak ditampilkan pohon. Pertanyaan operasi
-dan target hanya membaca pohon. `agent.assert(..., { vision: true })` dan
-`vision: 'only'` juga berfungsi.
+`vision: true` menambahkan screenshot pada setiap pengamatan. Assertion dan
+pemeriksaan penyelesaian melihatnya, sehingga model dapat menilai konten yang
+digambar yang tidak ditampilkan pohon. Pertanyaan operasi dan target hanya membaca
+pohon. `agent.assert(..., { vision: true })` dan `vision: 'only'` juga berfungsi.
 
 Model harus menerima gambar dan menjawab pertanyaan `score`. TypeSafe Jev
 melakukannya dengan `@ai-sdk/typesafe-ai` 3.0.19 atau yang lebih baru dan API
@@ -201,11 +211,20 @@ yang diperbesar. Satu ketukan titik memerlukan empat panggilan decide dan satu
 panggilan teks, atau masing-masing satu untuk mengulang ketukan pada halaman
 yang sama.
 
-Ketika engine dapat mengetik ke apa pun yang sedang fokus, vision juga
-menawarkan `type_at` untuk field yang digambar. Model teks menyebut field dan
-nilainya dari tujuan, model keputusan menemukan field di screenshot, dan
-executor mengetuknya lalu mengetik nilai di posisi caret, setelah teks yang
-sudah ada. Biayanya dua panggilan decide dan satu panggilan teks.
+Jika keyboard menghalangi ketukan berdasarkan ID dan kontrol tetap tertutup setelah
+upaya menutup keyboard atau menggulir, Decision dapat menargetkan bagian kontrol
+yang terlihat jelas. Selama keyboard terlihat, Decision mencari setiap titik pada
+screenshot terkini. Decision membuang titik tersimpan karena kontrol dapat bergeser
+saat keyboard dibuka atau ditutup. Jika tindakan pada titik gagal, Decision mencari
+kembali target sebelum mencoba ulang, meski screenshot berubah.
+
+Ketika engine dapat mengetik ke apa pun yang sedang fokus, vision juga menawarkan
+`type_at` untuk field yang digambar. Model teks menyebut field dan nilainya dari
+tujuan, model keputusan menemukan field di screenshot, dan executor mengetuknya lalu
+mengetik nilai di posisi caret, setelah teks yang sudah ada. Biayanya dua panggilan
+decide dan satu panggilan teks. Ketukan yang berhasil tidak memastikan kolom mana
+yang mendapat fokus pada tampilan. Jika tata letak bisa bergeser, utamakan kolom
+yang terdaftar dan gunakan `type` berdasarkan ID.
 
 ## Opsi provider
 

@@ -75,6 +75,21 @@ Maintainer: [Sławomir Radzymiński](https://github.com/slawekradzyminski). Vers
 
 [npm](https://www.npmjs.com/package/@waitcher/cli) · [Dokumentasi dan contoh](https://waitcher.dev/docs/repository-workflow)
 
+### `e2e-monitor`
+
+Pemantau sintetis dan runner tes terjadwal yang Anda kelola sendiri. Alat ini
+menjalankan tes `e2e` (langkah `agent.act`/`agent.assert` dalam bahasa Inggris atau
+skrip TypeScript `@e2e-dev/web` langsung) sesuai jadwal cron atau webhook
+deployment, menyimpan cache replay `.e2e` dan artifact eksekusi di volume, serta
+mengirim peringatan melalui Slack, Discord, atau webhook umum.
+
+Pengelola: [Revido](https://github.com/Revido-LLC). Versi `0.1.0` dirilis pada 25
+Desember 2026 dan berjalan di `e2e 0.26.1` dan `@e2e-dev/web 0.17.2` (Linux/Docker).
+
+[Image GHCR](https://github.com/Revido-LLC/e2e-monitor/pkgs/container/e2e-monitor) ·
+[Repositori dan penyiapan](https://github.com/Revido-LLC/e2e-monitor) ·
+[Templat Railway](https://railway.com/deploy/ai-e2e-monitor-e2ecom)
+
 ## Temukan integrasi terkait
 
 Tim e2e memelihara [integrasi browser dan perangkat cloud](/integrations), [reporter GitHub](/github), dan [reporter bawaan](/reference/reporters).

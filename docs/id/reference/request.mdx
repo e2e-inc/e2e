@@ -3,9 +3,9 @@ title: request
 description: "Referensi API untuk fixture request, yang mengirim panggilan HTTP dari sebuah tes, masing-masing sebagai satu langkah di laporan, dengan URL, batas waktu, dan cookie."
 ---
 
-Fixture `request` mengirim request HTTP dari sebuah tes. Fixture ini menyelesaikan
-jalur terhadap URL aplikasi milik target. Setiap panggilan adalah satu langkah di
-laporan dan berakhir ketika header respons tiba, kecuali Anda menyetel `integrity`.
+Fixture `request` mengirim request HTTP dari sebuah tes. Jalur ditentukan relatif
+terhadap URL aplikasi milik engine. Setiap panggilan adalah satu langkah di laporan
+dan berakhir ketika header respons tiba, kecuali Anda menyetel `integrity`.
 
 ```ts title="tests/orders.e2e.ts"
 import { expect, test } from 'e2e';
@@ -203,9 +203,9 @@ agar kedua metode menyediakan field `ok` dan `statusText` yang diperlukan.
 
 ## URL
 
-Jalur diselesaikan terhadap `app.url` milik target seperti
-[`screen.navigate`](/reference/screen) menyelesaikannya. URL `http` atau `https`
-absolut menuju tempat yang disebutnya, di target mana pun.
+Jalur ditentukan relatif terhadap `app.url` engine dengan cara yang sama seperti
+[`screen.navigate`](/reference/screen). URL `http` atau `https` absolut menuju
+tempat yang disebutnya, di target mana pun.
 
 - `/` di awal dimulai dari origin. Dengan `app.url` diatur ke
   `https://example.com/shop`, `/api/orders` menuju

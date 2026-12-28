@@ -83,8 +83,7 @@ disiapkan di setiap target. Pada target yang tidak memilikinya, `browser` atau
 `device` bernilai `undefined`, sehingga Anda mendapat `TypeError` saat
 memanggil salah satu metodenya.
 
-Untuk menjalankan tes dengan page object `browser` hanya di web, atur
-`platforms: ['web']` pada tes itu. Tes tanpa itu dijalankan di setiap target.
+Untuk menjalankan tes dengan page object `browser` hanya di web, tetapkan `platforms: ['web']` pada tes tersebut atau tempatkan di file yang hanya cocok dengan [`tests`](/reference/config#targets) target web. Tes tanpa kedua pembatas itu berjalan di semua target kecuali jika dikecualikan oleh `grep` atau `grepInvert` target.
 
 ## Di mana tujuan agent cocok
 

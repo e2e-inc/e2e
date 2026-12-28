@@ -25,7 +25,7 @@ import type { E2EConfig } from 'e2e';
 import { electron } from '@e2e-dev/electron';
 
 export default {
-  targets: [{ name: 'electron', engine: electron(), app: { appPath: '.' } }],
+  targets: [{ name: 'electron', engine: electron({ app: { appPath: '.' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -49,8 +49,8 @@ test('opens settings in its own window', async ({ app, context, screen }) => {
 
 ### Opsi
 
-`electron(options)` mengatur cara engine memulai Electron dan membaca
-jendelanya. Aplikasinya sendiri adalah `app` milik target; lihat
+`electron(options)` menerima aplikasi yang diuji melalui `app` serta mengatur cara
+engine menjalankan Electron dan membaca jendelanya. Lihat
 [Aplikasi yang diuji](#the-app-under-test).
 
 ```ts
@@ -75,6 +75,7 @@ untuk `settle` terlebih dahulu: string di sana menghasilkan `INVALID_CONFIG`.
 
 | Opsi | Tipe | Bawaan |
 | --- | --- | --- |
+| [`app`](#the-app-under-test) | `{ appPath?, launchArguments? }` | - |
 | [`executablePath`](#executablepath) | `string` | `electron` milik proyek |
 | [`env`](#env) | `Record<string, string>` | `{}` |
 | [`cwd`](#cwd) | `string` | root proyek |
@@ -89,12 +90,17 @@ readonly executablePath?: string | undefined;
 ```
 
 ```ts
-electron(); // default: the project's electron package
+electron({ app: { appPath: '.' } }); // default: the project's electron package
 electron({ executablePath: 'dist/win-unpacked/MyApp.exe' });
 ```
 
 - Biner aplikasi yang dipaketkan, atau biner Electron milik Anda sendiri. Jalur
   relatif diselesaikan dari root proyek.
+- Tanpa `app.appPath`, jalur ini menjadi nama aplikasi sehingga setiap OS memiliki
+  rekaman sendiri kecuali jika Anda menetapkan
+  [`appIdentity`](/reference/config#appidentity) pada target. Meski begitu, langkah
+  yang direkam dalam jendela `file:` hanya bisa diputar ulang jika jalur aplikasinya
+  sama. URL `app://` yang sama pada semua OS akan cocok.
 - Di macOS, sebut biner di dalam bundel, bukan direktori `.app`.
 - Di Windows, sebut `.exe` milik aplikasi, bukan foldernya atau pintasannya.
   Aplikasi yang dipasang oleh installer Squirrel (`electron-winstaller`, bawaan
@@ -234,7 +240,7 @@ terhubung, jendela itu membaca `1`, dan jendela yang dibuka setelahnya membaca
 
 #### Aplikasi yang diuji
 
-Aplikasi adalah `app` milik target, didokumentasikan pada
+`electron({ app })` menerima aplikasi dengan kolom yang dijelaskan di
 [aplikasi yang diuji](/reference/config#the-app-under-test).
 
 ```ts title="e2e.config.ts"
@@ -242,8 +248,7 @@ export default {
   targets: [
     {
       name: 'electron',
-      engine: electron(),
-      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+      engine: electron({ app: { appPath: '.', launchArguments: ['--no-update-check'] } }),
     },
   ],
 } satisfies E2EConfig;
@@ -272,15 +277,14 @@ export default {
 | --- | --- |
 | `INVALID_CONFIG` | Saat pemuatan konfigurasi: ada `app.url`, `app.bundleId`, atau `app.permissions`; tidak ada `app.appPath` maupun `executablePath`; atau ada entri `app.launchArguments` yang dimiliki engine (lihat [Argumen peluncuran](#launch-arguments)). |
 | `INVALID_CONFIG` | Saat worker dimulai: `app.appPath` tidak menyebut aplikasi yang dapat dijalankan biner. Pesan menjelaskan apa yang salah dengan jalur tersebut. |
-| `APP_NOT_OPEN` | Aplikasi berhenti sebelum membuka jendela, atau tepat setelah membuka jendela pertamanya. Pesan mengutip baris terakhir yang ditulis aplikasi ke stderr; baris lebih dari 500 karakter hanya menampilkan panjangnya. |
+| `APP_NOT_OPEN` | Aplikasi berhenti sebelum membuka jendela atau tepat setelah membuka jendela pertama. Pesan mengutip baris terakhir yang ditulis aplikasi ke stderr. Untuk baris lebih dari 500 karakter, hanya panjangnya yang ditampilkan. Ini juga berlaku untuk baris terakhir tanpa karakter baris baru jika proses lain masih membuka stderr. |
 | `APP_NOT_OPEN` | Tidak ada jendela yang memuat halaman dalam waktu peluncuran: aplikasi tidak membuka jendela, jendelanya tidak memuat apa pun, atau Electron tidak pernah siap. Pesan menyebut penyebabnya, dan di macOS menyarankan `--use-mock-keychain` untuk aplikasi yang menunggu prompt keychain. |
 | `ENGINE_FAILURE` | Sistem operasi menolak menjalankan biner. |
 
 #### Argumen peluncuran
 
-Engine memulai setiap aplikasi dengan switch-nya sendiri, sebelum
-`app.launchArguments` milik target dan
-[`app.open({ launchArguments })`](#open) milik tes, serta di macOS satu switch
+Engine memulai setiap aplikasi dengan opsi sendiri sebelum `app.launchArguments` dan
+[`app.open({ launchArguments })`](#open) tes. Di macOS, ada satu opsi lagi
 setelahnya. Aplikasi dengan parser argumen yang ketat harus mengizinkannya.
 
 | Switch | Alasan |
@@ -295,11 +299,12 @@ setelahnya. Aplikasi dengan parser argumen yang ketat harus mengizinkannya.
 | `--touch-events=enabled` | Hanya saat [`touchscreen`](#touchscreen) bernilai `true`: mengaktifkan event sentuh di setiap jendela sejak skrip pertamanya. |
 | `-ApplePersistenceIgnoreState YES` | Hanya di macOS, setelah argumen Anda: aplikasi yang dihentikan paksa engine tidak ditanyai, dalam peringatan modal, apakah ingin membuka kembali jendelanya. macOS hanya membaca pengaturan ini sebagai dua argumen, sehingga `process.argv` aplikasi diakhiri keduanya, `-ApplePersistenceIgnoreState` lalu `YES`, yang bukan switch. Aplikasi yang membuka argumen sisa sebagai file atau URL harus melewati keduanya. |
 
-`app.launchArguments` dan `app.open({ launchArguments })` tidak boleh menyetel
-`--user-data-dir`, `--inspect`, `--inspect-brk`, `--inspect-brk-node`,
-`--inspect-port`, `--debug-port`, `--inspect-publish-uid`,
-`--remote-debugging-port`, atau `--remote-debugging-pipe`, dengan `-` atau `--`
-(atau `/` di Windows) dan dalam huruf besar/kecil apa pun: engine memilikinya.
+`app.launchArguments` dan `app.open({ launchArguments })` menerima daftar string
+tanpa karakter NUL. Engine mencadangkan `--user-data-dir`, `--inspect`,
+`--inspect-brk`, `--inspect-brk-node`, `--inspect-port`, `--debug-port`,
+`--inspect-publish-uid`, `--remote-debugging-port`, dan `--remote-debugging-pipe`
+dengan awalan `-` atau `--` (atau `/` di Windows), tanpa membedakan huruf besar dan
+kecil.
 
 #### Lingkungan
 
@@ -321,16 +326,15 @@ Tidak ada lapisan yang boleh menyetel `ELECTRON_RUN_AS_NODE` atau
 
 | Anggota kontrak | Di Electron |
 | --- | --- |
-| `observe` | Halaman jendela, dengan role dan nama yang dibaca `web()`: jendela pertama untuk `screen`, jendela aktif untuk agent. Tidak ada yang diamati pada jendela yang menampilkan halaman `file:` di luar direktori aplikasi; lihat [Keamanan](#security). |
+| `observe` | Halaman jendela dengan peran dan nama yang dibaca `web()`. Jendela pertama untuk `screen`, jendela aktif untuk agent. |
 | `perform` | `tap`, `doubleTap`, `multiTap`, `secondaryTap`, `longPress`, `fill`, `clear`, `press`, `check`, `uncheck`, `focus`, `blur`, `hover`, `scrollIntoView`, `selectOption`, `setInputFiles` dengan jalur atau file di memori, `dragTo`, dan `swipe`, dengan `modifiers` ketukan. `scrollTo` menghasilkan `UNSUPPORTED_CAPABILITY`. `press` menerima tombol bernama dan karakter keyboard AS; karakter lain menghasilkan `UNSUPPORTED_CAPABILITY`. |
 | `performAt` | `tap`, `doubleTap`, `secondaryTap`, `longPress`, `hover`, `dragTo`, `swipe`, dan `swipeTo` pada satu titik di jendela. |
 | `keyboard` | `type` dan `press` ke apa pun yang fokus di jendela: [`screen.keyboard`](#keyboard) pada jendela screen itu, agent pada jendela aktif. |
 | `screens` | Setiap jendela adalah [screen milik `context` tes](/reference/context): `context.screens()` dan `context.waitForScreen()`, serta pada setiap screen `title`, `url`, `locator`, `evaluate`, `isClosed`, `activate`, dan `close`. Tidak ada `newScreen`: hanya aplikasi yang membuka jendela. `launch({ name })` memulai proses aplikasi kedua pada direktori data pengguna sendiri. |
 | `locate` | Setiap kueri `screen`, dan selektor CSS melalui [`screen.locator()`](/reference/context#screen-locator). |
 | `measureViewportIntersection` | [`toBeInViewport`](/reference/expect#tobeinviewport). |
-| `validate` | Lihat [Aplikasi yang diuji](#the-app-under-test). |
 | `back`, `openApp`, `closeApp`, `reset` | `app.open()` meluncurkan aplikasi. `app.open({ restart: true })` meluncurkan dari awal. `app.close()` menutup aplikasi. Agent dapat berpindah jendela dan menutup semua kecuali yang terakhir. |
-| `artifacts` | Screenshot jendela, atau dengan `fullPage` seluruh halaman, dengan field kata sandi dicat hitam, serta video sebagai `video/video.webm`. Rekaman yang dimulai tes kemudian pada percobaan yang sama adalah `video/video-part<n>.webm`. |
+| `artifacts` | Screenshot jendela atau seluruh halaman dengan `fullPage`, serta video sebagai `video/video.webm`. Rekaman yang dimulai tes kemudian dalam percobaan yang sama berupa `video/video-part<n>.webm`. |
 | `storage` | Tidak dideklarasikan. `test.setup` dan `session:` tidak tersedia. |
 
 </Fold>
@@ -407,7 +411,7 @@ await app.open({ restart: true }); // fresh, with the target's defaults
 | `cwd` | `string` | `cwd` milik engine |
 | `timeout` | `number` | `timeout` milik tes |
 
-- `launchArguments` diletakkan setelah `app.launchArguments` milik target.
+- `launchArguments` ditempatkan setelah `app.launchArguments` milik engine.
 - `env` menimpa [`env`](#env) milik engine. `cwd` menggantikan [`cwd`](#cwd)
   milik engine, absolut atau relatif terhadap root proyek.
 - Override berlaku untuk satu peluncuran. Baik `app.open()` setelah penutupan
@@ -420,7 +424,7 @@ await app.open({ restart: true }); // fresh, with the target's defaults
 | `POLICY_DENIED` | Ada secret di mana pun dalam opsi. |
 | `INVALID_ARGUMENT` | Opsi bukan objek, atau menyebut opsi selain kelima opsi ini. |
 | `INVALID_ARGUMENT` | Opsi peluncuran saat aplikasi berjalan, tanpa `restart: true`. |
-| `INVALID_ARGUMENT` | `launchArguments` bukan daftar string, atau menyetel switch yang dimiliki engine (lihat [Argumen peluncuran](#launch-arguments)). |
+| `INVALID_ARGUMENT` | `launchArguments` harus berupa daftar string tanpa karakter NUL atau opsi milik engine (lihat [Argumen peluncuran](#launch-arguments)). |
 | `INVALID_ARGUMENT` | `env` bukan objek nama variabel ke nilai string, memiliki nama variabel kosong atau memuat `=`, atau menyetel `ELECTRON_RUN_AS_NODE` atau `NODE_OPTIONS`, dalam huruf besar/kecil apa pun. |
 | `INVALID_ARGUMENT` | `cwd` bukan string tidak kosong, atau menyebut jalur yang bukan direktori. |
 
@@ -559,6 +563,7 @@ const items = await app.menu.items();
 | `ENGINE_FAILURE` | Tidak ada izin Accessibility, atau driver native tidak terpasang. |
 
 </Fold>
+
 ### Anggota context
 
 `context` milik target Electron memegang dialog dan unduhan aplikasi, di samping
@@ -892,10 +897,9 @@ await settings.reload();
 | `reload(options?: ActionOptions)` | `Promise<void>` |
 | `close()` | `Promise<void>` |
 
-- `title()` mengembalikan judul dokumen. Jika kosong, engine membaca judul
-  jendela OS. Jika renderer tidak menjawab sebelum batas waktu tindakan,
-  pembacaan gagal dengan `ACTION_FAILED`. File lokal di luar direktori aplikasi
-  gagal dengan `POLICY_DENIED`.
+- `title()` mengembalikan judul dokumen. Jika kosong, engine membaca judul jendela
+  OS. Jika renderer tidak menjawab sebelum batas waktu tindakan, pembacaan gagal
+  dengan `ACTION_FAILED`.
 - Setelah crash renderer, `context.screens({ title })` tetap dapat menemukan
   jendela berdasarkan judul OS-nya. Baik `screen.title()` maupun `toHaveTitle()`
   gagal dengan `APP_NOT_OPEN` sampai renderer dimuat ulang.
@@ -1001,22 +1005,13 @@ melalui [`app.logs`](/reference/app#logs) dan
 - **Lingkungan terisolasi:** aplikasi hanya menerima variabel di bawah
   [Lingkungan](#environment). Teruskan apa pun yang dibutuhkan aplikasi Anda
   dengan [`env`](#env).
-- **Field kata sandi:** nilai kata sandi tidak dapat dibaca dan dicat hitam pada
-  screenshot, di bawah tepi jendela juga pada `fullPage`. Jika field kata sandi
-  berada di dalam shadow root tertutup yang tidak dapat dijangkau penyamaran,
-  screenshot jendela itu ditahan dengan `POLICY_DENIED`. Skrip halaman yang
-  mengganti bawaan yang dipanggil pembaca, seperti `Element.prototype.matches`,
-  dapat menyembunyikan field kata sandi dari e2e, yang kemudian membaca nilainya
-  sebagai field biasa. Lihat
-  [di mana penyamaran berhenti](/reference/security#where-redaction-stops).
-- **Batas file lokal:** jika jendela menavigasi ke jalur `file:` di luar
-  direktori aplikasi Anda, agent tidak mendapat observasi, screenshot dan frame
-  video darinya ditolak, dan `context.screens()` mencantumkannya dengan judul
-  kosong. Direktori aplikasi adalah yang dilaporkan proses utama, jika tidak
-  `app.appPath`, jika tidak direktori atau arsip `.asar` dari halaman lokal
-  pertama yang ditampilkan aplikasi. Bila `app.appPath` menyebut skrip utama,
-  direktorinya adalah paket skrip tersebut di dalam proyek. Bila tidak ada yang
-  diketahui, semua halaman `file:` dianggap di luar.
+- **Kolom kata sandi:** nilai kata sandi tidak dapat dibaca. Screenshot
+  memperlihatkan kolom sesuai tampilan aplikasi. Skrip halaman yang mengganti bawaan
+  yang dipanggil pembaca, seperti `Element.prototype.matches`, dapat menyembunyikan
+  field kata sandi dari e2e, yang kemudian membaca nilainya sebagai field biasa.
+  Lihat [di mana penyamaran berhenti](/reference/security#where-redaction-stops).
+- **File lokal:** agent membaca halaman apa pun yang ditampilkan jendela, termasuk
+  halaman `file:` di luar direktori aplikasi Anda.
 - **Port inspector:** otomatisasi jendela berjalan melalui pipe privat,
   sedangkan proses utama mendengarkan pada port loopback tanpa autentikasi untuk
   [`app.evaluate()`](#evaluate) selama setiap tes.

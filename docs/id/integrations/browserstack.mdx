@@ -49,8 +49,8 @@ export default {
       engine: mobile({
         platform: 'android',
         device: browserstack({ device: 'Google Pixel 7', osVersion: '13.0', app: apk, appiumVersion: '3.2.0' }),
+        app: { bundleId: 'org.wikipedia.alpha' },
       }),
-      app: { bundleId: 'org.wikipedia.alpha' },
     },
   ],
   workers: 1,
@@ -62,13 +62,12 @@ BrowserStack, seperti yang ditampilkan
 [daftar perangkat](https://www.browserstack.com/list-of-browsers-and-platforms/app_automate):
 `13.0` di Android, `18` di iOS.
 
-`app` adalah build yang diinstal BrowserStack pada setiap sesi: id aplikasi
-`bs://` dari unggahan sebelumnya; URL `https`, yang diambil BrowserStack sekali
-per eksekusi; atau jalur lokal, yang ditentukan dari direktori
-`e2e.config.ts` lalu diunggah. Gunakan `.apk` atau `.aab` di Android dan
-`.ipa` yang sudah ditandatangani di iOS. Jangan cantumkan `app.appPath`
-milik target, dan pertahankan `app.bundleId` agar tes tahu aplikasi mana yang
-dijalankan.
+`app` adalah build yang diinstal BrowserStack pada setiap sesi: id aplikasi `bs://`
+dari unggahan sebelumnya; URL `https`, yang diambil BrowserStack sekali per
+eksekusi; atau jalur lokal, yang ditentukan dari direktori `e2e.config.ts` lalu
+diunggah. Gunakan `.apk` atau `.aab` di Android dan `.ipa` yang sudah ditandatangani
+di iOS. Hilangkan `app.appPath` pada engine dan pertahankan `app.bundleId` agar tes
+tahu aplikasi yang harus dijalankan.
 
 Atur `appiumVersion`: tanpanya BrowserStack menjalankan Appium 1.x bawaannya,
 yang tidak memiliki perintah `mobile:` yang dipakai deep link dan tombol
@@ -113,6 +112,8 @@ apa pun dimulai. Paket Anda memerlukan App Automate.
 | `networkProfile` | tidak ada       | Profil kondisi jaringan bernama (`'4g-lte-advanced-good'`). Tidak bersama `customNetwork`. |
 | `customNetwork`  | tidak ada       | Bentuk jaringan kustom. Tidak bersama `networkProfile`. |
 | `noResignApp`    | `false`         | Hanya iOS: pertahankan tanda tangan aplikasi yang diunggah alih-alih penandatanganan ulang oleh BrowserStack, yang menghapus entitlement seperti push notification. |
+| `local` | `false` | Arahkan lalu lintas perangkat melalui tunnel `BrowserStackLocal` yang berjalan di runner. |
+| `localIdentifier` | tidak ada | ID tunnel bernama (`BrowserStackLocal --local-identifier <id>`). Memerlukan `local: true`. |
 
 Fitur perangkat diatur saat sesi dimulai dan berlaku selama seluruh sesi.
 Opsi yang tidak dikenal dan tipe opsi yang tidak valid membuat pemuatan
@@ -146,10 +147,11 @@ bawaan tidak pernah demikian.
   penghentian daemon juga memerlukan `cleanupTimeout` tersisa lebih dari 20
   detik (pertahankan bawaan 30 detik). Temukan sesi di dasbor lewat `build`
   dan `sessionName`-nya.
-- Pengaturan perangkat (izin, lokasi, jaringan, tampilan), system alert,
-  perekaman dan log perangkat melalui agent-device, serta port reverse tidak
-  tersedia. Baca log di dasbor BrowserStack, dan gunakan BrowserStack Local
-  untuk menjangkau server di jaringan Anda.
+- Pengaturan perangkat (izin, lokasi, jaringan, tampilan), system alert, perekaman
+  dan log perangkat melalui agent-device, serta port reverse tidak tersedia. Baca
+  log di dasbor BrowserStack dan jalankan `BrowserStackLocal` di runner dengan
+  `local: true` (serta `localIdentifier` untuk tunnel bernama) agar dapat mengakses
+  server di jaringan Anda.
 - Di Android, `press('Backspace')` dan `screen.keyboard.press('Backspace')`
   gagal dengan `UNSUPPORTED_CAPABILITY`: perangkat ini menerima teks melalui
   WebDriver, dan agent-device tidak mengirim tombol hapus di sana. Gunakan

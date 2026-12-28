@@ -24,7 +24,7 @@ Runner mengelola tes dan kebijakan. Engine mengamati dan mengendalikan UI.
 | Pemilik | Tanggung jawab |
 | --- | --- |
 | runner | Pengumpulan tes, target, percobaan ulang, hook, sesi. Polling query dan assertion, pemeriksaan satu kecocokan yang ketat, perekaman langkah, batas waktu. Perencanaan agent, prompt, anggaran, ledger. Otorisasi tool, resolusi secret, redaksi berlapis |
-| engine | Satu query langsung, satu pembacaan node. Kelayakan aksi dan pengiriman input untuk satu node. Mekanisme proses, halaman, dan perangkat. Penyamaran sumber untuk observasi yang aman |
+| engine | Satu kueri langsung dan satu pembacaan node. Pemeriksaan kesiapan satu node untuk menerima tindakan dan pengiriman input. Mekanisme proses, halaman, dan perangkat. Pengecualian nilai sensitif dari pengamatan |
 
 `locate` langsung mengembalikan kecocokan saat ini, atau array kosong. Jangan
 mengulang query atau menolak beberapa kecocokan.
@@ -52,19 +52,16 @@ harus mengikuti [aturan pohon semantik](#nodes-and-refs).
 ```ts title="src/index.ts" expandable
 import { ConfigurationError, defineEngine, resolveExpression } from '@e2e-dev/core/engine';
 
-export function hyperdrive(options: { device: string }) {
+export function hyperdrive(options: { device: string; app: { bundleId: string } }) {
+  const { bundleId } = options.app;
+  if (typeof bundleId !== 'string' || bundleId === '') throw new ConfigurationError('INVALID_CONFIG', 'hyperdrive() needs app.bundleId');
   return defineEngine({
     name: 'hyperdrive',
     version: '1.0.0',
     platform: 'ios',
-    validate(app, { fileApp }) {
-      if (fileApp) throw new ConfigurationError('INVALID_CONFIG', 'hyperdrive cannot open a local file');
-      if (typeof app['bundleId'] !== 'string') throw new ConfigurationError('INVALID_CONFIG', 'app.bundleId is required');
-      return { appIdentity: app['bundleId'] };
-    },
-    async start({ app, signal }) {
+    appIdentity: () => bundleId,
+    async start({ signal }) {
       const device = await connectDevice(options.device, { signal });
-      const bundleId = String(app.declared['bundleId']);
       return {
         async launch({ signal, onEvent }) {
           const session = await device.createSession({ signal });
@@ -105,7 +102,7 @@ export function hyperdrive(options: { device: string }) {
 ```
 
 ```ts title="e2e.config.ts"
-targets: [{ name: 'phone', engine: hyperdrive({ device: 'iPhone 16' }), app: { bundleId: 'com.example.app' } }],
+targets: [{ name: 'phone', engine: hyperdrive({ device: 'iPhone 16', app: { bundleId: 'com.example.app' } }) }],
 ```
 
 - `version` wajib ada. Laporan mencantumkannya, dan sesi yang tersimpan hanya
@@ -122,10 +119,24 @@ targets: [{ name: 'phone', engine: hyperdrive({ device: 'iPhone 16' }), app: { b
   bukan handle, menghasilkan `INVALID_CONFIG` saat konfigurasi dimuat.
 - `locate` menjawab query `screen`. `resolveExpression` yang diekspor
   menerapkan aturan query standar pada pohon semantik.
-- Aplikasi yang diuji adalah `app` milik target, bukan opsi engine.
-  `validate` memeriksanya saat konfigurasi dimuat dan runner menambahkan nama
-  target pada error. `provision` dan `start` menerimanya sebagai `app`, dengan
-  field yang diperiksa tersedia di `app.declared`.
+- Factory menerima aplikasi yang diuji melalui opsi `app` dan memeriksanya saat
+  dipanggil. Jika engine tidak dapat mengendalikan aplikasi, konfigurasi gagal
+  dimuat. `environment` dan `needs` pada target tidak pernah diteruskan ke engine.
+  Untuk membuka aplikasi yang dijalankan service `server()`, cantumkan nama service
+  di `service` dan baca `url` dari `services` di `start`. `defineEngine`
+  mempertahankan nama literal. Memperluas
+  [`EngineService<Name, Value>`](/reference/engine#defineengine) pada tipe kembalian
+  factory mewajibkan `launch()` mandiri meneruskan nilai tersebut.
+- `appIdentity` wajib diisi dan menamai aplikasi agar aplikasi berbeda tidak berbagi
+  rekaman atau sesi tersimpan. Kembalikan nilai yang sama di setiap checkout, jangan
+  sertakan kredensial, dan gunakan
+  [`portableAppPath`](/reference/engine#app-identity) jika nama aplikasi berupa
+  jalur. `appIdentity` milik target menggantikannya.
+- Jika engine harus menyembunyikan layar, lempar `ConfigurationError` dengan
+  `POLICY_DENIED` dari `observe` dan `artifacts.screenshot`. Lempar juga dari
+  `locate` jika `call.origin` bernilai `'agent'`. Untuk tes, Anda dapat melempar
+  error dari `locate` atau mengizinkan locator tes membaca layar. Jangan kirim
+  peristiwa `snapshot` untuk layar itu.
 
 ## Capability
 
@@ -142,9 +153,8 @@ perangkat kedua tanpa kamera. Mulailah dengan ini:
 | `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, serta verb agent `navigate`, `back`, dan `resize_viewport` |
 | `info(call)` | Fakta tentang perangkat atau browser pada halaman trace, seperti `{ device: 'iPhone 16' }` |
 
-`validate(app, options)` berada pada engine, bukan handle: pemeriksaan
-konfigurasi `app` milik target saat dimuat. Lempar `INVALID_CONFIG` untuk field yang
-dibutuhkan platform atau tidak dapat dikendalikan.
+Handle yang membuka URL mendeklarasikan `baseUrl`, yaitu URL aplikasi, agar replay
+mencocokkan halaman berdasarkan jalur. Lihat [Aplikasi](/reference/engine#app).
 
 Aksi pointer, `keyboard`, `screens`, `storage`, `artifacts`, dan `extend` juga
 merupakan anggota handle opsional. `perform`, `locate`, `performAt`, `keyboard`,
@@ -157,9 +167,9 @@ Aksi agent dan aksi locator sama-sama sampai ke `perform` sebagai
 `LocatorAction`. Jika satu node tidak dapat melakukan aksi yang
 dideklarasikan, lempar `UNSUPPORTED_CAPABILITY`.
 
-`navigate` menerima `{ url }` sebagaimana ditulis tes atau agent. Engine
-menyelesaikan path relatif terhadap `app.base` (atau link base miliknya) dan
-menegakkan aturan skema URL platform.
+`navigate` menerima `{ url }` sesuai yang ditulis tes atau agent. Engine menentukan
+jalur relatif terhadap URL aplikasinya dengan `resolveNavigationUrl` (atau terhadap
+alamat dasar tautannya sendiri) dan menerapkan aturan skema URL platform.
 
 Implementasikan `openApp(options, call)` dan
 `closeApp(call)` pada handle untuk `app.open()` dan `app.close()`. Biarkan app
@@ -262,20 +272,21 @@ koordinat hanya diputar ulang pada ukuran viewport yang direkam.
 
 ## Menangani secret
 
-Pengisian secret sampai ke engine sebagai aksi `fill` dengan
-`sensitive: true`, tanpa flag capability terpisah. Untuk `type_secret` milik
-agent, runner sudah memeriksa kredensial, observasi, dan field-nya.
-`fill(secret)` dalam tes melewati [pemeriksaan](/reference/security#secret-fills)
-ini. Tangani pengisian itu dengan aman, atau lempar
-`UNSUPPORTED_CAPABILITY`. Screenshot setelahnya tetap dikirim ke model, dengan
-[field aman disamarkan](/reference/security#screenshots-after-a-secret-fill).
+Pengisian secret sampai ke engine sebagai aksi `fill` dengan `sensitive: true`,
+tanpa flag capability terpisah. Untuk `type_secret` milik agent, runner sudah
+memeriksa kredensial, observasi, dan field-nya. `fill(secret)` dalam tes melewati
+[pemeriksaan](/reference/security#secret-fills) ini. Tangani pengisian itu dengan
+aman, atau lempar `UNSUPPORTED_CAPABILITY`. Screenshot setelahnya tetap dikirim ke
+model [tanpa penyamaran](/reference/security#screenshots-after-a-secret-fill).
 
-Ketika `app` target mendeklarasikan `basicAuth`, `launch` menerimanya sebagai
-`basicAuth: { username, password }` yang sudah di-resolve. Runner telah
-mendaftarkan kata sandi dan bentuk base64 dari `username:password` untuk
-redaksi, jadi teruskan nilainya ke aplikasi apa adanya. Kontrak tidak memberi
-engine cara lain untuk me-resolve handle `secrets.get()`; tolak handle pada
-opsi engine dengan `isSecret` dan `INVALID_CONFIG`.
+Kredensial yang diterima factory, misalnya kata sandi HTTP Basic aplikasi, berupa
+string biasa. Kembalikan kredensial tersebut dari hook
+[`redactions()`](/reference/engine#engine) engine yang dibaca runner saat
+konfigurasi dimuat. Runner menggantinya dalam keluaran, laporan, dan sesi bersama
+`config.secrets` pengguna. Anda tetap harus mencegahnya muncul dalam peristiwa,
+error, dan pemberitahuan. Kontrak tidak memberi engine cara untuk membaca nilai
+handle `secrets.get()`. Tolak handle dalam opsi engine dengan `isSecret` dan
+`INVALID_CONFIG`.
 
 ## State adalah kredensial
 

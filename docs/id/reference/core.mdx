@@ -65,7 +65,7 @@ await using context = await launch(web({ app: { url: 'https://shop.example.com' 
 | --- | --- | --- |
 | `name` | `string` | tanpa nama |
 | `overrides` | objek khusus engine | bawaan engine |
-| [`appIdentity`](#appidentity) | `string` | nama engine untuk aplikasi |
+| [`appIdentity`](#appidentity) | `string` | nama aplikasi dari engine |
 | [`environment`](#appidentity) | `'test' \| 'staging' \| 'production'` | `'test'` |
 | [`services`](#services) | `Record<string, object>` | - |
 | `secrets` | `SecretsConfig` | - |
@@ -110,8 +110,8 @@ dalam array.
   [`agents`](/reference/config#agents), misalnya `{ default: { model } }`.
   Gunakan nilai `defineTool` secara langsung. Hanya konfigurasi runner yang
   menerima factory tool. AI SDK dimuat saat pemanggilan agent pertama.
-- `cache`: cache replay untuk `agent.act`, sesuai deklarasi
-  [konfigurasi `cache`](/reference/config). Lihat
+- `cache`: cache replay untuk `agent.act` dan `agent.assert`, sesuai deklarasi
+  [`cache` dalam konfigurasi](/reference/config). Lihat
   [Putar ulang langkah yang direkam](/core#replay-recorded-steps).
 - `headed`: menampilkan jendela browser atau membawa aplikasi desktop ke depan
   saat dibuka. Perangkat mengabaikannya.
@@ -134,7 +134,7 @@ penangan `SIGINT` milik program Anda dan tutup setiap context dengan
 
 | Melempar | Kondisi |
 | --- | --- |
-| `INVALID_ARGUMENT` | Engine atau nama tidak valid, opsi tidak dikenal, `overrides` tidak valid atau bukan JSON, `storage` atau `signal` tidak valid. Peluncuran dari engine yang disiapkan juga menolak pengaturan yang menjadi milik `prepare()`. |
+| `INVALID_ARGUMENT` | Engine atau nama tidak valid, opsi tidak dikenal, `overrides` tidak valid atau bukan JSON, atau `storage` atau `signal` tidak valid. Peluncuran yang telah disiapkan juga menolak pengaturan milik `prepare()`. |
 | `POLICY_DENIED` | `overrides` berisi `Secret`. |
 | `CANCELLED` | Signal dibatalkan atau engine yang disiapkan sudah ditutup. |
 | `UNSUPPORTED_CAPABILITY` | Engine tidak dapat membuka context lain di samping yang sudah terbuka. |
@@ -142,34 +142,34 @@ penangan `SIGINT` milik program Anda dan tutup setiap context dengan
 | `SESSION_MISMATCH` | `storage` adalah `Blob` yang dibaca proses ini dengan engine, versi engine, atau app lain. |
 | `SESSION_EXPIRED` | `storage` adalah `Blob` yang dibaca proses ini dan masa berlaku penyimpanannya sudah berakhir. |
 | `SESSION_INVALID` | `storage` tidak berisi data yang ditulis engine. |
-| `INVALID_CONFIG` | `appIdentity` kosong, `environment` tidak dikenal, `overrides` ditolak engine, atau tidak ada entri `services` untuk `app: { service }` milik engine. Factory engine sendiri melempar `INVALID_CONFIG` untuk aplikasi yang tidak dapat dikendalikannya, misalnya `web()` tanpa `app.url` atau `app.service`. |
+| `INVALID_CONFIG` | `appIdentity` kosong, `environment` tidak dikenal, `overrides` ditolak engine, atau tidak ada entri `services` untuk `app: { service }` milik engine. Factory engine sendiri melempar `INVALID_CONFIG` untuk aplikasi yang tidak dapat dikendalikan, misalnya `web()` tanpa `app.url` atau `app.service`. |
 
 <a id="app" />
 <a id="appidentity" />
 
 ##### `appIdentity` dan `environment`
 
-Factory engine menerima aplikasinya: `web({ app: { url } })`,
+Factory engine menerima aplikasi melalui `web({ app: { url } })`,
 `mobile({ platform, app: { bundleId } })`, atau `desktop({ app: { appPath } })`.
 Lihat [web](/reference/web), [mobile](/reference/mobile), dan
-[desktop](/reference/desktop) untuk field `app` setiap engine.
+[desktop](/reference/desktop) untuk kolom `app` setiap engine.
 
-`appIdentity` memberi nama pada aplikasi yang diuji. Core hanya memakai ulang
-rekaman dan penyimpanan untuk aplikasi yang sama. Tanpa opsi ini,
-[engine yang menamai aplikasinya](/reference/config#appidentity). Setel
-`appIdentity` jika nama itu berubah di antara eksekusi, atau jika Anda ingin
-rekaman terpisah untuk build yang memakai `bundleId` yang sama. `environment`
-bawaannya `test` dan memisahkan rekaman `test`, `staging`, dan `production`.
+`appIdentity` menamai aplikasi yang diuji. Core hanya menggunakan kembali rekaman
+dan penyimpanan untuk aplikasi yang sama. Jika tidak diberikan, engine
+[menamai aplikasi](/reference/config#appidentity). Tetapkan `appIdentity` jika nama
+itu berubah antareksekusi atau jika Anda menginginkan rekaman terpisah untuk build
+yang berbagi `bundleId`. `environment` secara default bernilai `test` dan memisahkan
+rekaman `test`, `staging`, dan `production`.
 
 <a id="services" />
 
 ##### `services`
 
-Engine yang aplikasinya berupa service milik runner, seperti
-`web({ app: { service: 'frontend' } })`, membaca nilai service itu dari
-`services` saat dimulai. Di luar `e2e run` tidak ada yang menjalankan service
-tersebut, jadi jalankan aplikasinya sendiri dan teruskan nilainya dengan nama
-yang sama. `web()` memerlukan `{ url }`.
+Jika aplikasi engine berupa service runner, seperti
+`web({ app: { service: 'frontend' } })`, engine membaca nilai service dari
+`services` saat dimulai. Di luar `e2e run`, tidak ada yang memulai service. Jalankan
+aplikasi sendiri dan teruskan nilainya dengan nama yang sama. `web()` memerlukan
+`{ url }`.
 
 ```ts
 await using context = await launch(web({ app: { service: 'frontend' } }), {
@@ -177,8 +177,8 @@ await using context = await launch(web({ app: { service: 'frontend' } }), {
 });
 ```
 
-TypeScript mewajibkan entri yang disebut engine, dan tanpa entri itu
-`launch()` serta `prepare()` melempar `INVALID_CONFIG` sebelum memulai apa pun.
+TypeScript mewajibkan entri yang disebut engine. Tanpa entri itu, `launch()` dan
+`prepare()` melempar `INVALID_CONFIG` sebelum memulai apa pun.
 
 <a id="timeout" />
 <a id="setdefaulttimeout" />
@@ -214,10 +214,10 @@ context yang berbagi engine. Impor tipenya dari `@e2e-dev/core`.
 | `navigation` | `line` | Navigasi yang dilakukan app sendiri. |
 | `error` | `error` | Kegagalan pada jalur yang tidak ditunggu pemanggilan, seperti handler route yang melempar error. Error ini dapat menggagalkan pemanggilan yang sedang berjalan. Jika tidak, pemanggilan berikutnya ke context itu gagal sebelum mencapai engine. Jika error masih tertunda saat `dispose()`, pembuangan akan gagal. |
 
-Secret yang Anda teruskan ke `launch` disamarkan di setiap event. Event
-`error` berisi salinan error dengan pesan dan stack yang disamarkan serta
-tanpa `cause`. Error yang dilempar `onEvent` atau penolakan promise yang
-dikembalikannya diabaikan.
+Setiap peristiwa diterima dengan secret yang Anda berikan ke `launch` sudah
+disamarkan. Event `error` berisi salinan error dengan pesan dan stack yang
+disamarkan serta tanpa `cause`. Error yang dilempar `onEvent` atau penolakan promise
+yang dikembalikannya diabaikan.
 
 ```ts
 await using context = await launch(web({ app: { url: 'http://localhost:3000' } }), {
@@ -249,11 +249,10 @@ await using bob = await launch(browser, { name: 'bob', overrides: { locale: 'de-
 ```
 
 `launch(browser, client)` hanya menerima `name`, `storage`, `signal`, dan
-`overrides` (`ContextOptions`). Teruskan semua [opsi launch](#launch) lainnya,
-termasuk `appIdentity`, `services`, `agents`, dan `headed`, satu kali ke
-`prepare()`
-(`PrepareOptions`). Peluncuran pertama menentukan pengaturan itu untuk setiap
-klien. Untuk mengubahnya, siapkan engine lain.
+`overrides` (`ContextOptions`). Teruskan semua [opsi peluncuran](#launch) lainnya,
+termasuk `appIdentity`, `services`, `agents`, dan `headed`, sekali ke `prepare()`
+(`PrepareOptions`). Peluncuran pertama menentukan pengaturan itu untuk setiap klien.
+Untuk mengubahnya, siapkan engine lain.
 
 Engine yang disiapkan tetap terbuka di antara peluncuran, bahkan setelah semua
 context-nya ditutup. `await browser.dispose()` menutup context yang tersisa dan
@@ -270,9 +269,9 @@ salah satu dari beberapa peluncuran paralel gagal.
 
 #### `secrets`
 
-`secrets.get(name)` mengembalikan handle secret yang diteruskan ke `launch`,
-untuk `fill` atau parameter agent. Pemanggilan langkah
-dengan nama yang tidak diberikan ke `launch` melempar `SECRET_UNAVAILABLE`.
+`secrets.get(name)` mengembalikan handle secret yang diteruskan ke `launch` untuk
+`fill` atau parameter agent. Pemanggilan langkah dengan nama yang tidak diberikan ke
+`launch` melempar `SECRET_UNAVAILABLE`.
 
 ```ts
 import { secrets } from '@e2e-dev/core';
@@ -284,9 +283,9 @@ await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 
 ### Context
 
-`launch()` mengembalikan `Context<Engine>`. TypeScript menyimpulkan tipe
-engine: `launch(web({ app }))` menyediakan `context.cookies()`, sedangkan
-`launch(mobile(...))` menyediakan `context.setLocale()`. Impor `Context` dari
+`launch()` mengembalikan `Context<Engine>`. TypeScript menyimpulkan tipe engine
+sehingga `launch(web({ app }))` menghasilkan `context.cookies()` dan
+`launch(mobile(...))` menghasilkan `context.setLocale()`. Impor `Context` dari
 `@e2e-dev/core` untuk helper yang mendukung semua engine, atau gunakan
 `Context<WebEngine>` untuk helper yang memerlukan metode browser.
 
@@ -322,10 +321,11 @@ Fixture itu menambahkan `name` dan `target` pada setiap context.
 
 #### `agent`
 
-Konfigurasikan agent berdasarkan nama di `launch`. Metode [agent yang sama](/reference/agent)
-berfungsi di program maupun tes. Pemanggilan menggunakan `default` kecuali
-Anda memilih agent lain. Agent bawaan dapat memutar ulang rekaman tanpa model.
-Pemanggilan langsung tanpa model melempar `MODEL_UNAVAILABLE`.
+Konfigurasikan agent berdasarkan nama di `launch`. Metode
+[agent yang sama](/reference/agent) berfungsi di program maupun tes. Pemanggilan
+menggunakan `default` kecuali Anda memilih agent lain. Agent bawaan dapat memutar
+ulang rekaman tanpa model. Panggilan yang memerlukan model melempar
+`MODEL_UNAVAILABLE`.
 
 ```ts
 await using cart = await launch(web({ app: { url } }), {

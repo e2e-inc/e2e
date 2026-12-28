@@ -42,6 +42,7 @@ pnpm add --save-dev e2e @e2e-dev/desktop
 bun add --dev e2e @e2e-dev/desktop
 ```
 </CodeGroup>
+
 <Tabs>
   <Tab title="macOS">
 Aplikasi yang menjalankan e2e memerlukan dua izin di **System Settings >
@@ -92,14 +93,13 @@ yang berjalan di macOS dan iOS.
 
 ## Arahkan ke aplikasi Anda
 
-Atur `app.appPath` pada target ke bundle `.app` yang sudah dibangun di macOS,
-atau ke `.exe` di Windows. Atau atur `app.bundleId` ke aplikasi yang terpasang:
-bundle id atau nama di macOS, seperti `com.apple.calculator`, atau nama
-executable di Windows, seperti `mspaint`, yang dicari lewat App Paths di
-registry lalu `PATH`. Bila keduanya diberikan, build `appPath` yang
-diluncurkan, dan `bundleId` harus menamai build itu.
-`app.launchArguments` diberikan pada setiap peluncuran. Entri objek menjadi
-`-name value`, seperti di iOS, sehingga `{ AppleLanguages: ['fr'] }` membuka
+Tetapkan `app.appPath` pada engine ke bundel `.app` hasil build di macOS atau ke
+`.exe` di Windows. Atau atur `app.bundleId` ke aplikasi yang terpasang: bundle id
+atau nama di macOS, seperti `com.apple.calculator`, atau nama executable di Windows,
+seperti `mspaint`, yang dicari lewat App Paths di registry lalu `PATH`. Bila
+keduanya diberikan, build `appPath` yang diluncurkan, dan `bundleId` harus menamai
+build itu. `app.launchArguments` diberikan pada setiap peluncuran. Entri objek
+menjadi `-name value`, seperti di iOS, sehingga `{ AppleLanguages: ['fr'] }` membuka
 aplikasi dalam bahasa Prancis.
 
 Aplikasi yang diluncurkan hanya mendapat environment minimal, sehingga secret,
@@ -115,8 +115,7 @@ export default {
   targets: [
     {
       name: 'mac',
-      engine: desktop(),
-      app: { appPath: 'build/MyApp.app' },
+      engine: desktop({ app: { appPath: 'build/MyApp.app' } }),
     },
   ],
   credentials: {
@@ -236,10 +235,10 @@ dinamai dan hal yang tidak dapat dilakukan tanpa jendela.
 | Area | Pada target desktop |
 | --- | --- |
 | Input | Aplikasi berjalan di latar belakang. Tindakan memakai API Accessibility macOS atau Windows UI Automation, sehingga mouse dan keyboard Anda tetap bebas. Di Windows, sebagian tindakan tetap dapat membawa aplikasi ke depan, seperti pada aplikasi WPF dan WinUI serta aplikasi yang berjalan sebagai administrator. Aplikasi yang tidak membuka jendela di latar belakang, seperti aplikasi berbasis dokumen, memerlukan `--headed` atau `physicalInput: true`. Lihat [Input](/reference/desktop#input) |
-| Input fisik | `doubleTap`, `hover`, dan ketukan koordinat memerlukan `desktop({ physicalInput: true })`, yang membawa aplikasi ke depan dan memakai pointer dan keyboard sungguhan. Lihat [Input fisik](/reference/desktop#physical-input) |
+| Input fisik | `doubleTap`, `hover`, ketukan koordinat, dan `screen.mouse` (`move`, `down`, `up`) memerlukan `desktop({ physicalInput: true })`, yang membawa aplikasi ke depan dan menggunakan penunjuk serta keyboard fisik. Lihat [Input fisik](/reference/desktop#physical-input) |
 | Papan klip | Di macOS, e2e mengembalikan papan klip Anda saat tes atau sesi yang menekan Copy atau Cut berakhir. Di Windows, Copy atau Cut menggantikan papan klip Anda. Lihat [Papan klip](/reference/desktop#clipboard) |
 | Tombol | `press` dan pengetikan hanya mencapai kontrol yang fokus di jendela kunci aplikasi. Pintasan yang keluar, mengunci, atau logout, seperti `ControlOrMeta+q` di macOS dan `Alt+F4` di Windows, diblokir: `app.close()` mengakhiri aplikasi sebagai gantinya. `ControlOrMeta` adalah Command di macOS dan Control di Windows, dan sebagian pintasan memerlukan `physicalInput`. Lihat [Tombol](/reference/desktop#keys) |
-| Select | `selectOption` mencocokkan berdasarkan label opsi, bukan indeks. Untuk combo box yang dapat diedit, gunakan `fill()` sebagai gantinya. Lihat [Select](/reference/desktop#select) |
+| Pilih opsi | `selectOption` mencocokkan label opsi, bukan indeks, dan dapat menampilkan daftar opsi yang tersedia jika aplikasi menyediakannya dan tidak ada yang cocok. Pada kotak kombo yang bisa diedit, metode ini memilih opsi bawaan yang cocok. Gunakan `fill()` untuk nilai khusus. Lihat [Pemilihan](/reference/desktop#select) |
 | Jendela | `screen` membaca [jendela pertama aplikasi](#work-with-several-windows), beserta sheet dan menu yang terbuka. Jendela yang diminimalkan dan baris yang tergulir keluar dari daftarnya terbaca sebagai tersembunyi, jadi `getByRole` melewatinya. Lihat [Visibilitas](/reference/desktop#visibility) |
 | Pembacaan | Jika layar terkunci atau jendela terlalu dalam atau terlalu besar untuk dibaca utuh, locator terus mencoba ulang sampai batas waktu alih-alih mengembalikan negatif palsu. Lihat [Membaca jendela](/reference/desktop#reading-a-window) |
 | Menu bar | Menu aplikasi (File, Edit) belum dapat dibaca; picu itemnya dengan pintasan tombol (`press`). [Status item](#test-a-menu-bar-app) dapat dibaca. |
@@ -248,16 +247,17 @@ dinamai dan hal yang tidak dapat dilakukan tanpa jendela.
 | Scrolling | `scrollTo(edge)` tidak didukung. Gunakan `scrollUntilVisible` sebagai gantinya. |
 | State | `context.storage.clear()` dan `screen.back()` belum didukung, begitu pula sesi `test.setup` atau `video: 'on'`. |
 | Tidak didukung | `getByPlaceholder`, `toBeInViewport`, `toBeEmpty`, `blur`, `longPress`, `dragTo`, `setInputFiles`, `modifiers` pada tap, dan `selectOption({ index })` gagal dengan pesan yang menyatakannya. |
-| Secret | Field kata sandi tidak pernah menampilkan nilainya dan dicat hitam di screenshot. Screenshot yang tidak dapat menutupinya gagal alih-alih disimpan. |
+| Secret | Nilai kolom kata sandi tidak pernah muncul dalam pohon. Screenshot menampilkannya sesuai tampilan aplikasi. |
 
-`desktop()` menerima empat opsi: `snapshot`, `physicalInput`, `settle`, dan
-`maxDepth`. Lihat [Opsi](/reference/desktop#options).
+`desktop()` menerima aplikasi melalui `app` beserta opsi `snapshot`,
+`physicalInput`, `settle`, `maxDepth`, dan `attach`. Lihat
+[Opsi](/reference/desktop#options).
 
 ## Selanjutnya
 
 <CardGroup cols={2}>
   <Card title="Referensi engine desktop" icon="book" href="/reference/desktop">
-    Setiap opsi dan anggota fixture `desktop`, dengan nilai bawaan dan error.
+    Setiap opsi dan anggota desktop pada `context`, dengan nilai bawaan dan error.
   </Card>
   <Card title="Mobile" icon="mobile" href="/mobile">
     Jalankan tes yang sama di simulator iOS dan emulator Android.

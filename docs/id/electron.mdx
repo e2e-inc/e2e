@@ -55,8 +55,7 @@ export default {
   targets: [
     {
       name: 'electron',
-      engine: electron(),
-      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+      engine: electron({ app: { appPath: '.', launchArguments: ['--no-update-check'] } }),
     },
   ],
   credentials: {
@@ -445,12 +444,13 @@ lengkapnya.
 
 ## Keamanan
 
-Aplikasi berjalan di lingkungan terisolasi, field kata sandi tidak pernah
-dibaca dan dicat hitam di screenshot, dan jendela yang meninggalkan direktori
-aplikasi Anda menuju file lokal lain tidak diamati atau diambil gambarnya.
-Selama setiap tes, proses utama mendengarkan port loopback tanpa autentikasi
-untuk `app.evaluate()`. Lihat [Keamanan](/reference/electron#security) untuk
-detailnya.
+Aplikasi berjalan di lingkungan terisolasi, kolom kata sandi tidak pernah dibaca,
+dan jendela yang membuka file lokal lain di luar direktori aplikasi tidak diamati
+atau direkam. Untuk jendela tersebut, `app.logs`, `screen.logs`, dan `app.errors`
+juga melewati peristiwa konsol dan error tak tertangani dari halaman. Crash renderer
+tetap dilaporkan. Selama setiap tes, proses utama mendengarkan port loopback tanpa
+autentikasi untuk `app.evaluate()`. Lihat [Keamanan](/reference/electron#security)
+untuk detailnya.
 
 ## Batasan
 

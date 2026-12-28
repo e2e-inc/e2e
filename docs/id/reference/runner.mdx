@@ -24,7 +24,7 @@ import { run } from 'e2e/runner';
 import { web } from '@e2e-dev/web';
 
 const config: E2EConfig = {
-  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) }],
 };
 const controller = new AbortController();
 const result = await run({
@@ -68,7 +68,7 @@ process.exitCode = result.exitCode;
 | Opsi | Contoh | Tipe | Bawaan |
 | --- | --- | --- | --- |
 | `cwd` | `'apps/web'` | `string` | direktori kerja saat ini |
-| `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | discovered `e2e.config.ts` |
+| `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | `e2e.config.ts` yang ditemukan |
 | `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | suite yang dikonfigurasi |
 | `selection` | `{ include: ['tests/signup.e2e.ts'] }` | `{ include: readonly string[] } \| string` | - |
 | `targets`, `tags`, `grep`, dan [opsi `list`](#list) lainnya | `{ grep: [/checkout/] }` | seperti pada `list` | - |
@@ -129,7 +129,7 @@ import { gateway } from 'ai';
 
 const config: E2EConfig = {
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) }],
 };
 const controller = new AbortController();
 const result = await explore({
@@ -211,9 +211,9 @@ Setiap eksplorasi yang mengembalikan laporan mengirim satu peristiwa anonim
 #### `list`
 
 `list(options?: ListOptions)` mengumpulkan dan memilih tes seperti
-[`e2e list`](/reference/cli#e2e-list), lalu berhenti. Proses aplikasi, engine,
-atau worker tidak dimulai dan tidak ada yang ditulis, kecuali objek git yang
-direkam `sinceLastRun`.
+[`e2e list`](/reference/cli#e2e-list), lalu berhenti. Tidak ada service, engine,
+atau worker yang dimulai dan tidak ada data yang ditulis kecuali objek Git yang
+dicatat `sinceLastRun`.
 
 ```ts
 import { isE2EError, list } from 'e2e/runner';
@@ -289,7 +289,7 @@ berikutnya dalam proses yang sama melihat perubahan.
 | Kolom | Arti |
 | --- | --- |
 | `id` | ID hasil yang disimpan `report.json` untuk pengulangan 0. |
-| `file`, `title`, `titlePath`, `kind`, `tags` | Tes yang dikumpulkan. `kind` bernilai `test` atau `setup`. `tags` bernilai `[]` jika tes tidak mendeklarasikan tag. |
+| `file`, `title`, `titlePath`, `kind`, `tags` | Tes yang dikumpulkan. `kind` bernilai `test` atau `setup`. `tags` memuat nilai tampilan dengan secret statis terdaftar disamarkan dan bernilai `[]` jika tes tidak memiliki tag. Berikan tag asli ke `tags` dan `excludeTags` untuk memilih tes. |
 | `source` | Deklarasi relatif terhadap proyek: `{ file, line, column }`. Bernilai `undefined` jika tidak ada deklarasi yang direkam. |
 | `session` | Sesi yang digunakan tes, dari tes itu sendiri atau rangkaian `describe`-nya. Bernilai `undefined` jika tes tidak menggunakan sesi. |
 | `sessions` | Nama sesi yang dihasilkan penyiapan. Bernilai `[]` pada tes biasa. |

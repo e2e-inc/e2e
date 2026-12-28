@@ -62,13 +62,12 @@ Berikan API key yang diharapkan provider Anda, seperti `AI_GATEWAY_API_KEY`
 (lihat [Model](/models)). Rangkaian tes yang hanya memakai locator tidak
 memerlukan kunci model apa pun.
 
-Anda dapat menghilangkan kunci tersebut jika setiap `agent.act` diputar ulang
-dari [cache yang di-commit](/cache#commit-the-replay-cache) dan semua
-pemeriksaan memakai locator. Rekaman yang hilang atau usang yang beralih ke
-eksekusi langsung, `agent.assert`, dan `agent.waitFor` memerlukan `model` yang
-eksplisit. Tanpanya, panggilan gagal dengan `MODEL_UNAVAILABLE`. Dengan
-`--no-cache`, agent bawaan memeriksa ketersediaan model sebelum langkah
-pertama.
+Anda dapat menghilangkan kunci tersebut jika setiap `agent.act` diputar ulang dari
+[cache yang di-commit](/cache#commit-the-replay-cache) dan semua pemeriksaan memakai
+locator. Rekaman yang hilang atau usang sehingga model harus dipanggil,
+`agent.assert`, dan `agent.waitFor` memerlukan `model` eksplisit. Tanpanya,
+panggilan gagal dengan `MODEL_UNAVAILABLE`. Dengan `--no-cache`, agent bawaan
+memeriksa ketersediaan model sebelum langkah pertama.
 
 <Warning>
 Setiap job dengan API key memaparkannya kepada kode tes, konfigurasi, dan
@@ -87,10 +86,10 @@ Mode CI aktif jika `CI` memiliki nilai selain string kosong, `0`, atau
 `false`. Untuk menggunakan nilai default ini secara lokal, jalankan
 `CI=1 npx e2e run`.
 
-Secara bawaan, e2e memakai satu worker, mencoba ulang tes yang gagal satu
-kali, dan membaca cache tanpa menulisnya. CI menolak tes yang difokuskan
-(`.only`) pada file dan baris yang dipilih oleh argumen file serta
-`--selection`. CI juga mengabaikan `command.reuseExisting`. Lihat
+Secara bawaan, e2e memakai satu worker, mencoba ulang tes yang gagal satu kali, dan
+membaca cache tanpa menulisnya. CI menolak tes yang difokuskan (`.only`) pada file
+dan baris yang dipilih oleh argumen file serta `--selection`. Pengaturan ini juga
+mengabaikan `reuseExisting` pada service `server()`. Lihat
 [nilai bawaan CI](/reference/config#ci) untuk detailnya.
 
 Untuk mengubah nilai default worker dan retry, gunakan flag:
@@ -305,9 +304,9 @@ direktori itu ke perintah eksekusi.
 
 ## Menjalankan ulang kegagalan
 
-`--last-failed` hanya menjalankan ulang tes yang gagal pada eksekusi sebelumnya
-(dibaca dari `.e2e/report.json`). Anda dapat merangkainya di langkah CI yang
-sama:
+`--last-failed` hanya mengulang tes yang gagal pada eksekusi sebelumnya (dibaca dari
+`.e2e/report.json`), atau semua tes yang dipilih pada eksekusi itu jika dilaporkan
+`UNHANDLED_REJECTION`. Anda dapat merangkainya di langkah CI yang sama:
 
 ```yaml
       - run: npx e2e run || npx e2e run --last-failed

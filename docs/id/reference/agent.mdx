@@ -21,13 +21,12 @@ test('invite a teammate', async ({ app, agent }) => {
 });
 ```
 
-Agent bawaan dapat memutar ulang langkah `act` yang direkam tanpa model.
-Pemanggilan pertama yang memerlukan model langsung menghentikan eksekusi dengan
-`MODEL_UNAVAILABLE` (exit 2) jika belum ada model yang dikonfigurasi. Saat cache
-dimatikan, pemeriksaan berjalan saat pemilihan agent.
-[Executor kustom](/executors) dapat menjalankan `act` dan `assert` tanpa model;
-`waitFor` dan `extract` tetap memerlukannya kecuali executor
-[menjawabnya sendiri](/executors#what-the-executor-handles).
+Agent bawaan dapat memutar ulang langkah `act` yang direkam tanpa model. Jika model
+belum dikonfigurasi, panggilan pertama yang memerlukan model menghentikan eksekusi
+dengan `MODEL_UNAVAILABLE` (kode keluar 2). Saat cache dimatikan, pemeriksaan
+berjalan saat pemilihan agent. [Executor kustom](/executors) dapat menjalankan `act`
+dan `assert` tanpa model; `waitFor` dan `extract` tetap memerlukannya kecuali
+executor [menjawabnya sendiri](/executors#what-the-executor-handles).
 
 ## Referensi
 
@@ -75,10 +74,10 @@ const { summary, cache } = await agent.act('Sign in', {
 | `mode` | `self-finalized`: seluruh trace diputar ulang dan langkah lolos dengan nol panggilan model. `agent-concluded`: awalan yang diputar ulang menyerahkan langkah ke executor. `missed`: executor menjalankan langkah dari awal, atau di bawah [`cache.strict`](/reference/config#strict) langkah gagal tanpa mencapai executor. |
 | `reason` | Alasan miss atau penyerahan, tidak ada pada `self-finalized`. Masing-masing dijelaskan pada [Mengapa langkah tidak diputar ulang](/cache#why-a-step-was-not-replayed). |
 | `derived` | Hadir pada `gap` di nilai yang diketik, atau pada [tool proyek](/tools#cached-runs) read-only yang inputnya berasal dari layar, screenshot, atau tanggal saat ini. Menyebut aturan (`pixels`, `whole-node`, `minted-token`, atau `date`) yang menandai nilai itu sebagai khusus untuk eksekusi ini. |
-| `notRecorded` | Alasan langkah lolos yang berjalan langsung tidak direkam. `param-collision`: nilai `unique()` sama dengan, tertulis di dalam, atau merupakan bentuk terenkode dari nilai param lain. |
+| `notRecorded` | `param-collision` jika input baru bertumpang tindih dengan parameter lain atau e2e tidak dapat mengaitkan pengisian atau konfirmasinya dengan input itu secara aman. |
 | `replayedActions` | Berapa banyak tindakan terekam yang dijalankan replay sebelum selesai atau menyerahkan kendali. |
 | `totalActions` | Berapa banyak tindakan terekam yang disimpan entri cache yang dirujuk. |
-| `entry` | Kunci cache langkah, yang menamai file entrinya (`<cache.dir>/<entry>.json` di penyimpanan file). |
+| `entry` | Kunci cache langkah. Nama file memuat 16 karakter heksadesimal pertamanya (`<name>.<16 characters>.replay.yaml` di bawah `cache.dir` dalam penyimpanan file). |
 | `detail` | Tindakan terekam tempat replay berhenti dan apa yang salah di sana, atau layar awal rekaman dibandingkan layar saat langkah dimulai. |
 | `recordedBy` | Model yang dikonfigurasi saat entri yang dirujuk direkam. Tidak ada pada entri lama. |
 
@@ -181,6 +180,7 @@ Penghentian oleh runner sendiri, dan pemeriksaan pada panggilan itu sendiri:
 | `MODEL_REFUSED` | Model menolak request. |
 | `MODEL_PROVIDER_FAILED` | Transport provider gagal setelah percobaan ulangnya. |
 | `MODEL_OUTPUT_INVALID` | Verdict di luar grammar. |
+| `INVALID_CONFIG` | Executor menolak pengaturannya sendiri, misalnya `model` atau `effort` yang tidak tersedia pada coding agent. |
 | `REPLAY_STALE` | Di bawah cache strict, rekaman langkah tidak lagi dapat diputar ulang. |
 | `REPLAY_MISSING` | Di bawah cache strict, langkah tidak memiliki rekaman yang dapat diputar ulang secara utuh. |
 | `INVALID_ARGUMENT` | Instruksi cacat, `params` terlalu besar, opsi yang tidak dikenal, `onAction` atau `onBeforeAction` yang bukan fungsi, entri `tools` yang bukan berasal dari `defineTool` atau memakai nama yang dicadangkan, atau anggaran di atas batas yang dikonfigurasi. Nama `agent` yang tidak dikenal gagal sebelum langkah dibuka. |
@@ -188,7 +188,10 @@ Penghentian oleh runner sendiri, dan pemeriksaan pada panggilan itu sendiri:
 
 ### `agent.assert`
 
-Memeriksa satu observasi baru tanpa polling secara bawaan.
+Memeriksa satu observasi baru tanpa polling secara bawaan. Penilai bawaan dapat
+[menggunakan kembali pemeriksaan yang direkam](/cache#assertion-checks) saat hasil
+pengamatan cocok. Jika cache tidak cocok, penilai tetap dipanggil meskipun
+`--strict-cache` aktif.
 
 ```ts
 await agent.assert('the dashboard shows a trial badge');
@@ -216,10 +219,9 @@ await agent.assert('the table lists {name}', { params: { name } });
 | `vision` | [`VisionMode`](#vision) | `false` |
 | `agent` | `string` | agent milik tes |
 
-`screenshot` mengatur screenshot yang disamarkan dan dilampirkan sebagai bukti
-setelah penilaian, lolos maupun gagal. `vision` mengatur apa yang ditunjukkan
-kepada model sebelumnya. Tidak ada bukti yang diambil dengan
-`screenshot: false`.
+`screenshot` mengatur screenshot yang dilampirkan sebagai bukti setelah penilaian,
+baik berhasil maupun gagal. `vision` mengatur apa yang ditunjukkan kepada model
+sebelumnya. Tidak ada bukti yang diambil dengan `screenshot: false`.
 
 `params` mengikuti aturan [`agent.act`](#agent-act), dan yang tidak valid
 melempar `INVALID_ARGUMENT`. Param `Secret` sampai ke penilai sebagai namanya,
@@ -401,7 +403,8 @@ Shift-click memperluas seleksi.
 | `long_press({ target })` | `longPress` | Menekan satu node dan menahannya, untuk menu atau tindakan tekan-lama. |
 | `right_click({ target, modifiers? })` | `secondaryTap` | Mengklik kanan satu node untuk membuka menu konteksnya. |
 | `hover({ target })` | `hover` | Memindahkan pointer ke atas satu node tanpa menekan: menu hover, flyout, tooltip, kontrol yang muncul saat mouse di atasnya. |
-| `type({ target?, value, replace? })` | `fill`; tanpa `target`, `keyboard` | Mengganti nilai node; tanpa target, mengetik ke apa pun yang sedang fokus. |
+| `type({ target?, value, replace? })` | `fill` (ditambah `tap` dan `keyboard` jika menggunakan `target` dan `replace: false`). Tanpa `target`, gunakan `keyboard` | Secara default mengganti nilai node (`replace` tidak diberikan atau bernilai `true`). `replace` hanya tersedia pada engine dengan `keyboard`. Dengan `target` dan `replace: false`, agent mengetuk bagian tengah node berdasarkan ID dan menyisipkan teks di posisi kursor hasil ketukan (gagal dengan `UNSUPPORTED_CAPABILITY` jika `tap` tidak tersedia). Tanpa target, agent mengetik pada elemen yang mendapat fokus. |
+| `type_param({ target, param })` | `fill` | Mengisi input publik baru berdasarkan JSON Pointer yang persis, misalnya `/owners/0/email`. |
 | `type_secret({ target, name })` | `fill` | Mengisi secret yang dideklarasikan di param langkah. Pada langkah yang tidak mendeklarasikannya, tidak mengisi apa pun. |
 | `press({ target?, key, times? })` | `press`; tanpa `target`, `keyboard` | Mengirim satu tombol ke node atau kontrol yang fokus, sampai 20 kali dalam satu panggilan. Setiap penekanan adalah satu tindakan; dengan target, penekanan pertama ditujukan ke node dan sisanya ke apa pun yang fokus, sehingga `Tab` berulang berjalan maju. |
 | `select({ target, value })` | `selectOption` | Memilih opsi berdasarkan label yang terlihat. |
@@ -434,10 +437,22 @@ Shift-click memperluas seleksi.
   pada langkah. Tidak ada yang sampai ke engine sebelum setiap jalur lolos.
 
 Pada engine dengan keyboard, termasuk engine browser dan perangkat, `type` dan
-`press` dapat menghilangkan `target` untuk bertindak pada field yang fokus.
-`type` lalu menyisipkan di posisi kursor; `replace: true` mengosongkan lebih
-dulu. Engine browser menolak pengetikan bila tidak ada field yang dapat diedit
-yang fokus, di dalam shadow root dan frame juga.
+`press` dapat menghilangkan `target` untuk bertindak pada field yang fokus. `type`
+lalu menyisipkan di posisi kursor; `replace: true` mengosongkan lebih dulu.
+`replace` hanya tersedia dalam skema pada engine dengan keyboard (tanpa dukungan
+keyboard, pemberian `replace` menggagalkan validasi skema dengan
+`INVALID_ARGUMENT`). Dengan `target`, `type` secara default mengganti nilai node
+(`replace` tidak diberikan atau bernilai `true`). Jika Anda memberikan
+`replace: false`, agent mengetuk tengah target berdasarkan ID dan menyisipkan teks
+di posisi kursor hasil ketukan. Ini memerlukan dukungan `tap` (jika tidak, muncul
+`UNSUPPORTED_CAPABILITY`). Ketukan berdasarkan ID mengenai tengah node, yang bisa
+berada di tengah teks panjang atau multibaris. Hilangkan `target` untuk
+mempertahankan posisi kursor tanpa mengetuk ulang. Pada engine yang mendukung
+ketukan titik bebas, panggil `tap_at` lalu `type` tanpa `target` untuk menempatkan
+kursor secara presisi. Engine browser menolak pengetikan jika hanya halaman atau
+kolom baca-saja yang mendapat fokus, serta menolak `replace: true` jika tidak ada
+kolom yang dapat diedit yang mendapat fokus. Ini juga berlaku di dalam shadow root
+dan frame.
 
 Ketika engine melaporkan teks terpilih di dalam field yang fokus, layar yang
 dibaca model mencantumkannya sebagai `selection="..."` setelah nilai. Engine
@@ -471,18 +486,21 @@ Agent bawaan menawarkan tool ini:
 
 | Tool | Fungsinya |
 | --- | --- |
-| `screenshot()` | Mengembalikan screenshot viewport yang disamarkan dan menyertakan screenshot baru setelah setiap tindakan berikutnya pada langkah itu. |
+| `screenshot()` | Mengembalikan screenshot viewport dan menyertakan screenshot baru setelah setiap tindakan berikutnya dalam langkah itu. |
 | `tap_at({ x, y })` | Mengetuk koordinat. Pada engine yang tidak bisa, mengetuk kontrol terdaftar di titik itu berdasarkan id node. |
 | `hover_at({ x, y })` | Memindahkan pointer ke koordinat. Pada engine yang tidak bisa, melakukan hover pada kontrol terdaftar di titik itu berdasarkan id node. Memerlukan tindakan `hover` atau jenis pointer. |
 | `drag_at({ x, y, to_x, to_y })` | Menyeret dari satu titik ke titik lain, untuk bentuk di canvas atau pin di peta. Pada engine yang tidak bisa, menyeret berdasarkan id node bila kedua titik jatuh pada dua kontrol terdaftar yang berbeda. Memerlukan tindakan `dragTo` atau jenis pointer. |
 | `swipe_at({ x, y, to_x, to_y })` | Menggesek dari satu titik ke titik lain untuk menampilkan aksi baris, memindahkan kartu, atau menutup panel. Tersedia pada engine dengan jenis pointer `swipeTo` tanpa `dragTo`, seperti engine perangkat. |
-| `type_at({ x, y, value, replace? })` | Mengganti nilai input yang terdaftar. Untuk input yang tidak terdaftar, mengetuk untuk memberi fokus dan mengetik di posisi kursor kecuali `replace` diatur. Input yang tidak terdaftar memerlukan dukungan keyboard. |
+| `type_at({ x, y, value, replace? })` | Mengakses input terdaftar di bawah titik berdasarkan ID dan mengganti nilainya kecuali jika `replace` bernilai `false` (mengetuk tengah kontrol berdasarkan ID, bukan di `(x, y)`, lalu menyisipkan teks di posisi kursor hasil ketukan. Memerlukan `tap` dan `keyboard`). Untuk input yang tidak terdaftar, agent mengetuk titik untuk memberi fokus dan mengetik di posisi kursor kecuali jika `replace` ditetapkan. Input ini memerlukan dukungan keyboard. |
 | `press_at({ x, y, key })` | Mengirim tombol ke kontrol di titik itu. Bila tidak ada kontrol terdaftar, mengetuk untuk memberi fokus dan memakai keyboard engine. |
 | `select_at({ x, y, value })` | Memilih opsi berdasarkan label yang terlihat pada kontrol di titik itu. |
 
 - Koordinat merujuk pada screenshot terbaru. Model harus mengambil screenshot
   sebelum memakai tool titik, dan sebaiknya memilih id node untuk kontrol yang
-  terdaftar.
+  terdaftar. Jika keyboard menghalangi ketukan berdasarkan ID dan kontrol tetap
+  tertutup setelah upaya menutup keyboard atau menggulir, agent dapat menggunakan
+  `tap_at` pada bagian yang terlihat jelas di screenshot baru. Ini memerlukan
+  dukungan ketukan titik bebas.
 - `type_at`, `press_at`, dan `select_at` memeriksa setiap titik terhadap
   pohon. Titik pada kontrol terdaftar mendapat pemeriksaan kebijakan dan
   perekaman [cache replay](/cache) yang sama seperti tindakan berdasarkan id.
@@ -502,11 +520,10 @@ Agent bawaan menawarkan tool ini:
 - Langkah yang mengirim piksel mencatat `visionInput: true` dan
   `metrics.pixelBytes`.
 
-Bila pengambilan semantik melewati batas waktu, engine yang dapat membuktikan
-penyamaran secara mandiri dapat mengembalikan screenshot baru dengan
-peringatan pohon tidak tersedia, dan `act` melanjutkan darinya. Replay trace
-berhenti, dan langkah tidak dapat merekam entri trace baru, bahkan bila pohon
-pulih kemudian.
+Jika pengambilan data semantik melewati batas waktu, engine dapat mengembalikan
+screenshot baru dengan peringatan bahwa pohon tidak tersedia. `act` melanjutkan dari
+screenshot itu. Replay trace berhenti, dan langkah tidak dapat merekam entri trace
+baru, bahkan bila pohon pulih kemudian.
 
 ## Vision
 
@@ -522,8 +539,8 @@ await agent.assert('no overlay covers the checkout form', { vision: 'only' }); /
 | `vision` | Bukti yang dikirim ke penilai |
 | --- | --- |
 | `false`, bawaan | Pohon semantik |
-| `true` | Pohon semantik dan screenshot yang disamarkan |
-| `'only'` | Hanya screenshot yang disamarkan, tanpa pohon atau lokasi |
+| `true` | Pohon semantik dan screenshot |
+| `'only'` | Hanya screenshot, tanpa pohon atau lokasi |
 
 Gunakan `'only'` untuk pemeriksaan visual, seperti apakah overlay menutupi
 formulir atau grafik tampak benar. Screenshot menampilkan viewport saat ini,
@@ -533,18 +550,16 @@ Pohon semantik engine browser tidak menyertakan konten
 [frame dari situs lain](/reference/web#framelocator). Untuk menilai konten itu,
 gunakan `true` atau `'only'`.
 
-Piksel ditahan, dan pohon dikirim sendirian, ketika:
+Jika engine tidak dapat menangkap piksel (`UNSUPPORTED_CAPABILITY`), hanya pohon
+yang dikirim. Dalam mode `'only'`, langkah gagal dengan `POLICY_DENIED`.
 
-- engine menyamarkan lebih sedikit wilayah daripada field aman yang
-  diamatinya (`MASKING_UNPROVEN`), atau
-- engine tidak dapat mengambil piksel (`UNSUPPORTED_CAPABILITY`).
+Screenshot tidak disamarkan. Lihat
+[screenshot setelah pengisian secret](/reference/security#screenshots-after-a-secret-fill).
 
-Pada mode `'only'`, kasus itu gagal dengan `POLICY_DENIED`.
-
-Dengan `vision: true` atau `'only'`, kegagalan pengambilan semantik yang dapat
-dipulihkan dapat memakai screenshot baru bila engine membuktikan penyamaran
-secara mandiri. Dengan `vision: false`, kegagalan pengambilan menghentikan
-penilaian sebelum panggilan model apa pun.
+Dengan `vision: true` atau `'only'`, kegagalan pengambilan data semantik yang dapat
+dipulihkan bisa menggunakan screenshot baru jika engine mendukungnya. Dengan
+`vision: false`, kegagalan pengambilan menghentikan penilaian sebelum panggilan
+model apa pun.
 
 Jika pengambilan gagal sebelum penilaian, laporan mencatat nol panggilan model
 dan tidak menyertakan `observationRevision` dan `explanation`. Error langkah
@@ -555,17 +570,33 @@ diperbaiki juga ditolak, langkah gagal dengan `MODEL_OUTPUT_INVALID`, dan
 
 ## unique
 
-Menandai param `act` yang nilainya berbeda di setiap eksekusi.
-[Cache replay](/cache) merekam slot alih-alih nilainya, dan menggantikannya
-dengan nilai eksekusi ini saat replay. Tandai nilai yang diketik atau dicari
-alur, bukan pilihan yang mengarahkannya: dua eksekusi yang nilai `unique()`-nya
-berbeda memutar ulang rekaman yang sama.
+Menandai string yang berubah antareksekusi. Agent melihat nilainya dan rekaman
+menyimpan referensi parameter untuk kolom yang diisi. Saat replay, e2e mengisi kolom
+tersebut dengan nilai terkini.
+
+Gunakan parameter biasa untuk target dan keputusan, misalnya data yang harus dihapus
+atau jumlah yang harus dibelanjakan. Mengubah parameter biasa mengubah kunci cache.
+Rekaman tidak dapat memprediksi pengaruh input lain pada setiap keputusan.
 
 ```ts
-await agent.act('create a company named {name}', {
+await agent.act('Enter {name} and tap Create company', {
   params: { name: unique(`Acme ${Date.now()}`) },
 });
 ```
+
+[Cache replay](/cache) mendukung formulir sederhana yang setiap input barunya diisi
+agent melalui referensi. Nilai lain yang diketik harus berasal dari parameter biasa.
+Sebutkan formulir atau dialog, opsi tetap, dan tombol terakhir dalam instruksi atau
+parameter biasa. Replay memeriksa peringatan dan pesan status terhadap input saat
+ini. Jika konfirmasi mengulang nilai baru yang juga muncul dalam instruksi atau di
+layar awal, e2e melewati perekaman. Misalnya, jika `Daily` merupakan nama pengingat
+sekaligus frekuensi tetap, `Saved Daily` bisa merujuk ke salah satunya.
+
+Rekam ulang langkah lama yang menggunakan `unique()`. Langkah yang menyalin input,
+menggunakan keyboard sebagai cadangan, menekan Enter, melakukan navigasi,
+mengunggah, mencentang kotak, mengetuk lebih dari sekali, atau memanggil tool proyek
+tidak dapat diputar ulang dan memanggil model pada setiap eksekusi. Langkah tersebut
+dan target ambigu gagal dengan `--strict-cache` meskipun sudah direkam ulang.
 
 ```ts
 import { unique } from 'e2e';

@@ -19,12 +19,12 @@ mengatur [executor kustom](/executors).
 
 ## Apa yang dilihat model
 
-Untuk `act`, prompt pertama berisi instruksi, param, langkah yang sudah
-selesai, dan snapshot teks layar yang disamarkan: role, nama, teks, dan state.
-Prompt tidak berisi HTML mentah, cookie, header, atau nilai environment.
-Field kata sandi disamarkan, kecuali skrip halaman menyembunyikannya dari e2e
-([di mana penyamaran berhenti](/reference/security#where-redaction-stops)).
-Nilai secret terkonfigurasi di layar menjadi `<secret:name>`.
+Untuk `act`, prompt pertama berisi instruksi, param, langkah yang sudah selesai, dan
+snapshot teks layar yang disamarkan: role, nama, teks, dan state. Prompt tidak
+berisi HTML mentah, cookie, header, atau nilai environment. Nilai kolom kata sandi
+dihilangkan kecuali jika skrip halaman menyembunyikan kolom itu dari e2e
+([batas redaksi](/reference/security#where-redaction-stops)). Nilai secret
+terkonfigurasi di layar menjadi `<secret:name>`.
 
 Setelah tindakan, model mendapat perubahan pada layar, atau snapshot penuh
 yang baru bila sebagian besarnya berubah. ID node tetap sama selama
@@ -38,10 +38,11 @@ dapat memakai [model judge](/models#a-judge-of-its-own) terpisah. Assertion
 eksplorasi bawaan memakai `agents.<name>.model`, bahkan ketika `judge`
 diatur.
 
-`vision: true` menambahkan screenshot yang disamarkan, dan `vision: 'only'`
-menilai screenshot saja. Lihat [referensi agent](/reference/agent#vision)
-untuk mode-modenya. Screenshot hanya menyamarkan field aman
-([setelah pengisian secret](/reference/security#screenshots-after-a-secret-fill)).
+`vision: true` menambahkan screenshot, sedangkan `vision: 'only'` hanya menilai
+screenshot. Lihat [referensi agent](/reference/agent#vision) untuk mode-modenya.
+Screenshot memperlihatkan layar apa adanya, termasuk kata sandi yang ditampilkan
+aplikasi
+([setelah mengisi secret](/reference/security#screenshots-after-a-secret-fill)).
 
 ## Apa yang boleh dilakukan model
 
@@ -72,15 +73,23 @@ verdict sebelum menghabiskan anggarannya atau mencapai tenggat.
 <Accordion title="Ambang penjaga loop dan verdict pada giliran yang sama">
 - **Tindakan yang gagal:** loop memberi peringatan setelah 3 tindakan gagal
   berturut-turut dan meminta verdict setelah 5.
+- **Tindakan berulang:** setelah 3 panggilan identik berturut-turut tanpa hasil
+  baru, agent mendapat peringatan. Setelah 5 panggilan, agent diminta memberi
+  keputusan. Jika hasil terus berubah, misalnya angka penghitung bertambah, agent
+  mendapat satu pemberitahuan pada panggilan ke-5 dan diminta memberi keputusan
+  setelah 12 panggilan. Perubahan waktu atau tanggal otomatis tidak dihitung sebagai
+  hasil baru.
 - **Observasi berulang:** panggilan `observe` atau `screenshot` memberi
   peringatan setelah 6 kali melihat tanpa perubahan pada daftar, lokasi, atau
   tab (verdict pada 10), atau 12 kali melihat berturut-turut secara total
   bahkan ketika layar berubah (verdict pada 20).
-- **Verdict pada giliran yang sama:** ketika sebuah langkah hanya meminta
-  tindakan, agent dapat mengirim verdict-nya pada giliran yang sama dengan
-  tindakan terakhir untuk menghemat satu panggilan model. Runner menolak
-  verdict itu bila tindakan sebelumnya gagal atau tindakan terakhir tidak
-  mengubah apa pun.
+- **Verdict pada giliran yang sama:** ketika sebuah langkah hanya meminta tindakan,
+  agent dapat mengirim verdict-nya pada giliran yang sama dengan tindakan terakhir
+  untuk menghemat satu panggilan model. Runner menolak verdict itu bila tindakan
+  sebelumnya gagal atau tindakan terakhir tidak mengubah apa pun. Saat merekam,
+  agent diminta membaca hasil sebelum memberi keputusan. Keputusan yang dikirim
+  bersama tindakan dapat meluluskan langkah, tetapi tidak dapat menyertakan
+  [pemeriksaan replay](/cache).
 </Accordion>
 
 ## Eksplorasi assertion
@@ -164,12 +173,10 @@ test('places an order with a saved card', async ({ agent, screen }) => {
 });
 ```
 
-- **Tunggu setelah penyiapan, lakukan assertion di akhir.** Ketika penyiapan
-  memakai `agent.act`, akhiri penyiapan dengan menunggu state awal, dan
-  periksa hasil akhir di blok assert. Pemeriksaan verifikasi yang lolos
-  kemudian, seperti assertion locator atau `locator.waitFor()`, mengonfirmasi
-  tujuan sebelumnya untuk [cache replay](/cache#when-a-recording-is-written).
-  `expect` pada nilai biasa dan `expect.poll` tidak.
+- **Tunggu setelah penyiapan, lakukan assertion di akhir.** Ketika penyiapan memakai
+  `agent.act`, akhiri penyiapan dengan menunggu state awal, dan periksa hasil akhir
+  di blok assert. Jika tes kemudian gagal, penantian ini juga memungkinkan
+  [cache replay](/cache#when-a-recording-is-written) menyimpan tujuan penyiapan.
 - **Sesuaikan dengan kata-kata UI.** Gunakan nama field dan tombol yang
   tampil di layar, dan sebutkan urutannya bila penting, seperti mengisi info
   pengiriman, memilih opsi pengantaran, lalu menempatkan pesanan.

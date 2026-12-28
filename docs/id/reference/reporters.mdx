@@ -15,7 +15,7 @@ import { web } from '@e2e-dev/web';
 import { github } from '@e2e-dev/github';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   reporters: ['list', 'junit', github()],
 } satisfies E2EConfig;
 ```
@@ -227,14 +227,15 @@ reporters: ['list', 'ctrf'],
 - Untuk setup yang digabungkan, CTRF menggunakan shard bernomor terendah yang
   mencapai putusan gabungan. `report.json` tetap menyimpan percobaan setiap
   shard.
-- Dalam [grup serial](/reference/test#serial), tes dijalankan lagi saat grup
-  diulang, sehingga `retries` tetap terisi meskipun tes selalu lulus. Tool
-  yang mengartikan `retries` sebagai flakiness akan menghitungnya sebagai
-  flaky, sementara `flaky` tetap tidak diatur. Tes yang dilewati saat
-  percobaan ulang mewakili percobaan yang dilewati itu: tanpa waktu atau
-  lampiran, dan percobaan yang dijalankan tercantum di `retryAttempts`-nya.
-  Tool yang menghitung `retries + 1` jumlah run juga menghitung percobaan
-  yang dilewati.
+- Dalam [grup serial](/reference/test#serial), tes dijalankan kembali saat grup
+  mencoba ulang sehingga memiliki `retries` meskipun selalu lulus. Alat yang
+  menafsirkan `retries` sebagai ketidakstabilan akan menganggapnya tidak stabil,
+  sedangkan `flaky` tetap tidak disetel. Percobaan ulang yang gagal dimulai tetap
+  tercatat dalam riwayat `report.json` grup dan tidak dihitung sebagai percobaan
+  ulang tes di CTRF. Tes yang dilewati pada percobaan ulang mewakili percobaan yang
+  dilewati itu, tanpa waktu atau lampiran. Percobaan yang dijalankan tercantum dalam
+  `retryAttempts`. Alat yang menghitung eksekusi `retries + 1` juga menghitung
+  percobaan yang dilewati.
 - `status` memakai nilai CTRF: `passed`, `failed`, `skipped`, atau `other`.
   `rawStatus` mempertahankan nilai e2e: `timed-out` menjadi `failed`, dan
   `interrupted` menjadi `other`.
@@ -389,7 +390,7 @@ const upload: Reporter = {
 };
 
 export default {
-  targets: [{ engine: web(), app: { url: 'localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'localhost:3000' } }) }],
   reporters: ['list', upload],
 } satisfies E2EConfig;
 ```
@@ -603,27 +604,26 @@ sendiri. Reporter `json` tidak menyertakannya.
   percobaan ulang kedua tetap melihat tes yang lulus pada run pertama. Runner
   menulis gabungan yang sama, termasuk run ini, ke `report-with-reruns.json`
   di samping laporan.
-- Tes yang seharusnya dijalankan ulang tetapi dilewati filter lain tercantum
-  di `run.carried` pada percobaan ulang. Isinya adalah hasil terakhir tes,
-  grup serial tempat percobaan-percobaannya berada, dan kegagalan
-  `beforeAll` atau `afterAll` yang cakupannya mencakup tes itu, dari run
-  sebelumnya yang melaporkannya.
-- Laporan gabungan menampilkan hasil yang dibawa tersebut sebagai pengganti
-  hasil tidak terpilih dan menghitung kegagalan atau error hook yang dibawa
-  sebagai bagian dari hasil akhir.
+- Tes yang seharusnya dijalankan ulang tetapi dilewati filter lain tercantum di
+  `run.carried` pada percobaan ulang. Isinya mencakup hasil terakhir tes, grup
+  serial yang menyimpan percobaannya, dan kegagalan `beforeAll` atau `afterAll` yang
+  meliputi tes itu atau `UNHANDLED_REJECTION` yang mengharuskannya dijalankan ulang,
+  dari eksekusi sebelumnya yang melaporkannya.
+- Penggabungan menampilkan hasil yang diteruskan sebagai pengganti hasil yang tidak
+  dipilih dan memperhitungkan kegagalan atau error eksekusi yang diteruskan dalam
+  hasil akhir.
 - Artefak yang dirujuk kedua laporan tersedia di disk di bawah `artifactsRoot`.
 
 <a id="merged-shard-reports" />
 ##### Laporan gabungan shard
 
 - Laporan dari [`e2e merge-reports`](/reference/cli#e2e-merge-reports) tidak
-  memiliki `run.shard`. `run.merge`-nya memuat `shardDurationMs`, jumlah
-  durasi shard sumber, dan `shards` dalam urutan indeks menaik. Setiap entri
-  berisi `index`, `id`, `status`, `exitCode`, dan `configDigest` shard sumber,
-  serta `ci`, `changes`, `filters`, dan [`systemLoad`](#system-load) jika shard
-  tersebut memilikinya.
-  `run.ci` milik laporan gabungan adalah run CI dari job yang menjalankan
-  `e2e merge-reports`, dan tidak ada jika job itu berjalan di luar CI.
+  memiliki `run.shard`. `run.merge`-nya memuat `shardDurationMs`, jumlah durasi
+  shard sumber, dan `shards` dalam urutan indeks menaik. Setiap entri berisi
+  `index`, `id`, `status`, `exitCode`, dan `projectDigest` shard sumber, serta `ci`,
+  `changes`, `filters`, dan [`systemLoad`](#system-load) jika shard tersebut
+  memilikinya. `run.ci` milik laporan gabungan adalah run CI dari job yang
+  menjalankan `e2e merge-reports`, dan tidak ada jika job itu berjalan di luar CI.
 - Percobaan mencantumkan indeks sumber `shard`-nya. Hasil tes mencantumkan
   `shard` jika dimiliki satu shard. Untuk setup bersama, baca indeks pada
   setiap percobaan. Percobaan ulang `--last-failed` yang digabung ke laporan
@@ -690,10 +690,10 @@ type RunEventFact =
   | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; runner; environment; git?; ci?; shard?; targets; agents?; model?; judge?; stepping? }
   | { type: 'plan'; total; files: { file; target; tests }[] } // deprecated
   | { type: 'collected'; total; files: { file; target; tests }[]; repeatEach; tests: CollectedTestInfo[] }
-  | { type: 'notice'; target; message }
+  | { type: 'notice'; target; level: NoticeLevel; source: NoticeSource; message }
   | { type: 'output'; target?; pair?; stream: 'stdout' | 'stderr'; text }
   | { type: 'setup'; step: SetupStep; state: 'started' }
-  | { type: 'setup'; step: SetupStep; state: 'finished'; durationMs; outcome?: 'reused' | 'failed' | 'timed-out' }
+  | { type: 'setup'; step: SetupStep; state: 'finished'; durationMs; outcome?: 'failed' | 'timed-out' }
   | { type: 'run-hold'; heldMs: number; heldSince: number | null }
   | { type: 'test-started'; testId; agent; repeat; title; file; serialId; target }
   | { type: 'step'; testId; agent; repeat; target; progress: StepProgress }
@@ -748,16 +748,14 @@ type RunEventFact =
   atau `pull_request_target`, atau dari ref `refs/pull/N/*`, seperti pada run
   `pull_request_review`. Run `issue_comment` memeriksa default branch,
   sehingga tidak memiliki pull request.
-- `setup` mengapit pekerjaan sebelum tes dimulai. `step.kind`-nya adalah
-  `collect`, `filter` (salah satu [filter tes](/filters), berdasarkan
-  `name`-nya), `prepare`, `service`, atau `app`. `url` pada langkah `app`
-  adalah URL yang diperiksa probe kesiapan, dengan port bebas yang sudah
-  diisi dan tanpa userinfo atau query. `outcome` bernilai `reused` jika
-  perintah service atau app terhubung ke proses yang sudah melayani URL-nya,
-  `failed` jika filter melempar error atau mengembalikan hasil yang tidak
-  valid, dan `timed-out` jika filter berjalan lebih dari 5 menit.
-- `notice` menyebutkan tujuan barisnya pada `target`: target, `app`,
-  `collect`, `filter` untuk progres dan ringkasan filter tes, atau `run`.
+- `setup` mengapit pekerjaan sebelum tes dimulai. Nilai `step.kind` adalah
+  `collect`, `filter` (satu [filter tes](/filters) berdasarkan `name`), `prepare`,
+  atau `service`. Langkah `service` memuat `name` dan `label` bernilai
+  `service "<name>"`. Runner tidak lagi menghasilkan jenis lama `app`. `outcome`
+  bernilai `failed` jika filter melempar error atau mengembalikan hasil tidak valid,
+  dan `timed-out` jika filter berjalan lebih dari 5 menit.
+- `notice` adalah satu baris kemajuan atau peringatan dari luar tes. Lihat
+  [Pemberitahuan](#notices) untuk penjelasannya.
 - `collected` muncul setelah tes dikumpulkan dan dipilih, sebelum run apa pun
   dimulai. Lihat bagian [Tes yang dikumpulkan](#collected-tests).
 - `plan` sudah usang. Gunakan `collected`, yang mengikutinya dengan nilai
@@ -782,6 +780,32 @@ type RunEventFact =
   yang ingin Anda ubah.
 - Jenis event baru dapat ditambahkan. Tangani jenis yang diketahui dan
   abaikan sisanya; biarkan cabang `default` pada `switch` kosong.
+
+### Pemberitahuan
+
+`level` pada `notice` bernilai `info` atau `warning`. `source` menunjukkan asal
+baris dan `message` hanya memuat teks. Jika mencetaknya, tambahkan sendiri nama atau
+label `warning:`:
+
+```ts
+onEvent(event) {
+  if (event.type !== 'notice') return;
+  const { source, level, message } = event;
+  const from = source.kind === 'service' ? `${source.name}: ` : '';
+  console.log(`${level === 'warning' ? 'warning: ' : ''}${from}${message}`);
+},
+```
+
+| `source` | Asal baris | `target` |
+| --- | --- | --- |
+| `{ kind: 'service', name }` | [Service](/services) berdasarkan namanya. | `service` |
+| `{ kind: 'filter', name? }` | [Filter tes](/filters). `name` tidak ada jika baris membahas semua filter, misalnya jumlah file yang berubah. | `filter` |
+| `{ kind: 'prepare', target }` | Engine yang menyiapkan target sebelum tes, misalnya saat mengunduh browser. | target |
+| `{ kind: 'collect' }` | File tes yang dilewati karena gagal dimuat. | `collect` |
+| `{ kind: 'worker', target }` | Worker saat tes berjalan. `message` biasanya diawali nomor slot worker seperti pada `worker 1: booted`. | target |
+| `{ kind: 'run' }` | Eksekusi itu sendiri, misalnya pemberitahuan bahwa rekaman tidak akan dibuat. | `run` |
+
+`NoticeLevel` dan `NoticeSource` diekspor dari `e2e`.
 
 ### Tes yang dikumpulkan
 
@@ -808,6 +832,8 @@ interface CollectedTestInfo {
 - `tests` memiliki satu entri untuk setiap kombinasi tes, target, dan agent
   sesuai urutan pemilihan. Tes yang dikeluarkan oleh filter, `--grep`, atau
   shard berstatus `filtered`.
+- `tags` berisi nilai tampilan dengan secret statis terdaftar disamarkan. Tag
+  berbeda bisa terlihat sama setelah disamarkan. Gunakan tag asli untuk pemilihan.
 - Tes `test` berjalan sebanyak `repeatEach` kali: 1 kali jika
   `--repeat-each` tidak diberikan. Tes `setup` berjalan satu kali.
 - `total` menghitung semua tes yang dikumpulkan run. `files` menghitung tes
@@ -885,7 +911,7 @@ proyek.
 setiap langkah yang tidak lulus sebagai kegagalan produk.
 
 `cache` pada fase `end` berisi `mode` dan `reason` dari
-[`StepCacheInfo`](/reference/agent#agent-act) langkah: bagian [cache pemutaran
+[hasil `cache`](/reference/agent#agent-act) langkah: bagian [cache pemutaran
 ulang](/cache#why-a-step-was-not-replayed) dalam langkah `agent.act`. Field
 ini tidak ada jika cache tidak diperiksa.
 
@@ -994,8 +1020,7 @@ hello from the test
 - Kedua stream dicetak di tempat yang sama dengan `list`: stdout, atau stderr
   jika digunakan bersama `json`. Tanpa reporter [interaktif](#interactive),
   keluaran dicetak ke stderr sebagaimana adanya.
-- Keluaran saat konfigurasi dimuat dicetak ke stderr sebelum header run. Jika
-  pemuatan gagal, pesan peringatan akan menggantikannya.
+- Keluaran saat memuat konfigurasi langsung dicetak ke stderr sebelum header eksekusi.
 - Runner [menyamarkan](/reference/security#redaction) nilai secret.
 - Laporan tidak menyertakan keluaran konsol. Gunakan `expect` atau artefak
   untuk informasi yang perlu dibaca orang lain nanti.
@@ -1036,10 +1061,6 @@ Untuk keluaran console, `web()` menangkap pemanggilan `log`, `info`, `warn`,
 `error`, dan `assert` yang gagal. Method lain seperti `debug` dan setiap pesan
 console yang diawali `Failed to load resource:` dilewati.
 
-Pada `electron()`, string yang lebih dari 100 karakter di dalam objek atau array
-yang dicatat ditulis sebagai `…`, bukan 50 karakter pertama dan 49 karakter
-terakhirnya.
-
 Tes dalam grup serial tidak memiliki `attempts` sendiri. Hasilnya ada di
 `run.serialGroups`, dengan satu anggota untuk setiap tes pada setiap
 percobaan. Percobaan ulang yang dihentikan oleh run atau tidak pernah mencapai
@@ -1078,14 +1099,13 @@ jq '.run.systemLoad' .e2e/report.json
 | `peakCpuPercent` | Penggunaan CPU tertinggi, 0 sampai 100 |
 | `peakEventLoopDelayMs` | Keterlambatan p99 event loop tertinggi per sampel, dalam milidetik |
 | `peakMemoryPercent` | Penggunaan memori tertinggi, 0 sampai 100, jika diketahui |
-| `peakCgroupThrottledPercent` | Persentase periode kuota CPU yang terkena throttling, dalam kontainer dengan kuota CPU |
+| `peakCgroupThrottledPercent` | Persentase tertinggi periode kuota CPU yang mengalami throttling, dari 0 hingga 100, dalam kontainer dengan kuota CPU |
 | `warning` | Alasan beban berisiko menyebabkan kegagalan, maksimal 1024 karakter. Tidak ada jika tidak berisiko. |
 
 [Laporan gabungan](#merged-shard-reports) mempertahankan `systemLoad` setiap
 shard pada `run.merge.shards`. Penggabungan hasil run ulang `--last-failed`
 mempertahankan `systemLoad` dari hasil lulus sebelumnya jika memberi
 peringatan dan run ulang tidak.
-
 
 ## Dampak `--reporter` pada objek reporter
 

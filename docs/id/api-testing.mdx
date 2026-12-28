@@ -41,12 +41,11 @@ gagal jika respons API tidak lagi sesuai dengan skema tersebut.
 
 ## Lokasi eksekusi API
 
-Jalur seperti `/api/users` diarahkan ke `app.url` milik target, menggunakan
-port yang dipilih untuk eksekusi jika URL menetapkan port `0`. Jadi satu file
-dapat dijalankan terhadap `app.command` yang dimulai oleh konfigurasi maupun
-terhadap preview yang sudah di-deploy. Garis miring di awal berarti jalur
-dimulai dari origin. Jika `app.url` memiliki jalur, misalnya `/shop`, tulis
-``request.get(`${app.baseUrl}/api/users`)``.
+Jalur seperti `/api/users` mengacu pada URL aplikasi, yaitu `app.url` milik engine
+atau URL dari `app: { service }`. Dengan begitu, satu file dapat menguji aplikasi
+yang dijalankan service [`server()`](/reference/config#server) maupun pratinjau yang
+sudah di-deploy. Awalan `/` mengacu pada origin. Jika `app.url` memuat jalur seperti
+`/shop`, tulis ``request.get(`${app.baseUrl}/api/users`)``.
 
 Jika API mengubah state setelah merespons, gunakan
 [`expect.poll`](/reference/expect#polling-a-value) untuk membaca ulang sampai
@@ -126,17 +125,29 @@ pun:
 import type { E2EConfig } from 'e2e';
 import { defineEngine } from 'e2e/engine';
 
-const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' });
+const empty = defineEngine({
+  name: 'empty',
+  version: '1.0.0',
+  platform: 'none',
+  appIdentity: () => 'empty',
+  async start() {
+    return {
+      async launch() {
+        return { baseUrl: 'http://localhost:3000', async dispose() {} };
+      },
+      async dispose() {},
+    };
+  },
+});
 
 export default {
-  targets: [{ name: 'api', engine: empty, app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'api', engine: empty }],
 } satisfies E2EConfig;
 ```
 
-`app.url` dan [`app.command`](/reference/config#command) bekerja seperti pada
-target lainnya: e2e memulai perintah, menunggu URL siap, dan menyelesaikan
-jalur `request` terhadap URL tersebut. Tanpa `app.url`, teruskan URL absolut ke
-`request`.
+`baseUrl` pada handle menjadi acuan jalur relatif `request`. Gunakan service
+[`server()`](/reference/config#server) agar e2e mengelola proses API. Tanpa
+`baseUrl`, teruskan URL absolut ke `request`.
 
 Target ini tidak memiliki layar, sehingga `app.open()` dan `screen` gagal.
 
