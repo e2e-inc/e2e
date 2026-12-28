@@ -136,7 +136,7 @@ describe('explainModuleError', () => {
       writeFileSync(path.join(dir, 'pnpm-lock.yaml'), '');
       const explained = explainModuleError(missingExport('@e2e-dev/web', specifier, exportName), importer);
       expect(explained.slice(explained.indexOf('; ') + 2)).toBe(
-        `@e2e-dev/web 0.17.2 does not match e2e ${version}; update them together: pnpm exec e2e upgrade ${version} updates the @e2e-dev/* packages listed next to e2e in package.json`,
+        `@e2e-dev/web 0.17.2 does not match e2e ${version}; update them together: in the folder whose package.json lists both versions, run pnpm exec e2e upgrade ${version}; if a catalog or another package.json sets one, edit it there`,
       );
     });
 
@@ -147,7 +147,7 @@ describe('explainModuleError', () => {
       writeFileSync(path.join(dir, 'bun.lock'), '');
       writeFileSync(path.join(app, 'package.json'), '{}');
       const cause = missingExport('@e2e-dev/web', '@e2e-dev/core/engine', 'obj');
-      expect(explainModuleError(cause, path.join(app, 'tests', 'cart.e2e.ts'))).toContain(`update them together: bunx e2e upgrade ${version} updates`);
+      expect(explainModuleError(cause, path.join(app, 'tests', 'cart.e2e.ts'))).toContain(`, run bunx e2e upgrade ${version};`);
     });
 
     it('keeps the typo hint for a project file whose package name starts with @e2e-dev/', () => {

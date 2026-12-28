@@ -134,7 +134,7 @@ function versionMismatchHint(specifier: string, cause: unknown, importer: string
   const installed = owner.version === undefined ? owner.name : `${owner.name} ${owner.version}`;
   const project = nearestManifest(path.dirname(importer))?.dir ?? path.dirname(importer);
   const upgrade = execCommand(detectWorkspacePackageManager(project).manager, `e2e upgrade ${E2E_VERSION}`);
-  return `${installed} does not match e2e ${E2E_VERSION}; update them together: ${upgrade} updates the ${SCOPE}* packages listed next to e2e in package.json`;
+  return `${installed} does not match e2e ${E2E_VERSION}; update them together: in the folder whose package.json lists both versions, run ${upgrade}; if a catalog or another package.json sets one, edit it there`;
 }
 
 function isE2EPackage(name: string): boolean {
