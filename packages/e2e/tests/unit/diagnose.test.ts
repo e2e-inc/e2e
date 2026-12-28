@@ -132,11 +132,11 @@ describe('explainModuleError', () => {
       ['e2e/agent', 'createAgent'],
       ['@e2e-dev/mobile', 'mobile'],
     ])('tells an @e2e-dev/* package importing %s %s to match the installed e2e', (specifier, exportName) => {
-      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { 'e2e': '*' } }));
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { 'e2e': '*', '@e2e-dev/web': '^0.17.2' } }));
       writeFileSync(path.join(dir, 'pnpm-lock.yaml'), '');
       const explained = explainModuleError(missingExport('@e2e-dev/web', specifier, exportName), importer);
       expect(explained.slice(explained.indexOf('; ') + 2)).toBe(
-        `@e2e-dev/web 0.17.2 does not match e2e ${version}; update every @e2e-dev/* package to match: pnpm exec e2e upgrade ${version}`,
+        `@e2e-dev/web 0.17.2 does not match e2e ${version}; in ${dir}, run pnpm exec e2e upgrade ${version} to update every @e2e-dev/* package to match`,
       );
     });
 
@@ -147,15 +147,29 @@ describe('explainModuleError', () => {
       writeFileSync(path.join(app, 'package.json'), JSON.stringify({ devDependencies: { '@e2e-dev/web': '^0.17.2' } }));
       const explained = explainModuleError(missingExport('@e2e-dev/web', '@e2e-dev/core/engine', 'obj'), path.join(app, 'e2e.config.ts'));
       expect(explained).toContain(
-        `@e2e-dev/web 0.17.2 does not match e2e ${version}; update @e2e-dev/web in ${path.join(app, 'package.json')} to the release made for that e2e`,
+        `@e2e-dev/web 0.17.2 does not match e2e ${version}; update @e2e-dev/web in ${path.join(app, 'package.json')} to its newest release that accepts this e2e`,
       );
       expect(explained).not.toContain('e2e upgrade');
+
+      const fromRoot = explainModuleError(missingExport('@e2e-dev/web', '@e2e-dev/core/engine', 'obj'), importer);
+      expect(fromRoot).toContain(`does not match e2e ${version}; update @e2e-dev/web to its newest release that accepts this e2e`);
+      expect(fromRoot).not.toContain('e2e upgrade');
     });
 
-    it('leaves a third-party package and an unrelated module without that advice', () => {
-      expect(explainModuleError(missingExport('@testingbot/e2e', 'e2e/engine', 'obj'), importer)).not.toContain('upgrade');
-      expect(explainModuleError(missingExport('@e2e-dev/web', 'ws', 'nope'), importer)).not.toContain('upgrade');
-      expect(explainModuleError(missingExport('@e2e-dev/web', './links.js', 'nope'), importer)).not.toContain('upgrade');
+    it('keeps the typo hint in a project whose own name starts with @e2e-dev/', () => {
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@e2e-dev/testbed', devDependencies: { 'e2e': '*' } }));
+      const cause = new SyntaxError("The requested module 'e2e' does not provide an export named 'expct'");
+      cause.stack = `${pathToFileURL(importer).href}:1\nimport { expct } from 'e2e';\n         ^\nSyntaxError: ${cause.message}`;
+      expect(explainModuleError(cause, importer)).toBe(`${cause.message} (${importer}:1); did you mean "expect"?`);
+    });
+
+    it.each([
+      ['@testingbot/e2e', 'e2e/engine'],
+      ['@e2e-dev/web', 'ws'],
+      ['@e2e-dev/web', './links.js'],
+    ])('keeps the plain error when %s imports a missing name from %s', (name, specifier) => {
+      const cause = missingExport(name, specifier, 'nope');
+      expect(explainModuleError(cause, importer)).toBe(`${cause.message} (${fileURLToPath(/^(.+?):12\n/.exec(cause.stack!)![1]!)}:12)`);
     });
   });
 
