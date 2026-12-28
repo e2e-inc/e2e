@@ -329,6 +329,14 @@ export class Session {
     });
   }
 
+  isDetached(): boolean {
+    return this.detached;
+  }
+
+  onConnectionClose(handler: () => void): () => void {
+    return this.connection.onClose(handler);
+  }
+
   onDetach(handler: () => void): () => void {
     if (this.detached || this.connection.isClosed()) {
       handler();
