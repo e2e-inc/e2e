@@ -1,6 +1,6 @@
 ---
 name: bug-bash
-description: Run a local, time- or count-boxed bug bash on e2e-inc/e2e with parallel agents, admit only findings that a re-run repro confirms against built packages, and export a local findings report. Use only when a human explicitly invokes $bug-bash or asks to run this workflow; editing or describing the skill does not start it.
+description: Run a local, time- or count-boxed bug bash on the e2e engines and the pinned e2e-browser Firefox and WebKit builds with parallel agents, admit only findings that a re-run repro confirms, attribute each one to e2e or e2e-browser, and export a local findings report. Use only when a human explicitly invokes $bug-bash or asks to run this workflow; editing or describing the skill does not start it.
 disable-model-invocation: true
 metadata:
   internal: true
@@ -8,12 +8,14 @@ metadata:
 
 # Bug bash
 
-Find as many real, user-hittable bugs as the budget allows, with a reproduction for each one. This version is **local only**: it writes a report under the run directory and never files issues, opens PRs, or posts anywhere. Hand the report to the human.
+Find as many real, user-hittable engine bugs as the budget allows, with a reproduction for each one. The main targets are the engines (`@e2e-dev/web`, `@e2e-dev/electron`, `@e2e-dev/mobile`, and the others) and the [`e2e-browser`](https://github.com/e2e-inc/e2e-browser) Firefox and WebKit CDP builds that `packages/web/browsers.json` pins. Every finding names the repository that owns the defect: `e2e` or `e2e-browser`.
+
+This version is **local only**: it writes a report under the run directory and never files issues, opens PRs, or posts anywhere. Hand the report to the human.
 
 ## 1. Budget and scope
 
-- Default: stop at **50 verified findings or 1 hour**, whichever comes first, with **6 workers** on the default areas below. Explicit conditions replace both defaults. Limits apply to all workers combined.
-- `$bug-bash 20 findings` -> `--count 20`. `$bug-bash web and dom for 20m or 10 findings` -> `--scope web,dom --duration 20m --count 10 --workers 2`.
+- Default: stop at **50 verified findings or 1 hour**, whichever comes first, with **8 workers** on the default areas below. Explicit conditions replace both defaults. Limits apply to all workers combined.
+- `$bug-bash 20 findings` -> `--count 20`. `$bug-bash input and network for 20m` -> `--scope input,network --duration 20m --workers 2`.
 - Other measurable conditions go to `--until "<text>"`. The coordinator judges that text after each admission and stops with `finish --reason`.
 - On resume, reuse the same run directory, check `status` and `pending`, and keep the original deadline.
 
@@ -24,29 +26,36 @@ Run from the repository root on a clean, committed checkout (`accept` rejects fi
 ```sh
 pnpm install --frozen-lockfile && pnpm build
 ledger=.dev/skills/bug-bash/scripts/ledger.mjs
-run=$(node "$ledger" start --count 50 --duration 1h --workers 6)
-node "$ledger" status "$run"
+run=$(node "$ledger" start --count 50 --duration 1h --workers 8)
+node "$ledger" status "$run"     # prints the pinned e2e-browser versions as "browsers"
+git clone --quiet --depth 1 --branch <pinned version> https://github.com/e2e-inc/e2e-browser "$run/e2e-browser-<pinned version>"
 ```
 
-Start the clock immediately before exploration. Workers must not run `pnpm build`, `pnpm install`, or anything that writes outside `$run`: they share one checkout.
+- The read-only `e2e-browser` checkout is where workers find the source of a browser defect. `accept` checks e2e-browser sources against it.
+- Check what this machine can run before you assign areas: the installed browsers under `E2E_BROWSERS_PATH` (default `~/Library/Caches/e2e/browsers` on macOS, `~/.cache/e2e/browsers` on Linux), a booted iOS Simulator or Android emulator for `mobile`, and `apps/electron-testbed` for `electron`. A web run downloads a missing pinned browser by itself; run one small web test per browser before the clock starts so that no worker spends budget on the download.
+- Start the clock immediately before exploration. Workers must not run `pnpm build`, `pnpm install`, or anything that writes outside `$run`: they share one checkout.
 
 ## 3. Split the work
 
-Give each worker one area. The default areas run with no model, device, or cloud account. Add an opt-in area only when the human asks for it and the machine has what it needs; otherwise list it as not covered. Merge areas when there are fewer workers.
+Split web by feature, not by browser: every web worker runs each scenario on **Chromium, Firefox, and WebKit** and compares them. Chromium serves real CDP and is the reference; a scenario that passes on Chromium and fails on Firefox or WebKit is a lead for e2e-browser or for a browser-specific branch in `packages/web`.
 
-| Area slug | Owns | How to reach it without a model |
+| Area slug | Owns | e2e-browser side |
 |---|---|---|
-| `core` | `packages/core`: runner, scheduling, retries, events, timeouts, cache, engine contract | Call built `@e2e-dev/core/engine` helpers; drive `launch` with an engine from `defineEngine` |
-| `cli` | `packages/e2e/src/cli`, config loading, `e2e init` scaffolds, flags, exit codes | Run the built CLI on fixture projects in the repro directory |
-| `report` | `packages/e2e` reporters, `packages/html-reporter`, `packages/otel`, ai-trace, and `packages/e2e/schema` against what the code emits | Use a mocked engine that returns screenshot and video files, and a fake model that returns canned responses, so attachments and trace spans are written |
-| `agent` | built-in agent loop and policy in `packages/core/src/agent` and `packages/e2e`, `packages/acp`, `packages/decision` | Fake AI SDK models and `packages/acp/tests/fixtures/scripted-agent.ts` |
-| `dom` | `packages/dom`: in-page reading, locators, visibility, paint | Local headless Chromium against fixture pages; compare with Playwright |
-| `web` | `packages/web` (Chromium, Firefox, WebKit) | The built CLI with the web engine against a localhost fixture server |
-| `mobile` (opt-in) | `packages/mobile`, `packages/mobile-experimental`, `packages/eas` | Needs a booted simulator or emulator |
-| `desktop` (opt-in) | `packages/desktop`, `packages/electron` | Needs the native addon and a desktop session |
-| `cloud` (opt-in) | `packages/browserstack`, `packages/testmu`, `packages/e2b`, `packages/argent-cloud`, `packages/kernel`, `packages/notte`, `packages/limrun`, `packages/revyl`, `packages/browser-run`, `packages/lightpanda`, `packages/moli`, `packages/smol`, `packages/github` | Needs accounts, binaries, or network; never use real keys without the human's consent |
+| `input` | keyboard, mouse, wheel, touch, drag, `fill`, `select`, uploads, focus (`packages/web/src/chromium/cdp/`) | Firefox `engines/firefox/E2EInput.sys.mjs`, WebKit `engines/webkit/Input.m`, `engines/cdp` |
+| `navigation` | `goto`, reload, history, frames and cross-origin frames, popups and tabs, dialogs, `beforeunload`, workers | Firefox `E2EChild`/`E2EDocument`, WebKit `Events.m`/`Host.m`, `engines/cdp` |
+| `network` | routes, request tracking, cookies, storage state, downloads, WebSockets, `app.headers`, offline | Firefox `E2ENetwork`/`E2EStorage`/`E2EDownloads`/`E2EWebSockets`, WebKit `Network.m`/`Downloads.m` |
+| `reading` | `packages/dom` in-page reading on each engine: locators, visibility, roles and names, shadow DOM, password masking, assertions | `engines/cdp/injected-*.ts`, Firefox `E2ESnapshot`, WebKit `Inspector.js`/`Mask.js` |
+| `rendering` | screenshots, masks, viewport, device scale, emulation (locale, time zone, color scheme, reduced motion, media), video, clock, permissions | Firefox `E2EEmulation`, WebKit `Emulation.mm`, `engines/cdp` screencast |
+| `lifecycle` | launch, close, crash and disconnect recovery, leaked processes, many workers at once, `storage.clear()` between tests, timeouts and cancellation through the engine host, install and SHA-256 verification, `e2e doctor` | `engines/cdp` launcher and native host |
+| `electron` | `packages/electron` with `apps/electron-testbed` | none |
+| `mobile` | `packages/mobile` and `packages/mobile-experimental` on the booted simulator or emulator, one worker per device | none |
+| `desktop` (opt-in) | `packages/desktop` with `apps/desktop-testbed`; needs the native addon and accessibility permission | none |
+| `remote` (opt-in) | `lightpanda`, `browser-run`, `kernel`, `notte`, `browserstack`, `testmu`, `e2b`, `limrun`, `revyl`, `argent-cloud`, `eas`, `moli`, `smol`; needs binaries, accounts, or network | none |
+| `framework` (opt-in) | `packages/core`, the CLI, reporters, and the agent loop, outside any engine | none |
 
-Fill in `<run>`, `<area>`, `<owns>`, `<how>`, and `<deadline>` in [references/worker-prompt.md](references/worker-prompt.md). **Launch the workers in the background** (subagents that return immediately), so that you can verify while they work. If the harness has only blocking subagents, launch them all in one batch, verify after they return, and say so in the report. Workers never spawn subagents, edit tracked files, call cloud services, use real LLM API keys, or file issues.
+Drop an area the machine cannot run and list it as not covered. Add an opt-in area only when the human asks for it; never use real keys or paid accounts without the human's consent.
+
+Fill in `<run>`, `<area>`, `<owns>`, `<browser side>`, `<version>`, and `<deadline>` in [references/worker-prompt.md](references/worker-prompt.md). **Launch the workers in the background** (subagents that return immediately), so that you can verify while they work. If the harness has only blocking subagents, launch them all in one batch, verify after they return, and say so in the report. Workers never spawn subagents, edit tracked files, call cloud services, use real LLM API keys, or file issues.
 
 ## 4. Verify and admit as candidates arrive
 
@@ -56,28 +65,30 @@ Workers append candidates to `$run/workers/<area>.jsonl`. Repeat until a limit f
 node "$ledger" pending "$run"
 ```
 
-`pending` prints each candidate not yet reviewed, with a `ref` such as `cli:3`, and the current `stop` value. For each candidate:
+`pending` prints each candidate not yet reviewed, with a `ref` such as `input:3`, and the current `stop` value. For each candidate:
 
-1. Re-run the `repro` command from the repository root. It must still show the `actual` behavior.
-2. Read the cited `source` line and the owning docs or tests. Reject intended behavior, behavior that matches Playwright or the docs, documented limits, missing optional dependencies, sandbox or network failures, and code-only speculation.
-3. Check it against the accepted findings, and set the severity yourself: 1 (cosmetic) to 5 (data loss, wrong pass/fail result, security invariant broken).
-4. Admit it, or reject it with the reason:
+1. Re-run the `repro` command from the repository root. It must still show the `actual` behavior on the engines it lists. For a browser difference, it must also show the Chromium control behaving as expected.
+2. Check the owner. `e2e-browser` needs evidence below `packages/web`: a raw CDP exchange against the `e2e-browser-cdp` executable that differs from Chromium's, or a cited line in the e2e-browser checkout that causes it. Otherwise the owner is `e2e`, including browser-specific branches in `packages/web` that handle Firefox or WebKit wrongly.
+3. Read the cited `source` line and the owning docs or tests. Reject intended behavior, behavior that matches Playwright or the docs, documented limits (for example the WebKit time zone note in `docs/reference/web.mdx`), planted bugs in benchmark or testbed apps, missing optional dependencies, sandbox or network failures, and code-only speculation.
+4. Check it against the accepted findings. Set the severity yourself: 1 (cosmetic) to 5 (data loss, wrong pass/fail result, security invariant broken).
+5. Admit it, or reject it with the reason:
 
 ```sh
 node "$ledger" accept "$run" "$run/reviewed.jsonl"
-node "$ledger" reject "$run" --ref cli:3 --ref web:1 --reason "matches Playwright keyboard behavior"
+node "$ledger" reject "$run" --ref input:3 --ref network:1 --reason "matches Playwright keyboard behavior"
 ```
 
 `reviewed.jsonl` holds the confirmed rows, one line of English JSON each, with the `ref` kept:
 
 ```json
-{"ref":"cli:1","area":"cli","title":"exit 0 when the config file fails to import","severity":4,"proof":"CLI","steps":"Point e2e run at a config that throws on import.","expected":"Exit non-zero and name the config file.","actual":"Prints the stack and exits 0.","source":"packages/e2e/src/cli/run.ts:120","repro":"node .t3-tmp/bug-bash-20261228-abc/repro/cli/bad-config.mjs","evidence":"exit status 0, stderr: SyntaxError ..."}
+{"ref":"input:1","area":"input","repo":"e2e-browser","engine":"web-webkit","title":"drop the second click of a dblclick on WebKit","severity":4,"proof":"Test","steps":"Double-click a button that counts dblclick events.","expected":"One dblclick event, as on Chromium.","actual":"Zero dblclick events on WebKit; Chromium and Firefox report one.","source":"engines/webkit/Input.m:212","repro":"node .t3-tmp/bug-bash-20261228-abc/repro/input/dblclick.mjs","evidence":"chromium=1 firefox=1 webkit=0; raw CDP Input.dispatchMouseEvent clickCount=2 also gives 0"}
 ```
 
-- `proof`: `Test` (a script or vitest run against built `dist/`) or `CLI` (the built `e2e` binary).
-- `source`: a tracked `file:line` where the defect lives.
+- `repo`: `e2e` (source is a tracked file in this repository) or `e2e-browser` (source is a tracked file in `$run/e2e-browser-<version>`).
+- `engine`: the engines that show the bug, comma-separated: `web-chromium`, `web-firefox`, `web-webkit`, `electron`, `mobile-ios`, `mobile-android`, `desktop`, or a remote engine name.
+- `proof`: `Test` (a script against built `dist/` or raw CDP) or `CLI` (the built `e2e` binary).
 
-The ledger rejects missing fields, untracked sources, bad lines, private paths, and credentials. It records a repeated title within an area as a duplicate. When no candidate is pending, wait for a worker to report or finish, never past the deadline. After each admission, check `stop`. When a limit fires, stop the workers and admit nothing more.
+The ledger rejects missing fields, untracked sources, bad lines, an e2e-browser checkout at the wrong tag, private paths, and credentials. It records a repeated title within a repository and area as a duplicate. When no candidate is pending, wait for a worker to report or finish, never past the deadline. After each admission, check `stop`. When a limit fires, stop the workers and admit nothing more.
 
 ## 5. Finish
 
@@ -86,4 +97,4 @@ node "$ledger" finish "$run"                     # after a limit fires
 node "$ledger" finish "$run" --reason "<why>"    # custom condition or early stop
 ```
 
-This freezes the register and writes `findings.md` (accepted findings, then rejected candidates with reasons, then unreviewed ones), `findings.csv`, and `findings.jsonl` in `$run`. Report the revision, the areas covered and not covered, the stop reason, the accepted and rejected counts, a severity-sorted list of titles, and the path of `findings.md`. Leave the run directory in place.
+This freezes the register and writes `findings.md` (accepted findings, then rejected candidates with reasons, then unreviewed ones), `findings.csv`, and `findings.jsonl` in `$run`. Report the e2e revision and the e2e-browser version, the areas and engines covered and not covered, the stop reason, the accepted counts per repository, the rejected count, a severity-sorted list of titles, and the path of `findings.md`. Leave the run directory in place.

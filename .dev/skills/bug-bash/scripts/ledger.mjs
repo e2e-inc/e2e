@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
-const fields = ['area', 'title', 'severity', 'proof', 'steps', 'expected', 'actual', 'source', 'repro', 'evidence'];
+const fields = ['area', 'repo', 'engine', 'title', 'severity', 'proof', 'steps', 'expected', 'actual', 'source', 'repro', 'evidence'];
+const host = `${process.platform}-${process.arch}`;
 const usage = `Usage: node .dev/skills/bug-bash/scripts/ledger.mjs <command>
   start [--count N] [--duration 45s|30m|1h] [--until TEXT] [--workers N] [--scope NAME]
   status RUN
@@ -58,7 +59,12 @@ function seconds(value) {
   return positive(match[1]) * { s: 1, m: 60, h: 3600 }[match[2]];
 }
 
-function start({ count, duration, until, workers = '6', scope = 'core,cli,report,agent,dom,web' }) {
+function pinnedBrowsers() {
+  const pins = JSON.parse(readFileSync('packages/web/browsers.json', 'utf8'));
+  return Object.fromEntries(['firefox', 'webkit'].map((name) => [name, pins[name]?.[host]?.version ?? null]));
+}
+
+function start({ count, duration, until, workers = '8', scope = 'input,navigation,network,reading,rendering,lifecycle,electron,mobile' }) {
   check(existsSync('packages/e2e/package.json'), 'Run from the e2e-inc/e2e repository root');
   check(until === undefined || until.trim(), 'Describe the stop condition');
   if (count === undefined && duration === undefined && until === undefined) {
@@ -68,6 +74,7 @@ function start({ count, duration, until, workers = '6', scope = 'core,cli,report
   const started = Date.now() / 1000;
   const state = {
     revision: git('rev-parse', 'HEAD'),
+    browsers: pinnedBrowsers(),
     scope,
     workers: positive(workers),
     count: count === undefined ? null : positive(count),
@@ -119,7 +126,27 @@ function pending(run, state) {
   return candidates(run).filter((row) => !Object.hasOwn(state.reviewed, row.ref));
 }
 
-function review(row, tracked) {
+function sourceIn(dir, file, line) {
+  const tracked = new Set(git('-C', dir, 'ls-files', '-z').split('\0'));
+  check(tracked.has(file) && realpathSync(join(dir, file)).startsWith(realpathSync(dir) + sep), `Use a file tracked in ${basename(dir)} and a line number`);
+  const content = readFileSync(join(dir, file), 'utf8');
+  const lineCount = content.split(/\r\n?|\n/u).length - Number(/[\r\n]$/u.test(content));
+  check(Number(line) > 0 && Number(line) <= lineCount, 'Bad source line');
+}
+
+function browserCheckout(run, state, engines) {
+  const browsers = ['firefox', 'webkit'].filter((name) => engines.includes(`web-${name}`));
+  check(browsers.length > 0, 'An e2e-browser finding must reproduce on web-firefox or web-webkit');
+  const versions = new Set(browsers.map((name) => state.browsers?.[name]));
+  check(versions.size === 1 && !versions.has(null) && !versions.has(undefined), 'Firefox and WebKit pins differ or are missing: split the finding by browser');
+  const [version] = versions;
+  const dir = join(run, `e2e-browser-${version}`);
+  check(existsSync(dir), `Check out e2e-inc/e2e-browser at ${version} into ${dir}`);
+  check(git('-C', dir, 'describe', '--tags', '--exact-match', 'HEAD') === version, `${dir} is not at tag ${version}`);
+  return dir;
+}
+
+function review(row, run, state) {
   const item = {};
   for (const field of fields) {
     if (field === 'severity') continue;
@@ -131,15 +158,12 @@ function review(row, tracked) {
   check(/^(test|cli)$/iu.test(item.proof), 'Require a reproduced Test or CLI observation');
   item.proof = item.proof.toLowerCase() === 'cli' ? 'CLI' : 'Test';
   check(/^[^\r\n]{1,200}$/u.test(item.title), 'Use a concise single-line title');
-  check(/^[a-z][a-z0-9-]*$/u.test(item.area), 'Use a lowercase area slug such as core or web');
+  check(/^[a-z][a-z0-9-]*$/u.test(item.area), 'Use a lowercase area slug such as input or network');
+  check(item.repo === 'e2e' || item.repo === 'e2e-browser', 'Use repo e2e or e2e-browser');
+  check(/^[a-z0-9-]+(,[a-z0-9-]+)*$/u.test(item.engine), 'List engines as comma-separated slugs such as web-firefox,web-webkit');
   const source = /^(.+):(\d+)$/u.exec(item.source);
-  check(
-    source && tracked.has(source[1]) && realpathSync(source[1]).startsWith(process.cwd() + sep),
-    'Use a tracked repository file and line number',
-  );
-  const content = readFileSync(source[1], 'utf8');
-  const lineCount = content.split(/\r\n?|\n/u).length - Number(/[\r\n]$/u.test(content));
-  check(Number(source[2]) > 0 && Number(source[2]) <= lineCount, 'Bad source line');
+  check(source, 'Use file:line for source');
+  sourceIn(item.repo === 'e2e' ? process.cwd() : browserCheckout(run, state, item.engine.split(',')), source[1], source[2]);
   const privateText = /\/Users\/|\/home\/[^/\s]+\/|bearer\s+[\w.-]{12,}|-----BEGIN .*PRIVATE KEY|\beyJ[\w-]{15,}\.|\bsk-[\w-]{20,}/imu;
   check(!Object.values(item).some((value) => privateText.test(String(value))), 'Remove private paths or credentials before accepting');
   if (row.ref !== undefined) {
@@ -150,16 +174,15 @@ function review(row, tracked) {
 }
 
 function titleKey(item) {
-  return `${item.area}:${item.title.toLowerCase().replace(/\s+/gu, ' ')}`;
+  return `${item.repo}:${item.area}:${item.title.toLowerCase().replace(/\s+/gu, ' ')}`;
 }
 
 function accept(run, state, input) {
   check(!state.stopped, 'The register is frozen');
   check(git('rev-parse', 'HEAD') === state.revision, 'Checkout changed during discovery');
-  const tracked = new Set(git('ls-files', '-z').split('\0'));
   const known = new Set(candidates(run).map((row) => row.ref));
   const titles = new Map(state.findings.map((item) => [titleKey(item), item.id]));
-  const items = readJsonLines(input).map((row) => review(row, tracked));
+  const items = readJsonLines(input).map((row) => review(row, run, state));
   for (const item of items) {
     check(item.ref === undefined || known.has(item.ref), `Unknown ref ${item.ref}`);
     check(item.ref === undefined || !Object.hasOwn(state.reviewed, item.ref), `Already reviewed ${item.ref}`);
@@ -207,11 +230,11 @@ function exportResults(run, state) {
   const summary = [
     `# Bug bash: ${state.scope}`,
     '',
-    `${rows.length} findings · ${rejected.length} rejected · ${unreviewed.length} unreviewed · stopped by ${state.stopped} · ${minutes} min · \`${state.revision}\``,
+    `${rows.length} findings (${rows.filter((row) => row.repo === 'e2e').length} e2e, ${rows.filter((row) => row.repo === 'e2e-browser').length} e2e-browser) · ${rejected.length} rejected · ${unreviewed.length} unreviewed · stopped by ${state.stopped} · ${minutes} min · e2e \`${state.revision}\` · e2e-browser firefox ${state.browsers?.firefox ?? 'unpinned'}, webkit ${state.browsers?.webkit ?? 'unpinned'}`,
     '',
   ];
   for (const row of rows.toSorted((a, b) => b.severity - a.severity || a.id.localeCompare(b.id))) {
-    summary.push(`## ${row.id} · ${row.area} · ${row.title}`, '', `${row.severity}/5 · ${row.proof} · \`${row.source}\``, '');
+    summary.push(`## ${row.id} · ${row.repo} · ${row.area} · ${row.title}`, '', `${row.severity}/5 · ${row.proof} · ${row.engine} · \`${row.source}\``, '');
     for (const label of ['Steps', 'Expected', 'Actual', 'Repro', 'Evidence']) {
       summary.push(`**${label}:** ${row[label.toLowerCase()]}`, '');
     }
