@@ -221,8 +221,12 @@ export interface CacheTally {
 
 type UnsavedKind = 'notSaved' | 'partial';
 
-const UNSAVED_KIND: Readonly<Partial<Record<CacheWrite, UnsavedKind>>> = {
+export type UnsavedCause = CacheWrite | NonNullable<StepCacheRecord['notRecorded']>;
+
+const UNSAVED_KIND: Readonly<Partial<Record<UnsavedCause, UnsavedKind>>> = {
+  'param-collision': 'notSaved',
   unconfirmed: 'notSaved',
+  evicted: 'notSaved',
   'no-change': 'notSaved',
   'not-written': 'notSaved',
   gap: 'partial',
@@ -232,15 +236,16 @@ const UNSAVED_KIND: Readonly<Partial<Record<CacheWrite, UnsavedKind>>> = {
 export interface UnsavedStep {
   readonly step: StepRecord;
   readonly cache: StepCacheRecord;
-  readonly write: CacheWrite;
+  readonly cause: UnsavedCause;
   readonly kind: UnsavedKind;
 }
 
 export function unsavedSteps(steps: readonly StepRecord[]): UnsavedStep[] {
   return steps.flatMap((step) => {
     const { cache } = step;
-    const kind = cache?.write === undefined ? undefined : UNSAVED_KIND[cache.write];
-    return cache?.write === undefined || kind === undefined ? [] : [{ step, cache, write: cache.write, kind }];
+    const cause = cache?.notRecorded ?? cache?.write;
+    const kind = cause === undefined || step.status !== 'passed' ? undefined : UNSAVED_KIND[cause];
+    return cache === undefined || cause === undefined || kind === undefined ? [] : [{ step, cache, cause, kind }];
   });
 }
 

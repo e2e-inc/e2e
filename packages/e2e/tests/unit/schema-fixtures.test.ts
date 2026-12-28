@@ -49,6 +49,7 @@ describe.each(schemas)('%s schema', (name) => {
         expect.objectContaining({ instancePath: '/run/results/0/skip/otherShard', keyword: 'const' }),
         expect.objectContaining({ keyword: 'minimum', instancePath: expect.stringMatching(/\/steps\/\d+\/parent$/) }),
         expect.objectContaining({ instancePath: '/run/results/0/attempts/0/steps/1/cache/derived', keyword: 'enum', params: { allowedValues: ['pixels', 'whole-node', 'minted-token', 'date'] } }),
+        expect.objectContaining({ instancePath: '/run/results/0/attempts/0/steps/1/cache/write', keyword: 'enum', params: { allowedValues: ['saved', 'kept', 'unconfirmed', 'evicted', 'no-change', 'not-written', 'gap', 'truncated'] } }),
       ],
       'doctor-v1': [
         expect.objectContaining({ instancePath: '/checks/0/status', keyword: 'enum' }),

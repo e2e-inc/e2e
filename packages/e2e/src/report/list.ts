@@ -986,7 +986,7 @@ export class ListReporter {
     const { pc } = this;
     const rows = this.unsaved.slice(0, SHOWN_UNSAVED).map((line) => padTitle(pc, '') + line);
     const rest = this.unsaved.length - rows.length;
-    if (rest > 0) rows.push(padTitle(pc, '') + pc.dim(`+${rest} more (the report has each step's cache.write)`));
+    if (rest > 0) rows.push(padTitle(pc, '') + pc.dim(`+${rest} more (the report has each step's cache.write and cache.notRecorded)`));
     return rows;
   }
 

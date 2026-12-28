@@ -24,7 +24,7 @@ import type { ConfiguredModel, ListedStep, ReplayNotice, ShownEvent, StepOutcome
 const MAX_STEP_LABEL_COLUMNS = 72;
 const MAX_RECORDED_MODEL_COLUMNS = 120;
 const MAX_UNSAVED_LABEL_COLUMNS = 40;
-const MAX_UNSAVED_REASON_COLUMNS = 100;
+const MAX_UNSAVED_REASON_COLUMNS = 160;
 const MIN_STEP_LABEL_COLUMNS = 24;
 const LABEL_CHROME = 3;
 const F_MODEL = '•';
@@ -185,9 +185,9 @@ export function replayLine(pc: Colors, notice: ReplayNotice): string {
   return `${pc.dim(notice.api)} ${quotedLabel(notice.label)} ${pc.dim(`replayed · recorded with ${fitColumns(collapseText(label), MAX_RECORDED_MODEL_COLUMNS)}`)}`;
 }
 
-export function unsavedLine(pc: Colors, { step, cache, write }: UnsavedStep): string {
+export function unsavedLine(pc: Colors, { step, cache, cause }: UnsavedStep): string {
   const call = `${pc.dim(withActor(step.actor, step.api))} ${quotedLabel(step.label, MAX_UNSAVED_LABEL_COLUMNS)}`;
-  return `${call}  ${pc.dim(fitColumns(collapseText(unsavedText(cache, write)), MAX_UNSAVED_REASON_COLUMNS))}`;
+  return `${call}  ${pc.dim(fitColumns(collapseText(unsavedText(cache, cause)), MAX_UNSAVED_REASON_COLUMNS))}`;
 }
 
 function tokenSplit(event: ShownEvent): string {

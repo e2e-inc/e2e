@@ -2,12 +2,13 @@ import path from 'node:path';
 import { modelLabel } from '@e2e-dev/core/lib/config/agent';
 import { collapseText } from '@e2e-dev/core/lib/internal/text';
 import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
+import { lockNotice } from '@e2e-dev/core/lib/cache/store';
 import type { CacheWrite } from '@e2e-dev/core/lib/cache/context';
 import type { AppLogSource } from '@e2e-dev/core/lib/engine/surface';
 import type { AppLogRecord, StepCacheInfo, StepCacheRecord, StepEvent, StepTurn } from '@e2e-dev/core/lib/run/steps';
 import type { Report1Document, ReportError, ReportResult, ReportSource, ReportStep } from './build.ts';
 import { cell, code, formatDuration, link, MAX_CELL_CHARS, MAX_ID_CHARS, MAX_LABEL_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, plural } from './markdown-text.ts';
-import { ellipsize, repeatSuffix, STATUS_WORD, withActor } from './format.ts';
+import { ellipsize, repeatSuffix, STATUS_WORD, withActor, type UnsavedCause } from './format.ts';
 import { isAppLogArtifact, type AttemptView, type Outcome } from './outcome.ts';
 
 type ReportArtifact = ReportResult['attempts'][number]['artifacts'][number];
@@ -250,9 +251,27 @@ function cacheWriteText(write: CacheWrite, why?: string): string {
   return told === undefined ? outcome : `${outcome}: ${told}`;
 }
 
-export function unsavedText(cache: StepCacheRecord, write: CacheWrite): string {
-  const told = write === 'no-change' && cache.reason !== 'invalid-entry' ? cache.detail : undefined;
-  return cacheWriteText(write, told);
+const PARAM_COLLISION_TEXT = 'nothing recorded: a fresh param overlaps another value or has no safe fill binding';
+
+const NO_CHANGE_TEXT: ReadonlyMap<string, string> = new Map([
+  ['missing-checks', 'the agent returned no valid replay checks'],
+  ['missing-positive-result', 'no replay check names a result that shows after the step'],
+  ['already-showing', 'the replay checks were already true before the step'],
+  ['ambiguous-baseline', 'a replay check could not be read on the screen before the step'],
+  ['unexpected-alert', 'an alert showed that no replay check expects'],
+  ['unexpected-alert on the last observation before settlement', 'an alert showed that no replay check expects'],
+]);
+
+function noChangeReason(cache: StepCacheRecord): string | undefined {
+  const lock = cache.entry === undefined ? undefined : lockNotice(cache.entry);
+  const own = (lock === undefined ? cache.detail : cache.detail?.replace(lock, ''))?.trim();
+  return own ? NO_CHANGE_TEXT.get(own) ?? own : undefined;
+}
+
+export function unsavedText(cache: StepCacheRecord, cause: UnsavedCause): string {
+  if (cause === 'param-collision') return PARAM_COLLISION_TEXT;
+  if (cause === 'no-change') return cacheWriteText(cause, noChangeReason(cache));
+  return cacheWriteText(cause, cause === 'not-written' ? cache.detail : undefined);
 }
 
 const APP_SOURCE_TEXT: Readonly<Record<AppLogSource, string>> = {
@@ -399,7 +418,7 @@ function cacheLine(cache: StepCacheRecord, cacheDir: string | undefined): string
     ...(cache.recordedBy === undefined ? [] : [`recorded with ${code(modelLabel({ provider: cache.recordedBy.provider, id: cache.recordedBy.model }), MAX_DETAIL_CHARS)}`]),
     ...(cache.detail === undefined ? [] : [cell(cache.detail, MAX_DETAIL_CHARS)]),
     ...(cache.write === undefined ? [] : [cacheWriteText(cache.write)]),
-    ...(cache.notRecorded === 'param-collision' ? ['nothing recorded: a fresh param overlaps another value or has no safe fill binding'] : []),
+    ...(cache.notRecorded === 'param-collision' ? [PARAM_COLLISION_TEXT] : []),
   ];
   const entry = cache.entry === undefined || cacheDir === undefined ? '' : ` (${code(`${cacheDir}/*.${cache.entry.slice(0, 16)}.replay.yaml`, MAX_PATH_CHARS)})`;
   return `${parts.join('; ')}${entry}`;

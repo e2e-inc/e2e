@@ -816,44 +816,61 @@ describe('ListReporter', () => {
 
     const cacheRow = (facts: readonly RunEventFact[]) => cacheRows(facts)[0];
 
-    it('counts the steps whose recording was not saved apart from those whose recording never replays in full', () => {
+    it('counts the passing steps that left no recording apart from those whose recording never replays in full', () => {
       const steps = [
         cacheStep('saved', 'saved'),
         cacheStep('unconfirmed', 'unconfirmed'),
         cacheStep('no-change', 'no-change'),
         cacheStep('not-written', 'not-written'),
+        cacheStep('evicted', 'evicted'),
+        { ...cacheStep('evicted by a caught failure', 'evicted'), status: 'failed' },
+        { ...cacheStep('collision', 'saved'), cache: { mode: 'missed', reason: 'no-entry', notRecorded: 'param-collision' } },
         cacheStep('gap', 'gap'),
         cacheStep('truncated', 'truncated'),
-      ];
+      ] as AttemptRecord['steps'];
       expect(cacheRow([
         plan([{ file: 'tests/a.e2e.ts', tests: 1 }]),
         finished(result({ status: 'passed', file: 'tests/a.e2e.ts', attempts: [attempt({ steps })] })),
-      ])).toBe('      Cache  6 missed · 3 not saved · 2 never replay in full');
+      ])).toBe('      Cache  9 missed · 5 not saved · 2 never replay in full');
     });
 
     it('lists each step that was not saved or never replays in full with its reason under the Cache row, ten at most', () => {
       const told = (label: string, cache: Record<string, unknown>) =>
         ({ ...cacheStep(label, 'saved'), label, cache }) as unknown as AttemptRecord['steps'][number];
+      const entry = 'ab'.repeat(32);
+      const lock = 'Found a writer lock .abababababababab.lock. After all writers exit, recover any edits and remove the leftover lock to resume writes.';
+      const noTree = 'Replay needs a complete accessibility tree. The engine truncated it or returned no tree.';
+      const denied = "EACCES: permission denied, open './.e2e/cache/save-it.abababababababab.replay.yaml.0123456789abcdef.tmp'";
       const steps = [
         told('replay it', { mode: 'self-finalized', write: 'kept' }),
-        told('say nothing', { mode: 'missed', reason: 'no-entry', write: 'no-change', detail: 'the agent returned no valid replay checks' }),
+        told('say nothing', { mode: 'missed', reason: 'no-entry', entry, write: 'no-change', detail: `${lock} the agent returned no valid replay checks` }),
         told('fix the edit', { mode: 'missed', reason: 'invalid-entry', write: 'no-change', detail: 'verify[0].check: unknown check' }),
+        told('check a stale result', { mode: 'missed', reason: 'no-entry', write: 'no-change', detail: 'already-showing' }),
+        told('read a long page', { mode: 'missed', reason: 'no-entry', write: 'no-change', detail: noTree }),
         told('save twice', { mode: 'agent-concluded', reason: 'end-mismatch', write: 'unconfirmed', detail: 'at action 2 of 3, tap button "Save"' }),
         told('call my tool', { mode: 'missed', reason: 'no-entry', write: 'gap' }),
-        ...Array.from({ length: 8 }, (_, index) => told(`repeat ${index}`, { mode: 'missed', reason: 'no-entry', write: 'not-written' })),
+        told('name it twice', { mode: 'missed', reason: 'no-entry', notRecorded: 'param-collision', detail: 'a fresh param overlaps another value' }),
+        told('repair it', { mode: 'agent-concluded', reason: 'target-not-found', write: 'evicted', detail: 'at action 1 of 2, tap button "Save"' }),
+        told('save it', { mode: 'missed', reason: 'no-entry', entry, write: 'not-written', detail: denied }),
+        ...Array.from({ length: 3 }, (_, index) => told(`repeat ${index}`, { mode: 'missed', reason: 'no-entry', write: 'not-written' })),
       ];
       const line = (label: string, reason: string) => `             |chromium| tests/a.e2e.ts > suite > case > agent.act "${label}"  ${reason}`;
       expect(cacheRows([
         plan([{ file: 'tests/a.e2e.ts', tests: 1 }]),
         finished(result({ status: 'passed', file: 'tests/a.e2e.ts', attempts: [attempt({ steps })] })),
       ])).toEqual([
-        '      Cache  1 replayed · 1 handed off · 11 missed · 11 not saved · 1 never replays in full',
+        '      Cache  1 replayed · 2 handed off · 10 missed · 11 not saved · 1 never replays in full',
         line('say nothing', 'nothing recorded: the agent returned no valid replay checks'),
-        line('fix the edit', 'nothing recorded: no check proved a fresh outcome'),
+        line('fix the edit', 'nothing recorded: verify[0].check: unknown check'),
+        line('check a stale result', 'nothing recorded: the replay checks were already true before the step'),
+        line('read a long page', `nothing recorded: ${noTree}`),
         line('save twice', 'recording not saved: no check passed after this step'),
         line('call my tool', 'recording stops at a gap: it never replays in full'),
-        ...Array.from({ length: 6 }, (_, index) => line(`repeat ${index}`, 'recording not saved: the cache store did not write it')),
-        "             +2 more (the report has each step's cache.write)",
+        line('name it twice', 'nothing recorded: a fresh param overlaps another value or has no safe fill binding'),
+        line('repair it', 'recording deleted: its replay ended in a failure or a repair, or no check confirmed it'),
+        line('save it', `recording not saved: ${denied}`),
+        line('repeat 0', 'recording not saved: the cache store did not write it'),
+        "             +2 more (the report has each step's cache.write and cache.notRecorded)",
       ]);
     });
 

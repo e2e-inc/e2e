@@ -137,7 +137,8 @@
                   "reason": "gap",
                   "derived": "tool-output",
                   "replayedActions": 0,
-                  "totalActions": 1
+                  "totalActions": 1,
+                  "write": "partial"
                 },
                 "artifacts": []
               }

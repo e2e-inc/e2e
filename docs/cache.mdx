@@ -48,6 +48,10 @@ at a `gap` ([Limits and gaps](#limits-and-gaps)).
 The lines under the row name each step from either count and the reason,
 up to ten.
 
+Both counts appear only in [`read-write`](#modes) runs. A `read-only` run,
+the default in CI, writes no recordings and shows neither, even when it
+reads a `gap` or `truncated` recording.
+
 The decision executor can record a step when one visible text proves the
 result: a status, alert, or log message, a heading, or short text on an
 element with a test ID. Steps that need other evidence run live.
@@ -137,7 +141,7 @@ In the JSON report, `step.cache.write` records what happened to the entry:
 | `kept` | Existing entry left as is, including any file [you edited](#review-and-edit-recordings). |
 | `unconfirmed` | Not saved because the test failed before a later check confirmed the step. |
 | `evicted` | Deleted because the replay failed, needed repair, or wasn't confirmed before a failure. Files you edited are never evicted. |
-| `no-change` | Not saved because the step had no valid replay checks, or they were all true before the step (including steps that only touch a [cross-origin iframe](/reference/web#framelocator)). Such a step runs live on every run. |
+| `no-change` | Not saved because the step had no valid replay checks, or they were all true before the step (including steps that only touch a [cross-origin iframe](/reference/web#framelocator)), or the engine cut off the accessibility tree. Such a step runs live on every run. |
 | `not-written` | Not saved because the cache store rejected it or failed to write it (for example, exceeding the size limit). |
 | `gap` | Saved or kept, but the recording stops at a [gap](#limits-and-gaps), so every run hands the rest of the step to the agent. |
 | `truncated` | Saved or kept, but the recording is [truncated](#limits-and-gaps) and never replays. |
@@ -326,7 +330,8 @@ container whose identifying label exceeds 300 characters or includes a
 secret the run learned after reading the screen.
 
 If the engine cuts off the accessibility tree, e2e skips recording the
-step. The missing part could hide a duplicate target or an error alert.
+step and counts it as `not saved`. The missing part could hide a duplicate
+target or an error alert.
 Check the step's `cache.detail` in the report. Narrow the view, for example
 by filtering a large table, before recording again.
 
