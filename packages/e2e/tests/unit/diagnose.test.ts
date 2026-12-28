@@ -182,6 +182,7 @@ describe('explainModuleError on Bun', () => {
     expect(explainModuleError(engine, importer)).toContain('if an @e2e-dev/* package imports isProviderRecording, its version does not match e2e');
     const runnerEngine = new SyntaxError(`Export named 'obj' not found in module '${entry.replace('index.js', 'engine/index.js')}'.`);
     expect(explainModuleError(runnerEngine, importer)).toContain('if an @e2e-dev/* package imports obj, its version does not match e2e');
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'my-app' }));
     const other = new SyntaxError(`Export named 'nope' not found in module '${path.join(dir, 'lib.ts')}'.`);
     expect(explainModuleError(other, importer)).toBe(other.message);
   });
