@@ -2,11 +2,12 @@ import { diagnosticCall, EngineError, type SemanticNode } from '../engine/surfac
 import { hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import { withAbort } from '../internal/time.ts';
 import { TestError } from '../internal/errors.ts';
+import { collapseText } from '../internal/text.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
 import type { TraceTargetDescriptor } from '../cache/trace.ts';
 import { containerKey, describeTarget, recordingTarget, type Placement } from './actions.ts';
-import { withinParts } from './container-label.ts';
+import { enclosingRow, ownLabel, rowTitle, withinParts } from './container-label.ts';
 import type { StepEvidence } from './derived.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
@@ -41,7 +42,17 @@ const POSITIONAL_CONTAINER_KEY = /^(?:(?:rank|row|line|pos(?:ition)?|no\.?)\s+)?
 const TOTALLED_CONTAINER_KEY =
   /^(?:(?:(?:rank|row|line|pos(?:ition)?|no\.?|item)\s+)?#?(?:\d{1,3}(?:,\d{3})+|\d+)(?:st|nd|rd|th)?\s+of\s+|(?:rank|row|line|pos(?:ition)?|no\.?|item)\s+#?(?:\d{1,3}(?:,\d{3})+|\d+)\s*\/\s*)(?:\d{1,3}(?:,\d{3})+|\d+)[.)]?$/iu;
 
+const BARE_COUNT = /^#?\d/u;
+
 type PastScreen = Pick<SemanticAgentObservation, 'nodes' | 'viewport'>;
+
+function inTotalledRow(id: string, { nodes, parents }: SemanticAgentObservation, parts: readonly string[]): boolean {
+  const row = enclosingRow(id, nodes, parents);
+  if (row === undefined) return false;
+  const label = collapseText(rowTitle(row) ?? ownLabel(row) ?? '');
+  if (!TOTALLED_CONTAINER_KEY.test(label) || !parts.some((part) => collapseText(part) === label)) return false;
+  return row.role !== 'article' || !BARE_COUNT.test(label);
+}
 
 export interface Resolved {
   readonly node: RedactedNode;
@@ -221,7 +232,7 @@ export class ObservationFeed {
       relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
     const rawWithin = placement?.within;
     const parts = rawWithin === undefined ? [] : withinParts(rawWithin);
-    const totalled = parts.some((part) => TOTALLED_CONTAINER_KEY.test(part));
+    const totalled = inTotalledRow(stale.ref.id, previous, parts);
     const within = totalled || parts.some((part) => POSITIONAL_CONTAINER_KEY.test(part)) ? undefined : rawWithin;
     const scopedBase: TraceTargetDescriptor = within === undefined ? base : { ...base, within };
     const wasUniqueScoped =

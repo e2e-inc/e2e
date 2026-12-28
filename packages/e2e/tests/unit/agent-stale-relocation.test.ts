@@ -439,4 +439,79 @@ describe('agent action on a stale node', () => {
       expect(result.performedIds, first).toEqual([result.tappedId]);
     }
   });
+
+  describe('a count that is not a list row number', () => {
+    const buttonName = 'Next';
+    const holder = (gen: number, key: string, role: string, count: string, name?: string): SemanticNode => ({
+      ...listRow(gen, key, count, { name: buttonName }),
+      role,
+      ...(name === undefined ? {} : { name }),
+    });
+
+    it.each(['dialog', 'region', 'group', 'tabpanel', 'article'])('retries in a remounted %s that starts with its progress', async (role) => {
+      const result = await runStaleTap({
+        observe: (gen) => [
+          holder(gen, 'alpha', role, '1 of 3'),
+          { ref: { id: `page-${gen}`, revision: '' }, role: 'button', name: buttonName },
+        ],
+        targetId: (gen) => `btn-alpha-${gen}`,
+      });
+      expect(result.failure).toBeUndefined();
+      expect(result.performedIds).toEqual([result.tappedId, `btn-alpha-${result.counts.observe}`]);
+    });
+
+    it('retries in the same carousel when each one shows its progress', async () => {
+      const result = await runStaleTap({
+        observe: (gen) => [
+          holder(gen, 'alpha', 'region', '1 of 3', 'Related products'),
+          holder(gen, 'beta', 'region', '1 of 5', 'Popular products'),
+        ],
+        targetId: (gen) => `btn-alpha-${gen}`,
+      });
+      expect(result.failure).toBeUndefined();
+      expect(result.performedIds).toEqual([result.tappedId, `btn-alpha-${result.counts.observe}`]);
+    });
+
+    it('follows a named row whose first cell shows its progress', async () => {
+      const cells = (gen: number, key: string, count: string, name: string): SemanticNode => {
+        const row = holder(gen, key, 'row', count, name);
+        return {
+          ...row,
+          children: row.children!.map((child) => ({ ref: { id: `cell-${child.ref.id}`, revision: '' }, role: 'group', children: [child] })),
+        };
+      };
+      const result = await runStaleTap({
+        observe: (gen, performs) => {
+          const rows = [cells(gen, 'alpha', '1 of 3', 'Order Alpha'), cells(gen, 'beta', '2 of 3', 'Order Beta')];
+          return performs === 0 ? rows : rows.toReversed();
+        },
+        targetId: (gen) => `btn-alpha-${gen}`,
+      });
+      expect(result.failure).toBeUndefined();
+      expect(result.performedIds).toEqual([result.tappedId, `btn-alpha-${result.counts.observe}`]);
+    });
+
+    it.each(['article', 'group', 'region'])('follows a reordered %s card by its count', async (role) => {
+      const result = await runStaleTap({
+        observe: (gen, performs) => {
+          const cards = [holder(gen, 'alpha', role, '3 of 5'), holder(gen, 'beta', role, '4 of 5')];
+          return performs === 0 ? cards : cards.toReversed();
+        },
+        targetId: (gen) => `btn-alpha-${gen}`,
+      });
+      expect(result.failure).toBeUndefined();
+      expect(result.performedIds).toEqual([result.tappedId, `btn-alpha-${result.counts.observe}`]);
+    });
+
+    it.each([['listitem', '1 of 2', '2 of 2'], ['row', '1 of 2', '2 of 2'], ['article', 'Item 1 of 2', 'Item 2 of 2']])('still stops in a reordered %s numbered %s', async (role, first, second) => {
+      const result = await runStaleTap({
+        observe: (gen, performs) => performs === 0
+          ? [holder(gen, 'alpha', role, first), holder(gen, 'beta', role, second)]
+          : [holder(gen, 'beta', role, first), holder(gen, 'alpha', role, second)],
+        targetId: (gen) => `btn-alpha-${gen}`,
+      });
+      expect(result.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+      expect(result.performedIds).toEqual([result.tappedId]);
+    });
+  });
 });
