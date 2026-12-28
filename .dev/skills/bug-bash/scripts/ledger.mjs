@@ -96,10 +96,14 @@ function start({ count, duration, until, workers = '8', scope = 'input,navigatio
   return run;
 }
 
+function countReached(state) {
+  return state.count !== null && state.findings.length >= state.count;
+}
+
 function stopReason(state, now) {
   if (state.stopped) return state.stopped;
   if (state.deadline !== null && now >= state.deadline) return 'time';
-  if (state.count !== null && state.findings.length >= state.count) return 'count';
+  if (countReached(state)) return 'count';
   return null;
 }
 
@@ -190,7 +194,7 @@ function accept(run, state, input) {
   const added = [];
   const duplicates = [];
   for (const item of items) {
-    if (stopReason(state, Date.now() / 1000)) break;
+    if (countReached(state)) break;
     const key = titleKey(item);
     if (titles.has(key)) {
       duplicates.push(item.title);
@@ -202,7 +206,7 @@ function accept(run, state, input) {
     state.findings.push(item);
     if (item.ref !== undefined) state.reviewed[item.ref] = { outcome: 'accepted', id: item.id };
     added.push(item.id);
-    state.stopped = stopReason(state, Date.now() / 1000);
+    if (countReached(state)) state.stopped = 'count';
   }
   return { added, duplicates };
 }

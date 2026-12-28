@@ -21,19 +21,20 @@ This version is **local only**: it writes a report under the run directory and n
 
 ## 2. Prepare
 
-Run from the repository root on a clean, committed checkout (`accept` rejects findings if `HEAD` moves). Then:
+Run from the repository root on a clean, committed checkout (`accept` rejects findings if `HEAD` moves).
+
+1. Run `pnpm install --frozen-lockfile && pnpm build`.
+2. Check what this machine can run before you assign areas: the installed browsers under `E2E_BROWSERS_PATH` (default `~/Library/Caches/e2e/browsers` on macOS, `~/.cache/e2e/browsers` on Linux), a booted iOS Simulator or Android emulator for `mobile`, and `apps/electron-testbed` for `electron`. A web run downloads a missing pinned browser by itself, so run one small web test per browser now, so that no worker spends budget on the download.
+3. `start` starts the clock, so run it only when you are ready to launch workers. Then clone the read-only `e2e-browser` checkout, where workers find the source of a browser defect and `accept` checks e2e-browser sources:
 
 ```sh
-pnpm install --frozen-lockfile && pnpm build
 ledger=.dev/skills/bug-bash/scripts/ledger.mjs
 run=$(node "$ledger" start --count 50 --duration 1h --workers 8)
 node "$ledger" status "$run"     # prints the pinned e2e-browser versions as "browsers"
 git clone --quiet --depth 1 --branch <pinned version> https://github.com/e2e-inc/e2e-browser "$run/e2e-browser-<pinned version>"
 ```
 
-- The read-only `e2e-browser` checkout is where workers find the source of a browser defect. `accept` checks e2e-browser sources against it.
-- Check what this machine can run before you assign areas: the installed browsers under `E2E_BROWSERS_PATH` (default `~/Library/Caches/e2e/browsers` on macOS, `~/.cache/e2e/browsers` on Linux), a booted iOS Simulator or Android emulator for `mobile`, and `apps/electron-testbed` for `electron`. A web run downloads a missing pinned browser by itself; run one small web test per browser before the clock starts so that no worker spends budget on the download.
-- Start the clock immediately before exploration. Workers must not run `pnpm build`, `pnpm install`, or anything that writes outside `$run`: they share one checkout.
+Workers must not run `pnpm build`, `pnpm install`, or anything that writes outside `$run`: they share one checkout.
 
 ## 3. Split the work
 
@@ -59,7 +60,7 @@ Fill in `<run>`, `<area>`, `<owns>`, `<browser side>`, `<version>`, and `<deadli
 
 ## 4. Verify and admit as candidates arrive
 
-Workers append candidates to `$run/workers/<area>.jsonl`. Repeat until a limit fires or every worker has finished:
+Workers append candidates to `$run/workers/<area>.jsonl`. The deadline ends discovery, not verification: keep reviewing candidates that workers appended before it. Repeat until no candidate is pending and every worker has stopped, or until the count limit fires:
 
 ```sh
 node "$ledger" pending "$run"
@@ -78,7 +79,7 @@ node "$ledger" accept "$run" "$run/reviewed.jsonl"
 node "$ledger" reject "$run" --ref input:3 --ref network:1 --reason "matches Playwright keyboard behavior"
 ```
 
-`reviewed.jsonl` holds the confirmed rows, one line of English JSON each, with the `ref` kept:
+Overwrite `reviewed.jsonl` before each `accept` with only the rows you just confirmed, one line of English JSON each, with the `ref` kept (`accept` refuses a ref it has already reviewed):
 
 ```json
 {"ref":"input:1","area":"input","repo":"e2e-browser","engine":"web-webkit","title":"drop the second click of a dblclick on WebKit","severity":4,"proof":"Test","steps":"Double-click a button that counts dblclick events.","expected":"One dblclick event, as on Chromium.","actual":"Zero dblclick events on WebKit; Chromium and Firefox report one.","source":"engines/webkit/Input.m:212","repro":"node .t3-tmp/bug-bash-20261228-abc/repro/input/dblclick.mjs","evidence":"chromium=1 firefox=1 webkit=0; raw CDP Input.dispatchMouseEvent clickCount=2 also gives 0"}
@@ -88,7 +89,7 @@ node "$ledger" reject "$run" --ref input:3 --ref network:1 --reason "matches Pla
 - `engine`: the engines that show the bug, comma-separated: `web-chromium`, `web-firefox`, `web-webkit`, `electron`, `mobile-ios`, `mobile-android`, `desktop`, or a remote engine name.
 - `proof`: `Test` (a script against built `dist/` or raw CDP) or `CLI` (the built `e2e` binary).
 
-The ledger rejects missing fields, untracked sources, bad lines, an e2e-browser checkout at the wrong tag, private paths, and credentials. It records a repeated title within a repository and area as a duplicate. When no candidate is pending, wait for a worker to report or finish, never past the deadline. After each admission, check `stop`. When a limit fires, stop the workers and admit nothing more.
+The ledger rejects missing fields, untracked sources, bad lines, an e2e-browser checkout at the wrong tag, private paths, and credentials. It records a repeated title within a repository and area as a duplicate. When no candidate is pending, wait for a worker to report or finish. When the deadline passes, stop the workers and finish reviewing what they appended. When the count limit fires, stop the workers; `accept` admits nothing more.
 
 ## 5. Finish
 
