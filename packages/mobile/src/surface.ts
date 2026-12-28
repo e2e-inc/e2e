@@ -41,7 +41,7 @@ import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismiss
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
-import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
+import { launchArgumentList, launchArgumentsForOpen } from './launch-arguments.ts';
 import {
   isWithin,
   keyboardElementsTop,
@@ -124,6 +124,11 @@ export interface AppLaunchOptions {
 }
 
 type StartAppOptions = Pick<AppLaunchOptions, 'launchArguments' | 'permissions'> & { readonly relaunch?: boolean };
+
+interface StartSelection {
+  readonly relaunch?: true;
+  readonly launchArgs?: string[];
+}
 
 type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 'truncated' | 'appName' | 'appBundleId' | 'snapshotQuality' | 'keyboard' | 'refsGeneration' | 'warnings' | 'coordinates'>> & {
   readonly focusRead?: 'transition' | 'settled';
@@ -1278,6 +1283,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private async startApp(app: string, options: StartAppOptions, signal: AbortSignal): Promise<void> {
+    const launch = await this.prepareStart(app, options, signal);
+    await this.timed('launch', this.launchApp(app, launch, signal));
+  }
+
+  private async prepareStart(app: string, options: StartAppOptions, signal: AbortSignal): Promise<StartSelection> {
     assertAppId(app);
     if (options.permissions !== undefined) assertPermissions('app.open({ permissions })', options.permissions, 'INVALID_ARGUMENT');
     const relaunch = options.relaunch === true;
@@ -1285,11 +1295,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const launchArguments = launchArgumentsForOpen(this.options.platform, options.launchArguments) ?? (configured ? this.app.launchArguments : undefined);
     const permissions = options.permissions ?? (configured ? this.app.permissions : undefined);
     if (permissions !== undefined) await this.presetPermissions(app, permissions, signal);
-    await this.timed('launch', this.launchApp(app, relaunch, launchArguments, signal));
+    const launchArgs = launchArgumentList(this.options.platform, launchArguments);
+    return { ...(relaunch ? { relaunch: true } : {}), ...(launchArgs === undefined ? {} : { launchArgs: [...launchArgs] }) };
   }
 
-  private async launchApp(app: string, relaunch: boolean, launchArguments: ResolvedLaunchArguments | undefined, signal: AbortSignal): Promise<void> {
-    const launchArgs = launchArgumentList(this.options.platform, launchArguments);
+  private async launchApp(app: string, launch: StartSelection, signal: AbortSignal): Promise<void> {
     const result = await this.appCommand(
       `open ${app}`,
       (client) =>
@@ -1297,8 +1307,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           app,
           ...this.selection(),
           snapshot: false,
-          ...(relaunch ? { relaunch: true } : {}),
-          ...(launchArgs === undefined ? {} : { launchArgs: [...launchArgs] }),
+          ...launch,
         }),
       signal,
     ).catch((error: unknown) => {
@@ -1365,7 +1374,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     });
   }
 
-  private async deliverLink(url: URL, app: string | undefined, signal: AbortSignal): Promise<void> {
+  private async deliverLink(url: URL, app: string | undefined, launch: StartSelection, signal: AbortSignal): Promise<void> {
     const target = app ?? this.pinnedApp;
     if (target === undefined && this.options.platform === 'ios') {
       throw new TestError(
@@ -1379,6 +1388,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         ...this.selection(),
         snapshot: false,
         ...(target === undefined ? { app: url.href } : { app: target, url: url.href }),
+        ...launch,
       }),
       signal,
     ).catch((cause: unknown) => {
@@ -1475,10 +1485,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const timeout = new AbortController();
     return this.lifecycle(AbortSignal.any([signal, timeout.signal]), async () => {
       const target = app ?? this.pinnedApp;
-      if (target !== undefined && target === this.pinnedApp && this.handle?.launched.has(target) !== true) {
-        await this.startApp(target, { relaunch: true }, signal);
-      }
-      const deliver = () => this.deliverLink(url, app, signal);
+      const starts = target !== undefined && target === this.pinnedApp && this.handle?.launched.has(target) !== true;
+      const launch = starts ? await this.prepareStart(target, { relaunch: true }, signal) : {};
+      const deliver = () => {
+        const sent = this.deliverLink(url, app, launch, signal);
+        return starts ? this.timed('launch', sent) : sent;
+      };
       if (input === undefined) return deliver();
 
       let pending: Promise<void> | undefined;
