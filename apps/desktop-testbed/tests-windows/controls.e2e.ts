@@ -120,7 +120,6 @@ test.describe('controls window on Windows', () => {
     });
     await expect(fontSize).toHaveValue('24');
 
-    // Read-only DropDownList combo box lists all available options on a miss.
     const missingPlan = await screen
       .getByRole('combobox', 'Plan')
       .selectOption('Platinum')

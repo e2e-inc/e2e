@@ -230,17 +230,14 @@ test.describe('controls window', () => {
     const scale = controls.getByRole('combobox', 'Scale');
     const placeholderScale = controls.getByRole('combobox', 'Placeholder scale');
 
-    // Editable NSComboBox initialized via stringValue ("12", index -1): selecting "12" still commits the preset once.
     await fontSize.selectOption('12');
     await expect(fontSize).toHaveValue('12');
     await expect(controls.getByTestId('controls-status')).toHaveText('Font size 12 (#1, idx 1)');
 
-    // Editable NSComboBox: selects another preset in the background and fires target/action once.
     await fontSize.selectOption('24');
     await expect(fontSize).toHaveValue('24');
     await expect(controls.getByTestId('controls-status')).toHaveText('Font size 24 (#2, idx 3)');
 
-    // Missing preset on editable combo box fails with ACTION_FAILED, lists available options, and suggests fill().
     const missingEditable = await fontSize.selectOption('15').then(
       () => undefined,
       (cause: unknown) => cause,
@@ -251,7 +248,6 @@ test.describe('controls window', () => {
     });
     await expect(fontSize).toHaveValue('24');
 
-    // Read-only NSComboBox initialized via stringValue ("1x", index -1): commits presets without invoking focused Font size.
     await fontSize.focus();
     await scale.selectOption('1x');
     await expect(scale).toHaveValue('1x');
@@ -262,7 +258,6 @@ test.describe('controls window', () => {
     await expect(scale).toHaveValue('1x');
     await expect(controls.getByTestId('controls-status')).toHaveText('Scale 1x');
 
-    // Read-only NSComboBox displaying nonexistent placeholder text refuses that text as missing.
     const placeholderMiss = await placeholderScale.selectOption('Select…').then(
       () => undefined,
       (cause: unknown) => cause,
@@ -272,7 +267,6 @@ test.describe('controls window', () => {
       message: expect.stringMatching(/no option "Select…" \(available: "1x", "2x", "3x"\)/),
     });
 
-    // Missing preset on non-editable combo box lists available options without fill() guidance.
     const missingReadOnly = await scale.selectOption('4x').then(
       () => undefined,
       (cause: unknown) => cause,
@@ -293,19 +287,16 @@ test.describe('controls window', () => {
     await controls.getByRole('menuitem', 'Scientific').tap();
     await expect(controls.getByTestId('controls-status')).toHaveText('Mode Scientific');
 
-    // Custom AXMenuButton whose AXPress is a no-op: tap() falls back to AXShowMenu.
     await controls.getByTestId('toolbar-menu').tap();
     await expect(controls.getByRole('menuitem', 'Toolbar One')).toBeVisible();
     await controls.getByRole('menuitem', 'Toolbar Two').tap();
     await expect(controls.getByTestId('controls-status')).toHaveText('Toolbar Toolbar Two');
 
-    // Custom AXPopUpButton whose menu opens via detached NSMenu.popUp: selectOption works from closed and already-open.
     const detachedPopUp = controls.getByRole('combobox', 'Detached popup');
     await detachedPopUp.selectOption('Beta');
     await expect(detachedPopUp).toHaveValue('Beta');
     await expect(controls.getByTestId('controls-status')).toHaveText('Detached Beta');
 
-    // Already-open detached popup: selecting a different option, the displayed option, or a missing option reuses and closes it.
     await detachedPopUp.tap();
     await expect(controls.getByRole('menuitem', 'Alpha')).toBeVisible();
     await detachedPopUp.selectOption('Alpha');
@@ -336,7 +327,6 @@ test.describe('controls window', () => {
     await controls.getByRole('button', 'Quick actions').tap();
     await expect(controls.getByRole('menuitem', 'Pin')).toBeVisible();
     await expect(controls.getByRole('menuitem', 'Archive')).toBeVisible();
-    // Active unrelated Sign In window must not surface Controls's detached popup menu.
     await expect(screen.getByRole('menuitem', 'Pin')).toHaveCount(0);
     await controls.getByRole('menuitem', 'Pin').tap();
     await expect(controls.getByTestId('controls-status')).toHaveText('Quick Pin');

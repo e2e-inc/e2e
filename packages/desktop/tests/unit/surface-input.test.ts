@@ -339,7 +339,6 @@ describe('DesktopSurface: select', () => {
       code: 'NOT_ACTIONABLE',
       message: expect.stringMatching(/use fill\(\)/),
     });
-    // Always goes through driver `select`, never `setValue`.
     expect(fake.acted()).toEqual(['select', 'select', 'select']);
   });
 
