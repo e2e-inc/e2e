@@ -111,6 +111,13 @@ export function checkIntersection(value: ViewportIntersection, engineName: strin
   return ratio === undefined ? { intersects } : { intersects, ratio };
 }
 
+export function checkCount(value: number, engineName: string): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new EngineError('ENGINE_FAILURE', `engine ${engineName} returned an invalid count: it must be a non-negative integer`, { retryable: false });
+  }
+  return value;
+}
+
 const CAPABILITY_GROUPS = ['actions', 'pointerActions', 'keyboard', 'screens', 'storage', 'artifacts'] as const satisfies readonly (keyof EngineSessionHandle)[];
 
 export function handleShapeProblem(handle: EngineSessionHandle): string | undefined {
@@ -155,6 +162,10 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
   if (handle.measureViewportIntersection !== undefined) {
     if (typeof handle.measureViewportIntersection !== 'function') return 'declares measureViewportIntersection as a non-function';
     if (typeof handle.locate !== 'function') return 'declares measureViewportIntersection without locate';
+  }
+  if (handle.count !== undefined) {
+    if (typeof handle.count !== 'function') return 'declares count as a non-function';
+    if (typeof handle.locate !== 'function') return 'declares count without locate';
   }
   return undefined;
 }

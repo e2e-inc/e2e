@@ -226,6 +226,7 @@ camera. Every operation takes an [`EngineCall`](#enginecall) last.
 | [`baseUrl`](#app) | `string` |
 | [`observe`](#observation) | method |
 | `locate` | method |
+| `count` | method |
 | [`perform`, `actions`](#actions) | method, `EngineActions` |
 | [`performAt`, `pointerActions`](#pointer-actions) | method, `EnginePointerActions` |
 | [`measureViewportIntersection`](#viewport-intersection) | method |
@@ -245,6 +246,7 @@ export interface EngineSessionHandle<Extension extends EngineExtension = EngineE
   readonly baseUrl?: string;
   observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
   locate?(expression: LocatorExpression, call: EngineCall): Promise<readonly SemanticNode[]>;
+  count?(expression: LocatorExpression, call: EngineCall): Promise<number>;
   perform?(ref: NodeRef, action: LocatorAction, call: EngineCall): Promise<void>;
   readonly actions?: EngineActions;
   performAt?(point: ViewportPoint, action: PointerAction, call: EngineCall): Promise<void>;
@@ -271,6 +273,12 @@ export interface EngineSessionHandle<Extension extends EngineExtension = EngineE
 
 `locate` resolves one expression to the nodes it matches right now, once.
 The harness owns polling, strictness, and staleness.
+
+`count` answers how many nodes `locate` would return for the expression
+right now, without reading them. `locator.count()` and
+`expect(locator).toHaveCount()` use it. Without `count` the harness counts
+what `locate` returns. Return a non-negative integer, and throw what
+`locate` would throw.
 
 The runner reads what a handle declares as it opens and calls each member on
 the handle, so a class instance works too. A handle that is not an object
@@ -332,6 +340,7 @@ which member. Two gaps are found as the handle opens:
 | `perform` + `actions` | `observe` | Node actions of the declared kinds, with platform actionability checks. |
 | `actions.modifiers: true` | `perform` | `modifiers` on `tap`, `doubleTap`, `multiTap`, and `secondaryTap`. |
 | `locate` | `observe` | `screen`, `Locator`, `expect(locator)`. |
+| `count` | `locate` | Faster `locator.count()` and `expect(locator).toHaveCount()`. |
 | `measureViewportIntersection` | `locate` | `expect(locator).toBeInViewport()`. |
 | `performAt` + `pointerActions` | `observe` | One pointer action at a viewport point, with no node behind it. |
 | `keyboard.{type,press,dismiss?}` | `observe` | Input to whatever holds focus. |

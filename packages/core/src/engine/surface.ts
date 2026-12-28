@@ -240,6 +240,7 @@ export interface TargetSession {
   readonly measuresViewport: boolean;
   observe(operation: SessionCall, options?: EngineObserveOptions & { readonly automated?: boolean }): Promise<Observation>;
   locateNodes(expression: LocatorExpression, operation: SessionCall): Promise<readonly SemanticNode[]>;
+  countNodes(expression: LocatorExpression, operation: SessionCall): Promise<number>;
   viewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection>;
   perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void>;
   swipe(action: SwipeAction, operation: EngineCall): Promise<void>;

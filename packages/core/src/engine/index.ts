@@ -183,6 +183,12 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
    */
   locate?(expression: LocatorExpression, call: EngineCall): Promise<readonly SemanticNode[]>;
   /**
+   * Requires `locate`. How many nodes `locate` would return for the
+   * expression right now, without reading them, for `locator.count()` and
+   * `toHaveCount`. Without it the harness counts what `locate` returns.
+   */
+  count?(expression: LocatorExpression, call: EngineCall): Promise<number>;
+  /**
    * Requires `observe`. One action on a ref this engine minted, from the
    * newest observation or from `locate`, with the platform's actionability
    * checks. A `swipe` on the observation root is the viewport swipe. Throw a

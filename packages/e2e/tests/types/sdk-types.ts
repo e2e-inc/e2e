@@ -246,6 +246,7 @@ disposeOptions.timeoutMs satisfies number | undefined;
 // @ts-expect-error there is no attempt lifecycle: open begins a handle and its dispose ends it
 ({ name: 'toy', version: '1.0.0', platform: 'web', appIdentity: () => 'toy', start: toyStart, async endAttempt() {} }) satisfies ToyEngine;
 ({ back: async (call: EngineCall) => { call.timeoutMs; }, dispose: async () => {} }) satisfies EngineSessionHandle;
+({ locate: async () => [], count: async (_expression, call) => call.timeoutMs, dispose: async () => {} }) satisfies EngineSessionHandle;
 // @ts-expect-error CSS inspection is outside the engine contract
 'readStyle' satisfies keyof EngineSessionHandle;
 // @ts-expect-error an operation is the handle's, never the engine's

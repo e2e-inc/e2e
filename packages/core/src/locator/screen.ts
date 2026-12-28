@@ -690,8 +690,8 @@ class LocatorImpl extends QueriesImpl implements Locator {
     });
   }
 
-  async count(): Promise<number> {
-    return (await this.context.engine.readAllNow(this.expression)).length;
+  count(): Promise<number> {
+    return this.context.engine.countNow(this.expression);
   }
 
   async all(): Promise<Locator[]> {

@@ -30,7 +30,7 @@ import type {
 } from './index.ts';
 import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
-import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
+import { checkCount, checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
 import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
 import { callAborted, engineCall, raceAbort } from './timing.ts';
 import {
@@ -299,6 +299,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const openScreenRaw = guard('opening a screen', (h) => h.screens, (screens) => screens.open);
   const screenTitle = guard('screen title', (h) => h.screens, (screens) => screens.title, { bound: true });
   const locateRaw = guard('locators (screen)', onHandle, (h) => h.locate);
+  const countRaw = guard('locators (screen)', onHandle, (h) => h.count, { read: async (count) => checkCount(count, engine.name) });
   const observeRaw = guard('observation', onHandle, (h) => h.observe);
   const viewportIntersectionRaw = guard('viewport geometry (toBeInViewport)', onHandle, (h) => h.measureViewportIntersection);
   const performRaw = guard('actions', onHandle, (h) => h.perform);
@@ -703,6 +704,10 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         located.delete(oldest);
       }
       return stamped;
+    },
+    async countNodes(expression, operation) {
+      if (handle?.count === undefined) return (await session.locateNodes(expression, operation)).length;
+      return countRaw(operation, expression);
     },
     async viewportIntersection(ref, operation) {
       rejectSupersededLocate(ref, operation);

@@ -205,9 +205,12 @@ class AsyncExpectationImpl implements AsyncExpectation {
       const { node, count, stale, intersection } = await engine.readViewport(this.internals.expression, reads, signal);
       return { count, node, nodes: [], stale, ...(intersection === undefined ? {} : { intersection }) };
     }
-    if (spec.wholeSet === 'read' || spec.wholeSet === true) {
+    if (spec.wholeSet === true) {
+      return { count: await engine.countNow(this.internals.expression, reads, signal), node: null, nodes: [] };
+    }
+    if (spec.wholeSet === 'read') {
       const nodes = await engine.readAllNow(this.internals.expression, reads, signal);
-      return { count: nodes.length, node: null, nodes: spec.wholeSet === 'read' ? nodes : [] };
+      return { count: nodes.length, node: null, nodes };
     }
     const missingFrame = spec.evaluableWithoutNode === true ? 'empty' : 'wait';
     const { node, count } = await engine.tryRead(this.internals.expression, reads, missingFrame, signal);

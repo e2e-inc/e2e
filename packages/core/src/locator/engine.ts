@@ -234,26 +234,34 @@ export class LocatorEngine {
     }
   }
 
-  private async resolveOnce(
+  private resolveOnce(
     expression: LocatorExpression,
     reads: ReadWindow,
     missingFrame: MissingFrame = 'wait',
     diagnostic = false,
     signal: AbortSignal = this.signal,
   ): Promise<readonly SemanticNode[]> {
+    return this.readOnce(expression, reads, missingFrame === 'empty' ? [] : undefined, signal, (operation) =>
+      this.session.locateNodes(expression, diagnostic ? diagnosticCall(operation) : operation));
+  }
+
+  private async readOnce<T>(
+    expression: LocatorExpression,
+    reads: ReadWindow,
+    noFrame: T | undefined,
+    signal: AbortSignal,
+    call: (operation: EngineCall) => Promise<T>,
+  ): Promise<T> {
     let retried: unknown;
     const startedMs = Date.now();
     for (;;) {
       try {
-        return await reads.read((timeoutMs) => {
-          const operation = { ...this.readOperation(timeoutMs), signal };
-          return this.session.locateNodes(expression, diagnostic ? diagnosticCall(operation) : operation);
-        });
+        return await reads.read((timeoutMs) => call({ ...this.readOperation(timeoutMs), signal }));
       } catch (cause) {
         if (retried !== undefined && reads.cutOff(cause)) throw translateLocatorError(retried, expression, true);
         const engineError = asEngineError(cause);
         if (engineError?.retryable === true) {
-          if (missingFrame === 'empty' && engineError.code === 'FRAME_NOT_FOUND') return [];
+          if (noFrame !== undefined && engineError.code === 'FRAME_NOT_FOUND') return noFrame;
           if (!reads.deadline.expired()) {
             retried = cause;
             const now = Date.now();
@@ -373,6 +381,14 @@ export class LocatorEngine {
     signal?: AbortSignal,
   ): Promise<readonly SemanticNode[]> {
     return this.resolveOnce(expression, reads, 'empty', false, signal);
+  }
+
+  countNow(
+    expression: LocatorExpression,
+    reads: ReadWindow = new ReadWindow(this.deadline(this.options.actionTimeout)),
+    signal: AbortSignal = this.signal,
+  ): Promise<number> {
+    return this.readOnce(expression, reads, 0, signal, (operation) => this.session.countNodes(expression, operation));
   }
 
   async tryRead(
