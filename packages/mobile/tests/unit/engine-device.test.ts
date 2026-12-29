@@ -1087,22 +1087,41 @@ describe('context device members', () => {
   });
 
   it.each([
-    ['passes when no alert is left', { kind: 'alertStatus', status: 'none', alert: null }, undefined],
-    ['fails with that error when an alert still shows', { items: ['Don\u2019t Allow', 'Allow'], message: 'Allow access to the Microphone?' }, 'alert accept exhausted its deadline'],
-  ] as const)('context.alert on iOS %s after the driver ran out of time confirming the button it pressed', async (_outcome, left, failure) => {
+    ['passes when the button was pressed and no alert is left', 'The button was activated once. Inspect the current alert before deciding on another action.', { kind: 'alertStatus', status: 'none', alert: null }, /^passed$/, ['accept', 'get']],
+    ['fails with that error when the button was pressed and an alert still shows', 'The button was activated once. Inspect the current alert before deciding on another action.', { items: ['Don\u2019t Allow', 'Allow'], message: 'Allow access to the Microphone?' }, /^ENGINE_FAILURE: context\.alert failed: alert accept exhausted its deadline/, ['accept', 'get']],
+    ['fails with that error when no button was pressed, whatever closed the alert since', 'No alert button was activated. Inspect the current alert before deciding on an action.', { kind: 'alertStatus', status: 'none', alert: null }, /^ENGINE_FAILURE: context\.alert failed: alert accept exhausted its deadline/, ['accept']],
+  ] as const)('context.alert on iOS %s after the driver ran out of time', async (_outcome, hint, left, result, sent) => {
     const h = harness();
     await openHandle(h);
     h.fake.respond('command.alert', (args) => {
       if ((args as { action: string }).action === 'get') return left;
+      throw new AppError('COMMAND_FAILED', 'alert accept exhausted its deadline', { runnerErrorCode: 'ALERT_DEADLINE_EXCEEDED', hint });
+    });
+    const before = h.fake.calls.length;
+    const outcome = await contextFor(h).alert('accept').then(
+      () => 'passed',
+      (error: unknown) => `${(error as { code?: string }).code}: ${(error as Error).message}`,
+    );
+    expect(outcome).toMatch(result);
+    expect(h.fake.calls.slice(before).map((call) => (call.args as { action?: string }).action)).toEqual(sent);
+  });
+
+  it('context.alert on iOS sends nothing more when the call was cancelled before the driver ran out of time', async () => {
+    const h = harness();
+    await openHandle(h);
+    const cancel = new AbortController();
+    h.fake.respond('command.alert', () => {
+      cancel.abort();
       throw new AppError('COMMAND_FAILED', 'alert accept exhausted its deadline', {
         runnerErrorCode: 'ALERT_DEADLINE_EXCEEDED',
         hint: 'The button was activated once. Inspect the current alert before deciding on another action.',
       });
     });
+    const { context } = h.handle.extend!(stepFactory(cancel.signal), UNREAD_SCREEN);
     const before = h.fake.calls.length;
-    const sent = contextFor(h).alert('accept');
-    await (failure === undefined ? expect(sent).resolves.toBeUndefined() : expect(sent).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining(failure) }));
-    expect(h.fake.calls.slice(before).map((call) => (call.args as { action?: string }).action)).toEqual(['accept', 'get']);
+    await expect(context!.alert('accept')).rejects.toMatchObject({ code: 'CANCELLED' });
+    await new Promise<void>((settled) => h.surface.whenSettled(settled));
+    expect(h.fake.calls.slice(before).map((call) => (call.args as { action?: string }).action)).toEqual(['accept']);
   });
 
   it('context.alert on Android stops waiting when the call is cancelled', async () => {

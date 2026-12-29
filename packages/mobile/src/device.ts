@@ -375,7 +375,7 @@ export function contextMembers(held: RevocableHandle<AgentDeviceSurface>, step: 
     ),
     alert: resource('alert', async (call, action: 'accept' | 'dismiss') => {
       await held.value.alertAtRest('context.alert', call.signal);
-      await held.value.deviceScreenCommand('context.alert', held.value.alertAction(action), call.signal);
+      await held.value.deviceScreenCommand('context.alert', held.value.alertAction(action, call.signal), call.signal);
     }, (action) => action),
     clipboard: resource('clipboard', async (call) => {
       const result = await held.value.deviceCommand('context.clipboard', (client) => client.command.clipboard({ ...held.value.selection(), action: 'read' }), call.signal);

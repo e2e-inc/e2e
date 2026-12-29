@@ -37,7 +37,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAlertDeadlineExceeded, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isKeyboardStatusUnavailable, isNoActiveRecording, isNoSession, isProviderRefusal, isReadBackMismatch, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, messageWithHint, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
+import { afterCover, alertPressUnconfirmed, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isKeyboardStatusUnavailable, isNoActiveRecording, isNoSession, isProviderRefusal, isReadBackMismatch, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, messageWithHint, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
 import { doubleTapPresses, pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -822,13 +822,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }
   }
 
-  alertAction(action: 'accept' | 'dismiss'): (client: AgentDeviceClient) => Promise<void> {
+  alertAction(action: 'accept' | 'dismiss', signal: AbortSignal | undefined): (client: AgentDeviceClient) => Promise<void> {
     const selection = this.selection();
     return async (client) => {
       try {
         await client.command.alert({ ...selection, action });
       } catch (cause) {
-        if (!isAlertDeadlineExceeded(cause)) throw cause;
+        if (signal?.aborted === true || !alertPressUnconfirmed(cause)) throw cause;
         const left: unknown = await client.command.alert({ ...selection, action: 'get' }).catch(() => undefined);
         if (typeof left !== 'object' || left === null || !('status' in left) || left.status !== 'none') throw cause;
       }

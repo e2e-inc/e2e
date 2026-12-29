@@ -216,8 +216,9 @@ export function isIncompleteAndroidCapture(error: unknown): boolean {
   return type === 'com.callstack.agentdevice.snapshothelper.AccessibilityCaptureStabilizer$IncompleteCaptureException';
 }
 
-export function isAlertDeadlineExceeded(cause: unknown): boolean {
-  return details(cause).runnerErrorCode === 'ALERT_DEADLINE_EXCEEDED';
+export function alertPressUnconfirmed(cause: unknown): boolean {
+  const { runnerErrorCode, hint } = details(cause);
+  return runnerErrorCode === 'ALERT_DEADLINE_EXCEEDED' && typeof hint === 'string' && hint.startsWith('The button was activated once');
 }
 
 export function isUnreadableCapture(error: unknown): boolean {

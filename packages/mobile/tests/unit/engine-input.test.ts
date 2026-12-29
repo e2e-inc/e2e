@@ -244,13 +244,14 @@ describe('input freshness', () => {
   });
 
   it.each([
-    ['the keyboard scrolled another field into the place of the one that was filled', 'ZIP'],
-    ['focus moved on to another field that took the place of the one that was filled', 'City'],
-  ] as const)('types nothing more when %s', async (_when, focusedAfter) => {
+    ['the keyboard scrolled another field into the place of the one that was filled, on fields with nothing but their text to tell them apart', 'ZIP', false],
+    ['focus moved on to another field that took the place of the one that was filled', 'City', true],
+  ] as const)('types nothing more when %s', async (_when, focusedAfter, described) => {
     const h = harness({ platform: 'android', transition: 0 });
     await openHandle(h);
     const field = (index: number, name: string, value: string, y: number, focused: boolean) => ({
-      ref: `@e${index + 1}`, index, parentIndex: 0, depth: 1, type: 'android.widget.EditText', editable: true, contentDescription: name, label: value, value, focused, rect: { x: 0, y, width: 390, height: 44 },
+      ref: `@e${index + 1}`, index, parentIndex: 0, depth: 1, value, focused, rect: { x: 0, y, width: 390, height: 44 },
+      ...(described ? { type: 'android.widget.EditText', editable: true, contentDescription: name, label: value } : { type: 'text-field', label: name }),
     });
     const addressForm = (zipY: number, focused: string | undefined) => ({
       ...SETTINGS_SNAPSHOT,
