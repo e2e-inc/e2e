@@ -159,6 +159,17 @@ describe('controls', () => {
     await expect(screen.getByRole('status')).toHaveText('No change');
   });
 
+  it('selects through a visible label the hidden select it names', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <label>Size <select style="display: none"><option value="s">Small</option><option value="m">Medium</option></select></label>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.locator('label').selectOption({ value: 'm' }, REFUSAL_WAIT);
+
+    await expect(screen.locator('select')).toHaveValue('m');
+  });
+
   it('suggests { value } for a select option named by its value', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title><select aria-label="Kind"><option value="work">Work</option></select>`));
     await context.app.open();
