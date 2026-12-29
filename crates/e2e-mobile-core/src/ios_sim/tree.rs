@@ -502,7 +502,9 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             secure,
             editable: element.takes_text().filter(|_| !in_page),
             hint_showing: element.shows_hint(),
-            heading: element.has(trait_bit::HEADING) && !is_part_of(trait_bit::HEADING),
+            // A button that is a heading as well stays a button, as the header of a SwiftUI group that opens is: the role says
+            // what a tap does.
+            heading: element.has(trait_bit::HEADING) && kind != BUTTON && !is_part_of(trait_bit::HEADING),
             scrollable: element.is_scroller(),
             overflows: element.overflows,
             hidden_above: above,
@@ -1337,6 +1339,18 @@ mod tests {
         const LINK: (&str, bool) = ("Link", false);
         const HEADING: (&str, bool) = ("Other", true);
         assert_eq!(page, [HEADING, TEXT, LINK, TEXT, HEADING, LINK, TEXT, LINK, ("Image", false), HEADING, TEXT]);
+    }
+
+    /// Traits of the header of a SwiftUI `DisclosureGroup` on iOS 26.2, and of the title of a navigation bar.
+    #[test]
+    fn a_button_that_is_a_heading_too_is_read_as_a_button() {
+        let traits = |bits: &[u32]| bits.iter().fold(0, |traits, bit| traits | 1 << bit);
+        let mut elements = app();
+        elements.push(Element { traits: traits(&[trait_bit::HEADING]), ..el(2, STATIC_TEXT, "Settings", [155.0, 74.0, 92.0, 21.0]) });
+        elements.push(Element { traits: traits(&[trait_bit::BUTTON, trait_bit::HEADING]), ..el(2, BUTTON, "Advanced", [16.0, 727.0, 358.0, 52.0]) });
+        let tree = read(&elements, SCREEN, false);
+        assert!(node(&tree, "Settings").heading);
+        assert!(!node(&tree, "Advanced").heading);
     }
 
     #[test]
