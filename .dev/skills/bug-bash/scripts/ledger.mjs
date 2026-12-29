@@ -223,12 +223,10 @@ function review(row, run, state) {
   const source = /^(.+):(\d+)$/u.exec(item.source);
   check(source, 'Use file:line for source');
   sourceIn(item.repo === 'e2e' ? process.cwd() : browserCheckout(run, state, item.engine.split(',')), source[1], source[2]);
-  if (row.ref !== undefined) {
-    check(typeof row.ref === 'string' && /^[a-z][a-z0-9-]*:[1-9]\d*$/u.test(row.ref), 'Use the ref that pending printed');
-    item.ref = row.ref;
-  }
+  check(typeof row.ref === 'string' && /^[a-z][a-z0-9-]*:[1-9]\d*$/u.test(row.ref), 'Use the ref that pending printed');
+  item.ref = row.ref;
   check(!Object.values(item).some((value) => privateText.test(String(value))), 'Remove private paths or credentials before accepting');
-  const script = item.ref === undefined ? reproFile(run, item.repro) : stagedFile(run, item.ref);
+  const script = stagedFile(run, item.ref);
   check(existsSync(script), `Run pending to stage the repro of ${item.ref}, then verify the staged copy`);
   item.script = scriptText(script, state);
   return item;
@@ -246,7 +244,6 @@ function accept(run, state, input) {
   const items = readJsonLines(input).map((row) => review(row, run, state));
   const batch = new Set();
   for (const item of items) {
-    if (item.ref === undefined) continue;
     check(known.has(item.ref), `Unknown ref ${item.ref}`);
     check(!Object.hasOwn(state.reviewed, item.ref) && !batch.has(item.ref), `Already reviewed ${item.ref}`);
     batch.add(item.ref);
@@ -258,13 +255,13 @@ function accept(run, state, input) {
     const key = titleKey(item);
     if (titles.has(key)) {
       duplicates.push(item.title);
-      if (item.ref !== undefined) state.reviewed[item.ref] = { outcome: 'rejected', reason: `Duplicate of ${titles.get(key)}` };
+      state.reviewed[item.ref] = { outcome: 'rejected', reason: `Duplicate of ${titles.get(key)}` };
       continue;
     }
     item.id = `BB-${String(state.findings.length + 1).padStart(3, '0')}`;
     titles.set(key, item.id);
     state.findings.push(item);
-    if (item.ref !== undefined) state.reviewed[item.ref] = { outcome: 'accepted', id: item.id };
+    state.reviewed[item.ref] = { outcome: 'accepted', id: item.id };
     added.push(item.id);
     if (countReached(state)) state.stopped = 'count';
   }
