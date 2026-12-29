@@ -194,6 +194,29 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     expect(await state()).toEqual(['Ada', 'Hi']);
   }, 60_000);
 
+  it.skipIf(!ready)('taps a button inside a CSS-zoomed iframe, and refuses it where an overlay in the frame covers its center', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/');
+    await screen.evaluate(() => {
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frame.style.cssText = 'zoom:1.5;width:400px;height:300px;border:0';
+      frame.srcdoc = '<body style="margin:0"><div style="height:60px"></div><button style="margin-left:60px;width:80px;height:30px" onclick="parent.document.title = \'pressed\'">Go</button>'
+        + '<div id="cover" hidden style="position:absolute;left:80px;top:60px;width:40px;height:30px" onclick="parent.document.title = \'covered\'"></div>';
+      return null;
+    });
+    const go = screen.frameLocator('iframe').getByRole('button', { name: 'Go' });
+    await go.tap();
+    expect(await screen.evaluate(() => document.title)).toBe('pressed');
+    await screen.evaluate(() => {
+      document.title = '';
+      document.querySelector('iframe')!.contentDocument!.getElementById('cover')!.hidden = false;
+      return null;
+    });
+    await expect(go.tap({ timeout: 2_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await screen.evaluate(() => document.title)).toBe('');
+  }, 60_000);
+
   it.skipIf(!ready)('uploads a folder with relative paths, through the input and its chooser', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'e2e-folder-'));
     try {
