@@ -125,6 +125,10 @@ describe('web engine over CDP', () => {
       }))).then(() => {
         Reflect.set(window, 'ticks', 0);
         setInterval(() => Reflect.set(window, 'ticks', (Reflect.get(window, 'ticks') as number) + 1), 1000);
+        const errors: string[] = [];
+        Reflect.set(window, 'errors', errors);
+        addEventListener('error', (event) => errors.push(event.message));
+        setTimeout(() => { throw new Error('boom'); }, 7_000);
         return null;
       }));
       const crossOriginNow = () => browser.shown.evaluate(() => new Promise<number>((resolve) => {
@@ -135,7 +139,7 @@ describe('web engine over CDP', () => {
       await browser.clock.runFor(5_000);
       await browser.clock.runFor(5_000);
       await browser.shown.back();
-      expect(await browser.shown.evaluate('[location.pathname, Date.now(), frames[0].Date.now(), window.ticks]')).toEqual(['/', paused + 10_000, paused + 10_000, 10]);
+      expect(await browser.shown.evaluate('[location.pathname, Date.now(), frames[0].Date.now(), window.ticks, window.errors]')).toEqual(['/', paused + 10_000, paused + 10_000, 10, ['Uncaught Error: boom']]);
       expect(await crossOriginNow()).toBe(paused + 10_000);
       await browser.clock.runFor(1_000);
       await browser.shown.forward();

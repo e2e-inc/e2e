@@ -564,7 +564,9 @@ const CLOCK_RESTORE = `async function (calls, now) {
     moment = at;
     try {
       await (call.method === 'resume' ? controller.resume() : controller[call.method](call.ms));
-    } catch {}
+    } catch (error) {
+      reportError(error);
+    }
   }
   if (controller.running()) controller.shift(now - moment);
 }`;
