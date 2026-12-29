@@ -6,8 +6,10 @@ import { lowercaseNames } from '../protected-app.ts';
 import type { RequestTrackerHub, TrackedResponseSource } from '../request-tracker.ts';
 import type { WebRequest } from '../browser.ts';
 import { loadFromCache, refetchable, requestView } from './network.ts';
+import { statusPhrase } from './status-phrase.ts';
 
 const REDIRECT_BODY = 'Response body is unavailable for redirect responses';
+const OUTLIVED_BODY = 'Response body is unavailable for a request that outlived its document';
 const NAVIGATION_ABORTED = 'net::ERR_ABORTED';
 
 interface Hop {
@@ -21,6 +23,7 @@ interface Hop {
   readonly startTimestamp: number;
   readonly announcedMs: number;
   bodyBytes: number;
+  outlived: boolean;
   readonly ended: Promise<Session | string>;
   readonly end: (outcome: Session | string) => void;
 }
@@ -78,7 +81,7 @@ export class CdpRequestFeed {
       let end!: Hop['end'];
       const ended = new Promise<Session | string>((resolve) => { end = resolve; });
       const view = requestView(request);
-      const hop: Hop = { requestId, session, request: view, announcedUrl: request.url, resourceType: type, frameId, loaderId, startTimestamp: timestamp, announcedMs: Date.now(), bodyBytes: 0, ended, end };
+      const hop: Hop = { requestId, session, request: view, announcedUrl: request.url, resourceType: type, frameId, loaderId, startTimestamp: timestamp, announcedMs: Date.now(), bodyBytes: 0, outlived: false, ended, end };
       hops.set(requestId, hop);
       hub.request(hop, { request: view, resourceType: (type ?? 'Other').toLowerCase(), startedAt: new Date(wallTime * 1000).toISOString() });
     });
@@ -101,11 +104,27 @@ export class CdpRequestFeed {
       hop.end(failure);
       hub.failed(hop, failure, elapsedMs(hop, timestamp));
     });
+    session.on('Network.responseReceivedExtraInfo', ({ requestId, statusCode, headers }) => {
+      const hop = hops.get(requestId);
+      if (hop?.outlived !== true || (statusCode >= 300 && statusCode < 400 && statusCode !== 304)) return;
+      hops.delete(requestId);
+      hop.end(OUTLIVED_BODY);
+      hub.response(hop, {
+        url: hop.request.url,
+        status: statusCode,
+        statusText: statusPhrase(statusCode),
+        headers: lowercaseNames(headers),
+        durationMs: Math.max(0, Date.now() - hop.announcedMs),
+        capture: () => Promise.resolve({ failure: OUTLIVED_BODY }),
+        read: () => Promise.reject(new Error(OUTLIVED_BODY)),
+      });
+    });
     session.on('Page.frameNavigated', ({ frame }) => {
-      const gone = (hop: Hop): boolean => hop.resourceType !== 'Ping' && (hop.frameId === frame.id
+      const gone = (hop: Hop): boolean => (hop.frameId === frame.id
         ? hop.loaderId !== frame.loaderId
         : frame.parentId === undefined && hop.session === session);
-      abandon(gone, NAVIGATION_ABORTED, NAVIGATION_ABORTED);
+      for (const hop of hops.values()) if (hop.resourceType === 'Ping' && gone(hop)) hop.outlived = true;
+      abandon((hop) => !hop.outlived && gone(hop), NAVIGATION_ABORTED, NAVIGATION_ABORTED);
     });
     session.onDetach(() => {
       abandon((hop) => hop.session === session, 'the tab closed before the response body finished', 'the tab closed before the response arrived');
