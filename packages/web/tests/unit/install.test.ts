@@ -1,12 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { launch } from '@e2e-dev/core';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { web } from '../../src/engine.ts';
 import { browserCheck, ensureBrowsersInstalled, installBrowsers, installedExecutable, browserLibraryGaps } from '../../src/install.ts';
 import { onHost } from '../helpers/host.ts';
@@ -72,14 +74,19 @@ describe('browserCheck', () => {
     ]);
   });
 
-  it('fails a headed check on Linux without a display server', async () => {
+  it.skipIf(process.platform === 'win32')('fails a headed check on Linux without a display server', async () => {
     onHost('linux', 1000);
     const check = (display: NodeJS.ProcessEnv) => browserCheck('chromium', display, true, { sandbox: false }, () => true, () => ({ missing: [], outdated: [] }));
-    expect(await check({ DISPLAY: '' })).toEqual([
-      { id: 'browser', status: 'fail', message: 'headed chromium needs a display server on Linux, but DISPLAY and WAYLAND_DISPLAY are unset; run headless or under xvfb-run' },
-    ]);
+    const noDisplay = [{ id: 'browser', status: 'fail', message: 'headed chromium needs a display server on Linux, but DISPLAY and WAYLAND_DISPLAY are unset; run headless or under xvfb-run' }];
+    expect(await check({ DISPLAY: '' })).toEqual(noDisplay);
     expect(await check({ WAYLAND_DISPLAY: 'wayland-0' })).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
-    writeFileSync(path.join(cache, 'wayland-0'), '');
+    const socket = path.join(cache, 'wayland-0');
+    writeFileSync(socket, '');
+    expect(await check({ XDG_RUNTIME_DIR: cache })).toEqual(noDisplay);
+    rmSync(socket);
+    const server = createServer().listen(socket);
+    onTestFinished(() => void server.close());
+    await once(server, 'listening');
     expect(await check({ XDG_RUNTIME_DIR: cache })).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
   });
 

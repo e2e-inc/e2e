@@ -168,7 +168,7 @@ async function chromiumSandboxProblem(env: NodeJS.ProcessEnv, headed: boolean, s
 function hasDisplayServer(env: Env): boolean {
   if (env['DISPLAY'] || env['WAYLAND_DISPLAY']) return true;
   const runtime = env['XDG_RUNTIME_DIR'];
-  return env['WAYLAND_DISPLAY'] === undefined && !!runtime && existsSync(path.join(runtime, 'wayland-0'));
+  return env['WAYLAND_DISPLAY'] === undefined && !!runtime && statSync(path.join(runtime, 'wayland-0'), { throwIfNoEntry: false })?.isSocket() === true;
 }
 
 export async function browserCheck(
