@@ -43,6 +43,7 @@ import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
 import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
 import {
+  holdsOneLine,
   isWithin,
   keyboardElementsTop,
   keyboardBand,
@@ -255,6 +256,7 @@ interface NodeBinding {
   readonly originUnknown: boolean;
   readonly captureViewport: ViewportSize | undefined;
   readonly takesText: boolean;
+  readonly oneLine: boolean;
   readonly ordinal: number;
   readonly lookalikes: number;
   readonly read: ScreenRead;
@@ -1875,6 +1877,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.screen,
       takesText: mayTakeText(entry.node),
+      oneLine: holdsOneLine(entry),
       ordinal: place?.ordinal ?? -1,
       lookalikes: place?.group.length ?? 0,
       refsGeneration: snapshot.refsGeneration,
@@ -2174,6 +2177,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const refuseFill = (binding: NodeBinding): EngineError =>
       unsupported(`agent-device can only ${action.kind} editable fields; node ${binding.id} is ${binding.node.role ?? 'unknown'}`);
     if (filling && !entry.takesText) throw refuseFill(entry);
+    if (action.kind === 'fill' && entry.oneLine && /[\r\n]/.test(action.value)) {
+      throw unsupported(`agent-device cannot fill a line break into single-line field node ${entry.id}: the device would press Return, which moves focus or submits the form. Remove the line break, and press Enter on the field to submit.`);
+    }
     if (action.kind === 'multiTap' && action.count > MAX_TAP_COUNT) {
       throw unsupported(`agent-device presses at most ${MAX_TAP_COUNT} times in a row; got a count of ${action.count}`);
     }
