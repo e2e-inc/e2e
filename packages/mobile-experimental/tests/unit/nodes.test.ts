@@ -229,6 +229,21 @@ describe('snapshot projection', () => {
     expect(total?.attributes).not.toHaveProperty('placeholder');
   });
 
+  it('reads an Android image that takes a press as a button, and any other image as an image', () => {
+    const projected = project([
+      { depth: 0, role: 'androidx.appcompat.widget.Toolbar' },
+      { depth: 1, role: 'android.widget.ImageView', contentDescription: 'More options', touchable: true },
+      { depth: 1, role: 'android.widget.ImageView', contentDescription: 'Logo', touchable: false },
+      { depth: 1, role: 'android.widget.ImageView', contentDescription: 'Help', touchable: true, heading: true },
+      { depth: 1, role: 'Image', label: 'Photo', touchable: true },
+    ]);
+    const [, overflow, logo, heading, photo] = projected.index.map((entry) => entry.node);
+    expect(overflow).toMatchObject({ role: 'button', name: 'More options', attributes: { class: 'android.widget.ImageView' } });
+    expect(logo).toMatchObject({ role: 'image', name: 'Logo' });
+    expect(heading?.role).toBe('heading');
+    expect(photo?.role).toBe('image');
+  });
+
   it('names an Android field by its hint whether or not it holds a value, and by its text only when it has no hint', () => {
     const projected = project([
       { depth: 0, role: 'android.widget.FrameLayout' },
