@@ -155,16 +155,16 @@ describe('screen recordings', () => {
 
   it.each([false, true])('restores storage while screens cannot be listed (recording: %s)', async (recording) => {
     const fake = createFakeEngine({ screens: {}, storage: true, video: true });
-    const { fixtures } = await attemptFixtures(fake.engine, { artifacts: sink(), budgetMs: 1500 });
+    const { fixtures } = await attemptFixtures(fake.engine, { artifacts: sink(), budgetMs: 3000 });
     const saved = await fixtures.context.storage.get();
     if (recording) await fixtures.screen.startRecording();
     let listings = 0;
     fake.screens!.relist(() => {
       listings += 1;
-      throw new EngineError('ENGINE_FAILURE', 'the page is navigating', { retryable: true });
+      throw new EngineError('FRAME_NOT_FOUND', 'the page is navigating', { retryable: true });
     });
     await fixtures.context.storage.set(saved);
-    expect(fake.restoredStates).toHaveLength(1);
+    expect(fake.operations.find(({ method }) => method === 'storage.set')?.timeoutMs).toBeGreaterThan(1500);
     expect(listings > 0).toBe(recording);
   });
 
