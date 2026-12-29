@@ -2083,6 +2083,7 @@ export default {
     vi.stubEnv('CI', '');
     vi.stubEnv('NODE_OPTIONS', undefined);
     vi.stubEnv('NODE_DEBUG', undefined);
+    vi.stubEnv('NODE_DEBUG_NATIVE', undefined);
     vi.stubEnv('SET_BY_SERVICE', undefined);
     const { outcome, project } = await runProjectWithConfigFile(
       { 'processes.mjs': processes, 'tests/probe.e2e.ts': testSource },
