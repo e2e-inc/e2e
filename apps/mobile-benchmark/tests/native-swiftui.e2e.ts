@@ -1,5 +1,5 @@
 import type { Locator, Screen } from 'e2e';
-import { attempt, expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, QUICK, test } from './fixtures.ts';
+import { attempt, expect, expectChanging, expectMoving, flakyGap, KEYBOARD_STAYS_UP, knownGap, openScenario, outcome, QUICK, test } from './fixtures.ts';
 
 type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>;
 
@@ -339,9 +339,10 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
     await openCase(screen, 'form');
     await screen.getByTestId('name-field').fill('Grace');
     knownGap(context, {
-      ios: 'keyboard.dismiss fails with UNSUPPORTED_CAPABILITY: the keyboard stayed up after the drag it tried',
+      iosSimulator: 'keyboard.dismiss fails with UNSUPPORTED_CAPABILITY: the keyboard stayed up after the drag it tried',
     });
     expect(await outcome(screen.keyboard.dismiss())).toBe('done');
+    knownGap(context, KEYBOARD_STAYS_UP);
     await screen.getByTestId('save-form').tap();
     await expect(screen.getByTestId('saves')).toHaveText('saves: 1');
   });

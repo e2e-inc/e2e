@@ -44,8 +44,8 @@ test.describe('keyboard traps', () => {
   test('a two-line story is submitted once after the keyboard over a multiline field with no Done control is dismissed', async ({ context, screen }) => {
     await screen.getByTestId('tab-multiline').tap();
     await screen.getByTestId('story-field').fill('Once upon a time\nThe end');
-    knownGap(context, KEYBOARD_STAYS_UP);
     await screen.keyboard.dismiss();
+    knownGap(context, KEYBOARD_STAYS_UP);
     await screen.getByTestId('submit-story').tap();
     await expect(screen.getByTestId('story-lines')).toHaveText('story-lines: 2');
     await expect(screen.getByTestId('story-submits')).toHaveText('story-submits: 1');

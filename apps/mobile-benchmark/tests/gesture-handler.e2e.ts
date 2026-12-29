@@ -109,10 +109,10 @@ test.describe('gesture handler', () => {
   });
 
   test('a double tap counts once as a double tap and a later single tap once as a single tap', async ({ context, screen }) => {
-    knownGap(context, { iosDevice: 'the two taps of doubleTap arrive too far apart, so the tile counts two single taps and no double tap' });
     await screen.getByTestId('tab-long-press').tap();
     const tile = screen.getByTestId('tap-tile');
     await tile.doubleTap();
+    knownGap(context, { iosDevice: 'the two taps of doubleTap arrive too far apart, so the tile counts two single taps and no double tap' });
     await expect(screen.getByTestId('double-taps')).toHaveText('double-taps: 1');
     await expect(screen.getByTestId('single-taps')).toHaveText('single-taps: 0');
     await tile.tap();

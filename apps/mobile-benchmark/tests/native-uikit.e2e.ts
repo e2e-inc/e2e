@@ -152,9 +152,9 @@ test.describe('native uikit', { platforms: ['ios'] }, () => {
   });
 
   test('a shelf scrolled sideways and a shelf scrolled down to each bring a far cell into reach, and each cell counts its own taps', async ({ context, screen }) => {
-    knownGap(context, { iosDevice: 'the tap on a cell of the first shelf is refused as covered by an unnamed element' });
     await openCase(screen, 'collection');
     const near = screen.getByTestId('cell-1-2');
+    knownGap(context, { iosDevice: 'the tap on a cell of the first shelf is refused as covered by an unnamed element' });
     expect(await outcome(near.tap())).toBe('done');
     await near.tap();
     await expect(screen.getByTestId('taps-1-2')).toHaveText('taps: 2');

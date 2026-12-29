@@ -22,10 +22,10 @@ test.describe('moving targets', () => {
     await screen.getByTestId('tab-swap').tap();
     await screen.getByTestId('prepare-swap').tap();
     const outcome = await attempt(screen.getByTestId('archive').tap(REFUSAL));
+    await screen.getByTestId('delete').tap();
     knownGap(context, {
       iosDevice: 'the tap goes to where the button was read, after another one replaced it',
     });
-    await screen.getByTestId('delete').tap();
     await expect(screen.getByTestId('delete-presses')).toHaveText('delete-presses: 1');
     await expect(screen.getByTestId('archive-presses')).toHaveText(outcome === 'done' ? 'archive-presses: 1' : 'archive-presses: 0');
   });

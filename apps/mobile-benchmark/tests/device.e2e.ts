@@ -57,8 +57,8 @@ test('permissions all grants the microphone without a system dialog', QUICK, asy
 test('sequential onboarding echoes the exact values', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'Sequential Onboarding');
   await screen.getByTestId('email-input').fill('jane@example.com');
-  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.keyboard.dismiss();
+  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.getByTestId('continue-button').tap();
 
   await screen.getByTestId('first-name-input').fill('Jane');
@@ -81,8 +81,8 @@ test('isKeyboardShown follows the keyboard up and through a dismissal', { ...QUI
   await openScenario(context, 'Sequential Onboarding');
   await screen.getByTestId('email-input').fill('jane@example.com');
   await expect.poll(() => screen.keyboard.isShown()).toBe(true);
-  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.keyboard.dismiss();
+  knownGap(context, KEYBOARD_STAYS_UP);
   await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 });
 
@@ -127,8 +127,8 @@ test('a lock and an unlock both complete, isLocked reads each state, and the app
 test('onboarding rejects a malformed email before advancing', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'Sequential Onboarding');
   await screen.getByTestId('email-input').fill('jane');
-  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.keyboard.dismiss();
+  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.getByTestId('continue-button').tap();
   await expect(screen.getByTestId('step-error')).toHaveText('Enter a valid email address');
   await expect(screen.getByTestId('onboarding-step-email')).toBeVisible();
@@ -141,9 +141,9 @@ test('dismissing the keyboard over choice controls leaves them as they were', QU
   await screen.getByTestId('topping-olives').tap();
   await screen.getByTestId('rush-delivery').tap();
   await screen.getByTestId('delivery-notes').fill('Ring twice');
-  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.keyboard.dismiss();
   await expect(screen.getByTestId('keyboard-warning')).toBeHidden();
+  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.getByTestId('place-order').tap();
   await expect(screen.getByTestId('success-message')).toHaveText('Order placed: Medium with Cheese, Olives (rush)');
 });
