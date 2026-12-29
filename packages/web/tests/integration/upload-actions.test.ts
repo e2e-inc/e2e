@@ -50,6 +50,18 @@ describe('uploading files', () => {
     expect(await state()).toEqual({ files: 'avatar.png', clicks: 0 });
   });
 
+  it.each([
+    ['disabled', '<input id="avatar" type="file" disabled>', 'it is disabled', 'avatar.disabled = false'],
+    ['inert', '<div id="wrap" inert><input id="avatar" type="file"></div>', 'it is inert', 'wrap.inert = false'],
+  ])('waits while the file input is %s and attaches once the app allows it', async (_name, html, reason, allow) => {
+    await page.setContent(`${html}${COUNT_CLICKS}`);
+    expect(await upload('#avatar')).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining(reason) });
+    expect(await state()).toEqual({ files: '', clicks: 0 });
+    await page.evaluate(`setTimeout(() => { ${allow}; }, 200)`);
+    expect(await upload('#avatar')).toBeUndefined();
+    expect(await state()).toEqual({ files: 'avatar.png', clicks: 0 });
+  });
+
   it('sets the input a label names without clicking the label', async () => {
     await page.setContent(`<label id="pick" for="avatar">Choose avatar</label><input id="avatar" type="file" hidden>${COUNT_CLICKS}`);
     expect(await upload('#pick')).toBeUndefined();
