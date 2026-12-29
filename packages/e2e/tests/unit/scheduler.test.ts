@@ -1141,6 +1141,52 @@ describe('scheduler capacity', () => {
 });
 
 describe('scheduler gating and dispatch', () => {
+  it('drops the locks of skipped dependents before choosing work for another worker', async () => {
+    const target = makeTarget('web', 0);
+    const files = ['tests/setup.e2e.ts', 'tests/holder.e2e.ts', 'tests/mixed.e2e.ts'];
+    const pairs = [
+      makePair(makeTest(files[0]!, 'login', { kind: 'setup', sessions: ['user'], id: 'setup::user' }), target),
+      makePair(makeTest(files[1]!, 'update', { locks: ['stock'] }), target),
+      makePair(makeTest(files[2]!, 'private', { locks: ['stock'] }), target, {
+        options: { ...defaultOptions, session: 'user' },
+      }),
+      makePair(makeTest(files[2]!, 'public'), target),
+    ];
+    const fleet = new FakeFleet({ status: { 'setup::user': 'failed' }, hangOn: ['file::web::tests/holder.e2e.ts'] });
+    const stop = new AbortController();
+    const running = run(makeSelection([{ target, pairs }]), makeCollection(files, pairs), fleet, {
+      workers: 3, interruptSignal: stop.signal, interruptGraceMs: 0,
+    });
+    await fleet.waitForHang();
+    stop.abort();
+    const { results } = await running;
+    expect(fleet.spawned).toHaveLength(3);
+    expect(results.find((result) => result.test.title === 'private')?.skip?.cause).toBe('setup-failed');
+  });
+
+  it.each([
+    { first: ['stock'], next: ['cart', 'stock'] },
+    { first: ['-exclusive-'], next: [] },
+    { first: [], next: ['-exclusive-'] },
+  ])('reserves $first before launching a worker for $next on another target', async ({ first, next }) => {
+    const files = ['tests/one.e2e.ts', 'tests/two.e2e.ts'];
+    const perTarget = [makeTarget('web', 0), makeTarget('mobile', 1)].map((target, index) => ({
+      target,
+      pairs: [makePair(makeTest(files[index]!, target.name, { locks: index === 0 ? first : next }), target)],
+    }));
+    const selection = makeSelection(perTarget);
+    const fleet = new FakeFleet({ hangOn: ['file::web::tests/one.e2e.ts'] });
+    const stop = new AbortController();
+    const running = run(selection, makeCollection(files, selection.pairs), fleet, {
+      workers: 2, interruptSignal: stop.signal, interruptGraceMs: 0,
+    });
+    await fleet.waitForHang();
+    stop.abort();
+    const { results } = await running;
+    expect(fleet.spawned.map((worker) => worker.targetName)).toEqual(['web']);
+    expect(results.find((result) => result.target.name === 'mobile')?.status).toBe('skipped');
+  });
+
   it('completes every setup before dispatching ordinary units', async () => {
     const target = makeTarget('web', 0);
     const setup = makePair(

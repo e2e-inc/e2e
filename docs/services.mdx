@@ -232,9 +232,10 @@ and the test reads only the emails sent to it.
 
 ## Protect a shared resource across workers
 
-If two tests create an export and read the latest one, one test can read the
-other's export. When you can't give each test its own resource, use a service so
-one test at a time holds a named lock.
+If two tests create an export and read the latest one, one can read the other's
+export. Use the [`lock` option](/reference/test#lock) if you know the resource
+name when declaring the test. Use a service if you learn the name at runtime or
+only part of the test needs the lock.
 
 ```ts title="services/locks.ts"
 import { defineService } from 'e2e';

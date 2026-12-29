@@ -20,7 +20,7 @@ import {
   type ModuleRegistration,
   type RegisteredTest,
 } from './registry.ts';
-import { parallelPlacements, type ParallelPlacement } from './parallel.ts';
+import { combinedLocks, parallelPlacements, type ParallelPlacement } from './parallel.ts';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
 import type { TestIdentity } from '../run/records.ts';
 import { unnamedScreenshotTitle } from '../run/screenshots.ts';
@@ -335,12 +335,14 @@ function toCollectedTests(
   const shared = sharedScreenshotTitles(registration.tests);
   return registration.tests.map((registered, index) => {
     const serialRoot = serialRoots[index];
+    const groups = groupChain(registered.group);
     return {
       ...registered,
       file,
       id: ids[index]!,
       serialRoot,
-      parallel: placementOf(groupChain(registered.group)),
+      parallel: placementOf(groups),
+      locks: combinedLocks([registration, ...groups, registered]),
       serialId: serialRoot === undefined ? undefined : serialIds.get(serialRoot),
       selected: isSelected[index]!,
       screenshotTitleShared: shared[index]!,

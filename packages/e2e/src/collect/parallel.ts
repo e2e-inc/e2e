@@ -2,6 +2,36 @@ import { describeValue } from '@e2e-dev/core/lib/config/validate';
 import { CollectionError } from '@e2e-dev/core/lib/internal/errors';
 import { unknownKeyMessage } from '@e2e-dev/core/lib/internal/options';
 import type { GroupNode, ModuleRegistration } from './registry.ts';
+import type { DescribeConfigureOptions } from '../types/test.ts';
+
+export interface ParallelScope {
+  parallel: boolean | undefined;
+  locks?: readonly string[] | undefined;
+}
+
+export function lockNames(api: string, value: unknown): readonly string[] | undefined {
+  if (value === undefined) return undefined;
+  const names = typeof value === 'string' ? [value] : value;
+  if (!Array.isArray(names)) throw new CollectionError(`${api}: lock must be a name or a list of names`);
+  const result: string[] = [];
+  for (const name of names) {
+    if (typeof name !== 'string' || name === '' || name.trim() !== name) {
+      throw new CollectionError(`${api}: lock names must be non-blank strings with no leading or trailing whitespace`);
+    }
+    result.push(name);
+  }
+  return result.length === 0 ? undefined : result;
+}
+
+export function combinedLocks(scopes: readonly { readonly locks?: readonly string[] | undefined }[]): readonly string[] | undefined {
+  let names: Set<string> | undefined;
+  for (const scope of scopes) {
+    if (scope.locks === undefined) continue;
+    names ??= new Set();
+    for (const name of scope.locks) names.add(name);
+  }
+  return names === undefined ? undefined : [...names];
+}
 
 export function checkParallel(api: string, value: unknown, serial: boolean): asserts value is boolean | undefined {
   if (value === undefined) return;
@@ -13,18 +43,20 @@ export function checkParallel(api: string, value: unknown, serial: boolean): ass
   }
 }
 
-export function configuredParallel(options: unknown, current: boolean | undefined, serial: boolean): boolean | undefined {
+export function configureScope(options: DescribeConfigureOptions, scope: ParallelScope, serial: boolean): void {
   const api = 'describe.configure()';
   if (typeof options !== 'object' || options === null) throw new CollectionError(`${api} takes an options object, e.g. { parallel: true }`);
   if ('mode' in options) {
     throw new CollectionError(`${api} takes no mode: use { parallel: true } for 'parallel', { parallel: false } for 'default', and describe(title, { serial: true }, fn) for 'serial'`);
   }
-  const unknown = unknownKeyMessage(api, options, ['parallel']);
+  const unknown = unknownKeyMessage(api, options, ['parallel', 'lock']);
   if (unknown !== undefined) throw new CollectionError(unknown);
-  const { parallel } = options as { parallel?: unknown };
+  const { parallel, lock } = options;
   checkParallel(api, parallel, serial);
-  if (parallel !== undefined && current !== undefined) throw new CollectionError(`${api}: parallel is already set for this scope`);
-  return parallel;
+  if (parallel !== undefined && scope.parallel !== undefined) throw new CollectionError(`${api}: parallel is already set for this scope`);
+  const names = lockNames(api, lock);
+  if (names !== undefined) scope.locks = [...(scope.locks ?? []), ...names];
+  if (parallel !== undefined) scope.parallel = parallel;
 }
 
 export function checkParallelNesting(groups: readonly GroupNode[], fileParallel: boolean | undefined): void {

@@ -26,7 +26,7 @@ import { checkDeclaredFixtures, describeFixture, describeUser } from './fixture-
 import { calledFrom, DIRECT_FRAMES, evaluatingModule, evaluatingModuleFromStack, MODULE_LOADER } from './evaluating-module.ts';
 import { onBun } from '../internal/runtime.ts';
 import { fixtureIdentities } from './fixture-identity.ts';
-import { checkParallel, checkParallelNesting, configuredParallel } from './parallel.ts';
+import { checkParallel, checkParallelNesting, configureScope, lockNames, type ParallelScope } from './parallel.ts';
 import type { Engine } from '@e2e-dev/core/lib/engine/index';
 import type { FixtureScope, TestFixtures } from '../types/fixtures.ts';
 import type { ConfigBase, ConfigFixtures, FixtureFn, InferredConfig, WorkerFixtures } from '../types/fixtures.ts';
@@ -47,13 +47,11 @@ import type {
   TestRegistrar,
 } from '../types/test.ts';
 
-export interface GroupNode {
+export interface GroupNode extends ParallelScope {
   readonly title: string;
   readonly options: DescribeOptions;
   readonly parent: GroupNode | undefined;
   readonly serial: boolean;
-  /** The group's `parallel`, from its options or a `describe.configure()` call in its body. */
-  parallel: boolean | undefined;
 }
 
 /**
@@ -109,6 +107,7 @@ export interface RegisteredTest {
   readonly titlePath: readonly string[];
   readonly declarationIndex: number;
   readonly options: TestOptions;
+  readonly locks?: readonly string[] | undefined;
   readonly sessions: readonly string[];
   /** Masked tags in declaration order, outermost first, each once. */
   readonly tags: readonly string[];
@@ -158,6 +157,7 @@ type HookDeclaration = Pick<RegisteredHook, 'kind' | 'fn' | 'fixtures'>;
 export interface ModuleRegistration {
   readonly tests: readonly RegisteredTest[];
   readonly hooks: readonly RegisteredHook[];
+  readonly locks?: readonly string[] | undefined;
   /** The file scope's `parallel`, set by a top-level `describe.configure()`. */
   readonly parallel?: boolean | undefined;
 }
@@ -172,7 +172,7 @@ class Collector {
   private currentGroup: GroupNode | undefined = undefined;
   private declarationCounter = 0;
   private closed = false;
-  private fileParallel: boolean | undefined = undefined;
+  private readonly fileScope: ParallelScope = { parallel: undefined };
   private readonly groups: GroupNode[] = [];
   private readonly moduleFile: string | undefined;
   readonly sourceMaps = new Map<string, SourceMap | undefined>();
@@ -188,8 +188,8 @@ class Collector {
 
   close(): ModuleRegistration {
     this.closed = true;
-    checkParallelNesting(this.groups, this.fileParallel);
-    return { tests: this.tests, hooks: this.hooks, parallel: this.fileParallel };
+    checkParallelNesting(this.groups, this.fileScope.parallel);
+    return { tests: this.tests, hooks: this.hooks, ...this.fileScope };
   }
 
   private title(raw: string): string {
@@ -261,6 +261,7 @@ class Collector {
       titlePath,
       declarationIndex: this.declarationCounter,
       options,
+      locks: lockNames(kind === 'setup' ? 'setup options' : 'test options', options.lock),
       sessions,
       tags: [...new Set(tags)],
       ...(tags.some((tag, index) => tag !== declared[index]) ? { matchesOriginalTag: (tag: string) => declared.includes(tag) } : {}),
@@ -289,6 +290,7 @@ class Collector {
       parent: this.currentGroup,
       serial: options.serial === true,
       parallel: options.parallel,
+      locks: lockNames('describe options', options.lock),
     };
     this.groups.push(group);
     const previous = this.currentGroup;
@@ -307,12 +309,8 @@ class Collector {
 
   configure(options: DescribeConfigureOptions): void {
     this.assertOpen('describe.configure()');
-    const scope = this.currentGroup;
-    const parallel = configuredParallel(options, scope === undefined ? this.fileParallel : scope.parallel, scope?.serial === true);
-    if (parallel === undefined) return;
-    reportRegistrar(this.moduleFile);
-    if (scope === undefined) this.fileParallel = parallel;
-    else scope.parallel = parallel;
+    configureScope(options, this.currentGroup ?? this.fileScope, this.currentGroup?.serial === true);
+    if (options.parallel !== undefined || options.lock !== undefined) reportRegistrar(this.moduleFile);
   }
 
   registerHook(hook: HookDeclaration): void {
@@ -386,6 +384,7 @@ const TEST_OPTION_KEYS: readonly string[] = Object.keys({
   trace: true,
   video: true,
   failOnAppError: true,
+  lock: true,
 } satisfies Record<keyof TestOptions, true>);
 
 const SETUP_OPTION_KEYS: readonly string[] = Object.keys({
@@ -399,6 +398,7 @@ const SETUP_OPTION_KEYS: readonly string[] = Object.keys({
   trace: true,
   video: true,
   failOnAppError: true,
+  lock: true,
 } satisfies Record<Exclude<keyof SetupOptions, 'sessions'>, true>);
 
 const DESCRIBE_OPTION_KEYS: readonly string[] = Object.keys({
@@ -419,6 +419,7 @@ const DESCRIBE_OPTION_KEYS: readonly string[] = Object.keys({
   serial: true,
   parallel: true,
   only: true,
+  lock: true,
 } satisfies Record<keyof DescribeOptions, true>);
 
 type GroupMark = 'fail' | 'only';

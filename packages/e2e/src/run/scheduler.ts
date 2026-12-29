@@ -23,12 +23,14 @@ import type { StepProgress } from './records.ts';
 import type { SpawnUnitRunner, UnitRunner } from './unit-runner.ts';
 import {
   INTERRUPTED_BEFORE_START,
+  availableWork,
   countsTowardFailureLimit,
   failureLimitSkip,
   nonRunResult,
   pairResult,
   setupFailedSkip,
   timeLimitSkip,
+  unitMembers,
   unstartedResult,
   type TargetWorkPlan,
   type TimeLimit,
@@ -344,7 +346,12 @@ class Scheduler {
   private heldSince: number | undefined;
   private heldMs = 0;
 
-  constructor(private readonly options: RunUnitsOptions) {}
+  private readonly hasLocks: boolean;
+
+  constructor(private readonly options: RunUnitsOptions) {
+    const locked = (unit: WorkUnit): boolean => unit.locks !== undefined;
+    this.hasLocks = options.plans.some((plan) => plan.setupUnits.some(locked) || plan.fileUnits.some(locked));
+  }
 
   private get interrupting(): boolean {
     return this.options.interruptSignal.aborted || this.stopSkip !== undefined;
@@ -650,10 +657,9 @@ class Scheduler {
       this.updateHeldTime();
     }
     for (;;) {
-      const state = this.nextTarget();
-      if (state === undefined) return;
-      const unit = this.takeUnit(state);
-      if (unit === undefined) continue;
+      const next = this.takeNext();
+      if (next === undefined) return;
+      const { state, unit } = next;
       const worker = this.acquireWorker(state);
       if (worker === undefined) {
         this.returnUnit(state, unit);
@@ -671,23 +677,30 @@ class Scheduler {
     this.options.events.onActiveWorkers?.(this.workers.filter((candidate) => candidate.unit !== undefined).length);
   }
 
-  private nextTarget(): TargetState | undefined {
+  private takeNext(): { state: TargetState; unit: WorkUnit } | undefined {
+    const available = this.hasLocks
+      ? availableWork(this.workers.flatMap((worker) => worker.unit ?? worker.queued ?? []))
+      : undefined;
     for (const state of this.targets.values()) {
-      if (this.peekUnit(state) === undefined) continue;
-      if (this.canPlaceWork(state)) return state;
+      if (state.unavailable !== undefined) continue;
+      const queue = state.setupQueue.length > 0 ? state.setupQueue : state.fileQueue;
+      if (queue.length === 0 || (queue === state.fileQueue && this.hasPendingSetup(state))) continue;
+      if (!this.canPlaceWork(state)) continue;
+      for (let index = 0; index < queue.length; index++) {
+        const unit = this.runnableUnit(state, queue[index]!);
+        if (unit !== undefined && available !== undefined && !available(unit)) {
+          queue[index] = unit;
+          continue;
+        }
+        queue.splice(index, 1);
+        if (unit !== undefined) return { state, unit };
+        index--;
+      }
     }
     return undefined;
   }
 
-  private peekUnit(state: TargetState): WorkUnit | undefined {
-    if (state.unavailable !== undefined) return undefined;
-    if (state.setupQueue.length > 0) return state.setupQueue[0];
-    if (this.hasPendingSetup(state)) return undefined;
-    return state.fileQueue[0];
-  }
-
   private hasPendingSetup(state: TargetState): boolean {
-    if (state.setupQueue.length > 0) return true;
     return this.workers.some(
       (worker) =>
         worker.targetName === state.target.name &&
@@ -695,22 +708,16 @@ class Scheduler {
     );
   }
 
-  private takeUnit(state: TargetState): WorkUnit | undefined {
-    for (;;) {
-      const unit = this.peekUnit(state);
-      if (unit === undefined) return undefined;
-      if (unit.kind === 'setup') state.setupQueue.shift();
-      else state.fileQueue.shift();
-
-      const runnable = unit.pairs.filter((pair) => {
-        const skip = this.dependencySkip(state, pair);
-        if (skip === undefined) return true;
-        this.report(pairResult(pair, { status: 'skipped', selected: true, skip, attempts: [] }));
-        return false;
-      });
-      if (runnable.length === 0) continue;
-      return runnable.length === unit.pairs.length ? unit : { ...unit, pairs: runnable };
-    }
+  private runnableUnit(state: TargetState, unit: WorkUnit): WorkUnit | undefined {
+    if (state.failedSessions.size === 0) return unit;
+    const runnable = unit.pairs.filter((pair) => {
+      const skip = this.dependencySkip(state, pair);
+      if (skip === undefined) return true;
+      this.report(pairResult(pair, { status: 'skipped', selected: true, skip, attempts: [] }));
+      return false;
+    });
+    if (runnable.length === 0) return undefined;
+    return runnable.length === unit.pairs.length ? unit : { ...unit, ...unitMembers(runnable) };
   }
 
   private returnUnit(state: TargetState, unit: WorkUnit): void {
@@ -1176,7 +1183,7 @@ class Scheduler {
         }),
       );
     }
-    if (rescheduled.length > 0) this.returnUnit(state, { ...unit, pairs: rescheduled });
+    if (rescheduled.length > 0) this.returnUnit(state, { ...unit, ...unitMembers(rescheduled) });
   }
 
   private markSessionsFailed(state: TargetState, pair: TestTargetPair): void {

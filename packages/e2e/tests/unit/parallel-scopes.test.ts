@@ -11,6 +11,26 @@ async function placements(declare: () => void): Promise<Record<string, { declare
 }
 
 describe('parallel scopes', () => {
+  it('combines lock names across the file, enclosing scopes and test even when configured later', async () => {
+    const names = ['cart', 'stock'];
+    const registration = await collectModule(async () => {
+      test('outside', noop);
+      test.describe('shop', { lock: 'orders' }, () => {
+        test.describe('checkout', { lock: 'stock' }, () => test('buy', { lock: names }, noop));
+        test.describe.configure({ lock: 'tax' });
+      });
+      test.describe.configure({ parallel: true, lock: 'store' });
+      names.length = 0;
+    });
+    const { tests } = collectFromRegistration('/project', '/project/tests/a.e2e.ts', registration);
+    expect(tests.map((item) => item.locks)).toEqual([['store'], ['store', 'orders', 'tax', 'stock', 'cart']]);
+  });
+
+  it('rejects a blank or padded lock name instead of locking the wrong resource', async () => {
+    await expect(collectModule(async () => test('x', { lock: ['stock', ''] }, noop))).rejects.toThrow(/lock.*name/);
+    await expect(collectModule(async () => test.describe.configure({ lock: 'stock ' }))).rejects.toThrow(/lock.*name/);
+  });
+
   it('places a test in no parallel scope by default', async () => {
     expect(await placements(() => test('plain', noop))).toEqual({ plain: { declared: false, ordered: undefined, suiteHooks: false } });
   });

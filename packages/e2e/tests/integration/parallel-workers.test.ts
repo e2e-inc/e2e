@@ -246,11 +246,49 @@ test('parallel neighbor', async ({ app }) => {
   );
 
   it(
-    'reports a worker crash as infrastructure failure and finishes the run',
+    'skips a blocked file without reserving its other lock and holds the first lock through afterAll',
+    async () => {
+      const common = `import { existsSync, writeFileSync } from 'node:fs';
+import { expect, test } from 'e2e';
+const file = (name: string) => new URL(name, import.meta.url);
+`;
+      const { outcome, project } = await runProjectWithConfigFile({
+        'tests/a.e2e.ts': common + `
+test('load prices', async () => {
+  writeFileSync(file('entered'), '');
+  await expect.poll(() => existsSync(file('other')), { timeout: 15_000 }).toBe(true);
+});
+test.describe('store', { lock: 'stock' }, () => {
+  test('update', async () => { writeFileSync(file('updated'), ''); });
+  test.afterAll(async () => { writeFileSync(file('released'), ''); });
+});`,
+        'tests/b.e2e.ts': common + `
+test('checkout', { lock: ['cart', 'stock'] }, async () => {
+  expect(existsSync(file('updated'))).toBe(true);
+  expect(existsSync(file('released'))).toBe(true);
+});`,
+        'tests/c.e2e.ts': common + `
+test('other', { lock: 'cart' }, async () => {
+  await expect.poll(() => existsSync(file('entered')), { timeout: 15_000 }).toBe(true);
+  writeFileSync(file('other'), '');
+});`,
+      }, { configSource: workerFakeConfigSource(2) });
+      try {
+        expect(outcome.report.run.results.map((result) => result.status)).toEqual(['passed', 'passed', 'passed', 'passed']);
+        expect(outcome.exitCode).toBe(0);
+      } finally {
+        project.cleanup();
+      }
+    },
+    120_000,
+  );
+
+  it(
+    'reports a worker crash as infrastructure failure and releases its lock',
     async () => {
       const crashFile = `import { test } from 'e2e';
 
-test('crashes the worker', async ({ app }) => {
+test('crashes the worker', { lock: 'stock' }, async ({ app }) => {
   await app.open();
   process.exit(7);
 });
@@ -261,7 +299,7 @@ test('never reached in this file', async ({ app }) => {
 `;
       const survivorFile = `import { test } from 'e2e';
 
-test('survivor passes', async ({ app }) => {
+test('survivor passes', { lock: 'stock' }, async ({ app }) => {
   await app.open();
 });
 `;

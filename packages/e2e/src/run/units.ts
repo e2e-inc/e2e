@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { Collection } from '../collect/collect.ts';
 import { testIdentity } from '../collect/collect.ts';
+import { combinedLocks } from '../collect/parallel.ts';
 import type { Selection, TestTargetPair } from '../collect/select.ts';
 import type { SkipInfo } from './records.ts';
 import type { ResolvedTarget } from '../config/project.ts';
@@ -15,8 +16,22 @@ export interface WorkUnit {
   readonly file: string;
   readonly absolutePath: string;
   readonly pairs: readonly TestTargetPair[];
+  readonly locks: readonly string[] | undefined;
   readonly share: number;
   readonly split: boolean;
+}
+
+export function unitMembers(pairs: readonly TestTargetPair[]): Pick<WorkUnit, 'pairs' | 'locks'> {
+  return { pairs, locks: combinedLocks(pairs.map((pair) => pair.test)) };
+}
+
+const EXCLUSIVE = '-exclusive-';
+
+export function availableWork(active: readonly WorkUnit[]): (unit: WorkUnit) => boolean {
+  if (active.length === 0) return () => true;
+  const held = new Set(active.flatMap((unit) => unit.locks ?? []));
+  if (held.has(EXCLUSIVE)) return () => false;
+  return (unit) => !unit.locks?.some((name) => name === EXCLUSIVE || held.has(name));
 }
 
 export interface TargetWorkPlan {
@@ -48,7 +63,7 @@ export function buildWorkPlans(
           targetName: target.name,
           file: pair.test.file,
           absolutePath: path.resolve(projectRoot, pair.test.file),
-          pairs: [pair],
+          ...unitMembers([pair]),
           share: 1,
           split: false,
         });
@@ -88,7 +103,7 @@ function unitsOfFile(
     targetName: target.name,
     file: file.file,
     absolutePath: file.absolutePath,
-    pairs: unitPairs,
+    ...unitMembers(unitPairs),
     share: unitPairs.length / ordered.length,
     split: cut.length > 1,
   }));
