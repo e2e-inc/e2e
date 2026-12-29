@@ -115,7 +115,7 @@ export class AppProcess {
     const exited = app.process.exited.then(() => 'exited' as const);
     while (this.app === app) {
       budget.check();
-      const probe = main.evaluate(() => Reflect.get(globalThis, Symbol.for('e2e.quitting')) === true, undefined).catch((cause: unknown) => {
+      const probe = main.evaluate(() => new Promise<boolean>((resolve) => setImmediate(() => resolve(Reflect.get(globalThis, Symbol.for('e2e.quitting')) === true))), undefined).catch((cause: unknown) => {
         if (!closedWindow(cause)) throw cause;
         return true;
       });

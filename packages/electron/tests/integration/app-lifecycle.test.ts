@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'vitest';
 import { expect } from 'e2e';
-import { dataUrl, launchApp } from './app.ts';
+import { dataUrl, launchApp, oneWindow } from './app.ts';
 
 const LOADED = `new BrowserWindow({ show: false }).loadURL(${JSON.stringify(dataUrl('<title>Loaded</title><h1>Loaded</h1>'))})`;
 
@@ -247,6 +247,23 @@ describe('closing the app', () => {
 
     expect(await context.screen.title()).toBe('Loaded');
     expect(await context.app.evaluate(() => process.pid)).toBe(pid);
+  });
+
+  it('opens the app again when a tap closes its last window and the app quits after busy work in window-all-closed', async () => {
+    await using context = await launchApp(`app.on('window-all-closed', () => {
+      const end = Date.now() + 300;
+      while (Date.now() < end);
+      app.quit();
+    });
+    ${oneWindow('<title>Loaded</title><button onclick="window.close()">Quit</button>')}`);
+    await context.app.open();
+    const pid = await context.app.evaluate(() => process.pid);
+
+    await context.screen.getByRole('button', 'Quit').tap();
+    await context.app.open();
+
+    expect(await context.app.evaluate(() => process.pid)).not.toBe(pid);
+    expect(await context.screen.title()).toBe('Loaded');
   });
 
   it('opens the app again when its main process is too busy quitting to answer', async () => {
