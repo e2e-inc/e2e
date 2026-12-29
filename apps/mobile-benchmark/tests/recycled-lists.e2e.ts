@@ -1,4 +1,4 @@
-import { QUICK, expect, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, flakyGap, openScenario, test } from './fixtures.ts';
 
 test.describe('recycled lists', () => {
   test.beforeEach(async ({ context }) => {
@@ -52,7 +52,10 @@ test.describe('recycled lists', () => {
     await expect(screen.getByTestId('section-header-presses')).toHaveText('section-header-presses: 0');
   });
 
-  test('a tap on the first row of a section, reached by scrolling back up under its stuck header, presses the row and not the header', { timeout: 300_000 }, async ({ screen }) => {
+  test('a tap on the first row of a section, reached by scrolling back up under its stuck header, presses the row and not the header', { timeout: 300_000 }, async ({ context, screen }) => {
+    flakyGap(context, {
+      iosSimulator: 'on a slow simulator scrollUntilVisible scrolled past the row it was looking for and waited at the end of the list until its 2 minutes ran out; passed 2 of 4 runs on the CI simulator and 2 of 2 on the lab ones',
+    });
     await screen.getByTestId('tab-sections').tap();
     const list = screen.getByTestId('sections-list');
     await list.scrollUntilVisible(screen.getByTestId('section-row-D6'), { direction: 'down', timeout: 120_000 });

@@ -102,7 +102,7 @@ test.describe('system menus', () => {
     await screen.getByTestId('tab-share').tap();
     await screen.getByTestId('open-share').tap();
     if (context.platform === 'ios') {
-      await expect(screen.getByLabel('Benchmark share text')).toBeVisible();
+      await expect(screen.getByLabel('Benchmark share text').first()).toBeVisible();
       await screen.getByTestId('PopoverDismissRegion').tap();
       await expect(screen.getByTestId('share-result')).toHaveText('share-result: dismissed');
     } else {
