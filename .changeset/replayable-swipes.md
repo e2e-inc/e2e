@@ -4,7 +4,7 @@
 '@e2e-dev/mobile': minor
 ---
 
-**Breaking:** Remove the `swipe` tool from `mobileTools()` in favor of the built-in replayable `swipe_at` action.
+**Breaking:** Remove the `swipe` agent tool from `@e2e-dev/mobile` in favor of the built-in replayable `swipe_at` action.
 
 Agent swipes now replay without model calls (reporting `swipeAt` in `onAction` and emitting `screen.swipe({ from, to })` in `e2e mcp`).
 

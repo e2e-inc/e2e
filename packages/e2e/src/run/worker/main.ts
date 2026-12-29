@@ -215,6 +215,7 @@ async function bootstrap(
     artifactsRoot: layout.results,
     rerunDir: message.rerunDir,
     headed: message.headed,
+    device: message.device,
     workerSlot: message.workerSlot,
     resource: message.resource,
     reserveHost,

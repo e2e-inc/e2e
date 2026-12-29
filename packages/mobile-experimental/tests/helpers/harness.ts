@@ -48,6 +48,7 @@ export function cleanup(reuse?: boolean | AbortSignal): { readonly signal: Abort
 export interface StartOptions {
   readonly getReservedResources?: () => Promise<readonly string[]>;
   readonly resource?: MobileResource | null;
+  readonly device?: string;
   readonly signal?: AbortSignal;
   readonly onEvent?: (event: EngineNoticeEvent) => void;
 }
@@ -138,10 +139,10 @@ export function harness(options: HarnessOptions = {}, pinned = true, stateRunner
       if (prepared.dispose !== undefined) track(prepared as Required<Pick<typeof prepared, 'dispose'>>);
       return prepared;
     },
-    start: async ({ resource: data, getReservedResources = async () => [], signal = new AbortController().signal, onEvent = () => undefined } = {}) => {
+    start: async ({ resource: data, device, getReservedResources = async () => [], signal = new AbortController().signal, onEvent = () => undefined } = {}) => {
       const binding = firstBinding(options);
       const own = data === null ? undefined : (data ?? { binding, session: runtime.pool.sessionFor('run-1', 0, 'ios') });
-      worker = track(await engine.start!({ getReservedResources, projectRoot: PROJECT_ROOT, headed: false, signal, onEvent, ...(own === undefined ? {} : { resource: own }) }));
+      worker = track(await engine.start!({ getReservedResources, projectRoot: PROJECT_ROOT, headed: false, device, signal, onEvent, ...(own === undefined ? {} : { resource: own }) }));
       return worker;
     },
     open: async (overrides = {}) => {

@@ -686,6 +686,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           targetIds: options.target,
           ...selectionRunOptions(options),
           headed: options.headed,
+          device: options.device,
           agent: options.agent,
           retries: options.retries,
           workers: options.step === true ? 1 : options.workers,

@@ -4,9 +4,12 @@ An experimental mobile engine for [`e2e`](https://www.npmjs.com/package/e2e).
 It drives iOS simulators, iPhones and iPads, Android emulators, and Android
 phones through a Rust driver loaded into the test process, with no daemon.
 
-It has the same API as [`@e2e-dev/mobile`](https://www.npmjs.com/package/@e2e-dev/mobile),
-so a test written against `screen`, `expect`, `app`, `agent`, and `context`
-runs on either one.
+A test written against `screen`, `expect`, `app`, `agent`, and `context`
+for [`@e2e-dev/mobile`](https://www.npmjs.com/package/@e2e-dev/mobile) runs
+on either one. The engine's own options differ: it adds agent tools with
+`mobileTools()`, not the `tools` option. Those tools drive the device from
+the test process, so they don't work on an engine hosted through
+`@e2e-dev/remote`.
 
 > [!WARNING]
 > **This package is experimental.** Its API and behavior can change in any
@@ -198,6 +201,53 @@ What to expect:
   locale, video, or saved app state. Every permission is granted, and none can
   be denied.
 
+## Run on another machine
+
+The engine drives the devices of the machine it runs on. To test from a machine
+without them, host the engine next to the devices with
+[`@e2e-dev/remote`](https://e2e.com/docs/remote-engines). On the machine with
+the devices:
+
+```ts title="host.ts"
+import { serveEngine } from '@e2e-dev/remote';
+import { mobile } from '@e2e-dev/mobile-experimental/engine';
+
+const host = await serveEngine({ engine: mobile, port: 4310, token: process.env.E2E_REMOTE_TOKEN! });
+console.log(`serving ${host.endpoint}`);
+```
+
+And in the config of the machine that runs the tests:
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { mobile } from '@e2e-dev/mobile-experimental';
+import { remote } from '@e2e-dev/remote';
+
+export default {
+  targets: [
+    {
+      name: 'iphone',
+      engine: remote({
+        endpoint: process.env.E2E_REMOTE_ENDPOINT!,
+        token: process.env.E2E_REMOTE_TOKEN!,
+        engine: mobile,
+        options: { platform: 'ios', app: { bundleId: 'com.example.app' } },
+      }),
+    },
+  ],
+} satisfies E2EConfig;
+```
+
+The host listens on `127.0.0.1` until you set `host`. See
+[Network and TLS](https://e2e.com/docs/remote-engines#network-and-tls) before you
+open it to another machine.
+
+`device` and `--device` name devices of the host. `app.install(path)` sends the
+build at that path to it. `app.install()` with no path installs `app.appPath`,
+which names a build on the host unless `remote()` has `uploadApp: true`.
+
+`context.unstable_raw` and `unstable_deviceSession()` work on local devices only.
+
 ## Move from `@e2e-dev/mobile`
 
 Change every import, including `@e2e-dev/mobile/tools`: device tools take only
@@ -205,8 +255,9 @@ engines from their own package. `mobile()` takes the same options for local
 devices, and the [mobile reference](https://e2e.com/docs/reference/mobile)
 covers them. These parts differ:
 
-- **Hosted devices:** `device` names local devices only. Device providers and
-  the `/lease` entry stay in `@e2e-dev/mobile`.
+- **Hosted devices:** `device` takes names or ids, not a device provider, and
+  there is no `/lease` entry. For devices on another machine, see
+  [Run on another machine](#run-on-another-machine).
 - **Open sessions:** a run always opens a session of its own.
   `AGENT_DEVICE_SESSION`, a `session` that names an open one, and the other
   `AGENT_DEVICE_*` variables do nothing. For a physical iPhone, use the

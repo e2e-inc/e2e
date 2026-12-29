@@ -18,6 +18,12 @@ export type MobileAppOptions = (
 
 export type MobilePlatform = 'ios' | 'android';
 
+/**
+ * A pack of agent tools a `mobile()` engine can offer: `device` (`open_app`
+ * and `alert`), `tv` (`tv_remote`), and `fold` (`fold`).
+ */
+export type MobileToolPack = 'device' | 'tv' | 'fold';
+
 /** Every permission agent-device can grant, deny, or reset on an app: what an engine's `app.permissions` and `app.open` may name. */
 export const DEVICE_PERMISSIONS = [
   'camera',
@@ -146,4 +152,13 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * own recording ignores this option.
    */
   readonly videoTouches?: boolean | undefined;
+  /**
+   * Tool packs the engine offers the agent on this target, beside the
+   * built-in actions: `'device'` adds `open_app` and `alert`, `'tv'` adds
+   * `tv_remote` for an Android TV or an Apple TV, and `'fold'` adds `fold`
+   * for a foldable. Each tool acts on the device of the context the agent
+   * runs in. Default none. An agent's own `tools` cannot reuse a name an
+   * offered pack holds (`INVALID_CONFIG`).
+   */
+  readonly tools?: readonly MobileToolPack[] | undefined;
 }

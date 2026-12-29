@@ -84,6 +84,7 @@ boolean or a number is `INVALID_CONFIG`.
 | [`settle`](#settle) | `number \| false` | `150` |
 | [`maxDepth`](#maxdepth) | `number` | `24` |
 | [`attach`](#attach) | `boolean` | `false` |
+| [`platform`](#platform-option) | `'macos' \| 'windows'` | this machine's |
 
 #### `snapshot`
 
@@ -172,6 +173,7 @@ with your documents and signed-in accounts, instead of launching a fresh one
   shows. Otherwise, or for a copy that opens no window, such as a menu bar app,
   the session opens with no window, on the app's [status items](#status-items)
   alone.
+
 - When several copies run, it attaches to the one in front, and fails with
   `INVALID_STATE` when none is.
 - For an `appPath` target, only a copy started from that bundle counts. For a
@@ -190,6 +192,20 @@ with your documents and signed-in accounts, instead of launching a fresh one
 The model reads what the attached copy shows, such as your messages and
 documents, as on any screen the agent observes. See
 [Security](/reference/security#attached-desktop-apps).
+
+#### `platform` option
+
+```ts
+readonly platform?: 'macos' | 'windows' | undefined;
+```
+
+```ts
+remote({ endpoint, token, engine: desktop, options: { platform: 'windows', app: { appPath: 'build/Example.exe' } } });
+```
+
+The operating system of the machine the app runs on. Defaults to this
+machine's. Set it when the engine is hosted elsewhere through
+[`remote()`](/remote-engines), where this machine only loads the config.
 
 #### The app under test
 
@@ -252,7 +268,7 @@ export default {
 | Throws | When |
 | --- | --- |
 | `INVALID_CONFIG` | At config load: an `app.url`; neither `app.bundleId` nor `app.appPath`; an `app.appPath` that ends in neither `.app` nor `.exe`; or `app.permissions`. |
-| `UNSUPPORTED_CAPABILITY` | The run includes this target on any OS but macOS and Windows. Fails before any test starts. |
+| `UNSUPPORTED_CAPABILITY` | The run includes this target on any OS but macOS and Windows, or on one that is not the [`platform`](#platform-option) the config names. Fails before any test starts. |
 | `ENGINE_FAILURE` | When the worker starts: the app that starts e2e has no Accessibility permission, the native driver could not be loaded, or the `appPath` build is not one the engine can launch: a build for the other OS, a bundle whose bundle id is not `bundleId`, one whose executable is missing from a build cut short or lost its execute permission in a copy, or an `.exe` that is not a file or whose name is not `bundleId`. |
 | `ENGINE_FAILURE` | Launching the app: no app has the target's `bundleId` or is at its `appPath`, macOS refused a second copy of an app that always runs, such as Finder (the message says to attach to the running copy), the app quit right after it launched, it listed no window within 10 s (on macOS, for an app with no Dock icon: no window and no status item), the screen is locked, or its window cannot be read through accessibility. |
 

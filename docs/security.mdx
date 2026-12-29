@@ -85,9 +85,18 @@ reach it. With [`attach`](/reference/desktop#attach), an `e2e mcp` session
 drives the copy you already run, so the model reads your documents and
 accounts there.
 
+`serveEngine()` from [`@e2e-dev/remote`](/remote-engines) exposes an engine
+over HTTP behind a bearer token. Anyone with the token can drive the engine
+with everything it can do on the host machine, including launching programs
+or running code in the app, so treat the token as code execution as the
+host's OS user and run the host in a container or VM. It speaks plain HTTP
+and binds to `127.0.0.1` by default: bind to a trusted network or put a TLS
+proxy in front. See [Remote engines](/reference/security#remote-engines).
+
 ## What leaves your computer
 
-A run connects to your model provider, the app under test, and, unless you
+A run connects to your model provider, the app under test, any
+[`remote()`](/remote-engines) engine host you configure, and, unless you
 opt out, [telemetry](/telemetry) at `eu.i.posthog.com`. There is no crash
 reporting. A CLI command on a terminal checks `registry.npmjs.org` for a
 newer release at most once a day, `e2e feedback` checks before each

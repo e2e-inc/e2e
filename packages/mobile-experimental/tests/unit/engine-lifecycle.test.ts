@@ -370,7 +370,7 @@ describe('lifecycle', () => {
     await second.dispose(cleanup());
   });
 
-  it('binds a worker to the device E2E_DEVICE names and a second context to another free one', async () => {
+  it('binds a worker to the device the run or E2E_DEVICE names, the run first, and a second context to another free one', async () => {
     vi.stubEnv('E2E_DEVICE', 'A');
     const h = harness({ device: undefined });
     h.fake.list('B', 'A');
@@ -379,6 +379,11 @@ describe('lifecycle', () => {
     const second = await h.worker.launch({ signal: new AbortController().signal });
     expect(surfaceOf(second)!.boundDevice).toMatchObject({ deviceId: 'B' });
     await second.dispose(cleanup());
+
+    const sent = harness({ device: undefined });
+    sent.fake.list('B', 'A');
+    await sent.start({ resource: null, device: 'B' });
+    expect(sent.surface.boundDevice).toMatchObject({ deviceId: 'B' });
   });
 
   it('opens a second context on a UDID given in lowercase, which booting answers in uppercase', async () => {

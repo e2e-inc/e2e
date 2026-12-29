@@ -46,6 +46,7 @@ export interface WorkerBootstrap {
   readonly output: string;
   readonly rerunDir: string | undefined;
   readonly headed: boolean;
+  readonly device?: string | undefined;
   readonly sessionKeyBase64: string;
   readonly debug: boolean;
   readonly aiTrace: boolean;

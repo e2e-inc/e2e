@@ -1,8 +1,8 @@
 import { vi } from 'vitest';
+import type { DefinedTool } from '@e2e-dev/core/agent';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import type { RawNode } from '../../src/nodes.ts';
-import { tvTools } from '../../src/tools.ts';
-import { operation, type Harness } from './harness.ts';
+import { operation, stepFactory, UNREAD_SCREEN, type Harness } from './harness.ts';
 
 export const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -17,9 +17,17 @@ export function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T 
   return { promise, resolve };
 }
 
+export function offeredTools(h: Pick<Harness, 'handle'>): Readonly<Record<string, DefinedTool>> {
+  return (h.handle.extend!(stepFactory(), UNREAD_SCREEN).agentTools ?? {}) as Readonly<Record<string, DefinedTool>>;
+}
+
+export function callTool(h: Pick<Harness, 'handle'>, name: string, input: unknown): Promise<unknown> {
+  const execute = offeredTools(h)[name]!.tool.execute as (input: unknown, options: object) => Promise<unknown>;
+  return execute(input, { toolCallId: 'c1', messages: [] });
+}
+
 export function remoteTool(h: Harness, key: string): Promise<unknown> {
-  const execute = tvTools(h.engine).tv_remote!.tool.execute as (input: unknown, options: object) => Promise<unknown>;
-  return execute({ key }, { toolCallId: 'c1', messages: [] });
+  return callTool(h, 'tv_remote', { key });
 }
 
 export async function observed(h: Harness, name: string): Promise<SemanticNode> {

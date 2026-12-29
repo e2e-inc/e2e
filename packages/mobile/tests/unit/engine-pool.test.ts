@@ -99,6 +99,12 @@ describe('prepare', () => {
     validateJsonEntries(fromUdid.resources!, (index) => `prepare() resource ${index}`);
     await disposeHarnesses();
 
+    vi.stubEnv('E2E_DEVICE', 'iPhone 16e');
+    const sent = harness();
+    sent.fake.respond('devices.list', () => [booted('U-16E', 'iPhone 16e'), booted('U-17P', 'iPhone 17 Pro')]);
+    expect(driven((await sent.prepare({ demand: 2, device: 'iPhone 17 Pro' })).resources)).toEqual(['U-17P']);
+    await disposeHarnesses();
+
     vi.stubEnv('E2E_DEVICE', ' ');
     const blank = harness({ device: 'iPhone 16e' });
     blank.fake.respond('devices.list', () => [booted('U-16E', 'iPhone 16e')]);

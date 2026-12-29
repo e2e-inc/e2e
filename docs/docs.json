@@ -260,6 +260,7 @@
             "pages": [
               "engines",
               "writing-an-engine",
+              "remote-engines",
               "reference/engine"
             ]
           }

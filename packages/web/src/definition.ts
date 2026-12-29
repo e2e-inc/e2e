@@ -16,6 +16,7 @@ import type { WebExtension } from './fixtures.ts';
 import { contextSettings, isPlainObject, persistentMode, type WebAppBaseOptions, type WebLaunchOptions, type WebOptions } from './options.ts';
 import type { WebResource } from './provider.ts';
 import { validatePermissions } from './permissions.ts';
+import { selectorQueries } from './page-members.ts';
 import { DEFAULT_VIEWPORT } from './support.ts';
 import { doctorWeb, prepareWeb, type WebSettings } from './worker.ts';
 
@@ -43,8 +44,7 @@ export function defineWebEngine(settings: WebSettings, options: WebOptions): Eng
   const { destination, username, basicAuth, permissions } = validateWebApp(options, settings);
   const missingPassword = username !== undefined && basicAuth === undefined;
   return defineEngine({
-    name: 'web',
-    version: ownVersion(),
+    ...webIdentity,
     platform: 'web',
     ...(typeof destination === 'string' ? { service: destination } : {}),
     appIdentity({ projectRoot }) {
@@ -84,6 +84,14 @@ export function defineWebEngine(settings: WebSettings, options: WebOptions): Eng
       const app = typeof destination === 'string' ? serviceApp(destination, startOptions.services) : destination;
       const { ChromiumWorker } = await import('./chromium/worker.ts');
       return ChromiumWorker.start(settings, startOptions, { ...app, basicAuth, permissions });
+    },
+    screenQueries: selectorQueries,
+    files: {
+      reads: [
+        { member: 'context.addInitScript', path: 'property' },
+        { member: 'context.route(argument 2)(argument 1).fulfill', path: 'property' },
+      ],
+      writes: ['context.waitForDownload', 'context.waitForDownloads'],
     },
   });
 }
@@ -199,6 +207,8 @@ function validateFileApp(settings: WebSettings): void {
     );
   }
 }
+
+export const webIdentity = { name: 'web', version: ownVersion() };
 
 function ownVersion(): string {
   try {

@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
-import { mobileTools } from '../../src/tools.ts';
 import { createFakeClient, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 
 const builtRunnerModule = new URL('../../../e2e/dist/run/runner.js', import.meta.url).href;
@@ -22,7 +21,7 @@ it('offers pixel verbs after a secret fill', async () => {
       await agent.act('inspect the pixels');
     });`);
   const fake = createFakeClient({ 'capture.snapshot': () => SETTINGS_SNAPSHOT });
-  const engine = buildEngine(mobileRuntime({ app: { bundleId: 'Settings' }, platform: 'ios' }, () => fake.client));
+  const engine = buildEngine(mobileRuntime({ app: { bundleId: 'Settings' }, platform: 'ios', tools: ['device'] }, () => fake.client));
   let offered: string[] = [];
   const model = {
     specificationVersion: 'v4' as const, provider: 'test', modelId: 'scripted', supportedUrls: {},
@@ -41,7 +40,7 @@ it('offers pixel verbs after a secret fill', async () => {
     const outcome = await run({ cwd: project, quiet: true, env: {}, rawConfig: {
       tests: '*.e2e.ts', targets: [{ name: 'ios', engine }], cache: 'off',
       credentials: { audit: { username: 'audit', password: () => 'synthetic-device-secret' } },
-      agents: { default: { tools: mobileTools(engine), model } },
+      agents: { default: { model } },
     } });
     expect(outcome.status).toBe('passed');
     expect(offered).toContain('open_app');

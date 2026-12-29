@@ -86,12 +86,12 @@ export default {
     version: '1.0.0',
     platform: 'ios',
     appIdentity: () => 'pool-fake',
-    async provision({ demand, onEvent }) {
-      onEvent({ type: 'notice', message: 'prepared for ' + demand + ' workers' });
+    async provision({ demand, device, onEvent }) {
+      onEvent({ type: 'notice', message: 'prepared for ' + demand + ' workers' + (device === undefined ? '' : ' on ' + device) });
       return { resources: Array.from({ length: demand }, (_, slot) => ({ device: 'sim-' + slot })) };
     },
-    async start({ resource, onEvent }) {
-      onEvent({ type: 'notice', message: 'booted ' + JSON.stringify(resource) });
+    async start({ resource, device, onEvent }) {
+      onEvent({ type: 'notice', message: 'booted ' + JSON.stringify(resource) + (device === undefined ? '' : ' on ' + device) });
       return {
         launch: async () => ({
           async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 1280, height: 720 } }; },
@@ -413,7 +413,7 @@ describe('engine targets', () => {
     }
   });
 
-  it('hands each worker process only its own entry of what prepare returned', async () => {
+  it('hands each worker process only its own entry of what prepare returned, and the device the run was asked for', async () => {
     const notices: string[] = [];
     const { outcome, project } = await runProjectWithConfigFile(
       { 'tests/one.e2e.ts': SLOW_SUITE('first'), 'tests/two.e2e.ts': SLOW_SUITE('second') },
@@ -421,6 +421,7 @@ describe('engine targets', () => {
         appUrl: '',
         configSource: PREPARED_WORKERS_CONFIG,
         runOptions: {
+          device: 'Pixel 9',
           onEvent: (event) => {
             if (event.type === 'notice') notices.push(event.message);
           },
@@ -429,8 +430,8 @@ describe('engine targets', () => {
     );
     try {
       expect(outcome.exitCode).toBe(0);
-      expect(notices[0]).toBe('prepared for 2 workers');
-      expect(notices.slice(1).toSorted()).toEqual(['worker 0: booted {"device":"sim-0"}', 'worker 1: booted {"device":"sim-1"}']);
+      expect(notices[0]).toBe('prepared for 2 workers on Pixel 9');
+      expect(notices.slice(1).toSorted()).toEqual(['worker 0: booted {"device":"sim-0"} on Pixel 9', 'worker 1: booted {"device":"sim-1"} on Pixel 9']);
     } finally {
       project.cleanup();
     }

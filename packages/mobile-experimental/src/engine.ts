@@ -4,6 +4,7 @@ import { validateApp } from './app.ts';
 import type { MobileResource } from './bindings.ts';
 import type { MobileContext } from './fixtures.ts';
 import { mobileDoctor } from './doctor.ts';
+import { selectorQueries } from './handle.ts';
 import { nativeDriver } from './addon.ts';
 import type { MobileDriver } from './driver.ts';
 import type { MobileOptions, MobilePlatform } from './options.ts';
@@ -32,8 +33,7 @@ const runtimes = new WeakMap<Engine, MobileRuntime>();
 export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform> {
   const { app, options: { platform } } = runtime;
   const engine = defineEngine<MobileResource, Platform, MobileExtension, MobileLaunchOptions>({
-    name: 'mobile',
-    version: ownVersion(),
+    ...identity,
     replayProfile: () => undefined,
     platform,
     appIdentity: ({ projectRoot }) => app.bundleId === undefined ? portableAppPath(app.appPath, projectRoot) : app.bundleId,
@@ -47,7 +47,7 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       const { pool } = runtime;
       const held = await pool.prepare({
         slots: options.demand,
-        device: pool.launchDevice(options.overrides),
+        device: pool.launchDevice(options.overrides) ?? options.device,
         reservedDevices: pool.reservations(options.reservedResources),
         signal: options.signal,
         log: (message) => options.onEvent({ type: 'notice', message }),
@@ -64,6 +64,8 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       };
     },
     start: (options) => startWorker(runtime, options),
+    screenQueries: selectorQueries,
+    files: { reads: [{ member: 'app.install', path: 'argument' }] },
   });
   runtimes.set(engine, runtime);
   return engine;
@@ -77,6 +79,9 @@ export function mobile<Platform extends MobilePlatform>(options: MobileOptions<P
   }
   return buildEngine(mobileRuntime(options, nativeDriver()));
 }
+
+const identity = { name: 'mobile', version: ownVersion() };
+mobile.identity = identity;
 
 export function mobileRuntime<Platform extends MobilePlatform>(
   options: MobileOptions<Platform>,

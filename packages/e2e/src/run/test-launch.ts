@@ -23,6 +23,7 @@ import { testContext } from './test-context.ts';
 interface Hosting {
   readonly config: ResolvedConfig;
   readonly headed: boolean;
+  readonly device?: string | undefined;
   readonly reserveHost?: ReserveHost | undefined;
   readonly guests: AttemptGuestSessions;
   readonly sessions?: readonly string[];
@@ -145,7 +146,7 @@ async function openClient(
     const state = storage === undefined ? saved : async () => restoredStorage('launch()', storage, target);
     if (destination) {
       dedicated = await startHost({
-        config, target, headed: hosting.headed, signal: interrupt, services,
+        config, target, headed: hosting.headed, device: hosting.device, signal: interrupt, services,
         reserveHost: hosting.reserveHost, startupSignal: signal, overrides,
         notice: (_target, message) => notice(message), onStartupCleanup: onCleanup,
       });

@@ -1,9 +1,8 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { E2EConfig } from 'e2e';
 import { registerProviderKey } from 'e2e/agent';
-import { mobileTools } from '@e2e-dev/mobile/tools';
 import { gateway } from 'ai';
-import base, { android, ios } from './e2e.config.ts';
+import base from './e2e.config.ts';
 
 const apiKey = process.env.E2E_API_KEY;
 
@@ -29,7 +28,6 @@ export default {
       model: provider(process.env.E2E_MODEL ?? 'openai/gpt-6-luna-fast'),
       maxSteps: 80,
       judgmentTimeout: 90_000,
-      tools: mobileTools(ios, android),
       context: [
         'This is the e2e mobile benchmark: a list of self-contained scenarios',
         'observed through the accessibility tree of an iOS simulator or an',

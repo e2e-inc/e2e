@@ -42,6 +42,14 @@ These help prevent accidental secret leaks, though they are not hard boundaries:
 - **Browser sandbox on Linux.** Locally launched Chromium runs sandboxed on macOS and Windows, and unsandboxed by default on Linux (enable it with `web({ chromiumSandbox: true })`).
 - **Exported storage.** `context.storage.get()` returns plaintext bytes managed by your test code.
 
+## Remote engines
+
+`serveEngine()` from `@e2e-dev/remote` exposes an engine over HTTP behind a bearer token. Every route except `GET /health` checks the token in constant time before reading a body and returns `401` without it. Anyone holding the token can drive the hosted engine with everything it can do on that machine (including launching configured programs and running code in the app), so treat the token as code execution as the host's OS user and run the host in a container or VM.
+
+- **Transport:** `serveEngine()` speaks plain HTTP and binds to `127.0.0.1` by default, refusing non-loopback `Host` headers with `403` on a loopback bind. Bind only to a trusted network or put a TLS proxy in front.
+- **Uploads and files:** Uploaded builds and test files are verified against SHA-256, checked against path traversal and escaping symlinks, and capped at 8 GiB per run; each run receives its own isolated copy. Files leave the runner only for engine members listed in `files`. Saved storage transfers stay in memory on both sides.
+- **Secrets:** Model calls, reports, and redaction stay on the runner. The runner registers its bearer token for redaction and proves which engine secrets it knows with a token-keyed HMAC-SHA-256; a host whose engine declares a secret the runner does not know refuses the run and `e2e doctor` with `INVALID_CONFIG`.
+
 ## Telemetry
 
 Usage telemetry is on by default. Turn it off with `e2e telemetry disable`, `E2E_TELEMETRY_DISABLED=1`, or `DO_NOT_TRACK=1`. It sends counts and configuration metadata only, never test content, URLs, logs, or credentials. See [e2e.com/docs/telemetry](https://e2e.com/docs/telemetry) for every field (including the hashed project id), or set `E2E_TELEMETRY_DEBUG=1` to inspect events locally.

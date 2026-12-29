@@ -54,9 +54,16 @@ export interface DesktopOptions {
    * quits it at the end. macOS only. Off by default.
    */
   readonly attach?: boolean | undefined;
+  /**
+   * The operating system of the machine the app runs on. Defaults to this
+   * machine's. Set it when the engine is hosted elsewhere (`remote()` from
+   * `@e2e-dev/remote`), where this machine only loads the config: a run on a
+   * machine with another system is refused.
+   */
+  readonly platform?: DesktopPlatform | undefined;
 }
 
-const OPTION_KEYS = Object.keys({ app: true, snapshot: true, physicalInput: true, settle: true, maxDepth: true, attach: true } satisfies Record<keyof DesktopOptions, true>);
+const OPTION_KEYS = Object.keys({ app: true, snapshot: true, physicalInput: true, settle: true, maxDepth: true, attach: true, platform: true } satisfies Record<keyof DesktopOptions, true>);
 
 export interface ResolvedDesktopOptions {
   readonly interactiveOnly: boolean;
@@ -64,6 +71,7 @@ export interface ResolvedDesktopOptions {
   readonly settleMs: number;
   readonly maxDepth: number;
   readonly attach: boolean;
+  readonly platform: DesktopPlatform | undefined;
 }
 
 const DEFAULT_SETTLE_MS = 150;
@@ -76,7 +84,7 @@ export function resolveOptions(options: Omit<DesktopOptions, 'app'> | undefined)
   const bag = options === undefined ? {} : options;
   if (typeof bag !== 'object' || bag === null) throw new ConfigurationError('INVALID_CONFIG', 'desktop() options must be an object');
   rejectUnknownKeys('desktop() options', bag, OPTION_KEYS);
-  const { snapshot, physicalInput, settle, maxDepth, attach } = bag;
+  const { snapshot, physicalInput, settle, maxDepth, attach, platform } = bag;
   if (snapshot !== undefined && snapshot !== 'full' && snapshot !== 'interactive') {
     throw new ConfigurationError('INVALID_CONFIG', `desktop({ snapshot }) must be 'full' or 'interactive', got ${JSON.stringify(snapshot)}`);
   }
@@ -92,7 +100,11 @@ export function resolveOptions(options: Omit<DesktopOptions, 'app'> | undefined)
   if (attach !== undefined && typeof attach !== 'boolean') {
     throw new ConfigurationError('INVALID_CONFIG', 'desktop({ attach }) must be a boolean');
   }
+  if (platform !== undefined && platform !== 'macos' && platform !== 'windows') {
+    throw new ConfigurationError('INVALID_CONFIG', `desktop({ platform }) must be 'macos' or 'windows', got ${JSON.stringify(platform)}`);
+  }
   return {
+    platform,
     interactiveOnly: snapshot === 'interactive',
     physicalInput: physicalInput === true,
     settleMs: settle === false ? 0 : (settle ?? DEFAULT_SETTLE_MS),
@@ -111,6 +123,12 @@ export function unsupportedPlatform(): string {
   return `desktop() is not supported on ${process.platform}: it drives macOS and Windows apps only`;
 }
 
-export function requireSupportedOS(): void {
-  if (hostPlatform() === undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', unsupportedPlatform());
+export function requireSupportedOS(platform: DesktopPlatform): void {
+  const host = hostPlatform();
+  if (host === undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', unsupportedPlatform());
+  if (host !== platform) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', wrongPlatform(platform, host));
+}
+
+export function wrongPlatform(platform: DesktopPlatform, host: DesktopPlatform): string {
+  return `desktop({ platform: '${platform}' }) cannot run on this machine, which is ${host}`;
 }

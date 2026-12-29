@@ -46,6 +46,7 @@
     "test:mobile": "pnpm --filter @e2e-dev/mobile run test",
     "test:packages": "pnpm --workspace-concurrency=4 --filter \"./packages/*\" --filter \"!e2e\" --filter \"!@e2e-dev/web\" --filter \"!@e2e-dev/desktop\" --filter \"!@e2e-dev/mobile\" run test",
     "test:testbed": "pnpm run build && pnpm --filter @e2e-dev/testbed test",
+    "test:remote": "pnpm run build && pnpm --filter @e2e-dev/testbed test:remote",
     "test:web-benchmark": "pnpm run build && pnpm --filter @e2e-dev/web-benchmark test",
     "test:mobile-benchmark": "pnpm run build && pnpm --filter @e2e-dev/mobile-benchmark test",
     "test:electron-testbed": "pnpm run build && pnpm --filter @e2e-dev/electron-testbed test",
