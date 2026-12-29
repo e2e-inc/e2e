@@ -80,7 +80,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         for (const [k, v] of members(item)) { countUses(k); countUses(v); }
       } else if (kind === 'Set') {
         for (const [v] of members(item)) countUses(v);
-      } else if (Object.getPrototypeOf(item) === Object.prototype) {
+      } else if (kind === 'Object') {
         for (const v of Object.values(item)) countUses(v);
       }
     };

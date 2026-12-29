@@ -309,10 +309,10 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     await screen.navigate('/idb');
     await screen.evaluate(async () => {
       const buffer = new Uint8Array([1, 2, 3, 4]).buffer;
-      const value = [
-        new Date(1), new Map([[new Date(2), 'two']]), new Set(['a']), /a/gi, new RangeError('bad'),
-        buffer, new Uint8Array(buffer, 1, 2), new Blob(['hi'], { type: 'text/plain' }), new File(['f'], 'f.txt'),
-      ];
+      const value = {
+        when: new Date(1), map: new Map([[new Date(2), 'two']]), set: new Set(['a']), re: /a/gi, error: new RangeError('bad'),
+        buffer, view: new Uint8Array(buffer, 1, 2), blob: new Blob(['hi'], { type: 'text/plain' }), file: new File(['f'], 'f.txt'),
+      };
       await idb('readwrite', (store) => { store.put(value, new Date(5)); store.put('binary', new Uint8Array([9]).buffer); });
       return null;
     });
@@ -321,8 +321,8 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     await client.storage.set(saved);
     await screen.navigate('/idb');
     expect(await screen.evaluate(async () => {
-      const [keys, values] = await idb('readonly', (store) => [store.getAllKeys(), store.getAll()]) as [IDBValidKey[], [unknown[], string]];
-      const [when, map, set, re, error, buffer, view, blob, file] = values[0] as [Date, Map<Date, string>, Set<string>, RegExp, Error, ArrayBuffer, Uint8Array, Blob, File];
+      const [keys, values] = await idb('readonly', (store) => [store.getAllKeys(), store.getAll()]) as [IDBValidKey[], [unknown, string]];
+      const { when, map, set, re, error, buffer, view, blob, file } = values[0] as { when: Date; map: Map<Date, string>; set: Set<string>; re: RegExp; error: Error; buffer: ArrayBuffer; view: Uint8Array; blob: Blob; file: File };
       return {
         keys: keys.map((key) => Object.prototype.toString.call(key)), when: when.getTime(),
         map: [...map].map(([key, entry]) => [key.getTime(), entry]), set: [...set], re: String(re),
