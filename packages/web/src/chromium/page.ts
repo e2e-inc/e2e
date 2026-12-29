@@ -84,7 +84,7 @@ function settleScripts(): Promise<void> | undefined {
 
 const CALL_SELF = 'function (...args) { return this(...args); }';
 
-const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
+const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'setPassword', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
 
 const READ_SEMANTICS_SOURCE = readSemanticsFunction.toString();
 

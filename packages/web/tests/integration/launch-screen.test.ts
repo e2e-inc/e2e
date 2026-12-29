@@ -105,6 +105,10 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         response.end(`<!doctype html><input id="password" type="password" onfocus="this.type = 'text'; const field = document.createElement('input'); field.id = 'password'; this.replaceWith(field); field.focus();">`);
         return;
       }
+      if (request.url === '/password-swap?select') {
+        response.end(`<!doctype html><input id="search"><input id="password" type="password" onfocus="const field = document.createElement('input'); field.type = 'password'; field.value = 'old'; field.onselect = () => search.focus(); this.replaceWith(field); field.focus();">`);
+        return;
+      }
       if (request.url === '/password-retype') {
         response.end(`<!doctype html><input id="password" type="password" onfocus="this.type = 'text';">`);
         return;
@@ -543,6 +547,11 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/password-swap?microtask');
     await expect(context.screen.locator('#password').fill(secrets.get('PIN'))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     expect(await fields()).toEqual([['text', ''], ['password', '']]);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await context.screen.navigate('/password-swap?select');
+      await context.screen.locator('#password').fill(secrets.get('PIN'));
+      expect(await fields()).toEqual([['text', ''], ['password', 'swap-secret-4821']]);
+    }
     for (const route of ['/password-swap?retype', '/password-retype']) {
       await context.screen.navigate(route);
       await expect(context.screen.locator('#password').fill(secrets.get('PIN')), route).rejects.toMatchObject({ code: 'ACTION_FAILED' });

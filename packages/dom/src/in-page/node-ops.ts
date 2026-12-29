@@ -116,7 +116,7 @@ export interface NodeOps {
   stableBox(wait?: boolean): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
   scrollIntoViewIfNeeded(label?: boolean): boolean;
   selectAll(): boolean;
-  passwordField(): boolean;
+  setPassword(value: string): boolean;
   findScrollContainer(edge: 'top' | 'bottom' | 'left' | 'right', fromCenter?: boolean): Element | null;
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): Promise<{ readonly state: 'settled' | 'moved' | 'detached'; readonly from: number; readonly extent: number }>;
   probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
@@ -1753,8 +1753,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       return true;
     },
-    passwordField() {
-      return isPasswordField(live());
+    setPassword(value) {
+      const element = owner;
+      if (element === null || !element.isConnected || !holdsFocus(element)) return false;
+      if (!isInput(element) || !isPasswordField(element) || !ops.checkEditable().ok) return false;
+      const fitted = element.maxLength >= 0 ? value.slice(0, element.maxLength) : value;
+      const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (nativeSet !== undefined) nativeSet.call(element, fitted);
+      else element.value = fitted;
+      fire(element);
+      return true;
     },
     selectAll() {
       const target = live();
