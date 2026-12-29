@@ -484,12 +484,15 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
         };
         // WebKit gives the fields of a page the trait of one that takes text whether they are read-only or not.
         let in_page = open.iter().rev().skip(1).any(|(holder, ..)| elements[*holder].kind == WEB_VIEW);
+        // On iOS 26 SwiftUI names the view that holds a button of its toolbar after that button: one identifier would find two.
+        let held = Some(element).filter(|holder| holder.kind == OTHER && !holder.identifier.is_empty());
+        let held = held.and_then(|holder| elements[at + 1..ends[at]].iter().find(|part| part.identifier == holder.identifier && part.frame == holder.frame));
         nodes.push(RawNode {
             subrole: text(&element.class),
             role_description: role.map(str::to_owned),
-            label: text(&element.label),
+            label: text(&element.label).filter(|label| held.is_none_or(|held| held.label != *label)),
             value: if secure { None } else { text(&element.value) },
-            identifier: text(&element.identifier),
+            identifier: text(&element.identifier).filter(|_| held.is_none()),
             placeholder: text(&element.placeholder),
             // UIKit makes the view that dims a screen three times as wide and as tall as the screen. All of it that is there
             // to see or to tap is on the screen.
@@ -1351,6 +1354,35 @@ mod tests {
         let tree = read(&elements, SCREEN, false);
         assert!(node(&tree, "Settings").heading);
         assert!(!node(&tree, "Advanced").heading);
+    }
+
+    /// What iOS 26.2 lists for the Done button of a SwiftUI toolbar, and for a React Native view around a button of its own.
+    #[test]
+    fn a_view_named_after_the_button_it_holds_gives_its_name_to_the_button_alone() {
+        let named =
+            |depth: u32, kind: u16, identifier: &str, label: &str, frame: [f64; 4]| Element { identifier: identifier.into(), ..el(depth, kind, label, frame) };
+        let bar = [316.0, 66.0, 66.0, 36.0];
+        let mut elements = app();
+        elements.extend([
+            named(2, OTHER, "native-done", "Done", bar),
+            el(3, OTHER, "", bar),
+            named(4, BUTTON, "native-done", "Done", bar),
+            named(2, OTHER, "row", "Row", [0.0, 200.0, 390.0, 60.0]),
+            named(3, BUTTON, "row", "Open", [300.0, 210.0, 80.0, 40.0]),
+        ]);
+        let tree = read(&elements, SCREEN, false);
+        let found: Vec<_> = tree.nodes.iter().skip(2).map(|node| (node.role.as_str(), node.identifier.as_deref(), node.label.as_deref())).collect();
+        let done = (Some("native-done"), Some("Done"));
+        assert_eq!(
+            found,
+            [
+                ("Other", None, None),
+                ("Other", None, None),
+                ("Button", done.0, done.1),
+                ("Other", Some("row"), Some("Row")),
+                ("Button", Some("row"), Some("Open"))
+            ]
+        );
     }
 
     #[test]
