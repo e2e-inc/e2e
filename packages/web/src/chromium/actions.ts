@@ -1601,11 +1601,14 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
       }
       const { shown, box } = area;
       const corner = async (x: number, y: number): Promise<ViewportPoint> => (await toPage(page, step.frameId, { x, y })).point;
-      const corners = await beforeDeadline(step, Promise.all([corner(shown.x, shown.y), corner(shown.x + shown.width, shown.y + shown.height)]));
+      const corners = await beforeDeadline(step, Promise.all([corner(shown.x, shown.y), corner(shown.x + shown.width, shown.y), corner(shown.x + shown.width, shown.y + shown.height)]));
       if (corners === ENDED) return false;
-      const [topLeft, bottomRight] = corners;
+      const [topLeft, topRight, bottomRight] = corners;
       const scale = { x: (bottomRight.x - topLeft.x) / shown.width, y: (bottomRight.y - topLeft.y) / shown.height };
-      if (Math.abs(scale.x) < 1e-6 || Math.abs(scale.y) < 1e-6) {
+      const across = { x: (topRight.x - topLeft.x) / shown.width, y: (topRight.y - topLeft.y) / shown.width };
+      const down = { x: (bottomRight.x - topRight.x) / shown.height, y: (bottomRight.y - topRight.y) / shown.height };
+      const det = across.x * down.y - across.y * down.x;
+      if (Math.abs(scale.x) < 1e-6 || Math.abs(scale.y) < 1e-6 || Math.abs(det) < 1e-6) {
         reason = 'there is not enough visible room in the element for a touch swipe';
         return false;
       }
@@ -1625,7 +1628,8 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
         return false;
       }
       const { from } = found.route;
-      const local = { x: shown.x + (from.x - topLeft.x) / scale.x, y: shown.y + (from.y - topLeft.y) / scale.y };
+      const offset = { x: from.x - topLeft.x, y: from.y - topLeft.y };
+      const local = { x: shown.x + (offset.x * down.y - offset.y * down.x) / det, y: shown.y + (across.x * offset.y - across.y * offset.x) / det };
       const hit = await op(step, 'hitTest', local.x, local.y);
       if (!hit.ok) {
         covered = true;
