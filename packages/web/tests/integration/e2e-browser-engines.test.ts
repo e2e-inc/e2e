@@ -450,15 +450,15 @@ describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that naviga
   }, 60_000);
 
   it.skipIf(!ready || browser === 'webkit').each([
-    ['/asked', (): string => `navigation failed: net::ERR_ABORTED at ${url}/asked`],
-    ['/asked?code=private', (): string => 'navigation to /asked failed: net::ERR_ABORTED'],
-  ] as const)('says where the clicked page went when it replaces navigate(%j)', async (target, reason) => {
+    ['/asked', (): string => `navigation failed: net::ERR_ABORTED at ${url}/asked: the page replaced it with its own navigation to ${url}/own`],
+    ['/asked?code=private', (): string => 'navigation to /asked failed: net::ERR_ABORTED: the page replaced it with its own navigation'],
+  ] as const)('says the clicked page replaced navigate(%j)', async (target, message) => {
     await using client = await open('/own?token=secret', { answersAsked: false });
     await client.screen.getByRole('button', { name: 'Go' }).click();
     const failure = await client.screen.navigate(target).then(() => undefined, (cause: unknown) => cause);
     expect(failure).toMatchObject({
       code: 'ACTION_FAILED',
-      message: `${reason()}: the page replaced it with its own navigation to ${url}/own`,
+      message: message(),
     });
   }, 60_000);
 

@@ -75,33 +75,13 @@ const SETUP_DIAGNOSTICS = new Set(['APP_URL_REQUIRED', 'TEST_SETUP_FAILED', 'POL
 
 const BROWSER_ERROR_TEXT = /^(?:net::ERR_[A-Z0-9_]{1,64}|Download is starting|Navigation failed \([A-Z0-9_]{1,64}\))$/;
 
-function urlDecoded(text: string): string | undefined {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    return undefined;
-  }
-}
-
-function replacementLabel(replacement: unknown, requested: URL | null): string | undefined {
-  const landed = typeof replacement === 'string' ? URL.parse(replacement) : null;
-  if (landed === null || requested === null || !['http:', 'https:'].includes(landed.protocol)) return undefined;
-  const landedPath = urlDecoded(landed.pathname);
-  if (landedPath === undefined) return undefined;
-  const shown = (landed.host === requested.host ? landedPath : `${landed.host}${landedPath}`).toLowerCase();
-  const queried = [requested.search, requested.hash.slice(1)].flatMap((text) => [...new URLSearchParams(text)].map(([name, value]) => value || name));
-  const withheld = [...queried, ...[requested.username, requested.password].map((text) => urlDecoded(text) ?? text)];
-  return withheld.some((text) => text !== '' && shown.includes(text.toLowerCase())) ? undefined : printableUrl(landed.href);
-}
-
-function navigationReason(cause: unknown, requested: URL | null): string | undefined {
+function navigationReason(cause: unknown): string | undefined {
   if (asEngineError(cause)?.code === 'OPERATION_TIMEOUT') return classifyError(cause).message;
   let reason: string | undefined;
   hasCause(cause, (error) => {
     const { errorText, replacement } = error as { readonly errorText?: unknown; readonly replacement?: unknown };
     if (typeof errorText !== 'string' || !BROWSER_ERROR_TEXT.test(errorText)) return false;
-    const landed = replacementLabel(replacement, requested);
-    reason = landed === undefined ? errorText : `${errorText}: the page replaced it with its own navigation to ${landed}`;
+    reason = replacement === undefined ? errorText : `${errorText}: the page replaced it with its own navigation`;
     return true;
   });
   return reason;
@@ -121,7 +101,7 @@ function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: Locat
   const setupDiagnostic = isE2EError(cause) && SETUP_DIAGNOSTICS.has(cause.code) && !echoesNavigation(cause.message, trimmed);
   if ((!sensitiveInput || setupDiagnostic) && !causeHasSensitiveUrl(cause)) return cause;
   const { category, code, retryable } = classifyError(cause);
-  const reason = navigationReason(cause, resolved);
+  const reason = navigationReason(cause);
   const fallback = `navigation${label === '' ? '' : ` to ${label}`} failed${reason === undefined ? '' : `: ${reason}`}`;
   if (sensitiveInput) return new E2EError(category, code, fallback, { retryable });
   const scrubbed = redactUrlsInText(errorMessage(cause));
