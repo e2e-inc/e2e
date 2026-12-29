@@ -243,21 +243,23 @@ describe('input freshness', () => {
     await expect(failure).rejects.not.toThrow(/hunte/);
   });
 
-  it('types nothing more when the keyboard scrolled another field into the place of the one that was filled', async () => {
+  it.each([
+    ['the keyboard scrolled another field into the place of the one that was filled', 'ZIP'],
+    ['focus moved on to another field that took the place of the one that was filled', 'City'],
+  ] as const)('types nothing more when %s', async (_when, focusedAfter) => {
     const h = harness({ platform: 'android', transition: 0 });
     await openHandle(h);
-    const addressForm = (zipY: number, focused: boolean) => ({
-      ...SETTINGS_SNAPSHOT,
-      nodes: [
-        SETTINGS_NODES[0]!,
-        { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'text-field', label: 'ZIP', focused, rect: { x: 0, y: zipY, width: 390, height: 44 } },
-        { ref: '@e3', index: 2, parentIndex: 0, depth: 1, type: 'text-field', label: 'City', value: 'Warsaw', rect: { x: 0, y: zipY + 50, width: 390, height: 44 } },
-      ],
+    const field = (index: number, name: string, value: string, y: number, focused: boolean) => ({
+      ref: `@e${index + 1}`, index, parentIndex: 0, depth: 1, type: 'android.widget.EditText', editable: true, contentDescription: name, label: value, value, focused, rect: { x: 0, y, width: 390, height: 44 },
     });
-    h.fake.respond('capture.snapshot', () => addressForm(220, false));
+    const addressForm = (zipY: number, focused: string | undefined) => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [SETTINGS_NODES[0]!, field(1, 'ZIP', '1234', zipY, focused === 'ZIP'), field(2, 'City', 'Warsaw', zipY + 50, focused === 'City')],
+    });
+    h.fake.respond('capture.snapshot', () => addressForm(220, undefined));
     const zip = await observed(h, 'ZIP');
     h.fake.respond('interactions.fill', () => {
-      h.fake.respond('capture.snapshot', () => addressForm(170, true));
+      h.fake.respond('capture.snapshot', () => addressForm(170, focusedAfter));
       throw mismatch('android', '1234');
     });
     await expect(h.handle.perform!(zip.ref, { kind: 'fill', value: '12345', sensitive: false }, { ...operation(), origin: 'test' })).rejects.toMatchObject({

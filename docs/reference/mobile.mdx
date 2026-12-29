@@ -668,9 +668,8 @@ await app.open(); // return to the pinned app
 - On Android, a device that launches the app with its screen off or behind
   the lock screen is woken and unlocked, as [`context.unlock()`](#unlock)
   does. A phone sleeps after its screen timeout; an emulator doesn't. A lock
-  that asks for a PIN, pattern, or password fails the call. After a
-  `screen.navigate()` that starts the app, the first read of the screen does
-  the same.
+  that asks for a PIN, pattern, or password fails the call. After
+  `screen.navigate()`, the first read of the screen does the same.
 - `restart: true` terminates a running app and launches it again, its data
   kept.
 - `launchArguments` and `permissions` replace the target's
@@ -1488,7 +1487,7 @@ To lock the screen for a time, as Appium's `lock(seconds)` does, wait between `l
 
 On an iPhone simulator with an always-on display, such as the iPhone 17 Pro, `unlock()` can leave the display off while the device reports it unlocked. Taps and screen reads still work, but a screenshot shows the last frame before the display went off, and on iOS 26.5 every later `fill` on that simulator fails its read-back for the rest of the run. An iPhone without an always-on display, such as the iPhone 16e, is not affected.
 
-The engine never unlocks the device for you. A test that fails while the screen is locked leaves it locked for the next test on that device, so unlock in a `finally` block or in `afterEach`. Both methods run on the app session: after [`app.close()`](#close) they fail with `APP_NOT_OPEN` until `app.open()` or `screen.navigate()` opens an app, so unlock before you close the app.
+Only [`app.open()`](#open) and `screen.navigate()` on Android unlock a device for you. Anywhere else, a test that fails while the screen is locked leaves it locked for the next test on that device, so unlock in a `finally` block or in `afterEach`. Both methods run on the app session: after [`app.close()`](#close) they fail with `APP_NOT_OPEN` until `app.open()` or `screen.navigate()` opens an app, so unlock before you close the app.
 
 | Throws | When |
 | --- | --- |

@@ -216,6 +216,10 @@ export function isIncompleteAndroidCapture(error: unknown): boolean {
   return type === 'com.callstack.agentdevice.snapshothelper.AccessibilityCaptureStabilizer$IncompleteCaptureException';
 }
 
+export function isAlertDeadlineExceeded(cause: unknown): boolean {
+  return details(cause).runnerErrorCode === 'ALERT_DEADLINE_EXCEEDED';
+}
+
 export function isUnreadableCapture(error: unknown): boolean {
   return error instanceof Error && UNREADABLE_CAPTURE_REASONS.has(details(error.cause).androidSnapshotHelperFailureReason);
 }

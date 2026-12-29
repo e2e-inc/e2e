@@ -37,7 +37,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isKeyboardStatusUnavailable, isNoActiveRecording, isNoSession, isProviderRefusal, isReadBackMismatch, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, messageWithHint, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
+import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAlertDeadlineExceeded, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isKeyboardStatusUnavailable, isNoActiveRecording, isNoSession, isProviderRefusal, isReadBackMismatch, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, messageWithHint, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
 import { doubleTapPresses, pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -406,12 +406,20 @@ function findTapped(entry: NodeBinding, index: readonly ProjectedNode[], before:
   return sameRect(here[0]?.node.rect, rect) ? here[0] : undefined;
 }
 
+function labelsAnotherField(now: SemanticNode, filled: SemanticNode): boolean {
+  return (['content-desc', 'placeholder'] as const).some((key) => {
+    const [after, before] = [now.attributes?.[key], filled.attributes?.[key]];
+    return after !== undefined && before !== undefined && after !== before;
+  });
+}
+
 function typedField(field: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode | undefined {
   const { role, testId, rect } = field.node;
   const fields = index.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
   if (testId !== undefined && fields.length === 1) return fields[0];
   const [inPlace, ...others] = fields.filter((candidate) => sameRect(candidate.node.rect, rect));
   if (inPlace === undefined || others.length > 0) return undefined;
+  if (labelsAnotherField(inPlace.node, field.node)) return undefined;
   const focusedElsewhere = fields.some((candidate) => candidate !== inPlace && candidate.node.states?.focused === true);
   return focusedElsewhere ? undefined : inPlace;
 }
@@ -793,7 +801,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       let held: string | undefined;
       let since = Date.now();
       for (;;) {
-        const now = rawLayout(await this.deviceCommand(label, (client) => client.capture.snapshot({ ...this.selection(), interactiveOnly: false, signal: active }), active));
+        const now = await this.deviceCommand(label, (client) => client.capture.snapshot({ ...this.selection(), interactiveOnly: false, signal: active }), active).then(
+          rawLayout,
+          (cause: unknown) => {
+            if (active.aborted || !(isIncompleteAndroidCapture(cause) || isUnreadableCapture(cause))) throw cause;
+            return undefined;
+          },
+        );
         if (now === undefined || now !== held) {
           held = now;
           since = Date.now();
@@ -806,6 +820,19 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } catch (cause) {
       if (active.aborted) throw cause;
     }
+  }
+
+  alertAction(action: 'accept' | 'dismiss'): (client: AgentDeviceClient) => Promise<void> {
+    const selection = this.selection();
+    return async (client) => {
+      try {
+        await client.command.alert({ ...selection, action });
+      } catch (cause) {
+        if (!isAlertDeadlineExceeded(cause)) throw cause;
+        const left: unknown = await client.command.alert({ ...selection, action: 'get' }).catch(() => undefined);
+        if (typeof left !== 'object' || left === null || !('status' in left) || left.status !== 'none') throw cause;
+      }
+    };
   }
 
   async deviceScreenCommand<T>(label: string, run: (client: AgentDeviceClient) => Promise<T>, signal: AbortSignal): Promise<T> {

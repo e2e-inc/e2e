@@ -1011,7 +1011,10 @@ describe('context device members', () => {
     });
   });
 
-  it('context.alert on Android sends the action once the alert has shown and held one place for 750 ms', async () => {
+  it.each([
+    ['', undefined],
+    [', through a read that comes back incomplete while it moves', 300],
+  ] as const)('context.alert on Android sends the action once the alert has shown and held one place for 750 ms%s', async (_when, incompleteAt) => {
     autoAdvanceTimers();
     const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
     await openHandle(h);
@@ -1022,7 +1025,16 @@ describe('context device members', () => {
       ],
     });
     const startedAt = Date.now();
-    h.fake.respond('capture.snapshot', () => sheet(Date.now() - startedAt < 500 ? 651 : 467));
+    let incomplete = incompleteAt !== undefined;
+    h.fake.respond('capture.snapshot', () => {
+      if (incomplete && Date.now() - startedAt >= (incompleteAt ?? 0)) {
+        incomplete = false;
+        throw new AppError('COMMAND_FAILED', 'Android accessibility capture remained incomplete after 500 ms', {
+          errorType: 'com.callstack.agentdevice.snapshothelper.AccessibilityCaptureStabilizer$IncompleteCaptureException',
+        });
+      }
+      return sheet(Date.now() - startedAt < 500 ? 651 : 467);
+    });
     const before = h.fake.calls.length;
     await contextFor(h).alert('accept');
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_250);
@@ -1072,6 +1084,25 @@ describe('context device members', () => {
     const iosBefore = ios.fake.calls.length;
     await contextFor(ios).alert('accept');
     expect(ios.fake.calls.slice(iosBefore).map((call) => [call.method, call.args])).toEqual([['command.alert', { platform: 'ios', action: 'accept' }]]);
+  });
+
+  it.each([
+    ['passes when no alert is left', { kind: 'alertStatus', status: 'none', alert: null }, undefined],
+    ['fails with that error when an alert still shows', { items: ['Don\u2019t Allow', 'Allow'], message: 'Allow access to the Microphone?' }, 'alert accept exhausted its deadline'],
+  ] as const)('context.alert on iOS %s after the driver ran out of time confirming the button it pressed', async (_outcome, left, failure) => {
+    const h = harness();
+    await openHandle(h);
+    h.fake.respond('command.alert', (args) => {
+      if ((args as { action: string }).action === 'get') return left;
+      throw new AppError('COMMAND_FAILED', 'alert accept exhausted its deadline', {
+        runnerErrorCode: 'ALERT_DEADLINE_EXCEEDED',
+        hint: 'The button was activated once. Inspect the current alert before deciding on another action.',
+      });
+    });
+    const before = h.fake.calls.length;
+    const sent = contextFor(h).alert('accept');
+    await (failure === undefined ? expect(sent).resolves.toBeUndefined() : expect(sent).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining(failure) }));
+    expect(h.fake.calls.slice(before).map((call) => (call.args as { action?: string }).action)).toEqual(['accept', 'get']);
   });
 
   it('context.alert on Android stops waiting when the call is cancelled', async () => {

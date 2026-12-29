@@ -121,7 +121,7 @@ export function mobileTools(
         execute: async ({ action }, options) => {
           const surface = active();
           await surface.alertAtRest('alert', abort(options));
-          await surface.deviceCommand('alert', (client) => client.command.alert({ ...surface.selection(), action }), abort(options));
+          await surface.deviceCommand('alert', surface.alertAction(action), abort(options));
           return `Alert ${action}ed.`;
         },
       }),
