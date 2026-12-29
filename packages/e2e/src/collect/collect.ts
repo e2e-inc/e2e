@@ -23,12 +23,14 @@ import {
 import { parallelPlacements, type ParallelPlacement } from './parallel.ts';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
 import type { TestIdentity } from '../run/records.ts';
+import { screenshotTitle } from '../run/screenshots.ts';
 import type { TestOptions } from '../types/test.ts';
 
 export interface CollectedTest extends RegisteredTest, TestIdentity {
   readonly serialRoot: GroupNode | undefined;
   readonly parallel: ParallelPlacement;
   readonly selected: boolean;
+  readonly screenshotTitleShared: boolean;
 }
 
 export function testIdentity(test: CollectedTest): TestIdentity {
@@ -313,6 +315,12 @@ function toCollectedTests(
       selected &&
       (lines === undefined || (declaredIn(absolutePath, registered.source) && lines.includes(registered.source!.line))),
   );
+  const screenshotTitles = registration.tests.map((registered) => screenshotTitle(registered.titlePath));
+  const titlePaths = new Map<string, Set<string>>();
+  for (const [index, registered] of registration.tests.entries()) {
+    const title = screenshotTitles[index]!;
+    titlePaths.set(title, (titlePaths.get(title) ?? new Set<string>()).add(registered.titlePath.join(' ')));
+  }
   return registration.tests.map((registered, index) => {
     const serialRoot = serialRoots[index];
     return {
@@ -323,6 +331,7 @@ function toCollectedTests(
       parallel: placementOf(groupChain(registered.group)),
       serialId: serialRoot === undefined ? undefined : serialIds.get(serialRoot),
       selected: isSelected[index]!,
+      screenshotTitleShared: titlePaths.get(screenshotTitles[index]!)!.size > 1,
     };
   });
 }

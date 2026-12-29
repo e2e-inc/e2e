@@ -12,6 +12,7 @@ export interface ScreenshotContext {
   readonly projectRoot: string;
   readonly file: (stem: string) => string;
   readonly titlePath: readonly string[];
+  readonly titleShared: boolean;
   readonly context?: string;
   readonly update: boolean;
   readonly ci: boolean;
@@ -56,6 +57,7 @@ export function testArtifacts(config: ResolvedConfig, pair: TestTargetPair, writ
       projectRoot: config.projectRoot,
       file: (stem) => path.join(config.projectRoot, ...file(stem).split('/')),
       titlePath: pair.test.titlePath,
+      titleShared: pair.test.screenshotTitleShared,
       update: config.updateSnapshots,
       ci: config.ci,
       written,
@@ -68,4 +70,9 @@ export function testArtifacts(config: ResolvedConfig, pair: TestTargetPair, writ
       scale: config.toHaveScreenshot.scale,
     },
   };
+}
+
+export function screenshotTitle(titlePath: readonly string[]): string {
+  const dashed = titlePath.join(' ').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-');
+  return dashed.slice(dashed.startsWith('-') ? 1 : 0, dashed.length > 1 && dashed.endsWith('-') ? -1 : undefined);
 }
