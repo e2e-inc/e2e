@@ -23,7 +23,7 @@ export interface WantedOption {
 
 type TouchLanding = 'unseen' | 'touched' | 'missed' | 'clicked' | 'clickMissed';
 
-export type ScrollAlign = 'start' | 'center' | 'end';
+export type ScrollAlign = 'start' | 'center' | 'end' | 'nearest';
 
 type ActionableProbe =
   | {
