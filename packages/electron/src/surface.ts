@@ -283,7 +283,7 @@ export class ElectronSurface {
       try {
         return await this.readTarget(screen, new Deadline(0));
       } catch (cause) {
-        const navigated = (cause instanceof EngineError && cause.code === 'NODE_STALE') || tornDown(cause);
+        const navigated = cause instanceof EngineError ? cause.code === 'NODE_STALE' : tornDown(cause);
         if (!navigated || !budget.live() || budget.waits.expired()) throw cause;
       }
     }
