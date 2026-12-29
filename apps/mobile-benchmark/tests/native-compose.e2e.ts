@@ -354,7 +354,7 @@ test.describe('native compose', { platforms: ['android'] }, () => {
     const waited = 'the animations keep the screen changing, so every tap waited out the 1.5 second transition window';
     knownGap(context, {
       androidEmulator: `${waited}: five taps took 8.7 to 8.8 seconds with motion on and 2.8 to 2.9 seconds with it off`,
-      androidDevice: `${waited}: five taps took 11.1 seconds with motion on and 6.5 seconds with it off`,
+      androidDevice: `${waited}: five taps took 8.7 to 11.1 seconds with motion on and 2.9 to 6.5 seconds with it off`,
     });
     expect(moving).toBeLessThanOrEqual(still + 2_500);
   });

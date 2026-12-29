@@ -3,7 +3,7 @@ import { QUICK, expect, flakyGap, openScenario, test } from './fixtures.ts';
 test('doubleTap lands two touches 40 to 300 ms apart and nothing else', async ({ context, screen }) => {
   flakyGap(context, {
     android:
-      'the driver has no double tap on Android, and how far apart its two presses land follows the load on the host: under the 40 ms Android needs on an idle one, over it on a busy one; passed 4 of 4 runs on the CI emulator, 0 of 3 on the lab one, and 1 of 4 on a Pixel',
+      'the engine sends a double tap as two presses with no gap set between them, and how far apart they land follows the load on the host: under the 40 ms Android needs on an idle one, over it on a busy one; passed 4 of 4 runs on the CI emulator, 0 of 3 on the lab one, and 1 of 4 on a Pixel',
   });
   await openScenario(context, 'Tap Timing');
   await screen.getByTestId('tab-double').tap();

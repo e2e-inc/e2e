@@ -52,7 +52,7 @@ test.describe('animation loops', () => {
       iosSimulator: `${waited}: five taps took 8.1 seconds with the loops running and 2.5 seconds with them stopped`,
       iosDevice: `${waited}: five taps took 11.5 seconds with the loops running and 5.9 seconds with them stopped`,
       androidEmulator: `${waited}: five taps took 8.6 to 9.2 seconds with the loops running and 2.8 seconds with them stopped`,
-      androidDevice: `${waited}: five taps took 11.4 seconds with the loops running and 6.4 seconds with them stopped`,
+      androidDevice: `${waited}: five taps took 9.1 to 11.4 seconds with the loops running and 3.0 to 6.4 seconds with them stopped`,
     });
     expect(moving).toBeLessThanOrEqual(still + 2_500);
   });
@@ -60,6 +60,7 @@ test.describe('animation loops', () => {
   test('a tap on a button that a transform glides along its track presses it once and never the track', async ({ context, screen }) => {
     const missed = 'the tap went to where the button was when it was read, landed on the track the button had left, and reported done';
     knownGap(context, { iosDevice: missed });
+    flakyGap(context, { androidEmulator: `${missed}; passed 1 of 5 runs on the CI emulator and 8 of 9 on the lab one` });
     await screen.getByTestId('tab-glider').tap();
     const button = screen.getByTestId('glide-transform');
     await expectMoving(button);

@@ -342,13 +342,11 @@ are its own list.
 
 A reason that names the driver describes a gap in agent-device, not in the
 engine: a fill it fails because the app rewrote the text, a system prompt it
-presses and then reports as failed, a double tap whose two presses Android
-counts as one only on a busy host. The
-engine carries no workaround for those. The fix goes to the driver, the
-nightly driver run fails a `knownGap` mark with `UNEXPECTED_PASS` once it has
-landed, and the mark goes when the pin moves. A `flakyGap` skips its test, so
-no run reports its fix: after a driver bump, run the test with the mark
-removed before deleting it.
+presses and then reports as failed. The engine carries no workaround for
+those. The fix goes to the driver, the nightly driver run fails a `knownGap`
+mark with `UNEXPECTED_PASS` once it has landed, and the mark goes when the
+pin moves. A `flakyGap` skips its test, so no run reports its fix: after a
+driver bump, run the test with the mark removed before deleting it.
 
 A test that expects a count to stay at zero reads it after a later press has
 shown on screen. Read right after the tap, the tree can still hold the old

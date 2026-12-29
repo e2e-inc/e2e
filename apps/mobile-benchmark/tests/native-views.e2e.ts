@@ -450,7 +450,7 @@ test.describe('native views', { platforms: ['android'] }, () => {
     const waited = 'the animations keep the screen changing, so every tap waited out the 1.5 second transition window';
     knownGap(context, {
       androidEmulator: `${waited}: five taps took 8.7 to 9.0 seconds with motion on and 2.7 to 2.8 seconds with it off`,
-      androidDevice: `${waited}: five taps took 11.6 seconds with motion on and 6.1 seconds with it off`,
+      androidDevice: `${waited}: five taps took 8.9 to 11.6 seconds with motion on and 2.9 to 6.1 seconds with it off`,
     });
     expect(moving).toBeLessThanOrEqual(still + 2_500);
   });
