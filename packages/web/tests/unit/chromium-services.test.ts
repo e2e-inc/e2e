@@ -959,9 +959,9 @@ describe('direct Chromium services', () => {
     expect(await names('http://example.test/application')).toEqual(['host']);
     expect(await names('http://child.example.test/app/a')).toEqual(['scope']);
     expect(await names('https://example.test/app')).toEqual(['host', 'scope', 'secure']);
-    await clearCookies(root, contextId, { name: /token/g, domain: '127.0.0.1', path: /^\/admin/ });
+    await clearCookies(root, session, contextId, { name: /token/g, domain: '127.0.0.1', path: /^\/admin/ });
     expect(await getCookies(root, contextId, [resolveUrl('/admin/login')])).toEqual([expect.objectContaining({ value: 'other' })]);
-    await clearCookies(root, contextId);
+    await clearCookies(root, session, contextId);
     expect(await getCookies(root, contextId)).toEqual([]);
     expect(await getCookies(root, sibling)).toHaveLength(5);
   });
