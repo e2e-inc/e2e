@@ -540,6 +540,7 @@ export class LocatorEngine {
     if (this.session.actions.has('scrollIntoView')) {
       await this.performUntil(expression, { kind: 'scrollIntoView' }, deadline);
     }
+    const viewport = deadline.expired() ? undefined : await this.viewportOf(expression, deadline);
     let origin: ViewportPoint | undefined;
     await pollReads({
       deadline,
@@ -559,8 +560,22 @@ export class LocatorEngine {
           ...(cause === undefined ? {} : { cause }),
         }),
     });
-    const at = origin!;
-    await this.dispatchAt({ x: at.x + offset.x, y: at.y + offset.y }, action, deadline);
+    const at = { x: origin!.x + offset.x, y: origin!.y + offset.y };
+    if (viewport !== undefined && !inViewport(at, viewport)) {
+      throw new TestError(
+        'ACTION_FAILED',
+        `position (${offset.x}, ${offset.y}) lands at (${Math.round(at.x)}, ${Math.round(at.y)}), outside the ${viewport.width}x${viewport.height} viewport, with the node in view: ${describeExpression(expression)}`,
+      );
+    }
+    await this.dispatchAt(at, action, deadline);
+  }
+
+  private async viewportOf(expression: LocatorExpression, deadline: Deadline): Promise<ViewportSize> {
+    try {
+      return await this.viewport(deadline);
+    } catch (cause) {
+      throw translateLocatorError(cause, expression);
+    }
   }
 
   private lateAction(kind: string, target: string): Error & { readonly code: string } {
@@ -739,6 +754,10 @@ export function locatorDetails(expression: LocatorExpression, waitedMs?: number)
     ...expressionHints(expression),
     ...(waitedMs === undefined ? {} : { waitedMs }),
   };
+}
+
+function inViewport(point: ViewportPoint, viewport: ViewportSize): boolean {
+  return point.x >= 0 && point.y >= 0 && point.x < viewport.width && point.y < viewport.height;
 }
 
 function lateAction(kind: string, target: string): TestError {

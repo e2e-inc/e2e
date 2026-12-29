@@ -96,6 +96,9 @@ function makeEngine(script: ScreenScript, options: { actionTimeout?: number; bud
       async performAt(point: unknown, action: unknown) {
         performed.push({ point, action });
       },
+      async observe() {
+        return { viewport: { width: 1280, height: 720 } };
+      },
       actions: new Set(LOCATOR_ACTION_KINDS),
       pointerActions: new Set(['tap']),
       measuresViewport: true,
@@ -405,6 +408,18 @@ describe('LocatorEngine perform contract', () => {
       { point: { x: 15, y: 26 }, action: { kind: 'tap' } },
       { point: { x: 23, y: 34 }, action: { kind: 'tap' } },
     ]);
+  });
+
+  it('fails a positioned tap whose point lies outside the viewport with ACTION_FAILED, sending nothing', async () => {
+    const wide: SemanticNode = { ...NODE, rect: { x: 0, y: 670, width: 3000, height: 50 } };
+    const { engine, performed } = makeEngine({ nodes: Array.from({ length: 4 }, () => () => wide) });
+    for (const offset of [{ x: 2500, y: 10 }, { x: 10, y: 60 }]) {
+      await expect(engine.performWithin(EXPRESSION, offset, { kind: 'tap' })).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: expect.stringContaining('outside the 1280x720 viewport'),
+      });
+    }
+    expect(performed).toEqual([{ kind: 'scrollIntoView' }, { kind: 'scrollIntoView' }]);
   });
 
   it('polls a positioned tap until its node is visible with a box', async () => {
