@@ -156,6 +156,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
             signal,
             negated: this.negated,
             evaluate: async (reads) => {
+              if (engine.handlers) await engine.handlers.check(deadline, signal);
               const sample = await this.sample(spec, reads, signal).catch((error: unknown) => {
                 throw labelAmbiguous(error, this.message);
               });

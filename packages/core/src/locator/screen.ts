@@ -95,6 +95,11 @@ export function createScreen(context: ScreenContext): ScreenScope {
   const input = new ScreenInput(context);
   const screen: ScreenScope = {
     ...boundQueries(new QueriesImpl(context, undefined, undefined)),
+    addHandler(locator, handler) {
+      const { expression } = ownedLocator(context, locator, 'screen.addHandler');
+      if (typeof handler !== 'function') throw new TestError('INVALID_ARGUMENT', 'screen.addHandler requires a handler function');
+      return context.engine.addHandler(expression, () => handler(locator));
+    },
     tapAt: input.tapAt.bind(input),
     doubleTapAt: input.doubleTapAt.bind(input),
     swipe: input.swipe.bind(input),
@@ -327,6 +332,7 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
     let gaveUp: { readonly cause: unknown } | undefined;
     for (;;) {
       const window = gaveUp === undefined ? reads : reads.confirming(POLL_INTERVAL_MS);
+      if (engine.handlers && gaveUp === undefined) await engine.handlers.check(deadline, engine.signal);
       let node: SemanticNode | null;
       try {
         ({ node } = await engine.tryRead(internals.expression, window));
@@ -729,6 +735,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
           signal: engine.signal,
           negated: false,
           evaluate: async (reads) => {
+            if (engine.handlers) await engine.handlers.check(deadline, engine.signal);
             const { node } = await engine.tryRead(this.expression, reads, ABSENCE_STATES.has(state) ? 'empty' : 'wait');
             absent = node === null;
             if (node === null) samples.add('absent');

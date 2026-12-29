@@ -349,7 +349,7 @@ is not a step, so it skips the report and secret redaction.
 
 | Appium | Use today |
 | --- | --- |
-| `appium:autoAcceptAlerts`, `appium:autoDismissAlerts` | Set `app.permissions`, or call `context.alert('accept')` |
+| `appium:autoAcceptAlerts`, `appium:autoDismissAlerts` | Set `app.permissions` or call `context.alert('accept')` for system prompts. For a recurring in-app dialog, use [`screen.addHandler()`](/reference/screen#screen-addhandler). |
 | Webview contexts: `getContexts()`, `switchContext()`, CSS selectors, `execute(js)` | Query the webview's accessibility nodes with `getByText` and `getByRole` |
 | Mobile web: `browserName: 'Safari'` or `'Chrome'` | A `web()` target at a [phone viewport](/web#viewports), layout only |
 | `appium:unlockType`, `unlockKey` | Keep the device unlocked. `context.unlock()` enters no PIN or passcode |

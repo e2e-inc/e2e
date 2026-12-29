@@ -637,6 +637,7 @@ if ('path' in video) console.log(video.path);
 | [`screen.swipe`](#screen-swipe) | `Promise<void>` |
 | [`screen.scrollUntilVisible`](#screen-scrolluntilvisible) | `Promise<void>` |
 | [`screen.scrollTo`](#screen-scrollto) | `Promise<void>` |
+| [`screen.addHandler`](#screen-addhandler) | `() => void` |
 
 #### `screen.tapAt`
 
@@ -878,6 +879,43 @@ inside the page, call it on the list: [`scrollTo`](#scrollto).
 | `INVALID_ARGUMENT` | An edge it does not know, or an option other than `timeout`. |
 | `ACTION_FAILED` | The edge was not reached before the timeout: `scrollTo('bottom') did not reach the edge within 30000ms (the content was still moving after 24 drags when the budget ran out)`. The parentheses hold the engine's reason. |
 | `UNSUPPORTED_CAPABILITY` | The engine does not list `scrollTo` in its actions, as the desktop engine does not. |
+
+#### `screen.addHandler`
+
+Dismiss an overlay that can appear at different points in a test. If it
+always appears at the same step, tap its button there instead.
+
+```ts
+addHandler(locator: Locator, handler: (locator: Locator) => void | Promise<void>): () => void;
+```
+
+```ts
+const accept = screen.getByRole('button', 'Accept cookies');
+const remove = screen.addHandler(accept, (button) => button.tap());
+
+await screen.navigate('/');
+await screen.getByRole('button', 'Order').tap();
+remove();
+```
+
+- Register in `beforeEach` to cover each test. Use the same
+  [screen object](/reference/context#which-screen-a-call-goes-to) for the
+  trigger and the actions it protects. A popup needs its own handler.
+- e2e checks the trigger before a locator action and while polling for its
+  target, a `locator.waitFor()` state or a locator assertion. It doesn't
+  watch in the background. A read like `isVisible()` leaves the overlay alone.
+- When the trigger is visible, e2e calls the handler with that locator and
+  waits for it to disappear or become hidden. Both use the calling step's
+  timeout. If the handler throws, the step fails with that error.
+- Handlers run one at a time in registration order. Actions inside a handler
+  don't trigger other handlers. Call the returned function to stop checking
+  that trigger. A dismissal already in progress still has to finish.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_LOCATOR` | The trigger isn't a locator from this screen. |
+| `LOCATOR_AMBIGUOUS` | The trigger matches more than one element. |
+| `ACTION_FAILED` | The handler times out or the overlay stays visible. |
 
 </Fold>
 

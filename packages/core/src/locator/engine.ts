@@ -29,6 +29,7 @@ import { keyLabel, requireKey } from '../internal/keys.ts';
 import { isPixelPoint, resolveScreenPoint } from '../internal/geometry.ts';
 import { describeExpression, expressionHints, filterSpine } from './expression.ts';
 import { pinnedScreenHint } from './pinned-hint.ts';
+import { ScreenHandlers } from './handlers.ts';
 import { abortError, cancelledError, Deadline, MAX_TIMER_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
@@ -93,6 +94,8 @@ interface Resolved {
 }
 
 export class LocatorEngine {
+  private overlays?: ScreenHandlers;
+
   private constructor(
     private readonly shared: SharedOptions,
     readonly screen: string | undefined,
@@ -117,6 +120,19 @@ export class LocatorEngine {
 
   forAgent(): LocatorEngine {
     return new LocatorEngine(this.shared, this.screen, 'agent');
+  }
+
+  get handlers(): ScreenHandlers | undefined {
+    return this.overlays?.empty ? undefined : this.overlays;
+  }
+
+  addHandler(expression: LocatorExpression, run: () => void | Promise<void>): () => void {
+    this.overlays ??= new ScreenHandlers();
+    return this.overlays.add({
+      label: describeExpression(expression),
+      visible: async (reads, signal) => isNodeVisible((await this.readOne(expression, reads, 'empty', signal)).node),
+      run,
+    });
   }
 
   setDefaultTimeouts(timeouts: { readonly action: number; readonly assertion: number; readonly lifecycle?: number; readonly navigation?: number }): () => void {
@@ -275,7 +291,7 @@ export class LocatorEngine {
     return (await this.resolveCounted(expression, this.reads(deadline))).node.ref;
   }
 
-  private async resolveCounted(expression: LocatorExpression, reads: ReadWindow): Promise<Resolved> {
+  private async resolveCounted(expression: LocatorExpression, reads: ReadWindow, handlers?: ScreenHandlers): Promise<Resolved> {
     const { deadline } = reads;
     const startedMs = Date.now();
     const notFound = async (cause?: unknown) => {
@@ -288,6 +304,7 @@ export class LocatorEngine {
     };
     let sampled = false;
     for (let rounds = 1; ; rounds += 1) {
+      if (handlers) await handlers.check(deadline, this.signal);
       let nodes: readonly SemanticNode[];
       try {
         nodes = await this.resolveOnce(expression, reads);
@@ -548,6 +565,7 @@ export class LocatorEngine {
       reads: this.reads(deadline),
       evaluate: async (reads) => {
         if (deadline.expired()) return false;
+        if (this.handlers) await this.handlers.check(deadline, this.signal);
         const { node } = await this.tryRead(expression, reads);
         if (!isNodeVisible(node) || node.rect === undefined) return false;
         origin = node.origin ?? node.rect;
@@ -659,7 +677,7 @@ export class LocatorEngine {
     let stale = 0;
     const reads = this.reads(deadline);
     for (;;) {
-      const { node, waitedMs } = await this.resolveCounted(expression, reads);
+      const { node, waitedMs } = await this.resolveCounted(expression, reads, this.handlers);
       const { ref } = node;
       const resolved = typeof action === 'function' ? await action(deadline, node) : action;
       const record = (status: StepEvent['status'], code?: string): void =>
