@@ -161,12 +161,14 @@ describe('nested frame locators', () => {
     expect((await handle.locate(withinFrames(['frame[name=main]'], heading), operation)).map((node) => node.name)).toEqual(['Dashboard']);
   });
 
-  it('observes the documents inside the frames of a frameset page', async () => {
+  it('observes the documents inside the frames of a frameset page, unless the frameset is aria-hidden', async () => {
     await page.setContent('<frameset cols="200,*"><frame name="menu"><frame name="main"></frameset>');
     await page.evaluate(() => {
       document.querySelector<HTMLFrameElement>('frame[name=main]')!.contentDocument!.body.innerHTML = '<button>Reboot router</button>';
     });
     expect(nodeNamed((await handle.observe({}, operation)).root, 'Reboot router')?.role).toBe('button');
+    await page.evaluate(() => document.querySelector('frameset')!.setAttribute('aria-hidden', 'true'));
+    expect(nodeNamed((await handle.observe({}, operation)).root, 'Reboot router')).toBeUndefined();
   });
 
   it('reads a has or hasNot locator from the same frame chain inside each match, and refuses one through other frames', async () => {
