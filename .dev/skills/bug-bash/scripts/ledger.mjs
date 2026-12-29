@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -139,14 +140,23 @@ function reproFile(run, command) {
   return match[1];
 }
 
+function scriptText(file, state) {
+  const script = readFileSync(file, 'utf8');
+  check(script.trim() && script.length <= scriptLimit, `Keep the repro script under ${scriptLimit} characters so it fits in an issue`);
+  check(!script.includes(state.run), 'Build repro paths at run time, not from the run directory name');
+  check(!script.includes(homedir()), 'Build repro paths at run time, not from the home directory');
+  return script;
+}
+
 function stagedFile(run, ref) {
   return join(run, 'verify', ...ref.split(':'), 'repro.mjs');
 }
 
-function stage(run, row) {
+function stage(run, state, row) {
   const file = stagedFile(run, row.ref);
   if (!existsSync(file)) {
     const source = reproFile(run, row.repro);
+    scriptText(source, state);
     mkdirSync(dirname(file), { recursive: true });
     copyFileSync(source, file);
   }
@@ -166,7 +176,7 @@ function pending(run, state) {
       const item = sameSource.length > 0 ? { ...row, sameSource } : { ...row };
       if (row.invalid !== undefined) return item;
       try {
-        item.verify = stage(run, row);
+        item.verify = stage(run, state, row);
       } catch (error) {
         item.verifyError = error.message;
       }
@@ -217,12 +227,10 @@ function review(row, run, state) {
     check(typeof row.ref === 'string' && /^[a-z][a-z0-9-]*:[1-9]\d*$/u.test(row.ref), 'Use the ref that pending printed');
     item.ref = row.ref;
   }
+  check(!Object.values(item).some((value) => privateText.test(String(value))), 'Remove private paths or credentials before accepting');
   const script = item.ref === undefined ? reproFile(run, item.repro) : stagedFile(run, item.ref);
   check(existsSync(script), `Run pending to stage the repro of ${item.ref}, then verify the staged copy`);
-  item.script = readFileSync(script, 'utf8');
-  check(item.script.trim() && item.script.length <= scriptLimit, `Keep the repro script under ${scriptLimit} characters so it fits in an issue`);
-  check(!item.script.includes(state.run), 'Build repro paths at run time, not from the run directory name');
-  check(!Object.values(item).some((value) => privateText.test(String(value))), 'Remove private paths or credentials before accepting');
+  item.script = scriptText(script, state);
   return item;
 }
 
@@ -296,7 +304,7 @@ function exportResults(run, state) {
     }
     const fence = '`'.repeat(Math.max(3, ...Array.from(row.script.matchAll(/`+/gu), (ticks) => ticks[0].length + 1)));
     summary.push(
-      `**Repro:** with packages built at \`${state.revision.slice(0, 10)}\`, save this script as \`.bug-bash/repro.mjs\` and run \`node .bug-bash/repro.mjs\` from the repository root. It exits 1 while the bug exists and 0 once it is fixed.`,
+      `**Repro:** in an \`e2e-inc/e2e\` checkout at [\`${state.revision.slice(0, 10)}\`](https://github.com/e2e-inc/e2e/commit/${state.revision}) with packages built, save this script as \`.bug-bash/repro.mjs\` and run \`node .bug-bash/repro.mjs\` from the repository root. It exits 1 while the bug exists and 0 once it is fixed.`,
       '',
       `${fence}js`,
       row.script.trimEnd(),
