@@ -156,7 +156,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     optionValue: boolean;
     followLabel: boolean;
     emptyState: boolean;
-    widgetValue: boolean;
+    widgetValue: 'all' | 'range';
     contentNames: boolean;
     accnameInputs: boolean;
     hiddenLabels: boolean;
@@ -176,7 +176,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           optionValue: true,
           followLabel: false,
           emptyState: false,
-          widgetValue: false,
+          widgetValue: 'range',
           contentNames: true,
           accnameInputs: false,
           hiddenLabels: false,
@@ -195,7 +195,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           optionValue: false,
           followLabel: true,
           emptyState: true,
-          widgetValue: true,
+          widgetValue: 'all',
           contentNames: false,
           accnameInputs: true,
           hiddenLabels: true,
@@ -2576,7 +2576,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const text = textContentOf(el).replace(/﻿/g, '');
       value = text.trim() === '' && (rendered === '' || rendered === '\n') ? '' : rendered;
       if (projection.textLimit !== null) value = value.slice(0, projection.textLimit);
-    } else if (projection.widgetValue) {
+    } else if (projection.widgetValue === 'all' || RANGE_ROLES.indexOf(implicitRole(el) ?? '') !== -1) {
       value = widgetValueOf(el);
     }
     if (checked === null) checked = ariaBoolean(el, 'aria-checked');

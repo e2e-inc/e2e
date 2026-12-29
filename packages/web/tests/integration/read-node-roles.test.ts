@@ -403,6 +403,7 @@ describe('role mapping', () => {
     expect(nodes.get('radio')).toMatchObject({ name: 'Compact', states: { checked: false } });
     expect(nodes.get('treeitem')).toMatchObject({ name: 'src', states: { expanded: false } });
     expect(nodes.get('tooltip')?.name).toBe('Saves the draft');
+    expect([nodes.get('progressbar')?.value, nodes.get('spinbutton')?.value, nodes.get('meter')?.value]).toEqual(['40', '2', '50']);
   });
 
   it('lists what aria-owns names under its owner', async () => {
