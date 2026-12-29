@@ -94,6 +94,25 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     expect(two.listeners).toBe(0);
   });
 
+  it('goes on to the next window when a window never answers with its size', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'e2e-electron-video-'));
+    directories.push(directory);
+    const encoder = path.join(directory, 'ffmpeg.sh');
+    writeFileSync(encoder, '#!/bin/sh\ncat > /dev/null\n', { mode: 0o755 });
+    const one = new FakePage();
+    const busy = new FakePage();
+    busy.hold('Page.getLayoutMetrics');
+    const recorder = new Recorder(encoder, directory, 'video.webm');
+    try {
+      recorder.follow(one.asTarget());
+      recorder.follow(busy.asTarget());
+      recorder.follow(one.asTarget());
+      await vi.waitFor(() => expect(one.sent.filter((method) => method === 'Page.startScreencast')).toHaveLength(2), { timeout: 10_000 });
+    } finally {
+      await recorder.abandon();
+    }
+  });
+
   it('encodes the repeats of a still window as it stays still, not all at once when the recording stops', async () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'e2e-electron-video-'));
     directories.push(directory);

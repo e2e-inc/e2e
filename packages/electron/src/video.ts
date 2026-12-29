@@ -13,6 +13,7 @@ const STDERR_TAIL = 2_000;
 const LAST_SCREEN_MS = 2_000;
 const SWITCH_WAIT_MS = 2_000;
 const STOP_SCREENCAST_MS = 2_000;
+const LAYOUT_METRICS_MS = 2_000;
 
 interface Size {
   readonly width: number;
@@ -60,10 +61,12 @@ export class Recorder {
     this.source = undefined;
     if (page === undefined || page.isClosed()) return;
     const { session } = page;
-    const { cssVisualViewport } = await session.send('Page.getLayoutMetrics');
+    const metrics = await answerWithin(session.send('Page.getLayoutMetrics'), LAYOUT_METRICS_MS);
     if (this.stopped) return;
-    const size = { width: Math.max(2, Math.floor(cssVisualViewport.clientWidth / 2) * 2), height: Math.max(2, Math.floor(cssVisualViewport.clientHeight / 2) * 2) };
-    const { encoder } = this.fit(size);
+    const view = metrics?.cssVisualViewport;
+    const part = view === undefined ? this.part : this.fit({ width: Math.max(2, Math.floor(view.clientWidth / 2) * 2), height: Math.max(2, Math.floor(view.clientHeight / 2) * 2) });
+    if (part === undefined) return;
+    const { encoder } = part;
     const off = session.on('Page.screencastFrame', (frame) => {
       void encoder.frame(Buffer.from(frame.data, 'base64')).then(() => session.send('Page.screencastFrameAck', { sessionId: frame.sessionId })).catch(() => undefined);
     });
