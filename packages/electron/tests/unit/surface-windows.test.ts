@@ -1,6 +1,6 @@
 import { waitDeadline } from '@e2e-dev/core/engine';
 import type { RawObservedNode } from '@e2e-dev/dom';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { PageRead } from '../../src/devtools.ts';
 import { PageTarget } from '../../src/page.ts';
 import { screenId, type Windows } from '../../src/windows.ts';
@@ -91,7 +91,7 @@ describe('observing a window that navigates', () => {
     rect: null, origin: null, parent: -1,
   };
 
-  function navigatingWindow(navigations: number) {
+  function navigatingWindow(navigations: number, readMs = 0) {
     const surface = testSurface();
     vi.spyOn(surface['app'], 'running', 'get').mockReturnValue(true);
     const windows = surface['windowList'];
@@ -100,6 +100,7 @@ describe('observing a window that navigates', () => {
       if (method === 'Runtime.evaluate') return { result: { objectId: 'reader' } };
       if (method !== 'Runtime.callFunctionOn') return {};
       reads += 1;
+      if (readMs > 0) vi.setSystemTime(Date.now() + readMs);
       if (reads <= navigations) window.page.documentChanged();
       const read: PageRead = { nodes: [ROOT], ids: ['n1'], truncated: false, title: `document ${reads}`, viewport: { width: 800, height: 600 }, selected: {}, invalid: {} };
       return { result: { value: JSON.stringify(read) } };
@@ -115,9 +116,13 @@ describe('observing a window that navigates', () => {
     expect(snapshot.root.name).toBe('document 3');
   });
 
-  it('fails stale once the call runs out of time while the window keeps navigating', async () => {
-    const surface = navigatingWindow(Number.POSITIVE_INFINITY);
+  it('reads again until the call runs out of time while the window keeps navigating, then fails stale', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => void vi.useRealTimers());
+    const surface = navigatingWindow(Number.POSITIVE_INFINITY, 20);
+    const started = Date.now();
 
     await expect(surface.observe({}, call(200))).rejects.toMatchObject({ code: 'NODE_STALE' });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(180);
   });
 });
