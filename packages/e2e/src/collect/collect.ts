@@ -295,13 +295,20 @@ function deriveSerialIds(
 }
 
 function sharedScreenshotTitles(tests: readonly RegisteredTest[]): boolean[] {
-  const unnamed = tests.map((registered) => ({
-    title: unnamedScreenshotTitle(registered.titlePath, false),
-    titlePath: JSON.stringify(registered.titlePath),
-    scope: resolveTargetScope([...groupChain(registered.group).map((group) => group.options), registered.options]),
-  }));
-  return unnamed.map((test) => unnamed.some((other) =>
-    other.title === test.title && other.titlePath !== test.titlePath && !scopesDisjoint(other.scope, test.scope)));
+  const groups = new Map<string, { readonly titlePath: string; readonly scope: TargetScope }[]>();
+  const entries = tests.map((registered) => {
+    const title = unnamedScreenshotTitle(registered.titlePath, false);
+    const group = groups.get(title) ?? [];
+    groups.set(title, group);
+    const entry = {
+      titlePath: JSON.stringify(registered.titlePath),
+      scope: resolveTargetScope([...groupChain(registered.group).map((node) => node.options), registered.options]),
+    };
+    group.push(entry);
+    return { entry, group };
+  });
+  return entries.map(({ entry, group }) => group.length > 1 && group.some((other) =>
+    other.titlePath !== entry.titlePath && !scopesDisjoint(other.scope, entry.scope)));
 }
 
 function declaredIn(absolutePath: string, source: SourceLocation | undefined): boolean {
