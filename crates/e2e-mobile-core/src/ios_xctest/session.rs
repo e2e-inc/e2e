@@ -96,15 +96,17 @@ const LOCATE_WINDOW: Duration = Duration::from_millis(250);
 
 /// A live read gets at least the previous read's budget. When a wait is needed,
 /// leave an extra second for a slower reply. Near the deadline, read immediately.
-fn locate_gap(age: Duration, read_time: Duration, remaining: Duration) -> Option<Duration> {
+fn locate_gap(age: Duration, window: Duration, read_time: Duration, remaining: Duration) -> Option<Duration> {
     let gap = BOUNDS_GAP.saturating_sub(age);
     let reserve = if gap.is_zero() { read_time } else { read_time.saturating_add(Duration::from_secs(1)) };
-    (age < LOCATE_WINDOW && remaining > gap.saturating_add(reserve)).then_some(gap)
+    (age < window && remaining > gap.saturating_add(reserve)).then_some(gap)
 }
 
 pub struct Session {
     /// A complete locate read may supply the first bounds observation for the next action.
     located: Option<Located>,
+    /// How long a locate read counts. Always `LOCATE_WINDOW` outside tests.
+    locate_window: Duration,
     client: Client,
     host: Arc<dyn Host>,
     /// The app the session opened last.
@@ -140,6 +142,13 @@ impl From<Front> for ForegroundAppInfo {
 }
 
 impl Session {
+    /// So that a pause of the test's own thread does not decide whether a locate is still fresh.
+    #[cfg(test)]
+    pub(super) fn with_locate_window(mut self, window: Duration) -> Self {
+        self.locate_window = window;
+        self
+    }
+
     #[cfg(test)]
     pub(super) fn has_located_target(&self, identifier: &str) -> bool {
         self.located.as_ref().is_some_and(|old| old.targets.iter().any(|target| target.identifier.as_deref() == Some(identifier)))
@@ -158,7 +167,7 @@ impl Session {
             }
             Ok(link)
         });
-        Self { located: None, client: Client::new(link, Some(restart)), host, app: None, web: false, scale }
+        Self { located: None, locate_window: LOCATE_WINDOW, client: Client::new(link, Some(restart)), host, app: None, web: false, scale }
     }
 
     /// Forgets an app that was ended or removed, which a failure may have done all the same.
@@ -241,7 +250,7 @@ impl Session {
             .located
             .take()
             .filter(|old| old.targets.contains(target))
-            .and_then(|old| locate_gap(old.at.elapsed(), old.read_time, call.remaining()).map(|gap| (old, gap)));
+            .and_then(|old| locate_gap(old.at.elapsed(), self.locate_window, old.read_time, call.remaining()).map(|gap| (old, gap)));
         if let Some((_, gap)) = &prior {
             call.wait(*gap)?;
         }
@@ -257,7 +266,7 @@ impl Session {
             && old.orientation == screen.orientation
             && !screen.truncated
             && tree::alert(&screen.nodes).is_none()
-            && began.saturating_duration_since(old.at) < LOCATE_WINDOW
+            && began.saturating_duration_since(old.at) < self.locate_window
         {
             tracker.observe(Some(Seen { rect: target.rect, reach: crate::settle::Reach::Open }), old.at, old.at, false);
         }
@@ -1220,12 +1229,12 @@ mod tests {
     fn locate_budget_accounts_for_the_remaining_gap_and_the_live_read() {
         let ms = Duration::from_millis;
         for (read, budget) in [(1, 20), (40, 60), (80, 100), (220, 240), (360, 392), (40, 320), (20, 300), (5, 290)] {
-            assert_eq!(locate_gap(ms(0), ms(read), ms(budget)), None);
+            assert_eq!(locate_gap(ms(0), LOCATE_WINDOW, ms(read), ms(budget)), None);
         }
-        assert_eq!(locate_gap(ms(12), ms(360), ms(1380)), None);
-        assert_eq!(locate_gap(ms(12), ms(360), ms(1381)), Some(ms(20)));
-        assert_eq!(locate_gap(ms(32), ms(40), ms(60)), Some(ms(0)));
-        assert_eq!(locate_gap(ms(249), ms(40), ms(500)), Some(ms(0)));
-        assert_eq!(locate_gap(ms(250), ms(40), ms(500)), None);
+        assert_eq!(locate_gap(ms(12), LOCATE_WINDOW, ms(360), ms(1380)), None);
+        assert_eq!(locate_gap(ms(12), LOCATE_WINDOW, ms(360), ms(1381)), Some(ms(20)));
+        assert_eq!(locate_gap(ms(32), LOCATE_WINDOW, ms(40), ms(60)), Some(ms(0)));
+        assert_eq!(locate_gap(ms(249), LOCATE_WINDOW, ms(40), ms(500)), Some(ms(0)));
+        assert_eq!(locate_gap(ms(250), LOCATE_WINDOW, ms(40), ms(500)), None);
     }
 }
