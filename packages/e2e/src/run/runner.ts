@@ -750,6 +750,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
   let testsStarted = false;
   let finished = false;
+  let outputBusy = false;
 
   const finish = async (): Promise<RunOutcome> => {
     const written = testsStarted ? loaded.config : undefined;
@@ -800,7 +801,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       traces,
       ...(lastRuns === undefined ? {} : { lastRun: lastRuns }),
       redact: redactStaticSecrets(loaded.config?.allSecrets),
-    });
+    }, outputBusy);
     return { exitCode, status, report, reportPath, aiTracePath, results, config: loaded.config };
   };
 
@@ -857,6 +858,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       unlockOutput = await lockOutput(config.output, config.projectRoot);
     } catch (cause) {
       if (cause instanceof ConfigurationError && cause.code === 'RUNNER_BUSY') {
+        outputBusy = true;
         recordFailure(cause, 'config');
         return;
       }

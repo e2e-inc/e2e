@@ -33,6 +33,14 @@ test('waits to be released', async () => {
 });
 `;
 
+const STATUS_REPORTER = `
+  reporters: [{ name: 'status', reportFiles: (run) => ['.e2e/status.txt', 'status.txt'].map((path) => ({ path, content: run.status })) }],`;
+
+function contentsUnder(directory: string): Record<string, string> {
+  const files = readdirSync(directory, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  return Object.fromEntries(files.map((entry) => path.join(entry.parentPath, entry.name)).map((file) => [path.relative(directory, file), readFileSync(file, 'base64')]));
+}
+
 const HOSTED = 'https://recordings.example/r.mp4';
 
 function capturingStore(options: { failLinks?: boolean } = {}) {
@@ -112,23 +120,25 @@ describe('output', () => {
       const project = createProject({
         'tests/a-fail.e2e.ts': FAILING_TEST,
         'tests/b-hold.e2e.ts': HELD_TEST,
-        'e2e.config.ts': workerFakeConfigSource(1).replace('storage: true', 'artifacts: true'),
+        'e2e.config.ts': workerFakeConfigSource(1, STATUS_REPORTER).replace('storage: true', 'artifacts: true'),
       });
       const release = path.join(project.dir, 'release');
       const running = runExistingWithConfigFile(project, { appUrl: FAKE_APP_URL });
       const runFailing = () => runExistingWithConfigFile(project, { appUrl: FAKE_APP_URL, runOptions: { files: ['tests/a-fail.e2e.ts'] } });
       try {
         await vi.waitFor(() => expect(existsSync(path.join(project.dir, 'held'))).toBe(true), { timeout: 30_000 });
-        const results = path.join(project.dir, '.e2e', 'results');
-        const written = readdirSync(results, { recursive: true });
+        const output = path.join(project.dir, '.e2e');
+        await vi.waitFor(() => expect(Object.keys(contentsUnder(output)).map((file) => path.basename(file))).toContain('trace.md'), { timeout: 30_000 });
+        const written = contentsUnder(output);
         const second = await runFailing();
         expect(second.report.run.errors.map((error) => error.code)).toEqual(['RUNNER_BUSY']);
         expect(second.exitCode).toBe(2);
-        expect(readdirSync(results, { recursive: true })).toEqual(written);
-        expect(existsSync(path.join(project.dir, '.e2e', 'report.json'))).toBe(false);
+        expect(contentsUnder(output)).toEqual(written);
+        expect(readFileSync(path.join(project.dir, 'status.txt'), 'utf8')).toBe('error');
 
         writeFileSync(release, '');
         expect((await running).report.run.errors).toEqual([]);
+        expect(readFileSync(path.join(output, 'status.txt'), 'utf8')).toBe('failed');
         expect((await runFailing()).report.run.errors).toEqual([]);
       } finally {
         writeFileSync(release, '');
