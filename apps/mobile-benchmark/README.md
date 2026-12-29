@@ -51,11 +51,12 @@ from the directory it runs in.
 The deterministic suite runs in CI in two tiers
 (`.github/workflows/mobile.yml`). A non-draft pull request that changes
 mobile-specific files (`mobile` in `.github/filters.yml`) runs the
-[quick tier](#quick-tier). Every test runs when the pull request changes this
-app, its tests, the driver version, or the workflow's devices (`mobile-full`
-in the same file), daily on `main` with the pinned driver, daily again with
-the driver's nightly (`nightly-agent-device.yml`), and on a manual run:
-`gh workflow run mobile.yml --ref <branch>`. Both tiers use
+[quick tier](#quick-tier), so no job it waits on takes more than twenty
+minutes. Every test runs daily on `main` with the pinned driver, daily again
+with the driver's nightly (`nightly-agent-device.yml`), and on a manual run:
+`gh workflow run mobile.yml --ref <branch>`. No pull request runs them all,
+so a change to this app or its tests
+[runs them on a Mac first](#every-test-before-a-pull-request). Both tiers use
 an iOS simulator on a macOS runner and an Android emulator on Linux, with the
 Expo build cached per native fingerprint and its JS bundle repacked on a hit.
 The agentic suite runs there too, for this repository's branches and in the
@@ -168,10 +169,29 @@ The tier holds the tests every pull request ran before the hard cases were
 added, and one test for each hard-case screen. Tag a test that passes on the
 simulator and the emulator with no `knownGap` or `flakyGap` there, takes
 seconds, and fails when the screen's main difficulty is mishandled.
-`grep -rn QUICK tests` lists the tier. A regression on any other test shows
-in the daily run on `main` with the pinned driver, or in a manual one on the
-branch. The marks describe the pinned driver: a nightly driver that closes a
-gap fails its own run with `UNEXPECTED_PASS` until the pin moves.
+`grep -rn QUICK tests` lists the tier: a third of the tests, about ten
+minutes on two simulators. Keep it there. Every test takes forty minutes in
+CI, which is why a pull request does not run them. A regression on any other
+test shows in the daily run on `main` with the pinned driver. The marks
+describe the pinned driver: a nightly driver that closes a gap fails its own
+run with `UNEXPECTED_PASS` until the pin moves.
+
+### Every test, before a pull request
+
+A pull request that changes this app, a test, a mark, or the driver version
+runs every test before it is opened, and says so under `## Verified`:
+
+```bash
+cd apps/mobile-benchmark
+E2E_MOBILE_BENCHMARK_IOS_DEVICE=<udid>,<udid> node node_modules/e2e/dist/cli/bin.js run --target ios-simulator
+node node_modules/e2e/dist/cli/bin.js run --target android-emulator --output .e2e/android
+```
+
+One worker runs per simulator listed. On an M-series Mac the iOS run takes
+about 35 minutes on two simulators and the Android run about 55 on one
+emulator; they can run side by side. The CI devices are slower than a Mac,
+and a test that depends on timing can fail there alone. To run every test on
+them, start a manual run on the branch (above), which no check waits on.
 
 The lock test in `tests/device.e2e.ts` needs the Android screen lock set to
 Swipe: `context.lock()` fails on None, and `context.unlock()` refuses a PIN,

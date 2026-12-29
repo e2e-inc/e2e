@@ -16,12 +16,13 @@ name: mobile
 #
 # The deterministic suite has two tiers. A pull request runs the tests tagged
 # `quick` (`QUICK` in the benchmark's tests/fixtures.ts): what ran here before
-# the hard cases were added, and one or two tests of each screen since. Every
-# test runs when the pull request changes the benchmark itself or the driver
-# version, the simulator runtime, or the emulator image (`mobile-full` in
-# `.github/filters.yml`), on the daily schedule, on the daily
-# `nightly-agent-device` run, and on a manual dispatch, which is how to run
-# all of them on a branch: `gh workflow run mobile.yml --ref <branch>`. The
+# the hard cases were added, and one or two tests of each screen since. The
+# tier is a third of the tests, sized so no job a pull request waits on takes
+# more than twenty minutes; every test takes forty on iOS. Every test runs on
+# the daily schedule, on the daily `nightly-agent-device` run, and on a manual
+# dispatch (`gh workflow run mobile.yml --ref <branch>`), which nothing waits
+# on. A pull request that changes the benchmark runs every test on a Mac
+# first (the benchmark's README, "Every test, before a pull request"). The
 # known-gap marks describe the pinned driver, so the schedule is the run that
 # says whether `main` is green; a nightly driver that closes a gap fails its
 # run with `UNEXPECTED_PASS` until the pin moves and the mark goes.
@@ -155,7 +156,6 @@ jobs:
           PLATFORM: ${{ inputs.platform || 'all' }}
           DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || false }}
           MOBILE: ${{ steps.filter.outputs.mobile }}
-          FULL: ${{ steps.filter.outputs.mobile-full }}
           TIER: ${{ inputs.tier || 'full' }}
           # Dependabot's pull requests come from this repository but run with
           # Dependabot's secrets, which hold no model key: the agentic suite
@@ -166,7 +166,7 @@ jobs:
           android_suites='[]'
           draft_mobile=false
           tier="$TIER"
-          if [ "$EVENT" = pull_request ] && [ "$FULL" != true ]; then
+          if [ "$EVENT" = pull_request ]; then
             tier=quick
           fi
           if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$MOBILE" = true ]; then
