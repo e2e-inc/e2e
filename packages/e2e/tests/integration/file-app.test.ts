@@ -172,8 +172,9 @@ describe('a recording of a file app', () => {
       projectId: 'dev.e2e.file-app', tests: 'tests/**/*.e2e.ts', cache: { mode: 'read-write' as const, strict },
       agents: { default: { model: actor }, judge: { model: judge } },
     });
-    const first = createProject({ 'tests/recorded.e2e.ts': RECORDED_SUITE, ...SITE });
-    const second = createProject({ 'tests/recorded.e2e.ts': RECORDED_SUITE, ...SITE });
+    const files = { 'tests/recorded.e2e.ts': RECORDED_SUITE, ...SITE, 'site/index.html': `${SITE['site/index.html']}<p>Example href=</p><h2>Next</h2>` };
+    const first = createProject(files);
+    const second = createProject(files);
     try {
       const recorded = await runExisting(first, { appUrl: fileUrl(first), config: config(false) });
       expect(recorded.results.map((result) => result.status), JSON.stringify(recorded.results.map((r) => r.attempts.at(-1)?.error))).toEqual(['passed', 'passed']);

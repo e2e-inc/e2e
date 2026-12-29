@@ -322,7 +322,7 @@ export function describeNode(node: RedactedNode, appOrigin?: string, ignoreState
   return parts.join(' ');
 }
 
-function renderHref(href: string, appOrigin: string | undefined): string {
+export function renderHref(href: string, appOrigin: string | undefined): string {
   return boundHref(appNavigation(href, appOrigin));
 }
 

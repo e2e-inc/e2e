@@ -8,13 +8,19 @@ import type { JsonValue, VisionMode } from '../types.ts';
 import { withAbort, withTimeout } from '../internal/time.ts';
 import { AgentError } from './error.ts';
 import type { AgentContext, Invocation } from './invocation.ts';
-import type { AgentObservation, SemanticAgentObservation } from './observation.ts';
+import { renderHref, type AgentObservation, type SemanticAgentObservation } from './observation.ts';
 import type { JudgmentResponse } from './protocol.ts';
 
-function evidenceDigest(screen: SemanticAgentObservation, projectRoot: string): string {
-  const text = screen.text
-    .replace(/^( *)#\S+/gmu, '$1#')
-    .replace(/ href=("(?:[^"\\]|\\.)*")/gu, (_, quoted: string) => ` href=${JSON.stringify(projectLocation(String(JSON.parse(quoted)), projectRoot))}`);
+function evidenceDigest(screen: SemanticAgentObservation, projectRoot: string, appOrigin: string | undefined): string {
+  let text = screen.text;
+  for (const node of screen.nodes.values()) {
+    const href = node.attributes?.['href'];
+    if (href === undefined) continue;
+    const portable = projectLocation(href, projectRoot);
+    if (portable === href) continue;
+    text = text.replaceAll(` href=${JSON.stringify(renderHref(href, appOrigin))}`, ` href=${JSON.stringify(renderHref(portable, appOrigin))}`);
+  }
+  text = text.replace(/^( *)#\S+/gmu, '$1#');
   const location = screen.judgedLocation && projectLocation(screen.judgedLocation.text, projectRoot);
   return sha256Hex(JSON.stringify([location, screen.viewport.width, screen.viewport.height, text]));
 }
@@ -44,7 +50,7 @@ export async function judgeAssertion(
   if (prompt !== instruction || (agentContext && runtime.redact(agentContext) !== agentContext)) return judge(false);
   const claim = cache.claimKey('assert', prompt, params, { name, context: agentContext });
   const { keyHash } = claim;
-  const assertionDigest = evidenceDigest(screen, runtime.config.projectRoot);
+  const assertionDigest = evidenceDigest(screen, runtime.config.projectRoot, runtime.engine.session.baseUrl?.origin);
   const nodes = [...screen.nodes.values()];
   invocation.checkDeadline();
   const timeout = new Error('assertion recording lookup timed out');
