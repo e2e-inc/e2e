@@ -681,16 +681,25 @@ impl Modals {
     /// Lists the first presentation of a window again, with nothing in it, where a modal screen hides it. That there is one
     /// more tells a screen that is presented from the first one.
     pub fn stand_in_for_first(&self, pid: i32, elements: &mut Vec<Element>) {
-        let Some(windows) = self.0.get(&pid) else { return };
         let ends = subtree_ends(elements);
-        let hidden = presentations(elements, &ends).filter_map(|(window, held)| {
-            let (first, modal) = (windows.get(&elements[window].address)?.first()?, *held.first()?);
-            let is_hidden = held.iter().all(|at| elements[*at].address != *first);
-            is_hidden.then(|| (modal, Element { address: first.clone(), ..elements[modal].clone() }))
-        });
+        let hidden = self.hiding(pid, elements, &ends).map(|(modal, first)| (modal, Element { address: first.clone(), ..elements[modal].clone() }));
         for (at, first) in hidden.collect::<Vec<_>>().into_iter().rev() {
             elements.insert(at, first);
         }
+    }
+
+    /// Whether a modal screen hides the screens behind it from a read that leaves those out.
+    pub fn hides(&self, pid: i32, elements: &[Element]) -> bool {
+        self.hiding(pid, elements, &subtree_ends(elements)).next().is_some()
+    }
+
+    /// The modal screen of each window that hides the first presentation of that window, with the address of that one.
+    fn hiding<'a>(&'a self, pid: i32, elements: &'a [Element], ends: &'a [usize]) -> impl Iterator<Item = (usize, &'a String)> + 'a {
+        let windows = self.0.get(&pid);
+        presentations(elements, ends).filter_map(move |(window, held)| {
+            let (first, modal) = (windows?.get(&elements[window].address)?.first()?, *held.first()?);
+            held.iter().all(|at| elements[*at].address != *first).then_some((modal, first))
+        })
     }
 
     /// Takes what is behind the modal screens that stay out of a read of everything, but for the first presentation itself.
@@ -709,6 +718,19 @@ impl Modals {
         let mut behind = behind.into_iter();
         elements.retain(|_| behind.next() == Some(false));
     }
+}
+
+/// Whether a window has more in front of its modal screen, which a read that leaves out what is behind that screen has
+/// first. UIKit leaves out with it what is in front of it and not modal itself, as a sheet of half the height is.
+/// `windows` is a read of everything, as far down as what the windows hold.
+pub fn has_in_front_of_modal(read: &[Element], windows: &[Element]) -> bool {
+    let (read_ends, ends) = (subtree_ends(read), subtree_ends(windows));
+    presentations(read, &read_ends).any(|(window, held)| {
+        let Some(modal) = held.first().map(|modal| &read[*modal].address) else { return false };
+        let same = windows.iter().position(|other| other.kind == WINDOW && other.address == read[window].address);
+        let held = same.map_or(&[][..], |same| &windows[same + 1..ends[same]]);
+        held.iter().filter(|part| part.depth == read[window].depth + 1).skip_while(|part| part.address != *modal).count() > 1
+    })
 }
 
 fn covers(elements: &[Element], ends: &[usize], presentation_ends: &[usize], viewport: ViewportSize, keyboard: &KeyboardInfo) -> Vec<Cover> {
@@ -1567,6 +1589,37 @@ mod tests {
         modals.stand_in_for_first(pid, &mut elements);
         let shown: Vec<_> = elements[2..].iter().map(|element| (element.class.as_str(), element.address.as_str())).collect();
         assert_eq!(shown, [(PRESENTATION, "window"), (PRESENTATION, "login"), (DIMMING, "")], "the app came up with a modal screen");
+    }
+
+    /// Classes of UIKit on iOS 26.2: a screen that fills the display over the first one, and a sheet of half the height over it.
+    #[test]
+    fn a_screen_in_front_of_a_modal_one_is_read_though_uikit_leaves_it_out() {
+        let held = |class: &str, address: &str, inside: &str| {
+            let part = |class: &str, address: &str, depth: u32| Element { class: class.into(), address: address.into(), ..el(depth, OTHER, "", [0.0, 0.0, 390.0, 844.0]) };
+            vec![part(PRESENTATION, address, 2), part(class, "", 3), el(4, BUTTON, inside, [20.0, 500.0, 300.0, 40.0])]
+        };
+        let screen = |parts: &[&[Element]]| {
+            let mut elements = app();
+            elements[1].address = "window".into();
+            [elements, parts.concat()].concat()
+        };
+        let windows = |parts: &[&[Element]]| screen(parts).into_iter().filter(|element| element.depth <= 2).collect::<Vec<_>>();
+        let (root, cover, sheet) = (held(PRESENTED, "root", "Open"), held("UIView", "cover", "Behind"), held(DIMMING, "sheet", "Close"));
+        let pid = std::process::id() as i32;
+        let mut modals = Modals::default();
+        modals.note(pid, &screen(&[&root]));
+        assert!(!modals.hides(pid, &screen(&[&root])));
+        // UIKit lists the modal screen alone, with the sheet over it or without.
+        let read = screen(&[&cover]);
+        modals.note(pid, &read);
+        assert!(modals.hides(pid, &read));
+        assert!(!has_in_front_of_modal(&read, &windows(&[&root, &cover])));
+        assert!(has_in_front_of_modal(&read, &windows(&[&root, &cover, &sheet])));
+        assert!(!has_in_front_of_modal(&read, &windows(&[&root, &sheet])), "the modal screen went in between");
+        let mut everything = screen(&[&root, &cover, &sheet]);
+        modals.leave_out_what_is_behind(pid, &mut everything);
+        let buttons: Vec<_> = everything.iter().filter(|element| element.kind == BUTTON).map(|element| element.label.as_str()).collect();
+        assert_eq!(buttons, ["Behind", "Close"]);
     }
 
     /// UIKit gives the address of a view that is gone to the next one, and that one need not be modal.
