@@ -1114,12 +1114,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const caretToEnd = !resetSelection && !wasFocused;
       if (caretToEnd && (isInput(target) || isTextArea(target)) && target.selectionStart !== null) {
         const end = target.value.length;
-        if (target.selectionStart !== end || target.selectionEnd !== end) {
-          try {
-            target.setSelectionRange(end, end);
-          } catch {
-          }
-        }
+        if (target.selectionStart !== end || target.selectionEnd !== end) target.setSelectionRange(end, end);
       }
       let took = false;
       const onFocus = (event: Event): void => {
@@ -1137,7 +1132,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
             target.setSelectionRange(0, 0);
           } catch {
           }
-        } else if (caretToEnd && isEditableEl(target)) {
+        } else if (caretToEnd && isEditableEl(target) && !isInput(target) && !isTextArea(target)) {
           const doc = ownerDocOf(target);
           const selection = doc.getSelection();
           const anchor = selection?.anchorNode ?? null;

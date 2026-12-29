@@ -70,6 +70,7 @@ test.describe('forms', { tags: ['forms'] }, () => {
       '<div contenteditable role="textbox" aria-label="Lines"><p>Hello</p><p><br></p></div>',
       '<input aria-label="Amount" value="10" onfocus="this.select()">',
       '<div contenteditable role="textbox" aria-label="Draft" onfocus="getSelection().selectAllChildren(this)">Hello</div>',
+      '<div contenteditable><input aria-label="Inline" value="Hello"></div>',
     ].join('')));
     const city = screen.getByRole('textbox', 'City');
     const note = screen.getByRole('textbox', 'Note');
@@ -77,6 +78,7 @@ test.describe('forms', { tags: ['forms'] }, () => {
     const lines = screen.getByRole('textbox', 'Lines');
     const amount = screen.getByRole('textbox', 'Amount');
     const draft = screen.getByRole('textbox', 'Draft');
+    const inline = screen.getByRole('textbox', 'Inline');
     await city.press('Home');
     await note.pressSequentially('saw');
     await city.pressSequentially('saw');
@@ -84,11 +86,13 @@ test.describe('forms', { tags: ['forms'] }, () => {
     await lines.pressSequentially('saw');
     await amount.pressSequentially('25');
     await draft.pressSequentially('saw');
+    await inline.pressSequentially('saw');
     await expect(city).toHaveValue('Warsaw');
     await expect(note).toHaveValue('Hellosaw');
     await expect(rich).toHaveText('Hello bigsaw');
     await expect(screen.locator('[aria-label="Lines"] p:last-child')).toHaveText('saw');
     await expect(amount).toHaveValue('25');
     await expect(draft).toHaveText('saw');
+    await expect(inline).toHaveValue('Hellosaw');
   });
 });
