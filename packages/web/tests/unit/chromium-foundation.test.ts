@@ -237,9 +237,9 @@ describe('browser connection', () => {
       expect(disconnected).toHaveBeenCalledTimes(1);
       expect(seen).toEqual([['/prefix/json/version?id=1', 'example'], ['/browser', 'example'], 'Browser.getVersion']);
       seen.length = 0;
-      const credentialed = await connectChromium({ endpoint: `http://ci:p%40ss@127.0.0.1:${address.port}/prefix/` }, { timeoutMs: 3000 });
+      const credentialed = await connectChromium({ endpoint: `http://ci:p%40ss%@127.0.0.1:${address.port}/prefix/` }, { timeoutMs: 3000 });
       await credentialed.close();
-      const basic = `Basic ${Buffer.from('ci:p@ss').toString('base64')}`;
+      const basic = `Basic ${Buffer.from('ci:p@ss%').toString('base64')}`;
       expect(seen).toEqual([['/prefix/json/version', basic], ['/browser', basic], 'Browser.getVersion']);
       const echoed = connectChromium({ endpoint: `ws://ci:private@127.0.0.1:${address.port}/error` }, { timeoutMs: 3000 });
       await expect(echoed).rejects.toThrow(/^CDP connection failed/);

@@ -1,3 +1,4 @@
+import { unescape } from 'node:querystring';
 import { WebSocket } from 'ws';
 import { Connection, type Transport } from '@e2e-dev/dom/cdp';
 import type { CdpTarget } from '../../browser-connection.ts';
@@ -15,12 +16,12 @@ function endpointCredentials(endpoint: string): URL | undefined {
 function credentialsAsHeader(target: CdpTarget): CdpTarget {
   const url = endpointCredentials(target.endpoint);
   if (url === undefined) return target;
-  const basic = `Basic ${Buffer.from(`${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`).toString('base64')}`;
+  const credentials = `${unescape(url.username)}:${unescape(url.password)}`;
   url.username = '';
   url.password = '';
   const headers = target.headers ?? {};
-  const explicit = Object.keys(headers).some((name) => name.toLowerCase() === 'authorization');
-  return { endpoint: url.href, headers: explicit ? headers : { authorization: basic, ...headers } };
+  if (Object.keys(headers).some((name) => name.toLowerCase() === 'authorization')) return { endpoint: url.href, headers };
+  return { endpoint: url.href, headers: { authorization: `Basic ${Buffer.from(credentials).toString('base64')}`, ...headers } };
 }
 
 export function connectionFailure(target: CdpTarget, cause: unknown): unknown {
