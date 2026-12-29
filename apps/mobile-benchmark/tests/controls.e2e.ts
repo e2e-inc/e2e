@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { Screen } from 'e2e';
-import { expect, openScenario, test } from './fixtures.ts';
+import { expect, openScenario, test, unsupported } from './fixtures.ts';
 
 async function rejection(promise: Promise<unknown>): Promise<{ code?: string; message?: string } | undefined> {
   return promise.then(
@@ -415,6 +415,7 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('Login Form')).toBeVisible();
     await expect(screen.getByTestId('inventory-header')).toBeHidden();
 
+    unsupported(context, { iosDevice: 'the host clears app data on a simulator, not on a physical iPhone' });
     await context.storage.clear();
     await app.open();
     await expect(screen.getByTestId('Login Form')).toBeVisible();

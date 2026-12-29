@@ -28,6 +28,11 @@ from the directory it runs in.
   (`e2e-benchmark://login-form`) opens a scenario directly.
 - `modules/apple-pay-lab`: the local Expo module (PassKit, iOS only) behind
   the two Apple Pay scenarios.
+- `modules/native-lab`: the local Expo module behind the four native
+  screens. It presents screens written in SwiftUI and UIKit on iOS, and
+  starts activities written in Jetpack Compose and Android views on
+  Android, so the one build also holds screens with no React Native in
+  them.
 - `e2e.config.ts` + `tests/`: the deterministic suite, locators only.
 - `e2e.agent.config.ts` + `tests-agent/`: the agentic suite, derived from the
   deterministic config. One `agent.act` per scenario (Control Inventory,
@@ -122,7 +127,8 @@ The `unstable_raw` test in `tests/device-fixture.e2e.ts` fails there: it reads
 `client`, which the experimental engine replaces with `driver`.
 
 The configs pin the app by bundle id (`dev.e2e.benchmark`) and expect it
-installed. To install a build first, point `E2E_MOBILE_BENCHMARK_IOS_APP` at
+installed. With several Android devices attached, `E2E_MOBILE_BENCHMARK_ANDROID_DEVICE`
+picks one by serial. To install a build first, point `E2E_MOBILE_BENCHMARK_IOS_APP` at
 a simulator `.app` or `E2E_MOBILE_BENCHMARK_ANDROID_APP` at an `.apk`; the
 `build` fixture in `tests/fixtures.ts` installs it once per device. `eas build --profile benchmark` produces
 both (link your own Expo project first with `eas init`).
@@ -165,6 +171,160 @@ finish when the new screen places its Continue button in the same spot as the
 old one, both with a header and without one. Its deterministic tests live in
 `tests/stack-transitions.e2e.ts`. Agent steps wait for the screen to settle
 before reading it, so the agentic suite leaves this scenario out.
+
+## Hard cases
+
+Twenty-eight more screens live only in this repo. Each isolates situations
+that mobile test tools get wrong, taken from open-source test suites, the
+tools' own test apps, their issue trackers, and this engine's fix history.
+A wrong outcome is counted on screen: a tap that lands on the wrong control
+raises a visible counter, so a test proves that an action reported as done
+reached its target and touched nothing else. The agentic suite leaves them
+out for now.
+
+They come in three layers, so one build covers the ways a mobile screen is
+drawn: React Native core, the libraries most apps add to it, and each
+platform's own toolkits.
+
+### React Native core
+
+These use React Native core only, so adding one changes no native code and
+CI repacks the cached build.
+
+| Screen | What it pins | Tests |
+| --- | --- | --- |
+| Late Overlay | An alert, a save-password sheet, and a banner that arrive after the tap that caused them | `late-overlay` |
+| Hit Testing | A transparent modal, a button inside a pressable card, links inside text, a menu that overflows its parent | `hit-testing` |
+| Never Settles | Looping animations and text that changes every 100 ms | `never-settles` |
+| Busy App | A blocked JavaScript thread, a submit that hangs, a slow result, a burst of updates | `busy-app` |
+| Moving Targets | A list pushed down, a button swapped in place, a wizard that remounts its button | `moving-targets` |
+| Horizontal Scrollers | A carousel in a page, a carousel in a pager, swipeable tabs, an inverted chat list | `horizontal-scrollers` |
+| List Edges | Sticky section headers, a row the list edge cuts off, a bottom bar over the last row | `list-edges` |
+| Drag And Drop | A drop zone, rows reordered by a handle, a slider thumb, a row swiped open | `drag-and-drop` |
+| Tap Timing | A real double tap, short and long holds, ten taps in a row, press-in controls | `tap-timing` |
+| Visibility Edges | Boxes that are clipped, covered, transparent, empty, or off screen | `visibility-edges` |
+| Code Entry | One-time codes, an in-app PIN pad, a phone formatter, text in several scripts | `code-entry` |
+| Keyboard Traps | An autofocused pushed screen, a first tap the keyboard eats, Enter chains, a chat composer | `keyboard-traps` |
+| Accessibility States | Expanded, selected, disabled, busy, mixed, adjustable, and labelled controls | `accessibility-states` |
+| App Lifecycle | Relaunch, home and back, deep links warm and cold | `app-lifecycle` |
+
+### Libraries
+
+Each is built on the library an app would reach for, so the views, gesture
+recognizers, and animations under test are that library's own. A new
+library changes the native fingerprint, and CI rebuilds the app once.
+
+| Screen | Built on | What it pins | Tests |
+| --- | --- | --- | --- |
+| Gesture Handler | `react-native-gesture-handler`, `react-native-reanimated` | Gesture buttons in a gesture scroll view, a card dragged on the UI thread, rows that swipe open, a long press, a double tap, a list that animates its layout | `gesture-handler` |
+| Bottom Sheet | `@gorhom/bottom-sheet` | A sheet resting over a list, a modal with a backdrop, a list and a text field inside a sheet, a sheet opened from another | `bottom-sheet` |
+| Recycled Lists | `@shopify/flash-list` | A feed of 2,000 rows with like toggles, sticky section headers, a carousel inside every row, a three column grid | `recycled-lists` |
+| Keyboard Controller | `react-native-keyboard-controller` | A ten field form that scrolls itself clear of the keyboard, a toolbar above it, a composer that rides it | `keyboard-controller` |
+| Animation Loops | `Animated`, `react-native-reanimated` | Gliding buttons, a banner that pushes rows up and down, a carousel on a timer, a list that re-sorts, a cover that comes and goes | `animation-loops` |
+| Native Pickers | `@react-native-community/datetimepicker`, `@react-native-picker/picker`, `@react-native-community/slider`, `@react-native-segmented-control/segmented-control` | Date and time in a calendar, a wheel, a popover, or a dialog, a select with eight options, a slider, segments, a switch | `native-pickers` |
+| Stack Presentations | `@react-navigation/native-stack` | A form sheet with two detents, three kinds of modal, a list under a header search bar, a form that guards its unsaved text, a pushed screen left three ways | `stack-presentations` |
+| Drawer And Tabs | `@react-navigation/drawer`, `@react-navigation/material-top-tabs`, native bottom tabs | A drawer over a screen that counts presses under it, eight top tabs that scroll, four bottom tabs with a badge and a list that scrolls back to its top | `drawer-and-tabs` |
+| System Menus | `@react-native-menu/menu`, `Alert`, `ActionSheetIOS`, `Share` | A menu of five actions opened by a press or a long press, an alert with three buttons, a prompt, an action sheet, the share sheet, a page sheet | `system-menus` |
+| Leaving The App | `expo-web-browser`, `Linking`, `expo-notifications`, `expo-clipboard` | A sign in session, an in-app browser, links to settings and a web page, a notification banner, the clipboard | `leaving-the-app` |
+
+### Native screens
+
+Four screens hold no React Native: `modules/native-lab` draws them with the
+platform's toolkits, the way a native app or a native screen inside a React
+Native app is built. Each has several cases behind one menu, and a status
+panel that counts what was pressed.
+
+| Screen | Drawn with | Cases | Tests |
+| --- | --- | --- | --- |
+| Native SwiftUI (iOS) | SwiftUI in its own navigation stack | Form, pickers, sheets, menus, list, semantics, motion | `native-swiftui` |
+| Native UIKit (iOS) | UIKit view controllers | Table, collection, controls, alerts, presentation, motion | `native-uikit` |
+| Native Compose (Android) | Jetpack Compose in a separate activity | Form, dialogs, list, pager, semantics, motion | `native-compose` |
+| Native Views (Android) | Android views in a separate activity | Form, dialogs, list, pager, motion | `native-views` |
+
+### Screens that never stop moving
+
+Animation Loops and the `motion` case of each native screen run animations
+that never end. A tool that waits for a still screen never acts there, and
+one that does not wait may act on a position that is already stale. Their
+tests hold the engine to both:
+
+- A read, a tap, a fill, and a scroll each work while the loops run.
+- A tap on a moving control presses that control. The screen counts presses
+  on it and on everything around it.
+- Five taps with the loops on take at most 2.5 seconds longer than five taps
+  with the loops off. An engine that waits out a timeout before every action
+  passes each tap and fails this. The limit is a difference, not a ratio: a
+  tap on a physical phone takes about a second either way, so the same wait
+  that triples the time on a simulator only doubles it there.
+- A scroll to the end of a list whose rows keep changing comes to an end.
+
+Each of these tests first proves the thing moves: its box or its text has to
+change within ten seconds. A frozen animation then fails as itself, and a
+tap on a control that stood still cannot pass as a tap on a moving one.
+
+The CI emulator runs with system animations off, the lab's too. React
+Native's `Animated` does not read that setting; Reanimated does, so its loops
+here pass `ReduceMotion.Never`. So do the layout animations of the Gesture
+Handler screen: with the setting on, an added item was in the tree but never
+drawn. On the Compose and Views screens the
+setting stops the progress indicators and the endless shape animation, while
+the text rewritten every frame and the gliding button keep moving, so those
+two are what the motion proof reads there. A mark for the emulator has to
+come from a run in that state.
+
+### Known gaps
+
+A test for behavior the engine gets wrong today starts with `knownGap`
+from `tests/fixtures.ts`:
+
+```ts
+knownGap(context, { ios: 'the tap is refused as covered by the paragraph the link sits in' });
+```
+
+It marks the test as expected to fail on that platform (`ios`, `android`),
+only on a physical device of it (`iosDevice`, `androidDevice`), or only on a
+simulator or emulator (`iosSimulator`, `androidEmulator`), with the reason
+in the report. The suite stays green, and the day the engine handles
+the case the test fails with `UNEXPECTED_PASS`: delete the mark.
+`grep -rn -E "knownGap|flakyGap" tests` lists what the engine cannot do yet.
+
+A device key stands for everything that differs between the lab's two
+devices of a platform, not only for being physical. The lab's simulators are
+an iPhone 17 Pro on iOS 26 in US English; its iPhone is an iPhone 16 on
+iOS 27 in British English. A reason names the iOS version or the screen size
+when that is the cause. A simulator on iOS 27 therefore fails the marks whose
+reason says iOS 26 with `UNEXPECTED_PASS`. Where a test only reads what the
+system writes, it accepts both forms: "January 20" and "20 January",
+"Favorite" and "Favourite", an alert that reads as a group on a simulator
+and as an alert on the phone.
+
+The mark covers a failed assertion, not an error the engine throws, so a
+call that must not throw is asserted through `outcome`:
+`expect(await outcome(context.alert('accept'))).toBe('done')`. A gap that
+fails only on some runs cannot be marked either way; `flakyGap` skips the
+test there with the reason and how many runs passed.
+`e2e.experimental.config.ts` turns the marks off, so that engine's failures
+are its own list.
+
+A test that expects a count to stay at zero reads it after a later press has
+shown on screen. Read right after the tap, the tree can still hold the old
+count, and a marked test then passes by accident.
+
+`unsupported` takes the same keys and skips a test the device has no way to
+run, whatever the engine: the host sets the clipboard, permissions,
+appearance, locale, location, and Face ID of a simulator, resets its
+keychain, clears its app data, and shakes it, and does none of that to a
+physical phone. It stays on for the experimental engine. Call it right
+before the step the device cannot take, so the steps before it still run
+there.
+
+### API coverage
+
+`scripts/check-benchmark-coverage.ts` (in `pnpm check`) reads the engine's
+public interfaces and fails when a member of `context`, `app`, `screen`,
+`keyboard`, a locator, `expect`, or `agent` is called by no test here. An
+API the benchmark cannot exercise is listed there with its reason.
+`tests/api-inventory.e2e.ts` holds the calls no scenario needs.
 
 The Login Form and Flattened Login account is declared as the `benchmark`
 credential in `e2e.config.ts`, so tests reach it through

@@ -1,9 +1,14 @@
-import { expect, openScenario, test } from './fixtures.ts';
+import { expect, openScenario, test, unsupported } from './fixtures.ts';
 
 const ALERT_PLATFORMS = process.env.CI === 'true' ? { platforms: ['android'] } : {};
 
+const NO_PERMISSION_CONTROL = { iosDevice: 'the host grants and resets permissions on a simulator, not on a physical iPhone' };
+
+const NO_SHAKE = 'the host shakes a simulator or an emulator, and has no control that shakes a physical device';
+
 test.describe('permission prompt', () => {
   test.beforeEach(async ({ context }) => {
+    unsupported(context, NO_PERMISSION_CONTROL);
     await context.setPermission('microphone', 'reset');
     await openScenario(context, 'Permission Prompt');
   });
@@ -28,6 +33,7 @@ test.describe('permission prompt', () => {
 });
 
 test('storage.clear() makes the app ask for a granted permission again', ALERT_PLATFORMS, async ({ context, screen }) => {
+  unsupported(context, NO_PERMISSION_CONTROL);
   await context.setPermission('microphone', 'grant');
   await context.storage.clear();
   await openScenario(context, 'Permission Prompt');
@@ -37,6 +43,7 @@ test('storage.clear() makes the app ask for a granted permission again', ALERT_P
 });
 
 test('permissions all grants the microphone without a system dialog', async ({ app, context, screen }) => {
+  unsupported(context, NO_PERMISSION_CONTROL);
   await context.setPermission('microphone', 'reset');
   await app.close();
   await app.open({ permissions: 'all' });
@@ -92,6 +99,7 @@ test('a control under the keyboard reads hidden and refuses a tap until the keyb
 });
 
 test('a shake is sent without an error and leaves the screen readable', async ({ context, screen }) => {
+  unsupported(context, { iosDevice: NO_SHAKE, androidDevice: NO_SHAKE });
   await openScenario(context, 'Sequential Onboarding');
   await context.shake();
   await expect(screen.getByTestId('email-input')).toBeVisible();

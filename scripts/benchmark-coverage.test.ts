@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mobileNames, mobileProblems, unreadableMobileNames, unreadableWebSlugs, webProblems, webSlugs } from './benchmark-coverage.ts';
+import { interfaceMembers, mobileApiProblems, mobileNames, mobileProblems, unreadableMobileNames, unreadableWebSlugs, webProblems, webSlugs } from './benchmark-coverage.ts';
 
 void describe('webSlugs', () => {
   void it('reads every slug a catalog declares, in file order and either quote style', () => {
@@ -117,5 +117,57 @@ void describe('mobileProblems', () => {
       'mobile: Modal Flow has no entry in tests-agent/scenarios.e2e.ts; the README promises one agent.act per scenario',
     ]);
     assert.deepEqual(mobileProblems({ names: ['Login Form'], scenariosSource: commented, withoutAgent: [] }), []);
+  });
+});
+
+void describe('interfaceMembers', () => {
+  void it('reads methods and properties at the top level of an interface, and skips nested types and comments', () => {
+    const source = `
+export interface Screen extends Queries {
+  /** Opens {@link url}. */
+  navigate(url: string, options?: { timeout?: number }): Promise<void>;
+  readonly keyboard: {
+    type(text: string): Promise<void>;
+  };
+  // scrollTo(old: number): void;
+  tapAt<T>(point: T): Promise<void>;
+  viewport?: () => Size;
+}
+export interface Other { other(): void }
+`;
+    assert.deepEqual(interfaceMembers(source, 'Screen'), ['navigate', 'keyboard', 'tapAt', 'viewport']);
+  });
+
+  void it('answers undefined for an interface the source does not declare', () => {
+    assert.equal(interfaceMembers('export interface Screen { back(): void }', 'Locator'), undefined);
+  });
+});
+
+void describe('mobileApiProblems', () => {
+  const surfaces = [
+    { name: 'screen', receivers: ['screen'], members: ['swipe', 'back', 'tree'] },
+    { name: 'locator', members: ['swipe', 'tap', 'hover'] },
+  ];
+
+  void it('passes when every member is called on its own receiver or listed with a reason', () => {
+    const testsSource = `await screen.swipe('up'); await screen.back(); await row.swipe('left'); await screen.getByText('a').tap();`;
+    const untested = { 'screen.tree': 'debug output', 'locator.hover': 'no pointer' };
+    assert.deepEqual(mobileApiProblems({ surfaces, testsSource, untested }), []);
+  });
+
+  void it('does not count a call on the screen as a call on a locator', () => {
+    const testsSource = `await screen.swipe('up'); await screen.back(); await screen.tree(); await a.tap(); await a.hover();`;
+    assert.deepEqual(mobileApiProblems({ surfaces, testsSource, untested: {} }), [
+      'mobile api: no benchmark test calls locator.swipe; add one under apps/mobile-benchmark/tests, or list it as untested with the reason',
+    ]);
+  });
+
+  void it('reports a listed member a test calls, and a listed member the engine does not declare', () => {
+    const testsSource = `await screen.swipe('up'); await screen.back(); await screen.tree(); await a.swipe(); await a.tap(); await a.hover();`;
+    const untested = { 'screen.tree': 'debug output', 'screen.fly': 'gone' };
+    assert.deepEqual(mobileApiProblems({ surfaces, testsSource, untested }), [
+      'mobile api: screen.tree is listed as untested, but a benchmark test calls it; remove it from the list',
+      'mobile api: the untested list names screen.fly, which the engine does not declare',
+    ]);
   });
 });

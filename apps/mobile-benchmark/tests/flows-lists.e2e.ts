@@ -92,7 +92,7 @@ test('huge virtualized list reaches row 512', { timeout: 300_000 }, async ({ con
 
 test('web view coupon form applies the code shown on the page', { platforms: ['ios'] }, async ({ context, screen }) => {
   await openScenario(context, 'WebView Accessibility');
-  await expect(screen.getByText('TA-BENCH-50')).toBeVisible({ timeout: 20_000 });
+  await expect(screen.getByText('TA-BENCH-50', { exact: false }).first()).toBeVisible({ timeout: 20_000 });
   await screen.getByRole('textbox', 'Coupon code').fill('TA-BENCH-50');
   await screen.getByRole('switch', 'I accept the terms').tap();
   await screen.getByRole('button', 'Apply coupon').tap();
