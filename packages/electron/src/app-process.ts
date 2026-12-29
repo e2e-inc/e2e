@@ -488,10 +488,11 @@ export class AppProcess {
     return source === undefined ? undefined : /^window:(\d+):/.exec(source)?.[1];
   }
 
-  async reloadGuest(page: PageTarget): Promise<void> {
+  async reloadGuest(page: PageTarget, check: () => void): Promise<void> {
     const app = this.app;
     if (app === undefined) throw this.notRunning();
     const main = await answerWithin(app.main, ANSWER_MS);
+    check();
     if (main === undefined) {
       await page.session.send('Runtime.evaluate', { expression: 'location.reload()' });
       return;

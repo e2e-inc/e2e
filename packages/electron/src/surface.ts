@@ -495,8 +495,7 @@ export class ElectronSurface {
     const api = 'screen.reload';
     if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
     const { page } = window;
-    const send = page.isGuest() ? () => this.app.reloadGuest(page) : undefined;
-    await withBudget(operation, api, (budget) => page.reload(budget, operation.signal, send));
+    await withBudget(operation, api, (budget) => page.reload(budget, operation.signal, page.isGuest() ? () => this.app.reloadGuest(page, () => budget.check()) : undefined));
   }
 
   private async windowTitle(window: AppWindow, operation: EngineCall): Promise<string> {
