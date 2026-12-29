@@ -300,13 +300,14 @@ describe('closing the app', () => {
 
     await guest.getByRole('button', 'Close').tap();
     await expect.poll(() => guest.evaluate(() => window.closed)).toBe(true);
-    await guest.close();
-
-    expect(await guest.isClosed()).toBe(true);
     await context.app.open();
 
     expect(await context.app.evaluate(() => process.pid)).toBe(pid);
     expect(await context.screen.title()).toBe('Host');
+
+    await guest.close();
+
+    expect(await guest.isClosed()).toBe(true);
   });
 
   it.each([
