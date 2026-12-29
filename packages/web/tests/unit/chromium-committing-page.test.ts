@@ -1,7 +1,7 @@
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Connection, type Transport } from '@e2e-dev/dom/cdp';
-import { CdpPage } from '../../src/chromium/page.ts';
+import { CdpPage, WORLD_NAME } from '../../src/chromium/page.ts';
 import { readDocument, type ReadSettings } from '../../src/chromium/read.ts';
 
 type Reply = { readonly result: object } | { readonly error: { readonly code: number; readonly message: string } };
@@ -405,6 +405,51 @@ describe('readDocument CDP transfer', () => {
       connection.close();
     }
   });
+});
+
+it.each([
+  { remote: false, ahead: 3 },
+  { remote: true, ahead: 0 },
+])('installs the engine scripts once per document when the isolated world is announced first (remote: $remote)', async ({ remote, ahead }) => {
+  const origin = 'http://127.0.0.1';
+  const read = JSON.stringify({ nodes: [], ids: [], truncated: false, href: `${origin}/shown`, title: 'Shown', viewport: { width: 800, height: 600 }, scroll: { x: 0, y: 0 }, selected: {}, invalid: {} });
+  const worlds: Readonly<Record<string, { readonly isolated: number; readonly main: number }>> = { [`${origin}/left`]: { isolated: 11, main: 12 }, [`${origin}/shown`]: { isolated: 21, main: 22 } };
+  const installed: unknown[] = [];
+  const { page, connection } = await attachScriptedPage((command, count, emit) => {
+    const { params } = command;
+    if (command.method === 'Page.navigate') {
+      const url = String(params['url']);
+      const { isolated, main } = worlds[url]!;
+      const context = (id: number, name: string, isDefault: boolean) => emit({ sessionId: 'S1', method: 'Runtime.executionContextCreated', params: { context: { id, origin, name, auxData: { frameId: 'F1', isDefault } } } });
+      emit({ sessionId: 'S1', method: 'Runtime.executionContextsCleared', params: {} });
+      emit({ sessionId: 'S1', method: 'Page.frameNavigated', params: { frame: { id: 'F1', loaderId: url, url } } });
+      context(isolated, WORLD_NAME, false);
+      context(main, '', true);
+      return { result: { frameId: 'F1', loaderId: url } };
+    }
+    if (command.method === 'Runtime.evaluate' && params['contextId'] !== undefined) {
+      if (params['contextId'] === 11) return { error: { code: -32000, message: 'Cannot find context with specified id' } };
+      installed.push(params['contextId']);
+      return { result: { result: { type: 'function', objectId: `function-${count}` } } };
+    }
+    if (command.method !== 'Runtime.callFunctionOn') return undefined;
+    if (params['arguments'] === undefined) {
+      installed.push(params['objectId']);
+      return { result: { result: { type: 'function', objectId: 'node-op' } } };
+    }
+    return { result: { result: params['objectId'] === 'node-op' ? { type: 'boolean', value: true } : { type: 'string', value: read } } };
+  }, { remote });
+  try {
+    await page.navigate(`${origin}/left`, { waitUntil: 'commit', timeoutMs: 5_000 });
+    await page.navigate(`${origin}/shown`, { waitUntil: 'commit', timeoutMs: 5_000 });
+    await vi.waitFor(() => expect(installed).toHaveLength(ahead));
+    const request = { mode: { kind: 'tree', maxNodes: 100, idSeed: 1, nameLimit: 80, textLimit: 200 }, selectors: [] } as const;
+    expect((await readDocument(page, 'F1', { testIdAttribute: 'data-testid', site: undefined, base64Transfer: false }, request)).title).toBe('Shown');
+    expect(await page.callRegistryOp('F1', 'button', 'focus', [])).toBe(true);
+    expect(installed).toEqual([21, 21, expect.stringMatching(/^function-/)]);
+  } finally {
+    connection.close();
+  }
 });
 
 describe('CdpPage navigation the browser fails without a reason', () => {

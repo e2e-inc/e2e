@@ -14,6 +14,7 @@ import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageC
 import { clockControl } from './in-page/clock.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import { connectionProblem } from './reachability.ts';
+import { PAGE_READ } from './read-script.ts';
 
 export const WORLD_NAME = '__e2e_web__';
 
@@ -1116,11 +1117,13 @@ export class CdpPage {
   }
 
   private prewarmEngineWorld(frame: FrameState): void {
-    if (frame.frameId !== this.mainFrameId) return;
-    if (frame.url === '' || frame.url === 'about:blank') return;
-    const contextId = this.isolatedEngine ? frame.isolatedWorldId : frame.mainWorldId;
+    if (this.remote || !this.isolatedEngine || this.browser !== 'chromium') return;
+    if (frame.frameId !== this.mainFrameId || frame.url === '' || frame.url === 'about:blank') return;
+    const contextId = frame.isolatedWorldId;
     if (contextId === undefined) return;
-    void this.installedReadSemantics(frame, contextId).catch(() => undefined);
+    this.installedReadSemantics(frame, contextId).catch(() => undefined);
+    this.installedNodeOp(frame, contextId).catch(() => undefined);
+    this.installed(frame, contextId, PAGE_READ).catch(() => undefined);
   }
 
   async callNodeOp<K extends keyof NodeOps>(
@@ -2384,8 +2387,7 @@ export class CdpPage {
         if (frame.session !== session) return;
         if (aux.isDefault === true) {
           frame.mainWorldId = context.id;
-          frame.functions.clear();
-          this.prewarmEngineWorld(frame);
+          for (const [key, { contextId }] of frame.functions) if (contextId !== frame.isolatedWorldId) frame.functions.delete(key);
         } else if (context.name === WORLD_NAME) {
           frame.isolatedWorldId = context.id;
           this.prewarmEngineWorld(frame);
