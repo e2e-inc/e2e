@@ -199,14 +199,15 @@ async function expectDifferent(run: Run, expected: CapturedImage | undefined, de
 }
 
 async function readStored(api: string, stored: Stored, replacing: boolean): Promise<CapturedImage | undefined> {
+  let png: Uint8Array | undefined;
   try {
-    const png = new Uint8Array(readFileSync(stored.file));
+    png = new Uint8Array(readFileSync(stored.file));
     const decoded = await decodePng(png);
     const resolved = Promise.resolve(decoded);
     return { png, rgba: () => resolved };
   } catch (cause) {
     if (cause instanceof InfrastructureError) throw cause;
-    if (replacing) return undefined;
+    if (replacing && png !== undefined) return undefined;
     throw new TestError('INVALID_ARGUMENT', `${api} could not read the stored screenshot ${stored.shown} as a PNG; delete it or run with --update-snapshots`, { cause });
   }
 }
