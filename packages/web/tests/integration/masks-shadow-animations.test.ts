@@ -51,7 +51,8 @@ it('draws an endless CSS animation that fills backwards without the animation wh
 
 it('resumes an endless CSS animation where it was once masks are removed, still under the page\'s animation-play-state and without an animationend', async () => {
   await page.setContent(`<style>
-    #marquee { display: inline-block; animation: scroll 100s linear infinite }
+    #marquee { display: inline-block }
+    #ticker.live #marquee { animation: scroll 100s linear infinite }
     #ticker.paused #marquee { animation-play-state: paused }
     @keyframes scroll { from { transform: translateX(100px) } to { transform: translateX(-100px) } }
   </style><div id="ticker"><span id="marquee">news</span></div>`);
@@ -61,10 +62,11 @@ it('resumes an endless CSS animation where it was once masks are removed, still 
   });
   await page.evaluate(() => {
     const element = document.getElementById('marquee')!;
-    element.getAnimations()[0]!.currentTime = 50_000;
     const events: string[] = [];
     Object.assign(window, { marqueeEvents: events });
     for (const type of ['animationstart', 'animationend', 'animationcancel']) element.addEventListener(type, (event) => events.push(event.type));
+    document.getElementById('ticker')!.classList.add('live');
+    element.getAnimations()[0]!.currentTime = 50_000;
   });
   const events = () => page.evaluate(() => (window as unknown as { marqueeEvents: string[] }).marqueeEvents);
   await expect.poll(events).toEqual(['animationstart']);
