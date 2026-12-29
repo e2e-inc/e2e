@@ -695,7 +695,7 @@ async function placeDownloads(main: MainProcess, directory: string, withinMs: nu
       const folderOf = (file: string): string => file.replace(/[\\/][^\\/]*$/, '').replaceAll('\\', '/').toLowerCase();
       const unique = (name: string): string => {
         const dot = name.lastIndexOf('.');
-        const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+        const [stem, extension] = dot > 0 && new TextEncoder().encode(name.slice(dot)).length < 240 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
         const fit = (tail: string): string => {
           const characters = Array.from(stem);
           while (characters.length > 1 && new TextEncoder().encode(characters.join('') + tail).length > 255) characters.pop();
