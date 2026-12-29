@@ -105,17 +105,23 @@ export class SpareContext {
     const router = TargetRouter.of(connection);
     await router.enable();
     const { browserContextId } = await root.send('Target.createBrowserContext', { disposeOnDetach: true });
-    let owner!: AttachHandler;
-    const attached = new Promise<Protocol.Target.AttachedToTargetEvent>((resolve) => { owner = resolve; });
-    const disown = router.own(browserContextId, owner);
+    let attach!: (spare: SpareContext) => void;
+    let unwatch = (): void => undefined;
+    const attached = new Promise<SpareContext>((resolve) => { attach = resolve; });
+    const disown = router.own(browserContextId, (event) => {
+      const spare = new SpareContext(connection, browserContextId, event, connection.session(event.sessionId), disown);
+      unwatch = spare.unwatch;
+      attach(spare);
+    });
     try {
-      const [event] = await withTimeout(
+      const [spare] = await withTimeout(
         Promise.all([attached, root.send('Target.createTarget', { url: 'about:blank', browserContextId, background: true })]),
         SPARE_TIMEOUT_MS,
         () => new Error('the browser did not attach the spare tab in time'),
       );
-      return new SpareContext(connection, browserContextId, event, connection.session(event.sessionId), disown);
+      return spare;
     } catch (cause) {
+      unwatch();
       disown();
       await root.send('Target.disposeBrowserContext', { browserContextId }).catch(() => undefined);
       throw cause;

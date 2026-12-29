@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { VideoRecorder as ChromiumVideo } from '../../src/chromium/video.ts';
 import { launchChromium } from '../../src/chromium/launch.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
+import { SpareContext } from '../../src/chromium/targets.ts';
 import { chromiumOf, fakeChromium, driverOf, call, openHandle, startWorker, type OpenedHandle, type RecordedStep, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 1_000 });
@@ -130,6 +131,21 @@ describe('surface lifecycle', () => {
       expect(chromiumOf(next.handle).cookieJar().root).toBe(replacement.connection.root);
       await next.handle.openApp(undefined, operation());
     });
+  });
+
+  it.each([
+    ['crashes', (targetId: string) => browser.connection.session(targetId).emit('Inspector.targetCrashed', {})],
+    ['detaches', (targetId: string) => browser.connection.detachSession(targetId)],
+  ])('finds a spare unusable when its tab %s before the create command answers', async (_case, lose) => {
+    const { connection } = browser;
+    const send = connection.send.bind(connection);
+    vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
+      const result = await send(method, params, session);
+      if (method === 'Target.createTarget') lose((result as { targetId: string }).targetId);
+      return result;
+    });
+    const spare = await SpareContext.open(connection);
+    expect(spare.usable).toBe(false);
   });
 
   it.each([
