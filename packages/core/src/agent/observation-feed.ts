@@ -399,7 +399,6 @@ export class ObservationFeed {
       maxBytes: this.byteBudget(pixels || raw.kind === 'pixels'),
       pixelsAllowed: this.options.pixelsAllowed,
       appOrigin: this.runtime.engine.session.baseUrl?.origin,
-      projectRoot: this.runtime.config.projectRoot,
     });
   }
 

@@ -1,5 +1,7 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { appLocation, appNavigation, sameRoute } from '@e2e-dev/core/lib/cache/route';
+import { appLocation, appNavigation, projectLocation, sameRoute } from '@e2e-dev/core/lib/cache/route';
 
 const alike = (first: string, ...others: string[]) => others.every((other) => sameRoute(first, other));
 
@@ -89,6 +91,16 @@ describe('appLocation', () => {
     expect(appLocation('https://other.test/shop', 'https://pr-12.preview.test')).toBe('https://other.test/shop');
     expect(appLocation('https://other.test/shop', undefined)).toBe('https://other.test/shop');
     expect(appLocation('Settings', 'https://pr-12.preview.test')).toBe('Settings');
+  });
+});
+
+describe('projectLocation', () => {
+  it('spells a file page inside the project from the project root, so another checkout reads alike', () => {
+    for (const root of [resolve('/work/checkout-a'), resolve('/ci/runner/checkout-b')]) {
+      expect(projectLocation(`${pathToFileURL(resolve(root, 'dist/index.html')).href}?tab=a#/orders`, root)).toBe('dist/index.html?tab=a#/orders');
+    }
+    const outside = `${pathToFileURL(resolve('/elsewhere/index.html')).href}#/orders`;
+    expect(projectLocation(outside, resolve('/work/checkout-a'))).toBe(outside);
   });
 });
 

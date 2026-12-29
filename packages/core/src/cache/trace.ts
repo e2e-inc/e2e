@@ -402,7 +402,8 @@ export interface ActionTrace {
   readonly summary: string;
   /**
    * Location when the step began, as the cache compares it (`appLocation`):
-   * a path on the app's own origin, else the whole location. A precondition
+   * a path on the app's own origin, a `file:` page inside the project as its
+   * path from the project root, else the whole location. A precondition
    * unless the trace opens with navigate.
    */
   readonly startPath?: string;

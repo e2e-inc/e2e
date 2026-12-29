@@ -1,3 +1,7 @@
+import { isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { portableAppPath } from '../internal/paths.ts';
+
 type Route =
   | {
       readonly kind: 'url';
@@ -36,6 +40,20 @@ export function appLocation(location: string, appOrigin: string | undefined): st
   if (appOrigin === undefined || !URL.canParse(location)) return location;
   const url = new URL(location);
   return url.origin === appOrigin ? `${url.pathname}${url.search}${url.hash}` : location;
+}
+
+export function projectLocation(location: string, projectRoot: string): string {
+  if (!URL.canParse(location)) return location;
+  const url = new URL(location);
+  if (url.protocol !== 'file:' || url.hostname !== '') return location;
+  let file: string;
+  try {
+    file = fileURLToPath(url);
+  } catch {
+    return location;
+  }
+  const relative = portableAppPath(file, projectRoot);
+  return relative === '' || isAbsolute(relative) ? location : `${relative}${url.search}${url.hash}`;
 }
 
 const URL_ORIGIN_PREFIX = /^\s*[a-z][a-z\d+.-]*:[/\\]*[^/?#\\]*/i;

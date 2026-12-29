@@ -23,7 +23,7 @@ import { isUnservedModelError, unservedModelError } from './model/sdk.ts';
 import type { AgentObservation } from './observation.ts';
 import type { ObservationFeed } from './observation-feed.ts';
 import type { ObservedScreen, ReplayToolCall, ReplayToolResult } from './replay.ts';
-import { appLocation } from '../cache/route.ts';
+import { appLocation, projectLocation } from '../cache/route.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import { createStepExecution, type StepExecutionBindings } from './step-execution.ts';
 import { failedStepOutcome, StepTraceSession, type StepCacheHost, type StepOutcome } from './step-cache.ts';
@@ -442,8 +442,8 @@ class ActDispatch {
     const feed = this.feed;
     return {
       get traceEligible() { return feed.traceEligible; },
-      latest: () => feed.latest && screenOf(feed.latest, this.runtime.engine.session.baseUrl?.origin),
-      observe: async (mode, _target, clock) => screenOf(await this.feed.probe(mode, clock), this.runtime.engine.session.baseUrl?.origin),
+      latest: () => feed.latest && screenOf(feed.latest, this.runtime.engine.session.baseUrl?.origin, this.runtime.config.projectRoot),
+      observe: async (mode, _target, clock) => screenOf(await this.feed.probe(mode, clock), this.runtime.engine.session.baseUrl?.origin, this.runtime.config.projectRoot),
       actions: this.bindings.actions,
       callTool: (call: ReplayToolCall) => this.replayTool(call),
       signal: this.accounting.signal,
@@ -509,10 +509,10 @@ class ActDispatch {
   }
 }
 
-function screenOf(observation: AgentObservation, appOrigin: string | undefined): ObservedScreen {
+function screenOf(observation: AgentObservation, appOrigin: string | undefined, projectRoot: string): ObservedScreen {
   const metadata = {
     viewport: { width: observation.viewport.width, height: observation.viewport.height },
-    ...(observation.location === undefined ? {} : { path: appLocation(observation.location, appOrigin) }),
+    ...(observation.location === undefined ? {} : { path: appLocation(projectLocation(observation.location, projectRoot), appOrigin) }),
   };
   return observation.kind === 'semantic'
     ? { ...metadata, kind: 'semantic', nodes: observation.nodes }

@@ -1,10 +1,7 @@
-import { isAbsolute } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { appLocation, appNavigation } from '../cache/route.ts';
 import type { Observation, SemanticNode, ViewportSize } from '../engine/surface.ts';
 import { CLOCK_TIME } from '../internal/dates.ts';
 import { sha256Hex } from '../internal/ids.ts';
-import { portableAppPath } from '../internal/paths.ts';
 import { collapseText } from '../internal/text.ts';
 import { sleep } from '../internal/time.ts';
 import type { ExecutorNode, ExecutorObservation, ExecutorPixels } from './executor.ts';
@@ -51,10 +48,9 @@ export function prepareObservation(
     maxBytes: number;
     pixelsAllowed?: boolean;
     appOrigin?: string | undefined;
-    projectRoot?: string | undefined;
   },
 ): AgentObservation {
-  const location = observation.location === undefined ? undefined : projectLocation(options.redact(observation.location), options.projectRoot);
+  const location = observation.location === undefined ? undefined : options.redact(observation.location);
   const path = location === undefined ? undefined : observationPath(location);
   const metadata = {
     revision: observation.revision,
@@ -183,20 +179,6 @@ function redactText(text: string, redact: (text: string) => string): string {
 
 function holdsSecret(node: SemanticNode, redact: (text: string) => string): boolean {
   return [node.value, node.text].some((text) => text !== undefined && redactText(text, redact) !== text);
-}
-
-function projectLocation(location: string, projectRoot: string | undefined): string {
-  if (projectRoot === undefined || !URL.canParse(location)) return location;
-  const url = new URL(location);
-  if (url.protocol !== 'file:' || url.hostname !== '') return location;
-  let file: string;
-  try {
-    file = fileURLToPath(url);
-  } catch {
-    return location;
-  }
-  const relative = portableAppPath(file, projectRoot);
-  return relative === '' || isAbsolute(relative) ? location : `${relative}${url.search}${url.hash}`;
 }
 
 function observationPath(location: string): string {

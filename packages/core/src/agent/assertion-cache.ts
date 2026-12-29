@@ -1,6 +1,7 @@
 import { assertionHolds, readChecks, resultText, type ReplayCheck } from '../cache/checks.ts';
 import { recordedProvenance } from '../cache/recorder.ts';
 import { resultLocator } from '../cache/relocate.ts';
+import { projectLocation } from '../cache/route.ts';
 import { readRecording } from '../cache/store.ts';
 import { sha256Hex } from '../internal/ids.ts';
 import type { JsonValue, VisionMode } from '../types.ts';
@@ -10,9 +11,10 @@ import type { AgentContext, Invocation } from './invocation.ts';
 import type { AgentObservation, SemanticAgentObservation } from './observation.ts';
 import type { JudgmentResponse } from './protocol.ts';
 
-function evidenceDigest(screen: SemanticAgentObservation): string {
+function evidenceDigest(screen: SemanticAgentObservation, projectRoot: string): string {
   const text = screen.text.replace(/^( *)#\S+/gmu, '$1#');
-  return sha256Hex(JSON.stringify([screen.judgedLocation?.text, screen.viewport.width, screen.viewport.height, text]));
+  const location = screen.judgedLocation && projectLocation(screen.judgedLocation.text, projectRoot);
+  return sha256Hex(JSON.stringify([location, screen.viewport.width, screen.viewport.height, text]));
 }
 
 function resolveChecks(screen: SemanticAgentObservation, picks: NonNullable<JudgmentResponse['verify']>): readonly ReplayCheck[] | undefined {
@@ -40,7 +42,7 @@ export async function judgeAssertion(
   if (prompt !== instruction || (agentContext && runtime.redact(agentContext) !== agentContext)) return judge(false);
   const claim = cache.claimKey('assert', prompt, params, { name, context: agentContext });
   const { keyHash } = claim;
-  const assertionDigest = evidenceDigest(screen);
+  const assertionDigest = evidenceDigest(screen, runtime.config.projectRoot);
   const nodes = [...screen.nodes.values()];
   invocation.checkDeadline();
   const timeout = new Error('assertion recording lookup timed out');
