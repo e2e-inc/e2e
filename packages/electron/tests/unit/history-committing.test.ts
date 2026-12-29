@@ -156,6 +156,45 @@ describe('Electron history and reload during RenderDocument commit', () => {
     expect(reloadedDocCommitted).toBe(true);
   });
 
+  it('lets reload() recover a crash the engine learns of around the reload', async () => {
+    const surface = testSurface();
+    const windows = surface['windowList'];
+    let page!: PageTarget;
+    const { session, counts } = scriptedSession((method, count) => {
+      if (method !== 'Page.reload') return { result: {} };
+      if (count === 1) {
+        page.crashed();
+        page.emit('crash');
+        queueMicrotask(() => {
+          page.documentChanged();
+          page.navigatedToDocument();
+          page.markLoaded();
+        });
+      } else if (count === 2) {
+        queueMicrotask(() =>
+          queueMicrotask(() => {
+            page.crashed();
+            page.emit('crash');
+          }),
+        );
+      } else {
+        setTimeout(() => {
+          page.documentChanged();
+          page.navigatedToDocument();
+          page.markLoaded();
+        }, 0);
+      }
+      return { result: {} };
+    });
+    page = new PageTarget('1', session, 'http://127.0.0.1/a');
+    const window = windows.add(page)!;
+
+    await surface.reloadWindow(window, call(1_000));
+    await surface.reloadWindow(window, call(1_000));
+    expect(counts.get('Page.reload')).toBe(3);
+    expect(page.isCrashed()).toBe(false);
+  });
+
   it('re-reads history when Page.navigateToHistoryEntry is refused after a new entry committed', async () => {
     const surface = runningSurface();
     const windows = surface['windowList'];
