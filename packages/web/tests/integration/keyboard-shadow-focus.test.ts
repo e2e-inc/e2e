@@ -160,3 +160,10 @@ it('blurs a focused SVG button before focusing a contenteditable, so its focusou
   await surface.perform(notes!.ref, { kind: 'focus' }, operation());
   expect(await page.evaluate(() => [document.activeElement?.id, document.body.dataset.related])).toEqual(['notes', 'null']);
 });
+
+it('fills a paragraph in an editable form with a field named isContentEditable', async () => {
+  await page.setContent('<form contenteditable><input name="isContentEditable"><p id="note">Draft</p></form>');
+  const [note] = await surface.locate({ kind: 'custom', type: 'selector', value: '#note' }, operation());
+  await surface.perform(note!.ref, { kind: 'fill', value: 'Final', sensitive: false }, operation());
+  expect(await page.evaluate(() => document.getElementById('note')!.textContent)).toBe('Final');
+});
