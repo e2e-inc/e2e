@@ -194,26 +194,33 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     expect(await state()).toEqual(['Ada', 'Hi']);
   }, 60_000);
 
-  it.skipIf(!ready)('taps a button inside a CSS-zoomed iframe, and refuses it where an overlay in the frame covers its center', async () => {
+  it.skipIf(!ready)('taps buttons inside a CSS-zoomed iframe and a frame nested in it, and refuses them where an overlay in the zoomed frame covers them', async () => {
     await using client = await launch(web({ browser, app: { url } }));
     const { screen } = client;
     await screen.navigate('/');
-    await screen.evaluate(() => {
+    const press = (name: string) => `onclick="top.document.title = '${name}'"`;
+    const nested = `<body style="margin:0"><button style="position:absolute;left:20px;top:20px;width:80px;height:30px" ${press('Inner')}>Inner</button>`;
+    await screen.evaluate((html) => {
       const frame = document.body.appendChild(document.createElement('iframe'));
       frame.style.cssText = 'zoom:1.5;width:400px;height:300px;border:0';
-      frame.srcdoc = '<body style="margin:0"><div style="height:60px"></div><button style="margin-left:60px;width:80px;height:30px" onclick="parent.document.title = \'pressed\'">Go</button>'
-        + '<div id="cover" hidden style="position:absolute;left:80px;top:60px;width:40px;height:30px" onclick="parent.document.title = \'covered\'"></div>';
+      frame.srcdoc = html;
       return null;
-    });
-    const go = screen.frameLocator('iframe').getByRole('button', { name: 'Go' });
-    await go.tap();
-    expect(await screen.evaluate(() => document.title)).toBe('pressed');
+    }, `<body style="margin:0"><button style="position:absolute;left:60px;top:60px;width:80px;height:30px" ${press('Go')}>Go</button>`
+      + `<div class="cover" hidden style="position:absolute;left:80px;top:60px;width:40px;height:30px" ${press('covered')}></div>`
+      + `<iframe srcdoc="${nested.replaceAll('"', '&quot;')}" style="position:absolute;left:60px;top:120px;width:200px;height:100px;border:0"></iframe>`
+      + `<div class="cover" hidden style="position:absolute;left:100px;top:140px;width:40px;height:30px" ${press('covered')}></div>`);
+    const zoomed = screen.frameLocator('iframe');
+    const buttons = [['Go', zoomed.getByRole('button', { name: 'Go' })], ['Inner', zoomed.frameLocator('iframe').getByRole('button', { name: 'Inner' })]] as const;
+    for (const [name, button] of buttons) {
+      await button.tap();
+      expect(await screen.evaluate(() => document.title)).toBe(name);
+    }
     await screen.evaluate(() => {
       document.title = '';
-      document.querySelector('iframe')!.contentDocument!.getElementById('cover')!.hidden = false;
+      for (const cover of document.querySelector('iframe')!.contentDocument!.querySelectorAll<HTMLElement>('.cover')) cover.hidden = false;
       return null;
     });
-    await expect(go.tap({ timeout: 2_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    for (const [, button] of buttons) await expect(button.tap({ timeout: 2_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     expect(await screen.evaluate(() => document.title)).toBe('');
   }, 60_000);
 
