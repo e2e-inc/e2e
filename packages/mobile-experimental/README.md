@@ -137,6 +137,9 @@ reports a locked screen before launching or restarting the app.
 An emulator that the engine boots leaves its lock screen by itself, unless the
 lock has a PIN, pattern, or password.
 
+A session that opens while Android is still starting, as after the device or
+its system restarted, waits for it for up to a minute.
+
 ### Swipes on a simulator and on Android
 
 A swipe of 800 ms, the default for scrolling, takes 400 ms there. It ends just
