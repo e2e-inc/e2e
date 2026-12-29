@@ -6,6 +6,7 @@ import { consoleText, exceptionEvent, levelOf, locationOf, type Connection, type
 import { emulateTouch, followOtherRenderers, holdFirstWindows, holdNewWindows, startWindow, touchEmulationError } from './devtools.ts';
 import { answerWithin, Budget } from './budget.ts';
 import { HeldInput } from './cdp/input.ts';
+import { nextFrame } from './in-page/node-ops.ts';
 import { releaseArguments } from './console-text.ts';
 import type { DialogRouter } from './dialogs.ts';
 import type { ElectronMainModule } from './fixtures.ts';
@@ -60,6 +61,8 @@ const DOWNLOADS_SETUP_MS = 2_000;
 const VISIBILITY_MS = 25;
 
 const TITLE_MS = 1_000;
+
+const FIRST_FRAME_MS = 1_000;
 
 const INSPECTOR_CONNECT_MS = 5_000;
 
@@ -180,7 +183,11 @@ export class AppProcess {
       opened = true;
       const left = (): number => Math.max(1, budget.waits.remaining());
       await raceAbort(() => Promise.race([this.setUp(app, setup, left), quitEarly]), operation.signal, 'setting up the app');
-      while (first.isClosed()) first = await window();
+      do {
+        while (first.isClosed()) first = await window();
+        const shown = first;
+        await raceAbort(() => Promise.race([firstFrame(shown, Math.min(left(), FIRST_FRAME_MS)), quitEarly]), operation.signal, 'waiting for the first window to draw');
+      } while (first.isClosed());
       this.windows.startOn(this.windows.show(open().indexOf(first)));
     } catch (cause) {
       const exited = app.process.ended;
@@ -581,6 +588,10 @@ async function parsed(page: PageTarget, root: Session, deadline: Deadline): Prom
     if (url !== address) return false;
   }
   return state === 'interactive' || state === 'complete';
+}
+
+async function firstFrame(page: PageTarget, withinMs: number): Promise<void> {
+  await answerWithin(page.evaluate(nextFrame), withinMs);
 }
 
 function launchError(
