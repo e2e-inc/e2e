@@ -21,7 +21,7 @@ import { createLaunchedContext } from '../run/context.ts';
 import { checkContextName, checkOverrides, checkSignal, checkStorage } from '../run/context-options.ts';
 import { cleanupFailure, hostOutput, throwClosingErrors, type ClosingFailure, type HostOutput } from '../run/host-lifecycle.ts';
 import { redactOpening, redactOpeningError } from '../run/redact-opening.ts';
-import { processSecrets, registerEngineRedactions, registerProviderKeys, shareLaunchSecrets } from '../run/secrecy.ts';
+import { noteAppSecret, processSecrets, registerEngineRedactions, registerProviderKeys, shareLaunchSecrets } from '../run/secrecy.ts';
 import { replayIdentity } from '../run/sessions.ts';
 import { restoredStorage, restorableStorage } from '../run/storage-blob.ts';
 import { startHost, type StandaloneHost } from '../run/standalone.ts';
@@ -121,6 +121,7 @@ export function prepare<E extends LaunchEngine>(engine: E, options: PrepareOptio
   checkEngine(engine, 'prepare', options.services);
   registerEngineRedactions([engine]);
   rejectUnknownOptions('prepare', options, RUNTIME_KEYS);
+  if (Object.keys(options.secrets ?? {}).length > 0) noteAppSecret();
   const startup = new AbortController();
   const startupCleanup: ClosingFailure[] = [];
   const opening = new Map<Promise<Context>, AbortController>();
@@ -366,7 +367,7 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
   if (storage !== undefined) restorableStorage('launch()', storage, target);
   const failures = new FailureWatch();
   const opened = await redactOpening(() => launchSession(family.host, {
-    output: ({ id, ledger }) => localArtifacts(path.join(family.output.dir, 'results', 'core', `host-${family.hostId}-${id}`), id, ledger),
+    output: ({ id }) => localArtifacts(path.join(family.output.dir, 'results', 'core', `host-${family.hostId}-${id}`), id),
     signal,
     overrides: options.overrides,
     onProgress: failures.onProgress,

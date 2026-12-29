@@ -3,7 +3,7 @@ use super::instance::{Instance, Instances};
 use super::secrets::{Ime, Secrets};
 use super::session::ApksimSession;
 use super::socket::Control;
-use super::tree::{FieldId, Frames, Limits, Views, cover, listed, read};
+use super::tree::{FieldId, Frames, Views, cover, listed, read};
 use super::*;
 use crate::android::adb::tests::call;
 use crate::android::protocol::{Node, bits};
@@ -131,14 +131,14 @@ fn named_node<'a>(views: &'a Views, id: &str) -> &'a Node {
 }
 
 fn views_of(reply: &[u8]) -> Views {
-    read(payload(reply), Limits::default(), &call(5000)).unwrap()
+    read(payload(reply), &call(5000)).unwrap()
 }
 
 fn texts(snapshot: &RawSnapshot) -> String {
     serde_json::to_string(&snapshot.nodes).unwrap()
 }
 
-const WHOLE: SnapshotParams = SnapshotParams { interactive_only: false, max_depth: None, max_children: None };
+const WHOLE: SnapshotParams = SnapshotParams { interactive_only: false, for_screenshot: None };
 
 #[test]
 fn an_answer_is_read_whole_however_it_is_cut() {
@@ -240,7 +240,8 @@ fn an_engine_that_takes_no_connection_holds_no_call() {
     assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
     let control = instance.control();
     // Each leaves a connection behind that nobody takes, until the queue is full and the command does not go out.
-    let full = (0..50).map(|_| control.act("back", &call(50)).unwrap_err()).find(|failure| !failure.delivered).unwrap();
+    let budget = if cfg!(target_os = "linux") { 50 } else { 1_000 };
+    let full = (0..50).map(|_| control.act("back", &call(budget)).unwrap_err()).find(|failure| !failure.delivered).unwrap();
     assert_eq!(full.code, if cfg!(target_os = "linux") { DriverErrorCode::Timeout } else { DriverErrorCode::AppNotOpen });
     assert_eq!(control.answers(&call(60_000)), Ok(false));
     // macOS does not tell a full queue from no engine at all.
@@ -412,13 +413,13 @@ fn a_field_after_a_compose_button_is_still_found_in_the_tree() {
     }
     let mut dump: Value = serde_json::from_slice(payload(COMPOSE)).unwrap();
     turn(&mut dump["windows"][0]["root"]);
-    let views = read(dump.to_string().as_bytes(), Limits::default(), &call(5000)).unwrap();
+    let views = read(dump.to_string().as_bytes(), &call(5000)).unwrap();
     let ids: Vec<_> = views.fields.iter().map(|field| views.tree.windows[field.window].nodes[field.node].resource_id.as_deref()).collect();
     assert_eq!(ids, [Some("name")]);
 }
 
 #[test]
-fn a_compose_switch_has_its_role_and_other_controls_keep_theirs() {
+fn a_compose_switch_and_tab_have_their_role_and_other_controls_keep_theirs() {
     let element = |id: i64, class: &str, checked: Option<bool>, children: Vec<Value>| {
         let mut element = json!({ "class": class, "virtualId": id, "bounds": [0, 0, 100, 100], "shown": true, "enabled": true, "children": children });
         if let Some(checked) = checked {
@@ -427,6 +428,11 @@ fn a_compose_switch_has_its_role_and_other_controls_keep_theirs() {
         element
     };
     let named = |id: i64, class: &str, checked| element(id, "android.view.View", checked, vec![element(id + 1_000_000_000, class, None, vec![])]);
+    let tab = |id: i64, how: &str| {
+        let mut tab = named(id, "android.view.View", None);
+        tab[how] = true.into();
+        tab
+    };
     let root = element(
         1,
         "android.view.ViewGroup",
@@ -436,14 +442,17 @@ fn a_compose_switch_has_its_role_and_other_controls_keep_theirs() {
             named(3, "android.widget.CheckBox", Some(false)),
             named(4, "android.view.View", None),
             element(5, "android.view.View", Some(true), vec![element(6, "android.view.View", None, vec![])]),
+            tab(7, "clickable"),
+            tab(8, "selected"),
         ],
     );
     let screen = json!({ "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 0 });
     let dump = json!({ "display": screen, "windows": [{ "type": 1, "frame": [0, 0, 1080, 2400], "appDisplay": screen, "root": root }] });
-    let views = read(dump.to_string().as_bytes(), Limits::default(), &call(5000)).unwrap();
+    let views = read(dump.to_string().as_bytes(), &call(5000)).unwrap();
     let roles: Vec<_> = views.tree.windows[0].nodes[1..].iter().map(|node| (node.class.as_deref().unwrap(), node.role_description.as_deref())).collect();
     const VIEW: (&str, Option<&str>) = ("android.view.View", None);
-    assert_eq!(roles, [("android.view.View", Some("Switch")), ("android.widget.CheckBox", None), VIEW, VIEW, VIEW, VIEW]);
+    const TAB: (&str, Option<&str>) = ("android.view.View", Some("Tab"));
+    assert_eq!(roles, [("android.view.View", Some("Switch")), ("android.widget.CheckBox", None), VIEW, VIEW, VIEW, VIEW, TAB, TAB]);
 }
 
 #[test]
@@ -451,7 +460,7 @@ fn a_window_that_has_no_place_yet_is_no_part_of_the_screen() {
     let mut dump: Value = serde_json::from_slice(payload(COMPOSE)).unwrap();
     let popup = json!({ "name": "PopupDecorView@1", "title": "PopupWindow:1", "type": 1002, "root": { "class": "android.view.View", "shown": true } });
     dump["windows"].as_array_mut().unwrap().insert(0, popup);
-    let views = read(dump.to_string().as_bytes(), Limits::default(), &call(5000)).unwrap();
+    let views = read(dump.to_string().as_bytes(), &call(5000)).unwrap();
     assert_eq!(views.tree.windows.len(), 1);
 }
 
@@ -462,7 +471,7 @@ fn a_deep_tree_is_read_and_an_endless_one_refused() {
         dump.push_str(&r#"{"shown":true,"children":["#.repeat(depth));
         dump.push_str(&"]}".repeat(depth));
         dump.push_str("}]}");
-        read(dump.as_bytes(), Limits::default(), &call(60_000)).map(|views| views.tree.windows[0].nodes.len()).map_err(|failure| failure.code)
+        read(dump.as_bytes(), &call(60_000)).map(|views| views.tree.windows[0].nodes.len()).map_err(|failure| failure.code)
     };
     assert_eq!(nested(1_500), Ok(1_500));
     assert_eq!(nested(100_000), Err(DriverErrorCode::EngineFailure));
@@ -768,13 +777,13 @@ fn a_field_is_plain_once_the_keyboard_said_so_twice() {
     let (soon, later) = (started + Duration::from_millis(20), started + Duration::from_millis(200));
     let mut secrets = Secrets::default();
     for (at, shown) in [(started, None), (soon, None), (later, Some("s3cret9".to_owned()))] {
-        secrets.look(&views_of(ALERT), ime(7, PLAIN), true, at);
+        secrets.look(&views_of(ALERT), ime(7, PLAIN), at);
         assert_eq!(hidden(&secrets), [shown, None], "bullets are a password whatever the type");
     }
     // The app makes the field a secure one.
-    secrets.look(&views_of(ALERT), ime(8, SECRET), true, later);
+    secrets.look(&views_of(ALERT), ime(8, SECRET), later);
     assert_eq!(hidden(&secrets)[0], None);
-    secrets.look(&unfocused(), ime(9, PLAIN), true, later);
+    secrets.look(&unfocused(), ime(9, PLAIN), later);
     assert_eq!(hidden(&secrets)[0], None, "it stays hidden when the focus moves on at once");
 }
 
@@ -782,9 +791,9 @@ fn a_field_is_plain_once_the_keyboard_said_so_twice() {
 fn a_new_focus_is_not_judged_by_the_type_of_the_last_field() {
     let started = Instant::now();
     let mut secrets = Secrets::default();
-    secrets.look(&unfocused(), ime(7, PLAIN), true, started);
+    secrets.look(&unfocused(), ime(7, PLAIN), started);
     for later in [100, 300, 500] {
-        secrets.look(&views_of(ALERT), ime(7, PLAIN), true, started + Duration::from_millis(later));
+        secrets.look(&views_of(ALERT), ime(7, PLAIN), started + Duration::from_millis(later));
         assert_eq!(hidden(&secrets)[0], None, "the keyboard did not start anew since the field had no focus");
     }
 }
@@ -795,7 +804,7 @@ fn the_captured_keyboard_of_a_secure_field_keeps_it_hidden() {
     let secure = Ime::read(payload(SECURE_IME), &call(5000)).unwrap();
     let mut secrets = Secrets::default();
     for later in [0, 200, 400] {
-        secrets.look(&views_of(ALERT), secure, true, started + Duration::from_millis(later));
+        secrets.look(&views_of(ALERT), secure, started + Duration::from_millis(later));
     }
     assert_eq!(hidden(&secrets), [None, None]);
 }
@@ -811,8 +820,6 @@ fn a_field_that_was_plain_is_judged_anew_after_a_screen_with_no_fields() {
     let views = views_of(ALERT);
     session.secrets.learn(views.fields.iter().filter_map(|field| field.key.as_ref()).find(|(_, id)| *id == FieldId::Virtual(5)).unwrap(), PLAIN);
     assert_eq!(hidden(&session.secrets)[0].as_deref(), Some("s3cret9"));
-    session.snapshot(&SnapshotParams { max_depth: Some(1), ..WHOLE }, &call(5000)).unwrap();
-    assert!(hidden(&session.secrets)[0].is_some(), "a part of the screen does not tell which fields are gone");
     session.snapshot(&WHOLE, &call(5000)).unwrap();
     assert_eq!(hidden(&session.secrets)[0], None);
 }

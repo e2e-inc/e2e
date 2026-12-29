@@ -394,7 +394,9 @@ waits out the budget before the next action lands on it.
 
 `fill` and `clear` on a field that is missing, changed its security state, or
 was captured incompletely return `NODE_STALE` before typing, then retry after
-a fresh observation. Non-input targets return `UNSUPPORTED_CAPABILITY`. An
+a fresh observation. Non-input targets return `UNSUPPORTED_CAPABILITY`, as
+does a `fill` value with a line break on an iOS single-line text, search, or
+secure field, where typing it would press Return. Nothing is sent. An
 iOS `other`, the type of an element the platform did not classify, is typed
 into when it holds a value or only text, as a custom-drawn field (Compose
 Multiplatform, Flutter) can.
@@ -573,13 +575,13 @@ timeout; the next attempt waits for them to finish.
 
 | Contract member | On a device |
 | --- | --- |
-| `observe` | The accessibility tree with bounds. Element types map to [Roles](#roles); iOS accessibility identifiers and Android resource IDs map to `testId`, and nodes expose `label`, `placeholder`, `resource-id`, `class`, and Android `content-desc` via [`getAttribute`](/reference/screen#getattribute). On Android, coordinates use dp by default, matching iOS points, or physical pixels with [`coordinates: 'px'`](#coordinates). Screenshots mask secure fields. |
+| `observe` | The accessibility tree with bounds. Element types map to [Roles](#roles); iOS accessibility identifiers and Android resource IDs map to `testId`, and nodes expose `label`, `placeholder`, `resource-id`, `class`, and Android `content-desc` via [`getAttribute`](/reference/screen#getattribute). On Android, coordinates use dp by default, matching iOS points, or physical pixels with [`coordinates: 'px'`](#coordinates). |
 | `perform` | `tap`, `doubleTap`, `multiTap` (up to `count: 200`), `longPress` (default 1 s), `fill`, `clear`, `hover`, `check`, `uncheck` (requires a reported `checked` state, else `UNSUPPORTED_CAPABILITY`; the new state is confirmed after the tap, see [`check`](/reference/screen#check)), `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe` (timed drags), `scrollTo`, `scrollIntoView` (see [Scrolling](#scrolling)), `dragTo`, and `focus` on editable fields. Unsupported: `blur`, `selectOption`, `setInputFiles`, `secondaryTap`, and key `modifiers`. |
 | `performAt` | `tap`, `doubleTap`, `longPress`, and `swipeTo` at screen coordinates (`screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`). On Android, points are in dp unless [`coordinates: 'px'`](#coordinates) is set. No `hover`, `secondaryTap`, or `dragTo` at a bare point. |
 | `keyboard` | `type` and `press` into the focused field, the agent's `type` and `press` without a target and the fallback of `type_at` and `press_at`, and `dismiss`, the agent's `dismiss_keyboard`. |
 | `locate` | Every `screen` query. Text and label queries answer with the innermost match. On Android a test id query, a string or a RegExp, also matches a resource id without its `<package>:id/` prefix, for any package but the framework's `android`, when nothing on the screen matches the full id. `screen.locator('id=…')` is agent-device's selector and takes the full id. |
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` opens a link in the pinned app. `openApp` launches or foregrounds it. With `{ restart: true }`, it starts a fresh process. `closeApp` quits the app and keeps its storage. `reset` clears storage. |
-| `artifacts` | Redacted screenshots under `screenshots/NNN-<label>.png`; a screenshot that cannot be redacted fails instead of being written. Video, when the attempt's [video mode](/reference/config#video) records, as `video/video.mp4`, or a device provider's own recording. |
+| `artifacts` | Screenshots under `screenshots/NNN-<label>.png`. Video, when the attempt's [video mode](/reference/config#video) records, as `video/001.mp4`, or a device provider's own recording. |
 | `location` | `app / <screen title>` for the app under test, `<bundle id> / <screen title>` for any other app. Replays anchor on this value. iOS uses the navigation bar title, or, without one, the first heading that starts in the top third of the screen. Android uses the toolbar title. |
 | `storage` | Built in on supported local devices. Hosted providers opt in with `DeviceProvider.storage` (`get`, `set`, `clear`). |
 
@@ -660,6 +662,9 @@ await app.open(); // return to the pinned app
 
 - The first call for an app starts it fresh, even if a previous test left it
   running. Later calls bring it forward while it runs, as after `context.home()`.
+- On Android, a call for an app that sits behind its crash dialog restarts the
+  app as `restart: true` does, with the target's launch arguments and
+  permissions. An app that crashes again as it starts fails the call.
 - `restart: true` terminates a running app and launches it again, its data
   kept.
 - `launchArguments` and `permissions` replace the target's
@@ -836,9 +841,10 @@ await expect(screen.getByText('Order #42')).toBeVisible();
   [`app.linkBase`](/reference/config#linkbase) into the `app` option, by
   default the pinned app. On Android without one, the OS routes the link.
 - `timeout` bounds it. Without it, [`timeout`](/reference/config#timeout) does.
-- When this test has not launched the pinned app yet, it launches it fresh
-  first, with the target's permissions and launch arguments, and then opens
-  the link.
+- When this test has not launched the pinned app yet, the link starts it fresh,
+  with the target's permissions, so the app can build the screens behind the
+  linked one. A target with launch arguments launches the app first and then
+  opens the link.
 - iOS launches the app for a web link and then opens the URL. A web link the
   app does not claim goes to Safari, and the next observation brings the app
   back. Android starts the link on that package.
@@ -1675,7 +1681,7 @@ There is no `right_click`, `select`, or `upload` on a
 device, and `select_at` is not offered.
 
 <Note>
-Pixels whose masking the engine cannot prove are withheld as `MASKING_UNPROVEN`. An accessibility
+A failed screenshot leaves an observation without pixels. An accessibility
 capture failure still stops the observation.
 </Note>
 
@@ -1720,7 +1726,7 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
   to the agent.
 - Client calls skip e2e's guards, as with `unstable_raw`. On Android, `client`
   uses the target's [`coordinates`](#coordinates) unit. A snapshot or
-  screenshot a tool returns is not redacted or masked, even after a secret
+  screenshot a tool returns is not redacted, even after a secret
   fill, nothing waits for the screen to settle after a call, and a tool
   whose calls change the device must declare `mutates: true`.
 - Like `unstable_raw`, it can change in any release.
@@ -1873,10 +1879,6 @@ replays only on the screen you recorded it on. For example, a step from
 `app / General` replays only when your app is back on General. On
 [Revyl](/integrations/revyl) simulators, there's no navigation bar, so the
 screen title comes from the heading instead.
-
-When an action opens a new screen, a [replay check](/cache#replay-checks)
-such as `Order #{integer}` can match a newly generated number in both the
-title and the visible label. The app identity must still match.
 
 ```ts
 await screen.getByText('General').tap();

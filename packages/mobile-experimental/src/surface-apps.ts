@@ -3,12 +3,13 @@ import path from 'node:path';
 import type { LaunchArguments } from '@e2e-dev/core';
 import { ConfigurationError, Deadline, EngineError, OperationQueue, TestError, waitDeadline } from '@e2e-dev/core/engine';
 import type { MobileAppDeclaration } from './app.ts';
-import { answered, appNotInstalled, cancelled, DriverCallError, isAppNotInstalled, isAppNotOpen, isUnreadableScreen, message, runCommand, translateError } from './errors.ts';
-import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
+import { answered, appNotInstalled, cancelled, DriverCallError, driverFailure, isAppCrashed, isAppNotInstalled, isAppNotOpen, isUnreadableScreen, message, runCommand, translateError } from './errors.ts';
+import { launchArgumentList, launchArgumentsForOpen } from './launch-arguments.ts';
 import { assertAppId, linkLabel } from './links.ts';
 import type { DevicePermission, LaunchPermissions, MobileOptions } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
 import { boundedCall, invalidState, sleep, unsupported, type InputBudget, type Operation } from './support.ts';
+import type { Capture } from './screen.ts';
 import type { DriverLink, Run } from './surface-link.ts';
 import type { ScreenRest } from './surface-rest.ts';
 import type { AppOpenParams, Envelope, ForegroundAppInfo, Permission, PermissionState, RawSnapshot } from './wire.ts';
@@ -40,15 +41,23 @@ export interface AppLaunchOptions {
   readonly permissions?: LaunchPermissions | undefined;
 }
 
-type Suspicion = 'ended' | 'unknown';
+type Suspicion = 'no' | 'ended' | 'unknown';
 
-type Running = 'yes' | 'no' | Suspicion;
+type Running = 'yes' | Suspicion;
 
 type StartAppOptions = Pick<AppLaunchOptions, 'launchArguments' | 'permissions'>;
+
+interface AppStart {
+  readonly relaunch: boolean;
+  readonly arguments: string[];
+  readonly presetPermissions: boolean;
+}
 
 const LAUNCH_READ_RETRY_MS = 200;
 
 const LAUNCH_READ_RETRY_CAP_MS = 10_000;
+
+const LAUNCH_FRONT_CAP_MS = 2_000;
 
 interface OpenApps {
   readonly launched: Map<string, string>;
@@ -61,7 +70,7 @@ interface AppsHost {
   readonly options: MobileOptions;
   readonly link: DriverLink;
   readonly rest: ScreenRest;
-  readonly readInteractive: (operation: Operation, input: InputBudget) => Promise<unknown>;
+  readonly readInteractive: (operation: Operation, input: InputBudget) => Promise<Capture>;
   readonly screenReplaced: () => void;
 }
 
@@ -187,25 +196,37 @@ export class SurfaceApps {
   }
 
   private async startApp(app: string, running: Running, options: StartAppOptions, operation: Operation): Promise<void> {
-    assertAppId(app);
-    if (options.permissions !== undefined) assertPermissions('app.open({ permissions })', options.permissions, 'INVALID_ARGUMENT');
-    const relaunch = running === 'no';
-    const declared = app === this.pinnedApp ? this.declared : {};
-    const launchArguments = launchArgumentsForOpen(this.platform, options.launchArguments) ?? (running === 'yes' ? undefined : declared.launchArguments);
-    const permissions = options.permissions ?? (running === 'no' ? declared.permissions : undefined);
-    const preset = permissions !== undefined && await this.presetPermissions(app, permissions, operation);
-    await this.link.timed('launch', this.launchApp(app, relaunch, launchArguments, operation)).catch((cause: unknown) => {
-      if (!preset || this.platform !== 'android' || !(cause instanceof EngineError)) throw cause;
-      throw new EngineError(cause.code, `${cause.message}\nAndroid permission presets ran before launch and may have changed app permissions.`, {
-        retryable: cause.retryable,
-        cause: cause.cause ?? cause,
-      });
+    const start = await this.prepareStart(app, running, options, operation);
+    await this.link.timed('launch', this.launchApp(app, start, operation)).catch((cause: unknown) => {
+      if (!start.relaunch && isAppCrashed(cause)) return this.startApp(app, 'no', options, operation);
+      throw cause instanceof EngineError ? this.startFailure(cause, start) : cause;
     });
   }
 
-  private async launchApp(app: string, relaunch: boolean, launchArguments: ResolvedLaunchArguments | undefined, operation: Operation): Promise<void> {
+  private async prepareStart(app: string, running: Running, options: StartAppOptions, operation: Operation): Promise<AppStart> {
+    assertAppId(app);
+    if (options.permissions !== undefined) assertPermissions('app.open({ permissions })', options.permissions, 'INVALID_ARGUMENT');
+    const declared = app === this.pinnedApp ? this.declared : {};
+    const launchArguments = launchArgumentsForOpen(this.platform, options.launchArguments) ?? (running === 'yes' ? undefined : declared.launchArguments);
+    const permissions = options.permissions ?? (running === 'no' ? declared.permissions : undefined);
+    return {
+      relaunch: running === 'no',
+      arguments: [...launchArgumentList(this.platform, launchArguments)],
+      presetPermissions: permissions !== undefined && await this.presetPermissions(app, permissions, operation),
+    };
+  }
+
+  private startFailure(cause: EngineError, start: AppStart): EngineError {
+    if (!start.presetPermissions || this.platform !== 'android') return cause;
+    return new EngineError(cause.code, `${cause.message}\nAndroid permission presets ran before launch and may have changed app permissions.`, {
+      retryable: cause.retryable,
+      cause: cause.cause ?? cause,
+    });
+  }
+
+  private async launchApp(app: string, { relaunch, arguments: launchArguments }: AppStart, operation: Operation): Promise<void> {
     const bundleId = await this.bundleIdOf(app, operation, 'open');
-    const params: AppOpenParams = { bundleId, relaunch, arguments: [...launchArgumentList(this.platform, launchArguments)], environment: {} };
+    const params: AppOpenParams = { bundleId, relaunch, arguments: launchArguments, environment: {} };
     const opened = await this.appCommand(`open ${app}`, (driver, call) => driver.openApp(params, call), operation).catch((error: unknown) => {
       throw appNotInstalled(error, app, this.link.where);
     });
@@ -219,30 +240,51 @@ export class SurfaceApps {
     const { signal } = operation;
     let until = waitDeadline(operation.timeoutMs);
     let last: Error | undefined;
-    while (!until.expired()) {
+    let instead: string | undefined;
+    let away: Deadline | undefined;
+    while (!until.expired() && away?.expired() !== true) {
       sameHandle();
       if (signal.aborted) throw cancelled(`${label} cancelled`);
       try {
-        const read = { signal, timeoutMs: until.remaining() };
-        await this.host.readInteractive(read, this.host.rest.inputBudget(label, read));
-        return;
+        const read = boundedCall({ signal, timeoutMs: until.remaining() });
+        const { raw } = await this.host.readInteractive(read, this.host.rest.inputBudget(label, read));
+        instead = await this.inFrontInstead(app, raw, read);
+        sameHandle();
+        if (instead === undefined) return;
+        away ??= new Deadline(LAUNCH_FRONT_CAP_MS);
       } catch (cause) {
         if (signal.aborted) throw cause;
         if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') break;
         if (!isUnreadableScreen(cause) && !isAppNotOpen(cause)) throw cause;
         last = cause as Error;
+        instead = away = undefined;
         if (isAppNotOpen(cause)) until = Deadline.min(until, new Deadline(LAUNCH_READ_RETRY_CAP_MS));
-        if (until.remaining() <= LAUNCH_READ_RETRY_MS) break;
-        await sleep(LAUNCH_READ_RETRY_MS, signal);
       }
+      if (Math.min(until.remaining(), away?.remaining() ?? Infinity) <= LAUNCH_READ_RETRY_MS) break;
+      await sleep(LAUNCH_READ_RETRY_MS, signal);
     }
     sameHandle();
     if (signal.aborted) throw cancelled(`${label} cancelled`);
+    if (instead !== undefined) {
+      this.open?.suspects.set(this.launchedId(app), 'unknown');
+      throw invalidState(`${label} launched the app, but ${instead} is in front now; the app may have crashed as it started`);
+    }
     const detail = last === undefined ? 'could not be read before the timeout' : `stayed unreadable: ${last.message}`;
     throw new EngineError('ENGINE_FAILURE', `${label} launched the app, but its screen ${detail}`, {
       retryable: false,
       ...(last === undefined ? {} : { cause: last }),
     });
+  }
+
+  private launchedId(app: string): string {
+    return this.open?.launched.get(app) ?? app;
+  }
+
+  private async inFrontInstead(app: string, { appBundleId }: RawSnapshot, operation: Operation): Promise<string | undefined> {
+    const id = this.launchedId(app);
+    if (this.platform !== 'ios' || appBundleId === id) return undefined;
+    const front = await this.link.command('foreground app', (driver, call) => driver.foregroundApp(call), operation);
+    return front?.bundleId === id ? undefined : (front?.name ?? front?.bundleId ?? 'the home screen');
   }
 
   private async presetPermissions(app: string, permissions: LaunchPermissions, operation: Operation): Promise<boolean> {
@@ -297,6 +339,19 @@ export class SurfaceApps {
     this.host.rest.noteOpened();
   }
 
+  private async mayRun(target: string | undefined, id: string | undefined, operation: Operation): Promise<void> {
+    const { open } = this;
+    if (open === undefined || target === undefined || id === undefined) return;
+    const shows = await this.isInFront(id, operation);
+    if (this.open !== open) return;
+    if (shows === true) open.session = { id };
+    else if (open.session?.id === id) open.session = undefined;
+    open.launched.set(id, id);
+    open.launched.set(target, id);
+    open.suspects.set(id, shows === true ? 'unknown' : 'no');
+    this.host.screenReplaced();
+  }
+
   closeApp(operation: Operation): Promise<void> {
     return this.lifecycle(operation.signal, async () => {
       const { pinnedApp: pinned, open } = this;
@@ -315,7 +370,7 @@ export class SurfaceApps {
       const running = options.restart === true ? 'no' : await this.isRunning(app, operation);
       if ((running === 'yes' || running === 'unknown') && hasLaunchOptions(options)) {
         const hint = app === this.pinnedApp ? ' or call app.close() first' : '';
-        const problem = running === 'yes' ? 'the app is already running' : 'the app may still be running after its permission changed';
+        const problem = running === 'yes' ? 'the app is already running' : 'the app may still be running';
         throw new TestError('INVALID_ARGUMENT', `${problem}; pass { restart: true }${hint}`);
       }
       await this.startApp(app, running, options, operation);
@@ -336,25 +391,44 @@ export class SurfaceApps {
           "screen.navigate() needs an app on iOS: pass { app }, or pin one with the engine's app.bundleId or app.appPath; the session observes the app a link is opened into",
         );
       }
-      if (target !== undefined && target === pinned) {
-        const running = await this.isRunning(target, operation);
-        if (running !== 'yes') await this.startApp(target, running, {}, operation);
-      }
+      const running = target !== undefined && target === pinned ? await this.isRunning(target, operation) : 'yes';
+      let start = target === undefined || running === 'yes' ? undefined : await this.prepareStart(target, running, {}, operation);
       const bundleId = target === undefined ? undefined : await this.bundleIdOf(target, operation, 'open');
-      const params: AppOpenParams = { ...(bundleId === undefined ? {} : { bundleId }), url: url.href, relaunch: false, arguments: [], environment: {} };
       const driver = this.link.requireDriver();
       let pending: Promise<Envelope<ForegroundAppInfo>> | undefined;
-      try {
-        const opened = await input.send((bounded) => (pending = driver.openApp(params, bounded)));
-        sameHandle();
+      const openLink = (): Promise<ForegroundAppInfo> => {
+        const params: AppOpenParams = {
+          ...(bundleId === undefined ? {} : { bundleId }),
+          url: url.href,
+          relaunch: start?.relaunch ?? false,
+          arguments: start?.arguments ?? [],
+          environment: {},
+        };
+        return input.send((bounded) => (pending = driver.openApp(params, bounded)));
+      };
+      const linked = (opened: ForegroundAppInfo): void => {
         this.launched(target, opened);
+        if (start?.relaunch === true) this.host.rest.noteRelaunch();
+      };
+      try {
+        const opened = await openLink().catch(async (cause: unknown) => {
+          if (target === undefined || start?.relaunch === true || !isAppCrashed(cause)) throw cause;
+          start = await this.prepareStart(target, 'no', {}, operation);
+          return openLink();
+        });
+        sameHandle();
+        linked(opened);
       } catch (cause) {
-        const failure = linkFailure(translateError(cause, 'screen.navigate', this.link.where), url, target, this.link.where);
-        if (pending !== undefined && failure.code === 'ACTION_MAY_HAVE_COMMITTED') {
+        const refused = linkFailure(translateError(cause, 'screen.navigate', this.link.where), url, target, this.link.where);
+        const failure = start !== undefined && refused instanceof EngineError ? this.startFailure(refused, start) : refused;
+        let delivered = driverFailure(cause)?.delivered;
+        if (delivered === undefined && pending !== undefined && failure.code === 'ACTION_MAY_HAVE_COMMITTED') {
           timeout.abort(failure);
           const late = await pending;
-          if (late.ok && this.open === open) this.launched(target, late.value);
+          if (late.ok && this.open === open) linked(late.value);
+          delivered = late.ok ? undefined : late.error.delivered;
         }
+        if (delivered === true && start !== undefined && this.open === open) await this.mayRun(target, bundleId, operation);
         throw failure;
       }
     });

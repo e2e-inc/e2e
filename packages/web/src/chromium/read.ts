@@ -20,6 +20,8 @@ import {
   decodeJsonTransfer,
   encodeJsonTransfer,
   CLOSED_SHADOW_ROOTS_KEY,
+  querySelectorAllDeep,
+  queryXPath,
   REGISTRY_KEY,
   SECURE_FIELD_SELECTOR,
   type AllCandidateFilter,
@@ -34,7 +36,6 @@ import { invalidState } from '../support.ts';
 import { measureViewportIntersection as measureInPage } from '../viewport-measure.ts';
 import { capturePixels } from './capture.ts';
 import { isDisconnectedError, isNavigationRaceError, isStaleProtocolError, stale } from './errors.ts';
-import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
 import { newObjectGroup, type CdpFrame, type CdpPage } from './page.ts';
 
 export const ROOT_NODE_ID = 'root';
@@ -950,6 +951,7 @@ export async function readThroughNavigation<T>(page: CdpPage, deadline: number, 
         if (raced && !(cause instanceof EngineError)) throw stale('the page loaded another document while it was read', cause);
         throw cause;
       }
+      if (isNavigationRaceError(cause)) await page.waitForPendingNavigation(Math.max(1, deadline - Date.now()), signal);
     }
   }
 }
@@ -995,22 +997,23 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
       root: walked.tree,
       viewport: walked.main.viewport,
       ...(walked.truncated ? { truncated: true } : {}),
-      ...(shot === undefined ? {} : { pixels: shot.pixels, maskedRegionCount: shot.maskedRegionCount }),
+      ...(shot === undefined ? {} : { pixels: shot.pixels }),
     };
   } catch (cause) {
     if (options?.pixelFallback !== true || !(cause instanceof EngineError) || cause.code !== 'OPERATION_TIMEOUT') throw cause;
     await pixels;
     const shot = await capturePixels(page, { ...call, timeoutMs: Math.max(1, deadline - Date.now()) }, pixelOptions).catch(() => undefined);
-    if (shot === undefined || !shot.maskingProven) throw cause;
+    if (shot === undefined) throw cause;
+    const viewport = await page.viewportSize();
+    if (page.generation !== shot.generation) throw cause;
     registry.publish(capture, new Map(), true);
     snapshot = {
       location: page.url(),
       root: { ref: { id: ROOT_NODE_ID, revision: '' } },
-      viewport: await page.viewportSize(),
+      viewport,
       truncated: true,
       treeUnavailable: true,
       pixels: shot.pixels,
-      maskedRegionCount: shot.maskedRegionCount,
     };
   }
   return snapshot;

@@ -31,6 +31,7 @@ pub enum Operation {
     Keyboard = 22,
     NewestApp = 23,
     Bind = 24,
+    HasCrashed = 25,
 }
 
 /// The status of a refusal, when it is one the driver acts on.
@@ -61,6 +62,17 @@ impl Refusal {
             Self::Failed | Self::Unspellable => DriverErrorCode::EngineFailure,
         }
     }
+}
+
+/// What keys may go to. The device checks it right before they go out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyGoal {
+    /// Whatever has the focus.
+    Focus = 0,
+    /// The app of the field that is filled.
+    FilledApp = 1,
+    /// The field a secret is for.
+    SecretField = 2,
 }
 
 /// The arguments of a request, in network byte order.

@@ -34,6 +34,9 @@ const BOOTED: u64 = 3;
 /// Holds SpringBoard's process id once it took over the screen.
 const HOME_SCREEN_UP: &str = "com.apple.springboard.finishedstartup";
 
+/// The photos of a person, to read and to change.
+const PHOTOS: &str = "kTCCServicePhotos";
+
 const DEFAULTS: &str = "usr/bin/defaults";
 
 /// The settings all apps share, as `defaults` names them.
@@ -99,6 +102,7 @@ fn family_of(product_family: i32) -> Option<Family> {
 /// An installed app, and where its files are on this Mac.
 pub struct App {
     pub info: InstalledAppInfo,
+    pub bundle: Option<PathBuf>,
     pub data: Option<PathBuf>,
     pub groups: Vec<PathBuf>,
 }
@@ -460,15 +464,20 @@ impl Device {
     }
 
     /// Sets one of `privacy_services`.
-    pub fn set_privacy(&self, service: &str, bundle_id: &str, state: PermissionState) -> Outcome<()> {
-        let service = ns(service);
+    pub fn set_privacy(&self, service: &str, bundle_id: &str, state: PermissionState, call: &Call) -> Outcome<()> {
+        let name = ns(service);
         match state {
             PermissionState::Reset => {
-                attempt!("resetting a permission", self.object(), resetPrivacyAccessForService: &*service, bundleID: &*ns(bundle_id))
+                attempt!("resetting a permission", self.object(), resetPrivacyAccessForService: &*name, bundleID: &*ns(bundle_id))
             }
             state => {
                 let granted = state == PermissionState::Grant;
-                attempt!("setting a permission", self.object(), setPrivacyAccessForService: &*service, bundleID: &*ns(bundle_id), granted: granted)
+                attempt!("setting a permission", self.object(), setPrivacyAccessForService: &*name, bundleID: &*ns(bundle_id), granted: granted)?;
+                if granted && service == PHOTOS {
+                    let data = string_of(self.object(), sel!(dataPath)).unwrap_or_default();
+                    grant_all_photos(&Path::new(&data).join("Library/TCC/TCC.db"), bundle_id, call)?;
+                }
+                Ok(())
             }
         }
     }
@@ -737,6 +746,7 @@ fn app(bundle_id: &str, info: &Dict) -> App {
             version: text("CFBundleShortVersionString").or_else(|| text("CFBundleVersion")),
             system: text("ApplicationType").is_some_and(|kind| kind != "User"),
         },
+        bundle: entry_text(info, "Path").map(PathBuf::from),
         data: entry(info, "DataContainer").and_then(path),
         groups: groups.into_iter().filter_map(path).collect(),
     }
@@ -833,12 +843,33 @@ fn with_us_keys(modes: &[String]) -> String {
     format!("(\"{}\")", list.join("\",\""))
 }
 
+/// CoreSimulator, and with it `simctl`, writes a grant of the photos the way iOS did before an app could have only some of
+/// them. An app that asks then gets the prompt for "additional access" all the same, so this writes what its answer does.
+fn grant_all_photos(database: &Path, bundle_id: &str, call: &Call) -> Outcome<()> {
+    let failed = |why: &str| DriverFailure::engine(format!("could not grant all photos: {why}"));
+    // `sqlite3` makes a database that is not there.
+    if !(database.is_absolute() && database.is_file()) {
+        return Err(failed(&format!("the simulator keeps no permissions at \"{}\"", database.display())));
+    }
+    let client = bundle_id.replace('\'', "''");
+    let granted = format!("service = '{PHOTOS}' AND client = '{client}' AND client_type = 0 AND auth_value = 2");
+    let sql =
+        format!("UPDATE access SET auth_version = 2 WHERE {granted} AND auth_version < 2; SELECT count(*) FROM access WHERE {granted} AND auth_version >= 2;");
+    // The simulator has the database open as well. The user's own `.sqliterc` can change how the count is written.
+    let sqlite = run(std::process::Command::new("/usr/bin/sqlite3").args(["-init", "/dev/null", "-cmd", ".timeout 2000", "--"]).arg(database).arg(sql), call)?;
+    match sqlite.text().trim().parse::<u64>() {
+        _ if !sqlite.ok => Err(failed(&sqlite.complaint())),
+        Ok(rows) if rows >= 1 => Ok(()),
+        _ => Err(failed("the simulator did not write the grant down")),
+    }
+}
+
 /// The names CoreSimulator knows a permission by. `simctl`'s short ones are refused.
 pub fn privacy_services(permission: Permission) -> Outcome<&'static [&'static str]> {
     const ALL: [&str; 11] = [
         "kTCCServiceCamera",
         "kTCCServiceMicrophone",
-        "kTCCServicePhotos",
+        PHOTOS,
         "kTCCServicePhotosAdd",
         "kTCCServiceAddressBook",
         "kTCCServiceCalendar",
@@ -853,7 +884,7 @@ pub fn privacy_services(permission: Permission) -> Outcome<&'static [&'static st
         Permission::All => &ALL,
         Permission::Camera => &["kTCCServiceCamera"],
         Permission::Microphone => &["kTCCServiceMicrophone"],
-        Permission::Photos => &["kTCCServicePhotos", "kTCCServicePhotosAdd"],
+        Permission::Photos => &[PHOTOS, "kTCCServicePhotosAdd"],
         Permission::Contacts => &["kTCCServiceAddressBook"],
         Permission::Calendar => &["kTCCServiceCalendar"],
         Permission::Reminders => &["kTCCServiceReminders"],
@@ -944,6 +975,28 @@ pub fn bundle_info(bundle: &Path) -> Option<BundleInfo> {
     })
 }
 
+/// Whether an `.app` claims the scheme of a link, so that opening the link starts it. A web link opens in the browser, even
+/// when the app lists its scheme.
+pub fn claims_link(bundle: &Path, url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else { return false };
+    if ["", "http", "https"].iter().any(|other| scheme.eq_ignore_ascii_case(other)) {
+        return false;
+    }
+    guarded(|| {
+        let info = read_plist(&bundle.join("Info.plist"))?;
+        let types = entry(as_dict(&info)?, "CFBundleURLTypes")?;
+        let claimed = types.downcast_ref::<NSArray>()?.iter().any(|kind| {
+            let schemes = as_dict(&kind).and_then(|kind| entry(kind, "CFBundleURLSchemes"));
+            let schemes = schemes.as_deref().and_then(|schemes| schemes.downcast_ref::<NSArray>());
+            schemes.is_some_and(|schemes| {
+                schemes.iter().any(|claimed| claimed.downcast_ref::<NSString>().is_some_and(|claimed| claimed.to_string().eq_ignore_ascii_case(scheme)))
+            })
+        });
+        Some(claimed)
+    })
+    .unwrap_or(false)
+}
+
 /// The file a process runs. A simulator's processes are this Mac's own.
 fn path_of_process(pid: i32) -> Option<PathBuf> {
     let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
@@ -981,6 +1034,20 @@ pub fn ends_within(pid: i32, limit: Duration, call: &Call) -> Outcome<bool> {
 mod tests {
     use super::*;
     use crate::call::CancelToken;
+
+    #[test]
+    fn an_app_claims_the_schemes_of_all_its_url_types_in_any_case() {
+        let bundle = std::env::temp_dir().join(format!("e2e-claims-{}.app", std::process::id()));
+        std::fs::create_dir_all(&bundle).expect("a bundle");
+        let info = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleURLTypes</key><array>
+            <dict><key>CFBundleURLName</key><string>no schemes</string></dict>
+            <dict><key>CFBundleURLSchemes</key><array><string>shop</string><string>Shop-Beta</string><string>https</string><string></string></array></dict></array></dict></plist>"#;
+        std::fs::write(bundle.join("Info.plist"), info).expect("its Info.plist");
+        let claimed = ["shop://orders/42", "SHOP://", "shop-beta://x", "shops://x", "https://shop.example", "HTTPS://shop.example", "://x", "shop"]
+            .map(|url| claims_link(&bundle, url));
+        std::fs::remove_dir_all(&bundle).expect("no bundle left");
+        assert_eq!(claimed, [true, true, true, false, false, false, false, false]);
+    }
 
     #[test]
     fn a_process_that_ends_a_moment_later_is_waited_for_and_one_that_stays_is_not() {
@@ -1083,6 +1150,30 @@ mod tests {
         let refused = privacy_services(Notifications).expect_err("a simulator refuses it");
         assert_eq!(refused.code, DriverErrorCode::UnsupportedCapability);
         assert!(refused.hint.is_some_and(|hint| hint.contains("alert")));
+    }
+
+    /// Rows of an iPhone 17 Pro on iOS 26.5. An app whose row stays at version 1 gets a prompt in spite of the grant.
+    #[test]
+    fn a_grant_of_the_photos_is_of_all_of_them_and_for_one_app() {
+        let call = Call::new("setPermission", Duration::from_secs(30), Default::default());
+        let database = std::env::temp_dir().join(format!("e2e-tcc-{}-{}.db", std::process::id(), uptime_ns()));
+        let grant = |database: &Path, bundle_id: &str| grant_all_photos(database, bundle_id, &call).map_err(|failure| failure.message);
+        assert!(grant(&database, "app.shop").is_err_and(|message| message.contains("keeps no permissions")));
+        assert!(!database.exists(), "it was made");
+        assert!(grant(Path::new("Cargo.toml"), "app.shop").is_err(), "a path that depends on where this runs");
+
+        let query =
+            |sql: &str| run(std::process::Command::new("/usr/bin/sqlite3").args(["-init", "/dev/null"]).arg(&database).arg(sql), &call).expect("sqlite").text();
+        query(
+            "CREATE TABLE access (service TEXT, client TEXT, client_type INTEGER, auth_value INTEGER, auth_version INTEGER);
+             INSERT INTO access VALUES ('kTCCServicePhotos', 'app.shop', 0, 2, 1), ('kTCCServicePhotosAdd', 'app.shop', 0, 2, 1),
+                 ('kTCCServicePhotos', 'app.o''x', 0, 2, 1), ('kTCCServicePhotos', 'app.denied', 0, 0, 1);",
+        );
+        let grants = ["app.shop", "app.shop", "app.o'x", "app.denied", "app.missing"].map(|bundle_id| grant(&database, bundle_id).is_ok());
+        let changed = query("SELECT service, client FROM access WHERE auth_version = 2 ORDER BY client DESC");
+        std::fs::remove_file(&database).expect("the database");
+        assert_eq!(grants, [true, true, true, false, false]);
+        assert_eq!(changed.trim(), "kTCCServicePhotos|app.shop\nkTCCServicePhotos|app.o'x");
     }
 
     #[test]

@@ -45,16 +45,7 @@ backend?: DeviceBackend,
 /**
  * Android only; `dp` when omitted.
  */
-coordinates?: AndroidCoordinates,
-/**
- * The ADB server that reaches an Android device. Omitted, it is the one `adb` itself would use, which is started when
- * it does not run yet.
- */
-adbHost?: string,
-/**
- * 5037 when omitted.
- */
-adbPort?: number, };
+coordinates?: AndroidCoordinates, };
 
 export type SessionInfo = { sessionId: string, device: DeviceInfo, backend: DeviceBackend, unit: CoordinateUnit,
 /**
@@ -126,7 +117,11 @@ rect: Rect, enabled: boolean, selected: boolean,
 /**
  * Absent on a control that cannot be checked.
  */
-checked?: Checked, focused: boolean,
+checked?: Checked,
+/**
+ * Whether what the control opens is open. Absent on one that opens nothing, or does not say.
+ */
+expanded?: boolean, focused: boolean,
 /**
  * A password field: its `value` is never read.
  */
@@ -140,6 +135,10 @@ editable?: boolean,
  */
 hintShowing: boolean, heading: boolean, scrollable: boolean,
 /**
+ * A descendant outside this scroller's frame passed UIKit's hit test with a visible point on screen.
+ */
+overflows?: boolean,
+/**
  * Content a vertical scroller holds above what it shows.
  */
 hiddenAbove: boolean,
@@ -151,6 +150,10 @@ hiddenBelow: boolean,
  * A tap at the node's center reaches it: on screen, enabled, and with nothing in front.
  */
 hittable: boolean,
+/**
+ * Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
+ */
+touchable?: boolean,
 /**
  * The system says the user cannot see the node.
  */
@@ -166,13 +169,17 @@ viewId?: number, windowId?: string, windowTitle?: string,
 /**
  * The app that owns the node, when it is not the snapshot's: a system bar, an alert, the keyboard.
  */
-bundleId?: string, appName?: string,
+bundleId?: string,
 /**
  * Part of the software keyboard, its suggestion bar included.
  */
 onKeyboard: boolean, };
 
-export type RawSnapshot = { nodes: Array<RawNode>, viewport: ViewportSize,
+export type RawSnapshot = { nodes: Array<RawNode>,
+/**
+ * Where the secure fields are that `nodes` leaves out as hidden. A screenshot can still show one, so it is masked there.
+ */
+hiddenSecure?: Array<Rect>, viewport: ViewportSize,
 /**
  * Screenshot pixels per unit of `rect`.
  */
@@ -188,7 +195,8 @@ export type AppOpenParams = {
  */
 bundleId?: string,
 /**
- * A link to open in the app.
+ * A link to open in the app. It is what starts one that does not run, unless iOS would open the link elsewhere or the app
+ * needs arguments, which a link cannot carry there.
  */
 url?: string,
 /**
@@ -230,19 +238,13 @@ export type SnapshotParams = {
 /**
  * Leaves out nodes that only hold text or layout.
  */
-interactiveOnly: boolean, maxDepth?: number,
+interactiveOnly: boolean,
 /**
- * Children read per node. A node with more marks the snapshot `truncated`.
+ * Whether a screenshot goes with it, which needs `hidden_secure`. An iOS simulator is read a second time for that.
  */
-maxChildren?: number, };
+forScreenshot?: boolean, };
 
-export type ImageFormat = "png" | "jpeg";
-
-export type ScreenshotParams = { format: ImageFormat,
-/**
- * JPEG quality from 1 to 100.
- */
-quality?: number,
+export type ScreenshotParams = {
 /**
  * Shows a fixed time and full signal while the screen is captured, so two captures compare.
  */
@@ -256,17 +258,21 @@ export type NodeTarget = { role: string, identifier?: string, label?: string, re
 /**
  * A password field that a text is for. One that shows what is in it is another field.
  */
-secure?: boolean, };
+secure?: boolean,
+/**
+ * The app the element is in. One that looks the same in another app is another element.
+ */
+bundleId?: string,
+/**
+ * The texts shown inside an element that nothing of its own tells from others. One that shows others is another element.
+ */
+content?: Array<string>, };
 
 export type NodeTargetParent = { role: string, identifier?: string, label?: string, };
 
 export type TapParams = { point: Point, target?: NodeTarget, };
 
-export type MultiTapParams = { point: Point, count: number,
-/**
- * Between one tap and the next. Omitted, the taps are close enough to count as a double tap.
- */
-intervalMs?: number, target?: NodeTarget, };
+export type MultiTapParams = { point: Point, count: number, target?: NodeTarget, };
 
 export type LongPressParams = { point: Point, durationMs: number, target?: NodeTarget, };
 
@@ -395,7 +401,11 @@ export type DoctorCheck = { name: string, status: DoctorStatus, detail: string,
 /**
  * What to do about it.
  */
-hint?: string, };
+hint?: string,
+/**
+ * It is about the device that was asked for, and not about this machine.
+ */
+onDevice?: boolean, };
 
 export type DoctorReport = {
 /**
@@ -403,7 +413,7 @@ export type DoctorReport = {
  */
 ok: boolean, checks: Array<DoctorCheck>, };
 
-export type DriverErrorCode = "INVALID_CONFIG" | "INVALID_ARGUMENT" | "APP_NOT_OPEN" | "APP_NOT_INSTALLED" | "ELEMENT_NOT_FOUND" | "ELEMENT_NOT_ACTIONABLE" | "UNSUPPORTED_CAPABILITY" | "DEVICE_BUSY" | "ENGINE_FAILURE" | "TIMEOUT" | "CANCELLED";
+export type DriverErrorCode = "INVALID_CONFIG" | "INVALID_ARGUMENT" | "APP_NOT_OPEN" | "APP_CRASHED" | "APP_NOT_INSTALLED" | "ELEMENT_NOT_FOUND" | "ELEMENT_NOT_ACTIONABLE" | "UNSUPPORTED_CAPABILITY" | "DEVICE_BUSY" | "ENGINE_FAILURE" | "TIMEOUT" | "CANCELLED";
 
 export type DriverFailure = { code: DriverErrorCode, message: string,
 /**

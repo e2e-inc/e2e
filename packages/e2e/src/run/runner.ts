@@ -36,7 +36,7 @@ import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { resultId, timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { cancelledError, withAbort, withinCleanupBudget, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { ExploreProgress } from '../explore/progress.ts';
-import { statusOf, buildReport, projectSource, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter, type ReportSystemLoad } from '../report/build.ts';
+import { statusOf, buildReport, projectSource, reportResults, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter, type ReportSystemLoad } from '../report/build.ts';
 import { agentStepTable } from '../report/debug-steps.ts';
 import { writeTracePages, type TracePages } from '../report/traces.ts';
 import { builtinReporter, preloadBuiltinReportersIfNeeded } from '../report/builtin.ts';
@@ -380,7 +380,7 @@ export interface ListedPair {
   readonly title: string;
   readonly titlePath: readonly string[];
   readonly kind: 'test' | 'setup';
-  /** The tags the test declares; `[]` when none. */
+  /** Declared tags with registered secrets masked, or `[]` when none. */
   readonly tags: readonly string[];
   /** The declaration, project-relative. `undefined` when the test recorded none. */
   readonly source: { readonly file: string; readonly line: number; readonly column: number } | undefined;
@@ -415,17 +415,13 @@ export async function list(options: ListOptions = {}): Promise<ListResult> {
   return listSelection(options, () => undefined);
 }
 
-export async function listSelection(options: ListOptions, notice: (message: string) => void, processOutput?: RunnerOutput): Promise<ListResult> {
+export async function listSelection(options: ListOptions, notice: (message: string) => void): Promise<ListResult> {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
   registerProviderKeys(env);
   const runOptions = toSelectionRunOptions(options);
-  const loadConfig = async (): Promise<ResolvedRunConfig> => {
-    const cli = runOptions.output === undefined ? {} : { output: runOptions.output };
-    const loaded = await loadRunConfig(runOptions, cwd, { env, cli, outputMode: 'inspect' });
-    return loaded;
-  };
-  const config = await (processOutput === undefined ? loadConfig() : processOutput.withholdDuring(loadConfig));
+  const cli = runOptions.output === undefined ? {} : { output: runOptions.output };
+  const config = await loadRunConfig(runOptions, cwd, { env, cli, outputMode: 'inspect' });
   const collection = await collect(config, runOptions.files, undefined, runOptions.selection);
   const inputs = await selectionInputs(runOptions, config);
   const first = select(collection, config, inputs.filters, runOptions.passWithNoTests !== undefined ? { passWithNoTests: runOptions.passWithNoTests } : {});
@@ -469,6 +465,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const runErrors: RunError[] = [];
   const results: ResultRecord[] = [];
   const serialGroups: SerialGroupRecord[] = [];
+  const unsettledGroups = new Map<string, { readonly group: SerialGroupRecord; readonly results: ResultRecord[] }>();
   let services: RunServices = NO_SERVICES;
   let sessionStore: SessionStore | undefined;
   const engines = new EngineResources();
@@ -506,7 +503,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     return config;
   };
   const loaded = await debug
-    .time('config.load', () => (processOutput === undefined ? loadConfig() : processOutput.withholdDuring(loadConfig)))
+    .time('config.load', () => processOutput?.whileLoadingConfig(loadConfig) ?? loadConfig())
     .then(
       (config) => ({ config, error: undefined }),
       (cause: unknown) => ({ config: undefined, error: classifyError(cause) }),
@@ -549,6 +546,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
   const recordResult = (result: ResultRecord): void => {
     results.push(result);
+    writeEarlyTrace(result);
     pauses.testEnded({ testId: result.test.id, agent: result.agent, repeat: result.repeat, target: result.target.name });
     emit({ type: 'test-finished', result: toEventResult(result) });
   };
@@ -687,13 +685,52 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
   };
 
+  const tracePageOptions = (config: ResolvedRunConfig) => ({
+    projectRoot: config.projectRoot,
+    resultsRoot: outputLayout(config.output).results,
+    cacheDir: config.cache.store === undefined ? config.cache.dir : undefined,
+  });
+
+  let earlyTraces: Promise<void> = Promise.resolve();
+  let earlyTraceFailed = false;
+  const settledWith = (result: ResultRecord): { results: ResultRecord[]; serialGroups: SerialGroupRecord[] } | undefined => {
+    const unsettled = result.serialGroupId === undefined ? undefined : unsettledGroups.get(result.serialGroupId);
+    if (unsettled === undefined) return { results: [result], serialGroups: [] };
+    unsettled.results.push(result);
+    if (unsettled.results.length < unsettled.group.memberTestIds.length) return undefined;
+    unsettledGroups.delete(unsettled.group.id);
+    return { results: unsettled.results, serialGroups: [unsettled.group] };
+  };
+
+  const writeEarlyTrace = (result: ResultRecord): void => {
+    const config = testsStarted ? loaded.config : undefined;
+    if (config === undefined) return;
+    const finished = settledWith(result);
+    if (finished === undefined) return;
+    const traced = tracedResultIds(finished.results, finished.serialGroups);
+    if (traced.size === 0) return;
+    earlyTraces = earlyTraces
+      .then(() =>
+        writeTracePages(
+          { run: { id: runId, runner: runnerInfo(), explore: options.tests?.explore?.snapshot(), ...reportResults({ config, ...finished }) } },
+          traced,
+          { ...tracePageOptions(config), running: true },
+        ),
+      )
+      .then(
+        () => undefined,
+        (cause: unknown) => {
+          if (earlyTraceFailed) return;
+          earlyTraceFailed = true;
+          notice({ source: { kind: 'run' }, level: 'warning', message: `a trace page could not be written while the run was going: ${errorMessage(cause)}` });
+        },
+      );
+  };
+
   const writeTraces = async (config: ResolvedRunConfig, document: Report1Document): Promise<TracePages> => {
+    await earlyTraces;
     try {
-      return await writeTracePages(document, tracedResultIds(results, serialGroups), {
-        projectRoot: config.projectRoot,
-        resultsRoot: outputLayout(config.output).results,
-        cacheDir: config.cache.store === undefined ? config.cache.dir : undefined,
-      });
+      return await writeTracePages(document, tracedResultIds(results, serialGroups), tracePageOptions(config));
     } catch (cause) {
       process.stderr.write(`e2e: the trace pages could not be written: ${errorMessage(cause)}\n`);
       return new Map();
@@ -1107,6 +1144,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           onResult: recordResult,
           onSerialGroup: (group) => {
             serialGroups.push(group);
+            unsettledGroups.set(group.id, { group, results: [] });
             emit({ type: 'serial-group', group });
           },
           onRunError: recordRunError,
@@ -1419,8 +1457,8 @@ function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readon
 
 function redactStaticSecrets(secrets: ResolvedRunConfig['allSecrets'] | undefined): (text: string) => string {
   if (secrets === undefined) return (text: unknown) => redactProviderKeys(String(text));
-  const { redactFragments } = staticOutputLedger(secrets);
-  return (text: unknown) => redactFragments(String(text));
+  const { redact } = staticOutputLedger(secrets);
+  return (text: unknown) => redact(String(text));
 }
 
 function collectedTests(projectRoot: string, selection: Selection): CollectedTestInfo[] {

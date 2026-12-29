@@ -28,11 +28,11 @@ export interface ArtifactRecord {
   /** The context that produced the artifact when it is not the test's own: one the test made with `launch()`. */
   actor?: string;
   /**
-   * How much of the file the runner masked, as in report-1. A screenshot is
-   * `complete`. A video is always `incomplete`, even with field masking,
-   * because other visible content can still contain secrets. A download is
-   * `incomplete` unless the runner checked its text against the session's
-   * secret values. report-1 also admits an
+   * Mirrors report-1: how much of the file the runner rewrote. A screenshot
+   * and a video are `incomplete`, since they show whatever the screen
+   * showed, even with video field masking; a download is `incomplete` too, bytes the app served and the runner did not rewrite,
+   * unless the file is text the session's ledger was run over, which makes
+   * it `complete`. report-1 also admits an
    * `incomplete` artifact without a `path`: a video a hosted service keeps,
    * recorded by `url`, or an artifact whose file never appeared or could not
    * be read, which stays `incomplete` without `path`, `size`, or `sha256`.
@@ -85,7 +85,7 @@ export interface TestIdentity {
   readonly titlePath: readonly string[];
   readonly declarationIndex: number;
   readonly sessions: readonly string[];
-  /** The tags the test declares, outermost describe first, each once; what `--tag` selects on. */
+  /** The tags with registered secrets masked, outermost describe first, each once. */
   readonly tags: readonly string[];
   readonly source: SourceLocation | undefined;
   /** Normalized project-root-relative file path with `/` separators. */
@@ -140,7 +140,7 @@ interface SkipDetail {
 /**
  * What the runner saw the moment an attempt's failure landed, captured while
  * the session was still open: where the app was, the screen as the model
- * would read it (a `log` artifact), a masked screenshot when pixels were
+ * would read it (a `log` artifact), a screenshot when pixels were
  * allowed, and for a locator that matched nothing, the nodes on screen
  * closest to what it asked for. Best-effort: any field may be absent.
  */
@@ -152,7 +152,7 @@ export interface FailureEvidence {
   nodes?: number;
   /** The `log` artifact holding the redacted screen at failure, its listing alone, by id. */
   screen?: string;
-  /** The masked `screenshot` artifact taken at failure, by id. */
+  /** The `screenshot` artifact taken at failure, by id. */
   screenshot?: string;
   /** Screen lines of the nodes closest to what a failed locator asked for. */
   candidates?: string[];
@@ -338,11 +338,13 @@ export function failureBeforeSkip(
   const runs =
     result.serialGroupId === undefined
       ? result.attempts
-      : (groupOf(result.serialGroupId)?.attempts ?? []).flatMap((attempt) =>
-          attempt.members
-            .filter((member) => member.testId === result.test.id)
-            .map((member) => ({ ...member, artifacts: attempt.artifacts })),
-        );
+      : (groupOf(result.serialGroupId)?.attempts ?? [])
+          .filter((attempt) => !attempt.cutRetry)
+          .flatMap((attempt) =>
+            attempt.members
+              .filter((member) => member.testId === result.test.id)
+              .map((member) => ({ ...member, artifacts: attempt.artifacts })),
+          );
   for (const run of runs.toReversed()) {
     const error = run.error ?? run.secondaryErrors.find((secondary) => secondary.phase !== 'cleanup');
     if (error !== undefined) return { error, failure: run.failure, artifacts: run.artifacts };

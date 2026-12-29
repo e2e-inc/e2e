@@ -1,11 +1,11 @@
 import { statSync } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { BROWSER_TITLES } from '../browser-connection.ts';
 import { scrollTimeout } from '../scroll-to.ts';
 import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
-import { CLOSED_SHADOW_ROOTS_KEY } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, nextFrame, reportChecked, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
 import {
   CallBudget,
   EngineError,
@@ -23,6 +23,7 @@ import {
   type EngineTypeOptions,
   type KeyModifier,
   type LocatorAction,
+  type LocatorExpression,
   type NodeRef,
   type PointerAction,
   type ScrollDirection,
@@ -34,7 +35,6 @@ import type { Session } from '@e2e-dev/dom/cdp';
 import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale, translateCdpError } from './errors.ts';
-import { nextFrame, reportChecked, type NodeOps, type PressVerdict } from './in-page/node-ops.ts';
 import { locate } from './locate.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import { newObjectGroup, WORLD_NAME, type CdpPage } from './page.ts';
@@ -505,6 +505,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
     }
   }
   const unchanged = (detail = ''): EngineError => notActionable(`${verb} clicked the control but its checked state did not change${detail}`);
+  const earlier = await matchesBefore(step);
   const watch = toggle.native ? await watchChecked(control) : undefined;
   const tabClosed = (): boolean => page.isClosed() && !page.connection.isClosed();
   const closedFailure = (): EngineError => watch?.reported() === undefined
@@ -539,7 +540,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
           if (!isStaleProtocolError(cause) && !isDetached(cause)) throw cause;
           if (!firstRead) throw unchanged(' before the control was replaced');
           if (watch?.reported() === want) return true;
-          const replacement = await replacementOf(step);
+          const replacement = await replacementOf(step, earlier);
           if (replacement === undefined) return true;
           current = replacement;
           first = true;
@@ -558,7 +559,54 @@ async function noticeTabClosed({ page, frameId }: Step, cause: unknown): Promise
   await page.session.send('Runtime.evaluate', { expression: '0', returnByValue: true }).catch(() => undefined);
 }
 
-async function replacementOf(step: Step): Promise<Step | undefined> {
+function withoutIndexes(expression: LocatorExpression): LocatorExpression {
+  switch (expression.kind) {
+    case 'index':
+      return withoutIndexes(expression.source);
+    case 'query': {
+      const scope = expression.scope === undefined ? undefined : withoutIndexes(expression.scope);
+      return scope === undefined || scope === expression.scope ? expression : { ...expression, scope };
+    }
+    case 'filter': {
+      const source = withoutIndexes(expression.source);
+      return source === expression.source ? expression : { ...expression, source };
+    }
+    case 'custom': {
+      const source = expression.source === undefined ? undefined : withoutIndexes(expression.source);
+      const scope = expression.scope === undefined ? undefined : withoutIndexes(expression.scope);
+      return source === expression.source && scope === expression.scope ? expression : { ...expression, ...(source === undefined ? {} : { source }), ...(scope === undefined ? {} : { scope }) };
+    }
+    case 'union': {
+      const left = withoutIndexes(expression.left);
+      const right = withoutIndexes(expression.right);
+      return left === expression.left && right === expression.right ? expression : { ...expression, left, right };
+    }
+  }
+}
+
+const homeKey = ({ frameId, registryId }: Pick<RefHome, 'frameId' | 'registryId'>): string => `${frameId}\n${registryId}`;
+
+async function matchesBefore(step: Step): Promise<ReadonlySet<string> | undefined> {
+  const { unique } = step.home;
+  if (unique === undefined) return undefined;
+  const broad = withoutIndexes(unique.expression);
+  if (broad === unique.expression) return undefined;
+  try {
+    const { homes = [] } = await locate(step.page, broad, {
+      registry: step.registry,
+      settings: unique.settings,
+      deadline: Date.now() + Math.max(1, step.deadline.remaining()),
+      signal: step.call.signal,
+      store: false,
+    });
+    return new Set(homes.flatMap((home) => (home === undefined ? [] : [homeKey(home)])));
+  } catch (cause) {
+    if (cause instanceof EngineError) return undefined;
+    throw cause;
+  }
+}
+
+async function replacementOf(step: Step, earlier: ReadonlySet<string> | undefined): Promise<Step | undefined> {
   if (step.home.unique === undefined) return undefined;
   let match: Pick<RefHome, 'frameId' | 'registryId'>;
   try {
@@ -566,6 +614,12 @@ async function replacementOf(step: Step): Promise<Step | undefined> {
   } catch (cause) {
     if (cause instanceof EngineError && (cause.code === 'NODE_STALE' || cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) return undefined;
     throw cause;
+  }
+  if (earlier?.has(homeKey(match)) === true && homeKey(match) !== homeKey(step)) {
+    return followLabel(step).catch((cause: unknown) => {
+      if (isStaleProtocolError(cause) || isDetached(cause)) return undefined;
+      throw cause;
+    });
   }
   const replacement = { ...step, frameId: match.frameId, registryId: match.registryId };
   return followLabel(replacement).catch((cause: unknown) => {
@@ -633,7 +687,7 @@ async function collectDirectoryFiles(rootDir: string): Promise<{ readonly file: 
       const full = path.join(dir, entry.name);
       const rel = `${prefix}/${entry.name}`;
       if (entry.isDirectory()) await walk(full, rel);
-      else if (entry.isFile() || (entry.isSymbolicLink() && (await stat(full)).isFile())) out.push({ file: full, relativePath: rel });
+      else if (entry.isFile() || (entry.isSymbolicLink() && (await stat(full).catch(() => undefined))?.isFile())) out.push({ file: full, relativePath: rel });
     }
   };
   await walk(rootDir, rootName);
@@ -646,7 +700,7 @@ async function readForRemote({ remote, page: { browser } }: Step, upload: Upload
     : upload.paths.map((file) => ({ file }));
   let bytes = 0;
   const carried: FilePayload[] = [];
-  const tooLarge = (): TestError => new TestError('INVALID_ARGUMENT', `setInputFiles: the files are larger than the ${MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024)} MB one upload carries to ${remote ? 'a browser on another machine' : `${BROWSER_TITLES[browser]} in a folder`}`);
+  const tooLarge = (): TestError => new TestError('INVALID_ARGUMENT', `setInputFiles: the files are larger than the ${MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024)} MB one upload carries to ${remote ? 'a browser on another machine' : `${BROWSER_TITLES[browser]} in a folder or through a symlink`}`);
   for (const { file, relativePath } of entries) {
     let info: Awaited<ReturnType<typeof stat>>;
     let content: Buffer;
@@ -671,9 +725,17 @@ async function readForRemote({ remote, page: { browser } }: Step, upload: Upload
   return { ...upload, carried };
 }
 
+async function anySymlink(paths: readonly string[]): Promise<boolean> {
+  for (const file of paths) {
+    if ((await lstat(file).catch(() => undefined))?.isSymbolicLink() === true) return true;
+  }
+  return false;
+}
+
 async function carryPaths(step: Step, upload: Upload & { readonly kind: 'paths' }): Promise<Upload> {
   if (step.remote || (upload.directory && step.page.browser !== 'chromium')) return readForRemote(step, upload);
-  if (step.stageUpload === undefined || upload.paths.length === 0) return upload;
+  if (upload.paths.length === 0) return upload;
+  if (step.stageUpload === undefined) return step.page.browser !== 'chromium' && (await anySymlink(upload.paths)) ? readForRemote(step, upload) : upload;
   try {
     return { ...upload, paths: await step.stageUpload(upload.paths) };
   } catch (cause) {
@@ -696,7 +758,10 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
   if (state === 'chooser') {
     return step.page.withFileChooser(
       () => primaryTap(step),
-      ({ frameId, backendNodeId }) => withHandle(step, (objectId) => attach(step.budget, { page: step.page, frameId, objectId }, upload, false), { frameId, backendNodeId: backendNodeId ?? -1 }),
+      ({ frameId, backendNodeId }) => {
+        if (backendNodeId === undefined) throw notActionable('upload clicked the control but the file chooser it opened belongs to no file input in the page');
+        return withHandle(step, (objectId) => attach(step.budget, { page: step.page, frameId, objectId }, upload, false), { frameId, backendNodeId });
+      },
       Math.max(1, step.deadline.remaining()),
       step.call.signal,
     );
@@ -1038,7 +1103,7 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
         budget.withdraw();
       }
       if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${missed}`);
-      at = await actionableTarget(step, true, { followFrame: true });
+      at = await actionableTarget(step, true, { followFrame: true, missed });
       if (skip !== undefined && (await skip())) return;
     }
   };
@@ -1449,11 +1514,8 @@ async function touchDrag(
     const to = target === undefined ? route.to : await target();
     const at = (index: number): ViewportPoint => whole({ x: from.x + ((to.x - from.x) * index) / steps, y: from.y + ((to.y - from.y) * index) / steps });
     if (durationMs === undefined) {
-      const moves = Array.from({ length: steps - 1 }, (_, index) => at(index + 1));
-      const last = moves.pop();
-      await Promise.all(moves.map((point) => move(point)));
+      await Promise.all(Array.from({ length: steps - 1 }, (_, index) => move(at(index + 1))));
       await holdFinger(budget, TOUCH_REST_MS);
-      if (last !== undefined) await move(last);
       await move(to);
       return;
     }
@@ -1478,14 +1540,17 @@ async function touchDragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void
   const { page, registry } = step;
   const otherHome = registry.lookup(action.target);
   const from = await actionableTarget(step, false);
-  const { found: to } = await dropTarget(step, otherHome, false);
-  const again = await actionableTarget(step, false, { scroll: false });
-  if (again.point.x !== from.point.x || again.point.y !== from.point.y) throw stale('the dragTo source moved while its target was waited on');
-  await touchDrag(page, step.budget, { from: from.point, to: to.point }, {
+  let to = from.point;
+  if (await dropTargetShown(step, otherHome)) {
+    ({ found: { point: to } } = await dropTarget(step, otherHome, false));
+    const again = await actionableTarget(step, false, { scroll: false });
+    if (again.point.x !== from.point.x || again.point.y !== from.point.y) throw stale('the dragTo source moved while its target was waited on');
+  }
+  await touchDrag(page, step.budget, { from: from.point, to }, {
     holdMs: DRAG_HOLD_MS,
     frameId: step.frameId,
     target: () => dropTarget(step, otherHome, false).then(({ found }) => found.point, (cause: unknown) => {
-      if (page.isClosed()) return to.point;
+      if (page.isClosed()) return to;
       throw cause;
     }),
   });
@@ -1602,23 +1667,24 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
       }
       const { shown, box } = area;
       const corner = async (x: number, y: number): Promise<ViewportPoint> => (await toPage(page, step.frameId, { x, y })).point;
-      const corners = await beforeDeadline(step, Promise.all([corner(shown.x, shown.y), corner(shown.x + shown.width, shown.y + shown.height)]));
+      const corners = await beforeDeadline(step, Promise.all([corner(shown.x, shown.y), corner(shown.x + shown.width, shown.y), corner(shown.x + shown.width, shown.y + shown.height)]));
       if (corners === ENDED) return false;
-      const [topLeft, bottomRight] = corners;
-      const scale = { x: (bottomRight.x - topLeft.x) / shown.width, y: (bottomRight.y - topLeft.y) / shown.height };
-      if (Math.abs(scale.x) < 1e-6 || Math.abs(scale.y) < 1e-6) {
+      const [topLeft, topRight, bottomRight] = corners;
+      const across = { x: (topRight.x - topLeft.x) / shown.width, y: (topRight.y - topLeft.y) / shown.width };
+      const down = { x: (bottomRight.x - topRight.x) / shown.height, y: (bottomRight.y - topRight.y) / shown.height };
+      const det = across.x * down.y - across.y * down.x;
+      const along = vertical ? across.x : down.y;
+      const gain = Math.abs(det) < 1e-6 ? 0 : along / det;
+      if (Math.abs(gain) < 1e-6) {
         reason = 'there is not enough visible room in the element for a touch swipe';
         return false;
       }
-      const inPage = {
-        x: Math.min(topLeft.x, bottomRight.x),
-        y: Math.min(topLeft.y, bottomRight.y),
-        width: Math.abs(bottomRight.x - topLeft.x),
-        height: Math.abs(bottomRight.y - topLeft.y),
-      };
+      const width = Math.abs(det) / Math.max(Math.abs(down.y) / shown.width, Math.abs(across.y) / shown.height);
+      const height = Math.abs(det) / Math.max(Math.abs(down.x) / shown.width, Math.abs(across.x) / shown.height);
+      const inPage = { x: (topLeft.x + bottomRight.x - width) / 2, y: (topLeft.y + bottomRight.y - height) / 2, width, height };
       const viewport = await page.viewportSize();
       const drags = Math.ceil(action.distance / MAX_DRAG_SHARE);
-      const total = (vertical ? box.height * Math.abs(scale.y) : box.width * Math.abs(scale.x)) * action.distance;
+      const total = ((vertical ? box.height : box.width) * action.distance) / Math.abs(gain);
       const planned = touchSwipePath(inPage, total / drags, action.direction, viewport, zoom);
       const found = planned === undefined ? undefined : touchSwipeDrags(planned, inPage, total, drags, action.direction, viewport, zoom);
       if (found === undefined) {
@@ -1626,7 +1692,8 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
         return false;
       }
       const { from } = found.route;
-      const local = { x: shown.x + (from.x - topLeft.x) / scale.x, y: shown.y + (from.y - topLeft.y) / scale.y };
+      const offset = { x: from.x - topLeft.x, y: from.y - topLeft.y };
+      const local = { x: shown.x + (offset.x * down.y - offset.y * down.x) / det, y: shown.y + (across.x * offset.y - across.y * offset.x) / det };
       const hit = await op(step, 'hitTest', local.x, local.y);
       if (!hit.ok) {
         covered = true;
