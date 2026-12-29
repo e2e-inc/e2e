@@ -55,6 +55,7 @@ export class PageTarget implements InputTarget {
   readonly touchscreen: Touchscreen;
   readonly held: HeldInput;
   private address: string;
+  private guest = false;
   private closed = false;
   private staysOpen: (() => Promise<boolean>) | undefined;
   private rendererCrashed = false;
@@ -101,6 +102,14 @@ export class PageTarget implements InputTarget {
 
   async takeKeyboard(check: () => void): Promise<void> {
     await this.keyboardFocus?.(check);
+  }
+
+  typed(type: string): void {
+    this.guest = type === 'webview';
+  }
+
+  isGuest(): boolean {
+    return this.guest;
   }
 
   isClosed(): boolean {
@@ -348,6 +357,7 @@ export class PageTarget implements InputTarget {
   async reload(
     budget: { readonly send: <T>(input: () => Promise<T>) => Promise<T>; readonly withdraw: () => void; readonly waits: Deadline },
     signal?: AbortSignal,
+    send: () => Promise<unknown> = () => this.session.send('Page.reload'),
   ): Promise<void> {
     let before = this.documents;
     const stopRetry = new AbortController();
@@ -367,7 +377,7 @@ export class PageTarget implements InputTarget {
     try {
       const sendReload = (): Promise<unknown> => {
         before = this.documents;
-        return this.session.send('Page.reload');
+        return send();
       };
       const reload = retryWhileCommitting(() => budget.send(sendReload), budget.waits, stopRetry.signal, () => budget.withdraw());
       reload.catch(() => undefined);
