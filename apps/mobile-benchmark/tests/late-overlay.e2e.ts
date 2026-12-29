@@ -2,12 +2,18 @@ import { attempt, expect, flakyGap, knownGap, openScenario, outcome, QUICK, test
 
 const REFUSAL = { timeout: 5_000 };
 
+const LATE_PROMPT = {
+  iosSimulator:
+    'the driver gives a system prompt two seconds to be pressed and confirmed, and one that shows 1.2 seconds after the tap leaves a slow host too little of them: the call fails after pressing the button, or with the runner watchdog; passed 7 of 14 tries on the CI simulator and 16 of 16 on the lab one',
+};
+
 test.describe('late overlay', () => {
   test.beforeEach(async ({ context }) => {
     await openScenario(context, 'Late Overlay');
   });
 
-  test('accepting an alert that shows 1200 ms after the tap allows tracking and touches nothing behind it', QUICK, async ({ context, screen }) => {
+  test('accepting an alert that shows 1200 ms after the tap allows tracking and touches nothing behind it', async ({ context, screen }) => {
+    flakyGap(context, LATE_PROMPT);
     await screen.getByTestId('tab-alert').tap();
     await screen.getByTestId('request-tracking').tap();
     knownGap(context, {
@@ -19,6 +25,7 @@ test.describe('late overlay', () => {
   });
 
   test('dismissing an alert that shows 1200 ms after the tap denies tracking and touches nothing behind it', async ({ context, screen }) => {
+    flakyGap(context, LATE_PROMPT);
     await screen.getByTestId('tab-alert').tap();
     await screen.getByTestId('request-tracking').tap();
     knownGap(context, {
