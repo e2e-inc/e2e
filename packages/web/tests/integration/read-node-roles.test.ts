@@ -61,7 +61,7 @@ describe('role mapping', () => {
     expect(nodes.get('clear')?.role).toBeUndefined();
   });
 
-  it('lists a glyph from ::before or ::after as a box, but not an empty overlay, a transparent glyph, or a glyph inside a visible link', async () => {
+  it('lists a glyph from ::before or ::after as a box, but not an empty overlay, a transparent glyph, or a glyph inside a listed link', async () => {
     await page.setContent(`
       <style>
         span, i { display: inline-block; position: relative; width: 32px; height: 32px }
@@ -78,9 +78,11 @@ describe('role mapping', () => {
       <span class="faded"></span>
       <a href="/leave" title="Sign out"><i class="glyph"></i></a>
       <div class="card"><a href="/dismiss" aria-label="Dismiss"><i class="close"></i></a></div>
+      <div class="card"><a href="/close" aria-label="Close" aria-owns="owned"><i class="close" id="owned"></i></a></div>
     `);
     const { root } = await page.observe();
-    expect(flatten(root).slice(1).map((node) => node.role)).toEqual(['box', 'box', 'link', 'box']);
+    const shape = (node: SemanticNode): unknown[] => [node.role, ...(node.children ?? []).map(shape)];
+    expect(root.children?.map(shape)).toEqual([['box'], ['box'], ['link'], ['box'], ['link']]);
   });
 
   it('reads role, expanded, pressed, and disabled without case sensitivity', async () => {
