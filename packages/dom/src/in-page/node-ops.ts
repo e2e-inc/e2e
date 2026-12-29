@@ -421,6 +421,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return kind;
   };
+  const mirrored = (element: Element): boolean => {
+    for (let at: Element | null = element; at !== null; at = flatParent(at)) {
+      const style = getComputedStyle(at);
+      const matrix = /^matrix\(([^,]+), [^,]+, [^,]+, ([^,]+),/.exec(style.transform);
+      if (matrix !== null && (Number(matrix[1]) < 0 || Number(matrix[2]) < 0)) return true;
+      if (style.scale !== 'none' && style.scale.split(' ').some((value) => Number.parseFloat(value) < 0)) return true;
+    }
+    return false;
+  };
   const scrollScale = (
     at: Element,
     bounds: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } | null,
@@ -1288,6 +1297,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const frame = live();
       if (!isHtmlEl(frame) || frame.offsetWidth <= 0 || frame.offsetHeight <= 0) return null;
       const rect = elRect(frame);
+      if (transformOf(frame) === 'turned' || mirrored(frame)) {
+        const drawn = shownIn(clippedRect(frame, rect), shown);
+        return drawn.right <= drawn.left || drawn.bottom <= drawn.top ? null : { left: 0, top: 0, right: 1, bottom: 1 };
+      }
       const style = getComputedStyle(frame);
       const scaleX = rect.width / frame.offsetWidth;
       const scaleY = rect.height / frame.offsetHeight;
