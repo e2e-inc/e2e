@@ -120,6 +120,7 @@ export function mobileTools(
         inputSchema: z.object({ action: z.enum(['accept', 'dismiss']) }),
         execute: async ({ action }, options) => {
           const surface = active();
+          await surface.alertAtRest('alert', abort(options));
           await surface.deviceCommand('alert', (client) => client.command.alert({ ...surface.selection(), action }), abort(options));
           return `Alert ${action}ed.`;
         },

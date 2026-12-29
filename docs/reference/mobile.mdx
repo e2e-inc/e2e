@@ -576,7 +576,7 @@ timeout; the next attempt waits for them to finish.
 | Contract member | On a device |
 | --- | --- |
 | `observe` | The accessibility tree with bounds. Element types map to [Roles](#roles); iOS accessibility identifiers and Android resource IDs map to `testId`, and nodes expose `label`, `placeholder`, `resource-id`, `class`, and Android `content-desc` via [`getAttribute`](/reference/screen#getattribute). On Android, coordinates use dp by default, matching iOS points, or physical pixels with [`coordinates: 'px'`](#coordinates). |
-| `perform` | `tap`, `doubleTap`, `multiTap` (up to `count: 200`), `longPress` (default 1 s), `fill`, `clear`, `hover`, `check`, `uncheck` (requires a reported `checked` state, else `UNSUPPORTED_CAPABILITY`; the new state is confirmed after the tap, see [`check`](/reference/screen#check)), `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe` (timed drags), `scrollTo`, `scrollIntoView` (see [Scrolling](#scrolling)), `dragTo`, and `focus` on editable fields. Unsupported: `blur`, `selectOption`, `setInputFiles`, `secondaryTap`, and key `modifiers`. |
+| `perform` | `tap`, `doubleTap`, `multiTap` (up to `count: 200`), `longPress` (default 1 s), `fill` (read back after typing, see [`fill`](/reference/screen#fill)), `clear`, `hover`, `check`, `uncheck` (requires a reported `checked` state, else `UNSUPPORTED_CAPABILITY`; the new state is confirmed after the tap, see [`check`](/reference/screen#check)), `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe` (timed drags), `scrollTo`, `scrollIntoView` (see [Scrolling](#scrolling)), `dragTo`, and `focus` on editable fields. Unsupported: `blur`, `selectOption`, `setInputFiles`, `secondaryTap`, and key `modifiers`. |
 | `performAt` | `tap`, `doubleTap`, `longPress`, and `swipeTo` at screen coordinates (`screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`). On Android, points are in dp unless [`coordinates: 'px'`](#coordinates) is set. No `hover`, `secondaryTap`, or `dragTo` at a bare point. |
 | `keyboard` | `type` and `press` into the focused field, the agent's `type` and `press` without a target and the fallback of `type_at` and `press_at`, and `dismiss`, the agent's `dismiss_keyboard`. |
 | `locate` | Every `screen` query. Text and label queries answer with the innermost match. On Android a test id query, a string or a RegExp, also matches a resource id without its `<package>:id/` prefix, for any package but the framework's `android`, when nothing on the screen matches the full id. `screen.locator('id=…')` is agent-device's selector and takes the full id. |
@@ -665,6 +665,12 @@ await app.open(); // return to the pinned app
 - On Android, a call for an app that sits behind its crash dialog restarts the
   app as `restart: true` does, with the target's launch arguments and
   permissions. An app that crashes again as it starts fails the call.
+- On Android, a device that launches the app with its screen off or behind
+  the lock screen is woken and unlocked, as [`context.unlock()`](#unlock)
+  does. A phone sleeps after its screen timeout; an emulator doesn't. A lock
+  that asks for a PIN, pattern, or password fails the call. After a
+  `screen.navigate()` that starts the app, the first read of the screen does
+  the same.
 - `restart: true` terminates a running app and launches it again, its data
   kept.
 - `launchArguments` and `permissions` replace the target's
@@ -694,6 +700,7 @@ await app.open(); // return to the pinned app
 | `INVALID_ARGUMENT` | Any other link as the app ID, launch options while the app runs without `restart: true`, an invalid permission name or state, or invalid [launch arguments](#launch-arguments-and-permissions). |
 | `UNSUPPORTED_CAPABILITY` | No `app.bundleId` pinned and the build not installed yet, or setting permissions on a physical iPhone. |
 | `TEST_SETUP_FAILED` | The device reports the app missing. See [The app under test](#the-app-under-test) for platform differences. |
+| `TEST_SETUP_FAILED` | An Android device is locked and the lock asks for a PIN, pattern, or password. Unlock it by hand, or remove the screen lock. |
 | `ENGINE_FAILURE` | Launching a missing dotted iOS bundle ID without an installation check, or the device failing to read a usable accessibility tree after launch. |
 
 <a id="closeapp" />
@@ -936,6 +943,13 @@ await screen.keyboard.press('Backspace');
 await screen.keyboard.press('Enter');
 ```
 
+`type` reaches the app one key at a time on both platforms, so a one-time
+code typed into the first of six boxes that each move focus on fills all
+six. On Android every character is its own device command, about 0.2
+seconds each on a physical phone and under 0.1 on an emulator: use `fill`
+for long text. A device leased from BrowserStack, TestMu AI, or Revyl gets
+the whole text in one command.
+
 `locator.press` takes the same keys on a listed field. It taps the field
 first when the field has no focus, for any field `fill` types into except a
 picker `combobox`. A tap gives such a field no focus when it is disabled, so `press` with a
@@ -971,6 +985,9 @@ await screen.keyboard.dismiss();
   downward drag clear of buttons, fields, and other visible controls.
   Controls missing from the accessibility tree, such as pressable text,
   can still be hit.
+- On a physical iPhone the keyboard leaves the screen for about a second
+  after text is typed, then comes back. A dismissal in that gap waits up to
+  2 seconds for it to return before dragging.
 - If the keyboard stays up, tap the app's Done or close control, or press
   Enter on the field if you want to submit it.
 - If the simulator shows a typing tip with several Continue buttons, close
@@ -1549,6 +1566,11 @@ await context.alert('accept');
 
 On iOS it picks the button by its English label, so an alert in another language,
 or one whose buttons it does not recognize, can fail.
+
+On Android the button is tapped where the screen shows it, so the call first
+waits up to 1.5 seconds for the alert to show, then until it stops moving. A
+permission sheet slides in on a phone, and on an emulator with animations on.
+The agent's `alert` tool waits the same way.
 
 #### `clipboard`
 

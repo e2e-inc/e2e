@@ -171,6 +171,90 @@ describe('input freshness', () => {
     expect(h.fake.lastArgs('interactions.fill')).toEqual({ ref: name === 'Password' ? '@e8' : '@e7', text: value });
   });
 
+  type Rewrite = readonly [shown: string, answer: 'ok' | 'mismatch'];
+
+  function mismatch(platform: 'ios' | 'android', shown: string): AppError {
+    return platform === 'ios'
+      ? new AppError('COMMAND_FAILED', 'text entry read-back did not match the requested text', { runnerErrorCode: 'TEXT_ENTRY_MISMATCH' })
+      : new AppError('COMMAND_FAILED', 'Android fill verification failed', { failureReason: 'text_mismatch', actual: shown });
+  }
+
+  async function rewritingField(platform: 'ios' | 'android', rewrites: readonly Rewrite[], field: Partial<RawNode> = {}) {
+    const h = harness({ platform, transition: 0 });
+    await openHandle(h);
+    let shown: string | undefined;
+    let sent = 0;
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: SETTINGS_NODES.map((node) => (node.label === 'Search' ? { ...node, ...field, ...(shown === undefined ? {} : { value: shown }) } : node)),
+    }));
+    h.fake.respond('interactions.fill', () => {
+      const rewrite = rewrites[sent];
+      sent += 1;
+      if (rewrite === undefined) throw new Error('the engine sent more fills than the test scripted');
+      shown = rewrite[0];
+      if (rewrite[1] === 'mismatch') throw mismatch(platform, rewrite[0]);
+      return {};
+    });
+    const fills = (): unknown[] => h.fake.calls.filter((call) => call.method === 'interactions.fill').map((call) => call.args);
+    return { h, search: await observed(h, 'Search'), fills };
+  }
+
+  it.each([
+    ['ios', 'a length limit cuts the text the same way twice', [['abcde', 'mismatch'], ['', 'ok'], ['abcde', 'mismatch']], 80],
+    ['android', 'the app rewrites it into what the field held before', [['wifi', 'mismatch'], ['', 'ok'], ['wifi', 'mismatch']], undefined],
+    ['ios', 'keys dropped on the first try arrive on the second', [['abdefg', 'mismatch'], ['', 'ok'], ['abcdefg', 'ok']], 80],
+    ['ios', 'a field that cannot be emptied shows the same text again', [['$0.05', 'mismatch'], ['$0.00', 'mismatch'], ['$0.05', 'mismatch']], 80],
+  ] as const)('passes a fill on %s when %s', async (platform, _when, rewrites, delayMs) => {
+    const { h, search, fills } = await rewritingField(platform, rewrites);
+    await h.handle.perform!(search.ref, { kind: 'fill', value: 'abcdefg', sensitive: false }, { ...operation(), origin: 'test' });
+    expect(fills()).toEqual([
+      { ref: '@e7', text: 'abcdefg' },
+      { ref: '@e7', text: '' },
+      { ref: '@e7', text: 'abcdefg', ...(delayMs === undefined ? {} : { delayMs }) },
+    ]);
+  });
+
+  it('passes a fill whose text the field shows by the time the engine reads it', async () => {
+    const { h, search, fills } = await rewritingField('ios', [['abcdefg', 'mismatch']]);
+    await h.handle.perform!(search.ref, { kind: 'fill', value: 'abcdefg', sensitive: false }, { ...operation(), origin: 'test' });
+    expect(fills()).toHaveLength(1);
+  });
+
+  it.each([
+    ['two tries leave different text', [['abdefg', 'mismatch'], ['', 'ok'], ['abcdeg', 'mismatch']], {}, /"abdefg", then "abcdeg"/],
+    ['clearing the field changes nothing', [['wifi', 'mismatch'], ['wifi', 'mismatch']], {}, /shows "wifi" and clearing it changed nothing/],
+    ['the field is empty afterwards', [['', 'mismatch']], {}, /the field is empty afterwards/],
+    ['the field reads back as its placeholder', [['Find a setting', 'mismatch']], { placeholder: 'Find a setting' }, /holds its placeholder text \("Find a setting"\), which iOS reports as an empty field/],
+  ] as const)('fails a fill as not actionable, naming what the field showed, when %s', async (_when, rewrites, field, shown) => {
+    const { h, search, fills } = await rewritingField('ios', rewrites, field);
+    await expect(h.handle.perform!(search.ref, { kind: 'fill', value: 'abcdefg', sensitive: false }, { ...operation(), origin: 'test' })).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      retryable: false,
+      message: expect.stringMatching(shown),
+    });
+    expect(fills()).toHaveLength(rewrites.length);
+  });
+
+  it('keeps a secret and the field text out of the failure when two tries of a sensitive fill differ', async () => {
+    const { h, search } = await rewritingField('ios', [['hunter', 'mismatch'], ['', 'ok'], ['hunte', 'mismatch']]);
+    const failure = h.handle.perform!(search.ref, { kind: 'fill', value: 'hunter2', sensitive: true }, { ...operation(), origin: 'test' });
+    await expect(failure).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('different text each time') });
+    await expect(failure).rejects.not.toThrow(/hunte/);
+  });
+
+  it('keeps the read-back failure of agent-device when the field is gone after the fill', async () => {
+    const { h, search } = await rewritingField('android', [['abcde', 'mismatch']]);
+    h.fake.respond('interactions.fill', () => {
+      h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: SETTINGS_NODES.filter((node) => node.label !== 'Search') }));
+      throw mismatch('android', 'abcde');
+    });
+    await expect(h.handle.perform!(search.ref, { kind: 'fill', value: 'abcdefg', sensitive: false }, { ...operation(), origin: 'test' })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'perform fill failed: Android fill verification failed',
+    });
+  });
+
   it.each(['TEXT_INPUT_NOT_FOCUSED', 'TEXT_INPUT_SYNTHESIS_UNAVAILABLE'] as const)(
     'falls back to the keyboard command for Enter when typing a newline returns %s',
     async (runnerErrorCode) => {
@@ -299,6 +383,20 @@ describe('input freshness', () => {
     const field = await observed(h, 'Search');
     await h.handle.perform!(field.ref, { kind: 'fill', value: '123456', sensitive: false }, { ...operation(), origin: 'test' });
     expect(h.fake.lastArgs('interactions.fill')).toEqual({ ref: '@e7', text: '123456' });
+  });
+
+  it.each([
+    ['android', undefined, '123456', { text: '123456', delayMs: 50 }],
+    ['android', undefined, '7', { text: '7' }],
+    ['android', 'browserstack', '123456', { text: '123456' }],
+    ['ios', undefined, '123456', { text: '123456' }],
+  ] as const)('types on %s (leased from %s) the text %s one key at a time only where agent-device batches it', async (platform, leaseProvider, text, sent) => {
+    const h = harness({ platform, transition: 0 });
+    await openHandle(h, leaseProvider === undefined ? {} : {
+      resource: { binding: { client: { leaseProvider } }, runId: 'run-1', targetName: platform, session: 'leased' },
+    });
+    await h.handle.keyboard!.type!({ text }, operation());
+    expect(h.fake.lastArgs('interactions.type')).toEqual(sent);
   });
 
   it('leaves the prefilled value alone when the digit delays would exhaust the timeout', async () => {

@@ -26,6 +26,10 @@ function withHint(cause: unknown, text: string): string {
 
 const CLI_ADVICE = /--help|command arguments/i;
 
+export function messageWithHint(cause: unknown): string {
+  return withHint(cause, message(cause));
+}
+
 const UNSUPPORTED_CODES = new Set(['UNSUPPORTED_OPERATION', 'NOT_IMPLEMENTED', 'UNSUPPORTED_PLATFORM']);
 const UNSUPPORTED_PATTERN = /\b(?:is )?not supported\b|\bunsupported\b/i;
 
@@ -222,6 +226,11 @@ const ENTER_FALLBACK_RUNNER_CODES: ReadonlySet<unknown> = new Set(['TEXT_INPUT_N
 
 export function canFallbackEnter(cause: unknown): boolean {
   return ENTER_FALLBACK_RUNNER_CODES.has(details(cause).runnerErrorCode);
+}
+
+export function isReadBackMismatch(cause: unknown): boolean {
+  const { runnerErrorCode, failureReason } = details(cause);
+  return runnerErrorCode === 'TEXT_ENTRY_MISMATCH' || failureReason === 'text_mismatch';
 }
 
 export function isKeyboardStatusUnavailable(cause: unknown): boolean {

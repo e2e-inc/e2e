@@ -400,6 +400,74 @@ describe('context device members', () => {
       ]);
     });
 
+    const ALREADY_HIDDEN = () => ({ platform: 'ios', action: 'dismiss', wasVisible: false, dismissed: false, visible: false, message: 'Keyboard already hidden' });
+
+    const keyboardCalls = (h: ReturnType<typeof harness>, before: number) =>
+      h.fake.calls.slice(before).map((call) => (call.method === 'command.keyboard' ? `keyboard ${(call.args as { action: string }).action}` : call.method));
+
+    it('waits for the iOS keyboard that typing hid to come back, then drags it away, when "already hidden" meets a capture that holds the keyboard', async () => {
+      const h = harness();
+      await openHandle(h);
+      await observed(h, 'Back');
+      const keys = keyboardOn(h.handle);
+      const statuses = [false, false, true];
+      h.fake.respond('command.keyboard', (args) => ((args as { action: string }).action === 'status' ? { visible: statuses.shift() ?? true } : ALREADY_HIDDEN()));
+      captures(h, [KEYBOARD_UP, KEYBOARD_UP, KEYBOARD_GONE]);
+      const before = h.fake.calls.length;
+      await keys.dismiss();
+      expect(keyboardCalls(h, before)).toEqual([
+        'keyboard dismiss',
+        'capture.snapshot',
+        'keyboard status',
+        'keyboard status',
+        'keyboard status',
+        'capture.snapshot',
+        'interactions.swipe',
+        'capture.snapshot',
+      ]);
+    });
+
+    it('drags after two seconds when the keyboard status never reads visible, and at once when the status cannot be read', async () => {
+      autoAdvanceTimers();
+      const h = harness();
+      await openHandle(h);
+      await observed(h, 'Back');
+      const keys = keyboardOn(h.handle);
+      h.fake.respond('command.keyboard', (args) => ((args as { action: string }).action === 'status' ? { visible: false } : ALREADY_HIDDEN()));
+      captures(h, [KEYBOARD_UP, KEYBOARD_UP, KEYBOARD_GONE]);
+      const startedAt = Date.now();
+      await keys.dismiss();
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_900);
+      expect(h.fake.methods()).toContain('interactions.swipe');
+
+      h.fake.respond('command.keyboard', (args) => {
+        if ((args as { action: string }).action === 'status') throw new Error('status is not available');
+        return ALREADY_HIDDEN();
+      });
+      captures(h, [KEYBOARD_UP, KEYBOARD_UP, KEYBOARD_GONE]);
+      const before = h.fake.calls.length;
+      await keys.dismiss();
+      expect(keyboardCalls(h, before)).toEqual(['keyboard dismiss', 'capture.snapshot', 'keyboard status', 'capture.snapshot', 'interactions.swipe', 'capture.snapshot']);
+    });
+
+    it('takes "already hidden" at its word when the iOS capture holds no keyboard, and on Android without a read', async () => {
+      const h = harness();
+      await openHandle(h);
+      await observed(h, 'Back');
+      h.fake.respond('command.keyboard', ALREADY_HIDDEN);
+      captures(h, [KEYBOARD_GONE]);
+      const before = h.fake.calls.length;
+      await keyboardOn(h.handle).dismiss();
+      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.keyboard', 'capture.snapshot']);
+
+      const android = harness({ platform: 'android' });
+      await openHandle(android);
+      android.fake.respond('command.keyboard', ALREADY_HIDDEN);
+      const androidBefore = android.fake.calls.length;
+      await keyboardOn(android.handle).dismiss();
+      expect(android.fake.calls.slice(androidBefore).map((call) => call.method)).toEqual(['command.keyboard']);
+    });
+
     const PAD = { ref: '@e5', index: 4, parentIndex: 1, depth: 2, type: 'other', label: 'Pad', rect: { x: 0, y: 200, width: 390, height: 250 } };
     const STRIP = { ref: '@e6', index: 5, parentIndex: 0, depth: 1, type: 'other', identifier: 'SystemInputAssistantView', rect: { x: 0, y: 460, width: 390, height: 44 } };
     const STRIP_WORDS = { ref: '@e7', index: 6, parentIndex: 5, depth: 2, type: 'StaticText', label: 'Hello', rect: { x: 0, y: 460, width: 130, height: 44 } };
@@ -941,6 +1009,83 @@ describe('context device members', () => {
         message: expect.stringContaining('window-list-unavailable'),
       });
     });
+  });
+
+  it('context.alert on Android waits for the alert to show and stop moving before it sends the action', async () => {
+    autoAdvanceTimers();
+    const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
+    await openHandle(h);
+    const sheet = (y: number) => ({
+      nodes: [
+        { ref: '@e1', index: 0, depth: 0, type: 'android.widget.Button', identifier: 'com.android.permissioncontroller:id/permission_allow_foreground_only_button', label: 'While using the app', rect: { x: 24, y, width: 363, height: 48 } },
+        { ref: '@e2', index: 1, depth: 0, type: 'android.widget.Button', identifier: 'com.android.permissioncontroller:id/permission_deny_button', label: "Don't allow", rect: { x: 24, y: y + 112, width: 363, height: 48 } },
+      ],
+    });
+    const slide = [651, 478, 467, 467];
+    h.fake.respond('capture.snapshot', () => sheet(slide.shift() ?? 467));
+    const before = h.fake.calls.length;
+    await contextFor(h).alert('accept');
+    const selection = { platform: 'android', serial: 'emulator-5554' };
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['command.alert', { ...selection, action: 'wait', timeoutMs: 1_500 }],
+      ['capture.snapshot', { ...selection, interactiveOnly: false }],
+      ['capture.snapshot', { ...selection, interactiveOnly: false }],
+      ['capture.snapshot', { ...selection, interactiveOnly: false }],
+      ['capture.snapshot', { ...selection, interactiveOnly: false }],
+      ['command.alert', { ...selection, action: 'accept' }],
+    ]);
+  });
+
+  it('context.alert on Android sends the action after two seconds on a screen that never holds still, and never counts a truncated read as still', async () => {
+    autoAdvanceTimers();
+    const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
+    await openHandle(h);
+    let y = 0;
+    h.fake.respond('capture.snapshot', () => ({ nodes: [{ ref: '@e1', index: 0, depth: 0, type: 'android.widget.Button', label: 'OK', rect: { x: 0, y: (y += 1), width: 100, height: 48 } }] }));
+    const startedAt = Date.now();
+    await contextFor(h).alert('dismiss');
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_900);
+    expect(Date.now() - startedAt).toBeLessThan(2_200);
+    expect(h.fake.lastArgs('command.alert')).toEqual({ platform: 'android', serial: 'emulator-5554', action: 'dismiss' });
+
+    h.fake.respond('capture.snapshot', () => ({ truncated: true, nodes: [] }));
+    const truncatedAt = Date.now();
+    await contextFor(h).alert('dismiss');
+    expect(Date.now() - truncatedAt).toBeGreaterThanOrEqual(1_900);
+  });
+
+  it('context.alert on Android leaves a missing alert for the action to report, and iOS sends the action alone', async () => {
+    const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
+    await openHandle(h);
+    h.fake.respond('command.alert', (args) => {
+      const { action } = args as { action: string };
+      throw new AppError('COMMAND_FAILED', action === 'wait' ? 'alert wait timed out' : 'alert not found');
+    });
+    const before = h.fake.calls.length;
+    await expect(contextFor(h).alert('accept')).rejects.toMatchObject({ message: expect.stringContaining('alert not found') });
+    expect(h.fake.calls.slice(before).map((call) => [call.method, (call.args as { action?: string }).action])).toEqual([
+      ['command.alert', 'wait'],
+      ['command.alert', 'accept'],
+    ]);
+
+    const ios = harness();
+    await openHandle(ios);
+    const iosBefore = ios.fake.calls.length;
+    await contextFor(ios).alert('accept');
+    expect(ios.fake.calls.slice(iosBefore).map((call) => [call.method, call.args])).toEqual([['command.alert', { platform: 'ios', action: 'accept' }]]);
+  });
+
+  it('context.alert on Android stops waiting when the call is cancelled', async () => {
+    const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
+    await openHandle(h);
+    const cancel = new AbortController();
+    h.fake.respond('capture.snapshot', () => {
+      cancel.abort();
+      return { nodes: [] };
+    });
+    const { context } = h.handle.extend!(stepFactory(cancel.signal), UNREAD_SCREEN);
+    await expect(context!.alert('accept')).rejects.toBeDefined();
+    expect(h.fake.calls.filter((call) => call.method === 'command.alert').map((call) => (call.args as { action: string }).action)).toEqual(['wait']);
   });
 
   it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, rotation, fold, or locale change as an action, so a control that arrives with it waits out the transition budget', async () => {

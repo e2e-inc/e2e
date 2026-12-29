@@ -1253,6 +1253,21 @@ await expect(phone).toHaveValue('(555) 123-4567');
 If the formatter needs more time, use `clear()` followed by
 [`pressSequentially`](#presssequentially) with a longer `delay`.
 
+On a device, `fill` reads the field back and passes when it shows the value,
+or text the app made of it, as a mask, a formatter, or a length limit does.
+When that text could also be a typing failure, such as part of the value,
+which dropped keys leave too, `fill` clears the field, types once more, and
+passes if the same text comes back.
+
+```ts
+await screen.getByTestId('zip').fill('1234567'); // the field keeps five characters
+await expect(screen.getByTestId('zip')).toHaveValue('12345');
+```
+
+| Throws | When |
+| --- | --- |
+| `ACTION_FAILED` | On a device, the field is empty after typing, clearing it changes nothing, or two tries leave different text. The message names what the field showed. On iOS a field whose text equals its placeholder reads as empty, so a value the app turns into the placeholder's text fails this way. |
+
 On the web, calling `fill()` or `clear()` on a checkbox or entering nonnumeric text in a number input fails with `ACTION_FAILED`.
 
 <Note>
@@ -1274,7 +1289,8 @@ await screen.getByLabel('City').pressSequentially('War', { delay: 50 });
 ```
 
 - `delay` waits that many milliseconds between characters, each sent in its
-  own keyboard call. Without it the whole text goes in one call.
+  own keyboard call. Without it the whole text goes in one call. On a device
+  the characters still reach the app one key at a time.
 - Focus, pauses, and keystrokes share the one action deadline: a pause is cut
   short at it and no character is sent past it.
 - The step records the locator, not the text, like `fill`.

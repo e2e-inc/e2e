@@ -661,6 +661,9 @@ One-time phone setup:
   - Turn on USB debugging and authorize the phone. `adb devices` lists it
     as `device`.
   - `app.appPath` is the same `.apk` as on an emulator.
+  - Opening the app wakes a sleeping phone and swipes its lock screen away.
+    e2e can't enter a PIN, pattern, or password: set the screen lock to None
+    or Swipe, or the run fails with `TEST_SETUP_FAILED`.
   </Tab>
 </Tabs>
 
@@ -982,6 +985,10 @@ export function cloudDevices(options: { provider: string; plugin: string; device
   the control at least 48dp, Android's minimum touch target.
 - An element hidden with `display: none` isn't in the tree, so
   `toBeAttached` fails. Assert `toHaveCount(0)` or `toBeHidden`.
+- On iOS, a field whose text equals its placeholder reads as empty:
+  `toHaveValue` sees `''`, and a [`fill`](/reference/screen#fill) that ends
+  with that text fails with `ACTION_FAILED`. Give the field a placeholder no
+  test types.
 - A node whose centre the soft keyboard covers is hidden, like one scrolled
   off screen. The keyboard's keys, suggestion bar, and dock stay visible, and
   so does the focused field. A container stays visible while one of its

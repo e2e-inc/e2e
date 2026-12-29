@@ -627,6 +627,110 @@ describe('context apps and settings', () => {
     expect(h.fake.methods().filter((method) => method === 'apps.open')).toHaveLength(1);
   });
 
+  const LOCK_SCREEN = {
+    nodes: [
+      { ref: '@e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', bundleId: 'com.android.systemui', identifier: 'com.android.systemui:id/scene_window_root' },
+      { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'android.view.View', bundleId: 'com.android.systemui', identifier: 'element:lockscreen' },
+    ],
+  };
+
+  it('wakes and unlocks an Android phone that started the app behind its lock screen, then reads the app', async () => {
+    const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: ANDROID_APP_PACKAGE });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: ANDROID_APP_PACKAGE, appBundleId: ANDROID_APP_PACKAGE, identifiers: {} }));
+    let locked = true;
+    h.fake.respond('capture.snapshot', () => (locked ? LOCK_SCREEN : SETTINGS_SNAPSHOT));
+    h.fake.respond('command.lockScreen', (args) => {
+      const { action } = args as { action: string };
+      if (action === 'status') return { state: locked ? 'locked' : 'unlocked' };
+      locked = false;
+      return {};
+    });
+    await h.start();
+    const handle = await h.open();
+    const before = h.fake.calls.length;
+    await handle.openApp!(undefined, operation());
+    const selection = { platform: 'android', serial: 'emulator-5554' };
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['apps.open', { ...selection, app: ANDROID_APP_PACKAGE, snapshot: false, relaunch: true }],
+      ['capture.snapshot', { interactiveOnly: true }],
+      ['command.lockScreen', { ...selection, action: 'status' }],
+      ['command.lockScreen', { ...selection, action: 'unlock' }],
+      ['capture.snapshot', { interactiveOnly: true }],
+    ]);
+  });
+
+  it('fails the open when the lock screen asks for a credential, and says how to get past it', async () => {
+    const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: ANDROID_APP_PACKAGE, appBundleId: ANDROID_APP_PACKAGE, identifiers: {} }));
+    h.fake.respond('capture.snapshot', () => LOCK_SCREEN);
+    h.fake.respond('command.lockScreen', (args) => {
+      if ((args as { action: string }).action === 'status') return { state: 'locked' };
+      throw new AppError('UNSUPPORTED_OPERATION', 'The screen lock of Pixel 10a asks for a credential (pin), which lock-screen unlock does not enter', {
+        hint: 'unlock never enters a credential. Unlock the device by hand, or remove its screen lock in Settings > Security, then retry.',
+      });
+    });
+    await h.start();
+    const handle = await h.open();
+    await expect(handle.openApp!(undefined, operation())).rejects.toMatchObject({
+      code: 'TEST_SETUP_FAILED',
+      message: `the device is locked and could not be unlocked: The screen lock of Pixel 10a asks for a credential (pin), which lock-screen unlock does not enter Hint: unlock never enters a credential. Unlock the device by hand, or remove its screen lock in Settings > Security, then retry.`,
+    });
+  });
+
+  it('wakes the phone on the first read after a link that started the app, when the test opens no app first', async () => {
+    const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: ANDROID_APP_PACKAGE });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: ANDROID_APP_PACKAGE, appBundleId: ANDROID_APP_PACKAGE, identifiers: {} }));
+    let locked = true;
+    h.fake.respond('capture.snapshot', () => (locked ? LOCK_SCREEN : SETTINGS_SNAPSHOT));
+    h.fake.respond('command.lockScreen', (args) => {
+      if ((args as { action: string }).action === 'status') return { state: locked ? 'locked' : 'unlocked' };
+      locked = false;
+      return {};
+    });
+    await h.start();
+    const handle = await h.open();
+    await handle.navigate!({ url: 'example://settings' }, { ...operation(), origin: 'test' });
+    expect(h.fake.methods()).not.toContain('command.lockScreen');
+
+    const before = h.fake.calls.length;
+    const seen = await handle.observe!({}, operation());
+    expect(h.fake.calls.slice(before).map((call) => [call.method, (call.args as { action?: string }).action])).toEqual([
+      ['capture.snapshot', undefined],
+      ['command.lockScreen', 'status'],
+      ['command.lockScreen', 'unlock'],
+      ['capture.snapshot', undefined],
+    ]);
+    expect(seen.location).toContain('com.apple.Preferences');
+
+    locked = true;
+    await handle.observe!({}, operation());
+    expect(h.fake.calls.filter((call) => call.method === 'command.lockScreen')).toHaveLength(2);
+  });
+
+  it.each([
+    ['system UI over an unlocked screen', { state: 'unlocked' }],
+    ['a daemon that reports no lock state', {}],
+  ])('opens as before behind %s, and never asks an iOS device or a screen that shows the app', async (_name, status) => {
+    const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: ANDROID_APP_PACKAGE, appBundleId: ANDROID_APP_PACKAGE, identifiers: {} }));
+    h.fake.respond('capture.snapshot', () => LOCK_SCREEN);
+    h.fake.respond('command.lockScreen', () => status);
+    await h.start();
+    const handle = await h.open();
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.calls.filter((call) => call.method === 'command.lockScreen').map((call) => (call.args as { action: string }).action)).toEqual(['status']);
+
+    h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.calls.filter((call) => call.method === 'command.lockScreen')).toHaveLength(1);
+
+    const ios = harness({ bundleId: 'com.example.app' });
+    ios.fake.respond('capture.snapshot', () => LOCK_SCREEN);
+    await ios.start();
+    await (await ios.open()).openApp!(undefined, operation());
+    expect(ios.fake.methods()).not.toContain('command.lockScreen');
+  });
+
   it('leaves the first Android launch after a storage clear to the test, with its own extras', async () => {
     const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE, launchArguments: { deviceId: 'default' } });
     await h.start();

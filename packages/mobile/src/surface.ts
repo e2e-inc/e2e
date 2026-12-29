@@ -37,7 +37,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isKeyboardStatusUnavailable, isNoActiveRecording, isNoSession, isProviderRefusal, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
+import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isKeyboardStatusUnavailable, isNoActiveRecording, isNoSession, isProviderRefusal, isReadBackMismatch, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, messageWithHint, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -57,6 +57,7 @@ import {
   scrollBoxAt,
   scrollBoxOf,
   showsCrashDialog,
+  showsOnlySystemUi,
   withEmptyState,
   type ProjectedNode,
   type ProjectedSnapshot,
@@ -67,6 +68,7 @@ import { assertPermission, assertPermissions } from './permissions.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
 import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileResource, type SlotBinding } from './bindings.ts';
 import { assertAppId, linkLabel } from './links.ts';
+import { readLocked } from './lock-state.ts';
 import { previousLocale, requireLocale } from './locale.ts';
 import { ambientDaemonIsLocal, type DevicePool } from './pool.ts';
 import { bootRequest, untilAborted } from './warm.ts';
@@ -199,12 +201,29 @@ function layoutOf(index: readonly ProjectedNode[]): string {
 
 const PROVIDER_TEXT_BACKENDS: ReadonlySet<string> = new Set(['browserstack', 'testmu', 'revyl']);
 
+function foundNoKeyboard(answer: unknown): boolean {
+  if (typeof answer !== 'object' || answer === null) return false;
+  const { wasVisible, dismissed } = answer as { readonly wasVisible?: unknown; readonly dismissed?: unknown };
+  return wasVisible === false && dismissed === false;
+}
+
 function keyboardShowing(raw: RawSnapshot): boolean {
   return keyboardShownIn(raw, isTruncated(raw)) === true;
 }
 
 function isTruncated(raw: RawSnapshot): boolean {
   return raw.truncated === true || raw.snapshotQuality?.state === 'sparse';
+}
+
+function rawLayout(raw: RawSnapshot): string | undefined {
+  if (isTruncated(raw)) return undefined;
+  return (raw.nodes ?? [])
+    .map(({ type, identifier, rect }) =>
+      rect === undefined
+        ? ''
+        : `${type ?? ''} ${identifier ?? ''} ${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`,
+    )
+    .join('\n');
 }
 
 type CaptureBlock = { readonly message: string; readonly allowPress?: boolean };
@@ -272,11 +291,26 @@ const DEFAULT_TRANSITION_MS = 500;
 
 const IOS_DIGIT_DELAY_MS = 80;
 
+const ANDROID_KEY_DELAY_MS = 50;
+
+const REFILL_PACED_CHARS = 40;
+
+const SHOWN_TEXT_CHARS = 80;
+
+function quoted(text: string): string {
+  const characters = Array.from(text);
+  return JSON.stringify(characters.length > SHOWN_TEXT_CHARS ? `${characters.slice(0, SHOWN_TEXT_CHARS).join('')}...` : text);
+}
+
 const SAME_SCREEN_READ_MS = 100;
 
 const STEADY_MS = 2_000;
 
 const STEADY_POLL_MS = 100;
+
+const ALERT_APPEAR_MS = 1_500;
+
+const KEYBOARD_RETURN_MS = 2_000;
 
 const COVER_POLL_MS = 100;
 
@@ -366,6 +400,14 @@ function findTapped(entry: NodeBinding, index: readonly ProjectedNode[], before:
   const here = alike(index);
   if (alike(before).length !== 1 || here.length !== 1) return undefined;
   return sameRect(here[0]?.node.rect, rect) ? here[0] : undefined;
+}
+
+function typedField(field: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode | undefined {
+  const { role, testId, rect } = field.node;
+  const fields = index.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
+  if (testId !== undefined && fields.length === 1) return fields[0];
+  const inPlace = fields.filter((candidate) => sameRect(candidate.node.rect, rect));
+  return inPlace.length === 1 ? inPlace[0] : undefined;
 }
 
 const MAX_LOCATED_REFS = 2048;
@@ -734,6 +776,25 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       signal,
       'open device session',
     );
+  }
+
+  async alertAtRest(label: string, signal: AbortSignal | undefined): Promise<void> {
+    if (this.options.platform !== 'android') return;
+    const active = signal ?? new AbortController().signal;
+    try {
+      await this.deviceCommand(label, (client) => client.command.alert({ ...this.selection(), action: 'wait', timeoutMs: ALERT_APPEAR_MS }), active);
+      const until = Date.now() + STEADY_MS;
+      let before: string | undefined;
+      for (;;) {
+        const now = rawLayout(await this.deviceCommand(label, (client) => client.capture.snapshot({ ...this.selection(), interactiveOnly: false, signal: active }), active));
+        if (now !== undefined && now === before) return;
+        before = now;
+        if (Date.now() + STEADY_POLL_MS >= until) return;
+        await sleep(STEADY_POLL_MS, active);
+      }
+    } catch (cause) {
+      if (active.aborted) throw cause;
+    }
   }
 
   async deviceScreenCommand<T>(label: string, run: (client: AgentDeviceClient) => Promise<T>, signal: AbortSignal): Promise<T> {
@@ -1253,6 +1314,24 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }
   }
 
+  private async unlockedAfterLaunch(shown: Capture, signal: AbortSignal): Promise<boolean> {
+    if (this.options.platform !== 'android' || !showsOnlySystemUi(shown.nodes ?? [])) return false;
+    const label = 'unlock';
+    const locked = await this.command(label, (client) => readLocked(client, this.selection()), signal).catch((cause: unknown) => {
+      if (signal.aborted) throw cause;
+      return false;
+    });
+    if (!locked) return false;
+    const client = this.requireClient();
+    try {
+      await raceAbort(() => this.track(client.command.lockScreen({ ...this.selection(), action: 'unlock' })), signal, label);
+    } catch (cause) {
+      if (signal.aborted) throw translateError(cause, label, this.where);
+      throw new ConfigurationError('TEST_SETUP_FAILED', `the device is locked and could not be unlocked: ${messageWithHint(cause)}`, { cause });
+    }
+    return true;
+  }
+
   private async frontPackage(signal: AbortSignal): Promise<string | undefined> {
     const front = await this.command('foreground app', (client) => client.command.appState({}), signal).catch((cause: unknown) => {
       if (signal.aborted) throw cause;
@@ -1599,7 +1678,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         throw cause;
       }
       if (this.handle !== handle) throw invalidState('the handle has closed');
+      const launched = this.launching;
       this.launching = false;
+      if (launched && (await this.unlockedAfterLaunch(last, signal))) {
+        if (this.handle !== handle) throw invalidState('the handle has closed');
+        return this.snapshot(signal, interactiveOnly, budget, mode);
+      }
       if (last.appBundleId !== undefined || last.appName !== undefined) {
         this.appIdentity = last.appBundleId ?? last.appName;
       }
@@ -2248,11 +2332,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           if (target.oneLine && /[\r\n]/.test(text)) {
             throw unsupported(`agent-device cannot fill a line break into single-line field node ${target.id}: the device would press Return, which moves focus or submits the form. Remove the line break, and press Enter on the field to submit.`);
           }
-          const provider = this.device?.client?.leaseProvider;
-          const paced = this.options.platform === 'ios' && (provider === undefined || !PROVIDER_TEXT_BACKENDS.has(provider))
-            && action.kind === 'fill' && !action.sensitive && !target.node.states?.secure && /^\d{2,}$/.test(text);
-          const options = obj({ ...await this.tapTarget(target, operation, input, 'fill'), text, delayMs: paced ? IOS_DIGIT_DELAY_MS : undefined, ...settle });
-          return input.send(() => client.interactions.fill(options), paced ? (text.length - 1) * IOS_DIGIT_DELAY_MS : 0);
+          const sensitive = action.kind === 'fill' && action.sensitive;
+          const paces = this.options.platform === 'ios' && !this.typesThroughProvider()
+            && action.kind === 'fill' && !sensitive && !target.node.states?.secure;
+          const send = async (field: NodeBinding, value: string, delayMs?: number): Promise<unknown> => {
+            const options = obj({ ...await this.tapTarget(field, operation, input, 'fill'), text: value, delayMs, ...settle });
+            return input.send(() => client.interactions.fill(options), delayMs === undefined ? 0 : (value.length - 1) * delayMs);
+          };
+          const sent = send(target, text, paces && /^\d{2,}$/.test(text) ? IOS_DIGIT_DELAY_MS : undefined);
+          if (text === '' || target.node.states?.secure) return sent;
+          const again = paces && Array.from(text).length <= REFILL_PACED_CHARS ? IOS_DIGIT_DELAY_MS : undefined;
+          return sent.catch((mismatch: unknown) => {
+            if (!isReadBackMismatch(mismatch)) throw mismatch;
+            return this.refilled(target, { text, sensitive, delayMs: again }, mismatch, send, operation, input);
+          });
         }
         case 'check':
         case 'uncheck': {
@@ -2331,6 +2424,58 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     await this.track(tries());
     if (toggle) return;
     if (input.hasSent || (action.kind !== 'focus' && action.kind !== 'scrollIntoView')) this.markAction(before);
+  }
+
+  private typesThroughProvider(): boolean {
+    const provider = this.device?.client?.leaseProvider;
+    return provider !== undefined && PROVIDER_TEXT_BACKENDS.has(provider);
+  }
+
+  private async refilled(
+    target: NodeBinding,
+    fill: { readonly text: string; readonly sensitive: boolean; readonly delayMs: number | undefined },
+    mismatch: unknown,
+    send: (field: NodeBinding, value: string, delayMs?: number) => Promise<unknown>,
+    operation: EngineCall,
+    input: InputBudget,
+  ): Promise<void> {
+    const shown = async (field: NodeBinding): Promise<{ readonly field: NodeBinding; readonly text: string }> => {
+      try {
+        const now = await this.relocated(field, operation, input, true, (index) => typedField(field, index));
+        return { field: now, text: now.node.value ?? '' };
+      } catch (cause) {
+        if (cause instanceof EngineError && cause.code === 'NODE_STALE') throw mismatch;
+        throw cause;
+      }
+    };
+    const confirmed = (sent: Promise<unknown>): Promise<boolean> =>
+      sent.then(() => true, (cause: unknown) => {
+        if (!isReadBackMismatch(cause)) throw cause;
+        return false;
+      });
+    const typed = fill.sensitive ? 'the value' : quoted(fill.text);
+    const showing = (text: string): string => (fill.sensitive ? 'other text' : quoted(text));
+    const failed = (detail: string): EngineError =>
+      new EngineError('NOT_ACTIONABLE', `fill typed ${typed} into node ${target.id}, but ${detail}`, { retryable: false, cause: mismatch });
+    const first = await shown(target);
+    if (first.text === fill.text) return;
+    if (first.text === '') {
+      const placeholder = this.options.platform === 'ios' ? first.field.node.attributes?.placeholder : undefined;
+      const why = placeholder === undefined
+        ? 'the keys did not reach it, or the app cleared it'
+        : `the keys did not reach it, the app cleared it, or it holds its placeholder text (${quoted(placeholder)}), which iOS reports as an empty field`;
+      throw failed(`the field is empty afterwards: ${why}`);
+    }
+    await confirmed(send(first.field, ''));
+    const cleared = await shown(first.field);
+    if (cleared.text === first.text) {
+      throw failed(`the field shows ${showing(first.text)} and clearing it changed nothing: the keys are not reaching the field`);
+    }
+    if (await confirmed(send(cleared.field, fill.text, fill.delayMs))) return;
+    const second = await shown(cleared.field);
+    if (second.text === first.text || second.text === fill.text) return;
+    const then = fill.sensitive ? 'different text each time' : `${quoted(first.text)}, then ${quoted(second.text)}`;
+    throw failed(`two tries left ${then} in the field: keys were dropped, or the app rewrites the text differently each time`);
   }
 
   private async confirmChecked(
@@ -2571,7 +2716,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       throw unsupported('agent-device cannot clear the focused field without a node; type into a listed field by id to replace its value');
     }
     const before = this.latestScreen;
-    await this.command('keyboard.type', (client) => input.send(() => client.interactions.type({ text })), operation.signal);
+    const keys = Array.from(text).length;
+    const keyed = this.options.platform === 'android' && keys > 1 && !this.typesThroughProvider();
+    const typed = obj({ text, delayMs: keyed ? ANDROID_KEY_DELAY_MS : undefined });
+    await this.command('keyboard.type', (client) => input.send(() => client.interactions.type(typed), keyed ? (keys - 1) * ANDROID_KEY_DELAY_MS : 0), operation.signal);
     this.markAction(before);
   }
 
@@ -2621,7 +2769,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     );
     try {
       try {
-        await dispatch((client) => input.send(() => client.command.keyboard({ action: 'dismiss' })));
+        let answer: unknown;
+        await dispatch(async (client) => {
+          answer = await input.send(() => client.command.keyboard({ action: 'dismiss' }));
+        });
+        if (this.options.platform === 'ios' && foundNoKeyboard(answer) && (await this.keyboardReading(signal, input)).shown === true) {
+          await this.softKeyboardReturned(signal, input);
+          await this.dismissKeyboardByGesture(signal, input, dispatch);
+        }
       } catch (error) {
         if (!(error instanceof EngineError && error.code === 'UNSUPPORTED_CAPABILITY')) throw error;
         if (input.hasSent && this.options.platform !== 'android') throw error;
@@ -2634,6 +2789,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       throw new EngineError(error.code, error.message, { retryable: false, cause });
     }
     this.markAction(before);
+  }
+
+  private async softKeyboardReturned(signal: AbortSignal, input: InputBudget): Promise<void> {
+    const until = new Deadline(Math.min(KEYBOARD_RETURN_MS, input.remainingMs()));
+    while (!until.expired()) {
+      try {
+        const status = await this.command('keyboard.dismiss', (client) => input.read((readSignal) => client.command.keyboard({ action: 'status', signal: readSignal })), signal);
+        if (status.visible === true) return;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        return;
+      }
+      await sleep(STEADY_POLL_MS, signal);
+    }
   }
 
   private async dismissalCapture(signal: AbortSignal, input: InputBudget): Promise<KeyboardReading> {

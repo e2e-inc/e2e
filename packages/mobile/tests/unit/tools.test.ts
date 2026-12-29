@@ -55,7 +55,11 @@ describe('agent tool pack', () => {
       'apps.open',
       'capture.snapshot',
       'command.alert',
+      'capture.snapshot',
+      'capture.snapshot',
+      'command.alert',
     ]);
+    expect(androidFake.calls.filter((call) => call.method === 'command.alert').map((call) => (call.args as { action: string }).action)).toEqual(['wait', 'dismiss']);
     expect(androidFake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Clock', platform: 'android', serial: 'emulator-5554', relaunch: true });
     expect(androidFake.lastArgs('command.alert')).toEqual({ platform: 'android', serial: 'emulator-5554', action: 'dismiss' });
     expect(iosFake.methods()).toEqual(['devices.boot']);

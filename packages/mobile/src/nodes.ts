@@ -702,6 +702,10 @@ const ANDROID_CLOSE_APP = 'android:id/aerr_close';
 
 const ANDROID_WAIT_FOR_APP = 'android:id/aerr_wait';
 
+export function showsOnlySystemUi(nodes: readonly RawNode[]): boolean {
+  return nodes.length > 0 && nodes.every((node) => node.bundleId === SYSTEM_UI_PACKAGE);
+}
+
 export function showsCrashDialog(nodes: readonly RawNode[]): boolean {
   return nodes.some((node) => node.identifier === ANDROID_CLOSE_APP) && !nodes.some((node) => node.identifier === ANDROID_WAIT_FOR_APP);
 }
