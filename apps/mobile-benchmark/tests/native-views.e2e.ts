@@ -454,8 +454,7 @@ test.describe('native views', { platforms: ['android'] }, () => {
     expect(moving).toBeLessThanOrEqual(still + 2_500);
   });
 
-  test('a tap on the button that glides along its track in the motion case presses it once and never the track', async ({ context, screen }) => {
-    knownGap(context, { androidDevice: 'the tap went to where the button was when it was read, landed on the track the button had left, and reported done; failed 5 of 5 runs' });
+  test('a tap on the button that glides along its track in the motion case presses it once and never the track', async ({ screen }) => {
     await openCase(screen, 'motion');
     const glider = screen.getByTestId('glider');
     await expectMoving(glider);

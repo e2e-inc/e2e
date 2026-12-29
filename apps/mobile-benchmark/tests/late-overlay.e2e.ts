@@ -33,9 +33,6 @@ test.describe('late overlay', () => {
     flakyGap(context, {
       iosDevice: 'some runs send the tap after the sheet has slid over the button and still report it as done',
     });
-    knownGap(context, {
-      androidDevice: 'the tap lands on the sheet that slid over the button after the screen was read, and is still reported as done',
-    });
     await screen.getByTestId('tab-sheet').tap();
     await screen.getByTestId('sign-in').tap();
     const tap = await attempt(screen.getByTestId('continue').tap(REFUSAL));

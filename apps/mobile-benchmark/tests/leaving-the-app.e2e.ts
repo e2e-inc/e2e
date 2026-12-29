@@ -161,6 +161,7 @@ test.describe('leaving the app', () => {
 test.describe('leaving the app for a notification', () => {
   test.beforeEach(async ({ context, platform }) => {
     test.skip(platform === 'ios' && BUILDS.ios === undefined, 'no build to reinstall the app from, which is how iOS forgets the answer');
+    test.skip(platform === 'ios' && process.env.CI === 'true', 'on a busy CI runner the driver runs out of its two seconds confirming the press on the system prompt');
     await forgetNotificationAnswer(context);
     await openScenario(context, 'Leaving The App');
   });

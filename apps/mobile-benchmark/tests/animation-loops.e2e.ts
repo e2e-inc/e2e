@@ -59,7 +59,7 @@ test.describe('animation loops', () => {
 
   test('a tap on a button that a transform glides along its track presses it once and never the track', async ({ context, screen }) => {
     const missed = 'the tap went to where the button was when it was read, landed on the track the button had left, and reported done';
-    knownGap(context, { iosDevice: missed, androidDevice: missed });
+    knownGap(context, { iosDevice: missed });
     await screen.getByTestId('tab-glider').tap();
     const button = screen.getByTestId('glide-transform');
     await expectMoving(button);
@@ -69,7 +69,7 @@ test.describe('animation loops', () => {
 
   test('a tap on a button that layout glides along its track presses it once and never the track', async ({ context, screen }) => {
     const missed = 'the tap went to where the button was when it was read, landed on the track the button had left, and reported done';
-    knownGap(context, { iosDevice: missed, androidDevice: missed });
+    knownGap(context, { iosDevice: missed });
     flakyGap(context, { androidEmulator: `${missed}; passed 17 of 18 runs` });
     await screen.getByTestId('tab-glider').tap();
     const button = screen.getByTestId('glide-layout');
@@ -81,7 +81,6 @@ test.describe('animation loops', () => {
   test('three taps in a row on a gliding button count 3 and never touch the track', async ({ context, screen }) => {
     knownGap(context, {
       iosDevice: 'two of the three taps went to where the button was when it was read, landed on the track, and reported done',
-      androidDevice: 'all three taps went to where the button was when it was read, landed on the track, and reported done',
     });
     await screen.getByTestId('tab-glider').tap();
     const button = screen.getByTestId('glide-transform');
