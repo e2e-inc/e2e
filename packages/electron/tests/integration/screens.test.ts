@@ -137,6 +137,11 @@ describe('screens', () => {
     await expect(second.evaluate(() => {
       throw new Error('boom');
     })).rejects.toThrow(/boom/);
+    const third = await context.waitForScreen({ title: 'Third' });
+    await expect(third.evaluate(() => {
+      setTimeout(() => window.close(), 0);
+      throw new Error('Target closed');
+    })).rejects.toMatchObject({ code: 'EVALUATE_FAILED' });
 
     await second.locator('.note').fill('kept');
     await expect(second.locator('.note')).toHaveValue('kept');

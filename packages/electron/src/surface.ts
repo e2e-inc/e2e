@@ -494,7 +494,7 @@ export class ElectronSurface {
       try {
         return await run;
       } catch (cause) {
-        if (closedWindow(cause) && (await closedAlone(window.page, budget, navigations))) throw new TestError('ACTION_FAILED', `${api}: the window has closed`, { cause });
+        if (!(cause instanceof TestError) && closedWindow(cause) && (await closedAlone(window.page, budget, navigations))) throw new TestError('ACTION_FAILED', `${api}: the window has closed`, { cause });
         throw cause;
       }
     })) as R;
