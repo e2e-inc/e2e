@@ -101,7 +101,10 @@ describe('screen.addHandler', () => {
       await expectFixture(accept).toBeVisible();
       await accept.tap();
     });
-    await Promise.all([expectFixture(accept).toBeHidden(), expectFixture(order).toBeVisible()]);
+    await Promise.all([
+      expect(expectFixture(accept).toBeHidden()).resolves.toBeUndefined(),
+      expect(expectFixture(order).toBeVisible()).resolves.toBeUndefined(),
+    ]);
     expect(taps).toEqual(['consent']);
   });
 
