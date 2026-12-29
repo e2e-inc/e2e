@@ -54,14 +54,15 @@ export function placeMasks(): void {
     for (const { animation, time, rate, fill, cancelled } of held) {
       try {
         if (fill !== undefined) fill.effect.updateTiming({ fill: fill.mode });
+        animation.playbackRate = rate;
         if (cancelled === undefined) {
-          animation.playbackRate = rate;
           if (time !== null) animation.currentTime = time;
         } else if (time !== null) {
           const state = cssPlayState(animation);
           if (state === undefined) continue;
           const now = animation.timeline?.currentTime ?? null;
-          if ((state === cancelled.state ? cancelled.paused : state === 'paused') || now === null) animation.currentTime = time;
+          const scripted = animation.playState === 'idle' ? cancelled.paused : animation.playState === 'paused';
+          if ((state === cancelled.state ? scripted : state === 'paused') || now === null) animation.currentTime = time;
           else animation.startTime = Number(now) - Number(time) / rate;
         }
       } catch {
