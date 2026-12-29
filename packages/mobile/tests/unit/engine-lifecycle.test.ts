@@ -662,6 +662,38 @@ describe('lifecycle', () => {
     }
   });
 
+  it('sends one wake per Android launch however long the screen stays unreadable, keeps opening when the wake fails, and sends none once the app was read', async () => {
+    autoAdvanceTimers();
+    const h = harness({ platform: 'android' });
+    let unreadable = 3;
+    h.fake.respond('capture.snapshot', () => {
+      if (unreadable === 0) return SETTINGS_SNAPSHOT;
+      unreadable -= 1;
+      throw new AppError('COMMAND_FAILED', 'Android accessibility capture remained incomplete after 500 ms', {
+        errorType: 'com.callstack.agentdevice.snapshothelper.AccessibilityCaptureStabilizer$IncompleteCaptureException',
+      });
+    });
+    h.fake.respond('command.lockScreen', () => {
+      throw new AppError('COMMAND_FAILED', 'Unable to read the keyguard state of Pixel 9', { reason: 'lock-screen-state-unreadable' });
+    });
+    const wakes = () => h.fake.calls.filter((call) => call.method === 'command.lockScreen').map((call) => (call.args as { action: string }).action);
+    await h.start();
+    await h.open();
+    await expect(h.handle.openApp!(undefined, operation())).resolves.toBeUndefined();
+    expect(unreadable).toBe(0);
+    expect(wakes()).toEqual(['unlock']);
+
+    unreadable = 1;
+    await h.handle.openApp!(undefined, operation());
+    expect(wakes()).toEqual(['unlock', 'unlock']);
+
+    await h.handle.openApp!(undefined, operation());
+    unreadable = Number.POSITIVE_INFINITY;
+    await expect(h.handle.locate!(testIdQuery('ABOUT'), operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(wakes()).toEqual(['unlock', 'unlock']);
+    await h.worker.dispose(cleanup());
+  });
+
   it('app.open() retries transient startup snapshot failures (iOS APP_NOT_RUNNING, Android unreadable, presentation) and clears launching', async () => {
     vi.useFakeTimers();
     const cases = [

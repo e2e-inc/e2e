@@ -707,6 +707,33 @@ describe('context apps and settings', () => {
     expect(h.fake.calls.filter((call) => call.method === 'command.lockScreen')).toHaveLength(2);
   });
 
+  it('wakes an Android phone with no lock screen on the first read after a link, when that screen cannot be read', async () => {
+    const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: ANDROID_APP_PACKAGE });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: ANDROID_APP_PACKAGE, appBundleId: ANDROID_APP_PACKAGE, identifiers: {} }));
+    let asleep = true;
+    h.fake.respond('capture.snapshot', () => {
+      if (!asleep) return SETTINGS_SNAPSHOT;
+      throw new AppError('COMMAND_FAILED', 'Android accessibility capture remained incomplete after 500 ms', {
+        errorType: 'com.callstack.agentdevice.snapshothelper.AccessibilityCaptureStabilizer$IncompleteCaptureException',
+      });
+    });
+    h.fake.respond('command.lockScreen', () => {
+      asleep = false;
+      return {};
+    });
+    await h.start();
+    const handle = await h.open();
+    await handle.navigate!({ url: 'example://settings' }, { ...operation(), origin: 'test' });
+    const before = h.fake.calls.length;
+    const seen = await handle.observe!({}, operation());
+    expect(h.fake.calls.slice(before).map((call) => [call.method, (call.args as { action?: string }).action])).toEqual([
+      ['capture.snapshot', undefined],
+      ['command.lockScreen', 'unlock'],
+      ['capture.snapshot', undefined],
+    ]);
+    expect(seen.location).toContain('com.apple.Preferences');
+  });
+
   it.each([
     ['system UI over an unlocked screen', { state: 'unlocked' }],
     ['a daemon that reports no lock state', {}],

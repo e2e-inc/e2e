@@ -632,6 +632,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private idCounter = 0;
   private appIdentity: string | undefined;
   private launching = false;
+  private wokenForLaunch = false;
   private launchRestUntil: number | undefined;
   private installedApp: string | undefined;
   private app: MobileAppDeclaration = {};
@@ -1533,6 +1534,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private launched(identity: string | undefined): void {
     if (identity !== undefined) this.appIdentity = identity;
     this.launching = true;
+    this.wokenForLaunch = false;
     this.screenReplaced();
     this.launchRestUntil = this.options.platform === 'android' ? Number.POSITIVE_INFINITY : undefined;
   }
@@ -1713,7 +1715,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           if (this.handle !== handle) throw invalidState('the handle has closed');
           return last;
         }
-        throw cause;
+        if (signal.aborted || !this.launching || this.wokenForLaunch || !isIncompleteAndroidCapture(cause)) throw cause;
+        this.wokenForLaunch = true;
+        await this.command('unlock', (client) => client.command.lockScreen({ ...this.selection(), action: 'unlock' }), signal).catch(() => undefined);
+        if (this.handle !== handle) throw invalidState('the handle has closed');
+        return this.snapshot(signal, interactiveOnly, budget, mode);
       }
       if (this.handle !== handle) throw invalidState('the handle has closed');
       const launched = this.launching;
