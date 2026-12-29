@@ -1,10 +1,11 @@
 /**
  * Holds the document and each shadow root in it still for a screenshot: hides
- * the text caret and stops animations. A finite one jumps to its end, an
- * endless one holds before its start and delay, drawn without the animation. A
- * scroll-driven one keeps the progress its scroller gives it. `removeMasks`
- * lets an endless one go on from where it was, still under the page's
- * `animation-play-state`.
+ * the text caret and stops animations. A finite one jumps to its end. An
+ * endless one is drawn without the animation: a CSS one is cancelled, so the
+ * page sees `animationcancel` and not `animationend`, and any other holds
+ * before its start and delay. A scroll-driven one keeps the progress its
+ * scroller gives it. `removeMasks` lets an endless one go on from where it
+ * was, still under the page's `animation-play-state`.
  */
 export function placeMasks(): void {
   const earlier = (globalThis as { e2eRemoveMasks?: () => void }).e2eRemoveMasks;
@@ -33,7 +34,7 @@ export function placeMasks(): void {
   };
   visit(document);
 
-  const held: { readonly animation: Animation; readonly time: CSSNumberish | null; readonly rate: number; readonly fill?: { readonly effect: AnimationEffect; readonly mode: FillMode } }[] = [];
+  const held: { readonly animation: Animation; readonly time: CSSNumberish | null; readonly rate: number; readonly fill?: { readonly effect: AnimationEffect; readonly mode: FillMode }; readonly cancelled?: { readonly paused: boolean } }[] = [];
   const inline: { readonly element: Element; readonly style: CSSStyleDeclaration; readonly value: string; readonly text: string; readonly written: string | null }[] = [];
   const undo = (): void => {
     for (const root of adopted) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== caret);
@@ -42,11 +43,17 @@ export function placeMasks(): void {
       if (style.getPropertyValue('caret-color') === 'transparent' && style.getPropertyPriority('caret-color') === 'important') style.setProperty('caret-color', value, 'important');
       if (untouched && rawGetAttribute.call(element, 'style') !== text) rawSetAttribute.call(element, 'style', text);
     }
-    for (const { animation, time, rate, fill } of held) {
+    for (const { animation, time, rate, fill, cancelled } of held) {
       try {
         if (fill !== undefined) fill.effect.updateTiming({ fill: fill.mode });
-        animation.playbackRate = rate;
-        if (time !== null) animation.currentTime = time;
+        if (cancelled === undefined) {
+          animation.playbackRate = rate;
+          if (time !== null) animation.currentTime = time;
+        } else if (time !== null) {
+          const now = animation.timeline?.currentTime ?? null;
+          if (cancelled.paused || now === null) animation.currentTime = time;
+          else animation.startTime = Number(now) - Number(time) / rate;
+        }
       } catch {
       }
     }
@@ -79,6 +86,11 @@ export function placeMasks(): void {
           const time = animation.currentTime;
           const start = animation.startTime;
           if (animation.pending && start !== null && animation.playState !== 'paused') animation.startTime = start;
+          if (time !== null && typeof CSSAnimation === 'function' && animation instanceof CSSAnimation) {
+            held.push({ animation, time, rate: animation.playbackRate, cancelled: { paused: animation.playState === 'paused' } });
+            animation.cancel();
+            continue;
+          }
           const { effect } = animation;
           const { delay = 0, fill = 'auto' } = effect.getTiming();
           if (fill === 'backwards' || fill === 'both') {

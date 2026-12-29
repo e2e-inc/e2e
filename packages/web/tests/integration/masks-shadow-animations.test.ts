@@ -49,7 +49,7 @@ it('draws an endless CSS animation that fills backwards without the animation wh
   ]);
 });
 
-it('resumes an endless CSS animation where it was once masks are removed, still under the page\'s animation-play-state', async () => {
+it('resumes an endless CSS animation where it was once masks are removed, still under the page\'s animation-play-state and without an animationend', async () => {
   await page.setContent(`<style>
     #marquee { display: inline-block; animation: scroll 100s linear infinite }
     #ticker.paused #marquee { animation-play-state: paused }
@@ -60,9 +60,16 @@ it('resumes an endless CSS animation where it was once masks are removed, still 
     return { time: Number(animation.currentTime), playState: animation.playState };
   });
   await page.evaluate(() => {
-    document.getElementById('marquee')!.getAnimations()[0]!.currentTime = 50_000;
+    const element = document.getElementById('marquee')!;
+    element.getAnimations()[0]!.currentTime = 50_000;
+    const events: string[] = [];
+    Object.assign(window, { marqueeEvents: events });
+    for (const type of ['animationstart', 'animationend', 'animationcancel']) element.addEventListener(type, (event) => events.push(event.type));
   });
+  const events = () => page.evaluate(() => (window as unknown as { marqueeEvents: string[] }).marqueeEvents);
+  await expect.poll(events).toEqual(['animationstart']);
   await page.evaluate(placeMasks);
+  await expect.poll(events).toEqual(['animationstart', 'animationcancel']);
   await page.evaluate(removeMasks);
   expect((await marquee()).time).toBeGreaterThanOrEqual(50_000);
   await page.evaluate(() => document.getElementById('ticker')!.classList.add('paused'));
