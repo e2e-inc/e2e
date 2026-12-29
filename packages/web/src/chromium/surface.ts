@@ -342,6 +342,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private media: WebMedia;
   private viewport: { readonly width: number; readonly height: number } | null;
   private readonly pendingViewports = new WeakMap<CdpPage, ViewportSize>();
+  private viewportRequests = 0;
+  private viewportSaved = 0;
   private offline = false;
   private readonly routes: StoredRoute[] = [];
   private initial: { readonly targetId: string; readonly sessionId: string } | undefined;
@@ -1439,11 +1441,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       throw new Error(`the viewport needs whole, non-negative pixels, got ${width}x${height}`);
     }
     const next = { width, height };
+    const request = ++this.viewportRequests;
     const shown = this.shownTab()?.page;
-    if (shown !== undefined) {
-      await shown.setViewport(next, this.settings.deviceScaleFactor);
-      this.pendingViewports.delete(shown);
-    }
+    if (shown !== undefined) await shown.setViewport(next, this.settings.deviceScaleFactor);
+    if (request < this.viewportSaved) return;
+    this.viewportSaved = request;
+    if (shown !== undefined) this.pendingViewports.delete(shown);
     this.viewport = next;
     for (const page of this.livePages()) if (page !== shown) this.pendingViewports.set(page, next);
   }
