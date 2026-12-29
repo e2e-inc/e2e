@@ -1604,22 +1604,18 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
       const corners = await beforeDeadline(step, Promise.all([corner(shown.x, shown.y), corner(shown.x + shown.width, shown.y), corner(shown.x + shown.width, shown.y + shown.height)]));
       if (corners === ENDED) return false;
       const [topLeft, topRight, bottomRight] = corners;
-      const scale = { x: (bottomRight.x - topLeft.x) / shown.width, y: (bottomRight.y - topLeft.y) / shown.height };
       const across = { x: (topRight.x - topLeft.x) / shown.width, y: (topRight.y - topLeft.y) / shown.width };
       const down = { x: (bottomRight.x - topRight.x) / shown.height, y: (bottomRight.y - topRight.y) / shown.height };
       const det = across.x * down.y - across.y * down.x;
       const along = vertical ? across.x : down.y;
       const gain = Math.abs(det) < 1e-6 ? 0 : along / det;
-      if (Math.abs(scale.x) < 1e-6 || Math.abs(scale.y) < 1e-6 || Math.abs(gain) < 1e-6) {
+      if (Math.abs(gain) < 1e-6) {
         reason = 'there is not enough visible room in the element for a touch swipe';
         return false;
       }
-      const inPage = {
-        x: Math.min(topLeft.x, bottomRight.x),
-        y: Math.min(topLeft.y, bottomRight.y),
-        width: Math.abs(bottomRight.x - topLeft.x),
-        height: Math.abs(bottomRight.y - topLeft.y),
-      };
+      const width = Math.abs(det) / Math.max(Math.abs(down.y) / shown.width, Math.abs(across.y) / shown.height);
+      const height = Math.abs(det) / Math.max(Math.abs(down.x) / shown.width, Math.abs(across.x) / shown.height);
+      const inPage = { x: (topLeft.x + bottomRight.x - width) / 2, y: (topLeft.y + bottomRight.y - height) / 2, width, height };
       const viewport = await page.viewportSize();
       const drags = Math.ceil(action.distance / MAX_DRAG_SHARE);
       const total = ((vertical ? box.height : box.width) * action.distance) / Math.abs(gain);
