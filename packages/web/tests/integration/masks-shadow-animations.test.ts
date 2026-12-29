@@ -78,6 +78,24 @@ it('resumes an endless CSS animation where it was once masks are removed, still 
   expect((await marquee()).playState).toBe('paused');
 });
 
+it('leaves an endless CSS animation the page removed or paused while masks were placed as the page left it', async () => {
+  await page.setContent(`<style>
+    .marquee { display: inline-block; animation: scroll 100s linear infinite }
+    .marquee.done { animation: none }
+    .marquee.paused { animation-play-state: paused }
+    @keyframes scroll { from { transform: translateX(100px) } to { transform: translateX(-100px) } }
+  </style><span class="marquee" id="loading">loading</span><span class="marquee" id="news">news</span>`);
+  await expect.poll(() => page.evaluate(() => document.getAnimations().map((animation) => animation.pending))).toEqual([false, false]);
+  await page.evaluate(placeMasks);
+  await page.evaluate(() => {
+    document.getElementById('loading')!.classList.add('done');
+    document.getElementById('news')!.classList.add('paused');
+  });
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.evaluate(removeMasks);
+  expect(await page.evaluate(() => document.getAnimations().map((animation) => ({ id: (animation.effect as KeyframeEffect).target!.id, playState: animation.playState })))).toEqual([{ id: 'news', playState: 'paused' }]);
+});
+
 it('keeps an endless CSS animation paused once masks are removed when the page paused it in the same task as the masks', async () => {
   await page.setContent(`<style>
     #marquee { display: inline-block; animation: scroll 100s linear infinite }

@@ -24,6 +24,14 @@ export function placeMasks(): void {
     }
     return undefined;
   };
+  const cssPlayState = (animation: Animation): string | undefined => {
+    const { effect } = animation;
+    if (typeof CSSAnimation !== 'function' || !(animation instanceof CSSAnimation) || !(effect instanceof KeyframeEffect) || effect.target === null) return undefined;
+    const style = getComputedStyle(effect.target, effect.pseudoElement);
+    const index = style.animationName.split(', ').lastIndexOf(animation.animationName);
+    const states = style.animationPlayState.split(', ');
+    return index < 0 ? undefined : states[index % states.length];
+  };
   const adopted: (Document | ShadowRoot)[] = [];
   const visit = (root: Document | ShadowRoot): void => {
     adopted.push(root);
@@ -34,7 +42,7 @@ export function placeMasks(): void {
   };
   visit(document);
 
-  const held: { readonly animation: Animation; readonly time: CSSNumberish | null; readonly rate: number; readonly fill?: { readonly effect: AnimationEffect; readonly mode: FillMode }; readonly cancelled?: { readonly paused: boolean } }[] = [];
+  const held: { readonly animation: Animation; readonly time: CSSNumberish | null; readonly rate: number; readonly fill?: { readonly effect: AnimationEffect; readonly mode: FillMode }; readonly cancelled?: { readonly state: string; readonly paused: boolean } }[] = [];
   const inline: { readonly element: Element; readonly style: CSSStyleDeclaration; readonly value: string; readonly text: string; readonly written: string | null }[] = [];
   const undo = (): void => {
     for (const root of adopted) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== caret);
@@ -50,8 +58,10 @@ export function placeMasks(): void {
           animation.playbackRate = rate;
           if (time !== null) animation.currentTime = time;
         } else if (time !== null) {
+          const state = cssPlayState(animation);
+          if (state === undefined) continue;
           const now = animation.timeline?.currentTime ?? null;
-          if (cancelled.paused || now === null) animation.currentTime = time;
+          if ((state === cancelled.state ? cancelled.paused : state === 'paused') || now === null) animation.currentTime = time;
           else animation.startTime = Number(now) - Number(time) / rate;
         }
       } catch {
@@ -86,8 +96,9 @@ export function placeMasks(): void {
           const time = animation.currentTime;
           const start = animation.startTime;
           if (animation.pending && start !== null && animation.playState !== 'paused') animation.startTime = start;
-          if (time !== null && typeof CSSAnimation === 'function' && animation instanceof CSSAnimation) {
-            held.push({ animation, time, rate: animation.playbackRate, cancelled: { paused: animation.playState === 'paused' } });
+          const state = time === null ? undefined : cssPlayState(animation);
+          if (state !== undefined) {
+            held.push({ animation, time, rate: animation.playbackRate, cancelled: { state, paused: animation.playState === 'paused' } });
             animation.cancel();
             continue;
           }
