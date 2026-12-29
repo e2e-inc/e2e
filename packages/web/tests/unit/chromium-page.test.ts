@@ -2776,6 +2776,7 @@ describe('CdpPage regressions on real Chromium', () => {
     const own = await tab('/plain');
     try {
       await expect(own.navigate(`${origin}/bad-gzip`, { timeoutMs: 10_000, waitUntil: 'load' })).rejects.toThrow(`net::ERR_CONTENT_DECODING_FAILED at ${origin}/bad-gzip`);
+      expect(own.showsErrorPage()).toBe(true);
     } finally {
       await own.close();
     }

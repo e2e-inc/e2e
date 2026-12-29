@@ -1741,7 +1741,8 @@ export class CdpPage {
   }
 
   showsErrorPage(): boolean {
-    return this.frameStates.get(this.mainFrameId)?.unreachableUrl !== undefined;
+    const frame = this.frameStates.get(this.mainFrameId);
+    return frame !== undefined && (frame.unreachableUrl !== undefined || this.failedMainDocument?.loaderId === frame.loaderId);
   }
 
   private throwIfErrorPage(): void {
