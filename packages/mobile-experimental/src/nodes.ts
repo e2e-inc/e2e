@@ -128,11 +128,12 @@ const REACT_NATIVE_LOOSE_STATE_WORDS: ReadonlySet<string> = new Set(['mixed', 'b
 
 function reactNativeValue({ roleDescription, value }: RawNode): { readonly expanded: boolean | undefined; readonly value: string | undefined } | undefined {
   if (value === undefined) return undefined;
-  const words = value.split(', ').slice(roleDescription === undefined ? 0 : 1);
+  const described = roleDescription !== undefined;
+  const words = value.split(', ').slice(described ? 1 : 0);
   let expanded: boolean | undefined;
   const kept: string[] = [];
   for (let word = words[0]; word !== undefined; word = words[0]) {
-    const state = word.toLowerCase();
+    const state = described ? word.toLowerCase() : word;
     if (REACT_NATIVE_LOOSE_STATE_WORDS.has(state)) kept.push(word);
     else if (!REACT_NATIVE_STATE_WORDS.has(state)) break;
     else if (state === 'expanded' || state === 'collapsed') expanded = state === 'expanded';

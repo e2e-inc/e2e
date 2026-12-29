@@ -319,11 +319,12 @@ describe('snapshot projection', () => {
       { depth: 1, role: 'Button', label: 'Plans', value: 'collapsed, 3 plans' },
       { depth: 1, role: 'Button', label: 'Mute', value: 'checked', checked: true },
       { depth: 1, role: 'Button', label: 'Timer', value: 'expanded view' },
+      { depth: 1, role: 'Button', label: 'Sheet Grabber', value: 'Expanded' },
       { depth: 1, role: 'StaticText', label: 'State', value: 'expanded' },
     ]);
     const nodes = projected.index.slice(1).map((entry) => entry.node);
-    expect(nodes.map((node) => node.states)).toEqual([{ expanded: true }, { expanded: false }, { checked: true }, undefined, undefined]);
-    expect(nodes.map((node) => node.value)).toEqual([undefined, '3 plans', undefined, 'expanded view', 'expanded']);
+    expect(nodes.map((node) => node.states)).toEqual([{ expanded: true }, { expanded: false }, { checked: true }, undefined, undefined, undefined]);
+    expect(nodes.map((node) => node.value)).toEqual([undefined, '3 plans', undefined, 'expanded view', 'Expanded', 'expanded']);
   });
 
   it('reads the role and state React Native spells into an iOS accessibility value, and reports the rest as the value', () => {
