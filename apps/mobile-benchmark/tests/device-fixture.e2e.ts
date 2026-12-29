@@ -157,6 +157,13 @@ test.describe('device fixture', () => {
     );
   });
 
+  test('installing over the running app makes the next open a fresh launch', { platforms: ['ios'] }, async ({ app, context, platform }) => {
+    test.skip(BUILDS[platform] === undefined, 'no build to install over the app');
+    await app.install();
+    await openScenario(context, 'Control Inventory', () => app.open({ launchArguments: { e2eCount: 7 } }));
+    await expect(context.screen.getByTestId('launch-arguments')).toHaveText('e2eCount="7"');
+  });
+
   test('isAppInstalled finds the app under test and no app that is absent', async ({ app }) => {
     expect(await app.isInstalled()).toBe(true);
     expect(await app.isInstalled(APP_ID)).toBe(true);

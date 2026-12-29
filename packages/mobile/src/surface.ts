@@ -376,6 +376,7 @@ interface OpenHandle {
   videoDir: string | undefined;
   readonly recordings: Recording[];
   readonly launched: Map<string, string>;
+  readonly replaced: Set<string>;
   pinnedId: string | undefined;
   session: { readonly id: string | undefined } | undefined;
   appClosed: boolean;
@@ -905,6 +906,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       videoDir: undefined,
       recordings: [],
       launched: new Map(),
+      replaced: new Set(),
       pinnedId: undefined,
       session: undefined,
       appClosed: false,
@@ -1403,11 +1405,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     handle.session = { id };
     handle.appClosed = false;
     this.deviceOnlySession = false;
+    if (id !== undefined) handle.replaced.delete(id);
     if (id === undefined || target === undefined) return;
     if (target === this.pinnedApp) handle.pinnedId = id;
     launched.set(id, id);
     launched.set(target, id);
     if (name !== undefined) launched.set(name, id);
+  }
+
+  private isRunning(app: string): boolean {
+    const id = this.handle?.launched.get(app);
+    return id !== undefined && this.handle?.replaced.has(id) !== true;
   }
 
   private launched(identity: string | undefined): void {
@@ -1460,7 +1468,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return this.lifecycle(signal, async () => {
       const app = options.app ?? this.pinnedApp;
       if (app === undefined) throw unsupported(`app.open() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
-      const running = this.handle?.launched.has(app) === true;
+      const running = this.isRunning(app);
       if (running && options.restart !== true && (options.launchArguments !== undefined || options.permissions !== undefined)) {
         const hint = app === this.pinnedApp && this.device?.attached !== true ? ' or call app.close() first' : '';
         throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
@@ -1473,7 +1481,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const timeout = new AbortController();
     return this.lifecycle(AbortSignal.any([signal, timeout.signal]), async () => {
       const target = app ?? this.pinnedApp;
-      if (target !== undefined && target === this.pinnedApp && this.handle?.launched.has(target) !== true) {
+      if (target !== undefined && target === this.pinnedApp && !this.isRunning(target)) {
         await this.startApp(target, { relaunch: true }, signal);
       }
       const deliver = () => this.deliverLink(url, app, signal);
@@ -1518,6 +1526,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     );
     const installed: InstalledApp = installedIdentity(result, app, resolved, "the engine's `app.bundleId` or installApp's `app` option");
     if (options.reinstall === true && app !== undefined) this.forgetRemovedApp(app, installed.app);
+    const replaced = this.handle?.launched.get(installed.app);
+    if (replaced !== undefined) this.handle?.replaced.add(replaced);
     if (engineBuild) {
       const pinned = this.pinnedApp;
       this.installedApp = installed.app;

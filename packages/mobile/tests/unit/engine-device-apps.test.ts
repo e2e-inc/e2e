@@ -3,7 +3,7 @@ import { AppError } from 'agent-device';
 import { ANDROID_APP_PACKAGE, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { navigationLabel } from '@e2e-dev/core/engine';
 import { cleanup, harness, navigatorFor, openHandle, operation, recordedExtensions, stepFactory, UNREAD_SCREEN } from '../helpers/harness.ts';
-import { deferred, remoteTool } from '../helpers/engine.ts';
+import { deferred, observed, remoteTool } from '../helpers/engine.ts';
 
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
@@ -42,6 +42,72 @@ describe('context apps and settings', () => {
     await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await handle.openApp!({ launchArguments: ['--fresh'] }, operation());
     expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'Settings', relaunch: true, launchArgs: ['--fresh'] });
+  });
+
+  it.each(['ios', 'android'] as const)('starts the app fresh with the configured arguments and permissions after installing over it on %s', async (platform) => {
+    const h = harness({ platform, bundleId: 'com.example.app', launchArguments: { e2e: true }, permissions: { camera: 'grant' } });
+    h.fake.respond('apps.open', () => ({ appName: 'Example', appBundleId: 'com.example.app' }));
+    h.fake.respond('apps.install', () => (platform === 'ios' ? { bundleId: 'com.example.app' } : { package: 'com.example.app' }));
+    const handle = await openHandle(h);
+    const configured = h.fake.lastArgs('apps.open');
+    expect(configured).toMatchObject({ app: 'com.example.app', relaunch: true, launchArgs: expect.any(Array) });
+
+    await appFor(h).install('/project/b/App.app');
+    const before = h.fake.calls.length;
+    await handle.openApp!(undefined, operation());
+    const fresh = h.fake.calls.slice(before);
+    expect(fresh.find((call) => call.method === 'settings.update')?.args).toMatchObject({ permission: 'camera', state: 'grant', app: 'com.example.app' });
+    expect(fresh.findIndex((call) => call.method === 'settings.update')).toBeLessThan(fresh.findIndex((call) => call.method === 'apps.open'));
+    expect(h.fake.lastArgs('apps.open')).toEqual(configured);
+
+    await appFor(h).install('/project/b/App.app');
+    await handle.openApp!({ launchArguments: ['--fresh'] }, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ relaunch: true, launchArgs: ['--fresh'] });
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).not.toHaveProperty('relaunch');
+  });
+
+  it('starts the app fresh before a link that follows an install over it', async () => {
+    const h = harness({ bundleId: 'com.example.app', launchArguments: ['--e2e'] });
+    h.fake.respond('apps.open', () => ({ appName: 'Example', appBundleId: 'com.example.app' }));
+    h.fake.respond('apps.install', () => ({ bundleId: 'com.example.app' }));
+    const handle = await openHandle(h);
+    await appFor(h).install('/project/b/App.app');
+    const before = h.fake.calls.length;
+    await handle.navigate!({ url: 'https://example.test/home' }, operation());
+    expect(h.fake.calls.slice(before).filter((call) => call.method === 'apps.open').map((call) => call.args)).toEqual([
+      expect.objectContaining({ app: 'com.example.app', relaunch: true, launchArgs: ['--e2e'] }),
+      expect.objectContaining({ app: 'com.example.app', url: 'https://example.test/home' }),
+    ]);
+  });
+
+  it('closes the pinned app, not the one in front, after an install over the pinned app', async () => {
+    const h = harness({ bundleId: 'com.example.app' });
+    h.fake.respond('apps.open', (args) => ({ appBundleId: (args as { app: string }).app }));
+    h.fake.respond('apps.install', () => ({ bundleId: 'com.example.app' }));
+    const handle = await openHandle(h);
+    await appFor(h).install('/project/b/App.app');
+    await handle.openApp!({ app: 'com.other' }, operation());
+    await handle.closeApp!(operation());
+    expect(h.fake.calls.at(-1)).toMatchObject({ method: 'apps.close', args: { app: 'com.example.app' } });
+    await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
+
+  it('keeps the app in front running when an app opened earlier is replaced', async () => {
+    const h = harness();
+    h.fake.respond('apps.open', (args) =>
+      (args as { app: string }).app === 'com.other' ? { appName: 'Other', appBundleId: 'com.other' } : { appName: 'Settings', appBundleId: 'com.apple.Preferences' });
+    const handle = await openHandle(h);
+    await handle.openApp!({ app: 'com.other' }, operation());
+    await handle.openApp!(undefined, operation());
+    const about = await observed(h, 'About');
+    h.fake.respond('apps.install', () => ({ bundleId: 'com.other' }));
+    await appFor(h).install('/project/b/Other.app');
+    await handle.perform!(about.ref, { kind: 'tap' }, operation());
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios' });
+    await handle.openApp!({ app: 'com.other' }, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'com.other', relaunch: true });
   });
 
   it('closes only a pinned app the handle launched, once, even across an unfinished launch', async () => {
