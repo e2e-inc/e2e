@@ -13,6 +13,7 @@ import {
   raceAbort,
   rejectUnknownOptions,
   TestError,
+  waitDeadline,
   withinCleanupBudget,
   withTimeout,
   type EngineArtifacts,
@@ -1281,8 +1282,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   }
 
   async flush(call: EngineCall): Promise<void> {
+    const traceBy = waitDeadline(call.timeoutMs);
     await this.handlers.flush(call);
-    await this.networkTrace.flush(call.signal);
+    await this.networkTrace.flush(AbortSignal.any([call.signal, AbortSignal.timeout(Math.floor(traceBy.remaining()))]));
   }
 
   async info(call: EngineCall): Promise<Readonly<Record<string, string>>> {
