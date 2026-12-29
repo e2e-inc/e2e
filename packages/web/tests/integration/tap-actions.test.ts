@@ -49,25 +49,27 @@ describe('multiTap', () => {
 });
 
 describe('tap', () => {
-  it('refuses a form-associated custom button while its fieldset is disabled, then clicks it once enabled', async () => {
-    await page.setContent(`<fieldset disabled id="set"><save-button id="save" role="button" tabindex="0">Save</save-button></fieldset><script>
+  it('refuses a form-associated custom button and its text while its fieldset is disabled, then clicks it once enabled', async () => {
+    await page.setContent(`<fieldset disabled id="set"><save-button id="save" tabindex="0"><span id="label">Save</span></save-button></fieldset><script>
       window.events = [];
       customElements.define('save-button', class extends HTMLElement {
         static formAssociated = true;
         constructor() {
           super();
-          this.attachInternals();
+          this.attachInternals().role = 'button';
           this.addEventListener('click', () => window.events.push(this.matches(':disabled') ? 'click while disabled' : 'click'));
         }
       });
     </script>`);
-    const [save] = await page.locate(selectorNode('#save'));
-    await expect(page.handle.perform(save!.ref, { kind: 'tap' }, call({ timeoutMs: 500 }))).rejects.toMatchObject({
-      code: 'NOT_ACTIONABLE',
-      message: expect.stringContaining('it is disabled'),
-    });
+    for (const selector of ['#save', '#label']) {
+      const [target] = await page.locate(selectorNode(selector));
+      await expect(page.handle.perform(target!.ref, { kind: 'tap' }, call({ timeoutMs: 500 })), selector).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('it is disabled'),
+      });
+    }
     await page.evaluate(() => void ((document.getElementById('set') as HTMLFieldSetElement).disabled = false));
-    await page.act(selectorNode('#save'), { kind: 'tap' });
+    await page.act(selectorNode('#label'), { kind: 'tap' });
     expect(await events()).toEqual(['click']);
   });
 });
