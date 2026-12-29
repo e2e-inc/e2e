@@ -42,21 +42,24 @@ export type ClockCall =
   | { readonly method: 'resume' };
 
 export function clockModel(): { apply(call: ClockCall): void; now(): number | undefined } {
-  let base: number | undefined;
+  let origin: number | undefined;
+  let ticks = 0;
   let fixed: number | undefined;
   return {
     apply(call) {
       if (call.method === 'install' || call.method === 'setSystemTime' || call.method === 'pauseAt') {
-        base = call.ms;
+        origin = call.ms;
+        ticks = 0;
         fixed = undefined;
       } else if (call.method === 'setFixedTime') {
-        base ??= 0;
+        origin ??= 0;
         fixed = call.ms;
       } else if (call.method !== 'resume') {
-        base = Math.ceil((base ?? 0) + (call.method === 'fastForward' ? Math.trunc(call.ms) : call.ms));
+        origin ??= 0;
+        ticks = Math.ceil(ticks + (call.method === 'fastForward' ? Math.trunc(call.ms) : call.ms));
       }
     },
-    now: () => base === undefined ? undefined : fixed ?? base,
+    now: () => origin === undefined ? undefined : fixed ?? origin + ticks,
   };
 }
 
