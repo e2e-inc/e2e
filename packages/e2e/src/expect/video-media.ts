@@ -6,7 +6,7 @@ import { ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors
 import { recordedVideoInfo } from '@e2e-dev/core/lib/run/recordings';
 import type { RecordedVideo } from '@e2e-dev/core/lib/types';
 import { z } from 'zod';
-import type { VideoWindow } from '../types/expect.ts';
+import type { VideoWindow } from '../types/video-review.ts';
 
 const metadata = z.object({
   streams: z.tuple([z.object({ width: z.number().int().positive(), height: z.number().int().positive() })]),

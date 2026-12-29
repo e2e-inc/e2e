@@ -1,5 +1,6 @@
 import type { Locator, Screen, WindowScreen } from '@e2e-dev/core/lib/types';
-import type { AsymmetricMatcher, AsyncExpectation, Class, Expect, BrowserScreenExpectation, PassExpectation, ScreenExpectation, SoftValueExpectation, ValueExpectation, VideoExpectation, VideoWindow, WindowScreenExpectation } from '../types/expect.ts';
+import type { AsymmetricMatcher, AsyncExpectation, Class, Expect, BrowserScreenExpectation, PassExpectation, ScreenExpectation, SoftValueExpectation, ValueExpectation, WindowScreenExpectation } from '../types/expect.ts';
+import type { VideoExpectation, VideoWindow } from '../types/video-review.ts';
 import { locatorInternals, screenInternals } from '@e2e-dev/core/lib/locator/screen';
 import { createAsyncExpectation } from './async.ts';
 import { CloseTo } from './close-to.ts';

@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -13,6 +13,7 @@ const nativeReview = `
   const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };`;
 
 const recording = `import { expect, test } from 'e2e';
+import 'e2e/experimental/video-review';
 import { createOpenAI } from '@ai-sdk/openai';
 import { recordedVideoInfo } from '@e2e-dev/core/lib/run/recordings';
 import { appendFileSync } from 'node:fs';
@@ -71,6 +72,7 @@ const denyReview = `
 
 it.each(['static', 'unused provider', 'prepared password', 'prepared provider', 'restored'])('denies uploads after a launch with an app secret closes (%s)', async when => {
   const test = `import { expect, test } from 'e2e';
+import 'e2e/experimental/video-review';
 import { createOpenAI } from '@ai-sdk/openai';
 import { launch, prepare } from '@e2e-dev/core';
 import { recordedVideoInfo } from '@e2e-dev/core/lib/run/recordings';
@@ -215,7 +217,7 @@ const frames = Array.from({ length: 20 }, (_, i) => ({ best_effort_timestamp_tim
 process.stdout.write(process.argv[1].endsWith('ffprobe') ? JSON.stringify({ streams: [{ width: 800, height: 480 }], frames }) : 'clip');
 `;
 
-async function runInSession(root: string) {
+async function runInSession(root: string, cancelled: boolean) {
   const load = <T>(file: string): Promise<T> => import(new URL(`../../dist/${file}.js`, import.meta.url).href);
   const { openStandaloneSession } = await load<typeof import('../../src/session/standalone.ts')>('session/standalone');
   const { selectStandaloneTest } = await load<typeof import('../../src/run/standalone-test.ts')>('run/standalone-test');
@@ -223,24 +225,27 @@ async function runInSession(root: string) {
   const { engine } = createFakeEngine({ video: true });
   const config = resolveConfig({ targets: [{ name: 'fake', engine }] }, { projectRoot: root, env: {} });
   const target = config.targets[0]!;
+  const cancel = new AbortController();
   const test = await selectStandaloneTest(config, target, 'tests/video.e2e.ts', 'video-session');
-  const session = await openStandaloneSession({ config, target, headed: false, env: {}, signal: new AbortController().signal, timeoutMs: 60_000, test });
-  try {
-    return await session.test!.run();
-  } finally {
-    await session.close();
-  }
+  const session = await openStandaloneSession({ config, target, headed: false, env: {}, signal: cancel.signal, timeoutMs: 60_000, test });
+  if (cancelled) void vi.waitUntil(() => existsSync(path.join(root, 'reviewing.txt')), { timeout: 15_000 }).then(() => { cancel.abort(); });
+  const [ran] = await Promise.allSettled([session.test!.run()]);
+  const closing = await session.close();
+  if (ran.status === 'fulfilled') return ran.value;
+  return { error: ran.reason as { readonly code: string }, secondaryErrors: closing };
 }
 
 it.skipIf(process.platform === 'win32').each([
   ['timeout', 'e2e run'],
   ['not awaited', 'e2e run'],
   ['not awaited', 'a session'],
+  ['cancelled', 'a session'],
 ])('waits for the upload to be deleted and reports a failed deletion (%s in %s)', async (when, host) => {
   const project = createProject({
     ffmpeg: mediaTool,
     ffprobe: mediaTool,
     'tests/video.e2e.ts': `import { expect, test } from 'e2e';
+import 'e2e/experimental/video-review';
 import { createOpenAI } from '@ai-sdk/openai';
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
@@ -255,6 +260,7 @@ const provider = createOpenAI({ apiKey: 'offline-only', fetch: async (url, init)
   }
   if (String(url).endsWith('/files')) return Response.json({ id: 'file-1', object: 'file', bytes: 4, purpose: 'user_data' });
   reviewing.resolve();
+  appendFileSync(path.join(import.meta.dirname, '../reviewing.txt'), 'reviewing');
   return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
 } });
 test('review', { video: 'off', timeout: ${when === 'timeout' ? 5000 : 20_000} }, async ({ app, screen }) => {
@@ -272,9 +278,9 @@ test('review', { video: 'off', timeout: ${when === 'timeout' ? 5000 : 20_000} },
     for (const tool of ['ffmpeg', 'ffprobe']) chmodSync(path.join(project.dir, tool), 0o755);
     vi.stubEnv('E2E_FFMPEG_PATH', path.join(project.dir, 'ffmpeg'));
     const attempt = host === 'a session'
-      ? await runInSession(project.dir)
+      ? await runInSession(project.dir, when === 'cancelled')
       : resultByTitle(await runExisting(project, { config: engineConfig(createFakeEngine({ video: true }).engine) }), 'review').attempts[0]!;
-    expect(attempt.error?.code, JSON.stringify(attempt.error)).toBe(when === 'timeout' ? 'TEST_TIMEOUT' : 'STEP_NOT_AWAITED');
+    expect(attempt.error?.code, JSON.stringify(attempt.error)).toBe({ timeout: 'TEST_TIMEOUT', 'not awaited': 'STEP_NOT_AWAITED', cancelled: 'CANCELLED' }[when]);
     expect(readFileSync(path.join(project.dir, 'requests.txt'), 'utf8')).toBe('deleted');
     expect(attempt.secondaryErrors.map(error => error.message)).toEqual([expect.stringMatching(/deletion was not confirmed\. Submitted filename comparison-/)]);
   } finally {

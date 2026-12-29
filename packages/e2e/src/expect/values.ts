@@ -12,7 +12,8 @@ import { runningSuiteHook } from '../internal/test-timeout.ts';
 import { toTextPattern } from '@e2e-dev/core/lib/internal/text';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import type { PassOptions, StandardSchemaV1, WebResponse } from '@e2e-dev/core/lib/types';
-import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ThrowExpectation, ValueExpectation, ValueMatcherName, VideoAssertionOptions, VideoWindow } from '../types/expect.ts';
+import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ThrowExpectation, ValueExpectation, ValueMatcherName } from '../types/expect.ts';
+import type { VideoAssertionOptions, VideoWindow } from '../types/video-review.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
 import { format, formatStrict, isError } from './format.ts';
 import { isCloseTo, validDigits } from './close-to.ts';
@@ -22,6 +23,7 @@ import { describeExpected, isInstance, matchesThrown } from './thrown.ts';
 import { collectionEquality } from './collection-equality.ts';
 import { arrayBufferEquality } from './array-buffer-equality.ts';
 import { symbolSubsetEquality } from './symbol-subset-equality.ts';
+import { requireVideoReview } from './video-opt-in.ts';
 import { vitestExpect } from './vitest-expect.ts';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -158,6 +160,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     const label = `expect(...).${this.negated ? 'not.' : ''}toPassVideoReview()`;
     return track(label, async (trackSignal) => {
       trackSignal?.throwIfAborted();
+      requireVideoReview(label);
       requireOutsideRead(label);
       const context = currentAttempt() ?? runningSuiteHook();
       const signal = anySignal([trackSignal, context?.budget.signal]);

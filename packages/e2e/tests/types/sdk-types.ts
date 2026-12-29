@@ -70,8 +70,6 @@ import {
   type CacheStore,
   type ExecutorObservation,
   type ValueExpectation,
-  type VideoAssertionOptions,
-  type VideoWindow,
   type StandardSchemaV1,
   afterAll,
   afterEach,
@@ -112,6 +110,7 @@ import {
   type ScreenOutput,
 } from '../../src/agent/public.ts';
 import type { AgentToolFactory, Report, ServiceMap, ServiceNeeds, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
+import type { VideoAssertionOptions, VideoWindow } from '../../src/experimental/video-review.ts';
 import type { ToolSet } from 'ai';
 import type { LanguageModelV2, LanguageModelV3, LanguageModelV4 } from '@ai-sdk/provider';
 import { chatgpt } from '../../src/oauth/chatgpt.ts';

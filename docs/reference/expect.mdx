@@ -43,7 +43,8 @@ test('checkout summary', async ({ app, screen }) => {
 - `screen` gets screenshot matchers. Windowed screens (desktop, Electron, and
   browsers) also get `toHaveTitle`, and screens with a URL (web and Electron)
   also get `toHaveURL` ([window and browser matchers](#browser-matchers)).
-- A recorded window also gets [`toPassVideoReview`](#video-assertions-experimental).
+- A recorded window also gets [`toPassVideoReview`](#video-assertions-experimental),
+  once the test file imports `e2e/experimental/video-review`.
 - Every other argument gets the value matchers, a promise included. Await a
   promise before passing its result to `expect`, or check what it settles
   with through [`resolves` and `rejects`](#resolves-and-rejects).
@@ -516,9 +517,16 @@ works with recordings from the web engine (Chromium, Firefox and WebKit). It
 does not work with Electron or mobile recordings, or with a hosted browser
 recording that is only a link.
 
+Import `e2e/experimental/video-review` in each test file that uses the matcher.
+Without it, TypeScript rejects the call, and running it throws
+`UNSUPPORTED_CAPABILITY`. The import also exports the types `VideoWindow`,
+`VideoAssertionOptions` and `VideoExpectation`. A release may change or remove
+this import.
+
 ```ts
 import { openai } from '@ai-sdk/openai';
 import { expect } from 'e2e';
+import 'e2e/experimental/video-review';
 
 await expect(candidate).toPassVideoReview({
   reference,
@@ -543,8 +551,9 @@ await expect(candidate).toPassVideoReview({
 
 <Warning>
 The provider receives the prompt and both unmasked windows, and the call may
-incur charges. Use synthetic data only. A recording can show sensitive
-information the runner does not know about. See
+incur charges. Use this matcher only on a test app with test data. Don't use it
+in a run that drives a real account, such as an MCP session on your own login: a
+recording can show real user data that e2e can't recognize. See
 [what leaves your machine](/reference/security#outbound-connections).
 </Warning>
 
@@ -597,7 +606,7 @@ Before the first run:
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | An option or recording is outside the limits, or the call is inside a `toPass` or `expect.poll` callback, which stops the retries |
-| `UNSUPPORTED_CAPABILITY` | `E2E_FFMPEG_PATH` or `ffprobe` is missing |
+| `UNSUPPORTED_CAPABILITY` | The `e2e/experimental/video-review` import, `E2E_FFMPEG_PATH` or `ffprobe` is missing |
 | `ACTION_FAILED` | `ffmpeg` or `ffprobe` failed or ran for more than 15 seconds |
 | `POLICY_DENIED` | The process has declared or learned an app secret |
 | `MODEL_UNAVAILABLE` | The SDK or model does not support video, or the API key is not set |
@@ -617,7 +626,8 @@ Before the first run:
 
 - The matcher deletes the upload after the review. When the test times out or
   is cancelled, the runner waits for the deletion. If the deletion fails, the
-  runner adds the failure to the test's errors in the report. A killed process
+  runner adds the failure to the test's errors in the report. A cancelled
+  `e2e mcp` or `e2e session` reports it when the session closes. A killed process
   cannot delete it. The matcher asks the provider to expire the upload after an
   hour.
 - If an upload fails without a usable response, the error names the submitted

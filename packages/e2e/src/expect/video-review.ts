@@ -9,7 +9,7 @@ import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import type { FilesV4 } from '@ai-sdk/provider';
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
-import type { VideoAssertionOptions, VideoWindow } from '../types/expect.ts';
+import type { VideoAssertionOptions, VideoWindow } from '../types/video-review.ts';
 import { preparePair } from './video-media.ts';
 
 type NativeReview = VideoAssertionOptions['native'];

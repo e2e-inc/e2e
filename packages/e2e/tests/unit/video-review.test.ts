@@ -9,6 +9,7 @@ import type { E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { registerProviderKey } from '@e2e-dev/core/lib/run/secrecy';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import '../../src/experimental/video-review.ts';
 import { publishAttempt } from '../../src/expect/attempt.ts';
 import { SoftFailures } from '../../src/expect/soft.ts';
 import { expect as checkVideo } from '../../src/expect/index.ts';
@@ -18,7 +19,7 @@ import { reviewVideo } from '../../src/expect/video-review.ts';
 import { runningSuiteHook } from '../../src/internal/test-timeout.ts';
 import { runHook } from '../../src/run/realm.ts';
 import { SuiteHooks, type SuiteHooksContext } from '../../src/run/suite-hooks.ts';
-import type { VideoAssertionOptions } from '../../src/types/expect.ts';
+import type { VideoAssertionOptions } from '../../src/experimental/video-review.ts';
 
 vi.mock('../../src/expect/video-media.ts', () => ({
   preparePair: vi.fn(async () => ({ bytes: Buffer.from('silent video'), width: 1600, height: 480 })),

@@ -2,9 +2,11 @@
 "e2e": patch
 ---
 
-Add the experimental `expect(candidate).toPassVideoReview()` matcher, which asks a model that reads video whether a recorded action still meets a prompt next to a reference recording.
+Add the experimental `expect(candidate).toPassVideoReview()` matcher, enabled by importing `e2e/experimental/video-review`, which asks a model that reads video whether a recorded action still meets a prompt next to a reference recording.
 
 ```ts
+import 'e2e/experimental/video-review';
+
 await expect(candidate).toPassVideoReview({
   reference,
   duration: 2800,

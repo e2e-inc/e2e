@@ -817,3 +817,11 @@ describe('resolves and rejects inside a test', () => {
     }
   });
 });
+
+it('names the import when toPassVideoReview is called without opting in', async () => {
+  const pending = e2eExpect({ videos: [], start: 0 }).toPassVideoReview({} as never);
+  await vexpect(pending).rejects.toMatchObject({
+    code: 'UNSUPPORTED_CAPABILITY',
+    message: vexpect.stringContaining("import 'e2e/experimental/video-review'"),
+  });
+});

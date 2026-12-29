@@ -623,6 +623,7 @@ it('denies native video review before upload for a session with an app secret', 
   const project = createProject({
     'tests/video.e2e.ts': `import { expect, test } from 'e2e';
 import { recordedVideoInfo } from '@e2e-dev/core/lib/run/recordings';
+import 'e2e/experimental/video-review';
 import { createOpenAI } from '@ai-sdk/openai';
 import assert from 'node:assert/strict';
 
