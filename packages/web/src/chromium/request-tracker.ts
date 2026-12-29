@@ -129,7 +129,7 @@ export class CdpRequestFeed {
         ? hop.loaderId !== frame.loaderId
         : frame.parentId === undefined && hop.session === session);
       for (const hop of Array.from(hops.values())) {
-        if (hop.resourceType !== 'Ping' || !gone(hop)) continue;
+        if (hop.resourceType !== 'Ping' || hop.frameId !== frame.id || !gone(hop)) continue;
         if (hop.lateResponse === undefined) hop.outlived = true;
         else settleOutlived(hop, hop.lateResponse);
       }

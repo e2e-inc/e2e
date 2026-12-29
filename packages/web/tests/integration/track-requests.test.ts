@@ -534,10 +534,11 @@ describe('context.trackRequests and route times', () => {
       await loaded;
       void frame.contentWindow?.fetch('/api/held').catch(() => undefined);
       navigator.sendBeacon('/api/held', 'x');
+      frame.contentWindow?.navigator.sendBeacon('/api/held', 'x');
       return null;
     });
-    await expect.poll(() => tracker.requests().map((entry) => entry.state)).toEqual(['pending', 'pending', 'pending']);
-    await expect.poll(() => held.some(({ req }) => req.method === 'POST')).toBe(true);
+    await expect.poll(() => tracker.requests().map((entry) => entry.state)).toEqual(['pending', 'pending', 'pending', 'pending']);
+    await expect.poll(() => held.filter(({ req }) => req.method === 'POST').length).toBe(2);
 
     await browser.shown.navigate('/other');
     releaseHeld();
@@ -545,6 +546,7 @@ describe('context.trackRequests and route times', () => {
       { state: 'failed', error: 'net::ERR_ABORTED', status: undefined },
       { state: 'failed', error: 'net::ERR_ABORTED', status: undefined },
       { state: 'responded', error: undefined, status: 200 },
+      { state: 'failed', error: 'net::ERR_ABORTED', status: undefined },
     ]);
   });
 
