@@ -199,7 +199,7 @@ describe('Electron history and reload during RenderDocument commit', () => {
     const surface = testSurface();
     const windows = surface['windowList'];
     let page!: PageTarget;
-    const { session } = scriptedSession((method, count) => {
+    const { session, counts } = scriptedSession((method, count) => {
       if (method !== 'Page.reload') return { result: {} };
       if (count > 1) return COMMITTING_ERROR;
       queueMicrotask(() =>
@@ -214,6 +214,40 @@ describe('Electron history and reload during RenderDocument commit', () => {
     const window = windows.add(page)!;
 
     await expect(surface.reloadWindow(window, call(300))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    expect(counts.get('Page.reload')).toBeGreaterThan(1);
+  });
+
+  it('ignores a crash that arrives in one turn with the reload answer and the new document', async () => {
+    const surface = testSurface();
+    const windows = surface['windowList'];
+    let page!: PageTarget;
+    let receive: (message: unknown) => void = () => undefined;
+    const connection = new Connection({
+      send: ({ id, method }) => {
+        if (method !== 'Page.reload') {
+          queueMicrotask(() => receive({ id, result: {} }));
+          return;
+        }
+        queueMicrotask(() => {
+          page.crashed();
+          page.emit('crash');
+          receive({ id, result: {} });
+          page.documentChanged();
+          page.navigatedToDocument();
+          page.markLoaded();
+        });
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    });
+    page = new PageTarget('1', connection.session('S1'), 'http://127.0.0.1/a');
+    const window = windows.add(page)!;
+
+    await surface.reloadWindow(window, call(1_000));
+    expect(page.isCrashed()).toBe(false);
   });
 
   it('fails a webview reload whose new document crashes before the main process answers', async () => {

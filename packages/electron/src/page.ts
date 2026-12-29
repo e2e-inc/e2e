@@ -380,11 +380,13 @@ export class PageTarget implements InputTarget {
         stopRetry.abort();
         reject(new Error('the window closed or its renderer crashed while it reloaded (Target closed)'));
       };
-      const crashed = (): void =>
+      const crashed = (): void => {
+        const committed = this.toDocument !== navigations;
         queueMicrotask(() => {
-          if (resent || this.toDocument !== navigations) gone();
+          if (resent || committed) gone();
           else if (sent) lose();
         });
+      };
       const stops = [this.on('close', gone), this.on('crash', crashed)];
       stop = () => stops.forEach((off) => off());
     });
