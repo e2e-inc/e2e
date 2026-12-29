@@ -229,6 +229,26 @@ describe('snapshot projection', () => {
     expect(total?.attributes).not.toHaveProperty('placeholder');
   });
 
+  it('names an Android field by its hint whether or not it holds a value, and by its text only when it has no hint', () => {
+    const projected = project([
+      { depth: 0, role: 'android.widget.FrameLayout' },
+      { depth: 1, role: 'android.widget.EditText', label: 'Name', placeholder: 'Name', hintShowing: true, editable: true },
+      { depth: 1, role: 'android.widget.EditText', label: 'Ada', value: 'Ada', placeholder: 'Name', editable: true },
+      { depth: 1, role: 'android.widget.EditText', placeholder: 'Password', editable: true, secure: true },
+      { depth: 1, role: 'android.widget.EditText', label: 'Ada', value: 'Ada', contentDescription: 'Full name', placeholder: 'Name', editable: true },
+      { depth: 1, role: 'android.widget.EditText', label: 'Ada', value: 'Ada', editable: true },
+      { depth: 1, role: 'android.widget.TextView', label: 'Ada', placeholder: 'Name' },
+    ]);
+    const [, empty, filled, password, described, unhinted, text] = projected.index.map((entry) => entry.node);
+    expect(empty).toMatchObject({ role: 'textbox', name: 'Name' });
+    expect(empty?.value).toBeUndefined();
+    expect(filled).toMatchObject({ role: 'textbox', name: 'Name', text: 'Ada', value: 'Ada' });
+    expect(password).toMatchObject({ role: 'textbox', name: 'Password', states: { secure: true } });
+    expect(described?.name).toBe('Full name');
+    expect(unhinted?.name).toBe('Ada');
+    expect(text).toMatchObject({ role: 'text', name: 'Ada' });
+  });
+
   it('names an Android control that has no label by what it holds, without nested controls, fields, and hidden parts', () => {
     const projected = project([
       { depth: 0, role: 'android.view.View' },
