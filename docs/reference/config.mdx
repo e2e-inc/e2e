@@ -989,8 +989,10 @@ engine: web({ app: { url: pathToFileURL('dist/index.html').href } }),
   the page is being read.
 - A `web()` engine with a browser provider or `connect` refuses it, and so
   does every other built-in engine.
-- An `agent.act` recording is keyed by the file's absolute path, so it
-  replays only where the file sits at that path.
+- An `agent.act` or `agent.assert` recording names a file inside the
+  project by its path from the project root, so it replays in any checkout.
+  A file outside the project is named by its absolute path, and replays
+  only where the file sits at that path.
 
 The browser engine's [`headers`](/reference/web#headers) and
 [`basicAuth`](#basicauth) are scoped tighter, to the origin of
