@@ -53,7 +53,8 @@ export function projectLocation(location: string, projectRoot: string): string {
     return location;
   }
   const relative = portableAppPath(file, projectRoot);
-  return relative === '' || isAbsolute(relative) ? location : `${relative}${url.search}${url.hash}`;
+  if (relative === '' || isAbsolute(relative)) return location;
+  return `${relative.replace(/[%#?]/gu, (char) => encodeURIComponent(char))}${url.search}${url.hash}`;
 }
 
 const URL_ORIGIN_PREFIX = /^\s*[a-z][a-z\d+.-]*:[/\\]*[^/?#\\]*/i;

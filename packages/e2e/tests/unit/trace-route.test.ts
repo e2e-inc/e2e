@@ -99,8 +99,12 @@ describe('projectLocation', () => {
     for (const root of [resolve('/work/checkout-a'), resolve('/ci/runner/checkout-b')]) {
       expect(projectLocation(`${pathToFileURL(resolve(root, 'dist/index.html')).href}?tab=a#/orders`, root)).toBe('dist/index.html?tab=a#/orders');
     }
+    const root = resolve('/work/checkout-a');
+    expect(projectLocation(pathToFileURL(resolve(root, 'site/chapter#1.html')).href, root)).toBe('site/chapter%231.html');
+    expect(projectLocation(`${pathToFileURL(resolve(root, 'site/chapter')).href}#1.html`, root)).toBe('site/chapter#1.html');
+    expect(projectLocation(pathToFileURL(resolve(root, 'site/100%.html')).href, root)).toBe('site/100%25.html');
     const outside = `${pathToFileURL(resolve('/elsewhere/index.html')).href}#/orders`;
-    expect(projectLocation(outside, resolve('/work/checkout-a'))).toBe(outside);
+    expect(projectLocation(outside, root)).toBe(outside);
   });
 });
 
