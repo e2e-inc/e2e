@@ -49,8 +49,16 @@ describe('reading a window that closes', () => {
     surface['windowList'].discard(window.page);
     const expression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } } as const;
 
-    await expect(surface.locate(expression, call(100, undefined, FIRST_SCREEN))).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'the app has no open window' });
-    await expect(surface.locate(expression, call(100))).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'the app has no open window' });
+    vi.useFakeTimers();
+    try {
+      for (const screen of [FIRST_SCREEN, undefined]) {
+        const located = expect(surface.locate(expression, call(5_000, undefined, screen))).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'the app has no open window' });
+        await vi.advanceTimersByTimeAsync(2_000);
+        await located;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
 
     const cancel = new AbortController();
     const waiting = surface['inTarget'](FIRST_SCREEN, waitDeadline(1_000), (open) => Promise.resolve(open.serial), cancel.signal);
