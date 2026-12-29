@@ -19,7 +19,7 @@ const model = 'gemini-4-neon';
 const defect = { outcome: 'defect', firstDefect: '01:05', lastDefect: '01:06', evidence: 'The right panel vanishes.' };
 const video = (tokenCount: number) => ({ promptTokenCount: tokenCount + 200, promptTokensDetails: [{ modality: 'TEXT', tokenCount: 200 }, { modality: 'VIDEO', tokenCount }] });
 
-function fixture({ answer = defect, finishReason = 'STOP', usageMetadata = video(frames * 280), status = 200, onReview, ...native }: {
+function fixture({ answer = defect, finishReason = 'STOP', usageMetadata = video(frames * 253), status = 200, onReview, ...native }: {
   answer?: unknown;
   finishReason?: string;
   usageMetadata?: unknown;
@@ -78,7 +78,9 @@ it.each([
 });
 
 it.each([
-  ['one frame too few', video(frames * 258 - 1)],
+  ['one frame too few', video((frames - 1) * 253)],
+  ['every second frame', video(frames / 2 * 277)],
+  ['low resolution frames', video(frames * 70)],
   ['no video tokens', { promptTokenCount: 90_000, promptTokensDetails: [{ modality: 'TEXT', tokenCount: 90_000 }] }],
   ['no token details', { promptTokenCount: 90_000 }],
 ])('refuses a verdict when the reported usage has %s', async (_, usageMetadata) => {

@@ -9,7 +9,7 @@ import { answer, outputInvalid, refused, reviewFailure, verdict, within, type Vi
 
 type GeminiReview = VideoAssertionOptions & { readonly native: { readonly provider: GoogleVideoProvider } };
 
-const MIN_TOKENS_PER_FRAME = 258;
+const MIN_TOKENS_PER_FRAME = 200;
 
 const geminiAnswer = answer.omit({ fromMs: true, toMs: true }).extend({
   firstDefect: z.string().nullable(),
@@ -57,7 +57,7 @@ function clipTimes(firstDefect: string | null, lastDefect: string | null): { fro
 function verifyTokens(raw: unknown, frames: number): void {
   const details = usage.safeParse(raw).data?.promptTokensDetails ?? [];
   const tokens = details.filter(({ modality }) => modality === 'VIDEO').reduce((sum, { tokenCount }) => sum + tokenCount, 0);
-  if (tokens < frames * MIN_TOKENS_PER_FRAME) throw outputInvalid('did not report reading every frame, so its verdict was not used');
+  if (tokens % frames !== 0 || tokens < frames * MIN_TOKENS_PER_FRAME) throw outputInvalid('did not report reading every frame, so its verdict was not used');
 }
 
 export async function reviewWithGemini(candidate: VideoWindow, { reference, duration, native }: GeminiReview, signal?: AbortSignal): Promise<VideoVerdict> {
