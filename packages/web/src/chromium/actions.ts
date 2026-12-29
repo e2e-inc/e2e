@@ -1608,7 +1608,9 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
       const across = { x: (topRight.x - topLeft.x) / shown.width, y: (topRight.y - topLeft.y) / shown.width };
       const down = { x: (bottomRight.x - topRight.x) / shown.height, y: (bottomRight.y - topRight.y) / shown.height };
       const det = across.x * down.y - across.y * down.x;
-      if (Math.abs(scale.x) < 1e-6 || Math.abs(scale.y) < 1e-6 || Math.abs(det) < 1e-6) {
+      const along = vertical ? across.x : down.y;
+      const gain = Math.abs(det) < 1e-6 ? 0 : along / det;
+      if (Math.abs(scale.x) < 1e-6 || Math.abs(scale.y) < 1e-6 || Math.abs(gain) < 1e-6) {
         reason = 'there is not enough visible room in the element for a touch swipe';
         return false;
       }
@@ -1620,7 +1622,7 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
       };
       const viewport = await page.viewportSize();
       const drags = Math.ceil(action.distance / MAX_DRAG_SHARE);
-      const total = (vertical ? box.height * Math.abs(scale.y) : box.width * Math.abs(scale.x)) * action.distance;
+      const total = ((vertical ? box.height : box.width) * action.distance) / Math.abs(gain);
       const planned = touchSwipePath(inPage, total / drags, action.direction, viewport, zoom);
       const found = planned === undefined ? undefined : touchSwipeDrags(planned, inPage, total, drags, action.direction, viewport, zoom);
       if (found === undefined) {
