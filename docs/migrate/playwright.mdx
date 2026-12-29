@@ -148,7 +148,7 @@ calls on `context` run only in a browser, so a test that uses them declares
 | Playwright | e2e |
 | --- | --- |
 | `click()`, `dblclick()`, `tap()` | `click()`, `dblclick()`, `tap()`. On a `touchscreen` target, `tap()` and `doubleTap()` send touch input while `click()` and `dblclick()` stay mouse clicks |
-| `page.addLocatorHandler()`, `page.removeLocatorHandler()` | [`const remove = screen.addHandler(accept, button => button.tap())`](/reference/screen#screen-addhandler) for a recurring overlay. Call `remove()` to unregister it. |
+| `page.addLocatorHandler()`, `page.removeLocatorHandler()` | Use [`const remove = screen.addHandler(accept, button => button.tap())`](/reference/screen#screen-addhandler) for recurring overlays. Call `remove()` to unregister the handler. A handler cannot interrupt an action already in progress. |
 | `click({ button: 'right' })`, `click({ delay })` | `secondaryTap()`, `longPress({ duration })` |
 | `click({ position })`, `click({ modifiers })`, `click({ clickCount: 3 })` | `click({ position })`, `click({ modifiers })`, `click({ count: 3 })` |
 | `fill()`, `pressSequentially()`, `clear()`, `focus()`, `blur()`, `hover()`, `check()`, `uncheck()`, `dragTo()`, `setInputFiles(path)`, `selectOption({ label })` or `{ value }` | the same, without `force`, `trial`, or `position` |
@@ -222,7 +222,7 @@ calls on `context` run only in a browser, so a test that uses them declares
 | `test()`, `test.describe()`, `test.only`, `test.fail()`, `test.skip(title, fn)`, `test.skip(condition, reason)`, `test.fixme(title, fn)`, `test.fixme(condition, reason)` | the same, but a serial group takes `skip` on the group instead; the conditional forms work inside a test body or `beforeEach`. Use `test.skip(!!process.env.CI)` because `test.skip(process.env.CI)` always skips. Await Promises and call functions before passing their results as conditions to avoid `INVALID_ARGUMENT`. |
 | `test.setTimeout()` | the same inside a test body, `beforeEach`, or `beforeAll` (that hook's own timeout); `afterEach` and `afterAll` cannot call it. In a `describe` callback, pass `{ timeout }` to `test.describe` instead. There is no `0` for no timeout: pass a large value |
 | `test.slow()`, `test.slow(condition, description)` | the same inside a test body or `beforeEach`: triples the test's timeout in force; in `beforeAll`, that hook's own timeout. Once per attempt, as in Playwright. At describe level (any form) it is a `COLLECTION_ERROR`: call it in a `beforeEach` |
-| `beforeEach`, `afterEach`, `beforeAll`, `afterAll` | Omit the hook title. Use [`test.step`](/reference/test#test-step) inside `beforeEach` or `afterEach` to name work in the report. `beforeAll` and `afterAll` get worker fixtures only. For API setup there, use `fetch` with an absolute URL. The [`request` fixture](/reference/request#cookies-and-scope), `context` and `screen` are test-scoped. |
+| `beforeEach`, `afterEach`, `beforeAll`, `afterAll` | the same, with no title; `beforeAll` and `afterAll` get worker fixtures, not `context` or `screen` |
 | `test.describe.skip`, `test.describe.serial`, `describe.configure({ mode: 'serial', retries, timeout })` | `test.describe(title, { skip, serial, retries, timeout }, fn)` |
 | `fullyParallel` in the config or a project, `--fully-parallel` | the same, in the config or on a target |
 | `describe.configure({ mode: 'parallel' })`, `test.describe.parallel` | `describe.configure({ parallel: true })`, or `{ parallel: true }` on a `describe`, see [`parallel`](/reference/test#parallel) |

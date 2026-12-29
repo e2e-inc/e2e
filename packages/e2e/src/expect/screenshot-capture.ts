@@ -55,7 +55,11 @@ interface CaptureState {
 
 export function screenshotCapturer(context: ScreenContext, request: CaptureRequest, reads: ReadWindow): () => Promise<Capture> {
   const state: CaptureState = { scrolls: context.engine.session.actions.has('scrollIntoView'), scrolled: false, wholePage: undefined };
-  return () => captureOnce(context, request, reads, state);
+  const triggers = context.engine.reads(reads.deadline);
+  return async () => {
+    await context.engine.checkOverlays(triggers);
+    return captureOnce(context, request, reads, state);
+  };
 }
 
 async function captureOnce(context: ScreenContext, request: CaptureRequest, reads: ReadWindow, state: CaptureState): Promise<Capture> {

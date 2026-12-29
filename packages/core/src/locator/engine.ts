@@ -96,9 +96,13 @@ interface Resolved {
 class OverlayReads extends ReadWindow {
   readonly triggers: ReadWindow;
 
-  constructor(deadline: Deadline, cap: Deadline, readonly handlers: ScreenHandlers) {
+  constructor(deadline: Deadline, cap: Deadline) {
     super(deadline, cap);
     this.triggers = new ReadWindow(deadline, cap);
+  }
+
+  override cutOff(cause: unknown): boolean {
+    return super.cutOff(cause) || (this.deadline.expired() && this.triggers.cutOff(cause));
   }
 }
 
@@ -197,8 +201,12 @@ export class LocatorEngine {
   reads(deadline: Deadline, mode?: 'handleOverlays'): ReadWindow {
     const cap = this.options.budget.deadline;
     return mode === 'handleOverlays' && this.overlays && !this.overlays.empty
-      ? new OverlayReads(deadline, cap, this.overlays)
+      ? new OverlayReads(deadline, cap)
       : new ReadWindow(deadline, cap);
+  }
+
+  checkOverlays(reads: ReadWindow, signal: AbortSignal = this.signal): Promise<void> | undefined {
+    return this.overlays?.check(reads, signal);
   }
 
   deadline(timeoutMs?: number): StepDeadline {
@@ -272,7 +280,7 @@ export class LocatorEngine {
     let retried: unknown;
     const startedMs = Date.now();
     for (;;) {
-      if (reads instanceof OverlayReads) await reads.handlers.check(reads.triggers, signal);
+      if (reads instanceof OverlayReads) await this.checkOverlays(reads.triggers, signal);
       try {
         return await reads.read((timeoutMs) => {
           const operation = { ...this.readOperation(timeoutMs), signal };

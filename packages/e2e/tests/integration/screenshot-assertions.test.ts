@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import path from 'node:path';
 import { decodeSync, encodeSync } from '@swc/anyfiles-image';
 import { aroundEach, describe, expect, it } from 'vitest';
-import type { EngineObserveOptions, ObservationPixels, SemanticNode } from '@e2e-dev/core/lib/engine/index';
+import { resolveExpression, type EngineObserveOptions, type ObservationPixels, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/index.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, FAKE_APP_URL, type FakeEngineHandle } from '../helpers/fake-engine.ts';
@@ -1152,6 +1152,35 @@ test('negated', async ({ screen }) => {
     },
     30_000,
   );
+
+  it.each(['screen', 'locator'])('dismisses the overlay before saving a %s screenshot', async (subject) => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    let showing = true;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression) => resolveExpression(expression, showing ? [accept] : TREE.children!),
+      perform: (ref) => { if (ref.id === 'accept') showing = false; },
+      pixels: () => ({ pixels: screenPng(WHITE, showing ? RED : BLUE) }),
+    });
+    const test = `import { test, expect } from 'e2e';
+
+test('checkout', async ({ screen }) => {
+  await screen.navigate('/');
+  screen.addHandler(screen.getByRole('button', 'Accept'), button => button.tap());
+  await expect(${subject === 'screen' ? 'screen' : "screen.getByRole('button', 'Submit')"}).toHaveScreenshot('order');
+});
+`;
+    const { project, outcome } = await runProject({ 'tests/order.e2e.ts': test }, {
+      appUrl: FAKE_APP_URL, config: fakeConfig(fake), runOptions: { updateSnapshots: true },
+    });
+    try {
+      expect(attemptOf(outcome, 'checkout').error).toBeUndefined();
+      const image = readPng(path.join(project.dir, 'tests', 'order.e2e.ts-snapshots', `order${SUFFIX}.png`));
+      expect(countColor(image, BLUE)).toBe(BUTTON.width * BUTTON.height);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
 
   it(
     'fails a locator under a missing frame as an assertion, not a missing locator',

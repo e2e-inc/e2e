@@ -207,6 +207,25 @@ return requests > 0;`);
     expect(drafted.text).toContain("\nawait screen.locator('input').first().fill('by selector');\n");
   });
 
+  it('scopes an overlay handler to one call and marks where to restore it in the draft', async () => {
+    const result = await runCode(`await screen.navigate('/');
+await screen.evaluate(() => {
+  const banner = document.createElement('button');
+  banner.textContent = 'Accept cookies';
+  banner.id = 'cookie-banner';
+  banner.onclick = () => { banner.hidden = true; };
+  document.body.prepend(banner);
+});
+const accept = screen.getByRole('button', 'Accept cookies');
+screen.addHandler(accept, button => button.tap());
+await expect(accept).toBeHidden();`, 3_000);
+    expect(result.isError, result.text).toBe(false);
+    expect((await call('test_lines')).text).toContain('screen.addHandler');
+    const next = await runCode(`await screen.evaluate(() => { document.getElementById('cookie-banner').hidden = false; });
+await expect(screen.getByRole('button', 'Accept cookies')).toBeVisible();`, 3_000);
+    expect(next.isError, next.text).toBe(false);
+  });
+
   it("keeps screen on the first window, as a test's is, after a popup takes focus", async () => {
     const result = await runCode(`await screen.navigate('/');
 await screen.evaluate(() => {

@@ -43,6 +43,25 @@ describe('screen.addHandler', () => {
     expect(taps).toEqual(['consent', 'submit', 'consent', 'submit']);
   });
 
+  it('dismisses an earlier registered overlay revealed by the next handler before tapping the target', async () => {
+    const offer: SemanticNode = { ref: { id: 'offer', revision: '' }, role: 'button', name: 'No thanks' };
+    let nodes = [consent, submit];
+    const taps: string[] = [];
+    const { screen } = await screenOver({
+      locate: (expression) => resolveExpression(expression, nodes),
+      observe: () => snapshot(nodes),
+      perform: (ref) => {
+        taps.push(ref.id);
+        nodes = ref.id === 'consent' ? [offer, submit] : [submit];
+      },
+      timeoutMs: 1_000,
+    });
+    screen.addHandler(screen.getByRole('button', 'No thanks'), (button) => button.tap());
+    screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
+    await screen.getByRole('button', 'Submit').tap();
+    expect(taps).toEqual(['consent', 'offer', 'submit']);
+  });
+
   it.each(['tap', 'waitFor', 'expect', 'missing frame'] as const)('handles an overlay that appears during a %s retry', async (operation) => {
     let nodes: SemanticNode[] = [];
     const { screen } = await screenOver({
@@ -199,7 +218,7 @@ describe('screen.addHandler', () => {
     expect(taps).toEqual(['consent']);
   });
 
-  it('reports the missing target when a slow trigger lookup straddles the action deadline', async () => {
+  it.each([1_000, 10_000])('reports the missing target when a slow trigger lookup straddles the action deadline with a %i ms attempt', async (attemptMs) => {
     const { screen } = await screenOver({
       locate: (expression, operation) => {
         if (!resolveExpression(expression, [consent]).length) return [];
@@ -212,10 +231,66 @@ describe('screen.addHandler', () => {
       observe: () => snapshot([]),
       perform: () => { throw new Error('No button to tap'); },
       timeoutMs: 1_000,
+      attemptMs,
     });
     screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
     await expect(screen.getByRole('button', 'Submit').tap()).rejects.toMatchObject({
       code: 'LOCATOR_NOT_FOUND', message: expect.stringContaining('Submit'),
     });
+  });
+
+  it('reports the overlay when checking that it closed runs out of time after a missed target', async () => {
+    let showing = false;
+    let tapped = false;
+    const { screen } = await screenOver({
+      locate: (expression, operation) => {
+        if (!resolveExpression(expression, [consent]).length) {
+          showing = true;
+          return [];
+        }
+        if (!tapped) return showing ? [consent] : [];
+        return withTimeout(
+          sleep(300).then(() => []),
+          operation.timeoutMs,
+          () => new EngineError('OPERATION_TIMEOUT', 'close lookup timed out', { retryable: false }),
+        );
+      },
+      observe: () => snapshot([consent]),
+      perform: () => { tapped = true; },
+      timeoutMs: 90,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
+    await expect(screen.getByRole('button', 'Submit').tap()).rejects.toMatchObject({
+      code: 'ACTION_FAILED', message: expect.stringContaining('Accept'),
+    });
+  });
+
+  it('does not pass a final assertion sample while another step is dismissing an overlay', async () => {
+    const sampled = gate();
+    const release = gate();
+    let nodes: SemanticNode[] = [];
+    const { screen } = await screenOver({
+      locate: (expression) => {
+        if (resolveExpression(expression, [submit]).length > 0) sampled.open();
+        return resolveExpression(expression, nodes);
+      },
+      observe: () => snapshot(nodes),
+      timeoutMs: 1_000,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), async () => {
+      nodes = [submit];
+      await release.promise;
+    });
+    const order = screen.getByRole('button', 'Submit');
+    const short = expectFixture(order).toBeVisible({ timeout: 10 });
+    await Promise.race([sampled.promise, short]);
+    nodes = [consent, submit];
+    const other = expectFixture(order).toBeVisible();
+    try {
+      await expect(short).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    } finally {
+      release.open();
+      await other;
+    }
   });
 });
