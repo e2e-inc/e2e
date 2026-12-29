@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EngineError, resolveExpression, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import { sleep, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { expect as expectFixture } from '../../src/expect/index.ts';
@@ -112,6 +112,45 @@ describe('screen.addHandler', () => {
     ]);
     await expectFixture(screen.getByRole('button', 'Accept')).toBeHidden();
     expect(handled).toBe(1);
+  });
+
+  it.each(['close timeout', 'callback failure'] as const)('shares a dismissal with a slower trigger lookup after a %s', async (outcome) => {
+    const reading = gate();
+    const resume = gate();
+    const failed = new Error('consent refused');
+    let first = true;
+    let visible = true;
+    let calls = 0;
+    const nodes = () => visible ? [consent, submit] : [submit];
+    const { screen } = await screenOver({
+      locate: async (expression) => {
+        if (first) {
+          first = false;
+          reading.open();
+          await resume.promise;
+        }
+        return resolveExpression(expression, nodes());
+      },
+      observe: () => snapshot(nodes()),
+      perform: () => { expect(visible).toBe(false); },
+      timeoutMs: 1_000,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), () => {
+      calls++;
+      if (outcome === 'callback failure') throw failed;
+      setTimeout(() => { visible = false; }, 200);
+    });
+    const order = screen.getByRole('button', 'Submit');
+    const long = order.tap();
+    await Promise.race([reading.promise, long]);
+    const short = expectFixture(order).toBeVisible({ timeout: 100 });
+    const [result] = await Promise.allSettled([short]);
+    resume.open();
+    const [other] = await Promise.allSettled([long]);
+    const rejects = outcome === 'callback failure';
+    expect(result).toMatchObject({ status: 'rejected', reason: rejects ? failed : { code: 'ACTION_FAILED' } });
+    expect(other).toMatchObject(rejects ? { status: 'rejected', reason: failed } : { status: 'fulfilled' });
+    expect(calls).toBe(1);
   });
 
   it('shares a running dismissal across concurrent checks without reentering it from the callback', async () => {
@@ -250,6 +289,30 @@ describe('screen.addHandler', () => {
     });
   });
 
+  it.each(['tap', 'assertion'])('reports a timed-out overlay tap after the first %s lookup misses', async (step) => {
+    let showing = false;
+    const { screen } = await screenOver({
+      locate: (expression) => {
+        const matches = resolveExpression(expression, showing ? [consent] : []);
+        if (resolveExpression(expression, [submit]).length > 0) showing = true;
+        return matches;
+      },
+      observe: () => snapshot(showing ? [consent] : []),
+      perform: (_ref, _action, operation) => {
+        vi.setSystemTime(Date.now() + operation.timeoutMs);
+        throw new EngineError('OPERATION_TIMEOUT', 'tap timed out', { retryable: false });
+      },
+      timeoutMs: 90,
+      attemptMs: 90,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), (button) =>
+      step === 'tap' ? button.tap() : button.tap({ timeout: 30 }));
+    const order = screen.getByRole('button', 'Submit');
+    await expect(step === 'tap' ? order.tap() : expectFixture(order).toBeVisible()).rejects.toMatchObject({
+      code: 'ACTION_FAILED', message: expect.stringContaining('Accept'),
+    });
+  });
+
   it('reports the overlay when checking that it closed runs out of time after a missed target', async () => {
     let showing = false;
     let tapped = false;
@@ -274,6 +337,27 @@ describe('screen.addHandler', () => {
     await expect(screen.getByRole('button', 'Submit').tap()).rejects.toMatchObject({
       code: 'ACTION_FAILED', message: expect.stringContaining('Accept'),
     });
+  });
+
+  it.each([
+    [1, 900, 650],
+    [2, 1_000, 950],
+  ] as const)('finishes the last target read after slow overlay lookups (handler count %i)', async (count, timeoutMs, shownAt) => {
+    const start = Date.now();
+    const nodes = () => Date.now() - start >= shownAt ? [submit] : [];
+    const { screen } = await screenOver({
+      locate: (expression, operation) => withTimeout(
+        sleep(300).then(() => resolveExpression(expression, nodes())),
+        operation.timeoutMs,
+        () => new EngineError('OPERATION_TIMEOUT', 'locate timed out', { retryable: false }),
+      ),
+      observe: () => snapshot(nodes()),
+      timeoutMs,
+    });
+    for (const name of ['Accept', 'Dismiss'].slice(0, count)) {
+      screen.addHandler(screen.getByRole('button', name), (button) => button.tap());
+    }
+    await expect(expectFixture(screen.getByRole('button', 'Submit')).toBeVisible()).resolves.toBeUndefined();
   });
 
   it('rejects a final assertion match supplied by a new overlay without starting a late callback', async () => {

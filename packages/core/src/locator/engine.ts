@@ -93,12 +93,36 @@ interface Resolved {
   readonly waitedMs: number;
 }
 
-class OverlayReads extends ReadWindow {
+class OverlayLookup extends ReadWindow {
+  private failedRead: unknown;
+
+  override async read<T>(call: (timeoutMs: number) => Promise<T>): Promise<T> {
+    this.failedRead = undefined;
+    try {
+      return await super.read(call);
+    } catch (cause) {
+      this.failedRead = cause;
+      throw cause;
+    }
+  }
+
+  override cutOff(cause: unknown): boolean {
+    return this.failedRead !== undefined
+      && (cause === this.failedRead || (cause instanceof Error && cause.cause === this.failedRead))
+      && super.cutOff(cause);
+  }
+
+  override timeoutMs(): number {
+    return this.deadline.expired() ? this.confirming(0).timeoutMs() : super.timeoutMs();
+  }
+}
+
+class OverlayReads extends OverlayLookup {
   readonly triggers: ReadWindow;
 
   constructor(deadline: Deadline, cap: Deadline, readonly onResolve: boolean) {
     super(deadline, cap);
-    this.triggers = new ReadWindow(deadline, cap);
+    this.triggers = new OverlayLookup(deadline, cap);
   }
 
   override cutOff(cause: unknown): boolean {

@@ -48,11 +48,10 @@ function waitForHidden(handler: Handler, reads: ReadWindow, signal: AbortSignal)
 
 export class ScreenHandlers {
   private readonly handlers = new Set<Handler>();
-  private dismissals = 0;
-  private pending: Promise<Interrupted | undefined> | undefined;
+  private current: { dismissal?: Promise<Interrupted | undefined> } = {};
 
   get empty(): boolean {
-    return this.handlers.size === 0 && this.pending === undefined;
+    return this.handlers.size === 0 && this.current.dismissal === undefined;
   }
 
   add(handler: Handler): () => void {
@@ -64,8 +63,10 @@ export class ScreenHandlers {
     if (inOverlayHandler()) return;
     let closing: Handler | undefined;
     for (;;) {
-      const pending = this.pending;
-      if (pending) {
+      const check = this.current;
+      const handler = check.dismissal === undefined ? closing ?? await this.visible(reads, signal) : undefined;
+      const pending = check.dismissal;
+      if (pending !== undefined) {
         const interrupted = await withScopedBudget(reads.deadline.remaining(), signal,
           () => new TestError('ACTION_FAILED', 'Timed out waiting for a screen handler'),
           (scope) => withAbort(pending, scope, cancelledError),
@@ -73,17 +74,13 @@ export class ScreenHandlers {
         closing = interrupted?.closing;
         continue;
       }
-      const before = this.dismissals;
-      const handler = closing ?? await this.visible(reads, signal);
-      if (before !== this.dismissals) continue;
       if (!handler) return;
-      this.dismissals++;
-      this.pending = this.dismiss(handler, closing !== undefined, reads, signal);
+      check.dismissal = this.dismiss(handler, closing !== undefined, reads, signal);
       try {
-        const result = await this.pending;
+        const result = await check.dismissal;
         if (result) throw result.error;
       } finally {
-        this.pending = undefined;
+        this.current = {};
       }
       closing = undefined;
     }
