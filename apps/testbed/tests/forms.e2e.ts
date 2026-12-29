@@ -66,7 +66,7 @@ test.describe('forms', { tags: ['forms'] }, () => {
   test('pressSequentially appends to a prefilled field it focuses', async ({ screen }) => {
     await screen.navigate(content([
       '<input aria-label="City" value="War"><textarea aria-label="Note">Hello</textarea>',
-      '<div contenteditable role="textbox" aria-label="Rich">Hello <b>big</b></div>',
+      '<div contenteditable role="textbox" aria-label="Rich">Hello <b>big</b><span contenteditable="false"><span contenteditable="true">Nested</span></span></div>',
       '<div contenteditable role="textbox" aria-label="Lines"><p>Hello</p><p><br></p></div>',
       '<input aria-label="Amount" value="10" onfocus="this.select()">',
       '<div contenteditable role="textbox" aria-label="Draft" onfocus="getSelection().selectAllChildren(this)">Hello</div>',
@@ -89,7 +89,8 @@ test.describe('forms', { tags: ['forms'] }, () => {
     await inline.pressSequentially('saw');
     await expect(city).toHaveValue('Warsaw');
     await expect(note).toHaveValue('Hellosaw');
-    await expect(rich).toHaveText('Hello bigsaw');
+    await expect(rich).toHaveText('Hello bigNestedsaw');
+    await expect(screen.locator('[aria-label="Rich"] [contenteditable="true"]')).toHaveText('Nested');
     await expect(screen.locator('[aria-label="Lines"] p:last-child')).toHaveText('saw');
     await expect(amount).toHaveValue('25');
     await expect(draft).toHaveText('saw');
