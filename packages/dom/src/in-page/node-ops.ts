@@ -279,10 +279,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isAriaDisabled = (widget: Element): boolean =>
     above(widget, '[aria-disabled="true" i]') !== null &&
     readSemanticsFunction(widget, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.disabled;
-  const isNativelyDisabled = (widget: Element): boolean => {
-    const control = elClosest(widget, 'button, input, select, textarea, option, optgroup');
-    return control !== null && elMatches(control, ':disabled');
-  };
+  const isNativelyDisabled = (widget: Element): boolean => elClosest(widget, ':disabled:not(fieldset)') !== null;
   const isDisabled = (target: Element): boolean => {
     const widget = labelled(target);
     return isNativelyDisabled(widget) || isAriaDisabled(widget);
@@ -508,8 +505,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return found;
   };
-  const deepAt = (doc: Document, x: number, y: number): Element | null => {
+  const deepAt = (doc: Document, clientX: number, clientY: number): Element | null => {
     if (typeof doc.elementFromPoint !== 'function') return null;
+    const root = doc.documentElement;
+    const inherited = root === null ? 1 : cssZoomOf(root) / (Number.parseFloat(getComputedStyle(root).zoom) || 1);
+    const scale = Number.isFinite(inherited) && inherited > 0 ? inherited : 1;
+    const x = clientX * scale;
+    const y = clientY * scale;
     let hit = doc.elementFromPoint(x, y);
     const visited = new Set<Element>();
     while (hit !== null && !visited.has(hit)) {
@@ -629,6 +631,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return editingHost(active) === host;
   };
   const unfocusableHost = (host: Element): boolean => getComputedStyle(host).display === 'contents';
+  const focusFrameOf = (target: Element): void => {
+    const doc = ownerDocOf(target);
+    const view = doc.defaultView ?? window;
+    if (view !== view.parent && !doc.hasFocus()) view.focus();
+  };
   const keepsInput = (host: Element): boolean => {
     if (focusInHost(host)) return true;
     if (!unfocusableHost(host)) return false;
@@ -984,15 +991,21 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   };
   const aim = (
     box: NonNullable<ReturnType<NodeOps['box']>>,
-    within = { left: 0, top: 0, right: viewWidth(), bottom: viewHeight() },
+    within?: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
   ): ActionableProbe => {
-    const left = Math.max(within.left, box.x);
-    const top = Math.max(within.top, box.y);
-    const right = Math.min(within.right, box.x + box.width);
-    const bottom = Math.min(within.bottom, box.y + box.height);
+    const area = within ?? { left: 0, top: 0, right: viewWidth(), bottom: viewHeight() };
+    const left = Math.max(area.left, box.x);
+    const top = Math.max(area.top, box.y);
+    const right = Math.min(area.right, box.x + box.width);
+    const bottom = Math.min(area.bottom, box.y + box.height);
     if (right <= left || bottom <= top) return { ok: false, reason: 'it is outside the viewport', outside: true };
     const centre = { x: left + (right - left) / 2, y: top + (bottom - top) / 2 };
     const hit = ops.hitTest(centre.x, centre.y);
+    const shown = !hit.ok && within === undefined ? clippedRect(live(), { left, top, right, bottom }) : null;
+    if (shown !== null && shown.right > shown.left && shown.bottom > shown.top) {
+      const inside = { x: shown.left + (shown.right - shown.left) / 2, y: shown.top + (shown.bottom - shown.top) / 2 };
+      if (ops.hitTest(inside.x, inside.y).ok) return { ok: true, point: inside, ownBox: ops.box() };
+    }
     if (!hit.ok) return { ok: false, reason: hit.reason, covered: true, ...(isSvgEl(live()) || turned(live()) ? { turned: { width: viewWidth(), height: viewHeight() } } : {}) };
     return { ok: true, point: centre, ownBox: ops.box() };
   };
@@ -1122,6 +1135,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       prevRoot.removeEventListener('focus', onFocus, true);
       if (holdsFocus(target)) {
+        focusFrameOf(target);
         if (resetSelection && !wasFocused && isInput(target)) {
           try {
             target.setSelectionRange(0, 0);
@@ -1180,11 +1194,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!focusInHost(host) && !selectsUnfocused) return 'lostFocus';
       if (field) return 'held';
       if (!focusInHost(host)) (doc.defaultView ?? window).focus();
+      else focusFrameOf(host);
       const range = doc.createRange();
       range.selectNodeContents(target);
       const selection = doc.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
+      selection?.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
       return keepsInput(host) ? 'held' : 'lostFocus';
     },
     readChecked() {
@@ -1668,8 +1682,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const range = doc.createRange();
       range.selectNodeContents(target);
       const selection = doc.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
+      selection?.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
       return true;
     },
     findScrollContainer(edge, fromCenter = isDocument(node)) {

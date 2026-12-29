@@ -1,7 +1,11 @@
-import { existsSync, statSync } from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode, VideoFile, VideoSegment } from '@e2e-dev/core/engine';
+import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
 import { web, type WebEngine } from '../../src/index.ts';
 import { selectorNode } from '../helpers/locators.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -13,6 +17,13 @@ function videoFiles(segments: readonly VideoSegment[]): VideoFile[] {
     if (!('data' in segment)) throw new Error(`expected a video file, got a link to ${segment.url}`);
     return segment;
   });
+}
+
+async function frameTimes(file: string): Promise<number[]> {
+  const ffmpeg = await new Ffmpeg().ensure(process.env, AbortSignal.timeout(30_000));
+  const packets = execFileSync(ffmpeg, ['-v', 'error', '-i', file, '-c', 'copy', '-f', 'framecrc', '-'], { encoding: 'utf8' });
+  expect(packets).toContain('#tb 0: 1/1000');
+  return packets.split('\n').filter((line) => /^\d/.test(line)).map((line) => Number(line.split(',')[2]));
 }
 
 const cleanup = () => ({ signal: AbortSignal.timeout(30_000) });
@@ -758,6 +769,21 @@ describe('web engine lifecycle', () => {
       });
     });
 
+    it('swipes a list taller than the short pane it scrolls in by its distance, without first jumping the pane to its end', async () => {
+      await inHandle(async (handle) => {
+        await handle.navigate({ url: `${app.url}/` }, operation());
+        const page = await testPage(handle);
+        await page.setContent(`
+          <body style="margin: 0"><div id="pane" style="height: 300px; overflow: auto"><h2 style="height: 40px; margin: 0">Head</h2><ul aria-label="Feed" style="height: 4000px; margin: 0"></ul></div></body>`);
+        const [feed] = await handle.locate(byRole('list'), operation());
+        const scrollTop = () => page.evaluate(() => document.querySelector('#pane')?.scrollTop);
+        await handle.perform(feed!.ref, { kind: 'swipe', direction: 'up', distance: 0.02, durationMs: 200 }, operation());
+        expect(await scrollTop()).toBe(0);
+        await handle.perform(feed!.ref, { kind: 'swipe', direction: 'down', distance: 0.02, durationMs: 200 }, operation());
+        await expect.poll(scrollTop).toBe(120);
+      });
+    });
+
     it('walks through a display:contents element to the fields it lays out', async () => {
       await inHandle(async (handle) => {
         await handle.navigate({ url: `${app.url}/contents` }, operation());
@@ -857,6 +883,65 @@ describe('web engine lifecycle', () => {
     await expect(open.close()).resolves.toBeUndefined();
   });
 
+  it('removes the temporary files of a worker whose process dies before it disposes', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'e2e-web-crash-'));
+    const entry = pathToFileURL(path.resolve(import.meta.dirname, '../../dist/index.js')).href;
+    const script = `
+      import { web } from ${JSON.stringify(entry)};
+      const worker = await web({ app: { url: ${JSON.stringify(app.url)} } }).start({ projectRoot: process.cwd(), headed: false, signal: new AbortController().signal, onEvent() {} });
+      await worker.launch({ signal: new AbortController().signal, onEvent() {} });
+      process.exit(3);
+    `;
+    try {
+      const exit = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
+        const child = execFile(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp }, timeout: 60_000 }, (_, __, stderr) => resolve({ code: child.exitCode, stderr }));
+      });
+      expect(exit.code, exit.stderr).toBe(3);
+      await vi.waitFor(() => expect(readdirSync(tmp).filter((name) => name.startsWith('e2e-'))).toEqual([]), { timeout: 15_000, interval: 100 });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  it.skipIf(process.platform === 'win32')('keeps the video when a terminal Ctrl+C sends SIGINT to the whole process group', async () => {
+    const entry = pathToFileURL(path.resolve(import.meta.dirname, '../../dist/index.js')).href;
+    const script = `
+      import { web } from ${JSON.stringify(entry)};
+      const operation = () => ({ signal: new AbortController().signal, timeoutMs: 30000, origin: 'test' });
+      const worker = await web({ app: { url: ${JSON.stringify(app.url)} } }).start({ projectRoot: process.cwd(), headed: false, signal: new AbortController().signal, onEvent() {} });
+      const handle = await worker.launch({ signal: new AbortController().signal, onEvent() {} });
+      await handle.navigate({ url: ${JSON.stringify(`${app.url}/`)} }, operation());
+      await handle.artifacts.startVideo(operation());
+      process.once('SIGINT', async () => {
+        const result = await handle.artifacts.stopVideo(operation()).then((segments) => segments.map((segment) => segment.data.size), (error) => error.message);
+        await handle.dispose({ signal: AbortSignal.timeout(10000) });
+        await worker.dispose({ signal: AbortSignal.timeout(30000) });
+        process.stdout.write(JSON.stringify(result) + '\\n', () => process.exit(0));
+      });
+      process.stdout.write('recording\\n');
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    const exited = new Promise<number | null>((resolve) => child.once('close', resolve));
+    onTestFinished(() => {
+      if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid!, 'SIGKILL');
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString();
+        if (stdout.includes('recording\n')) resolve();
+      });
+      void exited.then(() => reject(new Error(`the recorder exited before it recorded: ${stderr}`)));
+    });
+    process.kill(-child.pid!, 'SIGINT');
+    expect(await exited, stderr).toBe(0);
+    const sizes: unknown = JSON.parse(stdout.slice(stdout.indexOf('recording\n') + 'recording\n'.length));
+    expect(sizes, stderr).toEqual([expect.any(Number)]);
+    expect((sizes as number[])[0]).toBeGreaterThan(0);
+  }, 90_000);
+
   it('stops waiting on a handle dispose once its budget is aborted, and recovers on the next handle', async () => {
     const engine = web({ app: { url: app.url } });
     const worker = await startOn(engine);
@@ -922,7 +1007,7 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('reopens the app on a fresh browser after Chromium is killed, also when a state reset comes first', async () => {
+  it('fails with ENGINE_FAILURE after Chromium is killed, then reopens the app on a fresh browser, also when a state reset comes first', async () => {
     const engine = web({ app: { url: app.url } });
     await withHandle(engine, async (handle) => {
       const kill = async (): Promise<void> => {
@@ -937,6 +1022,7 @@ describe('web engine lifecycle', () => {
       await handle.openApp(undefined, operation());
       await kill();
 
+      await expect(handle.locate(byRole('heading'), operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('CDP transport disconnected') });
       await handle.openApp(undefined, operation());
       expect((await handle.locate(byRole('heading'), operation())).map(({ name }) => name)).toEqual(['Home']);
       expect((await handle.screens.list(operation())).screens).toHaveLength(1);
@@ -1148,7 +1234,7 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('records a video started mid-test at the viewport size, each time it starts', async () => {
+  it('records a video started mid-test at the viewport size with a frame every 40 ms, each time it starts', async () => {
     const engine = web({ app: { url: app.url } });
     await withHandle(engine, async (handle) => {
       await handle.navigate({ url: `${app.url}/` }, operation());
@@ -1163,6 +1249,11 @@ describe('web engine lifecycle', () => {
       }
       expect(['video.webm', 'video-part2.webm'].map((name) => existsSync(path.join(handle.dir, name)))).toEqual([true, true]);
       expect(segments).toHaveLength(2);
+      for (const name of ['video.webm', 'video-part2.webm']) {
+        const times = await frameTimes(path.join(handle.dir, name));
+        expect(times.length, name).toBeGreaterThan(1);
+        expect(times, name).toEqual(times.map((_, frame) => frame * 40));
+      }
       for (const [index, segment] of segments.entries()) {
         const label = `segment ${String(index + 1)}`;
         const frame = await lastFrame(viewer, Buffer.from(await segment.data.arrayBuffer()));

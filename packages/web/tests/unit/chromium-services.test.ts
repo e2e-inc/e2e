@@ -15,7 +15,7 @@ import { CdpDownloadManager, downloadCancelSignal } from '../../src/chromium/dow
 import { isNavigationRaceError } from '../../src/chromium/errors.ts';
 import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
 import * as launch from '../../src/chromium/launch.ts';
-import { CdpNetworkManager } from '../../src/chromium/network.ts';
+import { CdpNetworkManager, NetworkWaiters } from '../../src/chromium/network.ts';
 import { CdpNetworkTrace } from '../../src/chromium/network-trace.ts';
 import { WORLD_NAME } from '../../src/chromium/page.ts';
 import { attachPersistentChromium } from '../../src/chromium/recovery.ts';
@@ -220,6 +220,7 @@ function network(protectedApp = false, headers: Record<string, string> = {}) {
     ...(protectedApp ? { headers: { 'X-Gate': 'open', ...headers }, basicAuth: { username: 'a', password: 'b' } } : {}),
     step: (_options, run) => (...args) => run(call(), ...args),
     onDisconnect: (handler) => connection.onClose(handler),
+    waiters: new NetworkWaiters(),
   });
   return { manager, errors };
 }
@@ -654,6 +655,7 @@ describe('direct Chromium services', () => {
       handlers: new BackgroundHandlers((cause) => errors.push(cause)),
       step: (_options, run) => (...args) => run(call(), ...args),
       onDisconnect: (handler) => connection.onClose(handler),
+      waiters: new NetworkWaiters(),
     });
     await scoped.attachSession(session);
     other.preflights.length = 0;
@@ -782,7 +784,7 @@ describe('direct Chromium services', () => {
     });
     for (const id of ['second', 'third']) {
       expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
-        requestId: id, headers: [{ name: 'accept', value: '*/*' }, { name: 'user-agent', value: 'browser' }],
+        requestId: id, headers: [{ name: 'Accept', value: '*/*' }, { name: 'User-Agent', value: 'browser' }],
       }, session.sessionId);
     }
     expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
@@ -1332,6 +1334,27 @@ echo libvpx-vp9
     await writeFile(path.join(dir, 'video.webm'), 'partial');
     await recorder.arm(session);
     await expect(recorder.stop()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('could not be finalized') });
+  });
+
+  it.skipIf(process.platform === 'win32')('sizes a default recording to the whole viewport when the page shows a scrollbar', async () => {
+    const binaries = new Ffmpeg();
+    const fake = path.join(dir, 'fake-ffmpeg.mjs');
+    await writeFile(fake, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+const out = process.argv.at(-1);
+writeFileSync(out + '.args', JSON.stringify(process.argv.slice(2)));
+process.stdin.resume();
+process.stdin.on('end', () => writeFileSync(out, 'webm-data'));
+`, { mode: 0o755 });
+    vi.spyOn(binaries, 'ensure').mockResolvedValue(fake);
+    await session.send('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 1, mobile: false });
+    await navigate(session, 'data:text/html,<style>::-webkit-scrollbar{width:16px}</style><body style="height:2000px">');
+    expect(await evaluate('innerWidth - document.documentElement.clientWidth')).toBe(16);
+    const recorder = new VideoRecorder(dir, binaries);
+    await recorder.arm(session);
+    await recorder.stop();
+    const args = JSON.parse(await readFile(path.join(dir, 'video.webm.args'), 'utf8')) as string[];
+    expect(args[args.indexOf('-vf') + 1]).toContain('pad=800:600:');
   });
 
   it.skipIf(process.platform === 'win32')('feeds repeat frames before stop() while idle and gates idle ticks under stdin backpressure', async () => {

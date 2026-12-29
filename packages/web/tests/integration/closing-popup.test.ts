@@ -13,7 +13,8 @@ const ROUTES: Readonly<Record<string, string>> = {
   '/pointer': `<!doctype html>
     <style>body{margin:0}button{display:block;width:100px;height:40px}</style>
     <button onclick="window.close()">Close</button>
-    <button onmousedown="window.close()">Close on press</button>`,
+    <button onmousedown="window.close()">Close on press</button>
+    <input aria-label="Note" onkeydown="if (event.key === 'Enter') window.close()">`,
   '/covered': `<!doctype html>
     <label><input type="checkbox" onmouseover="document.getElementById('cover').style.display = 'block'">Covered</label>
     <div id="cover" style="display:none;position:fixed;inset:0"></div>
@@ -129,6 +130,28 @@ describe('a popup tab a checkbox closes', () => {
     }
   });
 
+  it('keeps the opener offline when a popup opens or closes while setNetwork is offline', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/opener');
+    await session.screen.evaluate(() => {
+      const heard: string[] = [];
+      Object.assign(window, { heard });
+      for (const type of ['offline', 'online']) addEventListener(type, () => { heard.push(type); });
+      return null;
+    });
+    const openPopup = () => session.waitForScreen(async () => { await session.screen.evaluate(() => { Object.assign(window, { popup: window.open('/popup', '_blank') }); return null; }); });
+    const staysOffline = async (change: () => Promise<unknown>, label: string) => {
+      await session.screen.evaluate(() => { (window as unknown as { heard: string[] }).heard.length = 0; return null; });
+      await change();
+      await expect.poll(() => session.screen.evaluate(() => (window as unknown as { heard: string[] }).heard.includes('online')), { message: label, timeout: 10_000 }).toBe(true);
+      await expect.poll(() => session.screen.evaluate(() => navigator.onLine), { message: label, timeout: 10_000 }).toBe(false);
+    };
+    await openPopup();
+    await session.setNetwork('offline');
+    await staysOffline(() => session.screen.evaluate(() => { (window as unknown as { popup: Window }).popup.close(); return null; }), 'close');
+    await staysOffline(openPopup, 'open');
+  });
+
   it('treats a mouse click at a point that closes its own popup tab, on the click or on the press, as done', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/opener');
@@ -137,6 +160,15 @@ describe('a popup tab a checkbox closes', () => {
       await expect(popup.tapAt(point), `${point.y}`).resolves.toBeUndefined();
       await expect.poll(async () => (await session.screens()).length, { message: `${point.y}` }).toBe(1);
     }
+  });
+
+  it('treats a screen.keyboard.press whose key closes its own popup tab as done', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/opener');
+    const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open pointer').click());
+    await popup.getByRole('textbox', 'Note').focus();
+    await expect(popup.keyboard.press('Enter')).resolves.toBeUndefined();
+    await expect.poll(async () => (await session.screens()).length).toBe(1);
   });
 });
 

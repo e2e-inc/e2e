@@ -1,12 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { launch } from '@e2e-dev/core';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { web } from '../../src/engine.ts';
 import { browserCheck, ensureBrowsersInstalled, installBrowsers, installedExecutable, browserLibraryGaps } from '../../src/install.ts';
 import { onHost } from '../helpers/host.ts';
@@ -54,15 +56,15 @@ const retryAtOnce = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeou
 describe('browserCheck', () => {
   it('passes an installed browser and warns of a first-run download, without looking for its libraries', async () => {
     const libraryGaps = vi.fn(() => ({ missing: ['libnss3.so'], outdated: [] }));
-    expect(await browserCheck('chromium', {}, false, () => true, () => ({ missing: [], outdated: [] }))).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
-    expect(await browserCheck('chromium', {}, false, () => false, libraryGaps)).toEqual([
+    expect(await browserCheck('chromium', {}, false, { sandbox: false }, () => true, () => ({ missing: [], outdated: [] }))).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
+    expect(await browserCheck('chromium', {}, false, { sandbox: false }, () => false, libraryGaps)).toEqual([
       { id: 'browser', status: 'warn', message: 'chromium is not installed; the first run downloads it, or run "npx @e2e-dev/web install chromium" now' },
     ]);
     expect(libraryGaps).not.toHaveBeenCalled();
   });
 
   it('fails an installed browser whose system libraries do not resolve, with the install that adds them', async () => {
-    expect(await browserCheck('chromium', {}, false, () => true, () => ({ missing: ['libnss3.so', 'libgbm.so.1'], outdated: [] }))).toEqual([
+    expect(await browserCheck('chromium', {}, false, { sandbox: false }, () => true, () => ({ missing: ['libnss3.so', 'libgbm.so.1'], outdated: [] }))).toEqual([
       {
         id: 'browser',
         status: 'fail',
@@ -70,6 +72,47 @@ describe('browserCheck', () => {
           'chromium cannot launch: 2 system libraries are missing (libnss3.so, libgbm.so.1); run "npx @e2e-dev/web install chromium --with-deps" (pnpm: "pnpm exec e2e-web install chromium --with-deps")',
       },
     ]);
+  });
+
+  it.skipIf(process.platform === 'win32')('fails a headed check on Linux without a display server', async () => {
+    onHost('linux', 1000);
+    const check = (display: NodeJS.ProcessEnv) => browserCheck('chromium', display, true, { sandbox: false }, () => true, () => ({ missing: [], outdated: [] }));
+    const noDisplay = [{ id: 'browser', status: 'fail', message: 'headed chromium needs a display server on Linux, but DISPLAY and WAYLAND_DISPLAY are unset; run headless or under xvfb-run' }];
+    expect(await check({ DISPLAY: '' })).toEqual(noDisplay);
+    expect(await check({ WAYLAND_DISPLAY: 'wayland-0' })).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
+    const socket = path.join(cache, 'wayland-0');
+    writeFileSync(socket, '');
+    expect(await check({ XDG_RUNTIME_DIR: cache })).toEqual(noDisplay);
+    rmSync(socket);
+    const server = createServer().listen(socket);
+    onTestFinished(() => void server.close());
+    await once(server, 'listening');
+    expect(await check({ XDG_RUNTIME_DIR: cache })).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
+  });
+
+  it.skipIf(process.platform === 'win32')('fails a Linux Chromium whose sandbox cannot start, only when the sandbox is on', async () => {
+    const fatal = '#!/bin/sh\necho "[1:1:FATAL:zygote_host_impl_linux.cc(145)] No usable sandbox!" >&2\nexit 133\n';
+    serve((url) => new Response(new Uint8Array(browserArchive(path.posix.basename(url.pathname, '.zip'), fatal))));
+    await installBrowsers(['chromium'], context());
+    onHost('linux', 1000);
+    const noGaps = () => ({ missing: [], outdated: [] });
+    expect(await browserCheck('chromium', env, false, { sandbox: true }, undefined, noGaps)).toEqual([
+      { id: 'browser', status: 'fail', message: expect.stringContaining('Pass web({ chromiumSandbox: false })') },
+    ]);
+    expect(await browserCheck('chromium', env, false, { sandbox: false }, undefined, noGaps)).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
+  });
+
+  it.skipIf(process.platform === 'win32')('stops the Chromium sandbox probe when doctor is interrupted', async () => {
+    const started = path.join(cache, 'probe-started');
+    serve((url) => new Response(new Uint8Array(browserArchive(path.posix.basename(url.pathname, '.zip'), `#!/bin/sh\ntouch "${started}"\nexec sleep 30\n`))));
+    await installBrowsers(['chromium'], context());
+    onHost('linux', 1000);
+    const controller = new AbortController();
+    let settled = false;
+    void browserCheck('chromium', env, false, { sandbox: true, signal: controller.signal }, undefined, () => ({ missing: [], outdated: [] })).then(() => { settled = true; });
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 10_000 });
+    controller.abort();
+    await expect.poll(() => settled, { timeout: 5_000 }).toBe(true);
   });
 });
 
@@ -253,7 +296,7 @@ describe('installBrowsers', () => {
     const download = serve((url) => archiveFor(url));
     const message = expect.stringMatching(/^E2E_DOWNLOAD_HOST must be an http(?!.*hunter2)/);
     await expect(installBrowsers(['chromium'], context())).rejects.toMatchObject({ code: 'INVALID_CONFIG', category: 'configuration', message });
-    expect(await browserCheck('chromium', env, false)).toEqual([{ id: 'browser', status: 'fail', message }]);
+    expect(await browserCheck('chromium', env, false, { sandbox: false })).toEqual([{ id: 'browser', status: 'fail', message }]);
     expect(download).not.toHaveBeenCalled();
   });
 
@@ -362,7 +405,7 @@ describe('installBrowsers with a pinned build', () => {
     const message = expect.stringContaining(`firefox has no build for ${HOST}; supported platforms are ${platforms}`);
     await expect(installBrowsers(['firefox'], context())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message });
     await expect(launch(web({ browser: 'firefox', app: { url: 'http://127.0.0.1' } }))).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', category: 'configuration', message });
-    expect(await browserCheck('firefox', env, false)).toEqual([{ id: 'browser', status: 'fail', message }]);
+    expect(await browserCheck('firefox', env, false, { sandbox: false })).toEqual([{ id: 'browser', status: 'fail', message }]);
     expect(download).not.toHaveBeenCalled();
   });
 
@@ -394,7 +437,7 @@ describe('a launch this host cannot run', () => {
     vi.stubEnv('E2E_BROWSERS_PATH', cache);
     const download = serve(() => new Response(null, { status: 404 }));
     await expect(launch(web({ browser, app: { url: 'http://127.0.0.1' } }), { headed })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', category: 'configuration', message });
-    expect(await browserCheck(browser, env, headed)).toEqual([{ id: 'browser', status: 'fail', message }]);
+    expect(await browserCheck(browser, env, headed, { sandbox: false })).toEqual([{ id: 'browser', status: 'fail', message }]);
     expect(download).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Protocol } from 'devtools-protocol';
-import { callAborted, EngineError, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
+import { callAborted, EngineError, navigationLabel, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
 import { isolatedReaderScripts, mayAffectGeometry, nodeOp, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
 import { ProtocolError, type Connection, type Session } from '@e2e-dev/dom/cdp';
 import type { ClockCall } from '../clock.ts';
@@ -34,6 +34,7 @@ const SHOWN = Symbol('shown');
 
 const UNSPECIFIED_FAILURE = 'Navigation failed';
 const CONNECTION_PROBE_MS = 2_000;
+const REPLACEMENT_PROBE_MS = 500;
 
 const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
@@ -273,10 +274,15 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   const checkHit = (point) => {
     if (!this.checkVisibility({ visibilityProperty: true })) return false;
     const closed = globalThis[Symbol.for('e2e.closedShadowRoots')];
-    let at = document.elementFromPoint(point.x, point.y);
+    const root = document.documentElement;
+    const inherited = root === null ? 1 : (root.currentCSSZoom ?? 1) / (parseFloat(getComputedStyle(root).zoom) || 1);
+    const scale = Number.isFinite(inherited) && inherited > 0 ? inherited : 1;
+    const x = point.x * scale;
+    const y = point.y * scale;
+    let at = document.elementFromPoint(x, y);
     for (let depth = 0; at !== null && depth < 32; depth += 1) {
       const shadow = at.shadowRoot ?? closed?.get(at);
-      const found = shadow?.elementFromPoint(point.x, point.y) ?? null;
+      const found = shadow?.elementFromPoint(x, y) ?? null;
       if (found === null || found === at) break;
       at = found;
     }
@@ -422,15 +428,25 @@ export interface NavigateOptions {
   readonly referrer?: string;
 }
 
+interface DocumentRequests {
+  readonly latest: () => string | undefined;
+  readonly off: () => void;
+}
+
 export class NavigationError extends Error {
-  constructor(readonly errorText: string, readonly url: string) {
-    super(`${errorText} at ${url}`);
+  readonly replacement: string | undefined;
+
+  constructor(readonly errorText: string, readonly url: string, replacement?: string) {
+    const label = replacement === undefined ? undefined : navigationLabel(replacement);
+    super(`${errorText} at ${url}${label === undefined ? '' : `: the page replaced it with its own navigation to ${label}`}`);
     this.name = 'NavigationError';
+    this.replacement = label;
   }
 }
 
 function thrown(details: Protocol.Runtime.ExceptionDetails): string {
-  return details.exception?.description ?? details.text;
+  const { exception, text } = details;
+  return exception?.description ?? (exception?.value === undefined ? text : String(exception.value));
 }
 
 function argument(value: unknown): Protocol.Runtime.CallArgument {
@@ -653,9 +669,12 @@ export class CdpPage {
   private pendingDocument: { readonly key: string; readonly url: string } | undefined;
   private readonly seenMainLoaders = new Set<string>();
   private pendingErrorNavigation: { readonly beforeCommit: number } | undefined;
+  private failedMainDocument: { readonly loaderId: string; readonly errorText: string } | undefined;
   private documents = 0;
   private withinDocument = 0;
   private movedWithinDocument = 0;
+  private readonly subframeTraversals = new Set<string>();
+  private movedSubframe: { readonly frameId: string; readonly loaderId: string | undefined } | undefined;
   private readonly inflight = new Map<string, InflightRequest>();
   private readonly documentRequests = new Map<string, string>();
   private networkQuietSince = Date.now();
@@ -1485,6 +1504,11 @@ export class CdpPage {
     }, timeoutMs, 'screenshot waiting for frames to settle', signal).then(() => undefined);
   }
 
+  waitForPendingNavigation(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (!this.mainFrameNavigating) return Promise.resolve();
+    return this.waitFor(() => (this.mainFrameNavigating ? undefined : true), timeoutMs, 'pending navigation', signal).then(() => undefined);
+  }
+
   waitForLoadState(waitUntil: WaitUntil, timeoutMs: number, signal?: AbortSignal, beforeLoaderId?: string): Promise<void> {
     return this.settle(beforeLoaderId, waitUntil, timeoutMs, signal, 'load state');
   }
@@ -1565,15 +1589,15 @@ export class CdpPage {
     }
   }
 
-  private navigationFailure(errorText: string, url: string, options: NavigateOptions): Error {
+  private navigationFailure(errorText: string, url: string, options: NavigateOptions, replacement?: string): Error {
     const aborted = options.checkRouteAbort?.();
-    const failure = new NavigationError(errorText, url);
+    const failure = new NavigationError(errorText, url, aborted === undefined ? replacement : undefined);
     if (aborted !== undefined) return new TestError('ACTION_FAILED', `navigation failed: a route aborted the request for ${aborted}: ${failure.message}`, { cause: failure });
     if (errorText === 'net::ERR_ABORTED' || errorText === 'Download is starting') {
       return new TestError('ACTION_FAILED', `navigation failed: ${failure.message}`, { cause: failure });
     }
     if (options.appUnreachable === true) {
-      const reason = unreachableReason(failure);
+      const reason = unreachableReason(errorText);
       if (reason !== undefined) return new EngineError('APP_UNREACHABLE', reason, { retryable: false, cause: failure });
     }
     return failure;
@@ -1590,6 +1614,35 @@ export class CdpPage {
     return problem.unreachable && cause instanceof NavigationError ? new EngineError('APP_UNREACHABLE', problem.code, { retryable: false, cause }) : cause;
   }
 
+  private watchDocumentRequests(): DocumentRequests {
+    const requests: { readonly requestId: string; url: string }[] = [];
+    const offSent = this.session.on('Network.requestWillBeSent', ({ type, frameId, requestId, request, redirectResponse }) => {
+      if (type !== 'Document' || frameId !== this.mainFrameId) return;
+      const redirected = redirectResponse === undefined ? undefined : requests.findLast((sent) => sent.requestId === requestId);
+      if (redirected !== undefined) redirected.url = request.url;
+      else if (redirectResponse === undefined) requests.push({ requestId, url: request.url });
+    });
+    const offFailed = this.session.on('Network.loadingFailed', ({ requestId }) => {
+      const failed = requests.findIndex((request) => request.requestId === requestId);
+      if (failed !== -1) requests.splice(failed, 1);
+    });
+    return {
+      latest: () => requests.at(-1)?.url,
+      off: () => {
+        offSent();
+        offFailed();
+      },
+    };
+  }
+
+  private async replacementUrl(documents: DocumentRequests, deadline: number, signal: AbortSignal | undefined): Promise<string | undefined> {
+    const announced = this.session.send('Runtime.evaluate', { expression: '0' })
+      .catch(() => undefined)
+      .then(() => this.session.send('Page.getNavigationHistory'));
+    await this.raceWait(announced, Math.max(1, Math.min(REPLACEMENT_PROBE_MS, (deadline - Date.now()) / 2)), signal, 'navigation').catch(() => undefined);
+    return documents.latest();
+  }
+
   async navigate(url: string, options: NavigateOptions): Promise<void> {
     const deadline = Date.now() + options.timeoutMs;
     const frame = this.live(this.mainFrameId);
@@ -1598,16 +1651,25 @@ export class CdpPage {
     const beforeWithin = this.withinDocument;
     const crashesBefore = this.crashes;
     options.signal?.throwIfAborted();
-    const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
-    const answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+    const documents = this.watchDocumentRequests();
+    let answer: Protocol.Page.NavigateResponse;
+    let replacement: string | undefined;
+    try {
+      const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
+      answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+      if (answer.errorText === 'net::ERR_ABORTED' && answer.isDownload !== true) {
+        this.pendingErrorNavigation = undefined;
+        replacement = await this.replacementUrl(documents, deadline, options.signal);
+      }
+    } finally {
+      documents.off();
+    }
     if (answer.isDownload === true) throw this.navigationFailure('Download is starting', url, options);
     if (answer.errorText !== undefined && answer.errorText !== '') {
-      this.pendingErrorNavigation = answer.errorText !== 'net::ERR_ABORTED' && answer.loaderId !== undefined
-        ? { beforeCommit }
-        : undefined;
+      if (answer.errorText !== 'net::ERR_ABORTED') this.pendingErrorNavigation = answer.loaderId === undefined ? undefined : { beforeCommit };
       throw answer.errorText === UNSPECIFIED_FAILURE
         ? await this.unspecifiedNavigationFailure(url, options, deadline)
-        : this.navigationFailure(answer.errorText, url, options);
+        : this.navigationFailure(answer.errorText, url, options, replacement);
     }
     this.pendingErrorNavigation = undefined;
     if (answer.loaderId === undefined) {
@@ -1618,6 +1680,8 @@ export class CdpPage {
       return;
     }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit, crashesBefore);
+    const failed = this.failedMainDocument;
+    if (failed?.loaderId === answer.loaderId) throw this.navigationFailure(failed.errorText, url, options);
     if (options.settleScripts && this.scriptLoader === answer.loaderId) {
       const allowance = Math.min(200, (deadline - Date.now()) / 2);
       if (allowance > 0) {
@@ -1709,6 +1773,7 @@ export class CdpPage {
     let wasErrorPage = current.unreachableUrl !== undefined || current.url.startsWith('chrome-error://');
     let beforeCommit = this.documents;
     options.signal?.throwIfAborted();
+    const documents = this.watchDocumentRequests();
     await this.abortOnBeforeUnloadDismissed(
       () => current.url,
       () => this.documents !== beforeCommit || this.frameStates.get(this.mainFrameId)?.loaderId !== before,
@@ -1729,7 +1794,10 @@ export class CdpPage {
         await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'reload', undefined, beforeCommit, crashesBefore);
       },
       options.signal,
-    );
+    ).catch(async (cause: unknown) => {
+      if (!(cause instanceof NavigationError)) throw cause;
+      throw new NavigationError(cause.errorText, cause.url, await this.replacementUrl(documents, deadline, options.signal));
+    }).finally(documents.off);
     const ended = this.frameStates.get(this.mainFrameId);
     if (ended?.unreachableUrl !== undefined && this.documents === beforeCommit + 1) {
       const stayedOffline = wasErrorPage && ended.loadError === 'net::ERR_INTERNET_DISCONNECTED';
@@ -1738,7 +1806,8 @@ export class CdpPage {
   }
 
   showsErrorPage(): boolean {
-    return this.frameStates.get(this.mainFrameId)?.unreachableUrl !== undefined;
+    const frame = this.frameStates.get(this.mainFrameId);
+    return frame !== undefined && (frame.unreachableUrl !== undefined || this.failedMainDocument?.loaderId === frame.loaderId);
   }
 
   private throwIfErrorPage(): void {
@@ -1785,7 +1854,8 @@ export class CdpPage {
             documents = this.documents;
             moved = this.movedWithinDocument;
             targetEntry = entry.id;
-            const snap = { before, documents, moved };
+            this.subframeTraversals.clear();
+            const snap = { before, documents, moved, subframe: this.movedSubframe };
             await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
             return { entryUrl: entry.url, snapshot: snap };
           },
@@ -1795,11 +1865,24 @@ export class CdpPage {
         );
         targetUrl = entryUrl;
         await this.waitFor(
-          () => (this.documents !== snapshot.documents || this.movedWithinDocument !== snapshot.moved ? true : undefined),
+          () => (this.documents !== snapshot.documents || this.movedWithinDocument !== snapshot.moved || this.movedSubframe !== snapshot.subframe ? true : undefined),
           Math.max(1, deadline - Date.now()),
           'navigation',
           signal,
         );
+        const subframe = this.movedSubframe;
+        if (this.documents === snapshot.documents && subframe !== snapshot.subframe && subframe?.loaderId !== undefined && options.waitUntil !== 'commit') {
+          const event = options.waitUntil === 'domcontentloaded' ? 'DOMContentLoaded' : 'load';
+          await this.waitFor(
+            () => {
+              const frame = this.frameStates.get(subframe.frameId);
+              return frame === undefined || frame.loaderId !== subframe.loaderId || frame.lifecycle.has(event) ? true : undefined;
+            },
+            Math.max(1, deadline - Date.now()),
+            `navigation waiting for ${event}`,
+            signal,
+          );
+        }
         if (this.documents === snapshot.documents) {
           await this.settle(undefined, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'navigation');
           return;
@@ -2216,6 +2299,7 @@ export class CdpPage {
       this.documentRequests.delete(key);
       const frame = this.frameStates.get(documentFrame);
       if (frame !== undefined && errorText !== undefined) frame.loadError = errorText;
+      if (errorText !== undefined && errorText !== 'net::ERR_ABORTED' && documentFrame === this.mainFrameId) this.failedMainDocument = { loaderId: requestId, errorText };
       if (errorText !== undefined && this.pendingDocument?.key === key) this.pendingDocument = undefined;
     }
     if (!this.inflight.delete(requestId)) return;
@@ -2246,6 +2330,7 @@ export class CdpPage {
           if (frame.loaderId !== '') this.seenMainLoaders.add(frame.loaderId);
         }
         this.committed(frame, session, true, type === 'BackForwardCacheRestore');
+        if (this.subframeTraversals.delete(frame.id)) this.movedSubframe = { frameId: frame.id, loaderId: frame.loaderId };
         if (frame.id === this.mainFrameId) for (const handler of this.urlHandlers) handler(this.url());
         this.changed();
       }),
@@ -2257,8 +2342,13 @@ export class CdpPage {
           this.withinDocument += 1;
           if (navigationType !== 'historyApi') this.movedWithinDocument += 1;
           for (const handler of this.urlHandlers) handler(url);
+        } else if (navigationType !== 'historyApi' && this.subframeTraversals.delete(frameId)) {
+          this.movedSubframe = { frameId, loaderId: frame?.loaderId };
         }
         this.changed();
+      }),
+      session.on('Page.frameStartedNavigating', ({ frameId, navigationType }) => {
+        if (frameId !== this.mainFrameId && (navigationType === 'historyDifferentDocument' || navigationType === 'historySameDocument')) this.subframeTraversals.add(frameId);
       }),
       session.on('Page.frameDetached', ({ frameId, reason }) => {
         if (reason !== 'swap') this.removeFrame(frameId);
