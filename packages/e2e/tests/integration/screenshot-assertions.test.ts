@@ -1050,6 +1050,11 @@ for (const [title, target] of [['mode A', 'fake'], ['mode A+', 'other']]) {
     await expect(screen).toHaveScreenshot({ timeout: 1000 });
   });
 }
+
+test('mode A#', { platforms: [] }, async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen).toHaveScreenshot({ timeout: 1000 });
+});
 `;
       const targets = [{ name: 'fake', engine: fake.engine }, { name: 'other', engine: fake.engine }];
       const { project } = await runProject({ 'tests/symbols.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake, { targets }) });

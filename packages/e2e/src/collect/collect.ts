@@ -308,7 +308,7 @@ function sharedScreenshotTitles(tests: readonly RegisteredTest[]): boolean[] {
     return { entry, group };
   });
   return entries.map(({ entry, group }) => group.length > 1 && group.some((other) =>
-    other.titlePath !== entry.titlePath && !scopesDisjoint(other.scope, entry.scope)));
+    other.titlePath !== entry.titlePath && other.scope.platforms?.length !== 0 && !scopesDisjoint(other.scope, entry.scope)));
 }
 
 function declaredIn(absolutePath: string, source: SourceLocation | undefined): boolean {
