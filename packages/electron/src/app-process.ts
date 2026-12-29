@@ -626,7 +626,8 @@ function webviewFocus(app: RunningApp, guest: PageTarget, embedderId: string | u
     contentsId ??= app.main.then((main) => main?.evaluate(({ webContents }, targetId) => webContents.fromDevToolsTargetId(targetId)?.id, guest.targetId)).catch(() => undefined);
     const id = (await contentsId) ?? null;
     check();
-    if ((await embedder.evaluateInPage(FOCUS_WEBVIEW, { contentsId: id, url: guest.url() })) !== true) throw notActionable(WEBVIEW_UNFOCUSED);
+    const { result } = await embedder.session.send('Runtime.evaluate', { expression: `(${FOCUS_WEBVIEW})(${JSON.stringify({ contentsId: id, url: guest.url() })})`, returnByValue: true });
+    if (result.value !== true) throw notActionable(WEBVIEW_UNFOCUSED);
   };
 }
 
