@@ -12,7 +12,9 @@ import type { AgentObservation, SemanticAgentObservation } from './observation.t
 import type { JudgmentResponse } from './protocol.ts';
 
 function evidenceDigest(screen: SemanticAgentObservation, projectRoot: string): string {
-  const text = screen.text.replace(/^( *)#\S+/gmu, '$1#');
+  const text = screen.text
+    .replace(/^( *)#\S+/gmu, '$1#')
+    .replace(/ href=("(?:[^"\\]|\\.)*")/gu, (_, quoted: string) => ` href=${JSON.stringify(projectLocation(String(JSON.parse(quoted)), projectRoot))}`);
   const location = screen.judgedLocation && projectLocation(screen.judgedLocation.text, projectRoot);
   return sha256Hex(JSON.stringify([location, screen.viewport.width, screen.viewport.height, text]));
 }

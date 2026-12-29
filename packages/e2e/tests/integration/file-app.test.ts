@@ -1,7 +1,8 @@
+import { cpSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
+import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { createProject, resultByTitle, runExisting, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
 
@@ -54,6 +55,19 @@ test('judges with vision on', async ({ app, agent }) => {
 test('judges from pixels alone', async ({ app, agent }) => {
   await app.open();
   await agent.assert('the page shows Home', { vision: 'only' });
+});
+`;
+
+const RECORDED_SUITE = `import { test } from '@e2e-dev/web';
+
+test('opens About', async ({ app, agent }) => {
+  await app.open();
+  await agent.act('Open About');
+});
+
+test('judges Home', async ({ app, agent }) => {
+  await app.open();
+  await agent.assert('the page shows Home', { agent: 'judge' });
 });
 `;
 
@@ -143,4 +157,34 @@ describe('a judgment on a file app', () => {
     expect(outcome.results.map((result) => result.status), JSON.stringify([outcome.report.run.errors, outcome.results.map((r) => r.attempts.at(-1)?.error)])).toEqual(['passed', 'passed', 'passed']);
     expect(fakeCalls.map((call) => call.images.length)).toEqual([0, 1, 1]);
   });
+});
+
+describe('a recording of a file app', () => {
+  it('replays in another checkout of the project', async () => {
+    const actor = installFakeLoopModel((call) => call.turn === 1
+      ? [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /link "About"/) } }]
+      : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'opened About', verify: [{ role: 'heading', name: 'About', check: 'exact', expected: 'About' }] } }]);
+    const judge = installFakeModel(({ observation }) => ({
+      protocolVersion: 'agent-judgment-2', verdict: 'holds', explanation: 'the heading reads Home',
+      verify: [{ node: nodeIdFor(observation, /heading "Home"/), check: 'exact' }],
+    }));
+    const config = (strict: boolean) => ({
+      projectId: 'dev.e2e.file-app', tests: 'tests/**/*.e2e.ts', cache: { mode: 'read-write' as const, strict },
+      agents: { default: { model: actor }, judge: { model: judge } },
+    });
+    const first = createProject({ 'tests/recorded.e2e.ts': RECORDED_SUITE, ...SITE });
+    const second = createProject({ 'tests/recorded.e2e.ts': RECORDED_SUITE, ...SITE });
+    try {
+      const recorded = await runExisting(first, { appUrl: fileUrl(first), config: config(false) });
+      expect(recorded.results.map((result) => result.status), JSON.stringify(recorded.results.map((r) => r.attempts.at(-1)?.error))).toEqual(['passed', 'passed']);
+      const calls = [loopCalls.length, fakeCalls.length];
+      cpSync(path.join(first.dir, '.e2e/cache'), path.join(second.dir, '.e2e/cache'), { recursive: true });
+      const replayed = await runExisting(second, { appUrl: fileUrl(second), config: config(true) });
+      expect(replayed.results.map((result) => result.status), JSON.stringify(replayed.results.map((r) => r.attempts.at(-1)?.error))).toEqual(['passed', 'passed']);
+      expect([loopCalls.length, fakeCalls.length]).toEqual(calls);
+    } finally {
+      first.cleanup();
+      second.cleanup();
+    }
+  }, 120_000);
 });
