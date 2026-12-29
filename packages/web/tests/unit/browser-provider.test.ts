@@ -571,25 +571,34 @@ describe('worker scope', () => {
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1', 'lease-2', 'lease-0']);
   });
 
-  it('finishes releasing the replacement before a cancelled worker start returns', async () => {
+  it.each(['connect', 'cdpHeaders'] as const)('finishes releasing the replacement before a worker start cancelled during %s returns', async (stall) => {
     const cloud = provider();
+    const stalled: string[] = [];
     vi.mocked(connectChromium).mockImplementation(async ({ endpoint }, { signal }) => {
       if (endpoint === 'wss://0.example') throw new Error('connect ECONNREFUSED');
+      stalled.push(endpoint);
       await new Promise((resolve) => { signal?.addEventListener('abort', resolve, { once: true }); });
       throw new Error('connect aborted');
     });
+    if (stall === 'cdpHeaders') {
+      cloud.impl.cdpHeaders = (lease) => {
+        if (lease.id === 'lease-0') return {};
+        stalled.push(lease.id);
+        return new Promise(() => undefined);
+      };
+    }
     const preparation = await prepared(cloud.impl, 1);
     let grant!: () => void;
     const granted = new Promise<void>((resolve) => { grant = resolve; });
     const release = cloud.impl.release.bind(cloud.impl);
-    let releasing = false;
-    cloud.impl.release = async (lease, context) => { releasing = true; await granted; return release(lease, context); };
+    const releaseSignals: boolean[] = [];
+    cloud.impl.release = async (lease, context) => { releaseSignals.push(context.signal.aborted); await granted; return release(lease, context); };
     const controller = new AbortController();
     let settled = false;
     const starting = startWorker(preparation.engine, { resource: preparation.result.resources![0]!, signal: controller.signal }).finally(() => { settled = true; });
-    await expect.poll(() => vi.mocked(connectChromium).mock.calls.length).toBe(2);
+    await expect.poll(() => stalled).toEqual([stall === 'connect' ? 'wss://1.example' : 'lease-1']);
     controller.abort();
-    await expect.poll(() => releasing).toBe(true);
+    await expect.poll(() => releaseSignals).toEqual([false]);
     expect(settled).toBe(false);
     grant();
     await expect(starting).rejects.toThrow();

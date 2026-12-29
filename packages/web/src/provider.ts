@@ -485,7 +485,8 @@ export class WorkerLeases {
   }
 
   async cdpTarget(lease: BrowserLease, signal: AbortSignal, endpoint = lease.cdpEndpoint, log = this.log, attemptId?: string): Promise<CdpTarget> {
-    const headers = await this.provider.cdpHeaders?.(lease, this.request(signal, attemptId, log));
+    const cdpHeaders = this.provider.cdpHeaders?.bind(this.provider);
+    const headers = cdpHeaders === undefined ? undefined : await raceAbort(async () => cdpHeaders(lease, this.request(signal, attemptId, log)), signal, `CDP headers from "${this.provider.name}"`);
     return { endpoint, ...(headers === undefined ? {} : { headers }) };
   }
 
