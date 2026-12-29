@@ -708,16 +708,22 @@ controles, se o atalho copia ou não depende do app: veja
   menu fecha.
 - Entre duas opções com o mesmo título, a seleção escolhe uma habilitada no menu.
   Um pop-up que já mostra o título fica como está.
-- Escolher uma opção inexistente em um botão pop-up fecha o menu de novo. Se o
-  menu continuar aberto, o erro diz isso.
-- Para um combo box editável, use `fill()` em vez disso. Um combo box que não
-  aceita valor digitado é recusado, então toque nele e depois na opção.
+- Escolher uma opção inexistente em um botão pop-up, combo box ou lista fecha
+  qualquer menu ou dropdown que ela abriu (e no macOS, qualquer menu pop-up ou
+  dropdown de combo box aberto, avisando se ele continuar aberto) e inclui até
+  20 nomes de opções disponíveis quando o controle os expõe.
+- Em um combo box (editável ou não) no macOS e no Windows, `selectOption`
+  seleciona uma opção predefinida correspondente sem digitar texto livre.
+  Quando nenhuma opção predefinida corresponde ou não existe lista dropdown,
+  ele falha com `ACTION_FAILED` (e no macOS sugere `fill()` para combo boxes
+  editáveis).
 
 ## Ler uma janela
 
 Uma leitura é um snapshot de uma janela: a primeira para `screen`, a própria
 janela para outra tela, a ativa para o agente. Sheets e menus de contexto ou
-pop-up abertos são incluídos, então `getByRole('menuitem', 'Copy')` encontra os itens
+pop-up abertos (incluindo botões de menu da barra de ferramentas abertos com
+`tap()`) são incluídos, então `getByRole('menuitem', 'Copy')` encontra os itens
 de um menu. Os botões da janela (Fechar, Minimizar, Zoom) ficam de fora.
 
 - Só um app sem janelas abertas, e no macOS sem nenhum
@@ -897,8 +903,8 @@ falham com uma mensagem que diz isso.
 
 ## Segurança e limpeza
 
-- Campos de senha nunca expõem o valor na árvore. As capturas de tela mostram
-  esses campos como o app os desenha.
+- Campos de senha nunca expõem o valor na árvore. As capturas de tela os
+  mostram como o app os desenha.
 - O estado temporário é limpo quando a execução termina. Se um app ou um
   worker for encerrado à força no meio da execução, a próxima execução desktop
   limpa automaticamente o processo do app que sobrou.

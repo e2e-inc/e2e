@@ -65,10 +65,8 @@ ferramentas com `defineTool` e não combine as `tools` de um agente com um
 </Note>
 
 Mantenha valores de segredos fora da definição de uma ferramenta. O agente lê
-`<secret:name>` no lugar de um valor na descrição da ferramenta e nos textos
-`description`, `title` e `$comment` do schema de entrada dela. O resto da
-definição, como o nome, os nomes dos campos, os valores permitidos e os
-exemplos, é enviado como está escrito. Veja
+`<secret:name>` no lugar de um valor na descrição da ferramenta. O nome e todo
+o schema de entrada são enviados como estão escritos. Veja
 [Onde a ocultação termina](/reference/security#where-redaction-stops).
 
 ## Passe uma ferramenta para uma chamada

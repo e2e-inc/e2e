@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, existsSync, fstatSync, linkSync, openSync, renameSync, rmSync, statSync, type Stats } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { ConfigurationError, EngineError, InfrastructureError, raceAbort, sleep, type EngineDoctorCheck } from '@e2e-dev/core/engine';
 import { browserCacheDirectory } from '@e2e-dev/dom';
-import { BROWSER_TITLES, type BrowserName } from './browser-connection.ts';
+import { BROWSER_TITLES, CHROMIUM_SANDBOX_FAILURE, CHROMIUM_SANDBOX_PROBLEM, type BrowserName } from './browser-connection.ts';
 import { hostLibraryGaps, libraryGapsMessage, type HostLibraryGaps, type HostLibraryProbe } from './host-libraries.ts';
 import { message } from './support.ts';
 import { extractZip } from './zip.ts';
@@ -106,6 +107,11 @@ function isComplete({ directory, executable }: BrowserBuild): boolean {
   return existsSync(path.join(directory, COMPLETE_MARKER)) && existsSync(executable);
 }
 
+export function projectEnv(projectRoot: string): NodeJS.ProcessEnv {
+  const configured = process.env['E2E_BROWSERS_PATH'];
+  return configured ? { ...process.env, E2E_BROWSERS_PATH: path.resolve(projectRoot, configured) } : process.env;
+}
+
 export async function installedExecutable(name: BrowserName, env: Env, headed: boolean): Promise<string | false> {
   const build = browserBuild(name, env, headed);
   return build !== undefined && isComplete(build) && build.executable;
@@ -144,18 +150,48 @@ async function webkitSandboxProblem(executable: string, env: NodeJS.ProcessEnv):
   });
 }
 
+async function chromiumSandboxProblem(env: NodeJS.ProcessEnv, headed: boolean, signal: AbortSignal | undefined): Promise<string | undefined> {
+  const runnable = await runnableExecutable('chromium', env, headed);
+  if (runnable === undefined) return undefined;
+  const profile = await mkdtemp(path.join(os.tmpdir(), 'e2e-chromium-'));
+  const args = [runnable.fullBuild ? '--headless=new' : '--headless', `--user-data-dir=${profile}`, '--dump-dom', 'about:blank'];
+  try {
+    const stderr = await new Promise<string>((resolve) => {
+      execFile(runnable.executable, args, { env, timeout: 10_000, signal }, (_error, _stdout, output) => resolve(output));
+    });
+    return CHROMIUM_SANDBOX_FAILURE.test(stderr) ? CHROMIUM_SANDBOX_PROBLEM : undefined;
+  } finally {
+    await rm(profile, { recursive: true, force: true });
+  }
+}
+
+function hasDisplayServer(env: Env): boolean {
+  if (env['DISPLAY'] || env['WAYLAND_DISPLAY']) return true;
+  const runtime = env['XDG_RUNTIME_DIR'];
+  return env['WAYLAND_DISPLAY'] === undefined && !!runtime && statSync(path.join(runtime, 'wayland-0'), { throwIfNoEntry: false })?.isSocket() === true;
+}
+
 export async function browserCheck(
   name: BrowserName,
   env: NodeJS.ProcessEnv,
   headed: boolean,
+  chromium: { readonly sandbox: boolean; readonly signal?: AbortSignal },
   isInstalled: (name: BrowserName) => boolean | Promise<boolean> = async (browser) => await runnableExecutable(browser, env, headed) !== undefined,
   libraryGaps: (name: BrowserName) => HostLibraryGaps | Promise<HostLibraryGaps> = (browser) => browserLibraryGaps(browser, env, headed),
 ): Promise<EngineDoctorCheck[]> {
   const problem = launchSupportProblem(name, headed);
   if (problem !== undefined) return [{ id: 'browser', status: 'fail', message: problem }];
+  if (headed && process.platform === 'linux' && !hasDisplayServer(env)) {
+    return [{ id: 'browser', status: 'fail', message: `headed ${name} needs a display server on Linux, but DISPLAY and WAYLAND_DISPLAY are unset; run headless or under xvfb-run` }];
+  }
   const build = browserBuild(name, env, headed);
   if (build === undefined) return [{ id: 'browser', status: 'fail', message: unsupportedPlatform(name) }];
   if (!await isInstalled(name)) {
+    try {
+      downloadUrl(build.url, env);
+    } catch (error) {
+      return [{ id: 'browser', status: 'fail', message: message(error) }];
+    }
     return [
       {
         id: 'browser',
@@ -166,6 +202,10 @@ export async function browserCheck(
   }
   if (name === 'webkit' && process.platform === 'linux') {
     const sandbox = await webkitSandboxProblem(build.executable, env);
+    if (sandbox !== undefined) return [{ id: 'browser', status: 'fail', message: sandbox }];
+  }
+  if (name === 'chromium' && chromium.sandbox && process.platform === 'linux') {
+    const sandbox = await chromiumSandboxProblem(env, headed, chromium.signal);
     if (sandbox !== undefined) return [{ id: 'browser', status: 'fail', message: sandbox }];
   }
   const gaps = libraryGapsMessage(name, await libraryGaps(name));
@@ -448,7 +488,8 @@ async function fetchArchive(build: BrowserBuild, target: string, log: (line: str
     await response.body?.cancel();
     throw new HttpError(response.status);
   }
-  const total = Number(response.headers.get('content-length') ?? 0);
+  const encoded = (response.headers.get('content-encoding') ?? 'identity').trim().toLowerCase() !== 'identity';
+  const total = encoded ? 0 : Number(response.headers.get('content-length') ?? 0);
   let received = 0;
   let nextTenth = 1;
   const report = async function* (chunks: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {

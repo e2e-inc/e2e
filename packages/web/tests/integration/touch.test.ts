@@ -90,11 +90,13 @@ const ROUTES: Record<string, string> = {
     });
   </script>`,
   '/drag': `<!doctype html><style>body{margin:0}</style>
-    <div role="button" aria-label="Card" style="position:fixed;left:20px;top:20px;width:80px;height:40px">Card</div>
+    <div role="button" aria-label="Card" style="position:fixed;left:20px;top:20px;width:80px;height:40px;touch-action:none">Card</div>
     <div role="region" aria-label="Drop" style="position:fixed;left:220px;top:20px;width:80px;height:40px">Drop</div>
     <script>
       window.drag = [];
       window.dragTimes = [];
+      window.clicks = 0;
+      document.addEventListener('click', () => { window.clicks += 1; });
       for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
         document.addEventListener(type, (event) => {
           const touch = event.changedTouches[0];
@@ -166,6 +168,8 @@ const ROUTES: Record<string, string> = {
   '/clipped-list': `<!doctype html><style>body{margin:0}</style><div style="margin-top:300px;height:200px;overflow:clip"><div role="list" style="height:600px;overflow:auto"><div style="height:3000px">Rows</div></div></div><div style="height:2000px"></div>${LISTEN}`,
   '/iframe-list': `<!doctype html><style>body{margin:0}</style><div style="height:200px"></div><iframe style="border:0;width:300px;height:400px" srcdoc="<style>body{margin:0}</style><div role='list' style='height:400px;overflow:auto'><div style='height:3000px'>Rows</div></div>"></iframe><div style="height:2000px"></div>`,
   '/mirrored-list': framedList('', 'transform:scaleX(-1)'),
+  '/rotated-list': framedList('', 'transform:rotate(-30deg)'),
+  '/diagonal-list': framedList('', 'transform:rotate(45deg)'),
   '/scriptless-frame-list': framedList('', '', 'sandbox="allow-same-origin"'),
   '/covered-frame-list': framedList('<style>body{height:3000px}</style><div style="position:fixed;left:0;right:0;top:0;height:500px;background:rgba(0,0,0,0.5)">Bar</div><div style="height:1500px"></div>', ''),
   '/upload': `<!doctype html><button id="pick">Upload</button><input id="file" type="file" style="display:none">${LISTEN}<script>
@@ -575,6 +579,8 @@ describe('web({ touchscreen })', () => {
     const [, down = 0] = times[0] ?? [];
     const [, moved = 0] = times.find(([type]) => type === 'touchmove') ?? [];
     expect(moved - down).toBeGreaterThanOrEqual(50);
+    await session.screen.getByRole('button', 'Card').tap();
+    await expect.poll(() => session.screen.evaluate<number>('window.clicks')).toBe(1);
 
     await session.screen.evaluate('window.drag = []');
     await session.screen.swipe({ from: { x: 40, y: 120 }, to: { x: 240, y: 120 }, duration: 100 });
@@ -878,9 +884,9 @@ describe('web({ touchscreen })', () => {
     expect(await session.screen.evaluate<number>(FRAME_LIST_TOP)).toBeGreaterThanOrEqual(200);
   });
 
-  it('swipes a list in a mirrored frame, in a sandboxed frame that runs no script, and in a frame the page covers where the swipe would start until the frame scrolls clear', async () => {
+  it('swipes a list in a mirrored frame, in a rotated frame, in a sandboxed frame that runs no script, and in a frame the page covers where the swipe would start until the frame scrolls clear', async () => {
     await using session = await launch(touchHost);
-    for (const route of ['/mirrored-list', '/scriptless-frame-list', '/covered-frame-list']) {
+    for (const route of ['/mirrored-list', '/rotated-list', '/diagonal-list', '/scriptless-frame-list', '/covered-frame-list']) {
       await session.screen.navigate(route);
       await session.screen.frameLocator('iframe').getByRole('list').swipe({ direction: 'down', timeout: 3_000 });
       expect(await session.screen.evaluate<number>(FRAME_LIST_TOP), route).toBeGreaterThanOrEqual(150);

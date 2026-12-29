@@ -411,7 +411,7 @@ com Shift estende uma seleção.
 | `long_press({ target })` | `longPress` | Pressiona um nó e segura, para um menu ou uma ação de toque longo. |
 | `right_click({ target, modifiers? })` | `secondaryTap` | Clica com o botão direito em um nó para abrir o menu de contexto do nó. |
 | `hover({ target })` | `hover` | Move o ponteiro sobre um nó sem pressionar: menus que abrem com hover, flyouts, tooltips, controles que aparecem ao passar o mouse. |
-| `type({ target?, value, replace? })` | `fill` (mais `tap` e `keyboard` com `target` e `replace: false`); sem `target`, `keyboard` | Substitui o valor do nó por padrão (`replace` omitido ou `true`). `replace` só é oferecido em engines com `keyboard`; com `target` e `replace: false`, toca no centro do nó pelo id e insere o texto onde o toque posiciona o cursor (falha com `UNSUPPORTED_CAPABILITY` se `tap` não estiver disponível). Sem um alvo, digita no que estiver em foco. |
+| `type({ target?, value, replace? })` | `fill` (mais `tap` e `keyboard` com `target` e `replace: false`); sem `target`, `keyboard` | Substitui o valor do nó por padrão (`replace` omitido ou `true`). `replace` só é oferecido em engines com `keyboard`; com `target` e `replace: false`, toca no centro do nó pelo id e insere onde o toque posiciona o cursor (falhando com `UNSUPPORTED_CAPABILITY` se faltar `tap`). Sem um alvo, digita no que estiver em foco. |
 | `type_param({ target, param })` | `fill` | Preenche o nó com um valor de entrada novo e público, indicado pelo JSON Pointer exato dele, como `/owners/0/email`. |
 | `type_secret({ target, name })` | `fill` | Preenche um segredo declarado nos parâmetros do passo. Em um passo que não declara nenhum, não preenche nada. |
 | `press({ target?, key, times? })` | `press`; sem `target`, `keyboard` | Envia uma tecla a um nó ou ao controle em foco, até 20 vezes em uma chamada. Cada pressionamento é uma ação; com um alvo, o primeiro pressionamento vai para o nó e os demais vão para o que estiver em foco, então um `Tab` repetido continua avançando. |
@@ -447,19 +447,19 @@ com Shift estende uma seleção.
 Em engines com teclado, incluindo as engines de navegador e de dispositivo,
 `type` e `press` podem omitir `target` para agir no campo em foco. `type`
 então insere o texto na posição do cursor; `replace: true` limpa o campo
-antes. `replace` só é oferecido no schema em engines com teclado (sem suporte a
-teclado, passar `replace` faz a validação do schema falhar com
+antes. `replace` só é oferecido no schema em engines com teclado (sem suporte
+a teclado, passar `replace` falha na validação do schema com
 `INVALID_ARGUMENT`). Com `target`, `type` substitui o valor do nó por padrão
-(`replace` omitido ou `true`); passar `replace: false`, em vez disso, toca no
-centro do alvo pelo id e insere o texto onde o toque posiciona o cursor, o que
-exige suporte a `tap` (caso contrário, `UNSUPPORTED_CAPABILITY`). Como um toque
-por id cai no centro do nó (que pode ficar no meio do texto em um campo longo ou
-de várias linhas), omita `target` para manter a posição atual do cursor sem
-tocar de novo ou, em engines com suporte a toques em pontos soltos, chame
-`tap_at` seguido de `type` sem `target` para posicionar o cursor com exatidão. A
-engine de navegador rejeita a digitação quando só a própria página ou um campo
-somente leitura tem o foco, e rejeita `replace: true` quando nenhum campo
-editável tem o foco, também dentro de shadow roots e frames.
+(`replace` omitido ou `true`); passar `replace: false` toca no centro do alvo
+pelo id e insere onde o toque posiciona o cursor em vez disso, exigindo suporte
+a `tap` (`UNSUPPORTED_CAPABILITY` caso contrário). Como tocar pelo id acerta o
+centro do nó (que pode cair no meio do texto em um campo longo ou de várias
+linhas), omita `target` para manter a posição atual do cursor sem tocar de novo
+ou, em engines com suporte a toque em ponto solto, chame `tap_at` seguido de
+`type` sem `target` para posicionar o cursor com exatidão. A engine de navegador
+rejeita a digitação quando só a própria página ou um campo somente leitura tem
+o foco, e rejeita `replace: true` quando nenhum campo editável tem o foco,
+também dentro de shadow roots e frames.
 
 Quando a engine informa um texto selecionado dentro do campo em foco, a tela
 que o modelo lê mostra esse texto como `selection="..."` depois do valor. A
@@ -500,7 +500,7 @@ O agente embutido oferece estas ferramentas:
 | `hover_at({ x, y })` | Move o ponteiro para as coordenadas. Em uma engine que não consegue, passa o ponteiro sobre o controle listado no ponto pelo id do nó. Precisa de `hover` como ação ou como tipo de ponteiro. |
 | `drag_at({ x, y, to_x, to_y })` | Arrasta de um ponto ao outro, para uma forma em um canvas ou um alfinete em um mapa. Em uma engine que não consegue, arrasta pelo id do nó quando os pontos caem em dois controles listados diferentes. Precisa de `dragTo` como ação ou como tipo de ponteiro. |
 | `swipe_at({ x, y, to_x, to_y })` | Desliza um dedo de um ponto ao outro, para revelar uma ação de uma linha, mover um card ou fechar um painel. Oferecido em uma engine com o tipo de ponteiro `swipeTo` e sem o `dragTo`, como um dispositivo. |
-| `type_at({ x, y, value, replace? })` | Age pelo id em um campo listado sob o ponto e substitui o valor dele, a menos que `replace` seja `false` (nesse caso, toca no centro do controle pelo id, e não em `(x, y)`, e insere o texto onde esse toque posiciona o cursor; exige `tap` e `keyboard`). Para um campo não listado, toca no ponto para focar e digita na posição do cursor, a menos que `replace` esteja definido. Campos não listados exigem suporte a teclado. |
+| `type_at({ x, y, value, replace? })` | Age pelo id sobre um campo listado sob o ponto, substituindo o valor dele, a menos que `replace` seja `false` (o que toca no centro do controle pelo id em vez de em `(x, y)` e insere onde esse toque posiciona o cursor; exige `tap` e `keyboard`). Para um campo não listado, toca no ponto para focar e digita na posição do cursor, a menos que `replace` esteja definido. Campos não listados exigem suporte a teclado. |
 | `press_at({ x, y, key })` | Envia uma tecla ao controle no ponto. Se nenhum controle estiver listado, toca para focar e usa o teclado da engine. |
 | `select_at({ x, y, value })` | Seleciona uma opção pelo rótulo visível no controle no ponto. |
 
@@ -566,10 +566,10 @@ Quando a engine não consegue capturar pixels (`UNSUPPORTED_CAPABILITY`), a
 vez disso.
 
 As capturas de tela não são mascaradas. Veja
-[capturas de tela depois de um preenchimento de segredo](/reference/security#screenshots-after-a-secret-fill).
+[capturas de tela após o preenchimento de um segredo](/reference/security#screenshots-after-a-secret-fill).
 
 Com `vision: true` ou `'only'`, uma falha recuperável da captura semântica
-pode usar uma captura de tela nova quando a engine oferece suporte a isso. Com
+pode usar uma captura de tela nova quando a engine suporta isso. Com
 `vision: false`, a falha de captura interrompe o julgamento antes de qualquer
 chamada ao modelo.
 

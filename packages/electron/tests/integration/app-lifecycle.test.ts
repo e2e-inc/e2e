@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, it } from 'vitest';
+import { describe, it, vi } from 'vitest';
 import { expect } from 'e2e';
-import { dataUrl, launchApp } from './app.ts';
+import { dataUrl, launchApp, oneWindow, tempFolder } from './app.ts';
 
 const LOADED = `new BrowserWindow({ show: false }).loadURL(${JSON.stringify(dataUrl('<title>Loaded</title><h1>Loaded</h1>'))})`;
 
@@ -44,7 +44,7 @@ describe('opening the app', () => {
     expect(await withView.screens()).toHaveLength(1);
   });
 
-  it('lists a <webview> guest as a separate screen', async () => {
+  it('lists a <webview> guest as a separate screen that reloads without its host', async () => {
     const page = '<title>Host</title><webview src="data:text/html,<title>Guest</title>"></webview>';
     await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(page))}));`);
     await context.app.open();
@@ -53,6 +53,14 @@ describe('opening the app', () => {
 
     expect(await context.screen.title()).toBe('Host');
     expect(await guest.isActive()).toBe(false);
+
+    await context.screen.evaluate(() => Reflect.set(window, 'kept', true));
+    await guest.evaluate(() => Reflect.set(window, 'kept', true));
+    await guest.reload();
+
+    expect(await guest.isClosed()).toBe(false);
+    expect(await guest.evaluate(() => Reflect.get(window, 'kept') ?? null)).toBeNull();
+    expect(await context.screen.evaluate(() => Reflect.get(window, 'kept') ?? null)).toBe(true);
   });
 
   it('waits for a window that loads its first page late, and lists a later window once it loads', async () => {
@@ -220,6 +228,22 @@ describe('opening the app', () => {
     expect(await context.screen.evaluate(() => navigator.language)).toBe('de');
     expect(await context.app.evaluate(({ app }) => app.commandLine.getSwitchValue('lang'))).toBe('de');
   });
+
+  it.skipIf(process.platform === 'win32')('opens the app when TMPDIR is a relative path', async () => {
+    const cwd = process.cwd();
+    process.chdir(tempFolder());
+    vi.stubEnv('TMPDIR', '.');
+    try {
+      await using context = await launchApp(oneWindow('<title>Loaded</title>'));
+      await context.app.open();
+
+      expect(await context.screen.title()).toBe('Loaded');
+      expect(path.isAbsolute(context.app.userDataDir)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      process.chdir(cwd);
+    }
+  });
 });
 
 describe('closing the app', () => {
@@ -247,6 +271,37 @@ describe('closing the app', () => {
 
     expect(await context.screen.title()).toBe('Loaded');
     expect(await context.app.evaluate(() => process.pid)).toBe(pid);
+  });
+
+  it('keeps using the app when a <webview> guest closes itself and the host keeps the guest', async () => {
+    const page = `<title>Host</title><webview src="data:text/html,<title>Guest</title><button onclick='window.close()'>Close</button>"></webview>`;
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(page))}));`);
+    await context.app.open();
+    const pid = await context.app.evaluate(() => process.pid);
+    const guest = await context.waitForScreen({ title: 'Guest' });
+
+    await guest.getByRole('button', 'Close').tap();
+    await expect.poll(() => guest.evaluate(() => window.closed)).toBe(true);
+    await context.app.open();
+
+    expect(await context.app.evaluate(() => process.pid)).toBe(pid);
+    expect(await context.screen.title()).toBe('Host');
+  });
+
+  it.each([
+    ['its main process is busy before it quits', `app.on('window-all-closed', () => { const end = Date.now() + 300; while (Date.now() < end); app.quit(); });`, 'window.close()'],
+    ['the page is busy before its close reaches the main process', `app.on('window-all-closed', () => app.quit());`, 'setTimeout(() => { const end = Date.now() + 300; while (Date.now() < end); }); window.close()'],
+  ])('opens the app again when a tap closes its last window and the app quits, while %s', async (_case, quit, onclick) => {
+    await using context = await launchApp(`${quit} ${oneWindow(`<title>Loaded</title><button onclick="${onclick}">Quit</button>`)}`);
+    await context.app.open();
+    const pid = await context.app.evaluate(() => process.pid);
+
+    const tapped = await context.screen.getByRole('button', 'Quit').tap().then(() => 'tapped', (error: { readonly code?: unknown }) => error.code);
+    await context.app.open();
+
+    expect(['tapped', 'ACTION_FAILED']).toContain(tapped);
+    expect(await context.app.evaluate(() => process.pid)).not.toBe(pid);
+    expect(await context.screen.title()).toBe('Loaded');
   });
 
   it('opens the app again when its main process is too busy quitting to answer', async () => {

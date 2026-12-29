@@ -1,6 +1,6 @@
 import { EngineError, pollCondition, sleep, type Deadline, type EngineCall, type ScrollDirection, type ViewportPoint } from '@e2e-dev/core/engine';
+import { activeUnder, nextFrame, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
 import { isPreMutationDetached, notActionable, stale } from './errors.ts';
-import { activeUnder, nextFrame, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 import { newObjectGroup, type CdpPage } from './page.ts';
 
 export interface Box {
@@ -150,9 +150,9 @@ export async function waitFrames(page: CdpPage, frameIds: readonly string[]): Pr
 export async function actionableTarget(
   target: NodeTarget,
   enabled: boolean | { readonly swipe: ScrollDirection },
-  { scroll = true, followFrame = false }: { readonly scroll?: boolean; readonly followFrame?: boolean } = {},
+  { scroll = true, followFrame = false, missed = 'it never became actionable' }: { readonly scroll?: boolean; readonly followFrame?: boolean; readonly missed?: string } = {},
 ): Promise<ActionableTarget> {
-  let reason = 'it never became actionable';
+  let reason = missed;
   let found: ActionableTarget | undefined;
   let covered = false;
   let retries = 0;

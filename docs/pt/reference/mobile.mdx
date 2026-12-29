@@ -411,7 +411,10 @@ revelam aguarda o fim do orçamento antes que a próxima ação chegue a ele.
 `fill` e `clear` em um campo ausente, que mudou o estado de segurança ou que
 foi capturado de forma incompleta retornam `NODE_STALE` antes de digitar e
 tentam de novo depois de uma nova observação. Elementos que não são campos de
-entrada retornam `UNSUPPORTED_CAPABILITY`. Um `other` do iOS, o tipo de um
+entrada retornam `UNSUPPORTED_CAPABILITY`, assim como um valor de `fill` com
+uma quebra de linha em um campo de texto de linha única, de busca ou seguro no
+iOS, onde digitá-la pressionaria Return. Nada é enviado. Um `other` do iOS, o
+tipo de um
 elemento que a plataforma não classificou, recebe a digitação quando tem um
 valor ou só texto, como pode acontecer com um campo desenhado sob medida
 (Compose Multiplatform, Flutter).
@@ -1731,8 +1734,8 @@ Não há `right_click`, `select` nem `upload` em um dispositivo, e `select_at` n
 é oferecido.
 
 <Note>
-Uma captura de tela que falha deixa a observação sem pixels. Uma falha na
-captura de acessibilidade interrompe a observação mesmo assim.
+Uma captura de tela que falha deixa uma observação sem pixels. Uma falha
+na captura de acessibilidade interrompe a observação mesmo assim.
 </Note>
 
 <Fold>
@@ -1777,8 +1780,8 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
   uma ferramenta `mutates: true`, e o agente assume.
 - Chamadas do cliente pulam as proteções do e2e, como com `unstable_raw`. No
   Android, `client` usa a unidade de [`coordinates`](#coordinates) do alvo. Um
-  snapshot ou uma captura de tela que uma ferramenta retorna não tem os
-  dados ocultados, mesmo depois do preenchimento de um segredo, nada espera a
+  snapshot ou uma captura de tela que uma ferramenta retorna não é ocultado,
+  mesmo depois do preenchimento de um segredo, nada espera a
   tela se estabilizar depois de uma chamada, e uma ferramenta cujas chamadas
   alteram o dispositivo precisa declarar `mutates: true`.
 - Como `unstable_raw`, essa função pode mudar em qualquer versão.

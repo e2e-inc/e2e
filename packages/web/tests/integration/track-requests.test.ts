@@ -434,20 +434,23 @@ describe('context.trackRequests and route times', () => {
     const missing = await browser.trackRequests('**/api/missing');
     const image = await browser.trackRequests('**/logo.png');
     const mocked = await browser.trackRequests('**/api/mocked');
+    const mockedImage = await browser.trackRequests('**/mocked.png');
     const aborted = await browser.trackRequests('**/api/aborted');
 
     await browser.route('**/api/mocked', (route) => route.fulfill({ status: 202, json: { mocked: true } }));
+    await browser.route('**/mocked.png', (route) => route.fulfill({ contentType: 'image/png', body: 'mocked-image' }));
     await browser.route('**/api/aborted', (route) => route.abort());
 
     await browser.shown.evaluate(async () => {
-      const img = document.createElement('img');
-      const loaded = new Promise<void>((resolve) => {
+      const load = (src: string) => new Promise<void>((resolve) => {
+        const img = document.createElement('img');
         img.addEventListener('load', () => resolve(), { once: true });
         img.addEventListener('error', () => resolve(), { once: true });
+        img.src = src;
+        document.body.append(img);
       });
-      img.src = '/logo.png';
-      document.body.append(img);
-      await loaded;
+      await load('/logo.png');
+      await load('/mocked.png');
       await (await fetch('/api/missing')).text();
       await (await fetch('/api/mocked')).text();
       await fetch('/api/aborted').catch(() => undefined);
@@ -476,6 +479,10 @@ describe('context.trackRequests and route times', () => {
     expect(mockEntry.state).toBe('responded');
     expect(mockEntry.response?.status).toBe(202);
     await expect(mockEntry.response!.json()).resolves.toEqual({ mocked: true });
+
+    const mockedImageEntry = await mockedImage.waitFor();
+    await expect(mockedImageEntry.response!.text()).resolves.toBe('mocked-image');
+    expect(hits.get('/mocked.png')).toBeUndefined();
 
     const abortEntry = await aborted.waitFor();
     expect(abortEntry.state).toBe('failed');
@@ -604,10 +611,13 @@ describe('context.trackRequests and route times', () => {
     await browser.shown.evaluate(() => fetch('/api/orders?seq=after-restart').then((r) => r.text()));
     await expect.poll(() => orders.count).toBe(1);
 
+    const resetRequest = browser.waitForRequest('**/api/orders*', { timeout: 10_000 });
+    const resetResponse = browser.waitForResponse('**/api/orders*', { timeout: 10_000 });
     await surface.reset(call());
     await browser.shown.navigate('/');
     await browser.shown.evaluate(() => fetch('/api/orders?seq=after-reset').then((r) => r.text()));
     await expect.poll(() => orders.count).toBe(2);
+    expect((await Promise.all([resetRequest, resetResponse])).map(({ url }) => url)).toEqual([`${origin}/api/orders?seq=after-reset`, `${origin}/api/orders?seq=after-reset`]);
 
     const secondTab = await surface.screens.open!(call());
     await surface.screens.focus({ id: secondTab.id }, call());
@@ -668,20 +678,22 @@ describe('context.trackRequests and route times', () => {
     expect(hits.get('/api/echo')).toBe(1);
   });
 
-  it('shows the body and cookie a routed request sent in waitForRequest and the tracked request', async () => {
+  it('shows the url, body, and cookie a routed request sent in waitForRequest and the tracked request', async () => {
     await browser.shown.navigate('/');
     await browser.shown.evaluate(() => { document.cookie = 'lang=en; path=/'; return null; });
     const tracker = await browser.trackRequests('**/api/orders*');
-    await browser.route('**/api/orders*', (route) => route.continue({ postData: 'final' }));
+    await browser.route('**/api/orders*', (route) => route.continue({ url: '/api/orders?seq=rewritten', postData: 'final' }));
     const [request, response] = await Promise.all([
       browser.waitForRequest('**/api/orders*'),
       browser.waitForResponse('**/api/orders*'),
       browser.shown.evaluate(() => fetch('/api/orders?seq=continued', { method: 'POST', body: 'draft' }).then(() => null)),
     ]);
     const tracked = await tracker.waitFor();
+    const sent = `${origin}/api/orders?seq=rewritten`;
+    expect([request.url, response.url, tracked.url, tracked.response?.url]).toEqual([sent, sent, sent, sent]);
     expect([request.postData, response.request.postData, tracked.postData]).toEqual(['final', 'final', 'final']);
     expect([request.headers['cookie'], tracked.headers['cookie']]).toEqual(['lang=en', 'lang=en']);
-    await expect(response.json()).resolves.toMatchObject({ received: 'final' });
+    await expect(response.json()).resolves.toMatchObject({ seq: 'rewritten', received: 'final' });
   });
 
   it('preserves latched handler errors when a { times: 1 } route throws or fails to decide', async () => {

@@ -153,7 +153,9 @@ web({ chromiumSandbox: true }); // default: true on macOS and Windows, false on 
   alcança; veja [Segurança](/security).
 - No Linux, o sandbox precisa de user namespaces sem privilégios, que o root,
   a maioria dos contêineres e o Ubuntu 23.10+ bloqueiam. Defina `true` em um
-  host que os permita.
+  host que os permita. Com `true`, [`e2e doctor`](/reference/cli#e2e-doctor)
+  falha na verificação `browser` em um host Linux onde o sandbox não consegue
+  iniciar.
 - O Firefox e o WebKit ignoram essa opção.
 - Um navegador acessado por `connect` ou por um provedor é iniciado pelo próprio
   host, então não lê essa opção.
@@ -276,9 +278,9 @@ do Firefox ou do WebKit, ou outro navegador compatível, como o
 web({ connect: { cdpEndpoint: async () => 'ws://127.0.0.1:9222' } });
 ```
 
-Para usar localizadores dentro de [shadow roots fechados](#shadow-dom), rode um
-build compatível do WebKit no endpoint remoto. Instalar o WebKit localmente não
-atualiza esse endpoint.
+Para usar localizadores dentro de [shadow roots fechados](#shadow-dom), rode
+um build compatível do WebKit no endpoint remoto. Instalar o WebKit localmente
+não atualiza esse endpoint.
 
 `reconnectEndpoint` ativa um contexto persistente; veja
 [Recuperar um transporte CDP](#recovering-a-cdp-transport).
@@ -286,6 +288,10 @@ atualiza esse endpoint.
 Qualquer uma das duas funções pode retornar `{ endpoint, headers }` como um
 `CdpTarget` para autenticar o handshake do CDP. Esses cabeçalhos são separados
 de `web({ app: { headers } })`, que envia cabeçalhos ao app.
+
+Credenciais na URL do endpoint, como `http://user:password@host:9222`, vão para
+a descoberta e o handshake como basic auth, a menos que `headers` defina
+`Authorization`.
 
 O e2e não consegue definir a escala da janela de um Chromium ao qual se
 conecta, então uma divergência com `deviceScaleFactor`, cujo padrão é 1, pode
@@ -389,11 +395,11 @@ origem do app: o esquema, o host e a porta de `app.url`. Uma requisição para
 outra porta, um subdomínio ou qualquer outro host não recebe nenhum, e um
 handshake de WebSocket também não, mesmo para a origem do app. Cada
 redirecionamento é verificado de novo: um que sai da origem do app descarta os
-cabeçalhos, e um que chega a ela os recebe. Para enviá-los ao destino de um
+cabeçalhos, e um que chega a ela os recebe. Para enviá-los a um destino de
 redirecionamento em outra origem, liste essa origem em
 [`app.credentialOrigins`](#credentialorigins). Quando um redirecionamento
-transforma um POST em um GET, o navegador pode remover cabeçalhos de corpo, como
-`Content-Type`, mesmo que você os defina em `app.headers`.
+transforma um POST em um GET, o navegador pode remover cabeçalhos de corpo,
+como `Content-Type`, mesmo que você os defina em `app.headers`.
 
 ```ts
 web({
@@ -416,7 +422,7 @@ web({
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_CONFIG` | `headers` passado para `web()` fora de `app`, uma entrada `user-agent` ao lado de [`userAgent`](#useragent), ou uma entrada `accept-language` ao lado de [`locale`](#locale). |
+| `INVALID_CONFIG` | `headers` passado para `web()` fora de `app`, uma entrada `user-agent` ao lado de [`userAgent`](#useragent), uma entrada `accept-language` ao lado de [`locale`](#locale), ou um cabeçalho que o próprio navegador define, como `Cookie`, `Referer`, `Origin`, `Host`, `Proxy-*` ou `Sec-*`. `Sec-GPC` e `Accept-Encoding` são permitidos. Defina cookies com [`setCookies`](#setcookies). |
 
 <Note>
 `app.headers` desativa o cache HTTP do navegador e bloqueia service workers.
@@ -470,8 +476,8 @@ modelo mostram a senha quando uma página a renderiza
 
 Outras origens, declaradas em `app.credentialOrigins`, que recebem
 [`app.headers`](#headers) e [`app.basicAuth`](#basicauth) além da origem do
-próprio app, como uma API ou o destino de um redirecionamento em outro host
-atrás da mesma proteção.
+próprio app, como uma API ou um destino de redirecionamento em outro host atrás
+da mesma proteção.
 
 ```ts
 web({
@@ -585,6 +591,9 @@ O fuso horário IANA do contexto de cada tentativa: o fuso em relação ao qual
 ```ts
 web({ timezoneId: 'Europe/Berlin' }); // default: the machine's
 ```
+
+Os nomes correspondem com qualquer combinação de maiúsculas e minúsculas, e um
+alias como `US/Pacific` roda como o fuso canônico correspondente.
 
 `web({ browser: 'webkit', timezoneId })` falha com `UNSUPPORTED_CAPABILITY` até
 que o WebKit do `e2e-browser` ofereça suporte à emulação completa de fuso
@@ -1029,6 +1038,10 @@ await screen.mouse.up();
 arrasto HTML cancela o arrasto, como acontece com um usuário: a página recebe
 `dragend` e nenhum `keydown`, e `up` não solta nada.
 
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | `move` ou `wheel` recebe qualquer coisa além de dois números finitos, ou um método recebe uma opção, como `button` ou `steps` do Playwright. |
+
 #### WebMCP
 
 [WebMCP](https://github.com/webmachinelearning/webmcp) é uma API experimental de
@@ -1269,8 +1282,8 @@ definam um. O `body()` dela vem decodificado, enquanto `headers` mantém o
 - Quando um redirecionamento transforma um POST em um GET, o e2e descarta os
   cabeçalhos `Content-Type`, `Content-Encoding`, `Content-Language` e
   `Content-Location` copiados sem alteração de `route.request.headers`. Ele
-  mantém os valores novos ou alterados e adiciona os [`app.headers`](#headers)
-  se o redirecionamento chega a uma origem permitida. Mesmo assim, o navegador
+  mantém os valores novos ou alterados e adiciona [`app.headers`](#headers) se
+  o redirecionamento chegar a uma origem permitida. Mesmo assim, o navegador
   pode remover esses cabeçalhos.
 - Um `fulfill` aceita um entre `json`, `body` ou `path`, ou nenhum para um
   corpo vazio. Um `body` é uma string ou bytes (`Buffer`, `Uint8Array`),
@@ -1844,7 +1857,8 @@ expect(csv).toContain('Invoice');
 
 | Lança | Quando |
 | --- | --- |
-| `ACTION_FAILED` | O download não terminou a tempo. Quando o gatilho resolveu a tempo mas não iniciou nenhum download, a chamada falha com `no download started within <n>ms; the trigger resolved after <m>ms`. |
+| `ACTION_FAILED` | O download não terminou a tempo, ou o navegador o cancelou, como o Chromium faz quando o servidor responde com um status de erro. Quando o gatilho resolveu a tempo mas não iniciou nenhum download, a chamada falha com `no download started within <n>ms; the trigger resolved after <m>ms`. |
+| `ENGINE_FAILURE` | O Chromium cancelou o download em um provedor de navegadores sem [`downloads`](#downloads-on-the-provider). |
 
 Um gatilho que ainda está rodando quando o tempo limite chega falha com o tempo
 limite do passo. Um gatilho que lança um erro falha com o próprio erro.
@@ -2002,7 +2016,9 @@ projetos:
 
 - Defina `E2E_BROWSERS_PATH` para usar outro diretório, como um que a sua CI
   guarda em cache. Defina a variável tanto para o comando de instalação quanto
-  para a execução dos testes.
+  para a execução dos testes. A execução dos testes resolve um caminho relativo
+  a partir da raiz do projeto, então rode o comando de instalação a partir
+  dali.
 - A [gravação de vídeo](#screencast) local usa um `ffmpeg` fixado em cache ou o
   `ffmpeg` do sistema com `libvpx-vp9`. Se nenhum dos dois está disponível, a
   primeira gravação baixa um build fixado para o cache de navegadores definido
