@@ -536,6 +536,7 @@ describe('context.trackRequests and route times', () => {
       return null;
     });
     await expect.poll(() => tracker.requests().map((entry) => entry.state)).toEqual(['pending', 'pending', 'pending']);
+    await expect.poll(() => held.some(({ req }) => req.method === 'POST')).toBe(true);
 
     await browser.shown.navigate('/other');
     releaseHeld();
