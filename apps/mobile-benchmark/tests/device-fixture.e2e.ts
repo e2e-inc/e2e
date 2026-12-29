@@ -199,6 +199,7 @@ test.describe('device fixture', () => {
     const network = screen.getByTestId('network-state');
     const type = screen.getByTestId('network-type');
     await expect(network).toHaveText('network: connected');
+    await expect(screen.getByTestId('shake-count')).toHaveCount(0);
     await expect(type).toHaveText('network type: wifi', reconnect);
     try {
       await context.setNetwork('offline');

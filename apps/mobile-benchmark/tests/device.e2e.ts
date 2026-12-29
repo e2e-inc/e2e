@@ -91,10 +91,19 @@ test('a control under the keyboard reads hidden and refuses a tap until the keyb
   await expect(screen.getByTestId('first-name-input')).toBeVisible();
 });
 
-test('a shake is sent without an error and leaves the screen readable', async ({ context, screen }) => {
+test('a shake is sent without an error and leaves the screen readable', { platforms: ['android'] }, async ({ context, screen }) => {
   await openScenario(context, 'Sequential Onboarding');
   await context.shake();
   await expect(screen.getByTestId('email-input')).toBeVisible();
+});
+
+test('a shake reaches the app', { platforms: ['ios'] }, async ({ context, screen }) => {
+  await openScenario(context, 'Control Inventory');
+  await screen.getByTestId('tab-device').tap();
+  const count = screen.getByTestId('shake-count');
+  await expect(count).toHaveText('shakes: 0');
+  await context.shake();
+  await expect(count).toHaveText('shakes: 1');
 });
 
 test('a lock and an unlock both complete, isLocked reads each state, and the app stays readable', { platforms: ['android'] }, async ({ context, screen }) => {
