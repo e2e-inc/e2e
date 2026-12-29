@@ -1030,7 +1030,10 @@ export async function measureCdpViewportIntersection(page: CdpPage, ref: NodeRef
   const { home, objectId } = await resolveRef(page, registry, ref, objectGroup);
   try {
     const shown = await page.frameViewShare(home.frameId);
-    if (shown === null) return { intersects: false, ratio: 0 };
+    if (shown === null) {
+      await page.resolveRegistryId(home.frameId, home.registryId, objectGroup);
+      return { intersects: false, ratio: 0 };
+    }
     const isolated = page.isolatedEngine
       ? objectId
       : await page.resolveBackendNode(home.frameId, await page.backendNodeOf(home.frameId, objectId), objectGroup, 'isolated');
