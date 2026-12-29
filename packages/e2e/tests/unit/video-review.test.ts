@@ -150,6 +150,16 @@ it('treats a defect at one instant as a defect', async () => {
   await expect(review(fixture({ answer, deleted: false }).native)).rejects.toThrow('The review answered defect at 80 ms: The right panel vanishes.');
 });
 
+it('reads recordings whose fields are getters', async () => {
+  class Window {
+    get videos() { return []; }
+    get start() { return 80; }
+  }
+  await checkVideo(new Window()).not.toPassVideoReview({ reference: new Window(), duration: 200, native: fixture().native });
+  const copied = { videos: [], start: 80 };
+  expect(preparePair).toHaveBeenCalledExactlyOnceWith(copied, copied, 200, undefined);
+});
+
 it.each(['toPass', 'negated', 'poll', 'nested'] as const)('refuses native video inside %s before preparing or uploading either clip', async (mode) => {
   const { native, requests } = fixture();
   const options = { timeout: 500, intervals: [10] };
