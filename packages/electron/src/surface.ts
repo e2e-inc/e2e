@@ -242,7 +242,7 @@ export class ElectronSurface {
     return await this.inTarget(screen, deadline, (window) => readWindow(this.devtools, window, 'tree', this.readContext()));
   }
 
-  private async inTarget<T>(screen: string | undefined, deadline: Deadline, read: (window: AppWindow) => Promise<T>): Promise<T | undefined> {
+  private async inTarget<T>(screen: string | undefined, deadline: Deadline, read: (window: AppWindow) => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
     let named: AppWindow | undefined;
     for (;;) {
       const where = this.windowList.resolve(screen);
@@ -250,7 +250,7 @@ export class ElectronSurface {
         if (deadline.expired()) return undefined;
         if (!this.app.running) throw this.app.notRunning();
         named = undefined;
-        await sleep(Math.min(WINDOW_POLL_MS, deadline.remaining()));
+        await sleep(Math.min(WINDOW_POLL_MS, deadline.remaining()), signal);
         continue;
       }
       if (where.kind === 'closed') throw closedScreen(where.screen);
@@ -321,7 +321,7 @@ export class ElectronSurface {
     if (!this.app.running) throw this.app.notRunning();
     return await withBudget(operation, 'locate', async (budget) => {
       const traced = this.setup.traced === true;
-      const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) => locateIn(this.devtools, window, expression, this.readContext(), traced));
+      const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) => locateIn(this.devtools, window, expression, this.readContext(), traced), operation.signal);
       if (located === undefined) throw invalidState('the app has no open window');
       if (traced && located.screen !== undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
       return located.nodes;

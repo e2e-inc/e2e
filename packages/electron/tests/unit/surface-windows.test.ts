@@ -51,6 +51,11 @@ describe('reading a window that closes', () => {
 
     await expect(surface.locate(expression, call(100, undefined, FIRST_SCREEN))).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'the app has no open window' });
     await expect(surface.locate(expression, call(100))).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'the app has no open window' });
+
+    const cancel = new AbortController();
+    const waiting = surface['inTarget'](FIRST_SCREEN, waitDeadline(1_000), (open) => Promise.resolve(open.serial), cancel.signal);
+    cancel.abort();
+    await expect(waiting).rejects.toMatchObject({ code: 'CANCELLED' });
   });
 
   it('reads the window the app opens in place of its only one, as when a logout swaps the main window for a sign-in window', async () => {
