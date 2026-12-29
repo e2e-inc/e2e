@@ -1414,6 +1414,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   unroute(pattern: StoredRoute['pattern'], signal?: AbortSignal): Promise<void> {
     return this.routeOps.run(async () => {
       const binding = this.current();
+      this.throwIfAnyCrashed();
       await binding.network.removeRoutes(pattern);
       const removed = toRoutePattern('context.unroute', pattern);
       for (let index = this.routes.length - 1; index >= 0; index -= 1) {
@@ -1424,7 +1425,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   unrouteAll(signal?: AbortSignal): Promise<void> {
     return this.routeOps.run(async () => {
-      await this.current().network.clearRoutes();
+      const binding = this.current();
+      this.throwIfAnyCrashed();
+      await binding.network.clearRoutes();
       this.routes.length = 0;
     }, signal);
   }
