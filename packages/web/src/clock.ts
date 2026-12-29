@@ -41,6 +41,25 @@ export type ClockCall =
   | { readonly method: 'install' | 'pauseAt' | 'setFixedTime' | 'setSystemTime' | 'fastForward' | 'runFor'; readonly ms: number }
   | { readonly method: 'resume' };
 
+export function clockModel(): { apply(call: ClockCall): void; now(): number | undefined } {
+  let base: number | undefined;
+  let fixed: number | undefined;
+  return {
+    apply(call) {
+      if (call.method === 'install' || call.method === 'setSystemTime' || call.method === 'pauseAt') {
+        base = call.ms;
+        fixed = undefined;
+      } else if (call.method === 'setFixedTime') {
+        base ??= 0;
+        fixed = call.ms;
+      } else if (call.method !== 'resume') {
+        base = Math.ceil((base ?? 0) + (call.method === 'fastForward' ? Math.trunc(call.ms) : call.ms));
+      }
+    },
+    now: () => base === undefined ? undefined : fixed ?? base,
+  };
+}
+
 export function pausedInThePast(label: string, cause?: unknown): TestError {
   return new TestError('INVALID_ARGUMENT', `${label}: the time is before the clock's current time`, cause === undefined ? undefined : { cause });
 }
