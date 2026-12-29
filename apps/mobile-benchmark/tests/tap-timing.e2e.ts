@@ -1,12 +1,13 @@
-import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, flakyGap, openScenario, test } from './fixtures.ts';
 
 test('doubleTap lands two touches 40 to 300 ms apart and nothing else', async ({ context, screen }) => {
+  flakyGap(context, {
+    android:
+      'the driver has no double tap on Android, and how far apart its two presses land follows the load on the host: under the 40 ms Android needs on an idle one, over it on a busy one; passed 4 of 4 runs on the CI emulator, 0 of 3 on the lab one, and 1 of 4 on a Pixel',
+  });
   await openScenario(context, 'Tap Timing');
   await screen.getByTestId('tab-double').tap();
   await screen.getByTestId('double-pad').doubleTap();
-  knownGap(context, {
-    android: 'the driver has no double tap on Android, and its two presses land less than 40 ms apart, which Android does not count as one',
-  });
   await expect(screen.getByTestId('double-taps')).toHaveText('double-taps: 1');
   await expect(screen.getByTestId('touches')).toHaveText('touches: 2');
   await expect(screen.getByTestId('too-fast-pairs')).toHaveText('too-fast-pairs: 0');

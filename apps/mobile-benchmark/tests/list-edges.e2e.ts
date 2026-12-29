@@ -44,9 +44,11 @@ test('taps at both ends of a list under an opaque bottom bar reach the rows and 
   const last = screen.getByTestId('covered-row-30');
   knownGap(context, {
     ios: 'a swipe on the list starts on the bar that covers its lower part, so the list never moves',
-    androidDevice: 'a swipe on the list starts on the bar that covers its lower part, so the list never moves',
   });
   await list.scrollUntilVisible(last, { direction: 'down', timeout: 120_000 });
+  knownGap(context, {
+    androidDevice: 'the scroll stops with the last row still under the bar, and the tap on that row lands on the bar and is reported as done',
+  });
   await last.tap();
   await expect(pressed).toHaveText('row-pressed: covered-row-30');
   await expect(barPresses).toHaveText('bar-presses: 0');

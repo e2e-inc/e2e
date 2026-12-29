@@ -70,10 +70,12 @@ test.describe('keyboard controller', () => {
     const input = screen.getByTestId('sticky-input');
     for (const [index, text] of ['First message', 'Second message', 'Third and last'].entries()) {
       await input.fill(text);
+      if (index === 0) test.skip(!(await softKeyboardUp(screen, 'sticky-keyboard')), NO_KEYBOARD);
       await screen.getByTestId('sticky-send').tap();
       await expect(screen.getByTestId('sticky-count')).toHaveText(`sticky-count: ${index + 1}`);
       await expect(screen.getByTestId('sticky-last')).toHaveText(`sticky-last: ${text}`);
       await expect(input).toHaveValue('');
+      await expect(screen.getByTestId('sticky-keyboard')).toHaveText('sticky-keyboard: shown');
     }
     await expect(screen.getByTestId('sticky-empty-sends')).toHaveText('sticky-empty-sends: 0');
     knownGap(context, { iosDevice: 'every fill makes the software keyboard leave the screen once and come back, so the composer counts three hides' });

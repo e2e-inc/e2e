@@ -155,11 +155,11 @@ test.describe('code entry', () => {
   }
 
   test('accented text typed on the keyboard after a tap on the field reads back unchanged', async ({ context, screen }) => {
+    await screen.getByTestId('tab-text').tap();
+    await screen.getByTestId('unicode-input').tap();
     knownGap(context, {
       androidDevice: 'a physical Android device has no test keyboard installed, and typing over adb enters ASCII only',
     });
-    await screen.getByTestId('tab-text').tap();
-    await screen.getByTestId('unicode-input').tap();
     expect(await outcome(screen.keyboard.type('naïve café'))).toBe('done');
     await expect(screen.getByTestId('unicode-echo')).toHaveText('unicode-echo: naïve café');
   });
