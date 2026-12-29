@@ -7,8 +7,24 @@ export interface ConnectOptions {
   readonly signal?: AbortSignal | undefined;
 }
 
+function endpointCredentials(endpoint: string): URL | undefined {
+  const url = URL.parse(endpoint);
+  return url !== null && (url.username !== '' || url.password !== '') ? url : undefined;
+}
+
+function credentialsAsHeader(target: CdpTarget): CdpTarget {
+  const url = endpointCredentials(target.endpoint);
+  if (url === undefined) return target;
+  const basic = `Basic ${Buffer.from(`${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`).toString('base64')}`;
+  url.username = '';
+  url.password = '';
+  const headers = target.headers ?? {};
+  const explicit = Object.keys(headers).some((name) => name.toLowerCase() === 'authorization');
+  return { endpoint: url.href, headers: explicit ? headers : { authorization: basic, ...headers } };
+}
+
 export function connectionFailure(target: CdpTarget, cause: unknown): unknown {
-  if (target.headers === undefined) return cause;
+  if (target.headers === undefined && endpointCredentials(target.endpoint) === undefined) return cause;
   const error = new Error('CDP connection failed; check the endpoint, handshake headers, and connection timeout');
   if (cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError')) error.name = cause.name;
   return error;
@@ -116,8 +132,9 @@ export async function openCdpSocket(target: CdpTarget, options: ConnectOptions):
   const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
   try {
     signal.throwIfAborted();
-    const url = await debuggerUrl(target, signal);
-    const connection = await handshake(url, target.headers, signal);
+    const resolved = credentialsAsHeader(target);
+    const url = await debuggerUrl(resolved, signal);
+    const connection = await handshake(url, resolved.headers, signal);
     return { connection, close: () => connection.close() };
   } catch (cause) {
     throw connectionFailure(target, unwrapFetchFailure(cause));
