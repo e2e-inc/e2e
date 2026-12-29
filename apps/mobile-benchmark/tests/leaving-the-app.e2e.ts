@@ -105,9 +105,11 @@ test.describe('leaving the app', () => {
   });
 
   test('a link to the settings app sends the app to the background once, and reopening it brings it back once', async ({ context }) => {
-    knownGap(context, {
-      android: 'the tap that opens Settings is reported as failed because it left the app and put com.android.settings in front',
+    const reported = 'the tap that opens Settings is reported as failed because it left the app and put com.android.settings in front';
+    flakyGap(context, {
+      androidEmulator: `${reported}; passed 1 of 6 tries on the CI emulator and 0 of 8 on the lab one`,
     });
+    knownGap(context, { androidDevice: reported });
     await tripThrough(context, 'settings');
   });
 
