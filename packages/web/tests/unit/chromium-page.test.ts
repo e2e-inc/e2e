@@ -1141,7 +1141,7 @@ describe('CdpPage regressions on real Chromium', () => {
     const own = await tab(route);
     try {
       const [button] = await nodesOn(own, role('button', 'Save'));
-      await expect(performOnNode(own, registry, button!.ref, { kind: 'tap' }, call(1_000))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      await expect(performOnNode(own, registry, button!.ref, { kind: 'tap' }, call(1_000))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.not.stringContaining('it never became actionable') });
       expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.taps')).toBe(0);
       expect(own.mouse.pressed()).toEqual([]);
     } finally {
