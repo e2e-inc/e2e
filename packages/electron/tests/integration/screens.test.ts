@@ -176,6 +176,7 @@ describe('screens', () => {
     await context.app.open();
     const left = await context.waitForScreen({ title: 'Left' });
     const right = await context.waitForScreen({ title: 'Right' });
+    await expect.poll(async () => (await context.screens({ title: 'Right' })).length).toBe(2);
     const hostField = context.screen.getByRole('textbox', 'Host field');
 
     await hostField.tap();
