@@ -76,7 +76,8 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
     ]);
     const failed = settled.find((outcome) => outcome.status === 'rejected');
     if (failed !== undefined) {
-      await raceAbort(worker.dispose({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }), options.signal, 'closing the browser').catch(() => undefined);
+      const disposing = worker.dispose({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) });
+      await (worker.leases === undefined ? raceAbort(disposing, options.signal, 'closing the browser') : disposing).catch(() => undefined);
       throw failed.reason;
     }
     return worker;

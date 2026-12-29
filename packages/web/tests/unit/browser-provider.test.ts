@@ -571,6 +571,31 @@ describe('worker scope', () => {
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1', 'lease-2', 'lease-0']);
   });
 
+  it('finishes releasing the replacement before a cancelled worker start returns', async () => {
+    const cloud = provider();
+    vi.mocked(connectChromium).mockImplementation(async ({ endpoint }, { signal }) => {
+      if (endpoint === 'wss://0.example') throw new Error('connect ECONNREFUSED');
+      await new Promise((resolve) => { signal?.addEventListener('abort', resolve, { once: true }); });
+      throw new Error('connect aborted');
+    });
+    const preparation = await prepared(cloud.impl, 1);
+    let grant!: () => void;
+    const granted = new Promise<void>((resolve) => { grant = resolve; });
+    const release = cloud.impl.release.bind(cloud.impl);
+    let releasing = false;
+    cloud.impl.release = async (lease, context) => { releasing = true; await granted; return release(lease, context); };
+    const controller = new AbortController();
+    let settled = false;
+    const starting = startWorker(preparation.engine, { resource: preparation.result.resources![0]!, signal: controller.signal }).finally(() => { settled = true; });
+    await expect.poll(() => vi.mocked(connectChromium).mock.calls.length).toBe(2);
+    controller.abort();
+    await expect.poll(() => releasing).toBe(true);
+    expect(settled).toBe(false);
+    grant();
+    await expect(starting).rejects.toThrow();
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1']);
+  });
+
   it('opens a second context on the worker\'s browser: no lease, attach, or release of its own, and the browser outlives it', async () => {
     const cloud = provider();
     const browsers: ReturnType<typeof fakeBrowser>[] = [];
