@@ -78,14 +78,15 @@ it('resumes an endless CSS animation where it was once masks are removed, still 
   expect((await marquee()).playState).toBe('paused');
 });
 
-it('leaves an endless CSS animation the page removed, paused, or sped up while masks were placed as the page left it', async () => {
+it('leaves an endless CSS animation the page removed, hid, paused, or sped up while masks were placed as the page left it', async () => {
   await page.setContent(`<style>
     .marquee { display: inline-block; animation: scroll 100s linear infinite }
     .marquee.done { animation: none }
     .marquee.paused { animation-play-state: paused }
+    .closed { display: none }
     @keyframes scroll { from { transform: translateX(100px) } to { transform: translateX(-100px) } }
-  </style><span class="marquee" id="loading">loading</span><span class="marquee" id="news">news</span><span class="marquee" id="ticker">ticker</span><span class="marquee" id="feed">feed</span>`);
-  await expect.poll(() => page.evaluate(() => document.getAnimations().map((animation) => animation.pending))).toEqual([false, false, false, false]);
+  </style><span class="marquee" id="loading">loading</span><span class="marquee" id="news">news</span><span class="marquee" id="ticker">ticker</span><span class="marquee" id="feed">feed</span><div id="panel"><span class="marquee" id="spinner">spinner</span></div>`);
+  await expect.poll(() => page.evaluate(() => document.getAnimations().map((animation) => animation.pending))).toEqual([false, false, false, false, false]);
   await page.evaluate(() => {
     const [, , ticker, feed] = document.getAnimations();
     feed!.currentTime = 50_000;
@@ -95,6 +96,7 @@ it('leaves an endless CSS animation the page removed, paused, or sped up while m
   await page.evaluate(() => {
     document.getElementById('loading')!.classList.add('done');
     document.getElementById('news')!.classList.add('paused');
+    document.getElementById('panel')!.classList.add('closed');
     const { ticker, feed } = window as unknown as { ticker: Animation; feed: Animation };
     ticker.pause();
     feed.playbackRate = 2;

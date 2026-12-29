@@ -28,6 +28,7 @@ export function placeMasks(): void {
     const { effect } = animation;
     if (typeof CSSAnimation !== 'function' || !(animation instanceof CSSAnimation) || !(effect instanceof KeyframeEffect) || effect.target === null) return undefined;
     const style = getComputedStyle(effect.target, effect.pseudoElement);
+    if (style.display === 'none' || (!effect.target.checkVisibility() && getComputedStyle(effect.target).display !== 'contents')) return undefined;
     const index = style.animationName.split(', ').lastIndexOf(animation.animationName);
     const states = style.animationPlayState.split(', ');
     return index < 0 ? undefined : states[index % states.length];
