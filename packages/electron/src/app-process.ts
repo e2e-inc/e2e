@@ -656,10 +656,19 @@ const FOCUS_WEBVIEW = String(({ contentsId, url }: { readonly contentsId: number
   const matches = webviews.filter(shows);
   const webview = matches.length === 1 ? matches[0] : undefined;
   if (webview === undefined) return false;
+  const focused = (): Element | null => {
+    let active = document.activeElement;
+    while (active !== null && active.localName !== 'webview') {
+      const inner = shadowOf(active)?.activeElement ?? null;
+      if (inner === null) break;
+      active = inner;
+    }
+    return active;
+  };
+  const before = focused();
+  if (before !== webview && before instanceof HTMLElement) before.blur();
   webview.focus();
-  let active = document.activeElement;
-  while (active !== null && active !== webview) active = shadowOf(active)?.activeElement ?? null;
-  return active === webview;
+  return focused() === webview;
 });
 
 function mediaSourceId({ BrowserWindow, webContents }: ElectronMainModule, targetId: string): string | undefined {

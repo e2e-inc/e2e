@@ -154,14 +154,20 @@ describe('screens', () => {
     await using context = await launchApp(WEBVIEWS);
     await context.app.open();
     const left = await context.waitForScreen({ title: 'Left' });
-    const right = await context.waitForScreen({ title: 'Right' });
+    await expect.poll(async () => (await context.screens({ title: 'Right' })).length).toBe(2);
+    const [right, twin] = await context.screens({ title: 'Right' });
+    if (right === undefined || twin === undefined) {
+      throw new Error('the two Right guests are not listed');
+    }
     const hostField = context.screen.getByRole('textbox', 'Host field');
 
     await hostField.tap();
     await right.getByRole('textbox').fill('typed');
     await hostField.tap();
     await right.getByRole('textbox').press('!');
+    await twin.getByRole('textbox').fill('twin');
     await expect(right.getByRole('textbox')).toHaveValue('typed!');
+    await expect(twin.getByRole('textbox')).toHaveValue('twin');
     await expect(left.getByRole('textbox')).toHaveValue('');
 
     const boxed = await context.waitForScreen({ title: 'Boxed' });
