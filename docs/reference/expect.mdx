@@ -620,8 +620,8 @@ Before the first run:
   runner adds the failure to the test's errors in the report. A killed process
   cannot delete it. The matcher asks the provider to expire the upload after an
   hour.
-- If an upload fails without a response, the error names the submitted file in
-  case the provider saved it.
+- If an upload fails without a usable response, the error names the submitted
+  file in case the provider saved it.
 - If a deletion is not confirmed, the error also gives the SHA-256 hash of the
   uploaded file ID. Providers can rename files, so hash each possible file ID
   as UTF-8 with no trailing newline to find the clip.

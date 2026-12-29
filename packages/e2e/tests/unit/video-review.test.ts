@@ -76,6 +76,7 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
         assert.equal((form.get('file') as File).type, 'video/mp4');
         onUpload?.();
         if (path === fail && status === 503) throw new Error('private upload detail');
+        if (path === fail && status === 200) return new Response('{"id":"file-', { headers: { 'content-type': 'application/json' } });
         if (path === fail) return Response.json({ error: { message: 'private upload detail' } }, { status });
         return Response.json({ id, filename, object: 'file', bytes: 12, purpose: 'user_data' });
       }
@@ -570,11 +571,15 @@ it('reports an incomplete review and still attempts cleanup', async () => {
   expect(requests).toEqual(sequence);
 });
 
-it('identifies a possibly stored upload after a lost response without asking the model', async () => {
-  const { native, requests, filenames } = fixture({ fail: '/v1/files' });
+it.each([
+  ['a lost response', 503, 'Video upload failed.'],
+  ['a truncated success', 200, 'Video upload failed (HTTP 200).'],
+  ['a server error', 500, 'Video upload failed (HTTP 500).'],
+] as const)('identifies a possibly stored upload after %s without asking the model', async (_, status, failure) => {
+  const { native, requests, filenames } = fixture({ fail: '/v1/files', status });
   const result = await Promise.allSettled([review(native)]);
   expect(filenames).toEqual([expect.stringMatching(/^comparison-[0-9a-f-]{36}\.mp4$/)]);
-  expect(result).toEqual([{ status: 'rejected', reason: expect.objectContaining({ code: 'MODEL_PROVIDER_FAILED', message: `Video upload failed. Submitted filename ${filenames[0]}.` }) }]);
+  expect(result).toEqual([{ status: 'rejected', reason: expect.objectContaining({ code: 'MODEL_PROVIDER_FAILED', message: `${failure} Submitted filename ${filenames[0]}.` }) }]);
   expect(requests).toEqual(sequence.slice(0, 1));
 });
 

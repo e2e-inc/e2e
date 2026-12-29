@@ -98,8 +98,9 @@ function providerFailure(what: string, cause: unknown): AgentError {
 
 function uploadFailure(cause: unknown, filename: string): AgentError {
   const failure = providerFailure('Video upload failed', cause);
-  const status = httpStatus(cause) ?? 500;
-  if (failure.code === 'MODEL_UNAVAILABLE' || status < 500) return failure;
+  const status = httpStatus(cause);
+  const rejected = status !== undefined && status >= 400 && status < 500;
+  if (failure.code === 'MODEL_UNAVAILABLE' || rejected) return failure;
   return new AgentError(failure.code, `${failure.message} Submitted filename ${filename}.`);
 }
 
