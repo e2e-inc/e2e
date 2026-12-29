@@ -264,6 +264,48 @@ describe('engine targets', () => {
     }
   });
 
+  it('fails the settle with what a handler that outlived the cleanup budget reported, not a bare settle timeout', async () => {
+    let flushing = false;
+    const untilAborted = (signal: AbortSignal) => new Promise<void>((resolve) => {
+      if (signal.aborted) resolve();
+      else signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    const engine = defineEngine({
+      name: 'hung-handler',
+      version: '1.0.0',
+      platform: 'web',
+      appIdentity: () => 'hung-handler',
+      start: async () => ({
+        launch: async (options) => ({
+          async info(call) {
+            if (flushing) await untilAborted(call.signal);
+            return {};
+          },
+          async flush(call) {
+            if (flushing) return;
+            flushing = true;
+            await untilAborted(call.signal);
+            options.onEvent?.({ type: 'error', error: new Error('a route handler was still running when the cleanup budget ended') });
+          },
+          async dispose() {},
+        }),
+        async dispose() {},
+      }),
+    });
+    const project = createProject({ 'tests/hung.e2e.ts': `
+      import { test } from 'e2e';
+      test('settle', async () => {});
+    ` });
+    try {
+      const outcome = await run({ cwd: project.dir, rawConfig: { targets: [{ engine }], cleanupTimeout: 1000 }, quiet: true });
+      const error = outcome.report.run.results[0]?.attempts[0]?.error;
+      expect(error?.message).toContain('a route handler was still running');
+      expect(error?.message).not.toContain('settling the attempt timed out');
+    } finally {
+      project.cleanup();
+    }
+  });
+
   it('runs an agent step over the adapter, with lifecycle and honest provenance', async () => {
     const toy = toyEngine();
     const project = createProject({ 'tests/toy.e2e.ts': SUITE });

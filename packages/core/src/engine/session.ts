@@ -31,7 +31,7 @@ import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
 import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
-import { callAborted, engineCall, raceAbort } from './timing.ts';
+import { callAborted, engineCall, raceAbort, waitDeadline } from './timing.ts';
 import {
   EngineError,
   type GrammarVerb,
@@ -317,10 +317,10 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const dismissRaw = guard('keyboard dismissal', (h) => h.keyboard, (keyboard) => keyboard.dismiss);
   /* oxlint-enable typescript/unbound-method */
 
-  const readFacts = async (signal: AbortSignal): Promise<void> => {
-    if (handle?.info === undefined || ended) return;
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(INFO_BUDGET_MS)]);
-    const facts = await raceAbort(() => infoRaw({ signal: bounded, timeoutMs: INFO_BUDGET_MS, origin: 'test' }), bounded, 'reading handle facts').catch(() => undefined);
+  const readFacts = async (signal: AbortSignal, budgetMs: number = INFO_BUDGET_MS): Promise<void> => {
+    if (handle?.info === undefined || ended || budgetMs <= 0) return;
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(budgetMs)]);
+    const facts = await raceAbort(() => infoRaw({ signal: bounded, timeoutMs: budgetMs, origin: 'test' }), bounded, 'reading handle facts').catch(() => undefined);
     if (facts !== undefined) environment.push(facts);
   };
 
@@ -743,16 +743,17 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       dismiss: dismissRaw,
     },
     async settle(operation, settlement) {
+      const deadline = waitDeadline(operation.timeoutMs);
       let flushed: { readonly failure: unknown } | undefined;
       if (handle?.flush !== undefined && !pending.waiting) {
         try {
-          await flushRaw(operation);
+          await flushRaw({ ...operation, timeoutMs: deadline.remaining() });
         } catch (cause) {
           flushed = { failure: cause };
         }
       }
       await downloads.settled();
-      if (settlement?.refreshFacts !== false) await readFacts(operation.signal);
+      if (settlement?.refreshFacts !== false) await readFacts(operation.signal, Math.floor(Math.min(INFO_BUDGET_MS, deadline.remaining())));
       const reported = pending.drain();
       if (reported !== undefined) throw reported.error;
       if (unkeptDownloads.length > 0) throw unkeptDownloads.shift();
