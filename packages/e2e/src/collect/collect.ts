@@ -294,6 +294,16 @@ function deriveSerialIds(
   return resolved;
 }
 
+function sharedScreenshotTitles(tests: readonly RegisteredTest[]): boolean[] {
+  const unnamed = tests.map((registered) => ({
+    title: unnamedScreenshotTitle(registered.titlePath, false),
+    titlePath: JSON.stringify(registered.titlePath),
+    scope: resolveTargetScope([...groupChain(registered.group).map((group) => group.options), registered.options]),
+  }));
+  return unnamed.map((test) => unnamed.some((other) =>
+    other.title === test.title && other.titlePath !== test.titlePath && !scopesDisjoint(other.scope, test.scope)));
+}
+
 function declaredIn(absolutePath: string, source: SourceLocation | undefined): boolean {
   if (source === undefined) return false;
   return source.file === absolutePath || realPath(source.file) === realPath(absolutePath);
@@ -315,12 +325,7 @@ function toCollectedTests(
       selected &&
       (lines === undefined || (declaredIn(absolutePath, registered.source) && lines.includes(registered.source!.line))),
   );
-  const screenshotTitles = registration.tests.map((registered) => unnamedScreenshotTitle(registered.titlePath, false));
-  const titlePaths = new Map<string, Set<string>>();
-  for (const [index, registered] of registration.tests.entries()) {
-    const title = screenshotTitles[index]!;
-    titlePaths.set(title, (titlePaths.get(title) ?? new Set<string>()).add(JSON.stringify(registered.titlePath)));
-  }
+  const shared = sharedScreenshotTitles(registration.tests);
   return registration.tests.map((registered, index) => {
     const serialRoot = serialRoots[index];
     return {
@@ -331,7 +336,7 @@ function toCollectedTests(
       parallel: placementOf(groupChain(registered.group)),
       serialId: serialRoot === undefined ? undefined : serialIds.get(serialRoot),
       selected: isSelected[index]!,
-      screenshotTitleShared: titlePaths.get(screenshotTitles[index]!)!.size > 1,
+      screenshotTitleShared: shared[index]!,
     };
   });
 }
