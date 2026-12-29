@@ -1,5 +1,5 @@
 import type { MobileScreen } from '@e2e-dev/mobile';
-import { expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { QUICK, expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
 
 async function expectStatus(screen: MobileScreen, statuses: Readonly<Record<string, string | number>>): Promise<void> {
   for (const [id, value] of Object.entries(statuses)) {
@@ -23,7 +23,7 @@ test.describe('animation loops', () => {
     await expectChanging(screen.getByTestId('frame'));
   });
 
-  test('a tap counts once and a fill reaches the field while every kind of loop runs around them', async ({ screen }) => {
+  test('a tap counts once and a fill reaches the field while every kind of loop runs around them', QUICK, async ({ screen }) => {
     await expectMoving(screen.getByTestId('ui-loop'));
     await screen.getByTestId('busy-button').tap();
     await expectStatus(screen, { 'busy-presses': 1, 'backdrop-presses': 0 });
@@ -32,13 +32,6 @@ test.describe('animation loops', () => {
   });
 
   test('five taps with every loop running take at most 2.5 seconds longer than the same taps with the loops stopped', async ({ context, screen }) => {
-    const waited = 'the screen never reads as still, so every tap waited out the 1.5 second transition window';
-    knownGap(context, {
-      iosSimulator: `${waited}: five taps took 8.1 seconds with the loops running and 2.5 seconds with them stopped`,
-      iosDevice: `${waited}: five taps took 11.5 seconds with the loops running and 5.9 seconds with them stopped`,
-      androidEmulator: `${waited}: five taps took 8.6 to 9.2 seconds with the loops running and 2.8 seconds with them stopped`,
-      androidDevice: `${waited}: five taps took 11.4 seconds with the loops running and 6.4 seconds with them stopped`,
-    });
     const button = screen.getByTestId('busy-button');
     const toggle = screen.getByTestId('motion-toggle');
     const fiveTaps = async (): Promise<number> => {
@@ -54,6 +47,13 @@ test.describe('animation loops', () => {
     const moving = await fiveTaps();
     await expectMoving(screen.getByTestId('ui-loop'));
     await expectStatus(screen, { 'busy-presses': 10, 'backdrop-presses': 0 });
+    const waited = 'the screen never reads as still, so every tap waited out the 1.5 second transition window';
+    knownGap(context, {
+      iosSimulator: `${waited}: five taps took 8.1 seconds with the loops running and 2.5 seconds with them stopped`,
+      iosDevice: `${waited}: five taps took 11.5 seconds with the loops running and 5.9 seconds with them stopped`,
+      androidEmulator: `${waited}: five taps took 8.6 to 9.2 seconds with the loops running and 2.8 seconds with them stopped`,
+      androidDevice: `${waited}: five taps took 11.4 seconds with the loops running and 6.4 seconds with them stopped`,
+    });
     expect(moving).toBeLessThanOrEqual(still + 2_500);
   });
 

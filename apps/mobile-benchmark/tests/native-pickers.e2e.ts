@@ -1,5 +1,5 @@
 import type { Locator } from 'e2e';
-import { expect, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, outcome, test } from './fixtures.ts';
 
 type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>;
 
@@ -140,7 +140,7 @@ test.describe('native pickers', () => {
     await expect(screen.getByTestId('behind-presses')).toHaveText('behind-presses: 0');
   });
 
-  test('a tap at 30% of the slider track sets the level to 30', async ({ screen }) => {
+  test('a tap at 30% of the slider track sets the level to 30', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-range').tap();
     const slider = screen.getByTestId('level-slider');
     const track = await boxOf(slider, 'level-slider');

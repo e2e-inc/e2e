@@ -95,28 +95,35 @@ void describe('unreadableMobileNames', () => {
 void describe('mobileProblems', () => {
   const scenarios = "name: 'Login Form',\nname: 'Modal Flow',";
 
-  void it('is empty when every name has an entry or is on the allowed list', () => {
-    const problems = mobileProblems({ names: ['Login Form', 'Control Inventory'], scenariosSource: scenarios, withoutAgent: ['Control Inventory'] });
+  const testsSource = "await openScenario(context, 'Control Inventory');\n// await openScenario(context, 'Busy App');";
+
+  void it('is empty when every name has an entry, or is excused and opened by a test under tests/', () => {
+    const problems = mobileProblems({ names: ['Login Form', 'Control Inventory'], scenariosSource: scenarios, testsSource, withoutAgent: ['Control Inventory'] });
     assert.deepEqual(problems, []);
   });
 
+  void it('reports an excused name that no test opens, so the list cannot hide a scenario with no test at all', () => {
+    const problems = mobileProblems({ names: ['Control Inventory', 'Busy App'], scenariosSource: scenarios, testsSource, withoutAgent: ['Control Inventory', 'Busy App'] });
+    assert.deepEqual(problems, ['mobile: Busy App is excused from the agentic suite and no test under tests/ opens it with openScenario; a scenario needs one or the other']);
+  });
+
   void it('reports a catalog name the agentic suite never declares', () => {
-    const problems = mobileProblems({ names: ['Login Form', 'Huge Virtualized List'], scenariosSource: scenarios, withoutAgent: [] });
+    const problems = mobileProblems({ names: ['Login Form', 'Huge Virtualized List'], scenariosSource: scenarios, testsSource, withoutAgent: [] });
     assert.deepEqual(problems, ['mobile: Huge Virtualized List has no entry in tests-agent/scenarios.e2e.ts; the README promises one agent.act per scenario']);
   });
 
   void it('accepts an entry in either quote style, so formatting alone never hides one', () => {
     const doubleQuoted = 'name: "Modal Flow",';
-    assert.deepEqual(mobileProblems({ names: ['Modal Flow'], scenariosSource: doubleQuoted, withoutAgent: [] }), []);
-    assert.deepEqual(mobileProblems({ names: ['Modal Flow'], scenariosSource: scenarios, withoutAgent: [] }), []);
+    assert.deepEqual(mobileProblems({ names: ['Modal Flow'], scenariosSource: doubleQuoted, testsSource, withoutAgent: [] }), []);
+    assert.deepEqual(mobileProblems({ names: ['Modal Flow'], scenariosSource: scenarios, testsSource, withoutAgent: [] }), []);
   });
 
   void it('does not count a commented-out entry, so a disabled scenario is still a gap', () => {
     const commented = "// name: 'Apple Pay Billing Address',\n/* name: 'Modal Flow', */\nname: 'Login Form',";
-    assert.deepEqual(mobileProblems({ names: ['Modal Flow'], scenariosSource: commented, withoutAgent: [] }), [
+    assert.deepEqual(mobileProblems({ names: ['Modal Flow'], scenariosSource: commented, testsSource, withoutAgent: [] }), [
       'mobile: Modal Flow has no entry in tests-agent/scenarios.e2e.ts; the README promises one agent.act per scenario',
     ]);
-    assert.deepEqual(mobileProblems({ names: ['Login Form'], scenariosSource: commented, withoutAgent: [] }), []);
+    assert.deepEqual(mobileProblems({ names: ['Login Form'], scenariosSource: commented, testsSource, withoutAgent: [] }), []);
   });
 });
 
@@ -159,6 +166,13 @@ void describe('mobileApiProblems', () => {
     const testsSource = `await screen.swipe('up'); await screen.back(); await screen.tree(); await a.tap(); await a.hover();`;
     assert.deepEqual(mobileApiProblems({ surfaces, testsSource, untested: {} }), [
       'mobile api: no benchmark test calls locator.swipe; add one under apps/mobile-benchmark/tests, or list it as untested with the reason',
+    ]);
+  });
+
+  void it('does not count a name inside a string, such as a test title, as a call', () => {
+    const testsSource = `test('screen.tree is "screen.tree" still', async () => { await screen.swipe('up'); await screen.back(); await a.swipe(); await a.tap(); await a.hover(); });`;
+    assert.deepEqual(mobileApiProblems({ surfaces, testsSource, untested: {} }), [
+      'mobile api: no benchmark test calls screen.tree; add one under apps/mobile-benchmark/tests, or list it as untested with the reason',
     ]);
   });
 

@@ -1,4 +1,4 @@
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 test('a carousel inside a page scrolls sideways to a far card and the tap reaches that card', { timeout: 240_000 }, async ({ context, screen }) => {
   await openScenario(context, 'Horizontal Scrollers');
@@ -70,7 +70,7 @@ test('a tap on the third tab shows the third pane and the tap on its action reac
   await expect(screen.getByTestId('pane-action')).toHaveText('pane-action: three');
 });
 
-test('a left swipe on the pager from the first pane selects the second tab and presses nothing', async ({ context, screen }) => {
+test('a left swipe on the pager from the first pane selects the second tab and presses nothing', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'Horizontal Scrollers');
   await screen.getByTestId('tab-tabs').tap();
   await expect(screen.getByTestId('pager-tab-one')).toBeSelected();

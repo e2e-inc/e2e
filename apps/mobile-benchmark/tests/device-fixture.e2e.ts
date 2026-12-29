@@ -1,10 +1,10 @@
-import { BUILDS, expect, openScenario, test, unsupported } from './fixtures.ts';
+import { BUILDS, QUICK, expect, openScenario, test, unsupported } from './fixtures.ts';
 
 const APP_ID = 'dev.e2e.benchmark';
 
 const MISSING_ID = 'dev.e2e.benchmark.missing';
 
-test.describe('device fixture', () => {
+test.describe('device fixture', QUICK, () => {
   test.beforeEach(async ({ context }) => {
     await openScenario(context, 'Control Inventory');
   });

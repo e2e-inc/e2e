@@ -1,4 +1,4 @@
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 test.describe('accessibility states', () => {
   test.beforeEach(async ({ context }) => {
@@ -117,7 +117,7 @@ test.describe('accessibility states', () => {
     await expect(screen.getByTestId('busy-region')).toHaveAccessibleName(/^Syncing orders/);
   });
 
-  test('a button is found and tapped by its accessibility label, not its visible text', async ({ screen }) => {
+  test('a button is found and tapped by its accessibility label, not its visible text', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-names').tap();
     await screen.getByRole('button', 'Add to basket').tap();
     await expect(screen.getByTestId('basket-count')).toHaveText('basket-count: 1');

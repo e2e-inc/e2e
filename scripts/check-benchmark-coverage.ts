@@ -102,7 +102,7 @@ if (slugs.length === 0 || names.length === 0) {
     ...unreadableWebSlugs(webSource),
     ...unreadableMobileNames(mobileSource),
     ...webProblems({ slugs, testFiles }),
-    ...mobileProblems({ names, scenariosSource, withoutAgent: MOBILE_WITHOUT_AGENT }),
+    ...mobileProblems({ names, scenariosSource, testsSource: sources(join(mobileDir, 'tests')), withoutAgent: MOBILE_WITHOUT_AGENT }),
     ...mobileApiProblems({ surfaces: mobileApi, testsSource: mobileTests, untested: MOBILE_API_UNTESTED }),
   ];
   if (problems.length > 0) {

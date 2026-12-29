@@ -1,11 +1,11 @@
-import { expect, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, openScenario, test } from './fixtures.ts';
 
 test.describe('recycled lists', () => {
   test.beforeEach(async ({ context }) => {
     await openScenario(context, 'Recycled Lists');
   });
 
-  test('a like on a feed row checks that row only, and a second tap clears it', async ({ screen }) => {
+  test('a like on a feed row checks that row only, and a second tap clears it', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-feed').tap();
     const like = screen.getByTestId('like-3');
     await like.tap();

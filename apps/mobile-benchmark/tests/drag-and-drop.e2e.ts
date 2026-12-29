@@ -1,5 +1,5 @@
 import type { Locator } from 'e2e';
-import { expect, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, openScenario, test } from './fixtures.ts';
 
 type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>;
 
@@ -15,7 +15,7 @@ async function volumeOf(status: Locator): Promise<number> {
   return match === null ? Number.NaN : Number(match[1]);
 }
 
-test('dragTo drops the chip inside the drop zone and never outside it', async ({ context, screen }) => {
+test('dragTo drops the chip inside the drop zone and never outside it', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'Drag And Drop');
   await screen.getByTestId('tab-drop').tap();
   await expect(screen.getByTestId('drop-status')).toHaveText('drop-status: waiting');

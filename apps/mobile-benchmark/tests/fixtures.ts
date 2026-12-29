@@ -1,4 +1,4 @@
-import type { MobileContext } from '@e2e-dev/mobile';
+import type { MobileContext, MobileScreen } from '@e2e-dev/mobile';
 import { test as base } from '@e2e-dev/mobile';
 import type { Locator } from 'e2e';
 import { expect } from 'e2e';
@@ -9,6 +9,8 @@ export const BUILDS: Readonly<Record<string, string | undefined>> = {
   ios: process.env.E2E_MOBILE_BENCHMARK_IOS_APP,
   android: process.env.E2E_MOBILE_BENCHMARK_ANDROID_APP,
 };
+
+export const QUICK = { tags: ['quick'] } as const;
 
 const installed = new Set<string>();
 
@@ -72,6 +74,14 @@ export async function outcome(action: Promise<unknown>): Promise<string> {
     () => 'done',
     (error: unknown) => (error instanceof Error ? error.message.split('\n', 1)[0]! : String(error)),
   );
+}
+
+export async function softKeyboardShown(screen: MobileScreen): Promise<boolean> {
+  const until = Date.now() + 3_000;
+  for (;;) {
+    if (await screen.keyboard.isShown()) return true;
+    if (Date.now() >= until) return false;
+  }
 }
 
 export async function openScenario(

@@ -1,4 +1,4 @@
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 const HIDDEN = [
   ['box-outside', 'a box wholly outside its clipping frame is hidden'],
@@ -49,7 +49,7 @@ for (const [id, share] of CUT) {
   });
 }
 
-test('a tap on a box wholly under an opaque sibling is refused and does not press the sibling', async ({ context, screen }) => {
+test('a tap on a box wholly under an opaque sibling is refused and does not press the sibling', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'Visibility Edges');
   await expect(screen.getByTestId('cover')).toBeVisible();
   const refused = await rejection(screen.getByTestId('box-covered').tap({ timeout: 5_000 }));

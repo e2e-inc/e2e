@@ -1,14 +1,4 @@
-import type { MobileScreen } from '@e2e-dev/mobile';
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
-
-async function softKeyboardShown(screen: MobileScreen): Promise<boolean> {
-  try {
-    await expect.poll(() => screen.keyboard.isShown(), { timeout: 3_000 }).toBe(true);
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { QUICK, expect, knownGap, openScenario, softKeyboardShown, test } from './fixtures.ts';
 
 const ENTER_KINDS = ['done', 'go', 'next', 'search', 'send', 'default'] as const;
 
@@ -23,7 +13,7 @@ test.describe('keyboard traps', () => {
     await openScenario(context, 'Keyboard Traps');
   });
 
-  test('dismissing the keyboard right after a push to an autofocused field keeps the pushed screen, and back then returns to its root', async ({ screen }) => {
+  test('dismissing the keyboard right after a push to an autofocused field keeps the pushed screen, and back then returns to its root', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-autofocus').tap();
     await screen.getByTestId('open-detail').tap();
     await screen.keyboard.dismiss();

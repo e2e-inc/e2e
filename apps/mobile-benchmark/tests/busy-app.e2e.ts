@@ -1,4 +1,4 @@
-import { expect, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, openScenario, test } from './fixtures.ts';
 
 const SLOW = { timeout: 15_000 };
 
@@ -7,7 +7,7 @@ test.describe('busy app', () => {
     await openScenario(context, 'Busy App');
   });
 
-  test('three taps sent while the JavaScript thread is blocked for 3 seconds each count once', async ({ screen }) => {
+  test('three taps sent while the JavaScript thread is blocked for 3 seconds each count once', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-js').tap();
     await screen.getByTestId('block-js').tap();
     const quick = screen.getByTestId('quick-tap');

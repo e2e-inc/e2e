@@ -1,4 +1,4 @@
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 
@@ -26,7 +26,7 @@ test.describe('hit testing', () => {
     await expect(screen.getByTestId('backdrop-presses')).toHaveText('backdrop-presses: 0');
   });
 
-  test('a tap on a button inside a pressable card presses the button and not the card', async ({ screen }) => {
+  test('a tap on a button inside a pressable card presses the button and not the card', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-nested').tap();
     await screen.getByTestId('track-order').tap();
     await expect(screen.getByTestId('track-presses')).toHaveText('track-presses: 1');
@@ -49,10 +49,7 @@ test.describe('hit testing', () => {
     await expect(screen.getByTestId('secret-length')).toHaveText('secret-length: 8');
   });
 
-  test('a tap on the second link of a wrapped paragraph opens that link', async ({ context, screen }) => {
-    knownGap(context, {
-      ios: 'the tap is refused as covered by the paragraph the link sits in',
-    });
+  test('a tap on the second link of a wrapped paragraph opens that link', async ({ screen }) => {
     await screen.getByTestId('tab-link').tap();
     await screen.getByRole('link', 'Privacy Policy').tap();
     await expect(screen.getByTestId('link-opened')).toHaveText('link-opened: privacy');

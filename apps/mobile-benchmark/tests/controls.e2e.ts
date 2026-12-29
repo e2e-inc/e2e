@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { Screen } from 'e2e';
-import { expect, openScenario, test, unsupported } from './fixtures.ts';
+import { QUICK, expect, openScenario, test, unsupported } from './fixtures.ts';
 
 async function rejection(promise: Promise<unknown>): Promise<{ code?: string; message?: string } | undefined> {
   return promise.then(
@@ -14,7 +14,7 @@ async function showSection(screen: Screen, name: 'Fields' | 'Toggles' | 'Gesture
   await screen.getByTestId(`tab-${name.toLowerCase()}`).tap();
 }
 
-test.describe('control inventory', () => {
+test.describe('control inventory', QUICK, () => {
   test.beforeEach(async ({ context }) => {
     await openScenario(context, 'Control Inventory');
   });
@@ -422,7 +422,7 @@ test.describe('control inventory', () => {
   });
 });
 
-test.describe('refusals', () => {
+test.describe('refusals', QUICK, () => {
   test.beforeEach(async ({ app }) => {
     await app.open();
   });

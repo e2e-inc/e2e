@@ -35,9 +35,11 @@ from the directory it runs in.
   them.
 - `e2e.config.ts` + `tests/`: the deterministic suite, locators only.
 - `e2e.agent.config.ts` + `tests-agent/`: the agentic suite, derived from the
-  deterministic config. One `agent.act` per scenario (Control Inventory,
-  Tap After Scroll, and Stack Transitions excepted) with the catalog
+  deterministic config. One `agent.act` per scenario with the catalog
   description as its goal and a deterministic check on the success message.
+  Control Inventory, Tap After Scroll, Stack Transitions, and the
+  [hard cases](#hard-cases) have deterministic tests only;
+  `MOBILE_WITHOUT_AGENT` in `scripts/check-benchmark-coverage.ts` lists them.
   A scenario whose tree is merged or hidden on purpose tells the model so
   and is judged from a screenshot; one whose surface renders out of process
   (PassKit, the photo picker) says the sheet is not in the tree, and the
@@ -46,9 +48,13 @@ from the directory it runs in.
   harness cannot finish yet are declared with a `gap` and skip with that
   reason, so every run shows what is still missing.
 
-The deterministic suite runs in CI on non-draft pull requests that change
-mobile-specific files (`mobile` in `.github/filters.yml`), and daily on `main`
-via `nightly-agent-device.yml` (`.github/workflows/mobile.yml`):
+The deterministic suite runs in CI in two tiers
+(`.github/workflows/mobile.yml`). A non-draft pull request that changes
+mobile-specific files (`mobile` in `.github/filters.yml`) runs the
+[quick tier](#quick-tier). Every test runs when the pull request changes this
+app, its tests, or the driver version (`mobile-full` in the same file), daily
+on `main` via `nightly-agent-device.yml`, and on a manual run:
+`gh workflow run mobile.yml --ref <branch>`. Both tiers use
 an iOS simulator on a macOS runner and an Android emulator on Linux, with the
 Expo build cached per native fingerprint and its JS bundle repacked on a hit.
 The agentic suite runs there too, for this repository's branches and in the
@@ -143,6 +149,26 @@ node node_modules/e2e/dist/cli/bin.js run tests/login-form.e2e.ts --target ios-s
 
 Android note: the Android Gradle Plugin's prefab step fails on very new JDKs
 (observed on JDK 26). Build with JDK 17 through 21.
+
+### Quick tier
+
+`QUICK` from `tests/fixtures.ts` tags a test, or a `describe` with all its
+tests, for the tier a pull request runs:
+
+```ts
+test('a tap lands once on a screen that never stops animating', QUICK, async ({ screen }) => {
+```
+
+```bash
+pnpm --filter @e2e-dev/mobile-benchmark test:quick
+```
+
+The tier holds the tests every pull request ran before the hard cases were
+added, and one test for each hard-case screen. Tag a test that passes on the
+simulator and the emulator with no `knownGap` or `flakyGap` there, takes
+seconds, and fails when the screen's main difficulty is mishandled.
+`grep -rn QUICK tests` lists the tier. A regression on any other test shows
+in the daily run, or in a manual one on the branch.
 
 The lock test in `tests/device.e2e.ts` needs the Android screen lock set to
 Swipe: `context.lock()` fails on None, and `context.unlock()` refuses a PIN,
@@ -298,9 +324,14 @@ system writes, it accepts both forms: "January 20" and "20 January",
 "Favorite" and "Favourite", an alert that reads as a group on a simulator
 and as an alert on the phone.
 
-The mark covers a failed assertion, not an error the engine throws, so a
-call that must not throw is asserted through `outcome`:
-`expect(await outcome(context.alert('accept'))).toBe('done')`. A gap that
+The mark covers a failed assertion and a failed action, such as a tap that
+is refused or finds no node. It does not cover an infrastructure error
+(`ENGINE_FAILURE`) or `UNSUPPORTED_CAPABILITY`, so a call that fails with
+one of those is asserted through `outcome`:
+`expect(await outcome(context.alert('accept'))).toBe('done')`. The mark also
+covers every step after it. Where the steps before the gap must keep
+working, call `knownGap` right before the step its reason names: a failure
+above the mark is then a real one. A gap that
 fails only on some runs cannot be marked either way; `flakyGap` skips the
 test there with the reason and how many runs passed.
 `e2e.experimental.config.ts` turns the marks off, so that engine's failures
@@ -386,5 +417,7 @@ demo backend.
    must do; the description is the agentic suite's goal.
 3. Add it to `tests-agent/scenarios.e2e.ts`, and to `tests/` when locators
    alone can finish it. If the case is about degraded accessibility, hide or
-   merge the tree on purpose and skip test ids: that is the point.
-4. If it came from a real app, describe the surface, not the company.
+   merge the tree on purpose and skip test ids: that is the point. A
+   scenario with deterministic tests only goes on `MOBILE_WITHOUT_AGENT`.
+4. Tag one of its tests `QUICK` ([Quick tier](#quick-tier)).
+5. If it came from a real app, describe the surface, not the company.

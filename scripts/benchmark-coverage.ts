@@ -45,14 +45,19 @@ export function webProblems(coverage: WebCoverage): string[] {
 interface MobileCoverage {
   readonly names: readonly string[];
   readonly scenariosSource: string;
+  readonly testsSource: string;
   readonly withoutAgent: readonly string[];
 }
 
 export function mobileProblems(coverage: MobileCoverage): string[] {
   const excluded = new Set(coverage.withoutAgent);
-  return coverage.names
-    .filter((name) => !excluded.has(name) && !declaresName(coverage.scenariosSource, name))
-    .map((name) => `mobile: ${name} has no entry in tests-agent/scenarios.e2e.ts; the README promises one agent.act per scenario`);
+  const opened = new Set([...uncommented(coverage.testsSource).matchAll(/\bopenScenario\(\s*\w+\s*,\s*(['"])(.*?)\1/g)].map((match) => match[2]!));
+  return coverage.names.flatMap((name) => {
+    if (!excluded.has(name)) {
+      return declaresName(coverage.scenariosSource, name) ? [] : [`mobile: ${name} has no entry in tests-agent/scenarios.e2e.ts; the README promises one agent.act per scenario`];
+    }
+    return opened.has(name) ? [] : [`mobile: ${name} is excused from the agentic suite and no test under tests/ opens it with openScenario; a scenario needs one or the other`];
+  });
 }
 
 function declaresName(source: string, name: string): boolean {
@@ -123,13 +128,14 @@ interface MobileApiCoverage {
 
 export function mobileApiProblems(coverage: MobileApiCoverage): string[] {
   const receivers = coverage.surfaces.flatMap((surface) => surface.receivers ?? []);
+  const code = coverage.testsSource.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, "''");
   const declared = new Set<string>();
   const problems: string[] = [];
   for (const surface of coverage.surfaces) {
     for (const member of new Set(surface.members)) {
       const key = `${surface.name}.${member}`;
       declared.add(key);
-      const called = calls(coverage.testsSource, member, surface.receivers, receivers);
+      const called = calls(code, member, surface.receivers, receivers);
       const reason = coverage.untested[key];
       if (called && reason !== undefined) {
         problems.push(`mobile api: ${key} is listed as untested, but a benchmark test calls it; remove it from the list`);

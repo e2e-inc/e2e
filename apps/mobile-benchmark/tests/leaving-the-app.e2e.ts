@@ -1,5 +1,5 @@
 import type { MobileContext } from '@e2e-dev/mobile';
-import { BUILDS, expect, knownGap, openScenario, outcome, test, unsupported } from './fixtures.ts';
+import { BUILDS, QUICK, expect, knownGap, openScenario, outcome, test, unsupported } from './fixtures.ts';
 
 const BENCHMARK = 'dev.e2e.benchmark';
 const AWAY = { timeout: 15_000 };
@@ -122,7 +122,7 @@ test.describe('leaving the app', () => {
     await tripThrough(context, 'url', () => expect.poll(() => inFront(context), AWAY).not.toBe(BENCHMARK));
   });
 
-  test('a value the app copies comes back when the app reads the clipboard, and is on the clipboard of a device that can show it', async ({ context, screen }) => {
+  test('a value the app copies comes back when the app reads the clipboard, and is on the clipboard of a device that can show it', QUICK, async ({ context, screen }) => {
     await screen.getByTestId('tab-clipboard').tap();
     await screen.getByTestId('copy-value').tap();
     await expect(screen.getByTestId('copied')).toHaveText('copied: lab-clip-4821');
@@ -159,7 +159,8 @@ test.describe('leaving the app', () => {
 });
 
 test.describe('leaving the app for a notification', () => {
-  test.beforeEach(async ({ context }) => {
+  test.beforeEach(async ({ context, platform }) => {
+    test.skip(platform === 'ios' && BUILDS.ios === undefined, 'no build to reinstall the app from, which is how iOS forgets the answer');
     await forgetNotificationAnswer(context);
     await openScenario(context, 'Leaving The App');
   });

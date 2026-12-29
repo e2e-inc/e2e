@@ -1,5 +1,5 @@
 import type { MobileScreen } from '@e2e-dev/mobile';
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 const ANDROID_EDGE_PAST_THE_BACK_GESTURE = 40;
@@ -20,7 +20,7 @@ test.describe('drawer and tabs', () => {
     await openScenario(context, 'Drawer And Tabs');
   });
 
-  test('the header button opens the drawer, and choosing an item closes it and shows that screen', async ({ screen }) => {
+  test('the header button opens the drawer, and choosing an item closes it and shows that screen', QUICK, async ({ screen }) => {
     await openDrawer(screen);
     await screen.getByTestId('drawer-item-sections').tap();
     await expect(screen.getByTestId('focused-section')).toHaveText('focused-section: news');

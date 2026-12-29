@@ -1,11 +1,11 @@
-import { expect, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, openScenario, test } from './fixtures.ts';
 
 test.describe('never settles', () => {
   test.beforeEach(async ({ context }) => {
     await openScenario(context, 'Never Settles');
   });
 
-  test('a tap lands once on a screen that never stops animating', { timeout: 60_000 }, async ({ screen }) => {
+  test('a tap lands once on a screen that never stops animating', { ...QUICK, timeout: 60_000 }, async ({ screen }) => {
     await screen.getByTestId('settle-target').tap();
     await expect(screen.getByTestId('target-presses')).toHaveText('target-presses: 1');
   });

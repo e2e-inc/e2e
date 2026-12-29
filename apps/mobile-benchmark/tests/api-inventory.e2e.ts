@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { expect, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, openScenario, test } from './fixtures.ts';
 
 async function refusal(run: () => Promise<unknown>): Promise<string | undefined> {
   return run().then(
@@ -27,7 +27,7 @@ test.describe('api inventory', () => {
     await expect(screen.getByTestId('gesture-status')).toHaveText('gesture: double tap');
   });
 
-  test('pressSequentially types into a cleared field key by key', async ({ screen }) => {
+  test('pressSequentially types into a cleared field key by key', QUICK, async ({ screen }) => {
     const name = screen.getByTestId('name-input');
     await name.clear();
     await name.pressSequentially('Ada');

@@ -68,6 +68,16 @@ mobile:
   - '.github/actions/expo-app/**'
   - '.github/filters.yml'
 
+# What makes a pull request run every deterministic mobile test instead of the
+# `quick` tier: the benchmark's own app and tests, which have to pass on the
+# CI devices before they merge, and the driver version, which can change what
+# any test meets. mobile.yml reads it beside `mobile`, which names this file
+# and the workflow.
+mobile-full:
+  - 'apps/mobile-benchmark/**'
+  - '!**/*.md'
+  - 'packages/mobile/package.json'
+
 docs:
   - 'README.md'
   - 'packages/*/README.md'

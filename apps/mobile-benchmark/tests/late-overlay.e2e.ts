@@ -1,4 +1,4 @@
-import { expect, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { QUICK, expect, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 
@@ -57,7 +57,7 @@ test.describe('late overlay', () => {
     await expect(screen.getByTestId('swallowed-taps')).toHaveText('swallowed-taps: 0');
   });
 
-  test('a tap on a row lands on that row and never on the banner that covers it for a while', async ({ screen }) => {
+  test('a tap on a row lands on that row and never on the banner that covers it for a while', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-banner').tap();
     await screen.getByTestId('arm-banner').tap();
     await screen.getByTestId('late-row-3').tap();

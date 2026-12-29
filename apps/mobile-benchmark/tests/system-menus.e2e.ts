@@ -1,5 +1,5 @@
 import type { MobileContext } from '@e2e-dev/mobile';
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 
@@ -47,7 +47,7 @@ test.describe('system menus', () => {
     await expect(screen.getByTestId('disabled-choices')).toHaveText('disabled-choices: 0');
   });
 
-  test('an action inside a submenu is reached through its parent and reported once', async ({ context, screen }) => {
+  test('an action inside a submenu is reached through its parent and reported once', QUICK, async ({ context, screen }) => {
     await screen.getByTestId('press-menu').tap();
     await menuItem(context, 'Move to').tap();
     await menuItem(context, 'Trash').tap();

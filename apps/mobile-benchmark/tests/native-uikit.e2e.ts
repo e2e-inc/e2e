@@ -1,5 +1,5 @@
 import type { Locator, Screen } from 'e2e';
-import { expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { QUICK, expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
 
 type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>;
 
@@ -213,12 +213,12 @@ test.describe('native uikit', { platforms: ['ios'] }, () => {
 
   test('dismissing an action sheet cancels it and chooses none of its actions', async ({ context, screen }) => {
     knownGap(context, {
-      ios: 'context.alert dismiss presses Archive, the last button of a sheet that shows no Cancel button',
+      ios: 'context.alert dismiss finds no button to press in a sheet that shows no Cancel button, and fails',
     });
     await openCase(screen, 'alerts');
     await screen.getByTestId('open-action-sheet').tap();
     await expect(prompt(screen, 'dialog', 'Delete this draft?')).toBeVisible();
-    await context.alert('dismiss');
+    expect(await outcome(context.alert('dismiss'))).toBe('done');
     await expect(screen.getByTestId('sheet-choice')).toHaveText('sheet-choice: cancel');
   });
 
@@ -321,7 +321,7 @@ test.describe('native uikit', { platforms: ['ios'] }, () => {
     await expect(screen.getByTestId('total-taps')).toHaveText('total-taps: 1');
   });
 
-  test('a tap on a still button counts once while an activity indicator, a layer animation, a repeating view animation, and a label rewritten every frame run beside it', async ({ screen }) => {
+  test('a tap on a still button counts once while an activity indicator, a layer animation, a repeating view animation, and a label rewritten every frame run beside it', QUICK, async ({ screen }) => {
     await openCase(screen, 'motion');
     await expectChanging(screen.getByTestId('frame'));
     await screen.getByTestId('motion-button').tap();
@@ -337,11 +337,6 @@ test.describe('native uikit', { platforms: ['ios'] }, () => {
   });
 
   test('five taps on a still button with every animation running take at most 2.5 seconds longer than with them stopped', async ({ context, screen }) => {
-    const waited = 'the screen never reads as still, so every tap waits out the 1.5 second transition window';
-    knownGap(context, {
-      iosSimulator: `${waited}: five taps took 8.1 seconds with the animations running and 2.5 seconds with them stopped`,
-      iosDevice: `${waited}: five taps took 11.1 seconds with the animations running and 5.8 seconds with them stopped`,
-    });
     await openCase(screen, 'motion');
     const button = screen.getByTestId('motion-button');
     const toggle = screen.getByTestId('motion-toggle');
@@ -358,6 +353,11 @@ test.describe('native uikit', { platforms: ['ios'] }, () => {
     const moving = await fiveTaps();
     await expectChanging(screen.getByTestId('frame'));
     await expect(screen.getByTestId('motion-presses')).toHaveText('motion-presses: 10');
+    const waited = 'the screen never reads as still, so every tap waits out the 1.5 second transition window';
+    knownGap(context, {
+      iosSimulator: `${waited}: five taps took 8.1 seconds with the animations running and 2.5 seconds with them stopped`,
+      iosDevice: `${waited}: five taps took 11.1 seconds with the animations running and 5.8 seconds with them stopped`,
+    });
     expect(moving).toBeLessThanOrEqual(still + 2_500);
   });
 

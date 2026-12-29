@@ -1,5 +1,5 @@
 import type { MobileContext } from '@e2e-dev/mobile';
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 const APP_ID = 'dev.e2e.benchmark';
 const LINK = 'e2e-benchmark://app-lifecycle';
@@ -38,7 +38,7 @@ test('a relaunch restores the saved draft, forgets the in-memory note, and count
   await expect(screen.getByTestId('launch-count')).toHaveText('launch-count: 1');
 });
 
-test('sending the app home and bringing it back keeps the in-memory note and counts one return to the foreground', async ({ app, context, screen }) => {
+test('sending the app home and bringing it back keeps the in-memory note and counts one return to the foreground', QUICK, async ({ app, context, screen }) => {
   await openScenario(context, 'App Lifecycle');
   await expect(screen.getByTestId('foreground-count')).toHaveText('foreground-count: 0');
   await screen.getByTestId('memory-input').fill('still here');

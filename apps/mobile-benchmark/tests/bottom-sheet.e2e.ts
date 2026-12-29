@@ -1,4 +1,4 @@
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 
@@ -38,7 +38,7 @@ test.describe('bottom sheet', () => {
     await expect(screen.getByTestId('sheet-presses')).toHaveText('sheet-presses: 0');
   });
 
-  test('choosing an option in a modal sheet records it, closes the sheet, and presses nothing behind the backdrop', async ({ screen }) => {
+  test('choosing an option in a modal sheet records it, closes the sheet, and presses nothing behind the backdrop', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-modal').tap();
     await screen.getByTestId('open-modal-sheet').tap();
     await expect(screen.getByTestId('modal-open')).toHaveText('modal-open: yes');

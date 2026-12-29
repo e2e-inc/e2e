@@ -1,4 +1,4 @@
-import { expect, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, outcome, test } from './fixtures.ts';
 
 const CODE = '428193';
 const CODE_DIGITS = CODE.split('');
@@ -17,7 +17,7 @@ test.describe('code entry', () => {
     await openScenario(context, 'Code Entry');
   });
 
-  test('a code typed after one tap on the first box fills the six auto-advancing boxes and verifies once', async ({ screen }) => {
+  test('a code typed after one tap on the first box fills the six auto-advancing boxes and verifies once', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-otp').tap();
     await screen.getByTestId('otp-1').tap();
     await screen.keyboard.type(CODE);

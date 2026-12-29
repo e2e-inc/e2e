@@ -1,6 +1,6 @@
-import { expect, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, openScenario, test } from './fixtures.ts';
 
-test('doubleTap lands two touches 40 to 300 ms apart and nothing else', async ({ context, screen }) => {
+test('doubleTap lands two touches 40 to 300 ms apart and nothing else', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'Tap Timing');
   await screen.getByTestId('tab-double').tap();
   await screen.getByTestId('double-pad').doubleTap();

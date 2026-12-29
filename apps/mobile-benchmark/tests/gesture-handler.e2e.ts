@@ -1,5 +1,5 @@
 import type { MobileScreen } from '@e2e-dev/mobile';
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 const BUTTONS = [
   ['rect-button', 'rect'],
@@ -21,7 +21,7 @@ test.describe('gesture handler', () => {
     await openScenario(context, 'Gesture Handler');
   });
 
-  test('a tap on each gesture button inside a gesture scroll view raises that button\'s counter and no other', async ({ screen }) => {
+  test('a tap on each gesture button inside a gesture scroll view raises that button\'s counter and no other', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-buttons').tap();
     const pressed: Partial<Record<(typeof COUNTERS)[number], number>> = {};
     for (const [id, name] of BUTTONS) {

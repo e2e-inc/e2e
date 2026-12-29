@@ -1,5 +1,5 @@
 import type { MobileContext, MobileScreen } from '@e2e-dev/mobile';
-import { expect, flakyGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, flakyGap, openScenario, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 const LEFT_BY = ['header', 'system', 'swipe'] as const;
@@ -36,7 +36,7 @@ test.describe('stack presentations', () => {
     await openScenario(context, 'Stack Presentations');
   });
 
-  test('a tap on the button behind an open form sheet is refused and presses nothing', async ({ screen }) => {
+  test('a tap on the button behind an open form sheet is refused and presses nothing', QUICK, async ({ screen }) => {
     await screen.getByTestId('open-sheet').tap();
     await expect(screen.getByTestId('sheet-detent')).toHaveText('sheet-detent: 0');
     const tap = await screen.getByTestId('behind-button').tap(REFUSAL).then(() => 'tapped', () => 'refused');

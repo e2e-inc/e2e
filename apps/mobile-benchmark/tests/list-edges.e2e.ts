@@ -1,4 +1,4 @@
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 test('taps after scrolls in a list with sticky section headers reach the rows and never a header', { timeout: 300_000 }, async ({ context, screen }) => {
   await openScenario(context, 'List Edges');
@@ -55,7 +55,7 @@ test('taps at both ends of a list under an opaque bottom bar reach the rows and 
   await expect(barPresses).toHaveText('bar-presses: 0');
 });
 
-test('a tap on a row that shows 12 dp at the bottom edge of its list reaches that row', async ({ context, screen }) => {
+test('a tap on a row that shows 12 dp at the bottom edge of its list reaches that row', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'List Edges');
   await screen.getByTestId('tab-peek').tap();
   await expect(screen.getByTestId('peek-row-3')).toBeVisible();

@@ -1,6 +1,6 @@
 import type { Locator } from 'e2e';
 import type { MobileScreen } from '@e2e-dev/mobile';
-import { expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { QUICK, expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 
@@ -43,7 +43,7 @@ test.describe('native views', { platforms: ['android'] }, () => {
     await openScenario(context, 'Native Views');
   });
 
-  test('a form saved in the Views activity comes back to React Native when Done closes it', async ({ screen }) => {
+  test('a form saved in the Views activity comes back to React Native when Done closes it', QUICK, async ({ screen }) => {
     await openCase(screen, 'form');
     await screen.getByTestId('name_field').fill('Ada Lovelace');
     await screen.getByTestId('age_field').fill('36');
@@ -426,11 +426,6 @@ test.describe('native views', { platforms: ['android'] }, () => {
   });
 
   test('five taps on the still button of the motion case with everything animating take at most 2.5 seconds longer than the same taps with motion off', async ({ context, screen }) => {
-    const waited = 'the animations keep the screen changing, so every tap waited out the 1.5 second transition window';
-    knownGap(context, {
-      androidEmulator: `${waited}: five taps took 8.7 to 9.0 seconds with motion on and 2.7 to 2.8 seconds with it off`,
-      androidDevice: `${waited}: five taps took 11.6 seconds with motion on and 6.1 seconds with it off`,
-    });
     await openCase(screen, 'motion');
     const button = screen.getByTestId('motion_button');
     const toggle = screen.getByTestId('motion_toggle');
@@ -451,6 +446,11 @@ test.describe('native views', { platforms: ['android'] }, () => {
     await expect(screen.getByTestId('motion_presses')).toHaveText('motion-presses: 10');
     await expect(screen.getByTestId('glider_presses')).toHaveText('glider-presses: 0');
     await expect(screen.getByTestId('track_presses')).toHaveText('track-presses: 0');
+    const waited = 'the animations keep the screen changing, so every tap waited out the 1.5 second transition window';
+    knownGap(context, {
+      androidEmulator: `${waited}: five taps took 8.7 to 9.0 seconds with motion on and 2.7 to 2.8 seconds with it off`,
+      androidDevice: `${waited}: five taps took 11.6 seconds with motion on and 6.1 seconds with it off`,
+    });
     expect(moving).toBeLessThanOrEqual(still + 2_500);
   });
 

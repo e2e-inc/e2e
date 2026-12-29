@@ -1,15 +1,12 @@
 import type { MobileScreen } from '@e2e-dev/mobile';
-import { expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, knownGap, openScenario, softKeyboardShown, test } from './fixtures.ts';
 
 const NO_KEYBOARD = 'this device shows no soft keyboard';
 
-async function softKeyboardShown(screen: MobileScreen): Promise<boolean> {
-  try {
-    await expect.poll(() => screen.keyboard.isShown(), { timeout: 3_000 }).toBe(true);
-    return true;
-  } catch {
-    return false;
-  }
+async function softKeyboardUp(screen: MobileScreen, line: 'toolbar-keyboard' | 'sticky-keyboard'): Promise<boolean> {
+  const shown = await softKeyboardShown(screen);
+  await expect(screen.getByTestId(line)).toHaveText(`${line}: ${shown ? 'shown' : 'hidden'}`);
+  return shown;
 }
 
 test.describe('keyboard controller', () => {
@@ -37,7 +34,7 @@ test.describe('keyboard controller', () => {
     await screen.getByTestId('tab-toolbar').tap();
     await screen.getByTestId('toolbar-field-2').tap();
     await expect(screen.getByTestId('focused')).toHaveText('focused: field-2');
-    test.skip(!(await softKeyboardShown(screen)), NO_KEYBOARD);
+    test.skip(!(await softKeyboardUp(screen, 'toolbar-keyboard')), NO_KEYBOARD);
     await screen.getByTestId('keyboard.toolbar.next').tap();
     await expect(screen.getByTestId('focused')).toHaveText('focused: field-3');
     await expect(screen.getByTestId('focus-changes')).toHaveText('focus-changes: 2');
@@ -50,7 +47,7 @@ test.describe('keyboard controller', () => {
     await screen.getByTestId('tab-toolbar').tap();
     await screen.getByTestId('toolbar-field-3').tap();
     await expect(screen.getByTestId('focused')).toHaveText('focused: field-3');
-    test.skip(!(await softKeyboardShown(screen)), NO_KEYBOARD);
+    test.skip(!(await softKeyboardUp(screen, 'toolbar-keyboard')), NO_KEYBOARD);
     await screen.getByTestId('keyboard.toolbar.previous').tap();
     await expect(screen.getByTestId('focused')).toHaveText('focused: field-2');
     await expect(screen.getByTestId('focus-changes')).toHaveText('focus-changes: 2');
@@ -60,8 +57,7 @@ test.describe('keyboard controller', () => {
     await screen.getByTestId('tab-toolbar').tap();
     await screen.getByTestId('toolbar-field-1').tap();
     await expect(screen.getByTestId('focused')).toHaveText('focused: field-1');
-    test.skip(!(await softKeyboardShown(screen)), NO_KEYBOARD);
-    await expect(screen.getByTestId('toolbar-keyboard')).toHaveText('toolbar-keyboard: shown');
+    test.skip(!(await softKeyboardUp(screen, 'toolbar-keyboard')), NO_KEYBOARD);
     await screen.getByTestId('keyboard.toolbar.done').tap();
     await expect(screen.getByTestId('toolbar-keyboard')).toHaveText('toolbar-keyboard: hidden');
     await expect(screen.getByTestId('focused')).toHaveText('focused: none');
@@ -69,7 +65,7 @@ test.describe('keyboard controller', () => {
     await expect(screen.getByTestId('focus-changes')).toHaveText('focus-changes: 1');
   });
 
-  test('three messages go out through a composer that rides the keyboard, and the keyboard never closes between them', async ({ context, screen }) => {
+  test('three messages go out through a composer that rides the keyboard, and the keyboard never closes between them', QUICK, async ({ context, screen }) => {
     knownGap(context, { iosDevice: 'every fill makes the software keyboard leave the screen once and come back, so the composer counts three hides' });
     await screen.getByTestId('tab-sticky').tap();
     const input = screen.getByTestId('sticky-input');
@@ -87,8 +83,7 @@ test.describe('keyboard controller', () => {
   test('a composer that rode the keyboard up comes back down with it, and its send button still takes one tap', async ({ screen }) => {
     await screen.getByTestId('tab-sticky').tap();
     await screen.getByTestId('sticky-input').fill('Sent from the bottom');
-    test.skip(!(await softKeyboardShown(screen)), NO_KEYBOARD);
-    await expect(screen.getByTestId('sticky-keyboard')).toHaveText('sticky-keyboard: shown');
+    test.skip(!(await softKeyboardUp(screen, 'sticky-keyboard')), NO_KEYBOARD);
     await screen.keyboard.dismiss();
     await expect(screen.getByTestId('sticky-keyboard')).toHaveText('sticky-keyboard: hidden');
     await screen.getByTestId('sticky-send').tap();
