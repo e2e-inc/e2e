@@ -266,7 +266,7 @@ bunx e2e run --repeat-each 5 tests/checkout.e2e.ts
 ```
 </CodeGroup>
 
-Add `--no-cache` if the test has `agent.act` steps and you want the model to run on every repeat instead of replaying the first one. Failed attempts keep their trace page and screenshots, and `video: 'on-first-retry'` records the retry so you can compare the failing attempt against the passing one.
+Add `--no-cache` if the test has `agent.act` steps and you want the model to run on every repeat instead of replaying the first one, and `--video on` to record every repeat so you can compare a failing run against a passing one. In CI, `video: 'on-first-retry'` records retried attempts without recording passing first runs.
 
 ## Next
 
