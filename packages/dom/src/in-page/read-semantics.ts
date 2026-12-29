@@ -1798,7 +1798,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let out = '';
     for (const child of renderedChildrenOf(el)) {
       if (foldsChild(el, child)) continue;
-      if (child.nodeType === 3) out += child.nodeValue ?? '';
+      if (child.nodeType === 3) {
+        const data = child.nodeValue ?? '';
+        const style = data.trim() === '' ? undefined : styleOf(el);
+        out += style === undefined ? data : securedText(data, style);
+      }
       if (child.nodeType !== 1) continue;
       const inner = child as Element;
       if (flowsInLine(inner)) {

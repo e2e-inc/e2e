@@ -185,3 +185,8 @@ it('reads no fallback text a canvas, video, or audio never paints', async () => 
   `);
   expect(lines(nodes)).toEqual(['Ready']);
 });
+
+it('reads the masks that -webkit-text-security paints, not the characters it hides', async () => {
+  const nodes = await observe('<p>Member <span data-testid="m" style="-webkit-text-security: disc">AB123456</span></p>');
+  expect(lines(nodes)).toEqual(['Member ••••••••', '••••••••']);
+});
