@@ -249,13 +249,26 @@ describe('closing the app', () => {
     expect(await context.app.evaluate(() => process.pid)).toBe(pid);
   });
 
-  it('opens the app again when a tap closes its last window and the app quits after busy work in window-all-closed', async () => {
-    await using context = await launchApp(`app.on('window-all-closed', () => {
-      const end = Date.now() + 300;
-      while (Date.now() < end);
-      app.quit();
-    });
-    ${oneWindow('<title>Loaded</title><button onclick="window.close()">Quit</button>')}`);
+  it('keeps using the app when a <webview> guest closes itself and the host keeps the guest', async () => {
+    const page = `<title>Host</title><webview src="data:text/html,<title>Guest</title><button onclick='window.close()'>Close</button>"></webview>`;
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(page))}));`);
+    await context.app.open();
+    const pid = await context.app.evaluate(() => process.pid);
+    const guest = await context.waitForScreen({ title: 'Guest' });
+
+    await guest.getByRole('button', 'Close').tap();
+    await expect.poll(() => guest.evaluate(() => window.closed)).toBe(true);
+    await context.app.open();
+
+    expect(await context.app.evaluate(() => process.pid)).toBe(pid);
+    expect(await context.screen.title()).toBe('Host');
+  });
+
+  it.each([
+    ['its main process is busy before it quits', `app.on('window-all-closed', () => { const end = Date.now() + 300; while (Date.now() < end); app.quit(); });`, 'window.close()'],
+    ['the page is busy before its close reaches the main process', `app.on('window-all-closed', () => app.quit());`, 'setTimeout(() => { const end = Date.now() + 300; while (Date.now() < end); }); window.close()'],
+  ])('opens the app again when a tap closes its last window and the app quits, while %s', async (_case, quit, onclick) => {
+    await using context = await launchApp(`${quit} ${oneWindow(`<title>Loaded</title><button onclick="${onclick}">Quit</button>`)}`);
     await context.app.open();
     const pid = await context.app.evaluate(() => process.pid);
 
