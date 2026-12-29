@@ -265,7 +265,7 @@ export class ElectronSurface {
           const stops = [page.on('load', resolve), page.on('close', resolve)];
           stopListening = () => stops.forEach((stop) => stop());
         });
-        await answerWithin(loadedOrClosed, deadline.remaining());
+        await answerWithin(loadedOrClosed, Math.min(CRASH_RELOAD_WAIT_MS, deadline.remaining()));
         stopListening();
         if (page.isClosed()) continue;
         if (this.windowList.isCrashed(window)) throw crashed();
@@ -321,7 +321,7 @@ export class ElectronSurface {
     if (!this.app.running) throw this.app.notRunning();
     return await withBudget(operation, 'locate', async (budget) => {
       const traced = this.setup.traced === true;
-      const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) => locateIn(this.devtools, window, expression, this.readContext(), traced), operation.signal);
+      const located = await this.inTarget(operation.screenId, budget.waits, (window) => locateIn(this.devtools, window, expression, this.readContext(), traced), operation.signal);
       if (located === undefined) throw invalidState('the app has no open window');
       if (traced && located.screen !== undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
       return located.nodes;
