@@ -1,6 +1,6 @@
 import { describe, it } from 'vitest';
 import { expect } from 'e2e';
-import { dataUrl, launchApp, scriptedModel, toolCall } from './app.ts';
+import { dataUrl, launchApp, noInspectorBinary, scriptedModel, toolCall } from './app.ts';
 
 function pageOf(title: string): string {
   return `<title>${title}</title><h1>${title}</h1><button onclick="this.nextElementSibling.value = Number(this.nextElementSibling.value) + 1">Tap</button><output>0</output><input aria-label="Note" class="note" /><div style="height: 3000px"></div>`;
@@ -10,6 +10,12 @@ const THREE_WINDOWS = `app.on('window-all-closed', () => undefined);
 app.whenReady().then(async () => {
   for (const url of ${JSON.stringify(['First', 'Second', 'Third'].map((title) => dataUrl(pageOf(title))))}) await new BrowserWindow({ show: false, width: 500, height: 400 }).loadURL(url);
 });`;
+
+const WEBVIEWS = (() => {
+  const guest = (title: string): string => `<webview src="${dataUrl(`<title>${title}</title><input aria-label="Field">`)}"></webview>`;
+  const host = `<title>Host</title><input aria-label="Host field">${guest('Left')}${guest('Right')}${guest('Right')}`;
+  return `app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(host))}));`;
+})();
 
 describe('screens', () => {
   it('opens the app again right after it quits on its own, and fails screen reads once the app is closed', async () => {
@@ -141,5 +147,37 @@ describe('screens', () => {
     await expect(second.url()).rejects.toThrow(/has closed/);
     await expect(second.evaluate(() => 1)).rejects.toThrow(/has closed/);
     expect(await context.screen.isActive()).toBe(true);
+  });
+
+  it('sends keys for a <webview> guest to that guest, not to the field the host window had focused', async () => {
+    await using context = await launchApp(WEBVIEWS);
+    await context.app.open();
+    const left = await context.waitForScreen({ title: 'Left' });
+    const right = await context.waitForScreen({ title: 'Right' });
+    const hostField = context.screen.getByRole('textbox', 'Host field');
+
+    await hostField.tap();
+    await right.getByRole('textbox').fill('typed');
+    await hostField.tap();
+    await right.getByRole('textbox').press('!');
+    await expect(right.getByRole('textbox')).toHaveValue('typed!');
+    await expect(left.getByRole('textbox')).toHaveValue('');
+    await expect(hostField).toHaveValue('');
+  });
+
+  it.skipIf(process.platform === 'win32')('finds the <webview> of a guest by its URL in an app with no inspector, and refuses keys when two <webview> elements show that URL', async () => {
+    await using context = await launchApp(WEBVIEWS, {}, { executable: noInspectorBinary() });
+    await context.app.open();
+    const left = await context.waitForScreen({ title: 'Left' });
+    const right = await context.waitForScreen({ title: 'Right' });
+    const hostField = context.screen.getByRole('textbox', 'Host field');
+
+    await hostField.tap();
+    await left.getByRole('textbox').fill('typed');
+    await expect(left.getByRole('textbox')).toHaveValue('typed');
+
+    await hostField.tap();
+    await expect(right.getByRole('textbox').fill('secret')).rejects.toThrow(/did not take focus/);
+    await expect(hostField).toHaveValue('');
   });
 });

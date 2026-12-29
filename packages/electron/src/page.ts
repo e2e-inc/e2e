@@ -69,6 +69,7 @@ export class PageTarget implements InputTarget {
   private inChildFrames = 0;
   private loaded = false;
   private gestures: Promise<unknown> = Promise.resolve();
+  private keyboardFocus: (() => Promise<void>) | undefined;
   private readonly handlers = new Map<PageEvent, Set<() => void>>();
 
   constructor(
@@ -92,6 +93,14 @@ export class PageTarget implements InputTarget {
 
   navigated(url: string): void {
     this.address = url;
+  }
+
+  focusKeyboardWith(focus: (() => Promise<void>) | undefined): void {
+    this.keyboardFocus = focus;
+  }
+
+  async takeKeyboard(): Promise<void> {
+    await this.keyboardFocus?.();
   }
 
   isClosed(): boolean {
