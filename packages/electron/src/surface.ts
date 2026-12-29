@@ -46,6 +46,7 @@ const TOUCH_FRAME_INPUT = new Set(['tap', 'doubleTap', 'multiTap', 'check', 'unc
 const KEYBOARD_INPUT = new Set(['fill', 'clear', 'press', 'keyboard.type', 'keyboard.press', 'keyboard.insertText', 'keyboard.down', 'keyboard.up']);
 
 const CRASH_RELOAD_WAIT_MS = 2_000;
+const WINDOW_POLL_MS = 50;
 
 const TRACE_READ_MS = 1_000;
 
@@ -245,7 +246,13 @@ export class ElectronSurface {
     let named: AppWindow | undefined;
     for (;;) {
       const where = this.windowList.resolve(screen);
-      if (where.kind === 'none') return undefined;
+      if (where.kind === 'none') {
+        if (deadline.expired()) return undefined;
+        if (!this.app.running) throw this.app.notRunning();
+        named = undefined;
+        await sleep(Math.min(WINDOW_POLL_MS, deadline.remaining()));
+        continue;
+      }
       if (where.kind === 'closed') throw closedScreen(where.screen);
       const { window } = where;
       if (window.page.touchEmulationError !== undefined) throw window.page.touchEmulationError;
@@ -315,7 +322,7 @@ export class ElectronSurface {
     return await withBudget(operation, 'locate', async (budget) => {
       const traced = this.setup.traced === true;
       const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) => locateIn(this.devtools, window, expression, this.readContext(), traced));
-      if (located === undefined) return [];
+      if (located === undefined) throw invalidState('the app has no open window');
       if (traced && located.screen !== undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
       return located.nodes;
     });

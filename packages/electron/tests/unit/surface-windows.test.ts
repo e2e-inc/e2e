@@ -1,9 +1,9 @@
-import { waitDeadline } from '@e2e-dev/core/engine';
+import { FIRST_SCREEN, waitDeadline } from '@e2e-dev/core/engine';
 import type { RawObservedNode } from '@e2e-dev/dom';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { touchEmulationError, type PageRead } from '../../src/devtools.ts';
 import { PageTarget } from '../../src/page.ts';
-import { screenId, type Windows } from '../../src/windows.ts';
+import { screenId, type AppWindow, type Windows } from '../../src/windows.ts';
 import { answeringSession } from './helpers/session.ts';
 import { call, testSurface } from './helpers/surface.ts';
 
@@ -41,6 +41,39 @@ describe('screen.activate', () => {
 });
 
 describe('reading a window that closes', () => {
+  it('fails with no open window instead of matching nothing, so a negated assertion cannot pass', async () => {
+    const surface = testSurface();
+    vi.spyOn(surface['app'], 'running', 'get').mockReturnValue(true);
+    const window = openWindow(surface['windowList'], '1');
+    surface['windowList'].startOn(window);
+    surface['windowList'].discard(window.page);
+    const expression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } } as const;
+
+    await expect(surface.locate(expression, call(100, undefined, FIRST_SCREEN))).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'the app has no open window' });
+    await expect(surface.locate(expression, call(100))).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'the app has no open window' });
+  });
+
+  it('reads the window the app opens in place of its only one, as when a logout swaps the main window for a sign-in window', async () => {
+    const surface = testSurface();
+    vi.spyOn(surface['app'], 'running', 'get').mockReturnValue(true);
+    const windows = surface['windowList'];
+    const main = openWindow(windows, '1');
+    windows.startOn(main);
+    const opened: AppWindow[] = [];
+
+    const serial = await surface['inTarget'](FIRST_SCREEN, waitDeadline(1_000), async (window) => {
+      if (window === main) {
+        setTimeout(() => opened.push(openWindow(windows, '2')), 0);
+        throw new Error('Target closed');
+      }
+
+      return window.serial;
+    });
+
+    expect(opened).toHaveLength(1);
+    expect(serial).toBe(opened[0]?.serial);
+  });
+
   it('fails when a named window closes during a read, and reads no other window in its place', async () => {
     const surface = testSurface();
     const windows = surface['windowList'];
