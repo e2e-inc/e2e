@@ -168,8 +168,9 @@ Names follow the same rules:
   badge, a tree item's child `group`, an `img`) adds only its label or
   `title`: a tab holding `Inbox <span role="status">3</span>` is `Inbox`.
 - A submit, reset, or button `<input>` reads its `aria-labelledby` or
-  `aria-label`, else its `value`, never its `<label>`. A submit or reset input
-  with no `value` reads `Submit` or `Reset`.
+  `aria-label`, else its `value`, never its `<label>`. With no `value`, a
+  submit or reset input reads `Submit` or `Reset`, and a button input its
+  `title`.
 
 ##### Roles on a device
 
