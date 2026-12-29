@@ -485,7 +485,9 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             value: if secure { None } else { text(&element.value) },
             identifier: text(&element.identifier),
             placeholder: text(&element.placeholder),
-            rect: element.frame,
+            // UIKit makes the view that dims a screen three times as wide and as tall as the screen. All of it that is there
+            // to see or to tap is on the screen.
+            rect: if element.class == DIMMING { element.frame.clip(&screen) } else { element.frame },
             enabled,
             selected: element.has(trait_bit::SELECTED),
             checked: if element.toggles() { toggled(&element.value) } else { checked },
@@ -1434,6 +1436,23 @@ mod tests {
         // A tab bar controller holds the screen of its tab in a view of the same class, after the bar.
         let tabs = [el(2, OTHER, "", full), el(3, BUTTON, "Sign out", [0.0, 791.0, 402.0, 83.0]), of(PRESENTATION, el(3, OTHER, "", full))];
         assert!(hittable(&[app().as_slice(), &tabs].concat()));
+    }
+
+    /// Frames and classes of a UIKit page sheet on iOS 26.2. A tap at an offset from the dimmed part starts at its corner.
+    #[test]
+    fn the_view_that_dims_what_is_behind_a_sheet_reaches_no_further_than_the_screen() {
+        let of = |class: &str, element: Element| Element { class: class.into(), ..element };
+        let mut elements = app();
+        elements.extend([
+            of(PRESENTATION, el(2, OTHER, "", [0.0, 0.0, 390.0, 844.0])),
+            of(DIMMING, Element { identifier: AROUND_POPOVER.into(), ..el(3, OTHER, "", [-390.0, -844.0, 1170.0, 2532.0]) }),
+            of(PRESENTED, el(3, OTHER, "", [0.0, 422.0, 390.0, 422.0])),
+            el(4, BUTTON, "Close", [20.0, 500.0, 300.0, 40.0]),
+        ]);
+        let tree = read(&elements, SCREEN, false);
+        let dimmed = tree.nodes.iter().find(|node| node.identifier.as_deref() == Some(AROUND_POPOVER)).expect("the dimmed part");
+        assert_eq!(dimmed.rect, SCREEN.rect());
+        assert_eq!(node(&tree, "Close").rect, elements[5].frame);
     }
 
     #[test]
