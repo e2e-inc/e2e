@@ -1180,8 +1180,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const range = doc.createRange();
       range.selectNodeContents(target);
       const selection = doc.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
+      selection?.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
       return keepsInput(host) ? 'held' : 'lostFocus';
     },
     readChecked() {
@@ -1665,8 +1664,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const range = doc.createRange();
       range.selectNodeContents(target);
       const selection = doc.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
+      selection?.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
       return true;
     },
     findScrollContainer(edge, fromCenter = isDocument(node)) {
