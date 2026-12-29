@@ -78,17 +78,22 @@ describe('openInitialApp', () => {
   });
 
   it('keeps a failure message that does not echo the query or fragment of the URL', async () => {
-    const messages = ['expected "GET" to be "POST"', 'no anchor #top', 'unexpected query ?tab'];
+    const failures = [
+      new TestError('ASSERTION_FAILED', 'expected "GET" to be "POST"'),
+      new TestError('ASSERTION_FAILED', 'no anchor #top'),
+      new TestError('ASSERTION_FAILED', 'unexpected query ?tab'),
+      new TestError('ASSERTION_FAILED', 'handler failed', { cause: new Error('unexpected query ?tab') }),
+    ];
     await using context = await launch(
       engineOf({
         navigate: async () => {
-          throw new TestError('ASSERTION_FAILED', messages.shift() ?? '');
+          throw failures.shift();
         },
         baseUrl: 'http://127.0.0.1:4599',
       }),
     );
     await expect(context.screen.navigate('/orders?tab#top')).rejects.toMatchObject({ code: 'ASSERTION_FAILED', message: 'expected "GET" to be "POST"' });
-    for (const echoed of ['#top', '?tab']) {
+    for (const echoed of ['#top', '?tab', 'nested ?tab']) {
       await expect(context.screen.navigate('/orders?tab#top'), echoed).rejects.toMatchObject({ code: 'ASSERTION_FAILED', message: 'navigation to /orders failed' });
     }
   });

@@ -48,17 +48,17 @@ function hasSensitiveUrl(text: string): boolean {
   return redactUrlsInText(text) !== text;
 }
 
-function causeHasSensitiveUrl(cause: unknown, seen = new WeakSet<object>()): boolean {
+function causeMentions(cause: unknown, mentions: (text: string) => boolean, seen = new WeakSet<object>()): boolean {
   if (cause === null || cause === undefined) return false;
   if (typeof cause === 'object') {
     if (seen.has(cause)) return false;
     seen.add(cause);
   }
-  if (hasSensitiveUrl(errorMessage(cause))) return true;
+  if (mentions(errorMessage(cause))) return true;
   if (cause instanceof Error) {
-    if (cause.stack !== undefined && hasSensitiveUrl(stackWithoutModuleFrames(cause.stack))) return true;
-    if ('cause' in cause && cause.cause !== undefined && causeHasSensitiveUrl(cause.cause, seen)) return true;
-    if (cause instanceof AggregateError && cause.errors.some((each) => causeHasSensitiveUrl(each, seen))) return true;
+    if (cause.stack !== undefined && mentions(stackWithoutModuleFrames(cause.stack))) return true;
+    if ('cause' in cause && cause.cause !== undefined && causeMentions(cause.cause, mentions, seen)) return true;
+    if (cause instanceof AggregateError && cause.errors.some((each) => causeMentions(each, mentions, seen))) return true;
   }
   return false;
 }
@@ -97,7 +97,8 @@ function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: Locat
   const resolvedSensitive =
     resolved !== null && (resolved.username !== '' || resolved.password !== '' || resolved.search !== '' || resolved.hash !== '');
   const sensitiveInput = label !== trimmed || resolvedSensitive;
-  if ((!sensitiveInput || !echoesNavigation(errorMessage(cause), trimmed)) && !causeHasSensitiveUrl(cause)) return cause;
+  const echoed = sensitiveInput && causeMentions(cause, (text) => echoesNavigation(text, trimmed));
+  if (!echoed && !causeMentions(cause, hasSensitiveUrl)) return cause;
   const { category, code, retryable } = classifyError(cause);
   const reason = navigationReason(cause);
   const fallback = `navigation${label === '' ? '' : ` to ${label}`} failed${reason === undefined ? '' : `: ${reason}`}`;
