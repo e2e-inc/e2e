@@ -111,7 +111,7 @@ describe('Chromium watchdog', () => {
         if (command === 'powershell.exe' && !args.at(-1).includes('(Get-Process -Id 123).StartTime.ToFileTimeUtc()')) throw Error('bad start time query');
         return { status: 0, stdout: starts.shift() ?? '' };
       };
-      process.kill = (pid, signal) => process.stdout.write(pid + ' ' + signal);
+      process.kill = (pid, signal) => process.stdout.write(pid + ' ' + signal) || true;
       fs.rmSync = () => {};
       syncBuiltinESMExports();
       await import(pathToFileURL(process.argv[1]));
@@ -128,6 +128,7 @@ describe('Chromium watchdog', () => {
 
   it('kills leftover POSIX helpers after a verified group leader disappears', () => {
     expect(cleanup('darwin', ['100'])).toBe('-123 SIGKILL');
+    expect(cleanup('darwin', ['100', '100', '100'])).toBe('-123 SIGTERM-123 SIGKILL');
     expect(cleanup('darwin', [])).toBe('');
     expect(cleanup('darwin', ['100', '101'])).toBe('');
     expect(cleanup('darwin', ['100'], 'released\n')).toBe('');
