@@ -81,7 +81,7 @@ describe('openInitialApp', () => {
     const failures = [
       new TestError('ASSERTION_FAILED', 'expected "GET" to be "POST"'),
       new TestError('ASSERTION_FAILED', 'no anchor #top'),
-      new TestError('ASSERTION_FAILED', 'unexpected query ?tab'),
+      Object.assign(new TestError('ASSERTION_FAILED', 'unexpected query ?tab'), { errorText: 'failed for SECRET' }),
       new TestError('ASSERTION_FAILED', 'handler failed', { cause: new Error('unexpected query ?tab') }),
     ];
     await using context = await launch(
