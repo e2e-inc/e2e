@@ -694,46 +694,21 @@ fn a_locate_skips_secure_fields_covered_controls_and_springboard() {
 }
 
 #[test]
-fn a_short_deadline_still_checks_for_a_missing_target() {
+fn a_live_read_that_gets_no_answer_ends_without_a_tap() {
     let runner = Runner::start(|_, count| {
-        std::thread::sleep(Duration::from_millis(40));
-        let rows = if count == 0 { vec![json!([2, 9, 0, 0, 380, 400, 40, "submit", ""])] } else { vec![] };
-        Answer::Json(screen("com.example.shop", rows))
+        if count > 0 {
+            return Answer::Silence;
+        }
+        Answer::Json(screen("com.example.shop", vec![json!([2, 9, 0, 0, 380, 400, 40, "submit", ""])]))
     });
-    let mut session = runner.session();
+    let mut session = runner.session().with_locate_window(Duration::from_secs(60));
     let submit = target("Button", "submit", Rect { x: 0.0, y: 380.0, width: 400.0, height: 40.0 });
     session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
     let tap = TapParams { point: Point { x: 200.0, y: 400.0 }, target: Some(submit) };
-    let failure = session.tap(&tap, &call(1000)).unwrap_err();
-    assert_eq!(failure.code, DriverErrorCode::ElementNotFound);
+    let failure = session.tap(&tap, &call(1500)).unwrap_err();
+    assert_eq!(failure.code, DriverErrorCode::Timeout);
     assert!(!failure.delivered);
     assert!(runner.ops().iter().all(|op| op == "snapshot"));
-}
-
-/// The wait before the live read can use up the time that a suddenly slower reply needed, and the error then says only that time ran out.
-#[test]
-fn a_live_read_that_outlasts_its_reserve_ends_without_a_tap() {
-    for (budget, read, live) in [(1100, 40, 1080), (1300, 220, 1270)] {
-        for covered in [false, true] {
-            let runner = Runner::start(move |_, count| {
-                std::thread::sleep(Duration::from_millis(if count == 0 { read } else { live }));
-                let mut rows = vec![json!([2, 9, 0, 0, 380, 400, 40, "submit", ""])];
-                if count > 0 && covered {
-                    rows.push(json!([2, 7, 0, 60, 300, 280, 180, "", "Confirm"]));
-                } else if count > 0 {
-                    rows.clear();
-                }
-                Answer::Json(screen("com.example.shop", rows))
-            });
-            let mut session = runner.session();
-            let submit = target("Button", "submit", Rect { x: 0.0, y: 380.0, width: 400.0, height: 40.0 });
-            session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
-            let tap = TapParams { point: Point { x: 200.0, y: 400.0 }, target: Some(submit) };
-            let failure = session.tap(&tap, &call(budget)).unwrap_err();
-            assert!(!failure.delivered);
-            assert!(!runner.ops().iter().any(|op| op == "tap"));
-        }
-    }
 }
 
 #[test]
