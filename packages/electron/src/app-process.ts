@@ -632,11 +632,14 @@ const WEBVIEW_UNFOCUSED = 'keyboard input to this screen goes through its <webvi
 
 const FOCUS_WEBVIEW = String(({ contentsId, url }: { readonly contentsId: number | null; readonly url: string }): boolean => {
   type Webview = HTMLElement & { getWebContentsId(): number; getURL(): string };
+  const closed = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
+  const shadowOf = (element: Element): ShadowRoot | null => element.shadowRoot ?? closed?.get(element) ?? null;
   const webviews: Webview[] = [];
   const visit = (root: Document | ShadowRoot): void => {
     for (const element of root.querySelectorAll('*')) {
       if (element.localName === 'webview' && element instanceof HTMLElement) webviews.push(element as Webview);
-      if (element.shadowRoot !== null) visit(element.shadowRoot);
+      const shadow = shadowOf(element);
+      if (shadow !== null) visit(shadow);
     }
   };
   visit(document);
@@ -652,7 +655,7 @@ const FOCUS_WEBVIEW = String(({ contentsId, url }: { readonly contentsId: number
   if (webview === undefined) return false;
   webview.focus();
   let active = document.activeElement;
-  while (active !== null && active !== webview) active = active.shadowRoot?.activeElement ?? null;
+  while (active !== null && active !== webview) active = shadowOf(active)?.activeElement ?? null;
   return active === webview;
 });
 

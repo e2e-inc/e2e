@@ -13,7 +13,8 @@ app.whenReady().then(async () => {
 
 const WEBVIEWS = (() => {
   const guest = (title: string): string => `<webview src="${dataUrl(`<title>${title}</title><input aria-label="Field">`)}"></webview>`;
-  const host = `<title>Host</title><input aria-label="Host field">${guest('Left')}${guest('Right')}${guest('Right')}`;
+  const boxed = `<div id="box"></div><script>document.getElementById('box').attachShadow({ mode: 'closed' }).innerHTML = '${guest('Boxed')}';</script>`;
+  const host = `<title>Host</title><input aria-label="Host field">${guest('Left')}${guest('Right')}${guest('Right')}${boxed}`;
   return `app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(host))}));`;
 })();
 
@@ -149,7 +150,7 @@ describe('screens', () => {
     expect(await context.screen.isActive()).toBe(true);
   });
 
-  it('sends keys for a <webview> guest to that guest, not to the field the host window had focused', async () => {
+  it('sends keys for a <webview> guest to that guest, also inside a closed shadow root, not to the field the host window had focused', async () => {
     await using context = await launchApp(WEBVIEWS);
     await context.app.open();
     const left = await context.waitForScreen({ title: 'Left' });
@@ -162,6 +163,11 @@ describe('screens', () => {
     await right.getByRole('textbox').press('!');
     await expect(right.getByRole('textbox')).toHaveValue('typed!');
     await expect(left.getByRole('textbox')).toHaveValue('');
+
+    const boxed = await context.waitForScreen({ title: 'Boxed' });
+    await hostField.tap();
+    await boxed.getByRole('textbox').fill('boxed');
+    await expect(boxed.getByRole('textbox')).toHaveValue('boxed');
     await expect(hostField).toHaveValue('');
   });
 
