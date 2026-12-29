@@ -75,7 +75,7 @@ export async function expectScreenshot(
     });
     requireImageCodec();
     const run: Run = { context, store, heading, call, stored, reads, capture };
-    const expected = existsSync(file) ? await readStored(api, stored) : undefined;
+    const expected = existsSync(file) ? await readStored(api, stored, !negated && store.update) : undefined;
     if (expected !== undefined && (negated || !store.update) && store.written.has(file)) {
       throw failure(heading, `${stored.shown} was written earlier in this run and is not reviewed yet: look at it, commit it, and run again`, stored, 'unreviewed stored screenshot');
     }
@@ -198,7 +198,7 @@ async function expectDifferent(run: Run, expected: CapturedImage | undefined, de
   });
 }
 
-async function readStored(api: string, stored: Stored): Promise<CapturedImage> {
+async function readStored(api: string, stored: Stored, replacing: boolean): Promise<CapturedImage | undefined> {
   try {
     const png = new Uint8Array(readFileSync(stored.file));
     const decoded = await decodePng(png);
@@ -206,6 +206,7 @@ async function readStored(api: string, stored: Stored): Promise<CapturedImage> {
     return { png, rgba: () => resolved };
   } catch (cause) {
     if (cause instanceof InfrastructureError) throw cause;
+    if (replacing) return undefined;
     throw new TestError('INVALID_ARGUMENT', `${api} could not read the stored screenshot ${stored.shown} as a PNG; delete it or run with --update-snapshots`, { cause });
   }
 }
