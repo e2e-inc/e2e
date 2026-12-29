@@ -7,9 +7,11 @@ import type { GoogleVideoProvider, VideoAssertionOptions, VideoWindow } from '..
 import { FRAME_MS, preparePair } from './video-media.ts';
 import { answer, outputInvalid, refused, reviewFailure, verdict, within, type VideoVerdict } from './video-verdict.ts';
 
+type FrameSize = { readonly width: number; readonly height: number };
 type GeminiReview = VideoAssertionOptions & { readonly native: { readonly provider: GoogleVideoProvider } };
 
-const MIN_TOKENS_PER_FRAME = 200;
+const MAX_FRAME_PATCHES = 280;
+const TIMESTAMP_TOKENS = 5;
 
 const geminiAnswer = answer.omit({ fromMs: true, toMs: true }).extend({
   firstDefect: z.string().nullable(),
@@ -21,7 +23,7 @@ const usage = z.object({
 });
 
 export function isGoogleProvider(provider: unknown): provider is GoogleVideoProvider {
-  return typeof provider === 'function' &&
+  return (typeof provider === 'function' || typeof provider === 'object') && provider !== null &&
     'chat' in provider && typeof provider.chat === 'function' &&
     'interactions' in provider && typeof provider.interactions === 'function';
 }
@@ -54,10 +56,16 @@ function clipTimes(firstDefect: string | null, lastDefect: string | null): { fro
   return { fromMs: first === null ? null : first * FRAME_MS, toMs: last === null ? null : (last + 1) * FRAME_MS };
 }
 
-function verifyTokens(raw: unknown, frames: number): void {
+function tokensPerFrame({ width, height }: FrameSize): number {
+  const columns = Math.floor(Math.sqrt(MAX_FRAME_PATCHES * width / height));
+  const rows = Math.floor(Math.sqrt(MAX_FRAME_PATCHES * height / width));
+  return columns * rows + TIMESTAMP_TOKENS;
+}
+
+function verifyTokens(raw: unknown, frames: number, size: FrameSize): void {
   const details = usage.safeParse(raw).data?.promptTokensDetails ?? [];
   const tokens = details.filter(({ modality }) => modality === 'VIDEO').reduce((sum, { tokenCount }) => sum + tokenCount, 0);
-  if (tokens % frames !== 0 || tokens < frames * MIN_TOKENS_PER_FRAME) throw outputInvalid('did not report reading every frame, so its verdict was not used');
+  if (tokens < frames * tokensPerFrame(size)) throw outputInvalid('did not report reading every frame, so its verdict was not used');
 }
 
 export async function reviewWithGemini(candidate: VideoWindow, { reference, duration, native }: GeminiReview, signal?: AbortSignal): Promise<VideoVerdict> {
@@ -85,7 +93,7 @@ export async function reviewWithGemini(candidate: VideoWindow, { reference, dura
     }), signal);
     if (reply.finishReason === 'content-filter') throw refused();
     if (reply.finishReason !== 'stop') throw outputInvalid('stopped before finishing');
-    verifyTokens(reply.usage.raw, frames);
+    verifyTokens(reply.usage.raw, frames, video);
     const { firstDefect, lastDefect, ...said } = reply.output;
     return verdict({ ...said, ...clipTimes(firstDefect, lastDefect) }, duration);
   } catch (error) {

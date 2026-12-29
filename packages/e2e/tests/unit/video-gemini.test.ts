@@ -7,10 +7,10 @@ import type { VideoAssertionOptions } from '../../src/experimental/video-review.
 
 vi.mock('../../src/expect/video-media.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../../src/expect/video-media.ts')>(),
-  preparePair: vi.fn(async () => ({ bytes: Buffer.from('silent video'), width: 1600, height: 480 })),
+  preparePair: vi.fn(),
 }));
 
-beforeEach(() => { vi.clearAllMocks(); });
+beforeEach(() => { vi.mocked(preparePair).mockReset().mockResolvedValue({ bytes: Buffer.from('silent video'), width: 1600, height: 480 }); });
 
 const side = { videos: [], start: 0 };
 const duration = 3200;
@@ -19,12 +19,13 @@ const model = 'gemini-4-neon';
 const defect = { outcome: 'defect', firstDefect: '01:05', lastDefect: '01:06', evidence: 'The right panel vanishes.' };
 const video = (tokenCount: number) => ({ promptTokenCount: tokenCount + 200, promptTokensDetails: [{ modality: 'TEXT', tokenCount: 200 }, { modality: 'VIDEO', tokenCount }] });
 
-function fixture({ answer = defect, finishReason = 'STOP', usageMetadata = video(frames * 253), status = 200, onReview, ...native }: {
+function fixture({ answer = defect, finishReason = 'STOP', usageMetadata = video(frames * 275), status = 200, onReview, copyProvider = false, ...native }: {
   answer?: unknown;
   finishReason?: string;
   usageMetadata?: unknown;
   status?: number;
   onReview?: () => void;
+  copyProvider?: boolean;
 } & Partial<Pick<VideoAssertionOptions['native'], 'model' | 'prompt'>> = {}) {
   const requests: { path: string; body: any }[] = [];
   const provider = createGoogle({
@@ -38,7 +39,7 @@ function fixture({ answer = defect, finishReason = 'STOP', usageMetadata = video
     },
   });
   const review = (signal?: AbortSignal) => reviewVideo(side, {
-    reference: side, duration, native: { provider, model, prompt: 'Watch the panel', allowUnredactedUpload: true, ...native },
+    reference: side, duration, native: { provider: copyProvider ? { ...provider } : provider, model, prompt: 'Watch the panel', allowUnredactedUpload: true, ...native },
   }, signal);
   return { review, requests };
 }
@@ -61,6 +62,14 @@ it.each(['ok', 'uncertain'] as const)('returns %s without a time', async outcome
   await expect(review()).resolves.toEqual({ outcome, evidence: 'Same motion.' });
 });
 
+it.each([
+  [2560, 720, 253], [1280, 720, 269], [780, 844, 277], [2560, 300, 245],
+])('needs the tokens Gemini reports for every %i x %i frame', async (width, height, perFrame) => {
+  vi.mocked(preparePair).mockResolvedValue({ bytes: Buffer.from('silent video'), width, height });
+  await expect(fixture({ usageMetadata: video(frames * perFrame) }).review()).resolves.toMatchObject({ outcome: 'defect' });
+  await expect(fixture({ usageMetadata: video(frames * perFrame - 1) }).review()).rejects.toMatchObject({ code: 'MODEL_OUTPUT_INVALID' });
+});
+
 it('accepts a defect in the last frame', async () => {
   const { review } = fixture({ answer: { ...defect, firstDefect: '01:19', lastDefect: '01:19' } });
   await expect(review()).resolves.toMatchObject({ fromMs: 3160, toMs: 3200 });
@@ -78,9 +87,7 @@ it.each([
 });
 
 it.each([
-  ['one frame too few', video((frames - 1) * 253)],
-  ['every second frame', video(frames / 2 * 277)],
-  ['low resolution frames', video(frames * 70)],
+  ['one frame too few', video((frames - 1) * 275)],
   ['no video tokens', { promptTokenCount: 90_000, promptTokensDetails: [{ modality: 'TEXT', tokenCount: 90_000 }] }],
   ['no token details', { promptTokenCount: 90_000 }],
 ])('refuses a verdict when the reported usage has %s', async (_, usageMetadata) => {
@@ -125,4 +132,10 @@ it('hides a known key in the prompt and in the evidence', async () => {
   const { review, requests } = fixture({ prompt: `Watch ${key}`, answer: { ...defect, evidence: `Shows ${key}` } });
   await expect(review()).resolves.toMatchObject({ evidence: 'Shows <secret:video>' });
   expect(JSON.stringify(requests)).not.toContain(key);
+});
+
+it('accepts a copy of the provider that cannot be called', async () => {
+  const { requests, ...rest } = fixture({ copyProvider: true });
+  await expect(rest.review()).resolves.toMatchObject({ outcome: 'defect' });
+  expect(requests).toHaveLength(1);
 });
