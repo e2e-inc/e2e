@@ -127,8 +127,8 @@ const REACT_NATIVE_STATE_WORDS: ReadonlySet<string> = new Set(['checked', 'unche
 const REACT_NATIVE_LOOSE_STATE_WORDS: ReadonlySet<string> = new Set(['mixed', 'busy']);
 
 function reactNativeValue({ roleDescription, value }: RawNode): { readonly expanded: boolean | undefined; readonly value: string | undefined } | undefined {
-  if (roleDescription === undefined || value === undefined) return undefined;
-  const words = value.split(', ').slice(1);
+  if (value === undefined) return undefined;
+  const words = value.split(', ').slice(roleDescription === undefined ? 0 : 1);
   let expanded: boolean | undefined;
   const kept: string[] = [];
   for (let word = words[0]; word !== undefined; word = words[0]) {
@@ -426,7 +426,7 @@ export function projectSnapshot(
     const onKeyboard = parentOnKeyboard || source.onKeyboard;
     const rect = rectOf(source);
     const android = isAndroidClass(source.role);
-    const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source);
+    const spelled = android || (kind !== 'other' && kind !== 'button') ? undefined : reactNativeValue(source);
     const nativeRole = isMenuTrigger(source, parent) ? 'group' : roleOf(kind, android, source.subrole, containerKind(parent));
     const role = editableRole(describedRole(source, echoedTexts.has(position)) ?? nativeRole, source.editable);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));

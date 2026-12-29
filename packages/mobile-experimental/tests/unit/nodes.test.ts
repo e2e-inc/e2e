@@ -312,6 +312,20 @@ describe('snapshot projection', () => {
     expect(disabled).toEqual(['link Order 42', 'group Profile', 'link Profile', 'text Terms']);
   });
 
+  it('reads the state React Native spells alone into the value of a control that UIKit types as a button', () => {
+    const projected = project([
+      { depth: 0, role: 'Application', label: 'Benchmark' },
+      { depth: 1, role: 'Button', label: 'How do refunds work?', value: 'expanded', identifier: 'faq-1' },
+      { depth: 1, role: 'Button', label: 'Plans', value: 'collapsed, 3 plans' },
+      { depth: 1, role: 'Button', label: 'Mute', value: 'checked', checked: true },
+      { depth: 1, role: 'Button', label: 'Timer', value: 'expanded view' },
+      { depth: 1, role: 'StaticText', label: 'State', value: 'expanded' },
+    ]);
+    const nodes = projected.index.slice(1).map((entry) => entry.node);
+    expect(nodes.map((node) => node.states)).toEqual([{ expanded: true }, { expanded: false }, { checked: true }, undefined, undefined]);
+    expect(nodes.map((node) => node.value)).toEqual([undefined, '3 plans', undefined, 'expanded view', 'expanded']);
+  });
+
   it('reads the role and state React Native spells into an iOS accessibility value, and reports the rest as the value', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Benchmark' },
