@@ -72,7 +72,8 @@ async function stop(pid: number, started: string): Promise<void> {
     const deadline = Date.now() + TERMINATE_GRACE_MS;
     while (owned(now) && Date.now() < deadline) {
       await delay(TERMINATE_POLL_MS);
-      now = startedAt(pid);
+      const next = startedAt(pid);
+      if (next.state !== 'unknown') now = next;
     }
   }
   if (owned(now) || (process.platform !== 'win32' && now.state === 'gone')) killGroup(pid);
