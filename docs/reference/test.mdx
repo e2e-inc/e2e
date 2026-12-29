@@ -852,10 +852,12 @@ test('exports May', { lock: 'exports' }, async ({ request }) => {
 - Names are case-sensitive. `test`, `test.setup`, `describe`, and
   `describe.configure` add names. Duplicate names count once. An empty list adds
   nothing and keeps inherited names.
-- Locks cover the whole scheduled batch, usually a file. The runner holds every
-  lock declared by tests in the batch through hooks and retries, then releases
-  them when the batch finishes or its worker exits. Releasing a lock does not
-  undo changes to the resource.
+- Locks cover the whole scheduled batch, usually a file. The runner holds the
+  batch's locks through hooks and retries, then releases them when the batch
+  finishes or its worker exits. A worker fixture can tear down later, outside
+  the lock. Releasing a lock does not undo changes to the resource.
+- Locks do not guarantee run order. The runner can start a later batch while an
+  earlier batch waits for a lock.
 - `{ lock: '-exclusive-' }` blocks all other batches from running at the same
   time, even those without a lock.
 - Locks coordinate workers within one run only. Separate runs and CI shards do

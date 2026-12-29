@@ -267,7 +267,7 @@ const owner = crypto.randomUUID();
 const { locks } = services;
 
 try {
-  await expect.poll(() => locks.tryAcquire('exports', owner)).toBe(true);
+  await expect.poll(() => locks.tryAcquire('exports', owner), { timeout: 0 }).toBe(true);
   expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
   const latest = await request.get('/api/exports/latest');
   expect(await latest.json()).toMatchObject({ month: 'May' });
@@ -276,10 +276,10 @@ try {
 }
 ```
 
-Tests with different lock names can run at the same time. Waiting uses a worker
-and counts toward the test timeout. If a worker crashes before `finally` runs,
-the lock stays held for the rest of the run. Separate runs and CI shards don't
-share locks.
+Tests with different lock names can run at the same time. A test uses a worker
+while waiting. With `timeout: 0`, `expect.poll` waits up to the test deadline.
+If a worker crashes or a timed-out test never reaches `finally`, the lock can
+stay held for the rest of the run. Separate runs and CI shards do not share locks.
 
 ## Start a service for some targets
 
