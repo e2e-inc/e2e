@@ -205,8 +205,8 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
       frame.style.cssText = 'zoom:1.5;width:400px;height:300px;border:0';
       frame.srcdoc = html;
       return null;
-    }, `<body style="margin:0"><button style="position:absolute;left:60px;top:60px;width:80px;height:30px" ${press('Go')}>Go</button>`
-      + `<div class="cover" hidden style="position:absolute;left:80px;top:60px;width:40px;height:30px" ${press('covered')}></div>`
+    }, `<body style="margin:0"><button style="position:absolute;left:5px;top:5px;width:80px;height:30px" ${press('Go')}>Go</button>`
+      + `<div class="cover" hidden style="position:absolute;left:35px;top:5px;width:20px;height:30px" ${press('covered')}></div>`
       + `<iframe srcdoc="${nested.replaceAll('"', '&quot;')}" style="position:absolute;left:60px;top:120px;width:200px;height:100px;border:0"></iframe>`
       + `<div class="cover" hidden style="position:absolute;left:100px;top:140px;width:40px;height:30px" ${press('covered')}></div>`);
     const zoomed = screen.frameLocator('iframe');
