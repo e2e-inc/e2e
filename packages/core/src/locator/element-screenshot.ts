@@ -16,7 +16,6 @@ export async function captureMatch(
   label: string | undefined,
 ): Promise<string> {
   const deadline = engine.deadline();
-  const triggers = engine.reads(deadline);
   const scrolls = engine.session.actions.has('scrollIntoView');
   if (scrolls) await engine.performUntil(expression, { kind: 'scrollIntoView' }, deadline);
   const shown = describeExpression(expression);
@@ -32,9 +31,9 @@ export async function captureMatch(
     deadline,
     signal: engine.signal,
     negated: false,
-    reads: engine.reads(deadline),
+    reads: engine.reads(deadline, 'capture'),
     evaluate: async (reads) => {
-      await engine.checkOverlays(triggers);
+      await engine.checkOverlays(reads);
       if (deadline.expired()) return false;
       let file: string | undefined;
       try {

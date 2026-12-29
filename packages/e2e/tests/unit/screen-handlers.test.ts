@@ -218,10 +218,18 @@ describe('screen.addHandler', () => {
     expect(taps).toEqual(['consent']);
   });
 
-  it.each([1_000, 10_000])('reports the missing target when a slow trigger lookup straddles the action deadline with a %i ms attempt', async (attemptMs) => {
+  it.each([
+    ['tap', 1_000],
+    ['tap', 10_000],
+    ['missing frame', 1_000],
+    ['screenshot', 1_000],
+  ] as const)('reports the missing target on %s when a slow trigger lookup reaches the deadline with a %i ms attempt', async (action, attemptMs) => {
     const { screen } = await screenOver({
       locate: (expression, operation) => {
-        if (!resolveExpression(expression, [consent]).length) return [];
+        if (!resolveExpression(expression, [consent]).length) {
+          if (action === 'missing frame') throw new EngineError('FRAME_NOT_FOUND', 'checkout frame missing', { retryable: true });
+          return [];
+        }
         return withTimeout(
           sleep(300).then(() => []),
           operation.timeoutMs,
@@ -229,12 +237,15 @@ describe('screen.addHandler', () => {
         );
       },
       observe: () => snapshot([]),
+      actions: ['tap'],
       perform: () => { throw new Error('No button to tap'); },
+      screenshot: () => { throw new Error('No target to capture'); },
       timeoutMs: 1_000,
       attemptMs,
     });
     screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
-    await expect(screen.getByRole('button', 'Submit').tap()).rejects.toMatchObject({
+    const order = screen.getByRole('button', 'Submit');
+    await expect(action === 'screenshot' ? order.screenshot() : order.tap()).rejects.toMatchObject({
       code: 'LOCATOR_NOT_FOUND', message: expect.stringContaining('Submit'),
     });
   });
@@ -265,13 +276,36 @@ describe('screen.addHandler', () => {
     });
   });
 
-  it('does not pass a final assertion sample while another step is dismissing an overlay', async () => {
+  it('rejects a final assertion match supplied by a new overlay without starting a late callback', async () => {
+    let nodes: SemanticNode[] = [];
+    let handled = false;
+    const { screen } = await screenOver({
+      locate: (expression) => {
+        const matches = resolveExpression(expression, nodes);
+        if (resolveExpression(expression, [submit]).length) nodes = [consent, submit];
+        return matches;
+      },
+      observe: () => snapshot(nodes),
+      timeoutMs: 1_000,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), () => { handled = true; });
+    await expect(expectFixture(screen.getByRole('button', 'Submit')).toBeVisible({ timeout: 10 }))
+      .rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('Accept') });
+    expect(handled).toBe(false);
+  });
+
+  it.each(['trigger lookup', 'dismissal'] as const)('checks the final assertion sample during a concurrent %s', async (phase) => {
     const sampled = gate();
     const release = gate();
     let nodes: SemanticNode[] = [];
+    let holdLookup = false;
     const { screen } = await screenOver({
-      locate: (expression) => {
+      locate: async (expression) => {
         if (resolveExpression(expression, [submit]).length > 0) sampled.open();
+        else if (holdLookup) {
+          holdLookup = false;
+          await release.promise;
+        }
         return resolveExpression(expression, nodes);
       },
       observe: () => snapshot(nodes),
@@ -284,10 +318,14 @@ describe('screen.addHandler', () => {
     const order = screen.getByRole('button', 'Submit');
     const short = expectFixture(order).toBeVisible({ timeout: 10 });
     await Promise.race([sampled.promise, short]);
-    nodes = [consent, submit];
+    holdLookup = phase === 'trigger lookup';
+    nodes = holdLookup ? [submit] : [consent, submit];
     const other = expectFixture(order).toBeVisible();
     try {
-      await expect(short).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      const [result] = await Promise.allSettled([short]);
+      expect(result).toMatchObject(phase === 'trigger lookup'
+        ? { status: 'fulfilled' }
+        : { status: 'rejected', reason: { code: 'ACTION_FAILED' } });
     } finally {
       release.open();
       await other;

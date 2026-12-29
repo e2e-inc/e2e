@@ -96,7 +96,7 @@ interface Resolved {
 class OverlayReads extends ReadWindow {
   readonly triggers: ReadWindow;
 
-  constructor(deadline: Deadline, cap: Deadline) {
+  constructor(deadline: Deadline, cap: Deadline, readonly onResolve: boolean) {
     super(deadline, cap);
     this.triggers = new ReadWindow(deadline, cap);
   }
@@ -198,15 +198,15 @@ export class LocatorEngine {
     return hint;
   }
 
-  reads(deadline: Deadline, mode?: 'handleOverlays'): ReadWindow {
+  reads(deadline: Deadline, mode?: 'handleOverlays' | 'capture'): ReadWindow {
     const cap = this.options.budget.deadline;
-    return mode === 'handleOverlays' && this.overlays && !this.overlays.empty
-      ? new OverlayReads(deadline, cap)
+    return mode && this.overlays && !this.overlays.empty
+      ? new OverlayReads(deadline, cap, mode === 'handleOverlays')
       : new ReadWindow(deadline, cap);
   }
 
   checkOverlays(reads: ReadWindow, signal: AbortSignal = this.signal): Promise<void> | undefined {
-    return this.overlays?.check(reads, signal);
+    return this.overlays?.check(reads instanceof OverlayReads ? reads.triggers : reads, signal);
   }
 
   deadline(timeoutMs?: number): StepDeadline {
@@ -280,14 +280,17 @@ export class LocatorEngine {
     let retried: unknown;
     const startedMs = Date.now();
     for (;;) {
-      if (reads instanceof OverlayReads) await this.checkOverlays(reads.triggers, signal);
+      let resolving = false;
       try {
+        if (reads instanceof OverlayReads && reads.onResolve) await this.checkOverlays(reads, signal);
+        resolving = true;
         return await reads.read((timeoutMs) => {
           const operation = { ...this.readOperation(timeoutMs), signal };
           return this.session.locateNodes(expression, diagnostic ? diagnosticCall(operation) : operation);
         });
       } catch (cause) {
         if (retried !== undefined && reads.cutOff(cause)) throw translateLocatorError(retried, expression, true);
+        if (!resolving) throw cause;
         const engineError = asEngineError(cause);
         if (engineError?.retryable === true) {
           if (missingFrame === 'empty' && engineError.code === 'FRAME_NOT_FOUND') return [];

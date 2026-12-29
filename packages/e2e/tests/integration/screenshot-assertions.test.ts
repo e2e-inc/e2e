@@ -1,13 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { decodeSync, encodeSync } from '@swc/anyfiles-image';
-import { aroundEach, describe, expect, it } from 'vitest';
+import { aroundEach, describe, expect, it, vi } from 'vitest';
 import { resolveExpression, type EngineObserveOptions, type ObservationPixels, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/index.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, FAKE_APP_URL, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { runExisting, runProject, type RunOutcome } from '../helpers/run-project.ts';
+import { createProject, runExisting, runProject, type RunOutcome } from '../helpers/run-project.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 
 type Rgb = readonly [number, number, number];
@@ -1152,6 +1152,40 @@ test('negated', async ({ screen }) => {
     },
     30_000,
   );
+
+  it('keeps the screenshot diff when the next overlay lookup runs out of time', async () => {
+    let captured = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (_expression, call) => {
+        vi.setSystemTime(Date.now() + (captured ? call.timeoutMs : 500));
+        if (captured) throw engineFailure('OPERATION_TIMEOUT', 'overlay lookup timed out');
+        return [];
+      },
+      pixels: () => {
+        captured = true;
+        return { pixels: screenPng(WHITE, RED) };
+      },
+    });
+    const project = createProject({ 'tests/home.e2e.ts': `import { test, expect } from 'e2e';
+
+test('home', async ({ screen }) => {
+  await screen.navigate('/');
+  screen.addHandler(screen.getByRole('button', 'Accept'), button => button.tap());
+  await expect(screen).toHaveScreenshot('home', { timeout: 1_000 });
+});
+` });
+    try {
+      const directory = path.join(project.dir, 'tests', 'home.e2e.ts-snapshots');
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, `home${SUFFIX}.png`), screenPng(WHITE, BLUE).data);
+      const attempt = attemptOf(await runExisting(project, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) }), 'home');
+      expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining(`${BUTTON.width * BUTTON.height} pixels`) });
+      expect(attempt.artifacts.map((artifact) => path.posix.basename(artifact.path ?? ''))).toContain('home-diff.png');
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
 
   it.each(['screen', 'locator'])('dismisses the overlay before saving a %s screenshot', async (subject) => {
     const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
