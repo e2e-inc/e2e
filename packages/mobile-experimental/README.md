@@ -131,8 +131,10 @@ its content, so find it by test ID or text there.
 
 ### Android app launch
 
-Unlock the Android device before opening an app or deep link. The engine
-reports a locked screen before launching or restarting the app.
+Before it opens an app or deep link on Android, the engine turns on a display
+that is off and leaves a lock screen that takes only a swipe. It never enters a
+PIN, pattern, or password: unlock that device first. The engine reports its
+locked screen before launching or restarting the app.
 
 An emulator that the engine boots leaves its lock screen by itself, unless the
 lock has a PIN, pattern, or password.

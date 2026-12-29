@@ -150,9 +150,8 @@ impl AndroidSession {
         command.extend(params.arguments.iter().map(String::as_str));
         // The app's own arguments may name another link, and the last one counts. Those that end the options end them before this.
         command.extend(link.iter().flatten());
-        if !self.is_tv() && self.lock_state(call)?.locked {
-            return Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: the Android screen is locked", call.label()))
-                .with_hint("unlock the device before opening the app"));
+        if !self.is_tv() {
+            self.leave_lock_screen(call)?;
         }
         let ended = bundle_id.filter(|_| params.relaunch);
         if let Some(package) = ended {
@@ -733,6 +732,26 @@ impl AndroidSession {
             self.wake(call)?;
         }
         Ok(state.awake && !state.locked)
+    }
+
+    /// Makes way for an app, which Android opens neither over a lock screen nor on a display that is off. A lock screen that
+    /// asks for nothing is left as a swipe leaves it, the one a phone comes up with after its system started again. One that
+    /// asks for a PIN, a pattern, or a password is its owner's to open.
+    fn leave_lock_screen(&mut self, call: &Call) -> Outcome<()> {
+        let state = self.lock_state(call)?;
+        let locked = || {
+            DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: the Android screen is locked", call.label()))
+                .with_hint("unlock the device before opening the app")
+        };
+        if state.locked && state.credential {
+            return Err(locked());
+        }
+        if state.awake && !state.locked {
+            return Ok(());
+        }
+        self.wake(call)?;
+        let left = call.until(SHOWS, POLL, || Ok(self.dismiss_lock(call)?.then_some(())))?;
+        left.ok_or_else(locked)
     }
 
     pub(super) fn unlock_screen(&mut self, call: &Call) -> Outcome<()> {
