@@ -477,6 +477,13 @@ export class WorkerLeases {
     return this.cdpTarget(lease, signal);
   }
 
+  replacesPrepared(cause: unknown): boolean {
+    const current = this.current;
+    if (current === undefined || current.owned) return false;
+    this.log(`${this.provider.name}: could not connect to browser ${current.lease.id}: ${message(cause)}; leasing a replacement`);
+    return true;
+  }
+
   async cdpTarget(lease: BrowserLease, signal: AbortSignal, endpoint = lease.cdpEndpoint, log = this.log, attemptId?: string): Promise<CdpTarget> {
     const headers = await this.provider.cdpHeaders?.(lease, this.request(signal, attemptId, log));
     return { endpoint, ...(headers === undefined ? {} : { headers }) };

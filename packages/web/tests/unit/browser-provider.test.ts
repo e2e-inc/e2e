@@ -546,6 +546,31 @@ describe('worker scope', () => {
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-2', 'lease-3', 'lease-0', 'lease-1']);
   });
 
+  it('leases a replacement once when a restarted worker cannot reach the browser prepare leased, and releases only the replacement', async () => {
+    const cloud = provider();
+    vi.mocked(connectChromium).mockImplementation(async ({ endpoint }) => {
+      if (endpoint !== 'wss://1.example') throw new Error('connect ECONNREFUSED');
+      return fakeBrowser(`context-${endpoint}`).browser;
+    });
+    const preparation = await prepared(cloud.impl, 1);
+    const lines: string[] = [];
+    const worker = await started(preparation, 0, (line) => lines.push(line));
+    expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://1.example']);
+    expect(lines).toContain('toy-cloud: could not connect to browser lease-0: connect ECONNREFUSED; leasing a replacement');
+    await (await opened(worker)).dispose(cleanup());
+    await worker.dispose(cleanup());
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1']);
+
+    vi.mocked(connectChromium).mockClear();
+    vi.mocked(connectChromium).mockRejectedValue(new Error('connect ECONNREFUSED'));
+    await expect(started(preparation)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('connect ECONNREFUSED') });
+    expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://2.example']);
+    expect(cloud.acquired).toHaveLength(3);
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1', 'lease-2']);
+    await preparation.result.dispose!(cleanup());
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1', 'lease-2', 'lease-0']);
+  });
+
   it('opens a second context on the worker\'s browser: no lease, attach, or release of its own, and the browser outlives it', async () => {
     const cloud = provider();
     const browsers: ReturnType<typeof fakeBrowser>[] = [];
