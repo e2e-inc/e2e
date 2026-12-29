@@ -87,7 +87,10 @@ describe('screen.addHandler', () => {
     const order = screen.getByRole('button', 'Submit');
     const short = expectFixture(order).toBeVisible({ timeout: 100 });
     await Promise.race([entered.promise, short]);
-    await Promise.all([expect(short).rejects.toMatchObject({ code: 'ACTION_FAILED' }), order.tap()]);
+    await Promise.all([
+      expect(short).rejects.toMatchObject({ code: 'ACTION_FAILED' }),
+      expect(order.tap()).resolves.toBeUndefined(),
+    ]);
     await expectFixture(screen.getByRole('button', 'Accept')).toBeHidden();
     expect(handled).toBe(1);
   });
@@ -170,7 +173,7 @@ describe('screen.addHandler', () => {
     try {
       await Promise.all([
         expect(short).rejects.toMatchObject({ code: cancelled ? 'ASSERTION_FAILED' : 'ACTION_FAILED' }),
-        order.tap({ timeout: 1_000 }),
+        expect(order.tap({ timeout: 1_000 })).resolves.toBeUndefined(),
       ]);
     } finally {
       resume.open();
