@@ -2,7 +2,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { once } from 'node:events';
 
-export interface Relay {
+interface Relay {
   cut(ms: number): number;
   close(): void;
 }
@@ -48,7 +48,7 @@ export async function relay(port: number, target: number): Promise<Relay> {
   };
 }
 
-export interface SlowProxy {
+interface SlowProxy {
   requests(): number;
   close(): void;
 }
