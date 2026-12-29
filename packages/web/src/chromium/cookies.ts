@@ -87,9 +87,13 @@ export async function clearCookies(root: Session, page: Session | undefined, bro
   ));
   if (selected.length === 0) return;
   if (page !== undefined) {
-    await Promise.all(selected.map(({ name, domain, path, partitionKey }) =>
-      page.send('Network.deleteCookies', { name, domain, path, ...(partitionKey === undefined ? {} : { partitionKey }) })));
-    return;
+    try {
+      await Promise.all(selected.map(({ name, domain, path, partitionKey }) =>
+        page.send('Network.deleteCookies', { name, domain, path, ...(partitionKey === undefined ? {} : { partitionKey }) })));
+      return;
+    } catch (cause) {
+      if (!page.isDetached()) throw cause;
+    }
   }
   await root.send('Storage.setCookies', {
     ...context,
