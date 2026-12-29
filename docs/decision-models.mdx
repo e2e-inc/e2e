@@ -114,7 +114,8 @@ newest screen: `tap`, `type`, `typeSecret`, `submit`, `select`, `check`,
 Hover, right-click, drag, and scroll-to also reach labeled nodes that are
 not controls, such as a card that opens a menu on hover, and a drag can drop
 onto any of them. `tap` also reaches text fields, to open a date picker or a
-suggestion list. While an on-screen
+suggestion list. `upload` also reaches buttons and links, for an upload
+button that opens a file chooser. While an on-screen
 keyboard shows on an engine that can dismiss it, such as the mobile engine,
 the executor also offers `dismiss_keyboard`, even when the keyboard is
 missing from the tree. If an agent or replayed dismissal may have moved
@@ -137,7 +138,8 @@ decision model picks again.
 The full stop that ends an instruction isn't typed, so
 `Add a todo named Buy coffee.` types `Buy coffee`. To type a value that
 ends with one, quote it, as in `Type "Done." into the note field`, put it
-after a colon, or pass it in `params`.
+after a colon and a space, as in `Type exactly: Done.`, or pass it in
+`params`. A full-width colon (`：`) needs no space.
 
 For `upload`, the text model lists the project-relative paths the goal or
 params name, and the runner authorizes each one. Model output never becomes
@@ -178,7 +180,7 @@ set a threshold.
 
 ## Vision
 
-`vision: true` adds a masked screenshot to every observation. Assertions and
+`vision: true` adds a screenshot to every observation. Assertions and
 completion checks see it, so the model can judge drawn content the tree
 doesn't show. The operation and target questions read the tree only.
 `agent.assert(..., { vision: true })` and `vision: 'only'` work too.

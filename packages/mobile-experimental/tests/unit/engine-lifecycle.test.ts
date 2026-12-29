@@ -120,17 +120,17 @@ describe('lifecycle', () => {
     expect(h.fake.lastArgs('openApp')).toEqual(start(SETTINGS_ID));
   });
 
-  it('screen.navigate() starts the pinned app fresh before its first link, then delivers links to it as it runs', async () => {
+  it('screen.navigate() starts the pinned app fresh with its first link, then delivers links to it as it runs', async () => {
     const h = harness();
     await h.start();
     const handle = await h.open();
     const navigate = (url: string, options?: object) =>
       handle.navigate!({ url, ...(options === undefined ? {} : { options }) }, { ...operation(), origin: 'test' });
     await navigate('myapp://orders/42');
-    expect(h.fake.of('openApp')).toEqual([start(SETTINGS_ID), forward(SETTINGS_ID, { url: 'myapp://orders/42' })]);
+    expect(h.fake.of('openApp')).toEqual([{ ...start(SETTINGS_ID), url: 'myapp://orders/42' }]);
     expect(h.fake.methods()).not.toContain('snapshot');
     await navigate('https://example.com/verify');
-    expect(h.fake.of('openApp')).toHaveLength(3);
+    expect(h.fake.of('openApp').slice(1)).toEqual([forward(SETTINGS_ID, { url: 'https://example.com/verify' })]);
     for (const refused of ['file:///etc/passwd', 'intent://scan#Intent;end', 'content://contacts/people/1', 'javascript:alert(1)']) {
       await expect(navigate(refused)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     }
@@ -782,6 +782,49 @@ describe('lifecycle', () => {
     } finally {
       clearTimeout(retryTimer);
     }
+  });
+
+  it('app.open() fails when the iOS app left the front as it started, and starts it again on the next open', async () => {
+    vi.useFakeTimers();
+    const h = harness({ launchArguments: ['-Mode', 'audit'] });
+    let front: { bundleId: string } | null = null;
+    let readMs = 1_000;
+    h.fake.respond('snapshot', () => {
+      vi.setSystemTime(Date.now() + readMs);
+      return { ...SETTINGS_SNAPSHOT, appName: ' ', appBundleId: 'com.apple.springboard' };
+    });
+    const pastTimeout: number[] = [];
+    let endsAt = Infinity;
+    h.fake.respond('foregroundApp', (_args, call) => {
+      pastTimeout.push(Math.max(0, Date.now() + call.timeoutMs - endsAt));
+      return front;
+    });
+    await h.start();
+    await h.open();
+    endsAt = Date.now() + 10_000;
+    const rejected = expect(h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+      message: expect.stringContaining('the home screen is in front now'),
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await rejected;
+    expect(pastTimeout[0], 'the slow screen read uses up the same timeout').toBe(0);
+    readMs = 0;
+
+    const calls = h.fake.calls.length;
+    const options = { launchArguments: ['-Mode', 'demo'] };
+    await expect(h.handle.openApp!(options, operation()), 'the app may be in the background, where it ignores them').rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: expect.stringContaining('may still be running; pass { restart: true }'),
+    });
+    expect(h.fake.calls.slice(calls).map((call) => call.method)).not.toContain('openApp');
+
+    const reopened = h.handle.openApp!(undefined, operation());
+    await vi.advanceTimersByTimeAsync(500);
+    front = { bundleId: SETTINGS_ID };
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(reopened, 'a system alert covers the app that still runs').resolves.toBeUndefined();
+    expect(h.fake.lastArgs('openApp')).toMatchObject({ arguments: ['-Mode', 'audit'] });
   });
 
   it('app.open() caps transient startup retries at 10 s instead of burning a 60 s test timeout', async () => {

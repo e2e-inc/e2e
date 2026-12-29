@@ -180,9 +180,11 @@ In a Next.js or Vite app, the web target starts the app. See
 The two model questions read the network: the provider list from
 `raw.githubusercontent.com`, so a provider added since your release is
 offered, and the model list from `ai-gateway.vercel.sh` or `openrouter.ai`.
-Offline or behind a firewall, the wizard offers the providers it ships and
-writes the default model. `--gateway` skips the first read, `--model` the
-second, and `--yes` both.
+When the provider list names an observability reporter, the wizard asks
+about it after the model and adds the one you pick to
+[`reporters`](/reference/config#reporters). Offline or behind a firewall,
+the wizard offers the providers it ships and writes the default model.
+`--model` skips the second read, and `--yes` both.
 
 After you confirm the file changes, the wizard asks whether to install the
 selected dependencies. The installer follows the project's `packageManager`
@@ -863,7 +865,7 @@ Test files, directories, or globs relative to the project root:
 | `--cache-dir <dir>` | The replay cache directory for this run, over [`E2E_CACHE_DIR`](/reference/environment#replay-cache) and [`cache.dir`](/reference/config#cache). Default: `E2E_CACHE_DIR`, then `cache.dir`, then `.e2e/cache`. Resolved from the project root; `~` or a leading `~/` is the home directory. The cache mode stays as configured. With a custom `cache.store` it is `INVALID_CONFIG`. |
 | `--timings <file>` | The [timings history](/ci#cache-the-timings-history) to update when the run ends, over `<output>/timings.json`. With more than one worker, files with no recorded time start first, then the rest longest first. Resolved from the project root. A missing or invalid file is no history, never an error. |
 | `--debug` | Phase timings and an agent step table on stderr after the run; see [Debug output](#debug-output). |
-| `--ai-trace` | Records every model call to `<output>/ai-trace.json`; see [Output](#output). |
+| `--ai-trace` | Records every model call, except a test filter's or a [`toPassVideoReview`](/reference/expect#video-assertions-experimental) review's, to `<output>/ai-trace.json`; see [Output](#output). |
 | `--trace [mode]` | Which tests keep a trace page (`<output>/results/<test>/trace.md`): `off`, `on`, `retain-on-failure`, `on-first-retry`, or `on-all-retries`. Default: the config. `--trace off` writes none for a test without its own `trace`. See [trace](/reference/config#trace). |
 | `--video [mode]` | Which attempts record a video (WebM on a browser engine, MP4 on a device engine), with the modes of `--trace`. Default: the config. Only targets whose engine can record get one; the run prints one notice for each other target. See [video](/reference/config#video). |
 
@@ -989,9 +991,9 @@ File arguments and `--selection` narrow the files and lines before e2e checks
 `--tag`, `--exclude-tag`, `--grep`, `--grep-invert`, `--last-failed`,
 the platform and capability rules, then `--shard`. When they leave
 nothing to run, `NO_TESTS` counts the tests each filter removed and names the
-tags and patterns. It marks each tag no test declares and names the nearest
-declared one. With `--changed-since`, the configured [test filters](/filters)
-run last.
+tags and patterns. It marks each tag no test declares and suggests a nearby
+declared tag when neither tag is masked. With `--changed-since`, the configured
+[test filters](/filters) run last.
 
 <a id="debug-output" />
 
@@ -1525,8 +1527,12 @@ bunx e2e list --since-last-run
 
 | Reporter | Writes |
 | --- | --- |
-| `list` | One line per pair in selection order: `file › title [target]`, with the describe path joined by ` › ` (`tests/billing.e2e.ts › checkout › pays [web]`), then each declared tag as `#tag` (`tests/billing.e2e.ts › checkout › pays [web] #smoke #billing`). A skipped test keeps its line, with `(skipped: <reason>)` appended, and a test that a test filter left out ends with `(left out by <filter>: <reason>)`. Setup tests are listed like any other. |
-| `json` | `{ "pairs": [...] }` to stdout. Each pair carries `id`, `file`, `title`, `titlePath`, `kind` (`test` or `setup`), `tags` (the tags the test declares, `[]` when none), `source` when the declaration is known, `session` when the test consumes one, `sessions`, `serialId` when the test is in a serial group, `target`, `agent`, `disposition` (`run`, `skip`, or `filtered` when a test filter left it out), `reason` when skipped or left out, and `filter`, the test filter's name, when one left it out. |
+| `list` | One line per pair in selection order: `file › title [target]`, with the describe path joined by ` › ` (`tests/billing.e2e.ts › checkout › pays [web]`), then each tag as `#tag` (`tests/billing.e2e.ts › checkout › pays [web] #smoke #billing`). A skipped test keeps its line, with `(skipped: <reason>)` appended, and a test that a test filter left out ends with `(left out by <filter>: <reason>)`. Setup tests are listed like any other. |
+| `json` | `{ "pairs": [...] }` to stdout. Each pair carries `id`, `file`, `title`, `titlePath`, `kind` (`test` or `setup`), `tags` (the display tags, `[]` when none), `source` when the declaration is known, `session` when the test consumes one, `sessions`, `serialId` when the test is in a serial group, `target`, `agent`, `disposition` (`run`, `skip`, or `filtered` when a test filter left it out), `reason` when skipped or left out, and `filter`, the test filter's name, when one left it out. |
+
+Both formats mask registered static secrets in tags. Pass the original tags to
+`--tag` and `--exclude-tag` for selection. A masked value can match a different
+test that declares it literally.
 
 Pairs a selection flag removed are not listed. [`list` from `e2e/runner`](/reference/runner)
 runs the same selection in process and also returns the removed pairs.
@@ -1567,7 +1573,7 @@ bunx e2e doctor --target web --headed
 | --- | --- |
 | `--config <path>` | As for [`run`](#flags). |
 | `--target <ids>` | Checks only these targets. As for [`run`](#flags). |
-| `--headed` | Checks for what a headed run needs, such as the full Chromium build. Firefox and WebKit are headless only. |
+| `--headed` | Checks for what a headed run needs, such as the full Chromium build and, on Linux, a display server. Firefox and WebKit are headless only. |
 | `--check-model` | Calls each agent's model, and its judge when that is a different model, once with a short prompt and the agent's provider options. A reply that isn't the JSON asked for, or a refusal, still counts as an answer. |
 | `--json` | Prints the `doctor-1` report instead of one line per check. |
 
@@ -1632,11 +1638,10 @@ bunx e2e cache ls --config packages/web/e2e.config.ts
 | --- | --- |
 | `e2e cache ls` | Each recording's test, target, age, steps and filename. Hand-edited files are marked `(edited)`. |
 | `e2e cache stats` | The directory, number and size of recordings, and counts of edited, unreadable and legacy files. |
-| `e2e cache clear` | Removes recordings, including hand-edited files, hidden `.previous` and `.replacing` copies and legacy JSON entries. Leaves writer `.lock` files and `.bak` recovery backups in place. Removes the directory if empty. |
+| `e2e cache clear` | Removes recordings, including hand-edited files, and legacy JSON entries. Removes the directory if empty. |
 
 Stop cache writers before clearing. Concurrent writes can leave replayable
-recordings behind. Leftover `.lock` and `.bak` files can contain full
-recordings. Recover any edits before removing those files manually.
+recordings behind.
 
 | Option | Description |
 | --- | --- |

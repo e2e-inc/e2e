@@ -944,7 +944,6 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
               ...selectionRunOptions(options),
             },
             (message) => process.stderr.write(`${bounded(message)}\n`),
-            output,
           ));
         } catch (cause) {
           output.end();
@@ -991,7 +990,6 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           headed: options.headed === true,
           checkModel: options.checkModel === true,
           signal: signals.interruptSignal,
-          output,
           notice: (targetName, line) => process.stderr.write(`${bounded(`[${targetName}] ${line}`)}\n`),
         });
       } finally {

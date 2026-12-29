@@ -154,9 +154,9 @@ places, and a change to any of them is a contract change:
   session, agent judgment, agent tool), each with a valid and an invalid
   fixture. A wire change edits the producer, the schema, and both fixtures in
   one review.
-- Security invariants are the list in [`SECURITY.md`](./SECURITY.md) and
-  [`AGENTS.md`](./AGENTS.md), enforced by
-  `tests/integration/agent-policy.test.ts` and the secret-ledger unit tests.
+- Security boundaries are the list under "What e2e enforces" in
+  [`SECURITY.md`](./SECURITY.md). [`AGENTS.md`](./AGENTS.md) names the tests
+  that cover them. Redaction is best effort, not a boundary.
 
 Where the docs and the code disagree, the code wins and the docs are a bug.
 Fix the prose when you find it stale.
@@ -403,6 +403,9 @@ rerun `pnpm check:peer-ranges` before retrying the release.
 ### Release channels
 
 - `latest`: the current stable release. Install with no tag.
+- `beta`: a numbered prerelease of `main` (`<next version>-beta.<N>`) published
+  on demand by dispatching `release.yml` with `channel: beta` (requires a
+  passing `spec.yml` push run on `main` `HEAD`). Install with `@beta`.
 - `next`: release candidates cut from `main` ahead of a `latest` release.
   This is the build we ask reporters to confirm a fix against. Install with
   `@next`.

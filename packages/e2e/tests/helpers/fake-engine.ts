@@ -117,7 +117,7 @@ export interface FakeEngineBehavior {
   perform?(ref: NodeRef, action: LocatorAction, call: EngineCall, index: number): void | Promise<void>;
   observe?(call: EngineCall, index: number): void | Promise<void>;
   tree?: SemanticNode;
-  pixels?(options: EngineObserveOptions, index: number): { readonly pixels?: ObservationPixels; readonly maskedRegionCount?: number } | undefined;
+  pixels?(options: EngineObserveOptions, index: number): { readonly pixels?: ObservationPixels } | undefined;
   unaskedPixels?: boolean;
   scene?(stage: Stage): ScriptedNode[];
   actions?: readonly LocatorActionKind[];
@@ -144,6 +144,7 @@ export interface FakeEngineBehavior {
   videoLinks?: readonly string[];
   onStopVideo?(index: number): void | Promise<void>;
   onRestore?(storage: EngineStorageData): void | Promise<void>;
+  onReset?(): void | Promise<void>;
   onCapture?(): void | Promise<void>;
   info?: Readonly<Record<string, string>>;
   gadget?: boolean;
@@ -337,7 +338,6 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
           viewport: FAKE_VIEWPORT,
           ...(listed.length >= 2 && active >= 0 ? { screens: { count: listed.length, active } } : {}),
           ...(captured?.pixels === undefined ? {} : { pixels: captured.pixels }),
-          ...(captured?.maskedRegionCount === undefined ? {} : { maskedRegionCount: captured.maskedRegionCount }),
         };
       },
       actions: {
@@ -392,8 +392,13 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
                     record('back', handle, call);
                     calls.push({ kind: 'session', handle: index, method: 'back' });
                   },
+                  async closeApp(call: EngineCall) {
+                    record('closeApp', handle, call);
+                    sceneOf(handle, call)?.close();
+                  },
                   async reset(call: EngineCall) {
                     record('reset', handle, call);
+                    await behavior.onReset?.();
                     calls.push({ kind: 'session', handle: index, method: 'reset' });
                     sceneOf(handle, call)?.close();
                   },
