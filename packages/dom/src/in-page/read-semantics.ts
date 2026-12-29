@@ -2636,6 +2636,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let name = reportedName(el, accname !== null && !projection.hiddenNames && isHiddenForAria(el) ? '' : accname);
     if (projection.nameLimit !== null && name !== null) name = name.slice(0, projection.nameLimit);
     const labels = labelsOf(el);
+    const displayValues = isHtml(el) && tag === 'select' && !secure ? Array.from((el as HTMLSelectElement).selectedOptions, (option) => option.label) : undefined;
     const isDocumentRoot = projection.documentRoot && tag === 'html';
     if (isDocumentRoot) name = ownerDocOf(el).title;
 
@@ -2659,6 +2660,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       name,
       labels,
       text,
+      ...(displayValues === undefined ? {} : { displayValues }),
       value: secure || (target !== el && elMatches(target, options.secureFieldSelector)) ? null : value,
       selection,
       inputPurpose,

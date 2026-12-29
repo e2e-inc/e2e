@@ -20,6 +20,11 @@ export interface RawNodeData {
   labels: string[] | null;
   text: string | null;
   value: string | null;
+  /**
+   * The text a select shows for each selected option, which a display-value
+   * query matches in place of `value`. Absent on any other element.
+   */
+  displayValues?: string[];
   /** Text selected inside the focused field or editing host; null when unfocused, collapsed, or secure. */
   selection: string | null;
   inputPurpose: 'username' | 'password' | 'one-time-code' | 'generic-secret' | 'none';

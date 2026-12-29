@@ -31,6 +31,7 @@ const VALUES = `<!doctype html>
 <label>Second <input name="second" value="shared"></label>
 <label>Third <textarea name="third">shared</textarea></label>
 <label>Other <input name="other" value="different"></label>
+<label>Country <select name="country"><option value="US">United States</option><option value="KR" selected>South Korea</option></select></label>
 </body>
 </html>`;
 
