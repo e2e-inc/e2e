@@ -8,19 +8,26 @@ export interface VideoWindow {
   readonly start: number;
 }
 
+export interface OpenAIVideoProvider {
+  files(): unknown;
+  responses(modelId: string): ModelInstance;
+  readonly tools: { videoRead(options: { execution: 'server' }): unknown };
+}
+
+export interface GoogleVideoProvider {
+  chat(modelId: string): ModelInstance;
+  interactions(modelId: string): ModelInstance;
+}
+
 export interface VideoAssertionOptions {
   /** The recording that shows the expected behavior, from the same process. */
   readonly reference: VideoWindow;
   /** Common action length in milliseconds, from 200 to 10000 in steps of 40. */
   readonly duration: number;
   readonly native: {
-    /** The OpenAI client from `@ai-sdk/openai`, for the upload, the review and the deletion. */
-    readonly provider: {
-      files(): unknown;
-      responses(modelId: string): ModelInstance;
-      readonly tools: { videoRead(options: { execution: 'server' }): unknown };
-    };
-    /** A model that reads video, such as `gpt-6.3-astra`. */
+    /** The provider from `@ai-sdk/openai` or `@ai-sdk/google`. OpenAI stores the clip until the review ends, and Google gets it inside the request. */
+    readonly provider: OpenAIVideoProvider | GoogleVideoProvider;
+    /** A model that reads video, such as `gpt-6.3-astra` or `gemini-4-neon`. */
     readonly model: string;
     /** What the candidate must do, judged against the reference. */
     readonly prompt: string;

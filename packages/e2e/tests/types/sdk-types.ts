@@ -208,6 +208,8 @@ void (async () => {
   const review: VideoAssertionOptions = { reference, duration: 800, native: { ...native, allowUnredactedUpload: true } };
   await (expect(reference, 'playback').toPassVideoReview(review) satisfies Promise<void>);
   await expect(reference).not.toPassVideoReview(review);
+  const { google } = await import('@ai-sdk/google');
+  await expect(reference).toPassVideoReview({ ...review, native: { ...review.native, provider: google, model: 'gemini-4-neon' } });
   await expect.soft(reference).toPassVideoReview(review);
   await expect.soft(reference).not.toPassVideoReview(review);
   expect(reference).toEqual(reference);

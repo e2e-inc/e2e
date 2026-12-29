@@ -124,6 +124,12 @@ describe.skipIf(!supported)('source frames in the comparison clip', () => {
     expect(read(await preparePair(side(flash, start), side(plain, 0), 200))).toEqual({ reference: shades, candidate: 'WWWWW', times });
   });
 
+  it('gives each recorded frame its own second when the clip is slowed to one frame a second', async () => {
+    expect(read(await preparePair(side(plain, 0), side(flash, 40), 200, undefined, 1))).toEqual({
+      reference: 'WWWWW', candidate: 'WWWWB', times: [0, 1000, 2000, 3000, 4000],
+    });
+  });
+
   it('refuses a recording with missing frames instead of repeating the last one', async () => {
     const message = 'the recording has 0 from 80 to 120 ms';
     await expect(preparePair(side(plain, 0), side(gap, 0), 200)).rejects.toThrow(message);

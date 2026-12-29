@@ -170,7 +170,8 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       if (!this.actual?.videos || !options.reference?.videos) throw new TestError('INVALID_ARGUMENT', `${label} requires candidate and reference recordings.`);
       const candidate = { videos: this.actual.videos, start: this.actual.start };
       const request = { ...options, reference: { videos: options.reference.videos, start: options.reference.start }, native: { ...options.native } };
-      const { defectTime, reviewVideo } = await import('./video-review.ts');
+      const { reviewVideo } = await import('./video-review.ts');
+      const { defectTime } = await import('./video-verdict.ts');
       const review = reviewVideo(candidate, request, signal).catch((error: unknown) => {
         if (trackSignal?.aborted && error instanceof AgentError && error.code !== 'CANCELLED') context?.recordSecondaryError(error);
         throw error;

@@ -15,7 +15,7 @@ const metadata = z.object({
 
 const MAX_FRAMES = 500;
 
-const FRAME_MS = 40;
+export const FRAME_MS = 40;
 
 const TOOL_TIMEOUT_MS = 15_000;
 
@@ -120,7 +120,7 @@ async function encoderTools() {
   return { ffmpeg, ffprobe };
 }
 
-export async function preparePair(reference: VideoWindow, candidate: VideoWindow, durationMs: number, signal?: AbortSignal) {
+export async function preparePair(reference: VideoWindow, candidate: VideoWindow, durationMs: number, signal?: AbortSignal, playbackFps: 1 | 25 = 25) {
   if (!Number.isInteger(durationMs) || durationMs < 200 || durationMs > 10_000 || durationMs % FRAME_MS !== 0) {
     throw invalid('needs a duration of 200 to 10000 ms in 40 ms steps.');
   }
@@ -131,7 +131,7 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
   const right = await inspect(after, ffprobe, signal);
   if (left.width !== right.width || left.height !== right.height) throw invalid('requires equal recording dimensions.');
   const filter = [left, right].map((side, i) =>
-    `[${i}:v]trim=start_frame=${side.first}:end_frame=${side.end},settb=1/25,setpts=N,setsar=1[v${i}]`,
+    `[${i}:v]trim=start_frame=${side.first}:end_frame=${side.end},settb=1/${playbackFps},setpts=N,setsar=1[v${i}]`,
   );
   const oddHeight = left.height % 2;
   const evenHeightPadding = oddHeight === 1 ? ',format=yuv444p,pad=iw:ih+1' : '';
@@ -139,7 +139,7 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
   const bytes = await run('ffmpeg', ffmpeg, [
     '-v', 'error', '-nostdin', '-xerror', '-copyts', ...input(left.file), ...input(right.file), '-filter_complex_threads', '1',
     '-filter_complex', filter.join(';'), '-map', '[pair]', '-an', '-map_metadata', '-1', '-map_chapters', '-1', '-threads', '2',
-    '-r', '25', '-frames:v', String(durationMs / FRAME_MS), '-c:v', 'libx264', '-crf', '18', '-bf', '0', '-preset', 'superfast', '-maxrate', '24M', '-bufsize', '12M',
+    '-r', String(playbackFps), '-frames:v', String(durationMs / FRAME_MS), '-c:v', 'libx264', '-crf', '18', '-bf', '0', '-preset', 'superfast', '-maxrate', '24M', '-bufsize', '12M',
     '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1',
   ], signal);
   if ([left, right].some(side => uploadableRecording(side.videos)?.file !== side.file)) throw invalid('cannot use an altered recording.');

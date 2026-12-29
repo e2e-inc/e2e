@@ -642,8 +642,8 @@ it('does not contact a provider that cannot delete, selects another model or is 
   for (const [changes, message] of [
     [{ files: () => undeletable }, 'The provider requires file upload and deletion support.'],
     [{ responses: () => provider.responses('gpt-6.2-sol') }, 'The provider selected a different video model.'],
-    [{ files: fails }, 'Video review requires the OpenAI provider from @ai-sdk/openai.'],
-    [{ tools: {} }, 'Video review requires the OpenAI provider from @ai-sdk/openai.'],
+    [{ files: fails }, 'Video review requires the provider from @ai-sdk/openai or @ai-sdk/google.'],
+    [{ tools: {} }, 'Video review requires the provider from @ai-sdk/openai or @ai-sdk/google.'],
   ] as const) {
     const changed = { files: provider.files, responses: provider.responses, tools: provider.tools, ...changes };
     // @ts-expect-error JavaScript callers can pass another vendor's provider
