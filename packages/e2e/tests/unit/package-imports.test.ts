@@ -25,7 +25,7 @@ const SCOPES: readonly Scope[] = [
       ai: [],
       '@e2e-dev/otel': ['run/ai-trace.ts'],
       '@ai-sdk/anthropic': ['oauth/opencode-console.ts'],
-      '@ai-sdk/google': ['oauth/opencode-console.ts'],
+      '@ai-sdk/google': ['expect/video-gemini.ts', 'oauth/opencode-console.ts'],
       '@ai-sdk/openai': ['expect/video-review.ts', 'oauth/chatgpt.ts', 'oauth/copilot.ts', 'oauth/opencode-console.ts'],
       '@ai-sdk/openai-compatible': ['oauth/copilot.ts', 'oauth/opencode-console.ts'],
       '@ai-sdk/xai': ['oauth/grok.ts'],
