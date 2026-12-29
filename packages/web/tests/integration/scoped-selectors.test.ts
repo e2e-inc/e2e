@@ -141,6 +141,8 @@ describe('a selector scoped inside a locator', () => {
     const withSource: LocatorExpression = { kind: 'filter', source: css('video'), has: css(':scope > source') };
     expect(await located({ kind: 'filter', source: withSource, has: css(':scope > track') })).toEqual(['v1', 'v2']);
     expect(await located({ kind: 'filter', source: withSource, hasNot: css(':scope > track') })).toEqual(['v3']);
+    const videos = query({ kind: 'testId', value: { kind: 'regexp', source: '^v\\d$', flags: '' } });
+    expect(await located(css(':scope > track', { kind: 'filter', source: videos, has: css(':scope > source') }))).toEqual([null, null]);
     expect(await located({ kind: 'filter', source: css('video'), has: css(':scope > track >> nth=0') })).toEqual(['v1', 'v2']);
     expect(await located({ kind: 'filter', source: css('video'), hasNot: css(':scope > track >> nth=0') })).toEqual(['v3']);
   });

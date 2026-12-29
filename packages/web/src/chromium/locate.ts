@@ -587,6 +587,8 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
   const attempt = async (keepWithin: readonly ScopedKeep[]): Promise<Located> => {
     const main = page.mainFrame;
     const missed: ScopedKeep[] = [];
+    const keeps = (scopes: readonly string[], selector: string): boolean =>
+      keepWithin.some((each) => each.selector === selector && each.scopes.length === scopes.length && each.scopes.every((id, at) => id === scopes[at]));
     const read = await walkFrames(
       {
         page,
@@ -694,7 +696,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       if (answer.value === null) throw detachedScope();
       const found = Array.isArray(answer.value) ? (answer.value as unknown[]) : [];
       const nodes = found.map((id) => (typeof id === 'string' ? byId.get(id === rootRegistryId ? ROOT_NODE_ID : id) : undefined));
-      if (!framed && keepWithin.length === 0 && document === main && nodes.includes(undefined)) missed.push({ scopes: ids, selector });
+      if (!framed && document === main && nodes.includes(undefined) && !keeps(ids, selector)) missed.push({ scopes: ids, selector });
       return nodes.flatMap((node) => (node === undefined || read.documentOf.get(node.ref.id) !== document ? [] : [node]));
     };
     const documentIn = (part: LocatorExpression): string | undefined => {
@@ -917,8 +919,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
           for (const selector of candidateSelectors) {
             const raw = table[id]?.[selector];
             const unread = Array.isArray(raw) && raw.some((item) => item !== rootRegistryId && (typeof item !== 'string' || !byId.has(item)));
-            const keeping = keepWithin.some((each) => each.selector === selector && each.scopes.length === 1 && each.scopes[0] === id);
-            if (unread && !keeping) missed.push({ scopes: [id], selector });
+            if (unread && !keeps([id], selector)) missed.push({ scopes: [id], selector });
           }
         }
       }
