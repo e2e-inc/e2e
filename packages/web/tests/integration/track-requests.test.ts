@@ -40,7 +40,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 
 function releaseHeld(): void {
   for (const response of held.splice(0)) {
-    response.writeHead(200, { 'content-type': 'application/json' });
+    if (!response.headersSent) response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ released: true }));
   }
 }
@@ -74,6 +74,12 @@ function startTestServer(hits: Map<string, number>): Promise<{ server: Server; u
     const pathname = url.pathname;
     hits.set(pathname, (hits.get(pathname) ?? 0) + 1);
     if (pathname === '/api/held') {
+      held.push(response);
+      return;
+    }
+    if (pathname === '/api/started') {
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.write('ab');
       held.push(response);
       return;
     }
@@ -537,6 +543,18 @@ describe('context.trackRequests and route times', () => {
       { state: 'failed', error: 'net::ERR_ABORTED', status: undefined },
       { state: 'failed', error: 'net::ERR_ABORTED', status: undefined },
       { state: 'responded', error: undefined, status: 200 },
+    ]);
+  });
+
+  it('settles a beacon whose response started before a navigation', async () => {
+    await browser.shown.navigate('/');
+    const tracker = await browser.trackRequests('**/api/started');
+    await browser.shown.evaluate(() => navigator.sendBeacon('/api/started', 'x'));
+    await expect.poll(() => hits.get('/api/started')).toBe(1);
+
+    await browser.shown.navigate('/other');
+    await expect.poll(() => tracker.requests().map(({ state, response }) => ({ state, status: response?.status }))).toEqual([
+      { state: 'responded', status: 200 },
     ]);
   });
 

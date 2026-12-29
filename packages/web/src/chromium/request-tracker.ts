@@ -24,6 +24,7 @@ interface Hop {
   readonly announcedMs: number;
   bodyBytes: number;
   outlived: boolean;
+  lateResponse: Protocol.Network.ResponseReceivedExtraInfoEvent | undefined;
   readonly ended: Promise<Session | string>;
   readonly end: (outcome: Session | string) => void;
 }
@@ -81,7 +82,7 @@ export class CdpRequestFeed {
       let end!: Hop['end'];
       const ended = new Promise<Session | string>((resolve) => { end = resolve; });
       const view = requestView(request);
-      const hop: Hop = { requestId, session, request: view, announcedUrl: request.url, resourceType: type, frameId, loaderId, startTimestamp: timestamp, announcedMs: Date.now(), bodyBytes: 0, outlived: false, ended, end };
+      const hop: Hop = { requestId, session, request: view, announcedUrl: request.url, resourceType: type, frameId, loaderId, startTimestamp: timestamp, announcedMs: Date.now(), bodyBytes: 0, outlived: false, lateResponse: undefined, ended, end };
       hops.set(requestId, hop);
       hub.request(hop, { request: view, resourceType: (type ?? 'Other').toLowerCase(), startedAt: new Date(wallTime * 1000).toISOString() });
     });
@@ -104,10 +105,8 @@ export class CdpRequestFeed {
       hop.end(failure);
       hub.failed(hop, failure, elapsedMs(hop, timestamp));
     });
-    session.on('Network.responseReceivedExtraInfo', ({ requestId, statusCode, headers }) => {
-      const hop = hops.get(requestId);
-      if (hop?.outlived !== true || (statusCode >= 300 && statusCode < 400 && statusCode !== 304)) return;
-      hops.delete(requestId);
+    const settleOutlived = (hop: Hop, { statusCode, headers }: Protocol.Network.ResponseReceivedExtraInfoEvent): void => {
+      hops.delete(hop.requestId);
       hop.end(OUTLIVED_BODY);
       hub.response(hop, {
         url: hop.request.url,
@@ -118,12 +117,22 @@ export class CdpRequestFeed {
         capture: () => Promise.resolve({ failure: OUTLIVED_BODY }),
         read: () => Promise.reject(new Error(OUTLIVED_BODY)),
       });
+    };
+    session.on('Network.responseReceivedExtraInfo', (event) => {
+      const hop = hops.get(event.requestId);
+      if (hop?.resourceType !== 'Ping') return;
+      if (hop.outlived) settleOutlived(hop, event);
+      else hop.lateResponse ??= event;
     });
     session.on('Page.frameNavigated', ({ frame }) => {
       const gone = (hop: Hop): boolean => (hop.frameId === frame.id
         ? hop.loaderId !== frame.loaderId
         : frame.parentId === undefined && hop.session === session);
-      for (const hop of hops.values()) if (hop.resourceType === 'Ping' && gone(hop)) hop.outlived = true;
+      for (const hop of Array.from(hops.values())) {
+        if (hop.resourceType !== 'Ping' || !gone(hop)) continue;
+        if (hop.lateResponse === undefined) hop.outlived = true;
+        else settleOutlived(hop, hop.lateResponse);
+      }
       abandon((hop) => !hop.outlived && gone(hop), NAVIGATION_ABORTED, NAVIGATION_ABORTED);
     });
     session.onDetach(() => {
