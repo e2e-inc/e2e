@@ -515,7 +515,7 @@ describe('context.trackRequests and route times', () => {
     expect(entry.durationMs).toBeGreaterThanOrEqual(0);
   });
 
-  it('fails pending page and child-frame requests that a navigation cancels', async () => {
+  it('fails pending page and child-frame requests that a navigation cancels, but not a beacon', async () => {
     await browser.shown.navigate('/');
     const tracker = await browser.trackRequests('**/api/held');
     await browser.shown.evaluate(async () => {
@@ -526,14 +526,16 @@ describe('context.trackRequests and route times', () => {
       document.body.append(frame);
       await loaded;
       void frame.contentWindow?.fetch('/api/held').catch(() => undefined);
+      navigator.sendBeacon('/api/held', 'x');
       return null;
     });
-    await expect.poll(() => tracker.requests().map((entry) => entry.state)).toEqual(['pending', 'pending']);
+    await expect.poll(() => tracker.requests().map((entry) => entry.state)).toEqual(['pending', 'pending', 'pending']);
 
     await browser.shown.navigate('/other');
     await expect.poll(() => tracker.requests().map(({ state, error }) => ({ state, error }))).toEqual([
       { state: 'failed', error: 'net::ERR_ABORTED' },
       { state: 'failed', error: 'net::ERR_ABORTED' },
+      { state: 'pending', error: undefined },
     ]);
   });
 

@@ -102,7 +102,7 @@ export class CdpRequestFeed {
       hub.failed(hop, failure, elapsedMs(hop, timestamp));
     });
     session.on('Page.frameNavigated', ({ frame }) => {
-      const gone = (hop: Hop): boolean => (hop.frameId === frame.id
+      const gone = (hop: Hop): boolean => hop.resourceType !== 'Ping' && (hop.frameId === frame.id
         ? hop.loaderId !== frame.loaderId
         : frame.parentId === undefined && hop.session === session);
       abandon(gone, NAVIGATION_ABORTED, NAVIGATION_ABORTED);
