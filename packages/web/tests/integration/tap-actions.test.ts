@@ -46,3 +46,22 @@ describe('multiTap', () => {
     expect(await events()).toEqual(['click:1+shift', 'click:2+shift', 'dblclick', 'click:3+shift', 'click:4+shift']);
   });
 });
+
+describe('tap', () => {
+  it('waits for a form-associated custom button until its disabled fieldset is enabled', async () => {
+    await page.setContent(`<fieldset disabled id="set"><save-button id="save" role="button" tabindex="0">Save</save-button></fieldset><script>
+      window.events = [];
+      customElements.define('save-button', class extends HTMLElement {
+        static formAssociated = true;
+        constructor() {
+          super();
+          this.attachInternals();
+          this.addEventListener('click', () => window.events.push(this.matches(':disabled') ? 'click while disabled' : 'click'));
+        }
+      });
+      setTimeout(() => { document.getElementById('set').disabled = false; }, 500);
+    </script>`);
+    await page.act(selectorNode('#save'), { kind: 'tap' });
+    expect(await events()).toEqual(['click']);
+  });
+});

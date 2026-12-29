@@ -281,7 +281,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     readSemanticsFunction(widget, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.disabled;
   const isNativelyDisabled = (widget: Element): boolean => {
     const control = elClosest(widget, 'button, input, select, textarea, option, optgroup');
-    return control !== null && elMatches(control, ':disabled');
+    return (control !== null && elMatches(control, ':disabled')) || elMatches(widget, ':disabled:not(fieldset)');
   };
   const isDisabled = (target: Element): boolean => {
     const widget = labelled(target);
