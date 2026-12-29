@@ -2368,6 +2368,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return false;
   };
 
+  const hasGeneratedContent = (el: Element): boolean => {
+    const view = ownerDocOf(el).defaultView;
+    if (view === null) return false;
+    return (['::before', '::after'] as const).some((pseudo) => {
+      const style = view.getComputedStyle(el, pseudo);
+      return style.display !== 'none' && style.visibility === 'visible' && !/^(none|normal|"\s*")$/.test(style.content);
+    });
+  };
+
   const isVisibleEmptyBox = memoized((el: Element): boolean => {
     const style = styleOf(el);
     if (style === undefined) return false;
@@ -2377,7 +2386,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (directTextOf(el) !== '') return false;
     const rect = rectOf(el);
     if (rect.width < MIN_BOX_SIDE || rect.height < MIN_BOX_SIDE) return false;
-    return hasPaint(style);
+    return hasPaint(style) || hasGeneratedContent(el);
   });
 
   const originAndPath = (value: string, base: string): string => {

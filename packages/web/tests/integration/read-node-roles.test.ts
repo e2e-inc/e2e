@@ -61,6 +61,24 @@ describe('role mapping', () => {
     expect(nodes.get('clear')?.role).toBeUndefined();
   });
 
+  it('treats a glyph from ::before or ::after as paint, but not an empty overlay', async () => {
+    await page.setContent(`
+      <style>
+        span { display: inline-block; position: relative; width: 32px; height: 32px }
+        .close::before { content: "\\00d7" }
+        .glyph::after { content: "\\e001" }
+        .ripple::before { content: ""; position: absolute; inset: 0; background: black; opacity: 0 }
+      </style>
+      <span class="close" data-testid="close"></span>
+      <span class="glyph" data-testid="glyph"></span>
+      <span class="ripple" data-testid="ripple"></span>
+    `);
+    const nodes = await rolesByTestId();
+    expect(nodes.get('close')?.role).toBe('box');
+    expect(nodes.get('glyph')?.role).toBe('box');
+    expect(nodes.get('ripple')?.role).toBeUndefined();
+  });
+
   it('reads role, expanded, pressed, and disabled without case sensitivity', async () => {
     await page.setContent(`
       <div role="Button" tabindex="0" data-testid="role">Save</div>
