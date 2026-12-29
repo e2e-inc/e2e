@@ -325,14 +325,13 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         details: locatorDetails(internals.expression, deadline.elapsed()),
         ...(cause === undefined ? {} : { cause }),
       });
-    const reads = engine.reads(deadline);
+    const reads = engine.reads(deadline, 'handleOverlays');
     let sampled = false;
     let swiped = false;
     let stale = 0;
     let gaveUp: { readonly cause: unknown } | undefined;
     for (;;) {
       const window = gaveUp === undefined ? reads : reads.confirming(POLL_INTERVAL_MS);
-      if (engine.handlers && gaveUp === undefined) await engine.handlers.check(deadline, engine.signal);
       let node: SemanticNode | null;
       try {
         ({ node } = await engine.tryRead(internals.expression, window));
@@ -731,11 +730,10 @@ class LocatorImpl extends QueriesImpl implements Locator {
       await samples.record(engine, () =>
         pollReads({
           deadline,
-          reads: engine.reads(deadline),
+          reads: engine.reads(deadline, 'handleOverlays'),
           signal: engine.signal,
           negated: false,
           evaluate: async (reads) => {
-            if (engine.handlers) await engine.handlers.check(deadline, engine.signal);
             const { node } = await engine.tryRead(this.expression, reads, ABSENCE_STATES.has(state) ? 'empty' : 'wait');
             absent = node === null;
             if (node === null) samples.add('absent');

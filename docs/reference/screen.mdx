@@ -904,6 +904,10 @@ remove();
 - e2e checks the trigger before a locator action and while polling for its
   target, a `locator.waitFor()` state or a locator assertion. It doesn't
   watch in the background. A read like `isVisible()` leaves the overlay alone.
+- Once the engine starts an action, the handler can't interrupt it. If a
+  banner can appear while a button is disabled, match the enabled button
+  with `screen.getByRole('button', { name: 'Order', disabled: false })`.
+  That keeps e2e checking for the banner until the button is enabled.
 - When the trigger is visible, e2e calls the handler with that locator and
   waits for it to disappear or become hidden. Both use the calling step's
   timeout. If the handler throws, the step fails with that error.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveExpression, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
+import { EngineError, resolveExpression, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import { expect as expectFixture } from '../../src/expect/index.ts';
 import { useFakeTime } from '../helpers/fake-time.ts';
 import { gate } from '../helpers/gate.ts';
@@ -42,12 +42,17 @@ describe('screen.addHandler', () => {
     expect(taps).toEqual(['consent', 'submit', 'consent', 'submit']);
   });
 
-  it.each(['tap', 'waitFor', 'expect'] as const)('handles an overlay that appears during a %s retry', async (operation) => {
+  it.each(['tap', 'waitFor', 'expect', 'missing frame'] as const)('handles an overlay that appears during a %s retry', async (operation) => {
     let nodes: SemanticNode[] = [];
     const { screen } = await screenOver({
       locate: (expression) => {
         const matches = resolveExpression(expression, nodes);
-        if (nodes.length === 0 && resolveExpression(expression, [submit]).length > 0) nodes = [consent];
+        if (resolveExpression(expression, [submit]).length > 0) {
+          if (nodes.length === 0) nodes = [consent];
+          if (operation === 'missing frame' && nodes.includes(consent)) {
+            throw new EngineError('FRAME_NOT_FOUND', 'checkout frame missing', { retryable: true });
+          }
+        }
         return matches;
       },
       observe: () => snapshot(nodes),
@@ -56,9 +61,10 @@ describe('screen.addHandler', () => {
     });
     screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
     const order = screen.getByRole('button', 'Submit');
-    const ready = operation === 'expect' ? expectFixture(order).toBeVisible() : order[operation]();
+    const action = operation === 'missing frame' ? 'tap' : operation;
+    const ready = action === 'expect' ? expectFixture(order).toBeVisible() : order[action]();
     await expect(ready).resolves.toBeUndefined();
-    expect(await order.isVisible()).toBe(operation !== 'tap');
+    expect(await order.isVisible()).toBe(action !== 'tap');
   });
 
   it('ignores hidden triggers and waits for a dismissed overlay to disappear before continuing', async () => {

@@ -152,11 +152,10 @@ class AsyncExpectationImpl implements AsyncExpectation {
         engine.session.verify(engine.operationWithin(deadline), ({ signal }) =>
           pollReads({
             deadline,
-            reads: engine.reads(deadline),
+            reads: engine.reads(deadline, 'handleOverlays'),
             signal,
             negated: this.negated,
             evaluate: async (reads) => {
-              if (engine.handlers) await engine.handlers.check(deadline, signal);
               const sample = await this.sample(spec, reads, signal).catch((error: unknown) => {
                 throw labelAmbiguous(error, this.message);
               });

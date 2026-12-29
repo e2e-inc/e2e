@@ -93,6 +93,12 @@ interface Resolved {
   readonly waitedMs: number;
 }
 
+class OverlayReads extends ReadWindow {
+  constructor(deadline: Deadline, cap: Deadline, readonly handlers: ScreenHandlers) {
+    super(deadline, cap);
+  }
+}
+
 export class LocatorEngine {
   private overlays?: ScreenHandlers;
 
@@ -120,10 +126,6 @@ export class LocatorEngine {
 
   forAgent(): LocatorEngine {
     return new LocatorEngine(this.shared, this.screen, 'agent');
-  }
-
-  get handlers(): ScreenHandlers | undefined {
-    return this.overlays?.empty ? undefined : this.overlays;
   }
 
   addHandler(expression: LocatorExpression, run: () => void | Promise<void>): () => void {
@@ -189,8 +191,11 @@ export class LocatorEngine {
     return hint;
   }
 
-  reads(deadline: Deadline): ReadWindow {
-    return new ReadWindow(deadline, this.options.budget.deadline);
+  reads(deadline: Deadline, mode?: 'handleOverlays'): ReadWindow {
+    const cap = this.options.budget.deadline;
+    return mode === 'handleOverlays' && this.overlays && !this.overlays.empty
+      ? new OverlayReads(deadline, cap, this.overlays)
+      : new ReadWindow(deadline, cap);
   }
 
   deadline(timeoutMs?: number): StepDeadline {
@@ -264,6 +269,7 @@ export class LocatorEngine {
     let retried: unknown;
     const startedMs = Date.now();
     for (;;) {
+      if (reads instanceof OverlayReads) await reads.handlers.check(reads.deadline, signal);
       try {
         return await reads.read((timeoutMs) => {
           const operation = { ...this.readOperation(timeoutMs), signal };
@@ -288,10 +294,10 @@ export class LocatorEngine {
   }
 
   async resolveExactlyOne(expression: LocatorExpression, deadline: Deadline): Promise<NodeRef> {
-    return (await this.resolveCounted(expression, this.reads(deadline))).node.ref;
+    return (await this.resolveCounted(expression, this.reads(deadline, 'handleOverlays'))).node.ref;
   }
 
-  private async resolveCounted(expression: LocatorExpression, reads: ReadWindow, handlers?: ScreenHandlers): Promise<Resolved> {
+  private async resolveCounted(expression: LocatorExpression, reads: ReadWindow): Promise<Resolved> {
     const { deadline } = reads;
     const startedMs = Date.now();
     const notFound = async (cause?: unknown) => {
@@ -304,7 +310,6 @@ export class LocatorEngine {
     };
     let sampled = false;
     for (let rounds = 1; ; rounds += 1) {
-      if (handlers) await handlers.check(deadline, this.signal);
       let nodes: readonly SemanticNode[];
       try {
         nodes = await this.resolveOnce(expression, reads);
@@ -562,10 +567,9 @@ export class LocatorEngine {
       deadline,
       signal: this.signal,
       negated: false,
-      reads: this.reads(deadline),
+      reads: this.reads(deadline, 'handleOverlays'),
       evaluate: async (reads) => {
         if (deadline.expired()) return false;
-        if (this.handlers) await this.handlers.check(deadline, this.signal);
         const { node } = await this.tryRead(expression, reads);
         if (!isNodeVisible(node) || node.rect === undefined) return false;
         origin = node.origin ?? node.rect;
@@ -675,9 +679,9 @@ export class LocatorEngine {
     const startedAt = timestamp();
     const startedMs = Date.now();
     let stale = 0;
-    const reads = this.reads(deadline);
+    const reads = this.reads(deadline, 'handleOverlays');
     for (;;) {
-      const { node, waitedMs } = await this.resolveCounted(expression, reads, this.handlers);
+      const { node, waitedMs } = await this.resolveCounted(expression, reads);
       const { ref } = node;
       const resolved = typeof action === 'function' ? await action(deadline, node) : action;
       const record = (status: StepEvent['status'], code?: string): void =>
