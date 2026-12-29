@@ -139,6 +139,17 @@ it.each([
   expect(requests).toEqual(sequence);
 });
 
+it('treats a defect at one instant as a defect', async () => {
+  const answer = { ...defect, fromMs: 80, toMs: 80 };
+  const options = (native: VideoAssertionOptions['native']) => ({ reference: side, duration: 200, native });
+  await expect(checkVideo(side).toPassVideoReview(options(fixture({ answer }).native))).rejects.toMatchObject({
+    code: 'ASSERTION_FAILED',
+    message: 'expect(...).toPassVideoReview() found a defect at 80 ms after start: The right panel vanishes.',
+  });
+  await expect(checkVideo(side).not.toPassVideoReview(options(fixture({ answer }).native))).resolves.toBeUndefined();
+  await expect(review(fixture({ answer, deleted: false }).native)).rejects.toThrow('The review answered defect at 80 ms: The right panel vanishes.');
+});
+
 it.each(['toPass', 'negated', 'poll', 'nested'] as const)('refuses native video inside %s before preparing or uploading either clip', async (mode) => {
   const { native, requests } = fixture();
   const options = { timeout: 500, intervals: [10] };
@@ -504,7 +515,7 @@ it('combines adjacent server reads and counts overlapping frames once', async ()
 });
 
 it.each([
-  { toMs: 201 }, { fromMs: -1 }, { fromMs: 120 }, { fromMs: null }, { toMs: null }, { evidence: '  ' },
+  { toMs: 201 }, { fromMs: -1 }, { fromMs: 160 }, { fromMs: 200, toMs: 200 }, { fromMs: null }, { toMs: null }, { evidence: '  ' },
   { outcome: 'ok', fromMs: null }, { outcome: 'uncertain', toMs: null },
 ])('rejects invalid review fields %j and deletes the upload', async fields => {
   const { native, requests } = fixture({ answer: { ...defect, ...fields } });

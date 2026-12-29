@@ -167,7 +167,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       if (!this.actual?.videos || !options.reference?.videos) throw new TestError('INVALID_ARGUMENT', `${label} requires candidate and reference recordings.`);
       const candidate = { ...this.actual };
       const request = { ...options, reference: { ...options.reference }, native: { ...options.native } };
-      const { reviewVideo } = await import('./video-review.ts');
+      const { defectTime, reviewVideo } = await import('./video-review.ts');
       const review = reviewVideo(candidate, request, signal).catch((error: unknown) => {
         if (trackSignal?.aborted && error instanceof AgentError && error.code !== 'CANCELLED') context?.recordSecondaryError(error);
         throw error;
@@ -176,7 +176,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       const result = await review;
       if (result.outcome === 'uncertain') throw new AgentError('ASSERTION_INCONCLUSIVE', withMessage(this.message, `${label} failed because the video review was uncertain: ${result.evidence}`));
       if (result.outcome === 'defect') {
-        if (!this.negated) this.fail(`${label} found a defect from ${result.fromMs} to ${result.toMs} ms after start: ${result.evidence}`);
+        if (!this.negated) this.fail(`${label} found a defect ${defectTime(result)} after start: ${result.evidence}`);
       } else if (this.negated) {
         this.fail(`${label} found no defect: ${result.evidence}`);
       }

@@ -127,8 +127,12 @@ function verdict({ evidence: said, fromMs, outcome, toMs }: z.infer<typeof answe
     return { outcome, evidence };
   }
   if (fromMs === null || toMs === null) throw outputInvalid('gave an invalid defect time range');
-  if (fromMs < 0 || fromMs >= toMs || toMs > durationMs) throw outputInvalid('gave an invalid defect time range');
+  if (fromMs < 0 || fromMs >= durationMs || toMs < fromMs || toMs > durationMs) throw outputInvalid('gave an invalid defect time range');
   return { outcome, fromMs, toMs, evidence };
+}
+
+export function defectTime({ fromMs, toMs }: { readonly fromMs: number; readonly toMs: number }): string {
+  return fromMs === toMs ? `at ${fromMs} ms` : `from ${fromMs} to ${toMs} ms`;
 }
 
 function within<T>(ms: number, work: (signal: AbortSignal) => PromiseLike<T>, signal?: AbortSignal): Promise<T> {
@@ -149,7 +153,7 @@ async function deleteUpload(files: FileStore, file: Record<string, string>, file
 function deletionFailure(filename: string, fileId: string | undefined, result: VideoVerdict | AgentError): AgentError {
   const fingerprint = typeof fileId === 'string' && fileId ? ` File ID SHA-256 ${createHash('sha256').update(fileId).digest('hex')}.` : '';
   const reason = result instanceof AgentError ? `${result.message} ` : '';
-  const range = 'fromMs' in result ? ` from ${result.fromMs} to ${result.toMs} ms` : '';
+  const range = 'fromMs' in result ? ` ${defectTime(result)}` : '';
   const answered = result instanceof AgentError ? '' : ` The review answered ${result.outcome}${range}: ${result.evidence}`;
   return new AgentError('MODEL_PROVIDER_FAILED', `${reason}Video upload deletion was not confirmed. Submitted filename ${filename}.${fingerprint}${answered}`);
 }
