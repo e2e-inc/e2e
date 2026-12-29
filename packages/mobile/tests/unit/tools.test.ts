@@ -1,8 +1,13 @@
 import { AppError } from 'agent-device';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineEngine } from '@e2e-dev/core/engine';
 import { foldTools, unstable_deviceSession, mobileTools, tvTools } from '../../src/tools.ts';
+import { autoAdvanceTimers } from '../helpers/engine.ts';
 import { cleanup, harness, type Harness, type HarnessOptions, IOS_TARGET, OWNER } from '../helpers/harness.ts';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 async function started(options: HarnessOptions, app: { readonly bundleId?: string } = {}): Promise<Harness> {
   const h = harness({ ...options, bundleId: app.bundleId }, false);
@@ -34,6 +39,7 @@ describe('agent tool pack', () => {
   });
 
   it('dispatches to the engine with a handle open, and refuses with none', async () => {
+    autoAdvanceTimers();
     const iosH = await started({ platform: 'ios' });
     const androidH = await started({ platform: 'android', device: 'emulator-5554' });
     iosH.fake.respond('apps.open', () => ({ appName: 'Reminders' }));
@@ -51,14 +57,7 @@ describe('agent tool pack', () => {
     await androidH.open();
     expect(await run('open_app', { app: 'Clock', relaunch: true })).toBe('Opened Clock.');
     expect(await run('alert', { action: 'dismiss' })).toBe('Alert dismissed.');
-    expect(androidFake.methods().slice(1)).toEqual([
-      'apps.open',
-      'capture.snapshot',
-      'command.alert',
-      'capture.snapshot',
-      'capture.snapshot',
-      'command.alert',
-    ]);
+    expect(androidFake.methods().slice(1, 4)).toEqual(['apps.open', 'capture.snapshot', 'command.alert']);
     expect(androidFake.calls.filter((call) => call.method === 'command.alert').map((call) => (call.args as { action: string }).action)).toEqual(['wait', 'dismiss']);
     expect(androidFake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Clock', platform: 'android', serial: 'emulator-5554', relaunch: true });
     expect(androidFake.lastArgs('command.alert')).toEqual({ platform: 'android', serial: 'emulator-5554', action: 'dismiss' });

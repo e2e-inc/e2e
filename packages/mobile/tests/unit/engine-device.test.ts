@@ -1011,7 +1011,7 @@ describe('context device members', () => {
     });
   });
 
-  it('context.alert on Android waits for the alert to show and stop moving before it sends the action', async () => {
+  it('context.alert on Android sends the action once the alert has shown and held one place for 750 ms', async () => {
     autoAdvanceTimers();
     const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
     await openHandle(h);
@@ -1021,18 +1021,17 @@ describe('context device members', () => {
         { ref: '@e2', index: 1, depth: 0, type: 'android.widget.Button', identifier: 'com.android.permissioncontroller:id/permission_deny_button', label: "Don't allow", rect: { x: 24, y: y + 112, width: 363, height: 48 } },
       ],
     });
-    const slide = [651, 478, 467, 467];
-    h.fake.respond('capture.snapshot', () => sheet(slide.shift() ?? 467));
+    const startedAt = Date.now();
+    h.fake.respond('capture.snapshot', () => sheet(Date.now() - startedAt < 500 ? 651 : 467));
     const before = h.fake.calls.length;
     await contextFor(h).alert('accept');
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_250);
+    expect(Date.now() - startedAt).toBeLessThan(1_500);
     const selection = { platform: 'android', serial: 'emulator-5554' };
-    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
-      ['command.alert', { ...selection, action: 'wait', timeoutMs: 1_500 }],
-      ['capture.snapshot', { ...selection, interactiveOnly: false }],
-      ['capture.snapshot', { ...selection, interactiveOnly: false }],
-      ['capture.snapshot', { ...selection, interactiveOnly: false }],
-      ['capture.snapshot', { ...selection, interactiveOnly: false }],
-      ['command.alert', { ...selection, action: 'accept' }],
+    const sent = h.fake.calls.slice(before).filter((call) => call.method === 'command.alert');
+    expect(sent.map((call) => call.args)).toEqual([
+      { ...selection, action: 'wait', timeoutMs: 1_500 },
+      { ...selection, action: 'accept' },
     ]);
   });
 

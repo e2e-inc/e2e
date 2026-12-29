@@ -943,12 +943,12 @@ await screen.keyboard.press('Backspace');
 await screen.keyboard.press('Enter');
 ```
 
-`type` reaches the app one key at a time on both platforms, so a one-time
-code typed into the first of six boxes that each move focus on fills all
-six. On Android every character is its own device command, about 0.2
-seconds each on a physical phone and under 0.1 on an emulator: use `fill`
-for long text. A device leased from BrowserStack, TestMu AI, or Revyl gets
-the whole text in one command.
+`type` reaches the app one key at a time, so a one-time code typed into the
+first of six boxes that each move focus on fills all six. On Android that
+holds for text of up to 40 characters: each character is its own device
+command, about 0.2 seconds on a physical phone and under 0.1 on an emulator.
+Longer text goes in one command, as does any text on a device leased from
+BrowserStack, TestMu AI, or Revyl.
 
 `locator.press` takes the same keys on a listed field. It taps the field
 first when the field has no focus, for any field `fill` types into except a
@@ -1568,9 +1568,9 @@ On iOS it picks the button by its English label, so an alert in another language
 or one whose buttons it does not recognize, can fail.
 
 On Android the button is tapped where the screen shows it, so the call first
-waits up to 1.5 seconds for the alert to show, then until it stops moving. A
-permission sheet slides in on a phone, and on an emulator with animations on.
-The agent's `alert` tool waits the same way.
+waits up to 1.5 seconds for the alert to show, then until it has held still
+for 750 ms. A permission sheet moves into place on a phone, and on an emulator
+with animations on. The agent's `alert` tool waits the same way.
 
 #### `clipboard`
 

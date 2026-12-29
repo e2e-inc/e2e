@@ -1,10 +1,12 @@
 import type { LocatorActionKind, PointerAction, PointerActionKind, ViewportPoint } from '@e2e-dev/core/engine';
-import type { AgentDeviceClient } from './options.ts';
+import type { AgentDeviceClient, MobilePlatform } from './options.ts';
 import { unsupported, type InputBudget } from './support.ts';
 
 export const DEFAULT_LONG_PRESS_MS = 1_000;
 
 export const MAX_TAP_COUNT = 200;
+
+const ANDROID_DOUBLE_TAP_INTERVAL_MS = 100;
 
 export const DEVICE_ACTIONS: readonly LocatorActionKind[] = [
   'tap',
@@ -26,8 +28,13 @@ export const DEVICE_ACTIONS: readonly LocatorActionKind[] = [
 
 export const DEVICE_POINTER_ACTIONS: readonly PointerActionKind[] = ['tap', 'doubleTap', 'longPress', 'swipeTo'];
 
+export function doubleTapPresses(platform: MobilePlatform): { count: 2; intervalMs?: number } {
+  return platform === 'android' ? { count: 2, intervalMs: ANDROID_DOUBLE_TAP_INTERVAL_MS } : { count: 2 };
+}
+
 export function pointerInteraction(
   client: AgentDeviceClient,
+  platform: MobilePlatform,
   point: ViewportPoint,
   action: PointerAction,
   settle: Record<string, unknown>,
@@ -39,7 +46,7 @@ export function pointerInteraction(
     case 'tap':
       return input.press(client, { ...at, ...settle });
     case 'doubleTap':
-      return input.press(client, { ...at, count: 2, ...settle });
+      return input.press(client, { ...at, ...doubleTapPresses(platform), ...settle });
     case 'longPress':
       return input.send(
         () => client.interactions.longPress({ ...at, ...settle, durationMs: action.durationMs ?? DEFAULT_LONG_PRESS_MS }),

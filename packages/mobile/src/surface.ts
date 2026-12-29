@@ -38,7 +38,7 @@ import {
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
 import { afterCover, appNotInstalled, daemonRequestSent, densityUnknown, dismissalRefused, isAppNotRunning, isCoveredRefusal, isDensityUnknown, isIncompleteAndroidCapture, isKeyboardStatusUnavailable, isNoActiveRecording, isNoSession, isProviderRefusal, isReadBackMismatch, isSessionAlreadyActive, isSnapshotPresentationFailure, isUnreadableCapture, messageWithHint, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr, translateError } from './errors.ts';
-import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
+import { doubleTapPresses, pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
 import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
@@ -293,6 +293,8 @@ const IOS_DIGIT_DELAY_MS = 80;
 
 const ANDROID_KEY_DELAY_MS = 50;
 
+const ANDROID_KEYED_CHARS = 40;
+
 const REFILL_PACED_CHARS = 40;
 
 const SHOWN_TEXT_CHARS = 80;
@@ -309,6 +311,8 @@ const STEADY_MS = 2_000;
 const STEADY_POLL_MS = 100;
 
 const ALERT_APPEAR_MS = 1_500;
+
+const ALERT_REST_MS = 750;
 
 const KEYBOARD_RETURN_MS = 2_000;
 
@@ -406,8 +410,10 @@ function typedField(field: NodeBinding, index: readonly ProjectedNode[]): Projec
   const { role, testId, rect } = field.node;
   const fields = index.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
   if (testId !== undefined && fields.length === 1) return fields[0];
-  const inPlace = fields.filter((candidate) => sameRect(candidate.node.rect, rect));
-  return inPlace.length === 1 ? inPlace[0] : undefined;
+  const [inPlace, ...others] = fields.filter((candidate) => sameRect(candidate.node.rect, rect));
+  if (inPlace === undefined || others.length > 0) return undefined;
+  const focusedElsewhere = fields.some((candidate) => candidate !== inPlace && candidate.node.states?.focused === true);
+  return focusedElsewhere ? undefined : inPlace;
 }
 
 const MAX_LOCATED_REFS = 2048;
@@ -784,11 +790,16 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       await this.deviceCommand(label, (client) => client.command.alert({ ...this.selection(), action: 'wait', timeoutMs: ALERT_APPEAR_MS }), active);
       const until = Date.now() + STEADY_MS;
-      let before: string | undefined;
+      let held: string | undefined;
+      let since = Date.now();
       for (;;) {
         const now = rawLayout(await this.deviceCommand(label, (client) => client.capture.snapshot({ ...this.selection(), interactiveOnly: false, signal: active }), active));
-        if (now !== undefined && now === before) return;
-        before = now;
+        if (now === undefined || now !== held) {
+          held = now;
+          since = Date.now();
+        } else if (Date.now() - since >= ALERT_REST_MS) {
+          return;
+        }
         if (Date.now() + STEADY_POLL_MS >= until) return;
         await sleep(STEADY_POLL_MS, active);
       }
@@ -2314,7 +2325,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'focus':
           return this.focusField(client, target, operation, input);
         case 'doubleTap':
-          return input.press(client, { ...await this.tapTarget(target, operation, input, 'press'), count: 2, ...settle });
+          return input.press(client, { ...await this.tapTarget(target, operation, input, 'press'), ...doubleTapPresses(this.options.platform), ...settle });
         case 'multiTap':
           return input.press(client, { ...await this.tapTarget(target, operation, input, 'press'), count: action.count, ...settle });
         case 'longPress': {
@@ -2702,7 +2713,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (this.options.platform === 'ios' && (action.kind === 'tap' || action.kind === 'doubleTap' || action.kind === 'longPress')) {
       await this.tapSnapshot(operation, input, point);
     }
-    await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
+    await this.command(label, (client) => pointerInteraction(client, this.options.platform, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
       if (action.kind !== 'swipeTo') throw staleOr(cause, label, this.where);
       throw await refusedSwipePath(cause, label, { timed: action.durationMs !== undefined, origin: operation.origin }, () => this.viewport(operation, input));
     }), operation.signal);
@@ -2717,7 +2728,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }
     const before = this.latestScreen;
     const keys = Array.from(text).length;
-    const keyed = this.options.platform === 'android' && keys > 1 && !this.typesThroughProvider();
+    const keyed = this.options.platform === 'android' && keys > 1 && keys <= ANDROID_KEYED_CHARS && !this.typesThroughProvider();
     const typed = obj({ text, delayMs: keyed ? ANDROID_KEY_DELAY_MS : undefined });
     await this.command('keyboard.type', (client) => input.send(() => client.interactions.type(typed), keyed ? (keys - 1) * ANDROID_KEY_DELAY_MS : 0), operation.signal);
     this.markAction(before);

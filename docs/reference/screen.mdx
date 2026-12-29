@@ -1290,7 +1290,8 @@ await screen.getByLabel('City').pressSequentially('War', { delay: 50 });
 
 - `delay` waits that many milliseconds between characters, each sent in its
   own keyboard call. Without it the whole text goes in one call. On a device
-  the characters still reach the app one key at a time.
+  the characters still reach the app one key at a time, on Android for text
+  of up to 40 characters.
 - Focus, pauses, and keystrokes share the one action deadline: a pause is cut
   short at it and no character is sent past it.
 - The step records the locator, not the text, like `fill`.

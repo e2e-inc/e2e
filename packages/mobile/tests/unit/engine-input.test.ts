@@ -243,6 +243,30 @@ describe('input freshness', () => {
     await expect(failure).rejects.not.toThrow(/hunte/);
   });
 
+  it('types nothing more when the keyboard scrolled another field into the place of the one that was filled', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    const addressForm = (zipY: number, focused: boolean) => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        SETTINGS_NODES[0]!,
+        { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'text-field', label: 'ZIP', focused, rect: { x: 0, y: zipY, width: 390, height: 44 } },
+        { ref: '@e3', index: 2, parentIndex: 0, depth: 1, type: 'text-field', label: 'City', value: 'Warsaw', rect: { x: 0, y: zipY + 50, width: 390, height: 44 } },
+      ],
+    });
+    h.fake.respond('capture.snapshot', () => addressForm(220, false));
+    const zip = await observed(h, 'ZIP');
+    h.fake.respond('interactions.fill', () => {
+      h.fake.respond('capture.snapshot', () => addressForm(170, true));
+      throw mismatch('android', '1234');
+    });
+    await expect(h.handle.perform!(zip.ref, { kind: 'fill', value: '12345', sensitive: false }, { ...operation(), origin: 'test' })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'perform fill failed: Android fill verification failed',
+    });
+    expect(h.fake.calls.filter((call) => call.method === 'interactions.fill').map((call) => call.args)).toEqual([{ ref: '@e2', text: '12345' }]);
+  });
+
   it('keeps the read-back failure of agent-device when the field is gone after the fill', async () => {
     const { h, search } = await rewritingField('android', [['abcde', 'mismatch']]);
     h.fake.respond('interactions.fill', () => {
@@ -388,6 +412,8 @@ describe('input freshness', () => {
   it.each([
     ['android', undefined, '123456', { text: '123456', delayMs: 50 }],
     ['android', undefined, '7', { text: '7' }],
+    ['android', undefined, 'forty characters are typed one at a time', { text: 'forty characters are typed one at a time', delayMs: 50 }],
+    ['android', undefined, 'forty-one characters go in a single call.', { text: 'forty-one characters go in a single call.' }],
     ['android', 'browserstack', '123456', { text: '123456' }],
     ['ios', undefined, '123456', { text: '123456' }],
   ] as const)('types on %s (leased from %s) the text %s one key at a time only where agent-device batches it', async (platform, leaseProvider, text, sent) => {
@@ -1314,6 +1340,17 @@ describe('deterministic actions', () => {
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(100);
     await sleep(150);
     await tapsAtOnce(h, await observed(h, 'About'), { ref: '@e4' });
+  });
+
+  it('a double tap on Android is two presses 100 ms apart, on a control and at a point', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    await sleep(0);
+    const about = await observed(h, 'About');
+    await h.handle.perform!(about.ref, { kind: 'doubleTap' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ count: 2, intervalMs: 100 });
+    await h.handle.performAt!({ x: 10, y: 20 }, { kind: 'doubleTap' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 10, y: 20, count: 2, intervalMs: 100 });
   });
 
   it('fills, goes back, and taps at a point without settling; the agent keeps the settle path', async () => {
