@@ -68,10 +68,12 @@ function processGroupRunning(child: ChildProcess): boolean {
 }
 
 export function killManagedProcessGroups(): void {
+  const deadline = performance.now() + TASKKILL_OPTIONS.timeout;
   for (const child of live) {
     if (process.platform === 'win32') {
       if (child.pid === undefined || !processGroupRunning(child)) continue;
-      if (spawnSync(TASKKILL, taskkillArgs(child.pid), { ...TASKKILL_OPTIONS, stdio: 'ignore' }).status === 0) continue;
+      const timeout = Math.floor(deadline - performance.now());
+      if (timeout > 0 && spawnSync(TASKKILL, taskkillArgs(child.pid), { ...TASKKILL_OPTIONS, timeout, stdio: 'ignore' }).status === 0) continue;
       signalProcessGroup(child, 'SIGKILL');
       try {
         fs.writeSync(2, 'e2e: [warning] Could not stop a Windows process tree. Child processes may still be running.\n');
