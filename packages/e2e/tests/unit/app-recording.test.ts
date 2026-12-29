@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineEngine, type EngineEvent } from '@e2e-dev/core/lib/engine/index';
-import type { EngineCall, SessionVideoSegment, TargetSession } from '@e2e-dev/core/lib/engine/surface';
+import { EngineError, type EngineCall, type SessionVideoSegment, type TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { recordedPageEnding, recordedVideoInfo, sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
 import { ConfigurationError, InfrastructureError, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
@@ -114,35 +114,58 @@ describe('screen recordings', () => {
     }
   });
 
-  it.each<[string, E2EError | undefined, number, boolean?]>([
-    ['keeps coverage when the engine rejects the saved storage', new ConfigurationError('SESSION_INVALID', 'not JSON'), 2000],
-    ['ends coverage before a rejected restore that lost the page', new ConfigurationError('SESSION_INVALID', 'rejected'), 700, true],
-    ['ends coverage before a restore that may have closed the page', new InfrastructureError('OPERATION_TIMEOUT', 'timed out'), 700],
-    ['ends coverage before a restore that replaces the page', undefined, 700],
-  ])('%s', async (_, failure, capturedMs, losesPage = false) => {
+  it.each<[string, 'set' | 'clear', E2EError | undefined, number, boolean?]>([
+    ['keeps coverage when the engine rejects the saved storage', 'set', new ConfigurationError('SESSION_INVALID', 'not JSON'), 2000],
+    ['ends coverage before a rejected restore that lost the page', 'set', new ConfigurationError('SESSION_INVALID', 'rejected'), 700, true],
+    ['ends coverage before a restore that may have closed the page', 'set', new InfrastructureError('OPERATION_TIMEOUT', 'timed out'), 700],
+    ['ends coverage before a restore that replaces the page', 'set', undefined, 700],
+    ['keeps coverage when the engine cannot clear storage', 'clear', new ConfigurationError('UNSUPPORTED_CAPABILITY', 'persistent context'), 2000],
+    ['ends coverage before a clear that may have closed the page', 'clear', new InfrastructureError('OPERATION_TIMEOUT', 'timed out'), 700],
+  ])('%s', async (_, method, failure, capturedMs, losesPage = false) => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-27T10:00:00.000Z') });
     try {
-      const { engine, screens } = createFakeEngine({
-        screens: {},
-        storage: true,
-        video: true,
-        onRestore: () => {
-          vi.setSystemTime(new Date('2026-10-27T10:00:01.500Z'));
-          if (losesPage) screens!.relist(() => []);
-          if (failure !== undefined) throw failure;
-        },
-      });
+      const replacePage = () => {
+        vi.setSystemTime(new Date('2026-10-27T10:00:01.500Z'));
+        if (losesPage) screens!.relist(() => []);
+        if (failure !== undefined) throw failure;
+      };
+      const { engine, screens } = createFakeEngine({ screens: {}, navigation: true, storage: true, video: true, onRestore: replacePage, onReset: replacePage });
       const { fixtures } = await attemptFixtures(engine, { artifacts: sink() });
       const saved = await fixtures.context.storage.get();
       await fixtures.screen.startRecording();
       vi.setSystemTime(new Date('2026-10-27T10:00:00.700Z'));
-      const [restored] = await Promise.allSettled([fixtures.context.storage.set(saved)]);
+      const [restored] = await Promise.allSettled([method === 'set' ? fixtures.context.storage.set(saved) : fixtures.context.storage.clear()]);
       expect(restored).toMatchObject(failure === undefined ? { status: 'fulfilled' } : { reason: { code: failure.code } });
       vi.setSystemTime(new Date('2026-10-27T10:00:02.000Z'));
       expect(recordedVideoInfo(await fixtures.screen.stopRecording())).toMatchObject({ capturedMs });
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([false, true])('fails storage.set() with a queued engine error instead of losing it (recording: %s)', async (recording) => {
+    const fake = createFakeEngine({ screens: {}, storage: true, video: true });
+    const { fixtures } = await attemptFixtures(fake.engine, { artifacts: sink() });
+    const saved = await fixtures.context.storage.get();
+    if (recording) await fixtures.screen.startRecording();
+    fake.emit(0, { type: 'error', error: new Error('a route handler threw') });
+    await expect(fixtures.context.storage.set(saved)).rejects.toThrow('a route handler threw');
+    expect(fake.restoredStates).toEqual([]);
+  });
+
+  it.each([false, true])('restores storage while screens cannot be listed (recording: %s)', async (recording) => {
+    const fake = createFakeEngine({ screens: {}, storage: true, video: true });
+    const { fixtures } = await attemptFixtures(fake.engine, { artifacts: sink(), budgetMs: 1500 });
+    const saved = await fixtures.context.storage.get();
+    if (recording) await fixtures.screen.startRecording();
+    let listings = 0;
+    fake.screens!.relist(() => {
+      listings += 1;
+      throw new EngineError('ENGINE_FAILURE', 'the page is navigating', { retryable: true });
+    });
+    await fixtures.context.storage.set(saved);
+    expect(fake.restoredStates).toHaveLength(1);
+    expect(listings > 0).toBe(recording);
   });
 
   it('returns a provider link as a url and registers it as a link', async () => {

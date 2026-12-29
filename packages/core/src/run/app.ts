@@ -6,6 +6,7 @@ import { stepTimeout } from '../internal/time.ts';
 import { navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
+import { diagnosticCall } from '../engine/surface.ts';
 import type { ActionOptions, App, ScreenScreenshotOptions, RecordedVideo, RecordingOptions } from '../types.ts';
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
 import type { ClientEnvironment } from './client.ts';
@@ -108,6 +109,9 @@ function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: Locat
   return new E2EError(category, code, scrubbed.trim() === '' ? fallback : scrubbed, { retryable });
 }
 
+const SHOWN_SCREEN_BUDGET_MS = 250;
+const PAGE_KEEPING_CODES: ReadonlySet<string> = new Set(['SESSION_INVALID', 'UNSUPPORTED_CAPABILITY']);
+
 export type LifecycleEnvironment = Pick<ClientEnvironment, 'config' | 'steps' | 'target' | 'session' | 'artifacts'>;
 
 export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorEngine): AppLifecycle {
@@ -118,8 +122,22 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     const { screenId: _screen, ...operation } = engine.operation();
     return operation;
   };
-  const shownScreen = () =>
-    engine.session.windows.list(recordingOperation()).then(({ activeId }) => activeId, () => undefined);
+  const shownScreen = () => {
+    const operation = recordingOperation();
+    const timeoutMs = Math.min(operation.timeoutMs, SHOWN_SCREEN_BUDGET_MS);
+    return engine.session.windows.list(diagnosticCall({ ...operation, timeoutMs })).then(({ activeId }) => activeId, () => undefined);
+  };
+  const replacingPage = async (replace: () => Promise<void>): Promise<void> => {
+    const pageStayed = recordedPageEnding(engine.session);
+    if (pageStayed === undefined) return replace();
+    const shown = await shownScreen();
+    try {
+      await replace();
+    } catch (cause) {
+      if (isE2EError(cause) && PAGE_KEEPING_CODES.has(cause.code) && shown !== undefined && shown === (await shownScreen())) pageStayed();
+      throw cause;
+    }
+  };
   const lifecycleMs = (): number => engine.lifecycleTimeout ?? config.timeout;
 
   const storage = (operation: 'get' | 'set') => {
@@ -200,10 +218,8 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         }
       });
     },
-    clear: () => steps.run('app', 'context.storage.clear', '', () => {
-      recordedPageEnding(engine.session);
-      return engine.session.app.reset(engine.operation(lifecycleMs()));
-    }),
+    clear: () => steps.run('app', 'context.storage.clear', '', () =>
+      replacingPage(() => engine.session.app.reset(engine.operation(lifecycleMs())))),
     back: (options) => steps.run('app', 'screen.back', '', async () => {
       const api = 'screen.back';
       rejectUnknownOptions(api, options, ['timeout']);
@@ -247,14 +263,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         const secrets = restorableStorage(`${api}()`, data, target);
         const { restore } = storage('set');
         adoptSecrets(sessionLedger(environment.session, config.allSecrets), secrets);
-        const pageStayed = recordedPageEnding(engine.session);
-        const shown = await shownScreen();
-        try {
-          await restore({ data }, engine.operation(lifecycleMs()));
-        } catch (cause) {
-          if (isE2EError(cause) && cause.code === 'SESSION_INVALID' && shown !== undefined && shown === (await shownScreen())) pageStayed();
-          throw cause;
-        }
+        await replacingPage(() => restore({ data }, engine.operation(lifecycleMs())));
       }),
     logs,
     errors,

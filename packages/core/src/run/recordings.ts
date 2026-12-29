@@ -63,9 +63,9 @@ class SessionRecordings {
     return typeof this.holder === 'object';
   }
 
-  pageEnding(): () => void {
+  pageEnding(): (() => void) | undefined {
     const span = this.holder;
-    if (typeof span !== 'object') return () => undefined;
+    if (typeof span !== 'object') return undefined;
     const end = { at: Date.now() };
     span.pageEnds.add(end);
     return () => { span.pageEnds.delete(end); };
@@ -173,8 +173,8 @@ export function sessionRecordings(session: TargetSession, targetName: string): S
   return recordings;
 }
 
-export function recordedPageEnding(session: TargetSession): () => void {
-  return recordingsBySession.get(session)?.pageEnding() ?? (() => undefined);
+export function recordedPageEnding(session: TargetSession): (() => void) | undefined {
+  return recordingsBySession.get(session)?.pageEnding();
 }
 
 function fileStem(name: string | undefined): string {

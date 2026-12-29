@@ -144,6 +144,7 @@ export interface FakeEngineBehavior {
   videoLinks?: readonly string[];
   onStopVideo?(index: number): void | Promise<void>;
   onRestore?(storage: EngineStorageData): void | Promise<void>;
+  onReset?(): void | Promise<void>;
   onCapture?(): void | Promise<void>;
   info?: Readonly<Record<string, string>>;
   gadget?: boolean;
@@ -397,6 +398,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
                   },
                   async reset(call: EngineCall) {
                     record('reset', handle, call);
+                    await behavior.onReset?.();
                     calls.push({ kind: 'session', handle: index, method: 'reset' });
                     sceneOf(handle, call)?.close();
                   },
