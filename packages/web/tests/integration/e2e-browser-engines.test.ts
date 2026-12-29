@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
 import { createRequire } from 'node:module';
@@ -173,6 +173,27 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     expect(await press('Backspace', 'Shift+ArrowLeft')).toEqual(['b', 0, 1]);
   }, 60_000);
 
+  it.skipIf(!ready)('types into the body of a designMode frame, not into the field that had focus before', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/');
+    await screen.evaluate(() => {
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frame.contentDocument!.designMode = 'on';
+      return null;
+    });
+    await screen.getByRole('textbox', { name: 'Name' }).fill('Ada');
+    const body = screen.frameLocator('iframe').locator('body');
+    const state = () => screen.evaluate(() => [document.querySelector<HTMLInputElement>('#name')!.value, document.querySelector('iframe')!.contentDocument!.body.textContent]);
+    await body.fill('Hello');
+    expect(await state()).toEqual(['Ada', 'Hello']);
+    await body.clear();
+    expect(await state()).toEqual(['Ada', '']);
+    await screen.getByRole('textbox', { name: 'Name' }).focus();
+    await body.pressSequentially('Hi');
+    expect(await state()).toEqual(['Ada', 'Hi']);
+  }, 60_000);
+
   it.skipIf(!ready)('uploads a folder with relative paths, through the input and its chooser', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'e2e-folder-'));
     try {
@@ -207,6 +228,27 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
         ))))).toEqual([['site/assets/logo.bin', [0, 128, 255]], ['site/index.html', [104, 111, 109, 101]]]);
         expect(await screen.title()).toBe('input site/assets/logo.bin site/index.html');
       }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it.skipIf(!ready)('uploads a symlinked file under the name of the link', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'e2e-link-'));
+    try {
+      await writeFile(path.join(root, 'data.json'), '{}');
+      await symlink('data.json', path.join(root, 'link.json'));
+      await using client = await launch(web({ browser, app: { url } }));
+      const { screen } = client;
+      await screen.navigate('/');
+      await screen.evaluate(() => {
+        document.body.insertAdjacentHTML('beforeend', '<label>Data <input id="data" type="file"></label>');
+        return null;
+      });
+      await screen.getByLabel('Data').setInputFiles(path.join(root, 'link.json'));
+      expect(await screen.evaluate(() => Promise.all(Array.from(document.querySelector<HTMLInputElement>('#data')!.files!, async (file) => (
+        [file.name, await file.text()]
+      ))))).toEqual([['link.json', '{}']]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
