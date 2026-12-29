@@ -264,7 +264,10 @@ describe('engine targets', () => {
     }
   });
 
-  it('fails the settle with what a handler that outlived the cleanup budget reported, not a bare settle timeout', async () => {
+  it.each([
+    ['reports it', true, 'a route handler was still running'],
+    ['stays silent', false, 'a background handler was still running'],
+  ])('fails the settle on a handler that outlived the cleanup budget when the engine %s, not with a bare settle timeout', async (_, reports, expected) => {
     let flushing = false;
     const untilAborted = (signal: AbortSignal) => new Promise<void>((resolve) => {
       if (signal.aborted) resolve();
@@ -285,7 +288,7 @@ describe('engine targets', () => {
             if (flushing) return;
             flushing = true;
             await untilAborted(call.signal);
-            options.onEvent?.({ type: 'error', error: new Error('a route handler was still running when the cleanup budget ended') });
+            if (reports) options.onEvent?.({ type: 'error', error: new Error('a route handler was still running when the cleanup budget ended') });
           },
           async dispose() {},
         }),
@@ -299,7 +302,7 @@ describe('engine targets', () => {
     try {
       const outcome = await run({ cwd: project.dir, rawConfig: { targets: [{ engine }], cleanupTimeout: 1000 }, quiet: true });
       const error = outcome.report.run.results[0]?.attempts[0]?.error;
-      expect(error?.message).toContain('a route handler was still running');
+      expect(error?.message).toContain(expected);
       expect(error?.message).not.toContain('settling the attempt timed out');
     } finally {
       project.cleanup();

@@ -4,6 +4,7 @@ import {
   asEngineError,
   ConfigurationError,
   errorMessage,
+  InfrastructureError,
   isE2EError,
   TestError,
 } from '../internal/errors.ts';
@@ -745,17 +746,23 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     async settle(operation, settlement) {
       const deadline = waitDeadline(operation.timeoutMs);
       let flushed: { readonly failure: unknown } | undefined;
+      let outlived = false;
       if (handle?.flush !== undefined && !pending.waiting) {
+        const flushMs = Math.floor(deadline.remaining());
+        const timer = setTimeout(() => { outlived = true; }, flushMs);
         try {
-          await flushRaw({ ...operation, timeoutMs: deadline.remaining() });
+          await flushRaw({ ...operation, timeoutMs: flushMs });
         } catch (cause) {
           flushed = { failure: cause };
+        } finally {
+          clearTimeout(timer);
         }
       }
       await downloads.settled();
-      if (settlement?.refreshFacts !== false) await readFacts(operation.signal, Math.floor(Math.min(INFO_BUDGET_MS, deadline.remaining())));
+      if (settlement?.refreshFacts !== false && !outlived) await readFacts(operation.signal, Math.floor(Math.min(INFO_BUDGET_MS, deadline.remaining())));
       const reported = pending.drain();
       if (reported !== undefined) throw reported.error;
+      if (outlived) throw new InfrastructureError('CLEANUP_TIMEOUT', 'a background handler was still running when the cleanup budget ended');
       if (unkeptDownloads.length > 0) throw unkeptDownloads.shift();
       if (flushed !== undefined) throw flushed.failure;
     },

@@ -3,4 +3,4 @@
 '@e2e-dev/core': patch
 ---
 
-Fix the `CLEANUP_TIMEOUT` failure for a route or dialog handler that never settles: it now names the hung handler instead of only saying "settling the attempt timed out".
+Fix the `CLEANUP_TIMEOUT` failure for a route or dialog handler that never settles: it now says a handler was still running (on `@e2e-dev/web`, which kind) instead of only "settling the attempt timed out".
