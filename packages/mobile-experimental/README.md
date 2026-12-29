@@ -80,6 +80,11 @@ its trigger inside the row.
 A text that its app marks as a link is a `link`, such as a React Native `Text`
 with `accessibilityRole="link"`.
 
+`toBeEditable()` reads from UIKit whether a native field takes text. A text
+field is editable unless it is disabled, and a text view that cannot be edited
+is read-only. A field of a web view has no read-only state, and neither has a
+text view whose app sets its accessibility traits itself.
+
 ### Typing on a simulator during a run
 
 A session disconnects the simulator's hardware keyboard. To type in that

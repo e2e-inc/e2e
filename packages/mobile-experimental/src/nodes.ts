@@ -323,8 +323,8 @@ function editableRole(role: string | undefined, editable: boolean | undefined): 
   return role !== undefined && TEXT_INPUT_ROLES.has(role) ? role : 'textbox';
 }
 
-function readOnlyState(role: string | undefined, editable: boolean | undefined, android: boolean): boolean | undefined {
-  if (!android || editable === undefined) return undefined;
+function readOnlyState(role: string | undefined, editable: boolean | undefined): boolean | undefined {
+  if (editable === undefined) return undefined;
   if (role === 'combobox') return editable ? false : undefined;
   if (role !== 'textbox' && role !== 'searchbox') return undefined;
   return !editable;
@@ -476,7 +476,7 @@ export function projectSnapshot(
     if (checked !== undefined) states.checked = checked;
     const expanded = source.expanded ?? spelled?.expanded;
     if (expanded !== undefined) states.expanded = expanded;
-    const readonly = readOnlyState(role, source.editable, android);
+    const readonly = readOnlyState(role, source.editable);
     if (readonly !== undefined) states.readonly = readonly;
     const node: MutableNode = { ref: { id, revision: '' } };
     if (role !== undefined) node.role = role;

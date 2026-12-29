@@ -191,6 +191,16 @@ impl Element {
         self.is_field() && !self.placeholder.is_empty() && (self.value.is_empty() || self.value == self.placeholder)
     }
 
+    /// Whether UIKit says that a field takes text. A text field does also while it is disabled, and a text view only while it
+    /// can be edited: one that cannot is read as static text. A text view whose app sets its traits says neither.
+    fn takes_text(&self) -> Option<bool> {
+        match self.is_field() {
+            true if self.has(trait_bit::TEXT_ENTRY) => Some(true),
+            true if self.kind == TEXT_VIEW && self.has(trait_bit::TEXT_AREA) => Some(false),
+            _ => None,
+        }
+    }
+
     /// Whether a field holds text. A password's value is dots, one per character.
     pub fn is_filled(&self) -> bool {
         !self.value.is_empty() && !self.shows_hint()
@@ -466,6 +476,8 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
         } else {
             element.kind
         };
+        // WebKit gives the fields of a page the trait of one that takes text whether they are read-only or not.
+        let in_page = open.iter().rev().skip(1).any(|(holder, ..)| elements[*holder].kind == WEB_VIEW);
         nodes.push(RawNode {
             subrole: text(&element.class),
             role_description: role.map(str::to_owned),
@@ -480,6 +492,7 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             expanded: element.expanded.filter(|_| element.kind != STATIC_TEXT),
             focused: element.is_focused(),
             secure,
+            editable: element.takes_text().filter(|_| !in_page),
             hint_showing: element.shows_hint(),
             heading: element.has(trait_bit::HEADING) && !is_part_of(trait_bit::HEADING),
             scrollable: element.is_scroller(),
@@ -1159,6 +1172,33 @@ mod tests {
         let pin = node(&tree, "PIN");
         assert!(pin.secure && pin.value.is_none());
         assert!(node(&tree, "Name").hint_showing);
+    }
+
+    /// Traits of UIKit's fields on iOS 26.2. `UITextViewAccessibility` reads a text view that is not editable as static text.
+    #[test]
+    fn a_field_says_whether_it_takes_text_where_uikit_does() {
+        const ENTRY: u64 = 1 << trait_bit::TEXT_ENTRY;
+        const AREA: u64 = 1 << trait_bit::TEXT_AREA;
+        const WORDS: u64 = 1 << trait_bit::STATIC_TEXT;
+        let field = |depth, kind, traits, label: &str| Element { traits, ..el(depth, kind, label, [13.0, 405.0, 376.0, 42.0]) };
+        let mut elements = app();
+        elements.push(field(2, TEXT_FIELD, ENTRY, "field"));
+        elements.push(field(2, TEXT_FIELD, ENTRY | 1 << trait_bit::NOT_ENABLED, "disabled"));
+        elements.push(field(2, SECURE_TEXT_FIELD, ENTRY | 1 << trait_bit::SECURE, "password"));
+        elements.push(field(2, TEXT_VIEW, ENTRY | AREA, "notes"));
+        elements.push(field(2, TEXT_VIEW, WORDS | AREA, "terms"));
+        elements.push(field(2, TEXT_VIEW, WORDS, "own traits"));
+        elements.push(field(2, BUTTON, 1, "button"));
+        elements.push(el(2, WEB_VIEW, "", [0.0, 300.0, 390.0, 300.0]));
+        elements.push(field(3, TEXT_FIELD, ENTRY, "of a page"));
+        let tree = read(&elements, SCREEN, false);
+        let editable: Vec<_> = tree.nodes.iter().skip(2).map(|node| (node.label.as_deref().unwrap_or_default(), node.editable)).collect();
+        let (yes, no) = (Some(true), Some(false));
+        assert_eq!(
+            editable,
+            [("field", yes), ("disabled", yes), ("password", yes), ("notes", yes), ("terms", no), ("own traits", None), ("button", None), ("", None), ("of a page", None)]
+        );
+        assert!(!node(&tree, "disabled").enabled);
     }
 
     #[test]

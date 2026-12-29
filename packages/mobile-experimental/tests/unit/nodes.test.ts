@@ -485,10 +485,12 @@ describe('snapshot projection', () => {
       { role: 'android.widget.Spinner', label: 'Country', editable: false },
       { role: 'android.widget.TextView', label: 'Hint', editable: false },
       { role: 'android.widget.Spinner', label: 'Search city', editable: true },
-      { role: 'TextView', label: 'Terms', editable: true },
+      { role: 'TextView', label: 'Notes', editable: true },
       { role: 'android.widget.EditText', label: 'Zip' },
+      { role: 'TextView', label: 'Terms', editable: false },
+      { role: 'TextField', label: 'Locked', editable: true, enabled: false },
     ]);
-    const [name, orderId, city, country, hint, searchCity, terms, zip] = projected.index.map((entry) => entry.node);
+    const [name, orderId, city, country, hint, searchCity, notes, zip, terms, locked] = projected.index.map((entry) => entry.node);
     expect(name).toMatchObject({ role: 'textbox', states: { readonly: false } });
     expect(orderId).toMatchObject({ role: 'textbox', states: { readonly: true } });
     expect(city!.role).toBe('textbox');
@@ -496,10 +498,11 @@ describe('snapshot projection', () => {
     expect(country!.states?.readonly).toBeUndefined();
     expect(hint!.states?.readonly).toBeUndefined();
     expect(searchCity).toMatchObject({ role: 'combobox', states: { readonly: false } });
-    expect(terms!.role).toBe('textbox');
-    expect(terms!.states?.readonly).toBeUndefined();
+    expect(notes).toMatchObject({ role: 'textbox', states: { readonly: false } });
     expect(zip!.role).toBe('textbox');
     expect(zip!.states?.readonly).toBeUndefined();
+    expect(terms).toMatchObject({ role: 'textbox', states: { readonly: true } });
+    expect(locked).toMatchObject({ role: 'textbox', states: { readonly: false, disabled: true } });
   });
 
   it('reads a field empty by its value and any other node by the text or value below it, on a located node only', () => {
