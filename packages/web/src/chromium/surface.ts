@@ -1449,6 +1449,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     if (shown !== undefined) this.pendingViewports.delete(shown);
     this.viewport = next;
     for (const page of this.livePages()) if (page !== shown) this.pendingViewports.set(page, next);
+    const current = this.shownTab()?.page;
+    if (current !== undefined && current !== shown) await this.prepareViewport(current);
   }
 
   async emulateMedia(media: WebMedia): Promise<void> {
