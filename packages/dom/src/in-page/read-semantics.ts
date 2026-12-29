@@ -87,7 +87,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const ownTagOf = (proto: object): unknown => Object.getOwnPropertyDescriptor(proto, Symbol.toStringTag)?.value;
   const isA = <T>(value: unknown, type: abstract new (...args: never[]) => T): value is T => {
     if (value instanceof type) return true;
-    if (value === null || typeof value !== 'object' || value instanceof Node) return false;
+    if (value === null || typeof value !== 'object' || nodeProtoObject?.isPrototypeOf(value) === true) return false;
     const tag = ownTagOf(type.prototype as object);
     for (let proto: unknown = Object.getPrototypeOf(value); proto !== null && typeof proto === 'object'; proto = Object.getPrototypeOf(proto)) {
       if (ownTagOf(proto) === tag) return true;
