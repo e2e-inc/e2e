@@ -61,22 +61,23 @@ describe('role mapping', () => {
     expect(nodes.get('clear')?.role).toBeUndefined();
   });
 
-  it('treats a glyph from ::before or ::after as paint, but not an empty overlay', async () => {
+  it('lists a glyph from ::before or ::after as a box, but not an empty overlay, a transparent glyph, or a glyph inside a link', async () => {
     await page.setContent(`
       <style>
-        span { display: inline-block; position: relative; width: 32px; height: 32px }
+        span, i { display: inline-block; position: relative; width: 32px; height: 32px }
         .close::before { content: "\\00d7" }
         .glyph::after { content: "\\e001" }
         .ripple::before { content: ""; position: absolute; inset: 0; background: black; opacity: 0 }
+        .faded::before { content: "\\00d7"; opacity: 0 }
       </style>
-      <span class="close" data-testid="close"></span>
-      <span class="glyph" data-testid="glyph"></span>
-      <span class="ripple" data-testid="ripple"></span>
+      <span class="close"></span>
+      <span class="glyph"></span>
+      <span class="ripple"></span>
+      <span class="faded"></span>
+      <a href="/leave" title="Sign out"><i class="glyph"></i></a>
     `);
-    const nodes = await rolesByTestId();
-    expect(nodes.get('close')?.role).toBe('box');
-    expect(nodes.get('glyph')?.role).toBe('box');
-    expect(nodes.get('ripple')?.role).toBeUndefined();
+    const { root } = await page.observe();
+    expect(flatten(root).slice(1).map((node) => node.role)).toEqual(['box', 'box', 'link']);
   });
 
   it('reads role, expanded, pressed, and disabled without case sensitivity', async () => {

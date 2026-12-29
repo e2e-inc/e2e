@@ -2368,12 +2368,20 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return false;
   };
 
+  const isInsideButtonOrLink = (el: Element): boolean => {
+    for (let at = flatParentOf(el); at !== null; at = flatParentOf(at)) {
+      const role = implicitRole(at);
+      if (role === 'button' || role === 'link') return true;
+    }
+    return false;
+  };
+
   const hasGeneratedContent = (el: Element): boolean => {
     const view = ownerDocOf(el).defaultView;
-    if (view === null) return false;
+    if (view === null || isInsideButtonOrLink(el)) return false;
     return (['::before', '::after'] as const).some((pseudo) => {
       const style = view.getComputedStyle(el, pseudo);
-      return style.display !== 'none' && style.visibility === 'visible' && !/^(none|normal|"\s*")$/.test(style.content);
+      return style.display !== 'none' && style.visibility === 'visible' && style.opacity !== '0' && !/^(none|normal|"\s*")$/.test(style.content);
     });
   };
 
