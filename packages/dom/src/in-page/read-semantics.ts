@@ -2371,7 +2371,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const isInsideButtonOrLink = (el: Element): boolean => {
     for (let at = flatParentOf(el); at !== null; at = flatParentOf(at)) {
       const role = implicitRole(at);
-      if (role === 'button' || role === 'link') return true;
+      if ((role === 'button' || role === 'link') && !isHidden(at)) return true;
     }
     return false;
   };
