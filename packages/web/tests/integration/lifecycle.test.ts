@@ -870,10 +870,10 @@ describe('web engine lifecycle', () => {
       process.exit(3);
     `;
     try {
-      const exit = await new Promise<{ code: number | null; stdout: string }>((resolve) => {
-        const child = execFile(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp }, timeout: 60_000 }, (_, stdout) => resolve({ code: child.exitCode, stdout }));
+      const exit = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
+        const child = execFile(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp }, timeout: 60_000 }, (_, __, stderr) => resolve({ code: child.exitCode, stderr }));
       });
-      expect(exit.code, exit.stdout).toBe(3);
+      expect(exit.code, exit.stderr).toBe(3);
       await vi.waitFor(() => expect(readdirSync(tmp).filter((name) => name.startsWith('e2e-'))).toEqual([]), { timeout: 15_000, interval: 100 });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
