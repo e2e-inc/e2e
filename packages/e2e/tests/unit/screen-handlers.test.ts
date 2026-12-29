@@ -43,6 +43,38 @@ describe('screen.addHandler', () => {
     expect(taps).toEqual(['consent', 'submit', 'consent', 'submit']);
   });
 
+  async function scrollPastConsent(expire: boolean) {
+    let nodes = [submit];
+    const { screen } = await screenOver({
+      locate: (expression) => resolveExpression(expression, nodes),
+      observe: () => snapshot(nodes),
+      perform: (ref, action, call) => {
+        if (action.kind === 'scrollIntoView') {
+          nodes = [consent, submit];
+          if (expire) vi.setSystemTime(Date.now() + call.timeoutMs);
+          throw new EngineError('NOT_ACTIONABLE', 'the element cannot be scrolled into view: it is still moving', { retryable: false });
+        }
+        if (ref.id === 'consent') nodes = [submit];
+      },
+      timeoutMs: 1_000,
+    });
+    const accept = screen.getByRole('button', 'Accept');
+    screen.addHandler(accept, (button) => button.tap());
+    return { accept, scroll: () => screen.scrollUntilVisible(screen.getByRole('button', 'Submit'), { timeout: 1_000 }) };
+  }
+
+  it('dismisses an overlay before confirming visibility when scrolling gives up', async () => {
+    const { accept, scroll } = await scrollPastConsent(false);
+    await scroll();
+    expect(await accept.isVisible()).toBe(false);
+  });
+
+  it('reports an overlay without tapping it when the scroll used the whole timeout', async () => {
+    const { accept, scroll } = await scrollPastConsent(true);
+    await expect(scroll()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('Accept') });
+    expect(await accept.isVisible()).toBe(true);
+  });
+
   it('reports a stuck overlay that appears before swiping a scroll container', async () => {
     const feed: SemanticNode = { ref: { id: 'feed', revision: '' }, role: 'list', name: 'Feed' };
     let nodes = [feed];

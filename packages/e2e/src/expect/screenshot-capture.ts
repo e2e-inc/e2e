@@ -89,6 +89,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   }
   const { pixels } = observation;
   if (pixels === undefined) return { missing: 'the engine returned no screenshot' };
+  if (state.scrolled && await engine.checkOverlays(reads)) return { missing: 'an overlay appeared while capturing the locator' };
   const masked: ImageBox[] = [];
   for (const mask of request.masks) {
     const hiddenKeepBox = engine.session.domClasses && !inNestedDocument(mask);
@@ -218,20 +219,22 @@ async function matchCut(context: ScreenContext, expression: LocatorExpression, r
   const { engine } = context;
   const shown = describeExpression(expression);
   let { node } = await engine.tryRead(expression, reads, 'empty');
-  if (node !== null && state.scrolls && !state.scrolled) {
-    try {
-      await engine.performUntil(expression, { kind: 'scrollIntoView' }, reads.deadline);
-    } catch (cause) {
-      if (!isE2EError(cause) || cause.code !== 'LOCATOR_NOT_FOUND' || engine.isHandlerFailure(cause)) throw cause;
+  if (node !== null && state.scrolls && (!state.scrolled || !reads.deadline.expired())) {
+    if (!state.scrolled) {
+      try {
+        await engine.performUntil(expression, { kind: 'scrollIntoView' }, reads.deadline);
+      } catch (cause) {
+        if (!isE2EError(cause) || cause.code !== 'LOCATOR_NOT_FOUND' || engine.isHandlerFailure(cause)) throw cause;
+      }
+      state.scrolled = true;
+    } else {
+      try {
+        await engine.session.perform(node.ref, { kind: 'scrollIntoView' }, engine.readOperation(Math.min(reads.deadline.remaining(), SCROLL_INTO_VIEW_LIMIT_MS)));
+      } catch (cause) {
+        if (asEngineError(cause)?.code !== 'NODE_STALE' && !scrollIntoViewGaveUp(cause)) throw translateLocatorError(cause, expression);
+      }
     }
-    state.scrolled = true;
-    ({ node } = await engine.tryRead(expression, reads, 'empty'));
-  } else if (node !== null && state.scrolls && !reads.deadline.expired()) {
-    try {
-      await engine.session.perform(node.ref, { kind: 'scrollIntoView' }, engine.readOperation(Math.min(reads.deadline.remaining(), SCROLL_INTO_VIEW_LIMIT_MS)));
-    } catch (cause) {
-      if (asEngineError(cause)?.code !== 'NODE_STALE' && !scrollIntoViewGaveUp(cause)) throw translateLocatorError(cause, expression);
-    }
+    await engine.checkOverlays(reads);
     ({ node } = await engine.tryRead(expression, reads, 'empty'));
   }
   if (node === null) return { missing: `no node matches ${shown}` };

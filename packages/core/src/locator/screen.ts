@@ -337,7 +337,7 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         ({ node } = await engine.tryRead(internals.expression, window));
         sampled = true;
       } catch (cause) {
-        if (!sampled) throw cause;
+        if (!sampled || engine.isHandlerFailure(cause)) throw cause;
         const confirmationTimedOut = gaveUp !== undefined && deadline.expired() && isOperationTimeout(cause);
         if (window.cutOff(cause) || confirmationTimedOut) throw notVisible(gaveUp?.cause ?? cause);
         throw cause;

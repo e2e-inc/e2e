@@ -1186,6 +1186,25 @@ test('checkout', async ({ screen }) => {
     }
   }, 30_000);
 
+  async function compareWithHandler(fake: FakeEngineHandle, baseline: Uint8Array, assertion: string) {
+    const project = createProject({ 'tests/home.e2e.ts': `import { test, expect } from 'e2e';
+
+test('home', async ({ screen }) => {
+  await screen.navigate('/');
+  screen.addHandler(screen.getByRole('button', 'Accept'), button => button.tap());
+  ${assertion}
+});
+` });
+    try {
+      const directory = path.join(project.dir, 'tests', 'home.e2e.ts-snapshots');
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, `home${SUFFIX}.png`), baseline);
+      return attemptOf(await runExisting(project, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) }), 'home');
+    } finally {
+      project.cleanup();
+    }
+  }
+
   it('keeps the screenshot diff when the next overlay lookup runs out of time', async () => {
     let captured = false;
     const fake = createFakeEngine({
@@ -1200,34 +1219,53 @@ test('checkout', async ({ screen }) => {
         return { pixels: screenPng(WHITE, RED) };
       },
     });
-    const project = createProject({ 'tests/home.e2e.ts': `import { test, expect } from 'e2e';
-
-test('home', async ({ screen }) => {
-  await screen.navigate('/');
-  screen.addHandler(screen.getByRole('button', 'Accept'), button => button.tap());
-  await expect(screen).toHaveScreenshot('home', { timeout: 1_000 });
-});
-` });
-    try {
-      const directory = path.join(project.dir, 'tests', 'home.e2e.ts-snapshots');
-      mkdirSync(directory, { recursive: true });
-      writeFileSync(path.join(directory, `home${SUFFIX}.png`), screenPng(WHITE, BLUE).data);
-      const attempt = attemptOf(await runExisting(project, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) }), 'home');
-      expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining(`${BUTTON.width * BUTTON.height} pixels`) });
-      expect(attempt.artifacts.map((artifact) => path.posix.basename(artifact.path ?? ''))).toContain('home-diff.png');
-    } finally {
-      project.cleanup();
-    }
+    const attempt = await compareWithHandler(fake, screenPng(WHITE, BLUE).data, `await expect(screen).toHaveScreenshot('home', { timeout: 1_000 });`);
+    expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining(`${BUTTON.width * BUTTON.height} pixels`) });
+    expect(attempt.artifacts.map((artifact) => path.posix.basename(artifact.path ?? ''))).toContain('home-diff.png');
   }, 30_000);
 
-  it.each(['screen', 'locator'])('dismisses the overlay before saving a %s screenshot', async (subject) => {
-    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
-    let showing = true;
+  it('shares the expired screenshot allowance across masks with an inactive handler', async () => {
+    const budgets: number[] = [];
+    let captured = false;
     const fake = createFakeEngine({
       tree: TREE,
-      locate: (expression) => resolveExpression(expression, showing ? [accept] : TREE.children!),
-      perform: (ref) => { if (ref.id === 'accept') showing = false; },
-      pixels: () => ({ pixels: screenPng(WHITE, showing ? RED : BLUE) }),
+      locate: (_expression, call) => {
+        if (captured) {
+          budgets.push(call.timeoutMs);
+          vi.setSystemTime(Date.now() + 100);
+        }
+        return [];
+      },
+      pixels: () => {
+        captured = true;
+        vi.setSystemTime(Date.now() + 2_000);
+        return { pixels: screenPng(WHITE, BLUE) };
+      },
+    });
+    const attempt = await compareWithHandler(fake, screenPng(WHITE, BLUE).data, `await expect(screen).toHaveScreenshot('home', {
+    timeout: 2_000, mask: [screen.getByTestId('clock'), screen.getByTestId('date')],
+  });`);
+    expect(attempt.error).toBeUndefined();
+    expect(budgets).toHaveLength(2);
+    expect(budgets[1]).toBe(budgets[0]! - 100);
+  }, 30_000);
+
+  it.each(['screen', 'locator', 'scrolled locator'])('dismisses the overlay before saving a %s screenshot', async (subject) => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    const covered = subject === 'scrolled locator' ? [accept, ...TREE.children!] : [accept];
+    let showing = subject !== 'scrolled locator';
+    let capturedOverlay = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression) => resolveExpression(expression, showing ? covered : TREE.children!),
+      perform: (ref, action) => {
+        if (ref.id === 'accept') showing = false;
+        if (subject === 'scrolled locator' && action.kind === 'scrollIntoView') showing = true;
+      },
+      pixels: () => {
+        capturedOverlay ||= showing;
+        return { pixels: screenPng(WHITE, showing ? RED : BLUE) };
+      },
     });
     const test = `import { test, expect } from 'e2e';
 
@@ -1242,11 +1280,38 @@ test('checkout', async ({ screen }) => {
     });
     try {
       expect(attemptOf(outcome, 'checkout').error).toBeUndefined();
+      expect(capturedOverlay).toBe(false);
       const image = readPng(path.join(project.dir, 'tests', 'order.e2e.ts-snapshots', `order${SUFFIX}.png`));
       expect(countColor(image, BLUE)).toBe(BUTTON.width * BUTTON.height);
     } finally {
       project.cleanup();
     }
+  }, 30_000);
+
+  it('does not count an overlay revealed during capture as a change to a scrolled locator', async () => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    let showing = false;
+    let dismissed = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression) => resolveExpression(expression, showing ? [accept, ...TREE.children!] : TREE.children!),
+      perform: (ref) => {
+        if (ref.id === 'accept') {
+          dismissed = true;
+          showing = false;
+        }
+      },
+      pixels: () => {
+        showing = !dismissed;
+        return { pixels: screenPng(WHITE, showing ? RED : WHITE) };
+      },
+    });
+    const data = new Uint8Array(BUTTON.width * BUTTON.height * 4).fill(255);
+    const baseline = encodeSync({ ...BUTTON, data }, { format: 'png' });
+    const attempt = await compareWithHandler(fake, baseline,
+      `await expect(screen.getByRole('button', 'Submit')).not.toHaveScreenshot('home', { timeout: 1_000 });`);
+    expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('screen still matches') });
+    expect(dismissed).toBe(true);
   }, 30_000);
 
   it(

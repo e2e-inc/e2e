@@ -68,8 +68,9 @@ export class ScreenHandlers {
     return () => { this.handlers.delete(handler); };
   }
 
-  async check(reads: ReadWindow, signal: AbortSignal): Promise<void> {
-    if (inOverlayHandler()) return;
+  async check(reads: ReadWindow, signal: AbortSignal): Promise<boolean> {
+    if (inOverlayHandler()) return false;
+    const initial = this.current;
     let closing: Handler | undefined;
     for (;;) {
       const check = this.current;
@@ -83,7 +84,7 @@ export class ScreenHandlers {
         closing = interrupted?.closing;
         continue;
       }
-      if (!handler) return;
+      if (!handler) return this.current !== initial;
       check.dismissal = this.dismiss(handler, closing !== undefined, reads, signal);
       try {
         const result = await check.dismissal;

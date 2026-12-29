@@ -94,17 +94,28 @@ interface Resolved {
 }
 
 class OverlayLookup extends ReadWindow {
+  constructor(deadline: Deadline, cap: Deadline, private readonly renewAllowance: boolean) {
+    super(deadline, cap);
+  }
+
   override timeoutMs(): number {
-    return this.deadline.expired() ? this.confirming(0).timeoutMs() : super.timeoutMs();
+    return this.renewAllowance && this.deadline.expired() ? super.confirming(0).timeoutMs() : super.timeoutMs();
   }
 }
 
 class OverlayReads extends OverlayLookup {
-  readonly triggers: ReadWindow;
+  constructor(
+    deadline: Deadline,
+    private readonly limit: Deadline,
+    private readonly handlers: ScreenHandlers,
+    readonly onResolve: boolean,
+    readonly triggers: ReadWindow = new OverlayLookup(deadline, limit, true),
+  ) {
+    super(deadline, limit, onResolve);
+  }
 
-  constructor(deadline: Deadline, cap: Deadline, private readonly handlers: ScreenHandlers, readonly onResolve: boolean) {
-    super(deadline, cap);
-    this.triggers = new OverlayLookup(deadline, cap);
+  override confirming(minMs: number): ReadWindow {
+    return new OverlayReads(super.confirming(minMs).deadline, this.limit, this.handlers, this.onResolve, this.triggers);
   }
 
   override cutOff(cause: unknown): boolean {
@@ -216,7 +227,7 @@ export class LocatorEngine {
     return this.overlays?.failed(cause) === true;
   }
 
-  checkOverlays(reads: ReadWindow, signal: AbortSignal = this.signal): Promise<void> | undefined {
+  checkOverlays(reads: ReadWindow, signal: AbortSignal = this.signal): Promise<boolean> | undefined {
     return this.overlays?.check(reads instanceof OverlayReads ? reads.triggers : reads, signal);
   }
 
