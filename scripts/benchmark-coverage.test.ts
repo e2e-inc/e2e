@@ -169,6 +169,19 @@ void describe('mobileApiProblems', () => {
     ]);
   });
 
+  void it('does not count a matcher on the screen as the matcher of that name on a locator', () => {
+    const matchers = [
+      { name: 'expect', members: ['toHaveScreenshot'] },
+      { name: 'expect(screen)', receivers: ['expect\\(screen\\)(?:\\.not)?'], members: ['toHaveScreenshot'] },
+    ];
+    for (const testsSource of ['await expect(screen).toHaveScreenshot();', 'await expect(screen).not.toHaveScreenshot();']) {
+      assert.deepEqual(mobileApiProblems({ surfaces: matchers, testsSource, untested: {} }), [
+        'mobile api: no benchmark test calls expect.toHaveScreenshot; add one under apps/mobile-benchmark/tests, or list it as untested with the reason',
+      ]);
+    }
+    assert.deepEqual(mobileApiProblems({ surfaces: matchers, testsSource: 'await expect(screen).toHaveScreenshot(); await expect(row).toHaveScreenshot();', untested: {} }), []);
+  });
+
   void it('does not count a name inside a string, such as a test title, as a call', () => {
     const testsSource = `test('screen.tree is "screen.tree" still', async () => { await screen.swipe('up'); await screen.back(); await a.swipe(); await a.tap(); await a.hover(); });`;
     assert.deepEqual(mobileApiProblems({ surfaces, testsSource, untested: {} }), [

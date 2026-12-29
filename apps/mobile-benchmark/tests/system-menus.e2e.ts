@@ -1,5 +1,5 @@
 import type { MobileContext } from '@e2e-dev/mobile';
-import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
+import { attempt, expect, knownGap, openScenario, QUICK, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 
@@ -119,7 +119,7 @@ test.describe('system menus', () => {
     await screen.getByTestId('tab-sheet').tap();
     await screen.getByTestId('open-page-sheet').tap();
     await expect(screen.getByTestId('page-sheet-shown')).toHaveText('page-sheet-shown: yes');
-    const tap = await screen.getByTestId('under-sheet').tap(REFUSAL).then(() => 'tapped', () => 'refused');
+    const tap = await attempt(screen.getByTestId('under-sheet').tap(REFUSAL));
     expect(tap).toBe('refused');
     await screen.getByTestId('close-page-sheet').tap();
     await expect(screen.getByTestId('page-sheet-closed-by')).toHaveText('page-sheet-closed-by: button');

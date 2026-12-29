@@ -1,6 +1,6 @@
 import type { Locator } from 'e2e';
 import type { MobileScreen } from '@e2e-dev/mobile';
-import { QUICK, expect, expectChanging, expectMoving, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { attempt, expect, expectChanging, expectMoving, knownGap, openScenario, outcome, QUICK, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 
@@ -167,7 +167,7 @@ test.describe('native compose', { platforms: ['android'] }, () => {
     await openCase(screen, 'dialogs');
     await screen.getByTestId('open-sheet').tap();
     await expect(screen.getByText('Option 1')).toBeVisible();
-    const behind = await screen.getByTestId('behind-button').tap(REFUSAL).then(() => 'tapped', () => 'refused');
+    const behind = await attempt(screen.getByTestId('behind-button').tap(REFUSAL));
     await screen.scrollUntilVisible(screen.getByText('Option 24'));
     await screen.getByText('Option 24').tap();
     await expect(screen.getByTestId('sheet-result')).toHaveText('sheet-result: Option 24');

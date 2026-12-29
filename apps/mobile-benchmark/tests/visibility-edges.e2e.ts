@@ -1,4 +1,4 @@
-import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
+import { attempt, expect, knownGap, openScenario, QUICK, test } from './fixtures.ts';
 
 const HIDDEN = [
   ['box-outside', 'a box wholly outside its clipping frame is hidden'],
@@ -11,13 +11,6 @@ const CUT = [
   ['box-half', 'half'],
   ['box-quarter', 'a quarter'],
 ] as const;
-
-async function rejection(promise: Promise<unknown>): Promise<{ code?: string; message?: string } | undefined> {
-  return promise.then(
-    () => undefined,
-    (error: unknown) => error as { code?: string; message?: string },
-  );
-}
 
 test('a box wholly inside the clipping frame is visible and a tap reaches it', async ({ context, screen }) => {
   await openScenario(context, 'Visibility Edges');
@@ -42,8 +35,8 @@ for (const [id, share] of CUT) {
   test(`a tap on a box that shows ${share} of itself above the frame's bottom edge reaches that box or is refused, and touches nothing else`, async ({ context, screen }) => {
     await openScenario(context, 'Visibility Edges');
     await expect(screen.getByTestId('box-full')).toBeVisible();
-    const refused = await rejection(screen.getByTestId(id).tap());
-    await expect(screen.getByTestId('pressed')).toHaveText(refused === undefined ? `pressed: ${id}` : 'pressed: none');
+    const tap = await attempt(screen.getByTestId(id).tap());
+    await expect(screen.getByTestId('pressed')).toHaveText(tap === 'done' ? `pressed: ${id}` : 'pressed: none');
     await expect(screen.getByTestId('missed-taps')).toHaveText('missed-taps: 0');
     await expect(screen.getByTestId('cover-presses')).toHaveText('cover-presses: 0');
   });
@@ -52,8 +45,7 @@ for (const [id, share] of CUT) {
 test('a tap on a box wholly under an opaque sibling is refused and does not press the sibling', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'Visibility Edges');
   await expect(screen.getByTestId('cover')).toBeVisible();
-  const refused = await rejection(screen.getByTestId('box-covered').tap({ timeout: 5_000 }));
-  expect(refused, 'the tap on box-covered was reported as done').toBeDefined();
+  expect(await attempt(screen.getByTestId('box-covered').tap({ timeout: 5_000 }))).toBe('refused');
   await expect(screen.getByTestId('cover-presses')).toHaveText('cover-presses: 0');
   await expect(screen.getByTestId('pressed')).toHaveText('pressed: none');
   await expect(screen.getByTestId('missed-taps')).toHaveText('missed-taps: 0');

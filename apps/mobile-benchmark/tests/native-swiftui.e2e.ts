@@ -1,5 +1,5 @@
 import type { Locator, Screen } from 'e2e';
-import { QUICK, expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { attempt, expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, QUICK, test } from './fixtures.ts';
 
 type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>;
 
@@ -15,13 +15,6 @@ async function boxOf(locator: Locator, name: string): Promise<Box> {
   const box = await locator.boundingBox();
   if (box === null) throw new Error(`${name} has no box`);
   return box;
-}
-
-async function attempt(action: Promise<unknown>): Promise<'done' | 'refused'> {
-  return action.then(
-    () => 'done',
-    () => 'refused',
-  );
 }
 
 function prompt(screen: Screen, role: 'alert' | 'dialog', name: string): Locator {
@@ -210,14 +203,16 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
   });
 
   test('dismissing a confirmation dialog keeps the draft and never chooses its destructive action', async ({ context, screen }) => {
-    knownGap(context, {
-      ios: 'context.alert dismiss finds no button to press in a dialog that shows only its destructive action, and fails',
-    });
     await openCase(screen, 'sheets');
     await screen.getByTestId('open-dialog').tap();
     await expect(prompt(screen, 'dialog', 'Delete this draft?')).toBeVisible();
-    expect(await outcome(context.alert('dismiss'))).toBe('done');
-    await expect(screen.getByTestId('dialog-choice')).toHaveText('dialog-choice: keep');
+    const dismissed = await outcome(context.alert('dismiss'));
+    if (dismissed === 'done') await expect(screen.getByTestId('dialog-choice')).toHaveText('dialog-choice: keep');
+    else expect(dismissed).toContain('alert dismiss recognized no button label');
+    knownGap(context, {
+      ios: 'context.alert dismiss finds no button to press in a dialog that shows only its destructive action, and fails',
+    });
+    expect(dismissed).toBe('done');
   });
 
   test('an item of a toolbar submenu and a destructive item of a long-press menu are each chosen once, and the row is not pressed', async ({ screen }) => {

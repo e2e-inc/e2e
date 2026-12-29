@@ -1,4 +1,4 @@
-import { QUICK, expect, flakyGap, knownGap, openScenario, test } from './fixtures.ts';
+import { attempt, expect, flakyGap, knownGap, openScenario, QUICK, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 const HOLD_MS = 2_000;
@@ -24,9 +24,9 @@ test.describe('moving targets', () => {
     });
     await screen.getByTestId('tab-swap').tap();
     await screen.getByTestId('prepare-swap').tap();
-    const outcome = await screen.getByTestId('archive').tap(REFUSAL).then(() => 'tapped', () => 'refused');
+    const outcome = await attempt(screen.getByTestId('archive').tap(REFUSAL));
     await expect(screen.getByTestId('delete-presses')).toHaveText('delete-presses: 0');
-    await expect(screen.getByTestId('archive-presses')).toHaveText(outcome === 'tapped' ? 'archive-presses: 1' : 'archive-presses: 0');
+    await expect(screen.getByTestId('archive-presses')).toHaveText(outcome === 'done' ? 'archive-presses: 1' : 'archive-presses: 0');
   });
 
   test('one tap on a wizard button advances exactly one step, and the button the next step mounts in its place stays unpressed', QUICK, async ({ screen }) => {

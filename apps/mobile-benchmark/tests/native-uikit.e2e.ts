@@ -1,5 +1,5 @@
 import type { Locator, Screen } from 'e2e';
-import { QUICK, expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { attempt, expect, expectChanging, expectMoving, flakyGap, knownGap, openScenario, outcome, QUICK, test } from './fixtures.ts';
 
 type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>;
 
@@ -19,13 +19,6 @@ async function boxOf(locator: Locator, name: string): Promise<Box> {
 
 function prompt(screen: Screen, role: 'alert' | 'dialog', name: string): Locator {
   return screen.getByRole(role, name).or(screen.getByRole('group', name));
-}
-
-async function attempt(action: Promise<unknown>): Promise<'done' | 'refused'> {
-  return action.then(
-    () => 'done',
-    () => 'refused',
-  );
 }
 
 test.describe('native uikit', { platforms: ['ios'] }, () => {
@@ -212,14 +205,16 @@ test.describe('native uikit', { platforms: ['ios'] }, () => {
   });
 
   test('dismissing an action sheet cancels it and chooses none of its actions', async ({ context, screen }) => {
-    knownGap(context, {
-      ios: 'context.alert dismiss finds no button to press in a sheet that shows no Cancel button, and fails',
-    });
     await openCase(screen, 'alerts');
     await screen.getByTestId('open-action-sheet').tap();
     await expect(prompt(screen, 'dialog', 'Delete this draft?')).toBeVisible();
-    expect(await outcome(context.alert('dismiss'))).toBe('done');
-    await expect(screen.getByTestId('sheet-choice')).toHaveText('sheet-choice: cancel');
+    const dismissed = await outcome(context.alert('dismiss'));
+    if (dismissed === 'done') await expect(screen.getByTestId('sheet-choice')).toHaveText('sheet-choice: cancel');
+    else expect(dismissed).toContain('alert dismiss recognized no button label');
+    knownGap(context, {
+      ios: 'context.alert dismiss finds no button to press in a sheet that shows no Cancel button, and fails',
+    });
+    expect(dismissed).toBe('done');
   });
 
   test('a long press on a view opens its context menu, and the item chosen reports once without tapping the view', async ({ screen }) => {

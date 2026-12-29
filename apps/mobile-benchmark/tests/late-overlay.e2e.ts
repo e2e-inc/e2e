@@ -1,4 +1,4 @@
-import { QUICK, expect, flakyGap, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { attempt, expect, flakyGap, knownGap, openScenario, outcome, QUICK, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 
@@ -7,7 +7,7 @@ test.describe('late overlay', () => {
     await openScenario(context, 'Late Overlay');
   });
 
-  test('accepting an alert that shows 1200 ms after the tap allows tracking and touches nothing behind it', async ({ context, screen }) => {
+  test('accepting an alert that shows 1200 ms after the tap allows tracking and touches nothing behind it', QUICK, async ({ context, screen }) => {
     knownGap(context, {
       iosDevice: 'context.alert on a physical iPhone times out in the runner when the alert arrives after the call',
     });
@@ -38,11 +38,11 @@ test.describe('late overlay', () => {
     });
     await screen.getByTestId('tab-sheet').tap();
     await screen.getByTestId('sign-in').tap();
-    const tap = await screen.getByTestId('continue').tap(REFUSAL).then(() => 'tapped', () => 'refused');
+    const tap = await attempt(screen.getByTestId('continue').tap(REFUSAL));
     await expect(screen.getByTestId('signed-in')).toHaveText('signed-in: yes');
     await expect(screen.getByTestId('swallowed-taps')).toHaveText('swallowed-taps: 0');
     await expect(screen.getByTestId('password-choice')).toHaveText('password-choice: none');
-    await expect(screen.getByTestId('continued')).toHaveText(tap === 'tapped' ? 'continued: yes' : 'continued: no');
+    await expect(screen.getByTestId('continued')).toHaveText(tap === 'done' ? 'continued: yes' : 'continued: no');
   });
 
   test('a button under a late sheet takes a tap once the sheet is dismissed', async ({ screen }) => {

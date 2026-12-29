@@ -1,4 +1,4 @@
-import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
+import { attempt, expect, knownGap, openScenario, QUICK, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 
@@ -20,7 +20,7 @@ test.describe('bottom sheet', () => {
   test('a tap on a row that a resting sheet covers is refused and presses neither the row nor the sheet', async ({ screen }) => {
     await screen.getByTestId('tab-persistent').tap();
     await expect(screen.getByTestId('sheet-handle')).toBeVisible();
-    const outcome = await screen.getByTestId('under-row-8').tap(REFUSAL).then(() => 'tapped', () => 'refused');
+    const outcome = await attempt(screen.getByTestId('under-row-8').tap(REFUSAL));
     await expect(screen.getByTestId('covered-presses')).toHaveText('covered-presses: 0');
     await expect(screen.getByTestId('sheet-presses')).toHaveText('sheet-presses: 0');
     await expect(screen.getByTestId('row-pressed')).toHaveText('row-pressed: none');
@@ -64,7 +64,7 @@ test.describe('bottom sheet', () => {
     await screen.getByTestId('tab-modal').tap();
     await screen.getByTestId('open-modal-sheet').tap();
     await expect(screen.getByTestId('sheet-option-alpha')).toBeVisible();
-    const outcome = await screen.getByTestId('under-backdrop').tap(REFUSAL).then(() => 'tapped', () => 'refused');
+    const outcome = await attempt(screen.getByTestId('under-backdrop').tap(REFUSAL));
     await expect(screen.getByTestId('under-presses')).toHaveText('under-presses: 0');
     await expect(screen.getByTestId('backdrop-closes')).toHaveText('backdrop-closes: 0');
     await expect(screen.getByTestId('modal-open')).toHaveText('modal-open: yes');

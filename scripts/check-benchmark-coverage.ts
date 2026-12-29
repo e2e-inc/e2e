@@ -45,6 +45,7 @@ const MOBILE_API_UNTESTED: Readonly<Record<string, string>> = {
   'context.pressRemote': 'Apple TV and Android TV only; the benchmark has no TV target',
   'agent.waitFor': 'no agentic benchmark scenario asks for one yet',
   'agent.extract': 'no agentic benchmark scenario asks for one yet',
+  'expect.toHaveScreenshot': 'a stored screenshot of a control fits one device model and OS version, and the suite runs on several',
   'screen.debug': 'prints for a person at the terminal',
   'screen.pause': 'waits for a person at the terminal',
 };
@@ -73,6 +74,7 @@ function sources(dir: string): string {
 
 const CORE_TYPES = 'packages/core/src/types.ts';
 const MOBILE_FIXTURES = 'packages/mobile/src/fixtures.ts';
+const EXPECT_TYPES = 'packages/e2e/src/types/expect.ts';
 
 const mobileApi: ApiSurface[] = [
   { name: 'context', receivers: ['context', 'device'], members: members('packages/mobile/src/device.ts', 'MobileContextMembers') },
@@ -84,7 +86,12 @@ const mobileApi: ApiSurface[] = [
   },
   { name: 'keyboard', receivers: ['keyboard'], members: [...members(CORE_TYPES, 'Keyboard'), ...members(MOBILE_FIXTURES, 'MobileKeyboard')] },
   { name: 'locator', members: members(CORE_TYPES, 'Locator') },
-  { name: 'expect', members: members('packages/e2e/src/types/expect.ts', 'AsyncExpectation').filter((member) => member !== 'not') },
+  { name: 'expect', members: members(EXPECT_TYPES, 'AsyncExpectation').filter((member) => member !== 'not') },
+  {
+    name: 'expect(screen)',
+    receivers: ['expect\\(screen\\)(?:\\.not)?'],
+    members: members(EXPECT_TYPES, 'ScreenExpectation').filter((member) => member !== 'not'),
+  },
   { name: 'agent', receivers: ['agent'], members: members(CORE_TYPES, 'Agent') },
 ];
 

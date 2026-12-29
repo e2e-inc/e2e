@@ -1,5 +1,5 @@
 import type { MobileScreen } from '@e2e-dev/mobile';
-import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
+import { attempt, expect, knownGap, openScenario, QUICK, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 const ANDROID_EDGE_PAST_THE_BACK_GESTURE = 40;
@@ -59,7 +59,7 @@ test.describe('drawer and tabs', () => {
 
   test('a tap aimed at the button under the open drawer is refused and presses nothing', async ({ screen }) => {
     await openDrawer(screen);
-    const tap = await screen.getByTestId('content-button').tap(REFUSAL).then(() => 'tapped', () => 'refused');
+    const tap = await attempt(screen.getByTestId('content-button').tap(REFUSAL));
     expect(tap).toBe('refused');
     await expect(screen.getByTestId('panel-content-presses')).toHaveText('panel-content-presses: 0');
     await screen.getByTestId('drawer-item-inbox').tap();

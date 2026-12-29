@@ -1,4 +1,4 @@
-import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
+import { attempt, expect, knownGap, openScenario, QUICK, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 
@@ -11,7 +11,7 @@ test.describe('hit testing', () => {
     await screen.getByTestId('tab-modal').tap();
     await screen.getByTestId('open-transparent-modal').tap();
     await expect(screen.getByTestId('close-modal')).toBeVisible();
-    const outcome = await screen.getByTestId('under-button').tap(REFUSAL).then(() => 'tapped', () => 'refused');
+    const outcome = await attempt(screen.getByTestId('under-button').tap(REFUSAL));
     await expect(screen.getByTestId('modal-backdrop-presses')).toHaveText('backdrop-presses: 0');
     await expect(screen.getByTestId('modal-under-presses')).toHaveText('under-presses: 0');
     expect(outcome).toBe('refused');

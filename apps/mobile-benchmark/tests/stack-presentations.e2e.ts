@@ -1,5 +1,5 @@
 import type { MobileContext, MobileScreen } from '@e2e-dev/mobile';
-import { QUICK, expect, flakyGap, openScenario, test } from './fixtures.ts';
+import { attempt, expect, flakyGap, openScenario, QUICK, test } from './fixtures.ts';
 
 const REFUSAL = { timeout: 5_000 };
 const LEFT_BY = ['header', 'system', 'swipe'] as const;
@@ -39,7 +39,7 @@ test.describe('stack presentations', () => {
   test('a tap on the button behind an open form sheet is refused and presses nothing', QUICK, async ({ screen }) => {
     await screen.getByTestId('open-sheet').tap();
     await expect(screen.getByTestId('sheet-detent')).toHaveText('sheet-detent: 0');
-    const tap = await screen.getByTestId('behind-button').tap(REFUSAL).then(() => 'tapped', () => 'refused');
+    const tap = await attempt(screen.getByTestId('behind-button').tap(REFUSAL));
     expect(tap).toBe('refused');
     await expect(screen.getByTestId('sheet-behind-presses')).toHaveText('sheet-behind-presses: 0');
     await screen.getByTestId('sheet-confirm').tap();
@@ -80,7 +80,7 @@ test.describe('stack presentations', () => {
     await screen.getByTestId('tab-modals').tap();
     await screen.getByTestId('open-transparent-modal').tap();
     await expect(screen.getByTestId('close-transparent-modal')).toBeVisible();
-    const tap = await screen.getByTestId('under-button').tap(REFUSAL).then(() => 'tapped', () => 'refused');
+    const tap = await attempt(screen.getByTestId('under-button').tap(REFUSAL));
     await expect(screen.getByTestId('modal-under-presses')).toHaveText('modal-under-presses: 0');
     await expect(screen.getByTestId('modal-backdrop-presses')).toHaveText('modal-backdrop-presses: 0');
     expect(tap).toBe('refused');

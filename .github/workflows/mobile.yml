@@ -5,8 +5,9 @@ name: mobile
 # (`mobile` in `.github/filters.yml`). Draft PRs are skipped until marked ready
 # for review, merge queue entries run no suite (the pull request already ran
 # them, and device suites are the slowest and flakiest check), and pushes to
-# `main` are skipped (the daily `nightly-agent-device` workflow runs the full
-# suite on `main` and refreshes `main`'s Expo app cache).
+# `main` are skipped: the daily schedule here runs every test on `main` with
+# the driver the lockfile pins and refreshes `main`'s Expo app cache, and the
+# daily `nightly-agent-device` workflow runs them with the driver's nightly.
 #
 # The Expo app is the expensive part (about twenty minutes of native build on
 # iOS). .github/actions/expo-app builds it once per native fingerprint and
@@ -17,9 +18,13 @@ name: mobile
 # `quick` (`QUICK` in the benchmark's tests/fixtures.ts): what ran here before
 # the hard cases were added, and one or two tests of each screen since. Every
 # test runs when the pull request changes the benchmark itself or the driver
-# version (`mobile-full` in `.github/filters.yml`), on the daily
+# version, the simulator runtime, or the emulator image (`mobile-full` in
+# `.github/filters.yml`), on the daily schedule, on the daily
 # `nightly-agent-device` run, and on a manual dispatch, which is how to run
-# all of them on a branch: `gh workflow run mobile.yml --ref <branch>`.
+# all of them on a branch: `gh workflow run mobile.yml --ref <branch>`. The
+# known-gap marks describe the pinned driver, so the schedule is the run that
+# says whether `main` is green; a nightly driver that closes a gap fails its
+# run with `UNEXPECTED_PASS` until the pin moves and the mark goes.
 #
 # One job per platform and suite, with three shards for Android deterministic.
 # Each runs `e2e run` on its own booted device and reruns failures with
@@ -71,6 +76,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
+  schedule:
+    # Every test on `main` with the pinned driver, hours before the nightly driver's run.
+    - cron: '43 3 * * *'
   workflow_dispatch:
     inputs:
       platform:
@@ -118,9 +126,10 @@ jobs:
   # Plans the run. A non-draft pull request gets the suites only when the
   # change touches mobile-specific files (`mobile` in `.github/filters.yml`,
   # which excludes `*runner` so non-mobile PRs skip in seconds); a manual
-  # dispatch or compatibility call always gets them; a merge queue entry gets
-  # none so `mobile gate` passes immediately.
+  # dispatch, the schedule, or a compatibility call always gets them; a merge
+  # queue entry gets none so `mobile gate` passes immediately.
   changes:
+    if: ${{ github.event_name != 'schedule' || github.repository == 'e2e-inc/e2e' }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     outputs:

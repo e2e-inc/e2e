@@ -52,8 +52,9 @@ The deterministic suite runs in CI in two tiers
 (`.github/workflows/mobile.yml`). A non-draft pull request that changes
 mobile-specific files (`mobile` in `.github/filters.yml`) runs the
 [quick tier](#quick-tier). Every test runs when the pull request changes this
-app, its tests, or the driver version (`mobile-full` in the same file), daily
-on `main` via `nightly-agent-device.yml`, and on a manual run:
+app, its tests, the driver version, or the workflow's devices (`mobile-full`
+in the same file), daily on `main` with the pinned driver, daily again with
+the driver's nightly (`nightly-agent-device.yml`), and on a manual run:
 `gh workflow run mobile.yml --ref <branch>`. Both tiers use
 an iOS simulator on a macOS runner and an Android emulator on Linux, with the
 Expo build cached per native fingerprint and its JS bundle repacked on a hit.
@@ -168,7 +169,9 @@ added, and one test for each hard-case screen. Tag a test that passes on the
 simulator and the emulator with no `knownGap` or `flakyGap` there, takes
 seconds, and fails when the screen's main difficulty is mishandled.
 `grep -rn QUICK tests` lists the tier. A regression on any other test shows
-in the daily run, or in a manual one on the branch.
+in the daily run on `main` with the pinned driver, or in a manual one on the
+branch. The marks describe the pinned driver: a nightly driver that closes a
+gap fails its own run with `UNEXPECTED_PASS` until the pin moves.
 
 The lock test in `tests/device.e2e.ts` needs the Android screen lock set to
 Swipe: `context.lock()` fails on None, and `context.unlock()` refuses a PIN,
@@ -354,7 +357,9 @@ there.
 `scripts/check-benchmark-coverage.ts` (in `pnpm check`) reads the engine's
 public interfaces and fails when a member of `context`, `app`, `screen`,
 `keyboard`, a locator, `expect`, or `agent` is called by no test here. An
-API the benchmark cannot exercise is listed there with its reason.
+API the benchmark cannot exercise is listed there with its reason. The check
+reads the tests as text: a locator or matcher method counts once any call of
+that name appears, so `rows.filter()` on an array would count for a locator's.
 `tests/api-inventory.e2e.ts` holds the calls no scenario needs.
 
 The Login Form and Flattened Login account is declared as the `benchmark`

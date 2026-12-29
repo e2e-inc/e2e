@@ -76,6 +76,18 @@ export async function outcome(action: Promise<unknown>): Promise<string> {
   );
 }
 
+const REFUSAL_CODES: ReadonlySet<unknown> = new Set(['ACTION_FAILED', 'LOCATOR_NOT_FOUND']);
+
+export async function attempt(action: Promise<unknown>): Promise<'done' | 'refused'> {
+  return action.then(
+    () => 'done',
+    (error: unknown) => {
+      if (typeof error === 'object' && error !== null && 'code' in error && REFUSAL_CODES.has(error.code)) return 'refused';
+      throw error;
+    },
+  );
+}
+
 export async function softKeyboardShown(screen: MobileScreen): Promise<boolean> {
   const until = Date.now() + 3_000;
   for (;;) {

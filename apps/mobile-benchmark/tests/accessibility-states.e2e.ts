@@ -69,29 +69,29 @@ test.describe('accessibility states', () => {
   });
 
   test('a tap on the fourth star sets the rating and the adjustable control reports it as its value', async ({ context, screen }) => {
-    knownGap(context, {
-      android: 'Android reports no value for a control that sets accessibilityValue text',
-    });
     await screen.getByTestId('tab-adjustable').tap();
     const rating = screen.getByTestId('rating-value');
     await expect(rating).toHaveText('rating-value: 1');
     await screen.getByTestId('star-4').tap();
     await expect(rating).toHaveText('rating-value: 4');
     await expect(screen.getByTestId('star-presses')).toHaveText('star-presses: 1');
+    knownGap(context, {
+      android: 'Android reports no value for a control that sets accessibilityValue text',
+    });
     await expect(screen.getByTestId('rating-control')).toHaveValue('4 of 5');
   });
 
   test('a disabled button reads as disabled and a tap on it presses nothing, refused or not', async ({ context, screen }) => {
-    knownGap(context, {
-      ios: 'tap does not hold back on a disabled control, so the touch reaches the view behind it',
-      android: 'tap does not hold back on a disabled control, so the touch reaches the view behind it',
-    });
     await screen.getByTestId('tab-states').tap();
     const button = screen.getByTestId('disabled-button');
     await expect(button).toBeDisabled();
     await button.tap({ timeout: 3_000 }).catch(() => undefined);
     await screen.getByTestId('mixed-checkbox').tap();
     await expect(screen.getByTestId('mixed-state')).toHaveText('mixed-state: checked');
+    knownGap(context, {
+      ios: 'tap does not hold back on a disabled control, so the touch reaches the view behind it',
+      android: 'tap does not hold back on a disabled control, so the touch reaches the view behind it',
+    });
     await expect(screen.getByTestId('disabled-presses')).toHaveText('disabled-presses: 0');
   });
 
