@@ -615,7 +615,12 @@ async function replacementOf(step: Step, earlier: ReadonlySet<string> | undefine
     if (cause instanceof EngineError && (cause.code === 'NODE_STALE' || cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) return undefined;
     throw cause;
   }
-  if (earlier?.has(homeKey(match)) === true && homeKey(match) !== homeKey(step)) return undefined;
+  if (earlier?.has(homeKey(match)) === true && homeKey(match) !== homeKey(step)) {
+    return followLabel(step).catch((cause: unknown) => {
+      if (isStaleProtocolError(cause) || isDetached(cause)) return undefined;
+      throw cause;
+    });
+  }
   const replacement = { ...step, frameId: match.frameId, registryId: match.registryId };
   return followLabel(replacement).catch((cause: unknown) => {
     if (isStaleProtocolError(cause) || isDetached(cause)) return replacement;

@@ -184,6 +184,10 @@ describe('check and uncheck', () => {
     await page.setContent(items((name) => `<label><input type="checkbox"
       onclick="event.preventDefault(); this.replaceWith(Object.assign(document.createElement('input'), { type: 'checkbox' }))">${name}</label>`));
     expect(await perform(page, first('label'), { kind: 'check' }, REFUSAL_TIMEOUT_MS)).toMatchObject(unchanged);
+
+    await page.setContent(items((name) => `<label><input type="checkbox"
+      onclick="event.preventDefault(); const item = this.closest('li'); this.replaceWith(Object.assign(document.createElement('input'), { type: 'checkbox' })); item.parentElement.append(item)">${name}</label>`));
+    expect(await perform(page, first('label'), { kind: 'check' }, REFUSAL_TIMEOUT_MS)).toMatchObject(unchanged);
   });
 
   test('fails a click that left the control as it was', async ({ page }) => {
