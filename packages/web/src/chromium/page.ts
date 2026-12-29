@@ -2224,8 +2224,11 @@ export class CdpPage {
     if (missed.length === 0 || last === undefined) return;
     this.clockCallsSeen.set(loaderId, this.clockCalls.length);
     const args = [missed, last.at + Date.now() - last.sampledAt];
-    const subframes = [...this.frameStates.values()].flatMap((frame) =>
-      frame.frameId !== this.mainFrameId && frame.session === session && frame.mainWorldId !== undefined ? [this.evaluateIn(frame, frame.mainWorldId, CLOCK_RESTORE, args)] : []);
+    const subframes = [...this.frameStates.values()].flatMap((frame) => {
+      if (frame.frameId === this.mainFrameId) return [];
+      if (frame.session !== session) return [this.evaluateMainWorld(frame.frameId, CLOCK_RESTORE, args)];
+      return frame.mainWorldId === undefined ? [] : [this.evaluateIn(frame, frame.mainWorldId, CLOCK_RESTORE, args)];
+    });
     this.clockRestore = Promise.all([this.evaluateMainWorld(this.mainFrameId, CLOCK_RESTORE, args), ...subframes].map((replay) => replay.catch(() => undefined)));
   }
 

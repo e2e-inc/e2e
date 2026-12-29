@@ -98,7 +98,7 @@ describe('web engine over CDP', () => {
     }
   }, 60_000);
 
-  it('gives a page the remote restores from the back/forward cache, and its frame, the clock calls made while it was away', async () => {
+  it('gives a page the remote restores from the back/forward cache, and its frames, the clock calls made while it was away', async () => {
     const { worker } = await startWorker({ app: { url: app.url }, connect: { cdpEndpoint: () => chrome.endpoint } });
     try {
       const { handle, close } = await openHandle(worker);
@@ -111,20 +111,32 @@ describe('web engine over CDP', () => {
       await browser.shown.back();
       expect(await browser.shown.evaluate('[location.pathname, Date.now()]')).toEqual(['/form', paused]);
       await browser.shown.forward();
+      await browser.addInitScript(() => {
+        addEventListener('message', (event) => {
+          if (event.data === 'now') (event.source as Window).postMessage(Date.now(), '*');
+        });
+      });
       await browser.shown.navigate('/');
-      await browser.shown.evaluate(() => new Promise<null>((resolve) => {
+      await browser.shown.evaluate(() => Promise.all(['/form', `${location.origin.replace('127.0.0.1', 'localhost')}/form`].map((src) => new Promise((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.src = src;
+        frame.addEventListener('load', resolve, { once: true });
+        document.body.append(frame);
+      }))).then(() => {
         Reflect.set(window, 'ticks', 0);
         setInterval(() => Reflect.set(window, 'ticks', (Reflect.get(window, 'ticks') as number) + 1), 1000);
-        const frame = document.createElement('iframe');
-        frame.src = '/form';
-        frame.addEventListener('load', () => resolve(null), { once: true });
-        document.body.append(frame);
+        return null;
+      }));
+      const crossOriginNow = () => browser.shown.evaluate(() => new Promise<number>((resolve) => {
+        addEventListener('message', (event) => resolve(event.data as number), { once: true });
+        frames[1]?.postMessage('now', '*');
       }));
       await browser.shown.navigate('/login');
       await browser.clock.runFor(5_000);
       await browser.clock.runFor(5_000);
       await browser.shown.back();
       expect(await browser.shown.evaluate('[location.pathname, Date.now(), frames[0].Date.now(), window.ticks]')).toEqual(['/', paused + 10_000, paused + 10_000, 10]);
+      expect(await crossOriginNow()).toBe(paused + 10_000);
       await browser.clock.runFor(1_000);
       await browser.shown.forward();
       await browser.shown.back();
