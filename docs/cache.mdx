@@ -254,7 +254,9 @@ route, while `?tab=notes` vs `?tab=billing` or `/products/a` vs
 `/products/b` are treated as different routes.
 
 Pages on your app's own origin are compared by path only, so recordings work
-across preview URLs that share an `appIdentity` and `environment`.
+across preview URLs that share an `appIdentity` and `environment`. A local
+`file:` page inside the project is compared by its path from the project
+root, so a committed recording replays in another checkout.
 </Accordion>
 
 

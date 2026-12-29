@@ -162,6 +162,7 @@ export class Invocation {
           maxBytes: this.observationByteBudget(),
           pixelsAllowed,
           appOrigin: this.runtime.engine.session.baseUrl?.origin,
+          projectRoot: this.runtime.config.projectRoot,
         });
         return prepared;
       },

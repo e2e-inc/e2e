@@ -1,4 +1,6 @@
 import { assert, describe, expect, it, vi } from 'vitest';
+import { resolve as resolvePath } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { Observation, SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import {
   changeShape,
@@ -44,6 +46,7 @@ function makeFeed(capture: () => Promise<Observation>, api: 'agent.act' | 'agent
   const signal = new AbortController().signal;
   const runtime = {
     engine: { signal, session: { observe: capture } },
+    config: { projectRoot: process.cwd() },
     app: {},
     redact: NO_REDACT,
     steps: new StepRecorder('attempt'),
@@ -160,6 +163,19 @@ describe('prepareObservation', () => {
     expect(at('https://app.example.test/companies?search=a#/orders/42')).toBe('/companies?search=a#/orders/42');
     expect(at('https://app.example.test/companies#top')).toBe('/companies#top');
     expect(at('Settings')).toBe('Settings');
+  });
+
+  it('spells a file location inside the project relative to it, so recordings replay in another checkout', () => {
+    const at = (root: string, file: string) => {
+      const location = `${pathToFileURL(resolvePath(root, file)).href}#/orders`;
+      return prepareObservation({ ...observation(node('root')), location }, { redact: NO_REDACT, maxBytes: 4_096, projectRoot: root });
+    };
+    for (const root of [resolvePath('/work/checkout-a'), resolvePath('/ci/runner/checkout-b')]) {
+      const prepared = at(root, 'dist/index.html');
+      expect([prepared.location, prepared.path, prepared.judgedLocation?.text]).toEqual(Array(3).fill('dist/index.html#/orders'));
+    }
+    const outside = resolvePath('/elsewhere/index.html');
+    expect(at(resolvePath('/work/checkout-a'), outside).location).toBe(`${pathToFileURL(outside).href}#/orders`);
   });
 
   it('answers that the engine captures no pixels when an observation has none', async () => {
