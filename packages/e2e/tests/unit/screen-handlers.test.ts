@@ -43,6 +43,26 @@ describe('screen.addHandler', () => {
     expect(taps).toEqual(['consent', 'submit', 'consent', 'submit']);
   });
 
+  it('reports a stuck overlay that appears before swiping a scroll container', async () => {
+    const feed: SemanticNode = { ref: { id: 'feed', revision: '' }, role: 'list', name: 'Feed' };
+    let nodes = [feed];
+    const { screen } = await screenOver({
+      locate: (expression) => {
+        const matches = resolveExpression(expression, nodes);
+        if (resolveExpression(expression, [submit]).length > 0) nodes = [feed, consent];
+        return matches;
+      },
+      observe: () => snapshot(nodes),
+      perform: () => undefined,
+      timeoutMs: 1_000,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
+    const list = screen.getByRole('list', 'Feed');
+    await expect(list.scrollUntilVisible(screen.getByRole('button', 'Submit'), { timeout: 500 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED', message: expect.stringContaining('Accept'),
+    });
+  });
+
   it('dismisses an earlier registered overlay revealed by the next handler before tapping the target', async () => {
     const offer: SemanticNode = { ref: { id: 'offer', revision: '' }, role: 'button', name: 'No thanks' };
     let nodes = [consent, submit];

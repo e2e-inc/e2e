@@ -94,24 +94,6 @@ interface Resolved {
 }
 
 class OverlayLookup extends ReadWindow {
-  private failedRead: unknown;
-
-  override async read<T>(call: (timeoutMs: number) => Promise<T>): Promise<T> {
-    this.failedRead = undefined;
-    try {
-      return await super.read(call);
-    } catch (cause) {
-      this.failedRead = cause;
-      throw cause;
-    }
-  }
-
-  override cutOff(cause: unknown): boolean {
-    return this.failedRead !== undefined
-      && (cause === this.failedRead || (cause instanceof Error && cause.cause === this.failedRead))
-      && super.cutOff(cause);
-  }
-
   override timeoutMs(): number {
     return this.deadline.expired() ? this.confirming(0).timeoutMs() : super.timeoutMs();
   }
@@ -120,12 +102,13 @@ class OverlayLookup extends ReadWindow {
 class OverlayReads extends OverlayLookup {
   readonly triggers: ReadWindow;
 
-  constructor(deadline: Deadline, cap: Deadline, readonly onResolve: boolean) {
+  constructor(deadline: Deadline, cap: Deadline, private readonly handlers: ScreenHandlers, readonly onResolve: boolean) {
     super(deadline, cap);
     this.triggers = new OverlayLookup(deadline, cap);
   }
 
   override cutOff(cause: unknown): boolean {
+    if (this.handlers.failed(cause)) return false;
     return super.cutOff(cause) || (this.deadline.expired() && this.triggers.cutOff(cause));
   }
 }
@@ -225,8 +208,12 @@ export class LocatorEngine {
   reads(deadline: Deadline, mode?: 'handleOverlays' | 'capture'): ReadWindow {
     const cap = this.options.budget.deadline;
     return mode && this.overlays && !this.overlays.empty
-      ? new OverlayReads(deadline, cap, mode === 'handleOverlays')
+      ? new OverlayReads(deadline, cap, this.overlays, mode === 'handleOverlays')
       : new ReadWindow(deadline, cap);
+  }
+
+  isHandlerFailure(cause: unknown): boolean {
+    return this.overlays?.failed(cause) === true;
   }
 
   checkOverlays(reads: ReadWindow, signal: AbortSignal = this.signal): Promise<void> | undefined {

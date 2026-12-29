@@ -62,6 +62,7 @@ export async function captureMatch(
         kept = relative;
         return true;
       } catch (cause) {
+        if (engine.isHandlerFailure(cause)) throw cause;
         if (asEngineError(cause)?.retryable === true && !deadline.expired()) return false;
         throw translateLocatorError(cause, expression);
       } finally {

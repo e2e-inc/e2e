@@ -14,8 +14,8 @@ interface Interrupted {
 }
 
 class HandlerTimeout extends TestError {
-  constructor(handler: Handler) {
-    super('ACTION_FAILED', `screen.addHandler timed out waiting for ${handler.label} to be hidden`);
+  constructor(handler?: Handler) {
+    super('ACTION_FAILED', handler ? `screen.addHandler timed out waiting for ${handler.label} to be hidden` : 'Timed out waiting for a screen handler');
   }
 }
 
@@ -48,10 +48,15 @@ function waitForHidden(handler: Handler, reads: ReadWindow, signal: AbortSignal)
 
 export class ScreenHandlers {
   private readonly handlers = new Set<Handler>();
+  private readonly failures = new WeakSet<Error>();
   private current: { dismissal?: Promise<Interrupted | undefined> } = {};
 
   get empty(): boolean {
     return this.handlers.size === 0 && this.current.dismissal === undefined;
+  }
+
+  failed(cause: unknown): boolean {
+    return cause instanceof HandlerTimeout || (cause instanceof Error && this.failures.has(cause));
   }
 
   add(handler: Handler): () => void {
@@ -68,7 +73,7 @@ export class ScreenHandlers {
       const pending = check.dismissal;
       if (pending !== undefined) {
         const interrupted = await withScopedBudget(reads.deadline.remaining(), signal,
-          () => new TestError('ACTION_FAILED', 'Timed out waiting for a screen handler'),
+          () => new HandlerTimeout(),
           (scope) => withAbort(pending, scope, cancelledError),
         );
         closing = interrupted?.closing;
@@ -100,6 +105,7 @@ export class ScreenHandlers {
       await waitForHidden(handler, reads, signal);
       return undefined;
     } catch (error) {
+      if (!closing && error instanceof Error) this.failures.add(error);
       const timedOut = reads.deadline.expired() && isOperationTimeout(error);
       if (closing && timedOut) return { error: new HandlerTimeout(handler), closing: handler };
       if (error instanceof Error && (signal.aborted || error instanceof HandlerTimeout || timedOut)) {

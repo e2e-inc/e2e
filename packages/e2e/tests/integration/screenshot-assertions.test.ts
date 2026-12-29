@@ -1153,6 +1153,39 @@ test('negated', async ({ screen }) => {
     30_000,
   );
 
+  it('surfaces a handler failure while scrolling the screenshot target into view', async () => {
+    const banner: SemanticNode = { ref: { id: 'banner', revision: '' }, role: 'button', name: 'Accept' };
+    let armed = false;
+    let showing = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression) => {
+        const matches = resolveExpression(expression, showing ? [...TREE.children!, banner] : TREE.children!);
+        if (armed && matches.some((node) => node.name === 'Submit')) showing = true;
+        return matches;
+      },
+      pixels: () => ({ pixels: screenPng(WHITE, BLUE) }),
+    });
+    const test = `import { test, expect } from 'e2e';
+
+test('checkout', async ({ screen }) => {
+  await screen.navigate('/');
+  screen.addHandler(screen.getByRole('button', 'Accept'), () => screen.getByRole('button', 'Close').tap({ timeout: 30 }));
+  await expect(screen.getByRole('button', 'Submit')).toHaveScreenshot('order');
+});
+`;
+    const options = { appUrl: FAKE_APP_URL, config: fakeConfig(fake) };
+    const { project, outcome } = await runProject({ 'tests/order.e2e.ts': test }, { ...options, runOptions: { updateSnapshots: true } });
+    try {
+      expect(attemptOf(outcome, 'checkout').error).toBeUndefined();
+      armed = true;
+      const attempt = attemptOf(await runExisting(project, options), 'checkout');
+      expect(attempt.error).toMatchObject({ code: 'LOCATOR_NOT_FOUND', message: expect.stringContaining('Close') });
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
   it('keeps the screenshot diff when the next overlay lookup runs out of time', async () => {
     let captured = false;
     const fake = createFakeEngine({

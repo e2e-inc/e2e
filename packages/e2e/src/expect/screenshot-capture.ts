@@ -222,7 +222,7 @@ async function matchCut(context: ScreenContext, expression: LocatorExpression, r
     try {
       await engine.performUntil(expression, { kind: 'scrollIntoView' }, reads.deadline);
     } catch (cause) {
-      if (!isE2EError(cause) || cause.code !== 'LOCATOR_NOT_FOUND') throw cause;
+      if (!isE2EError(cause) || cause.code !== 'LOCATOR_NOT_FOUND' || engine.isHandlerFailure(cause)) throw cause;
     }
     state.scrolled = true;
     ({ node } = await engine.tryRead(expression, reads, 'empty'));

@@ -366,6 +366,7 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         await swipeStep(deadline, swiped);
         swiped = true;
       } catch (cause) {
+        if (engine.isHandlerFailure(cause)) throw cause;
         if (deadline.expired() || (isOperationTimeout(cause) && deadline.remaining() < POLL_INTERVAL_MS) || isInputBudgetTimeout(cause)) {
           throw notVisible(cause);
         }
