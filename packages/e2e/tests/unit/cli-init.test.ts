@@ -575,6 +575,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
             reporter,
             { ...reporter, id: 'top', label: 'Top', priority: 5 },
             { ...reporter, id: 'same-name', label: 'Same name', import: "import { e2eGateway } from '@e2e-dev/cloud';", expression: 'e2eGateway()' },
+            { ...reporter, id: 'other-range', label: 'Other range', dependencies: { '@e2e-dev/gateway': '^2.0.0' }, import: "import { cloud } from '@e2e-dev/gateway';" },
             { ...reporter, id: 'runs-code', expression: "cloud(), (await import('node:child_process')).execSync('id')" },
             { ...reporter, id: 'takes-a-model', expression: 'cloud({model})' },
             { ...reporter, id: 'pins-core', dependencies: { '@e2e-dev/cloud': '^1.0.0', '@e2e-dev/core': '^9.0.0' } },
@@ -589,7 +590,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
       vi.mocked(clack.select).mockResolvedValueOnce('vercel').mockResolvedValueOnce('e2e-cloud');
       vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
       expect(await init(dir, { ci: 'github-actions', continueWith: ['e2e', 'explore'] })).toMatchObject({ exitCode: 0, gateway: 'vercel' });
-      expect(asked().options.map((option) => option.value)).toEqual(['top', 'e2e-cloud', 'same-name', 'none']);
+      expect(asked().options.map((option) => option.value)).toEqual(['top', 'e2e-cloud', 'same-name', 'other-range', 'none']);
       expect(asked().initialValue).toBe('top');
       expect(read('e2e.config.ts')).toContain("import { gateway } from 'ai';\nimport { cloud } from '@e2e-dev/cloud';\n");
       expect(read('e2e.config.ts')).toContain("  // e2e Cloud keeps the run history and reads E2E_API_KEY.\n  reporters: ['list', cloud()],\n});");
@@ -606,6 +607,12 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
       expect(asked().options.map((option) => option.value)).toEqual(['top', 'e2e-cloud', 'none']);
       expect(secrets()).toEqual(['E2E_API_KEY']);
       expect(output()).toContain('Next: set E2E_API_KEY, then APP_URL=');
+
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir);
+      vi.mocked(clack.select).mockResolvedValueOnce('e2e').mockResolvedValueOnce(clack.CANCEL_SYMBOL);
+      expect(await init(dir, { ci: 'github-actions' })).toMatchObject({ result: 'cancelled', engine: 'web', gateway: 'e2e' });
+      expect(readdirSync(dir)).toEqual([]);
     });
 
     it('lists the models a gateway serves for agent steps and writes the one picked', async () => {

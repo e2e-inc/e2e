@@ -343,11 +343,11 @@ async function chooseSetup(
     const chosen = await chooseModel({ gateway: given.gateway, endpoint: options.endpoint, model: options.model, yes: options.yes === true }, catalog?.gateways ?? GATEWAYS);
     if (isCancelled(chosen)) return 'cancelled' as const;
     model = chosen;
+    facts.engine = newEngines.join(',');
+    facts.gateway = model?.gateway.id ?? 'none';
     const reporter = await chooseObservability(catalog?.observability ?? [], model);
     if (isCancelled(reporter)) return 'cancelled' as const;
     observability = reporter;
-    facts.engine = newEngines.join(',');
-    facts.gateway = model?.gateway.id ?? 'none';
   }
   const engines: readonly EngineId[] = newEngines ?? [];
 
@@ -412,7 +412,10 @@ async function chooseSetup(
 
 async function chooseObservability(presets: readonly ObservabilityPreset[], model: ScaffoldModel | undefined): Promise<ObservabilityPreset | undefined | symbol> {
   const taken = model === undefined ? undefined : importedName(model.gateway.import);
-  const offered = presets.filter((preset) => importedName(preset.import) !== taken);
+  const pinned = model?.gateway.dependencies ?? {};
+  const repins = (preset: ObservabilityPreset): boolean =>
+    Object.entries(preset.dependencies).some(([name, range]) => Object.hasOwn(pinned, name) && pinned[name] !== range);
+  const offered = presets.filter((preset) => importedName(preset.import) !== taken && !repins(preset));
   const [first] = offered;
   if (first === undefined) return undefined;
   const id = await clack.select<string>({
