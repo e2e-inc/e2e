@@ -173,7 +173,7 @@ pub struct Hello {
     pub display: Display,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub id: i32,
     /// An `AccessibilityWindowInfo.TYPE_*`.
@@ -189,7 +189,7 @@ pub struct Window {
     pub nodes: Vec<Node>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Node {
     pub depth: u32,
     pub bits: u32,
@@ -205,8 +205,18 @@ pub struct Node {
     pub description: Option<String>,
     pub hint: Option<String>,
     pub role_description: Option<String>,
+    /// What the control says of itself in words, other than whether it is checked.
     pub state: Option<String>,
     pub actions: Vec<String>,
+    pub range: Option<Range>,
+}
+
+/// Where a slider, a progress bar, or a rating stands, as `AccessibilityNodeInfo.RangeInfo` has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    pub min: f32,
+    pub max: f32,
+    pub current: f32,
 }
 
 /// The bits of a node, as `Tree.java` sets them.
@@ -235,6 +245,8 @@ pub mod bits {
     pub const EXPANDED: u32 = 1 << 19;
     /// What the control opens is closed. A control that opens nothing has neither.
     pub const COLLAPSED: u32 = 1 << 20;
+    /// A range follows.
+    pub const RANGE: u32 = 1 << 21;
 }
 
 impl Node {
@@ -243,7 +255,7 @@ impl Node {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tree {
     pub display: Display,
     /// How long nothing was drawn and no input went out; `None` while nothing watches the screen.
@@ -326,6 +338,10 @@ impl<'a> Reader<'a> {
 
     pub fn int(&mut self) -> Outcome<i32> {
         self.array().map(i32::from_be_bytes)
+    }
+
+    fn float(&mut self) -> Outcome<f32> {
+        self.array().map(f32::from_be_bytes)
     }
 
     fn bounds(&mut self) -> Outcome<Bounds> {
@@ -431,6 +447,9 @@ impl<'a> Reader<'a> {
             for _ in 0..self.byte()? {
                 node.actions.extend(self.filled()?);
             }
+        }
+        if node.has(bits::RANGE) {
+            node.range = Some(Range { min: self.float()?, max: self.float()?, current: self.float()? });
         }
         Ok((node, self.short()?))
     }

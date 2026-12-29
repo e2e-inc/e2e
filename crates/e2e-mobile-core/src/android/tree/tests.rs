@@ -123,6 +123,38 @@ fn a_field_shows_its_value_unless_it_is_a_hint_or_a_secret() {
 }
 
 #[test]
+fn a_control_with_a_range_reads_the_words_of_its_app_or_else_the_number() {
+    let slider = |range: [f32; 3], state: Option<&str>, description: Option<&str>| Node {
+        class: Some("android.widget.SeekBar".into()),
+        range: Some(Range { min: range[0], max: range[1], current: range[2] }),
+        state: state.map(str::to_owned),
+        description: description.map(str::to_owned),
+        ..node(0, 0, [0, 0, 100, 100])
+    };
+    let cases = [
+        ("a SeekBar, whose state is its share of the range", slider([0.0, 100.0, 30.0], Some("30%"), Some("Volume")), Some("Volume"), "30"),
+        ("a SeekBar of another range", slider([0.0, 200.0, 60.0], Some("30%"), None), None, "60"),
+        ("a Material 3 Slider that snapped to a step", slider([0.0, 100.0, 30.000002], Some("30.0"), None), None, "30"),
+        ("a Compose progress bar", slider([0.0, 1.0, 0.3], Some("30 percent."), None), None, "0.3"),
+        ("a slider below zero", slider([-10.0, 10.0, -5.0], Some("-5.0"), None), None, "-5"),
+        ("a state its app wrote", slider([1.0, 5.0, 3.0], Some("3 stars"), Some("Rating")), Some("Rating"), "3 stars"),
+        ("a state in words alone", slider([0.0, 2.0, 1.0], Some("Medium"), None), None, "Medium"),
+        ("a React Native control with a value text", slider([1.0, 5.0, 4.0], None, Some("Rating, 4 of 5")), Some("Rating"), "4 of 5"),
+        ("a React Native control with none", slider([1.0, 5.0, 4.0], None, Some("Rating")), Some("Rating"), "4"),
+        ("a label with a comma of its own", slider([0.0, 10.0, 4.0], None, Some("Brightness, display")), Some("Brightness, display"), "4"),
+        ("no description at all", slider([0.0, 1.0, 0.33333334], None, None), None, "0.333333"),
+    ];
+    for (what, slider, name, value) in cases {
+        let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![slider])]), false).nodes;
+        assert_eq!((nodes[0].label.as_deref(), nodes[0].value.as_deref()), (name, Some(value)), "{what}");
+    }
+    // Without a range, the state is the value as it is.
+    let state = Node { state: Some("In progress".into()), ..node(0, 0, [0, 0, 100, 100]) };
+    let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![state])]), false).nodes;
+    assert_eq!(nodes[0].value.as_deref(), Some("In progress"));
+}
+
+#[test]
 fn a_control_says_whether_what_it_opens_is_open() {
     let headers = [bits::COLLAPSED, bits::EXPANDED, 0].map(|state| node(0, state | bits::CLICKABLE, [0, 0, 100, 100]));
     let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, headers.into())]), false).nodes;

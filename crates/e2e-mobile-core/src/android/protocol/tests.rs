@@ -82,6 +82,18 @@ fn a_tree_is_read_with_its_depths_and_repeated_strings() {
 }
 
 #[test]
+fn a_node_with_a_range_is_read_with_it() {
+    let mut wire = Wire::default().ints([1080, 2400, 420, 0]).int(-1).int(-1).byte(0).short(1);
+    wire = wire.int(7).byte(1).byte(1).int(0).ints([0, 0, 1080, 2400]).ints([0, 0, 1080, 2400]).nulls(1).byte(1);
+    wire = wire.int((bits::VISIBLE | bits::RANGE) as i32).int(1).ints([0, 0, 10, 10]).short(0).nulls(6);
+    wire = [1.0f32, 5.0, 4.5].into_iter().fold(wire, |wire, value| wire.int(value.to_bits() as i32)).short(0);
+    let mut reader = Reader::new(&wire.0);
+    let tree = reader.tree().unwrap();
+    assert!(reader.bytes.is_empty());
+    assert_eq!(tree.windows[0].nodes[0].range, Some(Range { min: 1.0, max: 5.0, current: 4.5 }));
+}
+
+#[test]
 fn an_answer_cut_off_anywhere_is_an_error() {
     let bytes = tree();
     for length in 0..bytes.len() {
@@ -174,6 +186,7 @@ fn both_sides_number_the_bits_of_a_node_alike() {
         ("MIXED", bits::MIXED),
         ("EXPANDED", bits::EXPANDED),
         ("COLLAPSED", bits::COLLAPSED),
+        ("RANGE", bits::RANGE),
     ];
     for (name, expected) in named {
         assert_eq!(bit(name), expected, "{name}");
