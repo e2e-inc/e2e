@@ -375,8 +375,12 @@ async function press(step: Step, action: ActionOf<'press'>): Promise<void> {
 async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promise<void> {
   const option = typeof action.value === 'string' ? { label: action.value } : action.value;
   await waitReady(step, 'checkSelect', option);
-  await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'focus'));
-  const outcome = await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'selectOption', option));
+  const { devtools, window, budget } = step;
+  const control = await devtools.followLabel(window.page, step.backendNodeId);
+  await budget.send(() => devtools.callOn(window.page, control, 'focus'));
+  const ready = await devtools.callOn(window.page, control, 'checkSelect', option);
+  if (!ready.ok) throw notActionable(`the element cannot take the action: ${ready.reason}`);
+  const outcome = await budget.send(() => devtools.callOn(window.page, control, 'selectOption', option));
   if (!outcome.ok) throw notActionable(outcome.reason);
 }
 
