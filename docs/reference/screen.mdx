@@ -167,8 +167,9 @@ Names follow the same rules:
   descendant with a role of its own that is not text or structure (a `status`
   badge, a tree item's child `group`, an `img`) adds only its label or
   `title`: a tab holding `Inbox <span role="status">3</span>` is `Inbox`.
-- A submit, reset, or button `<input>` reads its `value`, never its
-  `<label>`. A submit or reset input with no `value` reads `Submit` or `Reset`.
+- A submit, reset, or button `<input>` reads its `aria-labelledby` or
+  `aria-label`, else its `value`, never its `<label>`. A submit or reset input
+  with no `value` reads `Submit` or `Reset`.
 
 ##### Roles on a device
 
