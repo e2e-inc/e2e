@@ -319,7 +319,7 @@ function toCollectedTests(
   const titlePaths = new Map<string, Set<string>>();
   for (const [index, registered] of registration.tests.entries()) {
     const title = screenshotTitles[index]!;
-    titlePaths.set(title, (titlePaths.get(title) ?? new Set<string>()).add(registered.titlePath.join(' ')));
+    titlePaths.set(title, (titlePaths.get(title) ?? new Set<string>()).add(JSON.stringify(registered.titlePath)));
   }
   return registration.tests.map((registered, index) => {
     const serialRoot = serialRoots[index];

@@ -1030,12 +1030,19 @@ test('${title}', async ({ screen }) => {
       const { fake } = screenEngine(() => screenPng(WHITE, BLUE));
       const test = `import { test, expect } from 'e2e';
 
-for (const title of ['theme C', 'theme C++', 'theme C#', 'theme D']) {
+for (const title of ['theme C', 'theme C++', 'theme D']) {
   test(title, async ({ screen }) => {
     await screen.navigate('/');
     await expect(screen).toHaveScreenshot({ timeout: 1000 });
   });
 }
+
+test.describe('theme', () => {
+  test('C', async ({ screen }) => {
+    await screen.navigate('/');
+    await expect(screen).toHaveScreenshot({ timeout: 1000 });
+  });
+});
 `;
       const { project } = await runProject({ 'tests/symbols.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
       try {

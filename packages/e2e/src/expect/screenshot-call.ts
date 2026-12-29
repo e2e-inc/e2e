@@ -104,7 +104,8 @@ function unnamedStem(store: ScreenshotContext): string {
   const title = screenshotTitle(store.titlePath);
   const cut = cutToBytes(title, MAX_TITLE_NAME_BYTES);
   const name = cut === '' ? 'screenshot' : cut;
-  const fitted = cut === title && !store.titleShared ? name : `${name}-${createHash('sha256').update(store.titlePath.join(' ')).digest('hex').slice(0, 8)}`;
+  const digested = store.titleShared ? JSON.stringify(store.titlePath) : store.titlePath.join(' ');
+  const fitted = cut === title && !store.titleShared ? name : `${name}-${createHash('sha256').update(digested).digest('hex').slice(0, 8)}`;
   const context = store.context === undefined ? '' : `--${store.context.toLowerCase()}`;
   return `${fitted}${context}-${count}`;
 }
