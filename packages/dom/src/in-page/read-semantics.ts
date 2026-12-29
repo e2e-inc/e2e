@@ -1800,8 +1800,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (foldsChild(el, child)) continue;
       if (child.nodeType === 3) {
         const data = child.nodeValue ?? '';
-        const style = data.trim() === '' ? undefined : styleOf(el);
-        out += style === undefined ? data : securedText(data, style);
+        const style = styleOf(el);
+        const masked = style !== undefined && TEXT_SECURITY_MASKS.has(style.getPropertyValue('-webkit-text-security')) && (data.trim() !== '' || drawsBox(child as Text));
+        out += masked ? securedText(casedText(data, style.textTransform, el, out), style) : data;
       }
       if (child.nodeType !== 1) continue;
       const inner = child as Element;
