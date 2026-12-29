@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorAction } from '@e2e-dev/core/engine';
 import { openDomPage, type DomPage } from '../helpers/dom-page.ts';
+import { call } from '../helpers/harness.ts';
 import { selectorNode } from '../helpers/locators.ts';
 
 let page: DomPage;
@@ -48,7 +49,7 @@ describe('multiTap', () => {
 });
 
 describe('tap', () => {
-  it('waits for a form-associated custom button until its disabled fieldset is enabled', async () => {
+  it('refuses a form-associated custom button while its fieldset is disabled, then clicks it once enabled', async () => {
     await page.setContent(`<fieldset disabled id="set"><save-button id="save" role="button" tabindex="0">Save</save-button></fieldset><script>
       window.events = [];
       customElements.define('save-button', class extends HTMLElement {
@@ -59,8 +60,13 @@ describe('tap', () => {
           this.addEventListener('click', () => window.events.push(this.matches(':disabled') ? 'click while disabled' : 'click'));
         }
       });
-      setTimeout(() => { document.getElementById('set').disabled = false; }, 500);
     </script>`);
+    const [save] = await page.locate(selectorNode('#save'));
+    await expect(page.handle.perform(save!.ref, { kind: 'tap' }, call({ timeoutMs: 500 }))).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringContaining('it is disabled'),
+    });
+    await page.evaluate(() => void ((document.getElementById('set') as HTMLFieldSetElement).disabled = false));
     await page.act(selectorNode('#save'), { kind: 'tap' });
     expect(await events()).toEqual(['click']);
   });
