@@ -154,8 +154,8 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     return promised(this.actual, 'rejects', this.negated, this.message);
   }
 
-  toHaveVideo(this: ValueExpectationImpl<VideoWindow>, options: VideoAssertionOptions): Promise<void> {
-    const label = `expect(...).${this.negated ? 'not.' : ''}toHaveVideo()`;
+  toPassVideoReview(this: ValueExpectationImpl<VideoWindow>, options: VideoAssertionOptions): Promise<void> {
+    const label = `expect(...).${this.negated ? 'not.' : ''}toPassVideoReview()`;
     return track(label, async (trackSignal) => {
       trackSignal?.throwIfAborted();
       requireOutsideRead(label);

@@ -31,7 +31,7 @@ test('checkout summary', async ({ app, screen }) => {
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
 | [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`, plus [window and browser matchers](#browser-matchers) |
-| [`expect(candidate).toHaveVideo(options)`](#video-assertions-experimental) | `Promise<void>` |
+| [`expect(candidate).toPassVideoReview(options)`](#video-assertions-experimental) | `Promise<void>` |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -43,7 +43,7 @@ test('checkout summary', async ({ app, screen }) => {
 - `screen` gets screenshot matchers. Windowed screens (desktop, Electron, and
   browsers) also get `toHaveTitle`, and screens with a URL (web and Electron)
   also get `toHaveURL` ([window and browser matchers](#browser-matchers)).
-- A recorded window also gets [`toHaveVideo`](#video-assertions-experimental).
+- A recorded window also gets [`toPassVideoReview`](#video-assertions-experimental).
 - Every other argument gets the value matchers, a promise included. Await a
   promise before passing its result to `expect`, or check what it settles
   with through [`resolves` and `rejects`](#resolves-and-rejects).
@@ -510,7 +510,7 @@ The options type is `ScreenshotOptions`.
 
 ### Video assertions (experimental)
 
-`await expect(candidate).toHaveVideo({ reference, duration, native })` asks
+`await expect(candidate).toPassVideoReview({ reference, duration, native })` asks
 an OpenAI model that reads video whether a recorded action meets a prompt. It
 works with recordings from the web engine (Chromium, Firefox and WebKit). It
 does not work with Electron or mobile recordings, or with a hosted browser
@@ -520,7 +520,7 @@ recording that is only a link.
 import { openai } from '@ai-sdk/openai';
 import { expect } from 'e2e';
 
-await expect(candidate).toHaveVideo({
+await expect(candidate).toPassVideoReview({
   reference,
   duration: 2800,
   native: {
@@ -548,7 +548,7 @@ information the runner does not know about. See
 [what leaves your machine](/reference/security#outbound-connections).
 </Warning>
 
-| Verdict | `toHaveVideo` | `not.toHaveVideo` |
+| Verdict | `toPassVideoReview` | `not.toPassVideoReview` |
 | --- | --- | --- |
 | No defect | Passes | `ASSERTION_FAILED` |
 | Defect | `ASSERTION_FAILED` with the time range after `start` | Passes |

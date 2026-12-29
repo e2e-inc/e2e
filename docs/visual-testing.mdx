@@ -187,6 +187,11 @@ A screenshot can miss a panel that disappears during a transition. Record the
 same action on two versions of your app, a reference and a candidate. Then ask
 a model that reads video whether the candidate still does what you expect.
 
+This needs a model because your prompt describes behavior, such as "the panel
+stays visible", and a pixel comparison can't judge that. It needs an upload
+because the model reads only files its provider holds. For a fixed picture, use
+`toHaveScreenshot`, which compares locally.
+
 This works with the web engine and an OpenAI model. Install `ai` and
 `@ai-sdk/openai`, and set `OPENAI_API_KEY`. Set `E2E_FFMPEG_PATH` to the
 absolute path of a trusted `ffmpeg` with `libx264` and `libvpx-vp9`. Put
@@ -216,7 +221,7 @@ test('the checkout panel stays visible', { video: 'off' }, async ({ screen }) =>
 
   const reference = await record('/reference');
   const candidate = await record('/candidate');
-  await expect(candidate).toHaveVideo({
+  await expect(candidate).toPassVideoReview({
     reference,
     duration: 2800,
     native: {

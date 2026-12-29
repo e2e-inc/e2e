@@ -207,19 +207,19 @@ void (async () => {
   const reference: VideoWindow = { videos, start: 0 };
   const native = { prompt: 'Check rotation', model: 'gpt-6.3-astra', provider: (await import('@ai-sdk/openai')).openai };
   const review: VideoAssertionOptions = { reference, duration: 800, native: { ...native, allowUnredactedUpload: true } };
-  await (expect(reference, 'playback').toHaveVideo(review) satisfies Promise<void>);
-  await expect(reference).not.toHaveVideo(review);
-  await expect.soft(reference).toHaveVideo(review);
-  await expect.soft(reference).not.toHaveVideo(review);
+  await (expect(reference, 'playback').toPassVideoReview(review) satisfies Promise<void>);
+  await expect(reference).not.toPassVideoReview(review);
+  await expect.soft(reference).toPassVideoReview(review);
+  await expect.soft(reference).not.toPassVideoReview(review);
   expect(reference).toEqual(reference);
   // @ts-expect-error a recording alone has no start offset
-  void expect(videos).toHaveVideo(review);
+  void expect(videos).toPassVideoReview(review);
   // @ts-expect-error no repeated, billable video reads from polling
-  void expect.poll(() => reference).toHaveVideo(review);
+  void expect.poll(() => reference).toPassVideoReview(review);
   // @ts-expect-error uploading requires affirmative consent
-  void expect(reference).toHaveVideo({ reference, duration: 800, native });
+  void expect(reference).toPassVideoReview({ reference, duration: 800, native });
   // @ts-expect-error no implicit model or provider
-  void expect(reference).toHaveVideo({ reference, duration: 800 });
+  void expect(reference).toPassVideoReview({ reference, duration: 800 });
   if ('path' in video) video.path satisfies string;
   else video.url satisfies string;
   // @ts-expect-error a video is a file or a link; narrow before reading the path

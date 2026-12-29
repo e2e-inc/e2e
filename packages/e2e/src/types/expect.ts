@@ -289,7 +289,7 @@ export interface VideoAssertionOptions {
 
 type VideoMatcher = {
   /** Experimental. Reviews the recorded action once against a reference, using native video with explicit upload consent. */
-  toHaveVideo(options: VideoAssertionOptions): Promise<void>;
+  toPassVideoReview(options: VideoAssertionOptions): Promise<void>;
 };
 
 /** A recorded window keeps all of its value matchers. A video review is never polled. */

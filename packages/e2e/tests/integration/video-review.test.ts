@@ -27,7 +27,7 @@ const suite = `${recording}
   ${nativeReview}
   const compare = (items) => {
     const side = { videos: items, start: 0 };
-    return expect(side).toHaveVideo({ reference: side, duration: 200, native });
+    return expect(side).toPassVideoReview({ reference: side, duration: 200, native });
   };
   const denied = /unchanged array screen.stopRecording\\(\\) returned/;
   if (videos.length > 1) {
@@ -66,7 +66,7 @@ it.each([false, true])('rejects altered or split recording results (includes hos
 
 const denyReview = `
   ${nativeReview}
-  await assert.rejects(expect(side).toHaveVideo({ reference: side, duration: 200, native }), reason);
+  await assert.rejects(expect(side).toPassVideoReview({ reference: side, duration: 200, native }), reason);
   assert.equal(calls, 0);`;
 
 it.each(['static', 'unused provider', 'prepared password', 'prepared provider', 'restored'])('denies uploads after a launch with an app secret closes (%s)', async when => {
@@ -167,7 +167,7 @@ it.each([
   delete process.env.E2E_FFMPEG_PATH;
   ${nativeReview}
   const side = { videos, start: 0 };
-  await assert.rejects(expect(side).toHaveVideo({ reference: side, duration: ${duration}, native }), ${String(reason)});
+  await assert.rejects(expect(side).toPassVideoReview({ reference: side, duration: ${duration}, native }), ${String(reason)});
   assert.equal(calls, 0);
 });`;
   const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, { config: engineConfig(fake.engine) });
@@ -196,7 +196,7 @@ it.each([
   delete process.env.E2E_FFMPEG_PATH;
   ${nativeReview}
   const side = { videos, start: 0 };
-  const compare = duration => expect(side).toHaveVideo({ reference: side, duration, native });
+  const compare = duration => expect(side).toPassVideoReview({ reference: side, duration, native });
   await assert.rejects(compare(200), /set E2E_FFMPEG_PATH/);
   await assert.rejects(compare(1600), ${String(reason)});
   assert.equal(calls, 0);
@@ -263,7 +263,7 @@ test('review', { video: 'off', timeout: ${when === 'timeout' ? 5000 : 20_000} },
   await new Promise(resolve => setTimeout(resolve, 300));
   const side = { videos: await screen.stopRecording(), start: 0 };
   const native = { provider, model: 'gpt-6.3-astra', prompt: 'Check movement.', allowUnredactedUpload: true };
-  const pending = expect(side).toHaveVideo({ reference: side, duration: 200, native });
+  const pending = expect(side).toPassVideoReview({ reference: side, duration: 200, native });
   if (${when === 'not awaited'}) await reviewing.promise;
   else await pending;
 });`,
