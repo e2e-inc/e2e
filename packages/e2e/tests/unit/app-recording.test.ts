@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineEngine, type EngineEvent } from '@e2e-dev/core/lib/engine/index';
 import type { EngineCall, SessionVideoSegment, TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { recordedPageEnding, recordedVideoInfo, sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
+import { ConfigurationError, InfrastructureError, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 
 const operation: EngineCall = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' };
 
@@ -109,6 +111,37 @@ describe('screen recordings', () => {
       expect(recordedVideoInfo(videos)).toMatchObject({ capturedMs });
     } finally {
       now.mockRestore();
+    }
+  });
+
+  it.each<[string, E2EError | undefined, number, boolean?]>([
+    ['keeps coverage when the engine rejects the saved storage', new ConfigurationError('SESSION_INVALID', 'not JSON'), 2000],
+    ['ends coverage before a rejected restore that lost the page', new ConfigurationError('SESSION_INVALID', 'rejected'), 700, true],
+    ['ends coverage before a restore that may have closed the page', new InfrastructureError('OPERATION_TIMEOUT', 'timed out'), 700],
+    ['ends coverage before a restore that replaces the page', undefined, 700],
+  ])('%s', async (_, failure, capturedMs, losesPage = false) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-27T10:00:00.000Z') });
+    try {
+      const { engine, screens } = createFakeEngine({
+        screens: {},
+        storage: true,
+        video: true,
+        onRestore: () => {
+          vi.setSystemTime(new Date('2026-10-27T10:00:01.500Z'));
+          if (losesPage) screens!.relist(() => []);
+          if (failure !== undefined) throw failure;
+        },
+      });
+      const { fixtures } = await attemptFixtures(engine, { artifacts: sink() });
+      const saved = await fixtures.context.storage.get();
+      await fixtures.screen.startRecording();
+      vi.setSystemTime(new Date('2026-10-27T10:00:00.700Z'));
+      const [restored] = await Promise.allSettled([fixtures.context.storage.set(saved)]);
+      expect(restored).toMatchObject(failure === undefined ? { status: 'fulfilled' } : { reason: { code: failure.code } });
+      vi.setSystemTime(new Date('2026-10-27T10:00:02.000Z'));
+      expect(recordedVideoInfo(await fixtures.screen.stopRecording())).toMatchObject({ capturedMs });
+    } finally {
+      vi.useRealTimers();
     }
   });
 

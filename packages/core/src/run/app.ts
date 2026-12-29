@@ -118,6 +118,8 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     const { screenId: _screen, ...operation } = engine.operation();
     return operation;
   };
+  const shownScreen = () =>
+    engine.session.windows.list(recordingOperation()).then(({ activeId }) => activeId, () => undefined);
   const lifecycleMs = (): number => engine.lifecycleTimeout ?? config.timeout;
 
   const storage = (operation: 'get' | 'set') => {
@@ -245,8 +247,14 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         const secrets = restorableStorage(`${api}()`, data, target);
         const { restore } = storage('set');
         adoptSecrets(sessionLedger(environment.session, config.allSecrets), secrets);
-        recordedPageEnding(engine.session);
-        await restore({ data }, engine.operation(lifecycleMs()));
+        const pageStayed = recordedPageEnding(engine.session);
+        const shown = await shownScreen();
+        try {
+          await restore({ data }, engine.operation(lifecycleMs()));
+        } catch (cause) {
+          if (isE2EError(cause) && cause.code === 'SESSION_INVALID' && shown !== undefined && shown === (await shownScreen())) pageStayed();
+          throw cause;
+        }
       }),
     logs,
     errors,

@@ -47,7 +47,7 @@ export function recordedVideoInfo(videos: readonly RecordedVideo[]) {
 interface Span {
   readonly index: number;
   readonly stem: string;
-  readonly pageEnds: number[];
+  readonly pageEnds: Set<{ readonly at: number }>;
 }
 
 class SessionRecordings {
@@ -63,8 +63,12 @@ class SessionRecordings {
     return typeof this.holder === 'object';
   }
 
-  pageEnding(): void {
-    if (typeof this.holder === 'object') this.holder.pageEnds.push(Date.now());
+  pageEnding(): () => void {
+    const span = this.holder;
+    if (typeof span !== 'object') return () => undefined;
+    const end = { at: Date.now() };
+    span.pageEnds.add(end);
+    return () => { span.pageEnds.delete(end); };
   }
 
   async startAttemptVideo(operation: EngineCall): Promise<void> {
@@ -92,7 +96,7 @@ class SessionRecordings {
       throw new TestError('INVALID_ARGUMENT', 'screen.startRecording(): a recording is already running; await screen.stopRecording() before starting another');
     }
     const index = this.spans + 1;
-    const span: Span = { index, stem: `${String(index).padStart(3, '0')}-${fileStem(name)}`, pageEnds: [] };
+    const span: Span = { index, stem: `${String(index).padStart(3, '0')}-${fileStem(name)}`, pageEnds: new Set() };
     this.holder = span;
     try {
       await startVideo(operation);
@@ -143,7 +147,7 @@ class SessionRecordings {
       throw new TestError('ACTION_FAILED', 'nothing was shown while recording');
     }
     const result: readonly [RecordedVideo, ...RecordedVideo[]] = [first, ...rest];
-    this.rememberSpan(result, [...span.pageEnds, stopRequestedAt]);
+    this.rememberSpan(result, [...Array.from(span.pageEnds, ({ at }) => at), stopRequestedAt]);
     return { ids, videos: result };
   }
 
@@ -169,8 +173,8 @@ export function sessionRecordings(session: TargetSession, targetName: string): S
   return recordings;
 }
 
-export function recordedPageEnding(session: TargetSession): void {
-  recordingsBySession.get(session)?.pageEnding();
+export function recordedPageEnding(session: TargetSession): () => void {
+  return recordingsBySession.get(session)?.pageEnding() ?? (() => undefined);
 }
 
 function fileStem(name: string | undefined): string {
