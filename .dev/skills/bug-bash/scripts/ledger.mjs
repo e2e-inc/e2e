@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, join, relative, resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const fields = ['area', 'repo', 'engine', 'title', 'severity', 'proof', 'steps', 'expected', 'actual', 'source', 'repro', 'evidence'];
 const host = `${process.platform}-${process.arch}`;
+const scriptLimit = 40_000;
 const privateText = /\/Users\/|\/home\/[^/\s]+\/|bearer\s+[\w.-]{12,}|-----BEGIN .*PRIVATE KEY|\beyJ[\w-]{15,}\.|\bsk-[\w-]{20,}/imu;
 const usage = `Usage: node .dev/skills/bug-bash/scripts/ledger.mjs <command>
   start [--count N] [--duration 45s|30m|1h] [--until TEXT] [--workers N] [--scope NAME]
@@ -130,6 +131,28 @@ function sourceKey(row) {
   return typeof row.repo === 'string' && typeof row.source === 'string' ? `${row.repo.trim()}:${row.source.trim()}` : null;
 }
 
+function reproFile(run, command) {
+  const match = /^node (\S+\.mjs)$/u.exec(typeof command === 'string' ? command.trim() : '');
+  check(match, 'Use repro "node <run>/repro/<area>/<name>.mjs"');
+  const path = relative(resolve(run, 'repro'), resolve(match[1]));
+  check(!path.startsWith('..') && !isAbsolute(path) && existsSync(match[1]), 'Keep the repro script under <run>/repro/');
+  return match[1];
+}
+
+function stagedFile(run, ref) {
+  return join(run, 'verify', ...ref.split(':'), 'repro.mjs');
+}
+
+function stage(run, row) {
+  const file = stagedFile(run, row.ref);
+  if (!existsSync(file)) {
+    const source = reproFile(run, row.repro);
+    mkdirSync(dirname(file), { recursive: true });
+    copyFileSync(source, file);
+  }
+  return `node ${file}`;
+}
+
 function pending(run, state) {
   const all = candidates(run);
   const bySource = new Map();
@@ -140,7 +163,14 @@ function pending(run, state) {
     .filter((row) => !Object.hasOwn(state.reviewed, row.ref))
     .map((row) => {
       const sameSource = (bySource.get(sourceKey(row)) ?? []).filter((label) => label !== row.ref);
-      return sameSource.length > 0 ? { ...row, sameSource } : row;
+      const item = sameSource.length > 0 ? { ...row, sameSource } : { ...row };
+      if (row.invalid !== undefined) return item;
+      try {
+        item.verify = stage(run, row);
+      } catch (error) {
+        item.verifyError = error.message;
+      }
+      return item;
     });
 }
 
@@ -183,11 +213,16 @@ function review(row, run, state) {
   const source = /^(.+):(\d+)$/u.exec(item.source);
   check(source, 'Use file:line for source');
   sourceIn(item.repo === 'e2e' ? process.cwd() : browserCheckout(run, state, item.engine.split(',')), source[1], source[2]);
-  check(!Object.values(item).some((value) => privateText.test(String(value))), 'Remove private paths or credentials before accepting');
   if (row.ref !== undefined) {
     check(typeof row.ref === 'string' && /^[a-z][a-z0-9-]*:[1-9]\d*$/u.test(row.ref), 'Use the ref that pending printed');
     item.ref = row.ref;
   }
+  const script = item.ref === undefined ? reproFile(run, item.repro) : stagedFile(run, item.ref);
+  check(existsSync(script), `Run pending to stage the repro of ${item.ref}, then verify the staged copy`);
+  item.script = readFileSync(script, 'utf8');
+  check(item.script.trim() && item.script.length <= scriptLimit, `Keep the repro script under ${scriptLimit} characters so it fits in an issue`);
+  check(!item.script.includes(state.run), 'Build repro paths at run time, not from the run directory name');
+  check(!Object.values(item).some((value) => privateText.test(String(value))), 'Remove private paths or credentials before accepting');
   return item;
 }
 
@@ -256,9 +291,18 @@ function exportResults(run, state) {
   ];
   for (const row of rows.toSorted((a, b) => b.severity - a.severity || a.id.localeCompare(b.id))) {
     summary.push(`## ${row.id} · ${row.repo} · ${row.area} · ${row.title}`, '', `${row.severity}/5 · ${row.proof} · ${row.engine} · \`${row.source}\``, '');
-    for (const label of ['Steps', 'Expected', 'Actual', 'Repro', 'Evidence']) {
+    for (const label of ['Steps', 'Expected', 'Actual', 'Evidence']) {
       summary.push(`**${label}:** ${row[label.toLowerCase()]}`, '');
     }
+    const fence = '`'.repeat(Math.max(3, ...Array.from(row.script.matchAll(/`+/gu), (ticks) => ticks[0].length + 1)));
+    summary.push(
+      `**Repro:** with packages built at \`${state.revision.slice(0, 10)}\`, save this script as \`.bug-bash/repro.mjs\` and run \`node .bug-bash/repro.mjs\` from the repository root. It exits 1 while the bug exists and 0 once it is fixed.`,
+      '',
+      `${fence}js`,
+      row.script.trimEnd(),
+      fence,
+      '',
+    );
   }
   const list = (heading, items, note) => {
     if (items.length === 0) return;
