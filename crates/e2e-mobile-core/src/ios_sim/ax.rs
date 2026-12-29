@@ -226,14 +226,17 @@ impl Accessibility {
         Ok(Some(whole))
     }
 
-    /// Whether a read that left out what is behind a modal screen lacks a screen in front of that one: UIKit leaves out with
-    /// the rest one that is not modal itself, as a sheet of half the height is.
+    /// Whether a read that left out what is behind a modal screen lacks some of what the user sees: what that screen leaves
+    /// in view of the ones behind it, or a screen in front of it that is not modal itself, which UIKit leaves out as well.
     fn misses(&self, app: &App, read: &[Element], all: Extent, call: &Call) -> Outcome<bool> {
-        if !self.modals.hides(app.pid, read) {
-            return Ok(false);
+        match self.modals.hides(app.pid, read) {
+            None => Ok(false),
+            Some(true) => Ok(true),
+            Some(false) => {
+                let windows = self.read(&app.element, &attribute::PLACE, WINDOWS_DEPTH, all, call)?;
+                Ok(windows.is_some_and(|windows| has_in_front_of_modal(read, &windows.list)))
+            }
         }
-        let windows = self.read(&app.element, &attribute::PLACE, WINDOWS_DEPTH, all, call)?;
-        Ok(windows.is_some_and(|windows| has_in_front_of_modal(read, &windows.list)))
     }
 
     /// The whole tree, with what is behind a modal screen.
@@ -633,6 +636,7 @@ fn element(attributes: &Dict, depth: u32) -> Element {
             _ => None,
         },
         overflows: false,
+        behind_modal: false,
     }
 }
 

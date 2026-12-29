@@ -88,6 +88,10 @@ const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";
 /// What a presentation draws and takes touches on, without the dimmed rest of the screen.
 const PRESENTED: &str = "UIDropShadowView";
 const DIMMING: &str = "UIDimmingView";
+/// What the popover of a compact date picker draws on. The view that holds it fills the screen.
+const DATE_PLATTER: &str = "_UIDatePickerOverlayPlatterView";
+/// How far below its presentation a popover is at most: the platter of a date picker is the farthest.
+const PANEL_DEPTH: u32 = 3;
 /// The identifier of the element, as large as the screen, that dismisses a popover. It stands for what is around the popover,
 /// though UIKit may list it after.
 const AROUND_POPOVER: &str = "PopoverDismissRegion";
@@ -143,6 +147,8 @@ pub struct Element {
     pub expanded: Option<bool>,
     /// A descendant outside this scroller's frame passed UIKit's hit test with a visible point on screen.
     pub overflows: bool,
+    /// A modal screen is in front of it and leaves it in view, as a popover does. That screen takes its touches.
+    pub behind_modal: bool,
 }
 
 impl Element {
@@ -501,7 +507,7 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             overflows: element.overflows,
             hidden_above: above,
             hidden_below: below,
-            hittable: enabled && tap.is_some(),
+            hittable: enabled && tap.is_some() && !element.behind_modal,
             on_keyboard: on_keyboard[at],
             window_id: text(&element.address).filter(|_| is_controller),
             ..RawNode::new(nodes.len() as u32, depth, name(kind))
@@ -690,9 +696,13 @@ impl Modals {
         }
     }
 
-    /// Whether a modal screen hides the screens behind it from a read that leaves those out.
-    pub fn hides(&self, pid: i32, elements: &[Element]) -> bool {
-        self.hiding(pid, elements, &subtree_ends(elements)).next().is_some()
+    /// Whether a modal screen hides the screens behind it from a read that leaves those out, and if so whether it leaves a
+    /// part of the screen to them, where the user still sees them.
+    pub fn hides(&self, pid: i32, elements: &[Element]) -> Option<bool> {
+        let screen = elements.first()?.frame;
+        let ends = subtree_ends(elements);
+        let in_view = self.hiding(pid, elements, &ends).map(|(modal, _)| panel(&elements[modal..ends[modal]], screen) != screen);
+        in_view.reduce(|any, one| any || one)
     }
 
     /// The modal screen of each window that hides the first presentation of that window, with the address of that one.
@@ -704,22 +714,49 @@ impl Modals {
         })
     }
 
-    /// Takes what is behind the modal screens that stay out of a read of everything, but for the first presentation itself.
+    /// Takes what is behind the modal screens that stay out of a read of everything, but for the first presentation itself and
+    /// for what those screens leave in view: a popover has the screen behind it all around.
     pub fn leave_out_what_is_behind(&self, pid: i32, elements: &mut Vec<Element>) {
         let (Some(windows), Some(screen)) = (self.0.get(&pid), elements.first().map(|app| app.frame)) else { return };
         let ends = subtree_ends(elements);
+        let (shown, _) = on_screen(elements, screen);
         let mut behind = vec![false; elements.len()];
+        let mut in_view = Vec::new();
         for (window, held) in presentations(elements, &ends) {
             let Some(modals) = windows.get(&elements[window].address) else { continue };
             let stays = |at: &&usize| modals.contains(&elements[**at].address) && !has_left(&elements[**at + 1..ends[**at]], screen);
-            if let Some(modal) = held.iter().rev().find(stays) {
-                behind[window + 1..*modal].fill(true);
-                behind[held[0]] = false;
+            let Some(modal) = held.iter().rev().find(stays).copied() else { continue };
+            behind[window + 1..modal].fill(true);
+            behind[held[0]] = false;
+            let panels: Vec<_> = held.iter().filter(|at| **at <= modal && stays(at)).map(|at| (*at, panel(&elements[*at..ends[*at]], screen))).collect();
+            // The position of each open ancestor.
+            let mut open: Vec<usize> = Vec::new();
+            for at in window + 1..modal {
+                while open.pop_if(|last| elements[*last].depth >= elements[at].depth).is_some() {}
+                let seen = elements[at].frame.clip(&screen);
+                let covered = panels.iter().any(|(front, panel)| *front > at && panel.overlaps(&seen));
+                if shown[at] && !seen.is_empty() && !covered {
+                    in_view.extend(open.iter().copied().chain([at]));
+                }
+                open.push(at);
             }
+        }
+        for at in in_view {
+            behind[at] = false;
+            elements[at].behind_modal = true;
         }
         let mut behind = behind.into_iter();
         elements.retain(|_| behind.next() == Some(false));
     }
+}
+
+/// What a modal screen covers. A popover dims nothing and leaves the rest of the screen as it was, so that is the popover
+/// alone, or the platter of the one that a date picker opens. Any other dims what is around it, or fills the screen.
+fn panel(presentation: &[Element], screen: Rect) -> Rect {
+    let is_panel = |part: &&Element| part.kind == POPOVER || part.class == DATE_PLATTER;
+    // The views that hold a panel fill the screen, and are few. A popover further down is one of the screen's own.
+    let near = presentation.iter().skip(1).take_while(|part| part.depth <= presentation[0].depth + PANEL_DEPTH);
+    near.filter(|part| !part.frame.is_empty()).find(is_panel).map_or(screen, |panel| panel.frame)
 }
 
 /// Whether a window has more in front of its modal screen, which a read that leaves out what is behind that screen has
@@ -1641,11 +1678,11 @@ mod tests {
         let pid = std::process::id() as i32;
         let mut modals = Modals::default();
         modals.note(pid, &screen(&[&root]));
-        assert!(!modals.hides(pid, &screen(&[&root])));
+        assert_eq!(modals.hides(pid, &screen(&[&root])), None);
         // UIKit lists the modal screen alone, with the sheet over it or without.
         let read = screen(&[&cover]);
         modals.note(pid, &read);
-        assert!(modals.hides(pid, &read));
+        assert_eq!(modals.hides(pid, &read), Some(false));
         assert!(!has_in_front_of_modal(&read, &windows(&[&root, &cover])));
         assert!(has_in_front_of_modal(&read, &windows(&[&root, &cover, &sheet])));
         assert!(!has_in_front_of_modal(&read, &windows(&[&root, &sheet])), "the modal screen went in between");
@@ -1653,6 +1690,43 @@ mod tests {
         modals.leave_out_what_is_behind(pid, &mut everything);
         let buttons: Vec<_> = everything.iter().filter(|element| element.kind == BUTTON).map(|element| element.label.as_str()).collect();
         assert_eq!(buttons, ["Behind", "Close"]);
+    }
+
+    /// Classes of UIKit on iOS 26.2: the popover of a compact date picker over the screen that holds the picker.
+    #[test]
+    fn a_popover_leaves_the_rest_of_the_screen_to_read_and_takes_its_touches() {
+        let full = [0.0, 0.0, 390.0, 844.0];
+        let of = |class: &str, address: &str, depth: u32| Element { class: class.into(), address: address.into(), ..el(depth, OTHER, "", full) };
+        let mut window = app();
+        window[1].address = "window".into();
+        let root = [
+            of(PRESENTATION, "root", 2),
+            of(PRESENTED, "", 3),
+            el(4, STATIC_TEXT, "date: 2026-01-01", [20.0, 100.0, 300.0, 20.0]),
+            el(4, BUTTON, "Under", [40.0, 320.0, 100.0, 40.0]),
+            el(4, BUTTON, "Save", [20.0, 700.0, 300.0, 40.0]),
+        ];
+        let picker = [
+            of(PRESENTATION, "picker", 2),
+            of("_UIDatePickerContainerView", "", 3),
+            of("UIView", "", 4),
+            Element { class: DATE_PLATTER.into(), ..el(5, OTHER, "", [20.0, 300.0, 350.0, 330.0]) },
+            el(6, BUTTON, "15", [100.0, 400.0, 40.0, 40.0]),
+            Element { identifier: AROUND_POPOVER.into(), ..el(4, BUTTON, "dismiss popup", full) },
+        ];
+        let screen = |parts: &[&[Element]]| [window.as_slice(), parts.concat().as_slice()].concat();
+        let pid = std::process::id() as i32;
+        let mut modals = Modals::default();
+        modals.note(pid, &screen(&[&root]));
+        // UIKit lists the popover alone.
+        let read_alone = screen(&[&picker]);
+        modals.note(pid, &read_alone);
+        assert_eq!(modals.hides(pid, &read_alone), Some(true));
+        let mut everything = screen(&[&root, &picker]);
+        modals.leave_out_what_is_behind(pid, &mut everything);
+        let tree = read(&everything, SCREEN, false);
+        let hittable: Vec<_> = tree.nodes.iter().skip(1).filter_map(|node| Some((node.label.as_deref()?, node.hittable))).collect();
+        assert_eq!(hittable, [("date: 2026-01-01", false), ("Save", false), ("15", true), ("dismiss popup", true)]);
     }
 
     /// UIKit gives the address of a view that is gone to the next one, and that one need not be modal.
