@@ -34,10 +34,11 @@ describe('screen.addHandler', () => {
     const remove = screen.addHandler(accept, (button) => button.tap());
     expect(await accept.isVisible()).toBe(true);
     await order.tap();
-    await expectFixture(screen.getByRole('button')).toHaveCount(1);
+    await expect(expectFixture(screen.getByRole('button')).toHaveCount(1)).resolves.toBeUndefined();
     remove();
     await order.tap();
-    await expectFixture(accept).toBeVisible();
+    await expectFixture(order).toBeVisible();
+    expect(await accept.isVisible()).toBe(true);
     expect(taps).toEqual(['consent', 'submit', 'consent', 'submit']);
   });
 
@@ -55,8 +56,8 @@ describe('screen.addHandler', () => {
     });
     screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
     const order = screen.getByRole('button', 'Submit');
-    if (operation === 'expect') await expectFixture(order).toBeVisible();
-    else await order[operation]();
+    const ready = operation === 'expect' ? expectFixture(order).toBeVisible() : order[operation]();
+    await expect(ready).resolves.toBeUndefined();
     expect(await order.isVisible()).toBe(operation !== 'tap');
   });
 
@@ -100,7 +101,7 @@ describe('screen.addHandler', () => {
       await button.tap();
     });
     const dismissal = expectFixture(accept).toBeHidden();
-    await entered.promise;
+    await Promise.race([entered.promise, dismissal]);
     try {
       await expect(order.tap({ timeout: 100 })).rejects.toMatchObject({
         code: 'ACTION_FAILED', message: expect.stringContaining('handler'),
