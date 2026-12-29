@@ -17,6 +17,7 @@ final class Tree {
   static final int CLICKABLE = 1, ENABLED = 1 << 1, FOCUSED = 1 << 2, CHECKABLE = 1 << 3, CHECKED = 1 << 4, SELECTED = 1 << 5, PASSWORD = 1 << 6;
   static final int EDITABLE = 1 << 7, VISIBLE = 1 << 8, SCROLLABLE = 1 << 9, LONG_CLICKABLE = 1 << 10, HEADING = 1 << 11, HINT_SHOWING = 1 << 12;
   static final int FOCUSABLE = 1 << 13, MORE_ABOVE = 1 << 14, MORE_BELOW = 1 << 15, PARTIAL = 1 << 16, EXTRAS = 1 << 17, MIXED = 1 << 18;
+  static final int EXPANDED = 1 << 19, COLLAPSED = 1 << 20;
 
   private static final String ROLE_DESCRIPTION = "AccessibilityNodeInfo.roleDescription";
   /** Above the ids of the actions Android itself defines. */
@@ -154,6 +155,18 @@ final class Tree {
     return current == Math.rint(current) ? String.valueOf((long) current) : String.valueOf(current);
   }
 
+  /**
+   * Whether what a control opens is open. Android 16 has a state for it, which few apps set yet. Before it, and still in React
+   * Native and Compose, a control says so by the one action it offers of the two, and that is what TalkBack reads. A sheet that
+   * is half open offers both, and says nothing by them.
+   */
+  private static int expansion(AccessibilityNodeInfo node, boolean expands, boolean collapses) {
+    int state = Build.VERSION.SDK_INT >= 36 ? node.getExpandedState() : AccessibilityNodeInfo.EXPANDED_STATE_UNDEFINED;
+    if (state != AccessibilityNodeInfo.EXPANDED_STATE_UNDEFINED) return state == AccessibilityNodeInfo.EXPANDED_STATE_COLLAPSED ? COLLAPSED : EXPANDED;
+    if (expands == collapses) return 0;
+    return expands ? COLLAPSED : EXPANDED;
+  }
+
   private static int bits(AccessibilityNodeInfo node, List<CharSequence> actions) {
     int bits = 0;
     if (node.isClickable()) bits |= CLICKABLE;
@@ -171,11 +184,13 @@ final class Tree {
     if (Build.VERSION.SDK_INT >= 28 && node.isHeading()) bits |= HEADING;
     if (node.isShowingHintText()) bits |= HINT_SHOWING;
     if (node.isFocusable()) bits |= FOCUSABLE;
-    boolean forward = false, backward = false, sideways = false;
+    boolean forward = false, backward = false, sideways = false, expands = false, collapses = false;
     for (AccessibilityAction action : node.getActionList()) {
       int id = action.getId();
       if (id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) forward = true;
       else if (id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) backward = true;
+      else if (id == AccessibilityNodeInfo.ACTION_EXPAND) expands = true;
+      else if (id == AccessibilityNodeInfo.ACTION_COLLAPSE) collapses = true;
       else if (id == AccessibilityAction.ACTION_SCROLL_UP.getId()) bits |= MORE_ABOVE;
       else if (id == AccessibilityAction.ACTION_SCROLL_DOWN.getId()) bits |= MORE_BELOW;
       else if (id == AccessibilityAction.ACTION_SCROLL_LEFT.getId() || id == AccessibilityAction.ACTION_SCROLL_RIGHT.getId()) sideways = true;
@@ -184,6 +199,6 @@ final class Tree {
     AccessibilityNodeInfo.CollectionInfo grid = node.getCollectionInfo();
     sideways |= grid != null && grid.getRowCount() == 1 && grid.getColumnCount() > 1;
     if (!sideways) bits |= (backward ? MORE_ABOVE : 0) | (forward ? MORE_BELOW : 0);
-    return bits;
+    return bits | expansion(node, expands, collapses);
   }
 }

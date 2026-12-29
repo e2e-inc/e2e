@@ -142,3 +142,40 @@ fn both_sides_number_the_operations_and_refusals_alike() {
         assert_eq!(Refusal::from_status(number(&refusal, name)), expected, "{name}");
     }
 }
+
+/// The bits of `Tree.java`, which nothing else compares with these.
+#[test]
+fn both_sides_number_the_bits_of_a_node_alike() {
+    let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("android-server/java/dev/e2e/android/Tree.java")).unwrap();
+    let bit = |name: &str| {
+        let from = source.find(&format!(" {name} = 1")).unwrap_or_else(|| panic!("{name} is not in the Java source")) + name.len() + 5;
+        let shift = source[from..].strip_prefix(" << ").map_or(String::new(), |rest| rest.chars().take_while(char::is_ascii_digit).collect());
+        1u32 << shift.parse::<u32>().unwrap_or(0)
+    };
+    let named = [
+        ("CLICKABLE", bits::CLICKABLE),
+        ("ENABLED", bits::ENABLED),
+        ("FOCUSED", bits::FOCUSED),
+        ("CHECKABLE", bits::CHECKABLE),
+        ("CHECKED", bits::CHECKED),
+        ("SELECTED", bits::SELECTED),
+        ("PASSWORD", bits::PASSWORD),
+        ("EDITABLE", bits::EDITABLE),
+        ("VISIBLE", bits::VISIBLE),
+        ("SCROLLABLE", bits::SCROLLABLE),
+        ("LONG_CLICKABLE", bits::LONG_CLICKABLE),
+        ("HEADING", bits::HEADING),
+        ("HINT_SHOWING", bits::HINT_SHOWING),
+        ("FOCUSABLE", bits::FOCUSABLE),
+        ("MORE_ABOVE", bits::MORE_ABOVE),
+        ("MORE_BELOW", bits::MORE_BELOW),
+        ("PARTIAL", bits::PARTIAL),
+        ("EXTRAS", bits::EXTRAS),
+        ("MIXED", bits::MIXED),
+        ("EXPANDED", bits::EXPANDED),
+        ("COLLAPSED", bits::COLLAPSED),
+    ];
+    for (name, expected) in named {
+        assert_eq!(bit(name), expected, "{name}");
+    }
+}

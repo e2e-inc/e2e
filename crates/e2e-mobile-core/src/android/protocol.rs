@@ -231,6 +231,10 @@ pub mod bits {
     pub const PARTIAL: u32 = 1 << 16;
     pub const EXTRAS: u32 = 1 << 17;
     pub const MIXED: u32 = 1 << 18;
+    /// What the control opens is open.
+    pub const EXPANDED: u32 = 1 << 19;
+    /// What the control opens is closed. A control that opens nothing has neither.
+    pub const COLLAPSED: u32 = 1 << 20;
 }
 
 impl Node {

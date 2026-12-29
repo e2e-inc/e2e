@@ -245,6 +245,7 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         enabled: node.has(bits::ENABLED),
         selected: node.has(bits::SELECTED),
         checked: node.has(bits::CHECKABLE).then_some(checked),
+        expanded: node.has(bits::EXPANDED).then_some(true).or_else(|| node.has(bits::COLLAPSED).then_some(false)),
         focused: node.has(bits::FOCUSED),
         secure,
         editable: Some(editable),

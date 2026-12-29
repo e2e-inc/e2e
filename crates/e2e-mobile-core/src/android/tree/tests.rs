@@ -122,6 +122,13 @@ fn a_field_shows_its_value_unless_it_is_a_hint_or_a_secret() {
     assert_eq!(nodes.iter().map(|node| node.value.as_deref()).collect::<Vec<_>>(), [Some("Locked"), Some("Locked"), None]);
 }
 
+#[test]
+fn a_control_says_whether_what_it_opens_is_open() {
+    let headers = [bits::COLLAPSED, bits::EXPANDED, 0].map(|state| node(0, state | bits::CLICKABLE, [0, 0, 100, 100]));
+    let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, headers.into())]), false).nodes;
+    assert_eq!(nodes.iter().map(|node| node.expanded).collect::<Vec<_>>(), [Some(false), Some(true), None]);
+}
+
 /// The tabs of react-native-tab-view, which draws each label twice and fades one of them out, and the page beside the open one.
 #[test]
 fn what_the_user_sees_nothing_of_is_left_out() {
