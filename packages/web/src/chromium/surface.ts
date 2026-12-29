@@ -44,12 +44,12 @@ import type { AppOpenOptions } from '@e2e-dev/core';
 import type { Session } from '@e2e-dev/dom/cdp';
 import type { BrowserMembers } from '../browser.ts';
 import { BROWSER_TITLES, type BrowserName } from '../browser-connection.ts';
-import type { ClockCall } from '../clock.ts';
+import { clockModel, type ClockCall } from '../clock.ts';
 import { DialogRouter } from '../dialogs.ts';
 import type { WebExtension } from '../fixtures.ts';
 import type { WebMedia } from '../media.ts';
 import { withConnectionBudget, withOperationDeadline, type ConnectionBudget, type OperationBound } from '../operation-budget.ts';
-import { contextSettings, isPersistent, persistentContextLimit, type WebLaunchOptions } from '../options.ts';
+import { canonicalTimeZone, contextSettings, isPersistent, persistentContextLimit, type WebLaunchOptions } from '../options.ts';
 import { navigationEvent, urlResolver } from '../page-members.ts';
 import { grantedPermissions, grantPermissions, requireConnectedPermissions } from '../permissions.ts';
 import { RefIds } from '../refs.ts';
@@ -338,6 +338,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private readonly painted = new WeakMap<Session, string>();
   private readonly documentSetup: string[];
   private clockUsed = false;
+  private readonly clockState = clockModel();
   private media: WebMedia;
   private viewport: { readonly width: number; readonly height: number } | null;
   private readonly pendingViewports = new WeakMap<CdpPage, ViewportSize>();
@@ -350,7 +351,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private readonly routeOps = new OperationQueue();
 
   private constructor(readonly worker: ChromiumWorker, options: EngineLaunchOptions<WebLaunchOptions>, readonly dir: string) {
-    this.settings = contextSettings(worker.settings, options.overrides);
+    const settings = contextSettings(worker.settings, options.overrides);
+    this.settings = settings.timezoneId === undefined ? settings : { ...settings, timezoneId: canonicalTimeZone(settings.timezoneId) };
     this.testIdAttribute = this.settings.testIdAttribute;
     this.attemptId = options.id ?? randomUUID();
     this.persistent = isPersistent(this.settings);
@@ -373,11 +375,15 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     };
     this.leaseLog = onEvent === undefined ? undefined : (line) => this.emit({ type: 'notice', message: line });
     if (!this.persistent) this.storage = this.storageMembers();
-    this.video = new VideoRecorder(dir, this.worker.ffmpeg, this.settings.screencast);
+    this.video = new VideoRecorder(dir, this.worker.ffmpeg, this.settings.screencast, () => {
+      const emulated = this.settings.deviceScaleFactor;
+      const native = this.binding?.browser.windowScale;
+      return emulated === undefined || native === undefined ? 1 : native / emulated;
+    });
   }
 
   static async open(worker: ChromiumWorker, options: EngineLaunchOptions<WebLaunchOptions>): Promise<ChromiumSurface> {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'e2e-web-'));
+    const dir = await mkdtemp(path.resolve(os.tmpdir(), 'e2e-web-'));
     let handle: ChromiumSurface;
     try {
       handle = new ChromiumSurface(worker, options, dir);
@@ -733,7 +739,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       page: () => binding.pages.get(targetId),
       ...(info.type === 'page' && popupUrl !== undefined ? { popupUrl } : {}),
     }, this.networkTrace);
-    this.requestFeed.watch(session, () => this.pageLogs.isLeftOut(targetId));
+    this.requestFeed.watch(session, () => this.pageLogs.isLeftOut(targetId), (requestId) => binding.network.fulfilledBody(requestId));
     if (info.type === 'worker') {
       await Promise.all([
         binding.network.attachSession(session, 'worker'),
@@ -1341,6 +1347,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       ? Date.now()
       : await sample.evaluateIsolated<number>(sample.mainFrame, 'Date.now()').catch(() => Date.now());
     if (signal?.aborted) throw callAborted(signal, 'clock');
+    this.clockState.apply(call);
     this.documentSetup.push(clockScript([call], at));
     await this.everyPage((page) => page.applyClock(call, at));
   }
@@ -1348,7 +1355,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   async clockNow(): Promise<number | undefined> {
     const times = await Promise.all(this.livePages().map((page) => page.clockNow().catch(() => undefined)));
     const read = times.filter((time) => typeof time === 'number');
-    return read.length === 0 ? undefined : Math.max(...read);
+    return read.length === 0 ? this.clockState.now() : Math.max(...read);
   }
 
   private async replayRoutes(network: CdpNetworkManager): Promise<void> {
@@ -1411,9 +1418,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return this.current().downloads;
   }
 
-  cookieJar(): { readonly root: Session; readonly browserContextId: string | undefined } {
+  cookieJar(): { readonly root: Session; readonly page: Session | undefined; readonly browserContextId: string | undefined } {
     const binding = this.current();
-    return { root: binding.browser.connection.root, browserContextId: binding.commandContextId };
+    return { root: binding.browser.connection.root, page: this.tabs.open.find((tab) => !tab.page.isClosed())?.page.session, browserContextId: binding.commandContextId };
   }
 
   private async prepareViewport(page: CdpPage): Promise<void> {
@@ -1613,6 +1620,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   private replaceStorage(state: StorageSnapshot | undefined, operation: EngineCall): Promise<void> {
     return this.guard(operation, 'state replacement', async ({ signal }) => {
+      await this.reopenLocalContext(signal);
       const previous = this.current();
       let next = state === undefined ? undefined : await this.openContext(previous.browser, state, signal);
       try {

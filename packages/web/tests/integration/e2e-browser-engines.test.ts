@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { launch, type SessionEvent } from '@e2e-dev/core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { surfaceOf, web } from '../../src/engine.ts';
 import { installedExecutable } from '../../src/install.ts';
 import { decodePng } from '../helpers/png.ts';
@@ -54,6 +54,7 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
       if (request.url === '/gate') return void response.end(String(request.headers['x-gate']));
       if (request.url?.startsWith('/leave')) return void response.writeHead(302, { location: request.url.slice('/leave?'.length) }).end();
       if (request.url === '/echo') return void response.end(request.headers.cookie ?? '');
+      if (request.url === '/sw.js') return void response.writeHead(200, { 'content-type': 'text/javascript' }).end("addEventListener('activate', (event) => event.waitUntil(clients.claim()));");
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE);
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -239,6 +240,19 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     }
   }, 60_000);
 
+  it.skipIf(!ready || process.platform === 'win32')('opens the page when TMPDIR is a relative path', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'e2e-relative-tmp-'));
+    vi.stubEnv('TMPDIR', path.relative(process.cwd(), directory));
+    try {
+      await using client = await launch(web({ browser, app: { url } }));
+      await client.screen.navigate('/');
+      expect(JSON.stringify(await client.screen.tree())).toContain('Orders');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it.skipIf(!ready)('says why an app did not open: nothing listens there, or its certificate is not trusted', async () => {
     const secure = createSecureServer(SELF_SIGNED);
     const closed = createServer();
@@ -254,6 +268,22 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
       secure.closeAllConnections();
       await new Promise((resolve) => secure.close(resolve));
     }
+  }, 60_000);
+
+  it.skipIf(!ready)('saves the storage of an origin with no open tab while a service worker controls the page', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    const other = url.replace('127.0.0.1', 'localhost');
+    await screen.navigate(`${other}/`);
+    await screen.evaluate(() => { localStorage.setItem('other', 'kept'); return null; });
+    await screen.navigate('/');
+    expect(await screen.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) await new Promise((resolve) => { navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }); });
+      return navigator.serviceWorker.controller !== null;
+    })).toBe(true);
+    expect(await (await client.storage.get()).text()).toContain(other);
   }, 60_000);
 
   it.skipIf(!ready)('tells the page and the server the same user agent, the one its users know', async () => {

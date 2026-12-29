@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import { Deadline, EngineError, OperationQueue, raceAbort, TestError, type EngineCall, type EngineEvent, type LogLocation } from '@e2e-dev/core/engine';
@@ -9,8 +9,7 @@ import { HeldInput } from './cdp/input.ts';
 import { releaseArguments } from './console-text.ts';
 import type { DialogRouter } from './dialogs.ts';
 import type { ElectronMainModule } from './fixtures.ts';
-import { closedWindow, invalidState, unsupported } from './errors.ts';
-import { appDirectory, outsideApp } from './file-bound.ts';
+import { closedWindow, invalidState, notActionable, unsupported } from './errors.ts';
 import { ElectronProcess, type ProcessExit } from './launcher.ts';
 import { EvaluateError } from './evaluate.ts';
 import { MainProcess } from './main-process.ts';
@@ -77,12 +76,11 @@ interface RunningApp {
   readonly pages: Map<string, PageTarget>;
   wakeLaunch?: () => void;
   readonly held: HeldInput;
-  directory: string | undefined;
   quitting: boolean;
 }
 
 interface AppReport {
-  readonly log: (page: PageTarget | undefined, event: AppLogEvent, fromPage?: boolean) => void;
+  readonly log: (page: PageTarget | undefined, event: AppLogEvent) => void;
   navigated(url: string): void;
   current(): boolean;
 }
@@ -97,7 +95,6 @@ export class AppProcess {
   private app: RunningApp | undefined;
   private exit: string | undefined;
   private exiting: Promise<unknown> | undefined;
-  private directory: string | undefined;
   readonly lifecycle = new OperationQueue();
 
   constructor(
@@ -131,10 +128,6 @@ export class AppProcess {
     budget.check();
   }
 
-  get appDirectory(): string | undefined {
-    return this.directory;
-  }
-
   notRunning(): Error {
     const { exit } = this;
     return invalidState(exit === undefined ? 'the app is not running: open it with app.open()' : `the app quit on its own${exit === '' ? '' : ` ${exit}`}: open it again with app.open()`);
@@ -147,7 +140,6 @@ export class AppProcess {
     const app = this.app;
     this.app = undefined;
     this.exit = undefined;
-    this.directory = undefined;
     this.windows.clear();
     if (app === undefined) return;
     await stop(app, Math.min(budget.timeoutMs, graceMs), exitWaitMs);
@@ -186,11 +178,8 @@ export class AppProcess {
       let first = await window();
       opened = true;
       const left = (): number => Math.max(1, budget.waits.remaining());
-      const reported = await raceAbort(() => Promise.race([this.setUp(app, setup, left), quitEarly]), operation.signal, 'setting up the app');
+      await raceAbort(() => Promise.race([this.setUp(app, setup, left), quitEarly]), operation.signal, 'setting up the app');
       while (first.isClosed()) first = await window();
-      const { appPath } = setup.app;
-      this.directory = appDirectory({ reported, declared: appPath === undefined ? undefined : path.resolve(setup.projectRoot, appPath), firstDocument: first.url(), projectRoot: setup.projectRoot });
-      app.directory = this.directory;
       this.windows.startOn(this.windows.show(open().indexOf(first)));
     } catch (cause) {
       const exited = app.process.ended;
@@ -206,7 +195,7 @@ export class AppProcess {
     }
   }
 
-  private async setUp(app: RunningApp, setup: LaunchSetup, left: () => number): Promise<string | undefined> {
+  private async setUp(app: RunningApp, setup: LaunchSetup, left: () => number): Promise<void> {
     setTimeout(() => {
       if (!app.process.inspectorSeen) app.withoutMain();
     }, INSPECTOR_GRACE_MS).unref();
@@ -222,7 +211,6 @@ export class AppProcess {
     }
     const versions = await answerWithin(readVersions(app, main), left());
     if (versions !== undefined) setup.events.versions(versions);
-    return main === undefined ? undefined : await answerWithin(main.evaluate(({ app: electronApp }) => electronApp.getAppPath(), undefined), Math.min(left(), ANSWER_MS));
   }
 
   private start(setup: LaunchSetup): { readonly app: RunningApp; readonly launched: () => void; readonly attached: Promise<void> } {
@@ -248,7 +236,7 @@ export class AppProcess {
     const main = Promise.race([connected, none]);
     process.onWaitingForInspector(() => void connected.then((client) => client?.release(ANSWER_MS)));
     void process.exited.then(() => connected.then((client) => client?.close()));
-    const app: RunningApp = { process, main, withoutMain, pages: new Map(), held: new HeldInput(), directory: hold === undefined ? undefined : appDirectory({ reported: undefined, declared: hold.entry, firstDocument: '', projectRoot: setup.projectRoot }), quitting: false };
+    const app: RunningApp = { process, main, withoutMain, pages: new Map(), held: new HeldInput(), quitting: false };
     const watched = this.watch(app, setup.events, hold?.release);
     return { app, launched: watched.launched, attached: watched.attached };
   }
@@ -258,7 +246,7 @@ export class AppProcess {
     const current = (): boolean => this.app === app;
     const replaced = (): boolean => this.app !== undefined && this.app !== app;
     const windowOf = new WeakMap<PageTarget, AppWindow | undefined>();
-    const held: { readonly page: PageTarget | undefined; readonly loggedAt: string | undefined; readonly event: AppLogEvent; readonly kind: HeldKind; readonly chars: number }[] = [];
+    const held: { readonly page: PageTarget | undefined; readonly event: AppLogEvent; readonly kind: HeldKind; readonly chars: number }[] = [];
     let launching = true;
     const release = (): void => {
       if (launching || replaced()) return;
@@ -269,11 +257,6 @@ export class AppProcess {
           continue;
         }
 
-        if (next.loggedAt !== undefined) {
-          const documents = new Set([next.loggedAt, next.page?.url() ?? next.loggedAt]);
-          if ([...documents].some((url) => outsideApp(url, app.directory) !== undefined)) continue;
-        }
-
         const window = next.page === undefined ? undefined : windowOf.get(next.page);
         const { event } = next;
         events.log(window === undefined || event.type === 'system' ? event : { ...event, screenId: screenId(window), ...(this.windows.isFirst(window) ? { firstScreen: true } : {}) });
@@ -282,10 +265,10 @@ export class AppProcess {
       held.push(...waiting);
     };
     const report: AppReport = {
-      log: (page, event, fromPage = event.type !== 'system') => {
+      log: (page, event) => {
         if (replaced()) return;
         const kind = heldKind(event);
-        held.push({ page, loggedAt: fromPage ? page?.url() : undefined, event, kind, chars: heldChars(event) });
+        held.push({ page, event, kind, chars: heldChars(event) });
 
         const same = held.filter((each) => each.kind === kind);
         let count = same.length;
@@ -327,7 +310,10 @@ export class AppProcess {
     };
     root.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => void adopt(targetInfo, sessionId).catch(() => undefined));
     root.on('Target.targetInfoChanged', ({ targetInfo }) => {
-      app.pages.get(targetInfo.targetId)?.navigated(targetInfo.url);
+      const changed = app.pages.get(targetInfo.targetId);
+      changed?.navigated(targetInfo.url);
+      changed?.typed(targetInfo.type);
+      changed?.focusKeyboardWith(targetInfo.type === 'webview' ? webviewFocus(app, changed, targetInfo.parentId) : undefined);
       if (targetInfo.url !== '') app.wakeLaunch?.();
     });
     root.on('Target.targetDestroyed', ({ targetId }) => {
@@ -387,7 +373,7 @@ export class AppProcess {
     session.on('Inspector.targetCrashed', () => {
       this.windows.markCrashed(page);
       page.crashed();
-      log(page, { type: 'pageError', error: { name: 'Crash', message: 'a window\'s renderer crashed', stack: '' } }, false);
+      log(page, { type: 'pageError', error: { name: 'Crash', message: 'a window\'s renderer crashed', stack: '' } });
       page.emit('crash');
     });
     session.on('Page.loadEventFired', () => {
@@ -402,7 +388,7 @@ export class AppProcess {
       }
       mainFrame = frame.id;
       page.documentChanged();
-      page.navigatedToDocument();
+      page.navigatedToDocument(frame.unreachableUrl);
       navigatedTo(frame.url + (frame.urlFragment ?? ''));
     });
     session.on('Page.navigatedWithinDocument', ({ frameId, url }) => {
@@ -500,6 +486,18 @@ export class AppProcess {
     if (app === undefined) throw this.notRunning();
     const source = await (await this.main(app)).evaluate(mediaSourceId, page.targetId);
     return source === undefined ? undefined : /^window:(\d+):/.exec(source)?.[1];
+  }
+
+  async reloadGuest(page: PageTarget, check: () => void): Promise<void> {
+    const app = this.app;
+    if (app === undefined) throw this.notRunning();
+    const main = await answerWithin(app.main, ANSWER_MS);
+    check();
+    if (main === undefined) {
+      await page.session.send('Runtime.evaluate', { expression: 'location.reload()' });
+      return;
+    }
+    await main.evaluate(({ webContents }, targetId) => webContents.fromDevToolsTargetId(targetId)?.reload(), page.targetId);
   }
 
   async closeWindow(page: PageTarget): Promise<void> {
@@ -632,6 +630,60 @@ function osWindowTitle({ BrowserWindow, webContents }: ElectronMainModule, targe
   return contents === undefined ? undefined : BrowserWindow.fromWebContents(contents)?.getTitle();
 }
 
+function webviewFocus(app: RunningApp, guest: PageTarget, embedderId: string | undefined): (check: () => void) => Promise<void> {
+  let contentsId: Promise<number | undefined> | undefined;
+  return async (check) => {
+    const embedder = embedderId === undefined ? undefined : app.pages.get(embedderId);
+    if (embedder === undefined || embedder.isClosed()) throw notActionable(WEBVIEW_UNFOCUSED);
+    await embedder.takeKeyboard(check);
+    contentsId ??= app.main.then((main) => main?.evaluate(({ webContents }, targetId) => webContents.fromDevToolsTargetId(targetId)?.id, guest.targetId)).catch(() => undefined);
+    const id = (await contentsId) ?? null;
+    check();
+    const { result } = await embedder.session.send('Runtime.evaluate', { expression: `(${FOCUS_WEBVIEW})(${JSON.stringify({ contentsId: id, url: guest.url() })})`, returnByValue: true });
+    if (result.value !== true) throw notActionable(WEBVIEW_UNFOCUSED);
+  };
+}
+
+const WEBVIEW_UNFOCUSED = 'keyboard input to this screen goes through its <webview> element, and that element did not take focus in the window that holds it, so the keys would reach another element';
+
+const FOCUS_WEBVIEW = String(({ contentsId, url }: { readonly contentsId: number | null; readonly url: string }): boolean => {
+  type Webview = HTMLElement & { getWebContentsId(): number; getURL(): string };
+  const closed = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
+  const shadowOf = (element: Element): ShadowRoot | null => element.shadowRoot ?? closed?.get(element) ?? null;
+  const webviews: Webview[] = [];
+  const visit = (root: Document | ShadowRoot): void => {
+    for (const element of root.querySelectorAll('*')) {
+      if (element.localName === 'webview' && element instanceof HTMLElement) webviews.push(element as Webview);
+      const shadow = shadowOf(element);
+      if (shadow !== null) visit(shadow);
+    }
+  };
+  visit(document);
+  const shows = (webview: Webview): boolean => {
+    try {
+      return contentsId === null ? webview.getURL() === url : webview.getWebContentsId() === contentsId;
+    } catch {
+      return false;
+    }
+  };
+  const matches = webviews.filter(shows);
+  const webview = matches.length === 1 ? matches[0] : undefined;
+  if (webview === undefined) return false;
+  const focused = (): Element | null => {
+    let active = document.activeElement;
+    while (active !== null && active.localName !== 'webview') {
+      const inner = shadowOf(active)?.activeElement ?? null;
+      if (inner === null) break;
+      active = inner;
+    }
+    return active;
+  };
+  const before = focused();
+  if (before !== webview && before instanceof HTMLElement) before.blur();
+  webview.focus();
+  return focused() === webview;
+});
+
 function mediaSourceId({ BrowserWindow, webContents }: ElectronMainModule, targetId: string): string | undefined {
   const contents = webContents.fromDevToolsTargetId(targetId);
   if (contents === undefined) return undefined;
@@ -646,7 +698,8 @@ async function readVersions(app: RunningApp, main: MainProcess | undefined): Pro
 }
 
 async function placeDownloads(main: MainProcess, directory: string, withinMs: number): Promise<void> {
-  const saved = existsSync(directory) ? readdirSync(directory) : [];
+  mkdirSync(directory, { recursive: true });
+  const saved = readdirSync(directory);
   await answerWithin(
     main.evaluate(({ app: electronApp, session, webContents }, { downloads, saved: earlier }) => {
       electronApp.setPath('downloads', downloads);

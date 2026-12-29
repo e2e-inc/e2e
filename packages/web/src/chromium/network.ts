@@ -11,7 +11,7 @@ import { urlPattern } from '@e2e-dev/dom';
 import type { Protocol } from 'devtools-protocol';
 import { ProtocolError, type Session } from '@e2e-dev/dom/cdp';
 import type { BrowserMembers, PageResponse, WebRequest, WebRoute } from '../browser.ts';
-import { configuredHeadersFor, lowercaseNames } from '../protected-app.ts';
+import { browserOwned, configuredHeadersFor, lowercaseNames } from '../protected-app.ts';
 import { parseContinue, parseFulfill, requireNoArguments, type ContinueDecision, type FulfillDecision } from '../route-options.ts';
 import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern, type RouteLimit } from '../route-pattern.ts';
 import { message, type BackgroundHandlers } from '../support.ts';
@@ -350,16 +350,6 @@ function forgetRequest(state: SessionState, id: string): void {
   state.fetchIds.delete(id);
 }
 
-const BROWSER_HEADERS = new Set([
-  'accept-charset', 'accept-encoding', 'access-control-request-headers', 'access-control-request-method',
-  'connection', 'content-length', 'cookie', 'date', 'expect', 'host', 'keep-alive', 'origin', 'referer',
-  'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'via',
-]);
-
-function browserOwned(name: string): boolean {
-  return BROWSER_HEADERS.has(name) || /^(?:proxy-|sec-(?!gpc$)|:)/.test(name);
-}
-
 const REQUEST_KEPT = new Set(['origin', 'referer', 'access-control-request-headers', 'access-control-request-method']);
 
 const BODY_HEADERS = ['content-type', 'content-encoding', 'content-language', 'content-location'];
@@ -532,6 +522,14 @@ export class CdpNetworkManager {
 
   heldDocument(frameId: string): string | undefined {
     return this.heldDocuments.get(frameId)?.url;
+  }
+
+  fulfilledBody(requestId: string): Buffer | undefined {
+    for (const state of this.sessions.values()) {
+      const fulfilled = state.requests.get(requestId)?.interception?.fulfilled;
+      if (fulfilled !== undefined) return fulfilled;
+    }
+    return undefined;
   }
 
   private holdDocument(frameId: string, url: string): () => void {
@@ -773,7 +771,14 @@ export class CdpNetworkManager {
   }
 
   private async refresh(): Promise<void> {
-    await Promise.all(Array.from(this.sessions, ([session, state]) => this.configure(session, state)));
+    await this.eachSession((session, state) => this.configure(session, state));
+  }
+
+  private async eachSession(apply: (session: Session, state: SessionState) => Promise<void>): Promise<void> {
+    await Promise.all(Array.from(this.sessions, ([session, state]) => apply(session, state).catch((cause: unknown) => {
+      if (cause instanceof ProtocolError && cause.message.endsWith('session detached')) return;
+      throw cause;
+    })));
   }
 
   private configure(session: Session, state: SessionState, detach = false): Promise<void> {
@@ -807,7 +812,7 @@ export class CdpNetworkManager {
 
   async setOffline(offline: boolean): Promise<void> {
     this.offline = offline;
-    await Promise.all([...this.sessions.keys()].map((session) => this.emulate(session)));
+    await this.eachSession((session) => this.emulate(session));
   }
 
   private emulate(session: Session, offline = this.offline): Promise<void> {
@@ -1022,7 +1027,7 @@ export class CdpNetworkManager {
       await session.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
     };
     const abortOnFailure = async (cause: unknown): Promise<void> => {
-      if (cause instanceof ProtocolError && (cause.message.endsWith('Invalid InterceptionId.') || isDisconnectedError(cause))) return;
+      if (cause instanceof ProtocolError && (cause.message.endsWith('Invalid InterceptionId.') || isDisconnectedError(cause) || this.sessions.get(session) !== state)) return;
       await abort().catch(() => undefined);
       throw cause;
     };

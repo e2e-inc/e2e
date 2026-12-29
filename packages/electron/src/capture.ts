@@ -40,7 +40,8 @@ async function captureViewport(window: AppWindow, scale: 'css' | 'device'): Prom
   if (scale === 'css') {
     const [{ cssVisualViewport: scrolled }, { width, height }, ratio] = await Promise.all([page.session.send('Page.getLayoutMetrics'), page.evaluate(viewportSize), page.evaluate(pixelRatio)]);
     logicalWidth = width;
-    if (ratio !== 1) clip = { x: scrolled.pageX, y: scrolled.pageY, width, height, scale: 1 / ratio };
+    const zoom = scrolled.zoom ?? 1;
+    if (ratio !== 1) clip = { x: scrolled.pageX * zoom, y: scrolled.pageY * zoom, width: width * zoom, height: height * zoom, scale: 1 / ratio };
   }
   const { data } = await page.captured(() => page.session.send('Page.captureScreenshot', { format: 'png', ...(clip === undefined ? {} : { clip }) }));
   return { image: Buffer.from(data, 'base64'), ...(logicalWidth === undefined ? {} : { logicalWidth }) };
@@ -106,13 +107,9 @@ export async function withPixels(
   return { ...snapshot, pixels };
 }
 
-export async function screenshotBytes(window: AppWindow, refused: () => string | undefined, region?: Region): Promise<Uint8Array<ArrayBuffer>> {
-  const before = refused();
-  if (before !== undefined) throw new ConfigurationError('POLICY_DENIED', before);
+export async function screenshotBytes(window: AppWindow, region?: Region): Promise<Uint8Array<ArrayBuffer>> {
   const generation = window.page.generation;
   const { image } = await capture(window, 'device', region);
   if (window.page.generation !== generation) throw new ConfigurationError('POLICY_DENIED', 'the window loaded another document while the screenshot was taken, so the screenshot is withheld');
-  const after = refused();
-  if (after !== undefined) throw new ConfigurationError('POLICY_DENIED', after);
   return new Uint8Array(image);
 }

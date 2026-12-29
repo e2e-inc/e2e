@@ -106,6 +106,11 @@ function isComplete({ directory, executable }: BrowserBuild): boolean {
   return existsSync(path.join(directory, COMPLETE_MARKER)) && existsSync(executable);
 }
 
+export function projectEnv(projectRoot: string): NodeJS.ProcessEnv {
+  const configured = process.env['E2E_BROWSERS_PATH'];
+  return configured ? { ...process.env, E2E_BROWSERS_PATH: path.resolve(projectRoot, configured) } : process.env;
+}
+
 export async function installedExecutable(name: BrowserName, env: Env, headed: boolean): Promise<string | false> {
   const build = browserBuild(name, env, headed);
   return build !== undefined && isComplete(build) && build.executable;
@@ -156,6 +161,11 @@ export async function browserCheck(
   const build = browserBuild(name, env, headed);
   if (build === undefined) return [{ id: 'browser', status: 'fail', message: unsupportedPlatform(name) }];
   if (!await isInstalled(name)) {
+    try {
+      downloadUrl(build.url, env);
+    } catch (error) {
+      return [{ id: 'browser', status: 'fail', message: message(error) }];
+    }
     return [
       {
         id: 'browser',
@@ -448,7 +458,8 @@ async function fetchArchive(build: BrowserBuild, target: string, log: (line: str
     await response.body?.cancel();
     throw new HttpError(response.status);
   }
-  const total = Number(response.headers.get('content-length') ?? 0);
+  const encoded = (response.headers.get('content-encoding') ?? 'identity').trim().toLowerCase() !== 'identity';
+  const total = encoded ? 0 : Number(response.headers.get('content-length') ?? 0);
   let received = 0;
   let nextTenth = 1;
   const report = async function* (chunks: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {

@@ -1,7 +1,7 @@
 //! Touches, keys, and text.
 
 use super::protocol::{Arguments, Node, Operation, Reader, Refusal, Tree, bits};
-use super::tree::{Geometry, alert_button, is_covered_by_app, nodes};
+use super::tree::{Geometry, alert_button, is_covered_by_app, shown_nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
 use crate::settle::{BoundsTracker, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
@@ -208,13 +208,13 @@ pub(super) trait Screen {
     fn place_of(&mut self, target: &NodeTarget, call: &Call) -> Outcome<(Option<Seen>, bool)> {
         let tree = self.read_tree(call)?;
         let quiet = self.is_quiet(&tree);
-        Ok((target.find(&nodes(&tree, &self.geometry())).map(Seen::from), quiet))
+        Ok((target.find(&shown_nodes(&tree, &self.geometry())).map(Seen::from), quiet))
     }
 
     /// Waits for an alert, and answers where the button is that `action` means.
     fn aim_at_alert(&mut self, action: AlertAction, call: &Call) -> Outcome<Point> {
         let button = call.until(ALERT_APPEARS, POLL, || {
-            let nodes = nodes(&self.read_tree(call)?, &self.geometry());
+            let nodes = shown_nodes(&self.read_tree(call)?, &self.geometry());
             Ok(alert_button(&nodes, action).map(|button| NodeTarget {
                 role: button.role.clone(),
                 identifier: button.identifier.clone(),
@@ -275,7 +275,7 @@ fn took(shown: &str, old: &str, text: &str) -> bool {
 
 impl Screen for AndroidSession {
     fn read_tree(&mut self, call: &Call) -> Outcome<Tree> {
-        let tree = self.agent.tree(None, None, false, call)?;
+        let tree = self.agent.tree(false, call)?;
         self.measure(tree.display);
         Ok(tree)
     }
@@ -339,7 +339,7 @@ impl AndroidSession {
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
         let at = self.aim(params.point, params.target.as_ref(), call)?;
-        self.touch(at, params.count, params.interval_ms.unwrap_or(DOUBLE_TAP_MS), 0, call)
+        self.touch(at, params.count, DOUBLE_TAP_MS, 0, call)
     }
 
     pub(super) fn press_at(&mut self, params: &LongPressParams, call: &Call) -> Outcome<()> {
@@ -390,7 +390,7 @@ impl AndroidSession {
         let mut is_covered = false;
         let found = call.until(Duration::MAX, POLL, || {
             let tree = self.read_tree(call)?;
-            let Some((view, at)) = focused_target(target, &nodes(&tree, &self.geometry)) else { return Ok(Some(None)) };
+            let Some((view, at)) = focused_target(target, &shown_nodes(&tree, &self.geometry)) else { return Ok(Some(None)) };
             is_covered = is_covered_by_app(&tree, view);
             Ok((!is_covered).then_some(Some((view, self.geometry.pixels(at)))))
         });

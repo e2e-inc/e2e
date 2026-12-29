@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utim
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { launch } from '@e2e-dev/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { web } from '../../src/engine.ts';
@@ -181,6 +182,18 @@ describe('installBrowsers', () => {
     expect(await installedExecutable('chromium', env, false)).not.toBe(false);
   });
 
+  it('installs a download the mirror compressed, whose content-length counts the compressed bytes', async () => {
+    const download = serve((url) => {
+      const archive = browserArchive(path.posix.basename(url.pathname, '.zip'));
+      return new Response(new Uint8Array(archive), { headers: { 'content-encoding': 'gzip', 'content-length': String(gzipSync(archive).length) } });
+    });
+
+    await installBrowsers(['chromium'], context());
+
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(await installedExecutable('chromium', env, false)).not.toBe(false);
+  });
+
   it('gives up after three failed connections with the cause, the manual command, and the proxy setting it misses', async () => {
     retryAtOnce();
     env['HTTPS_PROXY'] = 'http://proxy.test:8080';
@@ -235,12 +248,12 @@ describe('installBrowsers', () => {
     expect(download.mock.calls[0]![0]).toMatch(new RegExp(`^${base.replaceAll('.', '\\.')}/chrome-for-testing-public/${VERSION.replaceAll('.', '\\.')}/([\\w-]+)/chrome-headless-shell-\\1\\.zip$`));
   });
 
-  it.each(['mirror.corp.example', 'ftp://mirror.corp.example', 'https://user:hunter2@mirror.corp.example', 'https://mirror.corp.example/?token=hunter2'])('refuses E2E_DOWNLOAD_HOST=%s before any download, without echoing it', async (configured) => {
+  it.each(['mirror.corp.example', 'ftp://mirror.corp.example', 'https://user:hunter2@mirror.corp.example', 'https://mirror.corp.example/?token=hunter2'])('refuses E2E_DOWNLOAD_HOST=%s in the install and in doctor before any download, without echoing it', async (configured) => {
     env['E2E_DOWNLOAD_HOST'] = configured;
     const download = serve((url) => archiveFor(url));
-    await expect(installBrowsers(['chromium'], context())).rejects.toMatchObject({
-      code: 'INVALID_CONFIG', category: 'configuration', message: expect.stringMatching(/^E2E_DOWNLOAD_HOST must be an http(?!.*hunter2)/),
-    });
+    const message = expect.stringMatching(/^E2E_DOWNLOAD_HOST must be an http(?!.*hunter2)/);
+    await expect(installBrowsers(['chromium'], context())).rejects.toMatchObject({ code: 'INVALID_CONFIG', category: 'configuration', message });
+    expect(await browserCheck('chromium', env, false)).toEqual([{ id: 'browser', status: 'fail', message }]);
     expect(download).not.toHaveBeenCalled();
   });
 
@@ -423,6 +436,16 @@ describe('ensureBrowsersInstalled', () => {
     expect(await ensure(false)).not.toHaveBeenCalled();
     rmSync(String(await installedExecutable('chromium', env, false)));
     expect(await ensure(false)).toHaveBeenCalledOnce();
+  });
+
+  it('resolves a relative E2E_BROWSERS_PATH against the project root, where the test workers run', async () => {
+    serve((url) => archiveFor(url));
+    vi.stubEnv('E2E_BROWSERS_PATH', 'browsers');
+    const engine = web({ app: { url: 'http://127.0.0.1' } });
+    const options = { projectRoot: cache, runId: 'run', targetName: 'web', demand: 1, headed: false, signal: new AbortController().signal, onEvent: () => {} };
+    await engine.provision!(options);
+    expect(readdirSync(path.join(cache, 'browsers'))).toEqual([SHELL]);
+    expect(await engine.doctor!(options)).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
   });
 });
 

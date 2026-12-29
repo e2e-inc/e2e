@@ -37,7 +37,7 @@ export function readScreen(capture: Capture, mintId: () => string): Screen {
   const shown = raw.keyboard.state === 'visible' ? raw.keyboard.frame : undefined;
   const drawn = shown ?? keyboardBand(raw.nodes, viewport);
   const keyboard = raw.keyboard.state === 'unknown' ? drawn : shown;
-  const projection = projectSnapshot(raw.nodes, { mintId, viewport, keyboard });
+  const projection = projectSnapshot(raw.nodes, { mintId, viewport, keyboard, appName: raw.appName });
   return {
     ...projection,
     capture,
@@ -334,6 +334,10 @@ export function wasOn({ node }: ProjectedNode, { index }: ProjectedSnapshot): bo
   return lookalikesIn(index).groups.has(lookalikeKey(node));
 }
 
+export function looksLike(entry: NodeBinding, candidate: ProjectedNode): boolean {
+  return unnamedKey(candidate) === unnamedKey(entry);
+}
+
 function alikeButForContent(entry: NodeBinding, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
   return unnamedIn(index).groups.get(unnamedKey(entry)) ?? [];
 }
@@ -401,10 +405,10 @@ function sharesContent({ content: before = [] }: NodeBinding, { content: now = [
   return before.every((text) => now.includes(text)) || now.every((text) => before.includes(text));
 }
 
-export function scrolledTo(entry: NodeBinding, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
+export function scrolledTo(entry: NodeBinding, index: readonly ProjectedNode[], isTarget: (survivor: ProjectedNode) => boolean): readonly ProjectedNode[] {
   const inPlace = (candidates: readonly ProjectedNode[], ordinal: number, count: number): readonly ProjectedNode[] => {
-    if (candidates.length === 1) return candidates;
-    return candidates.length === count ? candidates.slice(ordinal, ordinal + 1) : [];
+    if (candidates.length === count) return candidates.slice(ordinal, ordinal + 1);
+    return candidates.length === 1 ? candidates.filter(isTarget) : [];
   };
   const others = alikeButForContent(entry, index);
   const views = entry.viewId === undefined ? [] : others.filter(({ raw }) => raw.viewId === entry.viewId);

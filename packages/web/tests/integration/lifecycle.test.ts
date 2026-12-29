@@ -896,6 +896,7 @@ describe('web engine lifecycle', () => {
       };
       await handle.navigate({ url: `${app.url}/state?set=abc` }, operation());
       expect(await token()).toBe('abc');
+      await (await testPage(handle)).evaluate(() => { localStorage.setItem('length', 'kept'); });
       const state = await handle.storage!.get(operation());
       expect(state.data.type).toBe('application/json');
       expect(JSON.parse(await state.data.text())).toMatchObject({ format: 'playwright-storage-state', version: 2 });
@@ -907,6 +908,7 @@ describe('web engine lifecycle', () => {
       await handle.storage!.set(state, operation());
       await handle.navigate({ url: `${app.url}/state` }, operation());
       expect(await token()).toBe('abc');
+      expect(await (await testPage(handle)).evaluate(() => localStorage.getItem('length'))).toBe('kept');
 
       await handle.openApp({ restart: true }, operation());
       expect((await handle.observe({}, operation())).location).toBe(`${app.url}/`);
@@ -920,21 +922,29 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('reopens the app on a fresh browser after Chromium is killed', async () => {
+  it('reopens the app on a fresh browser after Chromium is killed, also when a state reset comes first', async () => {
     const engine = web({ app: { url: app.url } });
     await withHandle(engine, async (handle) => {
+      const kill = async (): Promise<void> => {
+        const browser = await chromiumOf(handle).worker.acquireBrowser(operation().signal);
+        const { processInfo } = await browser.connection.root.send('SystemInfo.getProcessInfo');
+        const pid = processInfo.find(({ type }) => type === 'browser')?.id;
+        if (pid === undefined) throw new Error('Chromium did not report its browser PID');
+        const disconnected = new Promise<void>((resolve) => browser.onDisconnect(resolve));
+        process.kill(pid, 'SIGKILL');
+        await disconnected;
+      };
       await handle.openApp(undefined, operation());
-      const browser = await chromiumOf(handle).worker.acquireBrowser(operation().signal);
-      const { processInfo } = await browser.connection.root.send('SystemInfo.getProcessInfo');
-      const pid = processInfo.find(({ type }) => type === 'browser')?.id;
-      if (pid === undefined) throw new Error('Chromium did not report its browser PID');
-      const disconnected = new Promise<void>((resolve) => browser.onDisconnect(resolve));
-      process.kill(pid, 'SIGKILL');
-      await disconnected;
+      await kill();
 
       await handle.openApp(undefined, operation());
       expect((await handle.locate(byRole('heading'), operation())).map(({ name }) => name)).toEqual(['Home']);
       expect((await handle.screens.list(operation())).screens).toHaveLength(1);
+
+      await kill();
+      await handle.reset(operation());
+      await handle.openApp(undefined, operation());
+      expect((await handle.locate(byRole('heading'), operation())).map(({ name }) => name)).toEqual(['Home']);
     });
   }, 60_000);
 
@@ -1160,6 +1170,19 @@ describe('web engine lifecycle', () => {
         expect(frame.padded, `${label} padded`).toBeLessThan(0.01);
         expect(frame.inked, `${label} inked`).toBeGreaterThan(0.0005);
       }
+    });
+  });
+
+  it('keeps the last video frame at CSS pixels like the screencast frames under deviceScaleFactor', async () => {
+    const engine = web({ app: { url: app.url }, viewport: { width: 320, height: 240 }, deviceScaleFactor: 2, screencast: { size: { width: 640, height: 480 } } });
+    await withHandle(engine, async (handle) => {
+      await handle.navigate({ url: `${app.url}/` }, operation());
+      await handle.artifacts.startVideo!(operation());
+      await waitForPaint(handle);
+      const [segment] = videoFiles(await handle.artifacts.stopVideo!(operation()));
+      const frame = await lastFrame(await testPage(handle), Buffer.from(await segment!.data.arrayBuffer()));
+      expect({ width: frame.width, height: frame.height }).toEqual({ width: 640, height: 480 });
+      expect(frame.padded).toBeGreaterThan(0.7);
     });
   });
 
