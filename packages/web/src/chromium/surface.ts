@@ -1436,10 +1436,14 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     if (![width, height].every((side) => Number.isInteger(side) && side >= 0)) {
       throw new Error(`the viewport needs whole, non-negative pixels, got ${width}x${height}`);
     }
-    this.viewport = { width, height };
-    for (const page of this.livePages()) this.pendingViewports.set(page, this.viewport);
-    const shown = this.shownTab();
-    if (shown !== undefined) await this.prepareViewport(shown.page);
+    const next = { width, height };
+    const shown = this.shownTab()?.page;
+    if (shown !== undefined) {
+      await shown.setViewport(next, this.settings.deviceScaleFactor);
+      this.pendingViewports.delete(shown);
+    }
+    this.viewport = next;
+    for (const page of this.livePages()) if (page !== shown) this.pendingViewports.set(page, next);
   }
 
   async emulateMedia(media: WebMedia): Promise<void> {
