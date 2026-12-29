@@ -19,7 +19,8 @@ export function symbolSubsetEquality(): Tester {
   return (actual: unknown, expected: unknown, testers: Tester[]): boolean | undefined => {
     if (!isObjectWithKeys(expected)) return undefined;
     const keys = Object.getOwnPropertySymbols(expected).filter((key) => Object.getOwnPropertyDescriptor(expected, key)?.enumerable === true);
-    if (keys.length === 0 || active.some(([left, right]) => left === actual && right === expected)) return undefined;
+    if (keys.length === 0) return undefined;
+    if (active.some(([left, right]) => left === actual && right === expected)) return true;
     const { equals } = vitestExpect();
     active.push([actual, expected]);
     try {

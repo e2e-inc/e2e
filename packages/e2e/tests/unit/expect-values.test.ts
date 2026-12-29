@@ -253,6 +253,8 @@ describe('value matchers', () => {
     const tree = (extra = {}): Record<PropertyKey, unknown> => { const node: Record<PropertyKey, unknown> = { ...extra }; node[or] = [node]; return node; };
     e2eExpect(tree({ label: 'root' })).toMatchObject(tree());
     e2eExpect({ wrap: { [or]: [{ [or]: [1] }] } }).not.toMatchObject({ wrap: tree() });
+    const parented = (extra = {}): Record<PropertyKey, unknown> => { const node: Record<PropertyKey, unknown> = { ...extra }; node.child = { [or]: node }; return node; };
+    e2eExpect(parented({ label: 'root' })).toMatchObject(parented());
   });
 
   it('toMatchObject prints differing Map and Set entries', () => {
