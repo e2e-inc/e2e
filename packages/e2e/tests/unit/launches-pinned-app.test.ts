@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { launch } from '@e2e-dev/core';
-import { ConfigurationError, defineEngine, type EngineSessionHandle } from '@e2e-dev/core/engine';
+import { ConfigurationError, defineEngine, TestError, type EngineSessionHandle } from '@e2e-dev/core/engine';
 import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 
 function engineOf(handle: Partial<EngineSessionHandle>) {
@@ -75,6 +75,22 @@ describe('openInitialApp', () => {
     expect(error).toMatchObject({ code: 'APP_UNREACHABLE' });
     expect(error?.message).not.toContain('secret123');
     expect(String(error?.cause)).not.toContain('secret123');
+  });
+
+  it('keeps a failure message that does not echo the query or fragment of the URL', async () => {
+    const messages = ['expected "GET" to be "POST"', 'no anchor #top', 'unexpected query ?tab'];
+    await using context = await launch(
+      engineOf({
+        navigate: async () => {
+          throw new TestError('ASSERTION_FAILED', messages.shift() ?? '');
+        },
+        baseUrl: 'http://127.0.0.1:4599',
+      }),
+    );
+    await expect(context.screen.navigate('/orders?tab#top')).rejects.toMatchObject({ code: 'ASSERTION_FAILED', message: 'expected "GET" to be "POST"' });
+    for (const echoed of ['#top', '?tab']) {
+      await expect(context.screen.navigate('/orders?tab#top'), echoed).rejects.toMatchObject({ code: 'ASSERTION_FAILED', message: 'navigation to /orders failed' });
+    }
   });
 
   it('returns false when neither openApp nor a base URL is present', async () => {

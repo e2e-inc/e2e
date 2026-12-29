@@ -74,7 +74,7 @@ describe('the context fixture', () => {
       device: true, links: true,
       onNavigate: () => { throw Object.assign(new TestError('ACTION_FAILED', 'ECONNREFUSED on device'), { errorText: 'failed for SECRET' }); },
     });
-    await expect(context.screen.navigate('myapp://reset?token=SECRET#HASH')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'navigation to myapp://reset failed' });
+    await expect(context.screen.navigate('myapp://reset?token=SECRET#HASH')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'ECONNREFUSED on device' });
     expect(JSON.stringify(steps.all())).not.toMatch(/SECRET|HASH|app\.url|app\.command/);
   });
 

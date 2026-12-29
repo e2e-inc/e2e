@@ -438,7 +438,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     const context = await open(TIMEOUT_MS);
     try {
       const started = Date.now();
-      await expect(context.screen.navigate('/hangs#PRIVATE')).rejects.toMatchObject({ category: 'test', message: 'navigation to /hangs failed: operation timed out' });
+      await expect(context.screen.navigate('/hangs#PRIVATE')).rejects.toMatchObject({ category: 'test', message: 'operation timed out' });
       expect(Date.now() - started).toBeGreaterThanOrEqual(AT_TIMEOUT_MS);
       expect(Date.now() - started).toBeLessThan(TIMEOUT_MS + 2_000);
       await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });

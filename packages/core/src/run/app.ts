@@ -65,13 +65,12 @@ function causeHasSensitiveUrl(cause: unknown, seen = new WeakSet<object>()): boo
 
 function echoesNavigation(message: string, input: string): boolean {
   if (message.includes(input)) return true;
-  return ['?', '#'].some((delimiter) => {
-    const start = input.indexOf(delimiter);
-    return start !== -1 && message.includes(input.slice(start));
-  });
+  const hashStart = input.indexOf('#');
+  const beforeHash = hashStart === -1 ? input : input.slice(0, hashStart);
+  const queryStart = beforeHash.indexOf('?');
+  const parts = [queryStart === -1 ? '' : beforeHash.slice(queryStart), hashStart === -1 ? '' : input.slice(hashStart)];
+  return parts.some((part) => part !== '' && message.includes(part));
 }
-
-const SETUP_DIAGNOSTICS = new Set(['APP_URL_REQUIRED', 'TEST_SETUP_FAILED', 'POLICY_DENIED', 'INVALID_ARGUMENT']);
 
 const BROWSER_ERROR_TEXT = /^(?:net::ERR_[A-Z0-9_]{1,64}|Download is starting|Navigation failed \([A-Z0-9_]{1,64}\))$/;
 
@@ -98,8 +97,7 @@ function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: Locat
   const resolvedSensitive =
     resolved !== null && (resolved.username !== '' || resolved.password !== '' || resolved.search !== '' || resolved.hash !== '');
   const sensitiveInput = label !== trimmed || resolvedSensitive;
-  const setupDiagnostic = isE2EError(cause) && SETUP_DIAGNOSTICS.has(cause.code) && !echoesNavigation(cause.message, trimmed);
-  if ((!sensitiveInput || setupDiagnostic) && !causeHasSensitiveUrl(cause)) return cause;
+  if ((!sensitiveInput || !echoesNavigation(errorMessage(cause), trimmed)) && !causeHasSensitiveUrl(cause)) return cause;
   const { category, code, retryable } = classifyError(cause);
   const reason = navigationReason(cause);
   const fallback = `navigation${label === '' ? '' : ` to ${label}`} failed${reason === undefined ? '' : `: ${reason}`}`;
