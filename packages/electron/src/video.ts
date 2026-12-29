@@ -40,7 +40,7 @@ interface Part {
 
 export class Recorder {
   private part: Part | undefined;
-  private readonly finished: Promise<RecordedVideo | undefined>[] = [];
+  private readonly finished: { readonly encoder: FrameEncoder; readonly done: Promise<RecordedVideo | undefined> }[] = [];
   private source: Source | undefined;
   private switching: Promise<void> = Promise.resolve();
   private stopped = false;
@@ -110,7 +110,7 @@ export class Recorder {
         this.part = undefined;
         if (part !== undefined) this.retire(part);
       }
-      const settled = await Promise.allSettled(this.finished);
+      const settled = await Promise.allSettled(this.finished.map(({ done }) => done));
       const failed = settled.find((result) => result.status === 'rejected');
       if (failed !== undefined) throw failed.reason;
       return settled.flatMap((result) => result.status === 'fulfilled' && result.value !== undefined ? [result.value] : []);
@@ -132,9 +132,9 @@ export class Recorder {
   }
 
   private retire(part: Part): void {
-    const finished = finish(part);
-    finished.catch(() => undefined);
-    this.finished.push(finished);
+    const done = finish(part);
+    done.catch(() => undefined);
+    this.finished.push({ encoder: part.encoder, done });
   }
 
   private async settleSwitching(): Promise<void> {
@@ -143,7 +143,10 @@ export class Recorder {
   }
 
   private async withinCloseTime<T>(end: () => Promise<T>): Promise<T> {
-    const stuck = setTimeout(() => this.part?.encoder.kill(), CLOSE_TIMEOUT_MS);
+    const stuck = setTimeout(() => {
+      this.part?.encoder.kill();
+      for (const { encoder } of this.finished) encoder.kill();
+    }, CLOSE_TIMEOUT_MS);
     try {
       return await end();
     } finally {
@@ -166,7 +169,7 @@ export class Recorder {
       await this.source?.stop();
       this.source = undefined;
       await this.part?.encoder.abort();
-      await Promise.allSettled(this.finished);
+      await Promise.allSettled(this.finished.map(({ done }) => done));
     });
   }
 }

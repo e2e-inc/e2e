@@ -113,6 +113,33 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     }
   });
 
+  it('kills an encoder that is still closing when the recording runs out of close time', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'e2e-electron-video-'));
+    directories.push(directory);
+    const encoder = path.join(directory, 'ffmpeg.sh');
+    writeFileSync(encoder, '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 });
+    const page = new FakePage();
+    const sent = async (method: string): Promise<void> => {
+      while (!page.sent.includes(method)) await new Promise((resolve) => setImmediate(resolve));
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const recorder = new Recorder(encoder, directory, 'video.webm');
+    try {
+      recorder.follow(page.asTarget());
+      await sent('Page.captureScreenshot');
+      page.hold('Page.stopScreencast');
+      const stopping = recorder.stop();
+      stopping.catch(() => undefined);
+      await sent('Page.stopScreencast');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(8_000);
+      await expect(stopping).rejects.toThrow(/ffmpeg was killed/);
+    } finally {
+      vi.useRealTimers();
+      await recorder.abandon();
+    }
+  });
+
   it('encodes the repeats of a still window as it stays still, not all at once when the recording stops', async () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'e2e-electron-video-'));
     directories.push(directory);
