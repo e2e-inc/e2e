@@ -1,5 +1,6 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
+import { content } from './helpers.ts';
 
 test.describe('forms', { tags: ['forms'] }, () => {
   test.beforeEach(async ({ screen }) => {
@@ -60,5 +61,22 @@ test.describe('forms', { tags: ['forms'] }, () => {
     await expect(city).toHaveValue('Wa');
     await expect(suggestions).toHaveCount(1);
     await expect(suggestions.first()).toHaveText('Warsaw');
+  });
+
+  test('pressSequentially appends to a prefilled field it focuses', async ({ screen }) => {
+    await screen.navigate(content('<input aria-label="City" value="War"><textarea aria-label="Note">Hello</textarea><div contenteditable role="textbox" aria-label="Rich">Hello</div><input aria-label="Amount" value="10" onfocus="this.select()">'));
+    const city = screen.getByRole('textbox', 'City');
+    const note = screen.getByRole('textbox', 'Note');
+    const rich = screen.getByRole('textbox', 'Rich');
+    const amount = screen.getByRole('textbox', 'Amount');
+    await city.press('Home');
+    await note.pressSequentially('saw');
+    await city.pressSequentially('saw');
+    await rich.pressSequentially('saw');
+    await amount.pressSequentially('25');
+    await expect(city).toHaveValue('Warsaw');
+    await expect(note).toHaveValue('Hellosaw');
+    await expect(rich).toHaveText('Hellosaw');
+    await expect(amount).toHaveValue('25');
   });
 });

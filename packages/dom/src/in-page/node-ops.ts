@@ -1111,6 +1111,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (isHtmlEl(target) && hasCustomFocus?.(target) === true) {
         return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
       }
+      const caretToEnd = !resetSelection && !wasFocused;
+      if (caretToEnd && (isInput(target) || isTextArea(target)) && target.selectionStart !== null) {
+        const end = target.value.length;
+        if (target.selectionStart !== end || target.selectionEnd !== end) {
+          try {
+            target.setSelectionRange(end, end);
+          } catch {
+          }
+        }
+      }
       let took = false;
       const onFocus = (event: Event): void => {
         if (event.target === target) took = true;
@@ -1126,6 +1136,20 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           try {
             target.setSelectionRange(0, 0);
           } catch {
+          }
+        } else if (caretToEnd && isEditableEl(target)) {
+          const doc = ownerDocOf(target);
+          const walker = doc.createTreeWalker(target, NodeFilter.SHOW_TEXT, {
+            acceptNode: (node: Node) => (/\S/.test((node as Text).data) && node.parentElement?.isContentEditable === true ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
+          });
+          let last: Text | null = null;
+          for (let text = walker.nextNode() as Text | null; text !== null; text = walker.nextNode() as Text | null) last = text;
+          const selection = doc.getSelection();
+          if (last === null) {
+            selection?.selectAllChildren(target);
+            selection?.collapseToEnd();
+          } else {
+            selection?.collapse(last, last.data.length);
           }
         }
         return 'held';
