@@ -77,6 +77,9 @@ of an iPhone are. UIKit gives them no test id, so find them by name:
 A SwiftUI `Menu` is a `button` in locators. Tapping a menu in a `List` presses
 its trigger inside the row.
 
+A text that its app marks as a link is a `link`, such as a React Native `Text`
+with `accessibilityRole="link"`.
+
 ### Typing on a simulator during a run
 
 A session disconnects the simulator's hardware keyboard. To type in that

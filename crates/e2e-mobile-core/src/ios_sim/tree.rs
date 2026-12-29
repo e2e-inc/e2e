@@ -253,6 +253,8 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
         kind::BUTTON if has(TOGGLE_BUTTON) && class == "NSObject" => SWITCH,
         // The title in the header of a SwiftUI group takes the type of the group.
         DISCLOSURE_TRIANGLE if has(STATIC_TEXT) && !has(BUTTON) => kind::STATIC_TEXT,
+        // A text that its app says is a link, as React Native does for a `Text` with that role. UIKit types it by what it draws.
+        kind::STATIC_TEXT if has(LINK) => kind::LINK,
         0 if has(TEXT_ENTRY) && has(SECURE) => SECURE_TEXT_FIELD,
         // A range input of a web page.
         0 if class == "UISlider" => SLIDER,
@@ -1036,6 +1038,24 @@ mod tests {
         assert_eq!(name(element_kind(22, 0, "")), "TabBar");
         let group = |traits| name(element_kind(DISCLOSURE_TRIANGLE, traits, "UIResponder"));
         assert_eq!([group(1), group(1 << 6)], ["DisclosureTriangle", "StaticText"], "a group, and the title in its header");
+        let text = |traits| name(element_kind(STATIC_TEXT, traits, "UIView"));
+        assert_eq!([text(1 << 6), text(1 << 6 | 1 << 1)], ["StaticText", "Link"], "a text, and one that its app says is a link");
+    }
+
+    /// Traits of a React Native `Text` with `accessibilityRole="link"` on iOS 26.2, which lists its words again under it.
+    #[test]
+    fn a_text_that_is_a_link_is_one_and_the_words_under_it_are_not_another() {
+        const SPOKEN: u64 = 1 << trait_bit::LINK | 1 << trait_bit::STATIC_TEXT | 1 << 33;
+        let part = |depth, class: &str, identifier: &str| Element {
+            traits: SPOKEN,
+            class: class.into(),
+            identifier: identifier.into(),
+            ..el(depth, element_kind(STATIC_TEXT, SPOKEN, class), "Billing help", [129.0, 301.0, 75.0, 18.0])
+        };
+        let elements = [app(), vec![part(2, "UIView", "link-out"), part(3, "UIAccessibilityElement", "")]].concat();
+        let tree = read(&elements, SCREEN, false);
+        let read: Vec<_> = tree.nodes.iter().skip(2).map(|node| (node.role.as_str(), node.identifier.as_deref(), node.hittable)).collect();
+        assert_eq!(read, [("Link", Some("link-out"), true), ("StaticText", None, true)]);
     }
 
     #[test]
