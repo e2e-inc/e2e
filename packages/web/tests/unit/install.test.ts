@@ -79,6 +79,8 @@ describe('browserCheck', () => {
       { id: 'browser', status: 'fail', message: 'headed chromium needs a display server on Linux, but DISPLAY and WAYLAND_DISPLAY are unset; run headless or under xvfb-run' },
     ]);
     expect(await check({ WAYLAND_DISPLAY: 'wayland-0' })).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
+    writeFileSync(path.join(cache, 'wayland-0'), '');
+    expect(await check({ XDG_RUNTIME_DIR: cache })).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
   });
 
   it.skipIf(process.platform === 'win32')('fails a Linux Chromium whose sandbox cannot start, only when the sandbox is on', async () => {
