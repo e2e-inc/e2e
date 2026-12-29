@@ -195,6 +195,48 @@ describe('Electron history and reload during RenderDocument commit', () => {
     expect(page.isCrashed()).toBe(false);
   });
 
+  it('keeps an accepted reload marked as sent when its resend after a crash is refused', async () => {
+    const surface = testSurface();
+    const windows = surface['windowList'];
+    let page!: PageTarget;
+    const { session } = scriptedSession((method, count) => {
+      if (method !== 'Page.reload') return { result: {} };
+      if (count > 1) return COMMITTING_ERROR;
+      queueMicrotask(() =>
+        queueMicrotask(() => {
+          page.crashed();
+          page.emit('crash');
+        }),
+      );
+      return { result: {} };
+    });
+    page = new PageTarget('1', session, 'http://127.0.0.1/a');
+    const window = windows.add(page)!;
+
+    await expect(surface.reloadWindow(window, call(300))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+  });
+
+  it('fails a webview reload whose new document crashes before the main process answers', async () => {
+    const surface = testSurface();
+    const windows = surface['windowList'];
+    const { session } = scriptedSession(() => ({ result: {} }));
+    const page = new PageTarget('1', session, 'http://127.0.0.1/a');
+    page.typed('webview');
+    const window = windows.add(page)!;
+    vi.spyOn(surface['app'], 'reloadGuest').mockImplementation(async () => {
+      page.documentChanged();
+      page.navigatedToDocument();
+      page.crashed();
+      page.emit('crash');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    await expect(surface.reloadWindow(window, call(1_000))).rejects.toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      message: expect.stringContaining('window closed'),
+    });
+  });
+
   it('re-reads history when Page.navigateToHistoryEntry is refused after a new entry committed', async () => {
     const surface = runningSurface();
     const windows = surface['windowList'];

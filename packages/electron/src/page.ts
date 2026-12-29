@@ -382,9 +382,8 @@ export class PageTarget implements InputTarget {
       };
       const crashed = (): void =>
         queueMicrotask(() => {
-          if (!sent) return;
           if (resent || this.toDocument !== navigations) gone();
-          else lose();
+          else if (sent) lose();
         });
       const stops = [this.on('close', gone), this.on('crash', crashed)];
       stop = () => stops.forEach((off) => off());
@@ -404,7 +403,9 @@ export class PageTarget implements InputTarget {
         const lost = new Promise<'lost'>((resolve) => {
           lose = () => resolve('lost');
         });
-        const reload = retryWhileCommitting(() => budget.send(sendReload), budget.waits, stopRetry.signal, () => budget.withdraw());
+        const reload = retryWhileCommitting(() => budget.send(sendReload), budget.waits, stopRetry.signal, () => {
+          if (!resent) budget.withdraw();
+        });
         reload.catch(() => undefined);
         await Promise.race([reload, ended]);
         const loaded = (async (): Promise<void> => {
