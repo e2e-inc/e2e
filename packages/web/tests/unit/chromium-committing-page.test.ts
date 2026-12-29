@@ -408,9 +408,9 @@ describe('readDocument CDP transfer', () => {
 });
 
 it.each([
-  { remote: false, ahead: 3 },
-  { remote: true, ahead: 0 },
-])('installs the engine scripts once per document when the isolated world is announced first (remote: $remote)', async ({ remote, ahead }) => {
+  { remote: false, ahead: [21, expect.stringMatching(/^function-/)], onUse: [21] },
+  { remote: true, ahead: [], onUse: [21, 21, expect.stringMatching(/^function-/)] },
+])('prepares node actions once per document and leaves the read script to the first read (remote: $remote)', async ({ remote, ahead, onUse }) => {
   const origin = 'http://127.0.0.1';
   const read = JSON.stringify({ nodes: [], ids: [], truncated: false, href: `${origin}/shown`, title: 'Shown', viewport: { width: 800, height: 600 }, scroll: { x: 0, y: 0 }, selected: {}, invalid: {} });
   const worlds: Readonly<Record<string, { readonly isolated: number; readonly main: number }>> = { [`${origin}/left`]: { isolated: 11, main: 12 }, [`${origin}/shown`]: { isolated: 21, main: 22 } };
@@ -442,11 +442,11 @@ it.each([
   try {
     await page.navigate(`${origin}/left`, { waitUntil: 'commit', timeoutMs: 5_000 });
     await page.navigate(`${origin}/shown`, { waitUntil: 'commit', timeoutMs: 5_000 });
-    await vi.waitFor(() => expect(installed).toHaveLength(ahead));
+    await vi.waitFor(() => expect(installed).toEqual(ahead));
     const request = { mode: { kind: 'tree', maxNodes: 100, idSeed: 1, nameLimit: 80, textLimit: 200 }, selectors: [] } as const;
     expect((await readDocument(page, 'F1', { testIdAttribute: 'data-testid', site: undefined, base64Transfer: false }, request)).title).toBe('Shown');
     expect(await page.callRegistryOp('F1', 'button', 'focus', [])).toBe(true);
-    expect(installed).toEqual([21, 21, expect.stringMatching(/^function-/)]);
+    expect(installed).toEqual([...ahead, ...onUse]);
   } finally {
     connection.close();
   }

@@ -14,7 +14,6 @@ import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageC
 import { clockControl } from './in-page/clock.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import { connectionProblem } from './reachability.ts';
-import { PAGE_READ } from './read-script.ts';
 
 export const WORLD_NAME = '__e2e_web__';
 
@@ -1123,7 +1122,6 @@ export class CdpPage {
     if (contextId === undefined) return;
     this.installedReadSemantics(frame, contextId).catch(() => undefined);
     this.installedNodeOp(frame, contextId).catch(() => undefined);
-    this.installed(frame, contextId, PAGE_READ).catch(() => undefined);
   }
 
   async callNodeOp<K extends keyof NodeOps>(
