@@ -1220,7 +1220,17 @@ mod tests {
         let (yes, no) = (Some(true), Some(false));
         assert_eq!(
             editable,
-            [("field", yes), ("disabled", yes), ("password", yes), ("notes", yes), ("terms", no), ("own traits", None), ("button", None), ("", None), ("of a page", None)]
+            [
+                ("field", yes),
+                ("disabled", yes),
+                ("password", yes),
+                ("notes", yes),
+                ("terms", no),
+                ("own traits", None),
+                ("button", None),
+                ("", None),
+                ("of a page", None)
+            ]
         );
         assert!(!node(&tree, "disabled").enabled);
     }
@@ -1614,7 +1624,11 @@ mod tests {
     #[test]
     fn a_screen_in_front_of_a_modal_one_is_read_though_uikit_leaves_it_out() {
         let held = |class: &str, address: &str, inside: &str| {
-            let part = |class: &str, address: &str, depth: u32| Element { class: class.into(), address: address.into(), ..el(depth, OTHER, "", [0.0, 0.0, 390.0, 844.0]) };
+            let part = |class: &str, address: &str, depth: u32| Element {
+                class: class.into(),
+                address: address.into(),
+                ..el(depth, OTHER, "", [0.0, 0.0, 390.0, 844.0])
+            };
             vec![part(PRESENTATION, address, 2), part(class, "", 3), el(4, BUTTON, inside, [20.0, 500.0, 300.0, 40.0])]
         };
         let screen = |parts: &[&[Element]]| {
