@@ -145,6 +145,24 @@ pub fn hide_faded_drawings(mut tree: Tree) -> Tree {
     tree
 }
 
+/// Marks what a disabled control holds as disabled with it. Android disables one view at a time: the row of a menu is disabled
+/// and its title is not, though both are grey and a tap on either does nothing. What takes a touch of its own, can be checked,
+/// or scrolls says so for itself, since a disabled group still passes touches on to what is in it.
+pub fn disable_contents(mut tree: Tree) -> Tree {
+    for window in &mut tree.windows {
+        let parents = parents(&window.nodes);
+        let mut disabled: Vec<bool> = Vec::with_capacity(window.nodes.len());
+        for (node, parent) in window.nodes.iter_mut().zip(parents) {
+            let acts = takes_touches(node) || node.has(bits::CHECKABLE | bits::SCROLLABLE);
+            if !acts && parent.is_some_and(|parent| disabled[parent]) {
+                node.bits &= !bits::ENABLED;
+            }
+            disabled.push(!node.has(bits::ENABLED));
+        }
+    }
+    tree
+}
+
 /// Which nodes the user sees something of, or would without the keyboard. The others are the pages beside the one that shows,
 /// the screens behind it, and the second copy of a label that an app fades in. The root of a window always counts.
 fn seen(nodes: &[RawNode], keyboard: &KeyboardInfo) -> Vec<bool> {

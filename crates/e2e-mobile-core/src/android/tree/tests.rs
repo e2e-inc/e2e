@@ -161,6 +161,27 @@ fn a_control_says_whether_what_it_opens_is_open() {
     assert_eq!(nodes.iter().map(|node| node.expanded).collect::<Vec<_>>(), [Some(false), Some(true), None]);
 }
 
+/// The rows of a system menu. Android disables the row of an action that is off, and leaves the title in it enabled.
+#[test]
+fn what_a_disabled_control_holds_is_disabled_with_it() {
+    let off = |node: Node| Node { bits: node.bits & !bits::ENABLED, ..node };
+    let nodes = vec![
+        node(0, 0, [0, 0, 500, 600]),
+        off(node(1, bits::CLICKABLE, [0, 0, 500, 100])),
+        node(2, 0, [0, 0, 400, 100]),
+        node(3, 0, [0, 0, 400, 100]),
+        node(2, bits::CLICKABLE, [400, 0, 500, 100]),
+        node(3, 0, [400, 0, 500, 100]),
+        node(2, bits::CHECKABLE, [300, 0, 400, 100]),
+        node(1, bits::CLICKABLE, [0, 100, 500, 200]),
+        node(2, 0, [0, 100, 500, 200]),
+    ];
+    let read = read(&disable_contents(tree(vec![window(APPLICATION, 1, "android", WHOLE, nodes)])), false);
+    let enabled: Vec<bool> = read.nodes.iter().map(|node| node.enabled).collect();
+    assert_eq!(enabled, [true, false, false, false, true, true, true, true, true], "a button and a checkbox in the row speak for themselves");
+    assert!(!read.nodes[3].hittable && read.nodes[5].hittable);
+}
+
 /// The tabs of react-native-tab-view, which draws each label twice and fades one of them out, and the page beside the open one.
 #[test]
 fn what_the_user_sees_nothing_of_is_left_out() {
