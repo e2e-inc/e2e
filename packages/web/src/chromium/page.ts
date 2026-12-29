@@ -1574,7 +1574,7 @@ export class CdpPage {
       return new TestError('ACTION_FAILED', `navigation failed: ${failure.message}`, { cause: failure });
     }
     if (options.appUnreachable === true) {
-      const reason = unreachableReason(failure);
+      const reason = unreachableReason(errorText);
       if (reason !== undefined) return new EngineError('APP_UNREACHABLE', reason, { retryable: false, cause: failure });
     }
     return failure;
