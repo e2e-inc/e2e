@@ -923,35 +923,56 @@ describe('the extension proxy', () => {
     expect(await importExtension({ engine, channel: pair.runner, opened, files: noFiles, projectRoot: '/nonexistent' })).toBeUndefined();
   });
 
-  it('aborts a cancelled call immediately even when extension.cancel stalls, and refuses calls past their deadline', async () => {
+  it('aborts an in-flight call immediately, refuses calls past their deadline, and accepts infinite budgets', async () => {
     const log = newLog();
+    let runDispatched!: () => void;
+    const dispatched = new Promise<void>((resolve) => (runDispatched = resolve));
     let releaseRun!: () => void;
     const runGate = new Promise<void>((resolve) => (releaseRun = resolve));
-    const { extend } = await connect(scriptedHandle(log), async (method, payload, send) => {
-      if (method === 'extension.cancel') return new Promise(() => undefined);
-      if (method === 'extension.run' && payload.includes('"stalled"')) await runGate;
-      return send();
-    });
+    const abortPair = channelPair();
+    const gatedHost: SessionChannel = {
+      closed: abortPair.host.closed,
+      request: (method, payload, options) => abortPair.host.request(method, payload, options),
+      handle(method, handler) {
+        abortPair.host.handle(method, async (payload, context) => {
+          if (method === 'extension.run' && JSON.stringify(payload).includes('"stalled"')) {
+            runDispatched();
+            await runGate;
+          }
+          return handler(payload, context);
+        });
+      },
+    };
+    const openedAbort = await exportExtension({ engine, handle: scriptedHandle(log), channel: gatedHost, files: noFiles, signal: abortPair.host.closed });
+    const abortExtend = await importExtension({ engine, channel: abortPair.runner, opened: openedAbort, files: noFiles, projectRoot: '/nonexistent' });
     const cancel = new AbortController();
-    const context = extend(recorder({ cancel: cancel.signal }).factory, runnerScreen).context as Members;
+    const context = abortExtend!(recorder({ cancel: cancel.signal }).factory, runnerScreen).context as Members;
     const stalled = context['poke']!('stalled' as never);
-    cancel.abort(new TestError('CANCELLED', 'cancelled before run arrived'));
-    await expect(stalled).rejects.toMatchObject({ code: 'CANCELLED', message: 'cancelled before run arrived' });
+    await dispatched;
+    cancel.abort(new TestError('CANCELLED', 'cancelled while run was held'));
+    await expect(stalled).rejects.toMatchObject({ code: 'CANCELLED', message: 'cancelled while run was held' });
     releaseRun();
-    await vi.waitFor(() => expect(log.ran).toEqual([]));
+    const active = abortExtend!(recorder().factory, runnerScreen).context as Members;
+    await active['poke']!('after' as never);
+    expect(log.ran).toEqual(['poke after']);
 
     const pair = channelPair();
-    const expiredRunner: SessionChannel = {
+    let nextDeadline = Date.now() - 10;
+    const timedRunner: SessionChannel = {
       closed: pair.runner.closed,
       handle: (method, handler) => pair.runner.handle(method, handler),
       request: (method, payload, options) => pair.runner.request(method, payload, options),
-      deadline: () => Date.now() - 10,
+      deadline: () => nextDeadline,
     };
     const opened = await exportExtension({ engine, handle: scriptedHandle(log), channel: pair.host, files: noFiles, signal: pair.host.closed });
-    const expiredExtend = await importExtension({ engine, channel: expiredRunner, opened, files: noFiles, projectRoot: '/nonexistent' });
-    const expiredContext = expiredExtend!(recorder().factory, runnerScreen).context as Members;
-    await expect(expiredContext['poke']!('late' as never)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
-    expect(log.ran).toEqual([]);
+    const timedExtend = await importExtension({ engine, channel: timedRunner, opened, files: noFiles, projectRoot: '/nonexistent' });
+    const timedContext = timedExtend!(recorder().factory, runnerScreen).context as Members;
+    await expect(timedContext['poke']!('late' as never)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(log.ran).toEqual(['poke after']);
+
+    nextDeadline = Number.POSITIVE_INFINITY;
+    await timedContext['poke']!('unbounded' as never);
+    expect(log.ran).toEqual(['poke after', 'poke unbounded']);
   });
 });
 

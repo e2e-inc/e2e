@@ -1406,6 +1406,40 @@ it('starts no replacement on a ticket whose runtime failed its own disposal', as
   await lease.dispose!({ signal });
 });
 
+it('reuses a ticket after a session disposal fails when its runtime disposes cleanly', async () => {
+  let launches = 0;
+  const { client, options } = await setup(undefined, {
+    async provision() {
+      return { resources: ['device'] };
+    },
+    async start() {
+      return {
+        async launch() {
+          const id = ++launches;
+          return {
+            info: async () => ({ launch: String(id) }),
+            async dispose() {
+              if (id === 1) throw new Error('session already gone');
+            },
+          };
+        },
+        async dispose() {},
+      };
+    },
+  });
+  const lease = await client.provision!(provision);
+  const worker = { ...input, resource: lease.resources![0] };
+  const first = await remote(options).start!(worker);
+  const handle = await first.launch({ signal });
+  await expect(handle.dispose({ signal })).rejects.toThrow('session already gone');
+  await first.dispose({ signal });
+  const second = await remote(options).start!(worker);
+  const replacement = await second.launch({ signal });
+  expect(await replacement.info!(call)).toEqual({ launch: '2' });
+  await second.dispose({ signal });
+  await lease.dispose!({ signal });
+});
+
 it('starts no replacement on a ticket whose runtime fails a disposal the replacement interrupts', async () => {
   let entered = false;
   const { client, options } = await setup(undefined, {
@@ -1511,6 +1545,7 @@ it('delivers an engine failure whatever the log has dropped', async () => {
         for (let sent = 0; sent < 70; sent += 1) onEvent?.({ type: 'console', level: 'info', text: 'x'.repeat(size) });
       }
       onEvent?.({ type: 'error', error: new EngineError('NODE_STALE', 'the route handler threw', { retryable: false }) });
+      onEvent?.({ type: 'pageError', text: 'uncaught app error' });
     },
     async dispose() {},
   }));
@@ -1519,6 +1554,7 @@ it('delivers an engine failure whatever the log has dropped', async () => {
   await handle.flush!({ ...call, timeoutMs: 20_000 });
   expect(events.filter((event) => event.type === 'console').length).toBeLessThan(210);
   expect(events.find((event) => event.type === 'error')).toMatchObject({ error: { code: 'NODE_STALE' } });
+  expect(events.find((event) => event.type === 'pageError')).toMatchObject({ text: 'uncaught app error' });
 });
 
 it('restores saved storage larger than the arguments of a call may be', async () => {
@@ -1773,29 +1809,86 @@ it('keeps multi-part storage.set transfers in memory without spooling credential
   const marker = 'session-credential-never-on-disk';
   const payload = Buffer.concat([Buffer.from(marker), Buffer.alloc(600 * 1024, 0x61)]);
   let received: Buffer | undefined;
-  let diskParts: string[] = [];
-  const { start } = await setup(() => ({
+  const diskParts: string[] = [];
+  const scanParts = async () => {
+    const dirs = (await readdir(tmpdir())).filter((entry) => entry.startsWith('e2e-remote-'));
+    for (const dir of dirs) {
+      const entries = await readdir(join(tmpdir(), dir), { recursive: true }).catch(() => [] as string[]);
+      for (const entry of entries) {
+        if (basename(entry).startsWith('parts-')) diskParts.push(join(dir, entry));
+      }
+    }
+  };
+  const { options } = await setup(() => ({
     storage: {
       async get() {
         return { data: new Blob([]) };
       },
       async set(storage) {
         received = Buffer.from(await storage.data.arrayBuffer());
-        const dirs = (await readdir(tmpdir())).filter((entry) => entry.startsWith('e2e-remote-'));
-        for (const dir of dirs) {
-          const files = await readdir(join(tmpdir(), dir)).catch(() => []);
-          for (const file of files) {
-            if (file.startsWith('parts-')) diskParts.push(join(dir, file));
-          }
-        }
       },
     },
     async dispose() {},
   }));
-  const runtime = await start();
+  let partsSeen = 0;
+  const endpoint = await listen((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      void (async () => {
+        if (req.url?.startsWith('/part/')) partsSeen += 1;
+        if (req.url?.endsWith('/e2e/storage.set')) await scanParts();
+        const upstream = request(options.endpoint + req.url, { method: req.method, headers: req.headers }, (answer) => {
+          res.writeHead(answer.statusCode ?? 502, answer.headers);
+          answer.pipe(res);
+        });
+        upstream.end(Buffer.concat(chunks));
+      })();
+    });
+  });
+  const runtime = await remote({ ...options, endpoint }).start!(input);
   const handle = await runtime.launch({ signal });
   await handle.storage!.set({ data: new Blob([payload], { type: 'application/octet-stream' }) }, call);
+  expect(partsSeen).toBeGreaterThan(1);
   expect(received?.equals(payload)).toBe(true);
   expect(diskParts).toEqual([]);
   await runtime.dispose({ signal });
+});
+
+it('checks secret redactions again when uploadApp recreates the hosted engine with the uploaded build', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'runner-vouch-'));
+  try {
+    await writeFile(join(root, 'app.bin'), 'binary');
+    const factory = (given?: { app?: { appPath?: string } }) =>
+      defineEngine({
+        name: 'scripted',
+        version: '1.2.3',
+        platform: 'test',
+        appIdentity: () => 'scripted',
+        ...(given?.app?.appPath && isAbsolute(given.app.appPath)
+          ? { redactions: () => [{ name: 'build.secret', values: ['uploaded-build-secret'] }] }
+          : {}),
+        async provision() {
+          return {};
+        },
+        async start() {
+          return { launch: async () => ({ dispose: async () => {} }), dispose: async () => {} };
+        },
+      });
+    const host = await serveEngine({ engine: factory, token });
+    hosts.push(host);
+    const client = remote({
+      endpoint: host.endpoint,
+      token,
+      engine: factory,
+      options: { app: { appPath: 'app.bin' } },
+      uploadApp: true,
+    });
+    await expect(client.provision!({ ...provision, projectRoot: root })).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: expect.stringContaining('build.secret'),
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

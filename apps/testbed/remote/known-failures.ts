@@ -124,7 +124,7 @@ export const electronKnownFailures: readonly KnownFailure[] = [
   { file: 'tests/controls.e2e.ts', title: 'controls page > quits promptly through a beforeunload guard, runs its quit handlers, and reopens in a new process', reason: readsHostFiles },
   {
     file: 'tests/controls.e2e.ts',
-    title: 'controls page > withholds a window that left the app for a local file from screenshots and observations',
+    title: 'controls page > reads and screenshots a window that left the app for a local file',
     reason: 'The test writes a file to the runner\'s temporary directory and has the app load it by path. The app is on the host, where there is no such file.',
   },
 ];

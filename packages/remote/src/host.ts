@@ -329,7 +329,24 @@ export async function serveEngine({
     check(engine, client);
     vouch(engine, client.secrets);
     if (typeof client.id !== 'string' || !/^[\w-]{16,64}$/.test(client.id)) throw new Error('Invalid lease id');
-    const run = new Run(client.id, engine, owner || undefined, token, projectRoot, () => expire(run), cache, quota, appPathOf(options), (built) => create(withAppPath(options, built)), (held) => release(held));
+    const run = new Run(
+      client.id,
+      engine,
+      owner || undefined,
+      token,
+      projectRoot,
+      () => expire(run),
+      cache,
+      quota,
+      appPathOf(options),
+      (built) => {
+        const next = create(withAppPath(options, built));
+        check(next, client);
+        vouch(next, client.secrets);
+        return next;
+      },
+      (held) => release(held),
+    );
     active ??= client.runId ?? run.id;
     connections.set(run.id, run);
     renew(run);

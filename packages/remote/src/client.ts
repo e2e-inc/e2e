@@ -753,7 +753,8 @@ export class Client {
       return await this.persist(
         path,
         signal,
-        async (each) => (decode(await this.http.exchange(path, body, this.lease, { signal: each, headers })) as { path?: string }).path,
+        async (each) =>
+          (decode(await this.http.exchange(path, body, this.lease, { signal: each, idleMs: 60_000, headers })) as { path?: string }).path,
       );
     } catch (error) {
       if (!second.done) this.forgetParts(id);
@@ -775,7 +776,10 @@ export class Client {
     const held = await this.persist(
       '/have' + path,
       signal,
-      async (each) => (decode(await this.http.exchange('/have' + path, nothing, this.lease, { signal: each, headers })) as { path?: string }).path,
+      async (each) =>
+        (decode(await this.http.exchange('/have' + path, nothing, this.lease, { signal: each, idleMs: this.holdMs + 3000, headers })) as {
+          path?: string;
+        }).path,
     );
     if (held !== undefined) return held;
     return this.stream(path, source(), signal, headers);

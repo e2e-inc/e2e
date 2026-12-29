@@ -2,7 +2,7 @@
 '@e2e-dev/core': patch
 ---
 
-Add the optional `screenQueries(screen)` member to `defineEngine`, for engines whose `screen` hook adds locator builders such as `locator()`. A target wrapped in `remote()` from `@e2e-dev/remote` builds them on the runner.
+Add the optional, experimental `screenQueries(screen)` member to `defineEngine`, for engines whose `screen` hook adds locator builders such as `locator()`. A target wrapped in `remote()` from `@e2e-dev/remote` builds them on the runner.
 
 ```ts
 defineEngine({

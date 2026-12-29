@@ -15,7 +15,6 @@ export const METHOD = {
   call: `${EXTENSION_METHOD_PREFIX}call`,
   describe: `${EXTENSION_METHOD_PREFIX}describe`,
   run: `${EXTENSION_METHOD_PREFIX}run`,
-  cancel: `${EXTENSION_METHOD_PREFIX}cancel`,
   step: `${EXTENSION_METHOD_PREFIX}step`,
   surface: `${EXTENSION_METHOD_PREFIX}surface`,
   release: `${EXTENSION_METHOD_PREFIX}release`,

@@ -139,8 +139,8 @@ export interface EngineDefinition<Resource, Platform extends string, Options ext
   /** Prepare one runtime. Its owner closes it after the last launched handle closes. */
   start?(options: EngineStartOptions<Resource>): Promise<Started>;
   /**
-   * The members `extend().screen` adds that build a locator from their
-   * arguments and `screen` alone, with no handle, such as a selector
+   * Experimental. The members `extend().screen` adds that build a locator from
+   * their arguments and `screen` alone, with no handle, such as a selector
    * `locator()`: the same functions the handle's `screen` hook spreads in.
    * Code that drives this engine's handle from another process (a remote
    * runner) builds them where the test runs, since a sync member cannot
@@ -148,17 +148,16 @@ export interface EngineDefinition<Resource, Platform extends string, Options ext
    */
   screenQueries?(screen: ScreenScope): object;
   /**
-   * The `extend()` members that take or hand back a file by its path, for
-   * code that drives this engine's handle from another machine (a remote
-   * runner), where the file has to cross too. `reads` read a file or a
+   * Experimental. The `extend()` members that take or hand back a file by its
+   * path, for code that drives this engine's handle from another machine (a
+   * remote runner), where the file has to cross too. `reads` read a file or a
    * directory named in their first argument, and each says where: `path:
    * 'argument'` when the argument is the path itself, `path: 'property'`
    * when it is an object whose `path` names it, so a string there means
    * something else, such as source code. `writes` are steps that resolve to
    * an object with the `path` of a file they wrote, or to a list of them. A
-   * member is named as a test
-   * reaches it, such as `context.addInitScript`. One on a value handed to a
-   * callback the test passed is named through the call:
+   * member is named as a test reaches it, such as `context.addInitScript`. One
+   * on a value handed to a callback the test passed is named through the call:
    * `context.route(argument 2)(argument 1).fulfill` is `fulfill` on the
    * first argument of the function passed second to `context.route`.
    */

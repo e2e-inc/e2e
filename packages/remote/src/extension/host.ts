@@ -1,7 +1,7 @@
 
 import { EngineError, waitDeadline, type Engine, type EngineCall, type EngineExtension, type EngineSessionHandle, type EngineStepBudget, type EngineStepFactory, type EngineStepOptions, type JsonValue, type ScreenScope } from '@e2e-dev/core/engine';
 import type { SessionChannel, SessionFiles } from '../channel.ts';
-import { defineField, isPlainObject, METHOD, Peer, readCall, requiredNumber, type Tag, type Wire } from './codec.ts';
+import { defineField, isPlainObject, METHOD, Peer, readCall, type Tag, type Wire } from './codec.ts';
 import { fileWrites, sendResult } from './files.ts';
 import { orderOf, type Order } from './order.ts';
 import { encodeTools } from './tools.ts';
@@ -76,9 +76,6 @@ export class HostExtension {
   private readonly order: Order;
   private readonly steps = new WeakMap<object, StepRecord>();
   private readonly surfaces = new WeakMap<object, SurfaceMember>();
-  private readonly invocations = new Map<number, AbortController>();
-  private readonly cancelled = new Map<number, unknown>();
-  private readonly arrived = { below: 1, above: new Set<number>() };
   private readonly hooks = { screen: new Map<number, object>(), keyboard: new Map<number, object>() };
   private building: Promise<Built> | undefined;
   private built: Built | undefined;
@@ -110,7 +107,6 @@ export class HostExtension {
     channel.closed.addEventListener('abort', () => {
       this.hooks.screen.clear();
       this.hooks.keyboard.clear();
-      this.cancelled.clear();
     }, { once: true });
   }
 
@@ -132,17 +128,11 @@ export class HostExtension {
     });
     channel.handle(METHOD.run, async (payload, context) => {
       const { fields, ref, args, binding, seq } = readCall(payload, METHOD.run);
-      const invocation = requiredNumber(fields, 'invocation', METHOD.run);
       const call = callFacts(fields['call']);
       const controller = new AbortController();
       const forward = (): void => controller.abort(context.signal.reason);
       if (context.signal.aborted) forward();
       else context.signal.addEventListener('abort', forward, { once: true });
-      this.arrive(invocation);
-      if (this.cancelled.has(invocation)) {
-        controller.abort(this.peer.decode(this.cancelled.get(invocation) as Wire));
-        this.cancelled.delete(invocation);
-      }
       let timer: NodeJS.Timeout | undefined;
       if (call.deadline !== undefined && !controller.signal.aborted) {
         const remaining = call.deadline - Date.now();
@@ -155,7 +145,6 @@ export class HostExtension {
           ).unref();
         }
       }
-      this.invocations.set(invocation, controller);
       const owner = this.peer.callOwner();
       const incoming = this.peer.incoming(args);
       try {
@@ -184,17 +173,8 @@ export class HostExtension {
       } finally {
         clearTimeout(timer);
         incoming.drop();
-        this.invocations.delete(invocation);
         context.signal.removeEventListener('abort', forward);
       }
-    });
-    channel.handle(METHOD.cancel, async (payload) => {
-      const { invocation, reason } = isPlainObject(payload) ? (payload as { invocation?: Wire; reason?: Wire }) : {};
-      if (typeof invocation !== 'number' || reason === undefined) return null;
-      const controller = this.invocations.get(invocation);
-      if (controller !== undefined) controller.abort(this.peer.decode(reason));
-      else if (!this.hasArrived(invocation)) this.cancelled.set(invocation, reason);
-      return null;
     });
     channel.handle(METHOD.drop, async (payload) => {
       for (const key of Array.isArray(payload) ? payload : []) {
@@ -225,16 +205,6 @@ export class HostExtension {
 
   private placesOf(target: object): readonly string[] {
     return [...(this.places.get(target) ?? [])];
-  }
-
-  private arrive(invocation: number): void {
-    const { arrived } = this;
-    arrived.above.add(invocation);
-    while (arrived.above.delete(arrived.below)) arrived.below += 1;
-  }
-
-  private hasArrived(invocation: number): boolean {
-    return invocation < this.arrived.below || this.arrived.above.has(invocation);
   }
 
   private async build(): Promise<Built> {

@@ -173,7 +173,8 @@ export class Run {
       const event: EngineEvent = { type: 'notice', message: 'Remote event encoding failed' };
       line = this.envelope({ kind: 'event', id: frame.id, event });
     }
-    const droppable = frame.kind === 'timing' || (frame.kind === 'event' && frame.event.type !== 'error');
+    const droppable =
+      frame.kind === 'timing' || (frame.kind === 'event' && frame.event.type !== 'error' && frame.event.type !== 'pageError');
     if (!this.log.push(line, urgency, droppable)) this.overflow();
   }
 
@@ -562,7 +563,7 @@ export class Run {
       } catch (error) {
         this.sessions.delete(id);
         peer.close();
-        await this.tearDown(async () => handle.dispose({ signal: AbortSignal.timeout(5000) }));
+        await handle.dispose({ signal: AbortSignal.timeout(5000) }).catch(() => {});
         throw error;
       }
     }
@@ -578,7 +579,7 @@ export class Run {
     if (path === '/session/' + key) {
       this.sessions.delete(key);
       current.peer.close();
-      await this.tearDown(async () => current.handle.dispose(disposal));
+      await current.handle.dispose(disposal);
       return;
     }
     const prefix = '/session/' + key + '/e2e/';

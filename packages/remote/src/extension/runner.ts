@@ -79,7 +79,6 @@ export class RunnerExtension {
   });
   private latest: Binding | undefined;
   private nextBinding = 1;
-  private nextInvocation = 1;
   private readonly numbering: Numbering;
   private state: State = { rev: 0, roots: {} };
   private readonly reads: ReadonlyMap<string, FileRead>;
@@ -347,34 +346,18 @@ export class RunnerExtension {
       if (pending !== undefined) prepared = await pending;
       const sent = prepared?.args ?? args;
       call.signal.throwIfAborted();
-      const invocation = this.nextInvocation++;
-      const controller = new AbortController();
-      const onAbort = (): void => {
-        const reason: unknown = call.signal.reason;
-        if (!this.peer.channel.closed.aborted) {
-          void this.peer.channel
-            .request(METHOD.cancel, { invocation, reason: this.peer.encodeThrown(reason) })
-            .catch(() => undefined);
-        }
-        controller.abort(reason);
-      };
-      call.signal.addEventListener('abort', onAbort, { once: true });
-      const deadline = this.peer.channel.deadline?.(call.timeoutMs);
+      const rawDeadline = this.peer.channel.deadline?.(call.timeoutMs);
+      const deadline = rawDeadline !== undefined && Number.isFinite(rawDeadline) ? rawDeadline : undefined;
       const facts: CallFacts = {
         timeoutMs: call.timeoutMs,
         origin: call.origin,
         ...(call.screenId === undefined ? {} : { screenId: call.screenId }),
         ...(deadline === undefined ? {} : { deadline }),
       };
-      try {
-        return await this.peer.send(METHOD.run, reached ?? name, (encode) => {
-          call.signal.throwIfAborted();
-          const encoded = encode(sent);
-          return { ref, args: encoded, call: { ...facts }, binding: binding.id, invocation };
-        }, { signal: controller.signal, ticket, context: { binding: binding.id, at: reached === undefined ? undefined : `${reached} result` }, placed: reached !== undefined });
-      } finally {
-        call.signal.removeEventListener('abort', onAbort);
-      }
+      return await this.peer.send(METHOD.run, reached ?? name, (encode) => {
+        call.signal.throwIfAborted();
+        return { ref, args: encode(sent), call: { ...facts }, binding: binding.id };
+      }, { signal: call.signal, ticket, context: { binding: binding.id, at: reached === undefined ? undefined : `${reached} result` }, placed: reached !== undefined });
     } catch (cause) {
       throw prepared === undefined ? cause : prepared.restore(cause);
     } finally {
