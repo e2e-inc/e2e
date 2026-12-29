@@ -77,7 +77,17 @@ export interface MobileContextMembers {
    * device command.
    */
   setLocation(coordinates: { latitude: number; longitude: number }): Promise<void>;
-  /** Turns simulated location off; on Android that is location services off, until the next `setLocation`. */
+  /**
+   * Turns simulated location off. On Android that is location services off,
+   * until the next `setLocation`. An iOS simulator on this Mac, while an app is
+   * open in the session, stops the simulated location and the app keeps its
+   * permission, though iOS can still hand it the last fix, whose timestamp no
+   * longer advances. On an iOS simulator a provider leases, or one driven by a
+   * remote daemon selected by `AGENT_DEVICE_DAEMON_BASE_URL`, it revokes the
+   * location permission of the app the session last opened instead, where that
+   * device supports the setting. A simulator on this Mac does the same when
+   * agent-device can't list its sessions.
+   */
   clearLocation(): Promise<void>;
   /** Sets the system appearance. */
   setAppearance(mode: 'light' | 'dark'): Promise<void>;
@@ -316,7 +326,7 @@ export function contextMembers(held: RevocableHandle<AgentDeviceSurface>, step: 
       await setting(call, 'context.setLocation', (client) => client.settings.update({ ...held.value.selection(), setting: 'location', state: 'set', latitude, longitude }));
     }),
     clearLocation: resource('clearLocation', async (call) => {
-      await setting(call, 'context.clearLocation', (client) => client.settings.update({ ...held.value.selection(), setting: 'location', state: 'off' }));
+      await held.value.clearLocation(call.signal);
     }),
     setAppearance: resource('setAppearance', async (call, mode: 'light' | 'dark') => {
       await setting(call, 'context.setAppearance', (client) => client.settings.update({ ...held.value.selection(), setting: 'appearance', state: mode }));

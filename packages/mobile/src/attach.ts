@@ -43,13 +43,14 @@ function daemonScope(): string {
   }
 }
 
-interface OpenSession {
+export interface OpenSession {
   readonly name: string;
   readonly address: string;
   readonly platform: string;
   readonly deviceId: string;
   readonly deviceName: string;
   readonly kind: string | undefined;
+  readonly simulatorSet: string | undefined;
 }
 
 export interface AttachedSession extends OpenSession {
@@ -62,14 +63,15 @@ interface AttachContext {
   readonly targetName?: string | undefined;
 }
 
-async function listSessions(client: AgentDeviceClient, signal: AbortSignal): Promise<OpenSession[]> {
+export async function listSessions(client: AgentDeviceClient, signal: AbortSignal): Promise<OpenSession[]> {
   const listed: unknown = await runCommand('session list', () => client.sessions.list(), signal);
   if (!Array.isArray(listed)) return [];
   return listed.flatMap((entry: unknown): OpenSession[] => {
     if (typeof entry !== 'object' || entry === null) return [];
     const { name, address, device } = entry as { name?: unknown; address?: unknown; device?: unknown };
     if (typeof name !== 'string' || typeof device !== 'object' || device === null) return [];
-    const { id, name: deviceName, platform, kind } = device as { id?: unknown; name?: unknown; platform?: unknown; kind?: unknown };
+    const { id, name: deviceName, platform, kind, ios } = device as { id?: unknown; name?: unknown; platform?: unknown; kind?: unknown; ios?: { simulatorSetPath?: unknown } };
+    const set = ios?.simulatorSetPath;
     if (typeof id !== 'string' || typeof platform !== 'string') return [];
     return [{
       name,
@@ -78,6 +80,7 @@ async function listSessions(client: AgentDeviceClient, signal: AbortSignal): Pro
       deviceId: id,
       deviceName: typeof deviceName === 'string' && deviceName !== '' ? deviceName : id,
       kind: typeof kind === 'string' ? kind : undefined,
+      simulatorSet: typeof set === 'string' && set !== '' ? set : undefined,
     }];
   });
 }
@@ -86,7 +89,7 @@ function listedSession(session: OpenSession): string {
   return `"${session.address}" (${session.deviceName})`;
 }
 
-function matchSession(requested: string, open: readonly OpenSession[]): OpenSession | undefined {
+export function matchSession(requested: string, open: readonly OpenSession[]): OpenSession | undefined {
   const byAddress = open.find((entry) => entry.address === requested);
   if (byAddress !== undefined) return byAddress;
   const byName = open.filter((entry) => entry.name === requested);
