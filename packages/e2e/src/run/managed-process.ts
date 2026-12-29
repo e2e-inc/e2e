@@ -40,7 +40,7 @@ function childEnv(command: SpawnedCommand, source: NodeJS.ProcessEnv): Record<st
 
 const live = new Set<ChildProcess>();
 const TASKKILL = path.win32.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'taskkill.exe');
-const TASKKILL_OPTIONS = { windowsHide: true, timeout: 5_000 } as const;
+const TASKKILL_OPTIONS = { windowsHide: true, timeout: 4_000 } as const;
 
 function taskkillArgs(pid: number): string[] {
   return ['/PID', String(pid), '/T', '/F'];
@@ -72,6 +72,12 @@ export function killManagedProcessGroups(): void {
     if (process.platform === 'win32') {
       if (child.pid === undefined || !processGroupRunning(child)) continue;
       if (spawnSync(TASKKILL, taskkillArgs(child.pid), { ...TASKKILL_OPTIONS, stdio: 'ignore' }).status === 0) continue;
+      signalProcessGroup(child, 'SIGKILL');
+      try {
+        fs.writeSync(2, 'e2e: [warning] Could not stop a Windows process tree. Child processes may still be running.\n');
+      } catch {
+      }
+      continue;
     }
     signalProcessGroup(child, 'SIGKILL');
   }
