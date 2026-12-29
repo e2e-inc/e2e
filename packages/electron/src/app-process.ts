@@ -617,14 +617,16 @@ function osWindowTitle({ BrowserWindow, webContents }: ElectronMainModule, targe
   return contents === undefined ? undefined : BrowserWindow.fromWebContents(contents)?.getTitle();
 }
 
-function webviewFocus(app: RunningApp, guest: PageTarget, embedderId: string | undefined): () => Promise<void> {
+function webviewFocus(app: RunningApp, guest: PageTarget, embedderId: string | undefined): (check: () => void) => Promise<void> {
   let contentsId: Promise<number | undefined> | undefined;
-  return async () => {
+  return async (check) => {
     const embedder = embedderId === undefined ? undefined : app.pages.get(embedderId);
     if (embedder === undefined || embedder.isClosed()) throw notActionable(WEBVIEW_UNFOCUSED);
-    await embedder.takeKeyboard();
+    await embedder.takeKeyboard(check);
     contentsId ??= app.main.then((main) => main?.evaluate(({ webContents }, targetId) => webContents.fromDevToolsTargetId(targetId)?.id, guest.targetId)).catch(() => undefined);
-    if ((await embedder.evaluateInPage(FOCUS_WEBVIEW, { contentsId: (await contentsId) ?? null, url: guest.url() })) !== true) throw notActionable(WEBVIEW_UNFOCUSED);
+    const id = (await contentsId) ?? null;
+    check();
+    if ((await embedder.evaluateInPage(FOCUS_WEBVIEW, { contentsId: id, url: guest.url() })) !== true) throw notActionable(WEBVIEW_UNFOCUSED);
   };
 }
 

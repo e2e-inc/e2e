@@ -357,7 +357,7 @@ export class ElectronSurface {
           release = page.keepDrawing();
         }
         if (KEYBOARD_INPUT.has(label)) {
-          await page.takeKeyboard();
+          await page.takeKeyboard(() => budget.check());
           budget.check();
         }
         await input(budget);
