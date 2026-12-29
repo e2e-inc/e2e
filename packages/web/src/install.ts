@@ -175,6 +175,9 @@ export async function browserCheck(
 ): Promise<EngineDoctorCheck[]> {
   const problem = launchSupportProblem(name, headed);
   if (problem !== undefined) return [{ id: 'browser', status: 'fail', message: problem }];
+  if (headed && process.platform === 'linux' && !env['DISPLAY'] && !env['WAYLAND_DISPLAY']) {
+    return [{ id: 'browser', status: 'fail', message: `headed ${name} needs a display server on Linux, but DISPLAY and WAYLAND_DISPLAY are unset; run headless or under xvfb-run` }];
+  }
   const build = browserBuild(name, env, headed);
   if (build === undefined) return [{ id: 'browser', status: 'fail', message: unsupportedPlatform(name) }];
   if (!await isInstalled(name)) {

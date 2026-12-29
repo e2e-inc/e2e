@@ -72,6 +72,15 @@ describe('browserCheck', () => {
     ]);
   });
 
+  it('fails a headed check on Linux without a display server', async () => {
+    onHost('linux', 1000);
+    const check = (display: NodeJS.ProcessEnv) => browserCheck('chromium', display, true, { sandbox: false }, () => true, () => ({ missing: [], outdated: [] }));
+    expect(await check({ DISPLAY: '' })).toEqual([
+      { id: 'browser', status: 'fail', message: 'headed chromium needs a display server on Linux, but DISPLAY and WAYLAND_DISPLAY are unset; run headless or under xvfb-run' },
+    ]);
+    expect(await check({ WAYLAND_DISPLAY: 'wayland-0' })).toEqual([{ id: 'browser', status: 'pass', message: 'chromium is installed' }]);
+  });
+
   it.skipIf(process.platform === 'win32')('fails a Linux Chromium whose sandbox cannot start, only when the sandbox is on', async () => {
     const fatal = '#!/bin/sh\necho "[1:1:FATAL:zygote_host_impl_linux.cc(145)] No usable sandbox!" >&2\nexit 133\n';
     serve((url) => new Response(new Uint8Array(browserArchive(path.posix.basename(url.pathname, '.zip'), fatal))));
