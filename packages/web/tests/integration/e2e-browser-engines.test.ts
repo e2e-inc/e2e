@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { launch, type SessionEvent } from '@e2e-dev/core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { surfaceOf, web } from '../../src/engine.ts';
 import { installedExecutable } from '../../src/install.ts';
 import { decodePng } from '../helpers/png.ts';
@@ -22,6 +22,28 @@ const PAGE = `<!doctype html><title>Orders</title>
 <label>Folder <input id="folder" type="file" webkitdirectory></label>
 <button onclick="document.getElementById('folder').click()">Pick folder</button>
 <p id="greeting"></p><p id="sum"></p>`;
+
+const IDB_PAGE = `<!doctype html><title>IndexedDB</title><script>
+window.idb = (mode, act) => new Promise((resolve, reject) => {
+  const open = indexedDB.open('types', 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('items');
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const transaction = open.result.transaction('items', mode);
+    const requests = act(transaction.objectStore('items'));
+    transaction.oncomplete = () => { open.result.close(); resolve(requests?.map((request) => request.result)); };
+    transaction.onabort = () => reject(transaction.error);
+  };
+});
+</script>`;
+
+const PENDING = `<!doctype html><style>
+@font-face { font-family: Missing; src: url(/missing-font) }
+@font-face { font-family: Late; src: url(/late-font) }
+h1 { font-family: Missing, Late }
+</style><h1>Pending</h1><img src="/never">`;
+
+declare function idb(mode: IDBTransactionMode, act: (store: IDBObjectStore) => IDBRequest[] | void): Promise<unknown[] | undefined>;
 
 const PINNED = createRequire(import.meta.url)('../../browsers.json') as Readonly<Record<'firefox' | 'webkit', Readonly<Record<string, object>>>>;
 
@@ -54,6 +76,18 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
       if (request.url === '/gate') return void response.end(String(request.headers['x-gate']));
       if (request.url?.startsWith('/leave')) return void response.writeHead(302, { location: request.url.slice('/leave?'.length) }).end();
       if (request.url === '/echo') return void response.end(request.headers.cookie ?? '');
+      if (request.url === '/idb') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(IDB_PAGE);
+      if (request.url === '/pending') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PENDING);
+      if (request.url === '/never') return;
+      if (request.url === '/missing-font') {
+        const timer = setTimeout(() => response.writeHead(404).end(), 500);
+        return void request.on('close', () => clearTimeout(timer));
+      }
+      if (request.url === '/late-font') {
+        const timer = setTimeout(() => response.writeHead(200, { 'content-type': 'font/ttf' }).end(), 1_000);
+        return void request.on('close', () => clearTimeout(timer));
+      }
+      if (request.url === '/sw.js') return void response.writeHead(200, { 'content-type': 'text/javascript' }).end("addEventListener('activate', (event) => event.waitUntil(clients.claim()));");
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE);
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -239,6 +273,19 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     }
   }, 60_000);
 
+  it.skipIf(!ready || process.platform === 'win32')('opens the page when TMPDIR is a relative path', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'e2e-relative-tmp-'));
+    vi.stubEnv('TMPDIR', path.relative(process.cwd(), directory));
+    try {
+      await using client = await launch(web({ browser, app: { url } }));
+      await client.screen.navigate('/');
+      expect(JSON.stringify(await client.screen.tree())).toContain('Orders');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it.skipIf(!ready)('says why an app did not open: nothing listens there, or its certificate is not trusted', async () => {
     const secure = createSecureServer(SELF_SIGNED);
     const closed = createServer();
@@ -254,6 +301,80 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
       secure.closeAllConnections();
       await new Promise((resolve) => secure.close(resolve));
     }
+  }, 60_000);
+
+  it.skipIf(!ready)('takes a screenshot while an image never loads, once the fallback web font arrives', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/pending');
+    expect(await screen.evaluate(() => document.readyState)).toBe('interactive');
+    await screen.screenshot();
+    expect(await screen.evaluate(() => [...document.fonts].map((face) => face.status))).not.toContain('loading');
+  }, 60_000);
+
+  it.skipIf(!ready)('saves the storage of an origin with no open tab while a service worker controls the page', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    const other = url.replace('127.0.0.1', 'localhost');
+    await screen.navigate(`${other}/`);
+    await screen.evaluate(() => { localStorage.setItem('other', 'kept'); return null; });
+    await screen.navigate('/');
+    expect(await screen.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) await new Promise((resolve) => { navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }); });
+      return navigator.serviceWorker.controller !== null;
+    })).toBe(true);
+    expect(await (await client.storage.get()).text()).toContain(other);
+  }, 60_000);
+
+  it.skipIf(!ready)('keeps IndexedDB dates, maps, sets, regexps, errors, buffers, blobs, and binary keys through a storage round trip', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/idb');
+    await screen.evaluate(async () => {
+      const buffer = new Uint8Array([1, 2, 3, 4]).buffer;
+      const named = { constructor: 'c', toString: 't', valueOf: 1, hasOwnProperty: 'h' };
+      const value = {
+        when: new Date(1), map: new Map([[new Date(2), 'two']]), set: new Set(['a']), re: /a/gi, error: new RangeError('bad'),
+        buffer, view: new Uint8Array(buffer, 1, 2), blob: new Blob(['hi'], { type: 'text/plain' }), file: new File(['f'], 'f.txt'),
+        named, picked: new Set([named]),
+      };
+      await idb('readwrite', (store) => { store.put(value, new Date(5)); store.put([named, { named }], 'pair'); store.put('binary', new Uint8Array([9]).buffer); });
+      return null;
+    });
+    const saved = await client.storage.get();
+    await client.storage.clear();
+    await client.storage.set(saved);
+    await screen.navigate('/idb');
+    const fields = [['constructor', 'c'], ['toString', 't'], ['valueOf', 1], ['hasOwnProperty', 'h']];
+    expect(await screen.evaluate(async () => {
+      const [keys, values] = await idb('readonly', (store) => [store.getAllKeys(), store.getAll()]) as [IDBValidKey[], [unknown, [object, { named: object }], string]];
+      const { when, map, set, re, error, buffer, view, blob, file, named, picked } = values[0] as { when: Date; map: Map<Date, string>; set: Set<string>; re: RegExp; error: Error; buffer: ArrayBuffer; view: Uint8Array; blob: Blob; file: File; named: object; picked: Set<object> };
+      const [first, second] = values[1];
+      return {
+        keys: keys.map((key) => Object.prototype.toString.call(key)), when: when.getTime(),
+        map: [...map].map(([key, entry]) => [key.getTime(), entry]), set: [...set], re: String(re),
+        error: [error.name, error.message], view: [...view], shared: [view.buffer === buffer, picked.has(named), first === second.named],
+        blob: [blob.type, await blob.text()], file: [file.name, await file.text()], named: [Object.entries(named), Object.entries(first)], binary: values[2],
+      };
+    })).toEqual({
+      keys: ['[object Date]', '[object String]', '[object ArrayBuffer]'], when: 1, map: [[2, 'two']], set: ['a'], re: '/a/gi', error: ['RangeError', 'bad'],
+      view: [2, 3], shared: [true, true, true], blob: ['text/plain', 'hi'], file: ['f.txt', 'f'],
+      named: [fields, fields], binary: 'binary',
+    });
+  }, 60_000);
+
+  it.skipIf(!ready)('fails the storage save on an IndexedDB value it cannot restore, such as a CryptoKey', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/idb');
+    await screen.evaluate(async () => {
+      const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      await idb('readwrite', (store) => { store.put(key, 'key'); });
+      return null;
+    });
+    await expect(client.storage.get()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('CryptoKey') });
   }, 60_000);
 
   it.skipIf(!ready)('tells the page and the server the same user agent, the one its users know', async () => {

@@ -1,9 +1,15 @@
-import type * as Dom from '@e2e-dev/dom';
-import type { ClockHost } from '../../clock.ts';
+import type * as Dom from '../index.ts';
 
 declare const readSemanticsFunction: typeof Dom.readSemanticsFunction;
 declare const SECURE_FIELD_SELECTOR: typeof Dom.SECURE_FIELD_SELECTOR;
 declare const FRAME_CHANNEL: string;
+
+export interface ClockHost {
+  readonly __pwClock?: {
+    readonly builtins: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame' | 'setTimeout' | 'clearTimeout'>;
+    readonly controller: { now(): number };
+  };
+}
 
 export type Readiness = { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly final?: true };
 
@@ -273,10 +279,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isAriaDisabled = (widget: Element): boolean =>
     above(widget, '[aria-disabled="true" i]') !== null &&
     readSemanticsFunction(widget, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.disabled;
-  const isNativelyDisabled = (widget: Element): boolean => {
-    const control = elClosest(widget, 'button, input, select, textarea, option, optgroup');
-    return control !== null && elMatches(control, ':disabled');
-  };
+  const isNativelyDisabled = (widget: Element): boolean => elClosest(widget, ':disabled:not(fieldset)') !== null;
   const isDisabled = (target: Element): boolean => {
     const widget = labelled(target);
     return isNativelyDisabled(widget) || isAriaDisabled(widget);
@@ -673,7 +676,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   };
   const editingHost = (target: Element): Element => {
     let host = target;
-    if (isEditableEl(target)) {
+    if (isEditableEl(target) && !isInput(target) && !isTextArea(target)) {
       const root = ownerDocOf(target).documentElement;
       for (let parent = parentElOf(host); parent?.isContentEditable === true && parent !== root; parent = parentElOf(host)) host = parent;
     }

@@ -301,7 +301,9 @@ describe('context.clock', () => {
     await inAttempt(async (engine, handle, clock) => {
       await clock.install({ time: T0 });
       await clock.pauseAt(T0 + HOUR);
+      await expect(clock.pauseAt(T0)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       await open(engine, handle);
+      expect((await read(handle)).now).toBe(T0 + HOUR);
       await (await testPage(handle)).evaluate(() => { setTimeout(() => { throw new Error('boom'); }, 10); });
       await expect(clock.runFor(100)).rejects.toMatchObject({ code: 'EVALUATE_FAILED' });
       await expect(clock.pauseAt(T0)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
@@ -324,6 +326,8 @@ describe('context.clock', () => {
       await expect(clock.runFor(100)).rejects.toThrow(expect.objectContaining({ code: 'EVALUATE_FAILED', message: 'context.clock.runFor: a page timer threw: Error: boom' }));
       await page.evaluate(() => { setTimeout(() => { throw new Error('Calendar frame was detached'); }, 10); });
       await expect(clock.runFor(100)).rejects.toThrow(expect.objectContaining({ code: 'EVALUATE_FAILED', message: 'context.clock.runFor: a page timer threw: Error: Calendar frame was detached' }));
+      await page.evaluate(() => { setTimeout(() => { throw 'payment-failed'; }, 10); });
+      await expect(clock.runFor(100)).rejects.toThrow(expect.objectContaining({ code: 'EVALUATE_FAILED', message: 'context.clock.runFor: a page timer threw: payment-failed' }));
 
       await page.evaluate(() => { setInterval(() => undefined, 1); });
       await expect(clock.runFor(10 * HOUR)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });

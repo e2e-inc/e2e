@@ -15,7 +15,7 @@ import { CdpDownloadManager, downloadCancelSignal } from '../../src/chromium/dow
 import { isNavigationRaceError } from '../../src/chromium/errors.ts';
 import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
 import * as launch from '../../src/chromium/launch.ts';
-import { CdpNetworkManager } from '../../src/chromium/network.ts';
+import { CdpNetworkManager, NetworkWaiters } from '../../src/chromium/network.ts';
 import { CdpNetworkTrace } from '../../src/chromium/network-trace.ts';
 import { WORLD_NAME } from '../../src/chromium/page.ts';
 import { attachPersistentChromium } from '../../src/chromium/recovery.ts';
@@ -220,6 +220,7 @@ function network(protectedApp = false, headers: Record<string, string> = {}) {
     ...(protectedApp ? { headers: { 'X-Gate': 'open', ...headers }, basicAuth: { username: 'a', password: 'b' } } : {}),
     step: (_options, run) => (...args) => run(call(), ...args),
     onDisconnect: (handler) => connection.onClose(handler),
+    waiters: new NetworkWaiters(),
   });
   return { manager, errors };
 }
@@ -654,6 +655,7 @@ describe('direct Chromium services', () => {
       handlers: new BackgroundHandlers((cause) => errors.push(cause)),
       step: (_options, run) => (...args) => run(call(), ...args),
       onDisconnect: (handler) => connection.onClose(handler),
+      waiters: new NetworkWaiters(),
     });
     await scoped.attachSession(session);
     other.preflights.length = 0;
@@ -782,7 +784,7 @@ describe('direct Chromium services', () => {
     });
     for (const id of ['second', 'third']) {
       expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
-        requestId: id, headers: [{ name: 'accept', value: '*/*' }, { name: 'user-agent', value: 'browser' }],
+        requestId: id, headers: [{ name: 'Accept', value: '*/*' }, { name: 'User-Agent', value: 'browser' }],
       }, session.sessionId);
     }
     expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
@@ -892,6 +894,31 @@ describe('direct Chromium services', () => {
     expect(await evaluate("fetch('/stop').then(r=>r.status)")).toBe(200);
   });
 
+  it('drops the decision of a route that settles after its session detached', async () => {
+    const { manager, errors } = network();
+    await manager.attachSession(session);
+    await navigate(session);
+    let entered!: () => void;
+    const handling = new Promise<void>((resolve) => { entered = resolve; });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let fulfilled: Promise<void> | undefined;
+    await manager.addRoute('/late', async (route) => {
+      entered();
+      await held;
+      fulfilled = route.fulfill({ body: 'late' });
+      await fulfilled;
+    }, call());
+    const loading = evaluate("fetch('/late').then(r => r.status, () => 'failed')");
+    await handling;
+    await manager.detachSession(session);
+    release();
+    await vi.waitFor(() => expect(fulfilled).toBeDefined());
+    await fulfilled;
+    await loading;
+    expect(errors).toEqual([]);
+  });
+
   it('matches other tabs, waits for streamed bodies, preserves predicate failures and applies offline state', async () => {
     const { manager } = network();
     await manager.attachSession(session);
@@ -959,11 +986,20 @@ describe('direct Chromium services', () => {
     expect(await names('http://example.test/application')).toEqual(['host']);
     expect(await names('http://child.example.test/app/a')).toEqual(['scope']);
     expect(await names('https://example.test/app')).toEqual(['host', 'scope', 'secure']);
-    await clearCookies(root, contextId, { name: /token/g, domain: '127.0.0.1', path: /^\/admin/ });
-    expect(await getCookies(root, contextId, [resolveUrl('/admin/login')])).toEqual([expect.objectContaining({ value: 'other', sameSite: 'Lax' })]);
-    await clearCookies(root, contextId);
+    await clearCookies(root, session, contextId, { name: /token/g, domain: '127.0.0.1', path: /^\/admin/ });
+    expect(await getCookies(root, contextId, [resolveUrl('/admin/login')])).toEqual([expect.objectContaining({ value: 'other' })]);
+    await clearCookies(root, session, contextId);
     expect(await getCookies(root, contextId)).toEqual([]);
     expect(await getCookies(root, sibling)).toHaveLength(5);
+  });
+
+  it('clears filtered cookies after the page session it was given detaches', async () => {
+    await setCookies(root, contextId, [{ name: 'gone', value: '1', domain: 'example.test' }, { name: 'kept', value: '1', domain: 'example.test' }], () => app.origin, resolveUrl);
+    const closing = await page(contextId);
+    await root.send('Target.closeTarget', { targetId: closing.targetId });
+    await vi.waitFor(() => expect(closing.session.isDetached()).toBe(true));
+    await clearCookies(root, closing.session, contextId, { name: 'gone' });
+    expect((await getCookies(root, contextId)).map(({ name }) => name)).toEqual(['kept']);
   });
 
   it('round-trips cookies, local storage, compound indexes and encoded IndexedDB records without touching the network', async () => {
@@ -977,6 +1013,8 @@ describe('direct Chromium services', () => {
           const store = open.result.createObjectStore('notes', {keyPath: 'id', autoIncrement: true});
           store.createIndex('compound',['topic', 'title'],{unique:true});
           store.add({topic:'news', title:'one'});
+          store.add({topic:'news', title:'two'});
+          store.delete(2);
           open.result.createObjectStore('bytes').add({data: new Uint8Array([0,255]), at:new Date(123), labels:new Set(['a'])}, 'k');
         };
         open.onsuccess = () => { open.result.close(); resolve(); };
@@ -985,6 +1023,7 @@ describe('direct Chromium services', () => {
     })()`);
     const state = await exportStorageState(connection, contextId, [session, session]);
     expect(state.cookies).toMatchObject([{ name: 'test', value: 'yes' }]);
+    expect(state.cookies.map(({ sameSite }) => sameSite)).toEqual([undefined]);
     expect(state.origins).toMatchObject([{
       origin: app.origin, localStorage: [{ name: 'theme', value: 'dark' }],
       indexedDB: [{ name: 'notes', version: 2, stores: [
@@ -993,7 +1032,7 @@ describe('direct Chromium services', () => {
           { k: 'at', v: { d: new Date(123).toJSON() } },
           { k: 'labels', v: { id: 2, s: ['a'] } },
         ] } }] },
-        { name: 'notes', keyPath: 'id', indexes: [{ keyPathArray: ['topic', 'title'] }], records: [{ value: { topic: 'news', id: 1 } }] },
+        { name: 'notes', keyPath: 'id', nextKey: 3, indexes: [{ keyPathArray: ['topic', 'title'] }], records: [{ value: { topic: 'news', id: 1 } }] },
       ] }],
     }]);
     const restored = await context();
@@ -1297,6 +1336,27 @@ echo libvpx-vp9
     await expect(recorder.stop()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('could not be finalized') });
   });
 
+  it.skipIf(process.platform === 'win32')('sizes a default recording to the whole viewport when the page shows a scrollbar', async () => {
+    const binaries = new Ffmpeg();
+    const fake = path.join(dir, 'fake-ffmpeg.mjs');
+    await writeFile(fake, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+const out = process.argv.at(-1);
+writeFileSync(out + '.args', JSON.stringify(process.argv.slice(2)));
+process.stdin.resume();
+process.stdin.on('end', () => writeFileSync(out, 'webm-data'));
+`, { mode: 0o755 });
+    vi.spyOn(binaries, 'ensure').mockResolvedValue(fake);
+    await session.send('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 1, mobile: false });
+    await navigate(session, 'data:text/html,<style>::-webkit-scrollbar{width:16px}</style><body style="height:2000px">');
+    expect(await evaluate('innerWidth - document.documentElement.clientWidth')).toBe(16);
+    const recorder = new VideoRecorder(dir, binaries);
+    await recorder.arm(session);
+    await recorder.stop();
+    const args = JSON.parse(await readFile(path.join(dir, 'video.webm.args'), 'utf8')) as string[];
+    expect(args[args.indexOf('-vf') + 1]).toContain('pad=800:600:');
+  });
+
   it.skipIf(process.platform === 'win32')('feeds repeat frames before stop() while idle and gates idle ticks under stdin backpressure', async () => {
     const binaries = new Ffmpeg();
     const fake = path.join(dir, 'fake-ffmpeg.mjs');
@@ -1481,7 +1541,7 @@ process.stdin.on('end', () => {
   });
 
   it('gives a service worker in another renderer the configured user agent, locale and time zone', async () => {
-    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE', timezoneId: 'Pacific/Chatham', app: { url: app.origin } });
+    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE', timezoneId: 'nz-chat', app: { url: app.origin } });
     try {
       const tab = await testPage((await openHandle(worker)).handle);
       await tab.goto(resolveUrl('/isolated'));
@@ -1641,6 +1701,10 @@ process.stdin.on('end', () => {
     const failure = new Error('trigger');
     await expect(downloads.collectDownloads(async () => { throw failure; }, 1, 'context.waitForDownload', call())).rejects.toBe(failure);
     await expect(downloads.collectDownloads(async () => {}, 2, 'context.waitForDownloads', call(50))).rejects.toThrow('0 of 2 downloads');
+    await navigate(session);
+    await expect(downloads.collectDownloads(async () => {
+      await evaluate("const a = document.createElement('a'); a.href='/bad'; a.download='report.csv'; a.click()");
+    }, 1, 'context.waitForDownload', call())).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('canceled') });
   });
 
   it('gives concurrent waits distinct downloads from the same tab', async () => {

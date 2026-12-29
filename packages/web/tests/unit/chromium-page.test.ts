@@ -522,6 +522,11 @@ beforeAll(async () => {
       request.socket.destroy();
       return;
     }
+    if (request.url === '/bad-gzip') {
+      response.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip' });
+      response.end('not a gzip stream');
+      return;
+    }
     if (request.url === '/slow') {
       setTimeout(() => response.end('ready'), 1_000);
       return;
@@ -1932,6 +1937,25 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('drops a touch dragTo on a target that touching the source shows', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      await own.evaluateMainWorld(own.mainFrame, `{
+        document.body.innerHTML = ${JSON.stringify('<div id="card" style="position:absolute;top:60px;width:120px;height:60px;touch-action:none">Soup</div><div id="archive" hidden style="position:absolute;top:60px;left:300px;width:120px;height:60px">Archive</div>')};
+        const archive = document.querySelector('#archive');
+        document.querySelector('#card').addEventListener('pointerdown', () => { archive.hidden = false; });
+        addEventListener('pointerup', (event) => { if (document.elementFromPoint(event.clientX, event.clientY) === archive) archive.textContent = 'Soup'; });
+      }`);
+      const source = await onlyNode(own, '#card');
+      const target = await onlyNode(own, '#archive');
+      await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call(3_000), { touchscreen: true });
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#archive').textContent`)).toBe('Soup');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('drops through a hint the drag\'s start shows over a target that was clear before the press', async () => {
     const own = await tab('/hint-on-dragstart');
     try {
@@ -2762,6 +2786,16 @@ describe('CdpPage regressions on real Chromium', () => {
       }, 3_000);
       expect(await dead).toMatchObject({ code: 'OPERATION_TIMEOUT' });
       expect(events).toEqual(['next uploads']);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('rejects navigate() when the committed document body fails to decode', async () => {
+    const own = await tab('/plain');
+    try {
+      await expect(own.navigate(`${origin}/bad-gzip`, { timeoutMs: 10_000, waitUntil: 'load' })).rejects.toThrow(`net::ERR_CONTENT_DECODING_FAILED at ${origin}/bad-gzip`);
+      expect(own.showsErrorPage()).toBe(true);
     } finally {
       await own.close();
     }
@@ -4223,13 +4257,16 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('fills an editing host whose focus handler moves focus to an editable block inside it, but not to a non-editable control or a nested field inside it', async () => {
+  it('fills an editing host whose focus handler moves focus to an editable block inside it, but not to a non-editable control or a nested field inside it, and fills a field inside an editing host instead of the host', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML = '<input id="other"><div id="editor" contenteditable onfocus="line.focus()"><p id="line" tabindex="0">Draft</p></div><div id="widget" contenteditable onfocus="pick.focus()"><button id="pick" contenteditable="false">Pick</button>Draft</div><div id="embed" contenteditable onfocus="field.focus()">Draft<input id="field"></div>'`,
+        `document.body.innerHTML = '<input id="other"><div id="editor" contenteditable onfocus="line.focus()"><p id="line" tabindex="0">Draft</p></div><div id="widget" contenteditable onfocus="pick.focus()"><button id="pick" contenteditable="false">Pick</button>Draft</div><div id="embed" contenteditable onfocus="field.focus()">Draft<input id="field"></div><div id="note" contenteditable>Title <input id="pass" type="password"><textarea id="area">keep</textarea></div>'`,
       );
+      await performOnNode(own, registry, (await onlyNode(own, '#pass')).ref, { kind: 'fill', value: 'hunter2', sensitive: true }, call());
+      await performOnNode(own, registry, (await onlyNode(own, '#area')).ref, { kind: 'clear' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#note').textContent, document.querySelector('#pass').value, document.querySelector('#area').value]`)).toEqual(['Title keep', 'hunter2', '']);
       await performOnNode(own, registry, (await onlyNode(own, '#editor')).ref, { kind: 'fill', value: 'New', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#editor').textContent, document.querySelector('#other').value]`)).toEqual(['New', '']);
       await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#other').focus()`);

@@ -264,7 +264,7 @@ export default {
   closed.
 - [`screen.back()`](/reference/screen#screen-back) waits for the previous
   page in that window's history. It fails with `ACTION_FAILED` if there
-  is no previous page. `screen.navigate()` rejects with `UNSUPPORTED_CAPABILITY`.
+  is no previous page or the page does not load. `screen.navigate()` rejects with `UNSUPPORTED_CAPABILITY`.
 
 | Throws | When |
 | --- | --- |
@@ -588,7 +588,9 @@ expect(file.suggestedFilename).toBe('report.csv');
   already taken there gets a number, as `note (1).txt`: by a file there at
   launch, one the app wrote or saved there itself, or another download. An
   Electron older than 32 knows only the files there at launch and the
-  downloads. A path the app sets in its own `will-download` handler stays as
+  downloads. A name longer than 255 bytes is shortened to fit, with its
+  extension kept, and `suggestedFilename` keeps the full name. A path the app
+  sets in its own `will-download` handler stays as
   the app set it, with no number. A download that starts before the app's
   first window loads goes where the app would save it, and `waitForDownload`
   does not see it.
@@ -722,8 +724,7 @@ await screen.keyboard.type('hello');
   (default: 0). `insertText` sends input events and no key events, as an
   input method's commit does.
 - `press` and `type` are this keyboard's own, in place of
-  the [core keyboard's](/reference/screen#keyboard), and each call launches
-  the app first when the test has not.
+  the [core keyboard's](/reference/screen#keyboard).
 - A shortcut the page handles works. A menu accelerator does not, and
   `before-input-event` never receives the keys, unless `press` is given
   `{ native: true }`. Otherwise trigger a menu item with [`menu`](#menu) or
@@ -891,7 +892,8 @@ await settings.reload();
   are. It follows the rules of [`app.evaluate`](#evaluate): `fn` is sent
   as text, and `arg` and the result are plain JSON.
 - `reload({ timeout })` waits for the document to load again. It defaults
-  to the test's timeout. A `beforeunload`
+  to the test's timeout, and fails with `ACTION_FAILED` if the page does
+  not load, for example when the server drops the connection. A `beforeunload`
   guard that cancels the unload is not bypassed, and `reload()` times out
   with `ACTION_FAILED`.
 - `close()` closes the window past any `beforeunload` guard, the app's last
@@ -919,7 +921,7 @@ await settings.reload();
 
 | Throws | When |
 | --- | --- |
-| `ACTION_FAILED` | `activate`, `evaluate`, or `reload` on a window that has closed. |
+| `ACTION_FAILED` | `activate`, `evaluate`, or `reload` on a window that has closed, or a `reload` whose page does not load. |
 | `POLICY_DENIED` | `evaluate` with an `arg` that is or holds a secret. |
 | `INVALID_ARGUMENT` | `evaluate` with an `arg` that is not JSON, or an `fn` that is not a function or cannot be sent as source text. |
 | `EVALUATE_FAILED` | The function `evaluate` ran threw. |
@@ -939,7 +941,7 @@ These hold on an Electron target and differ from a web target.
 | Theme and locale | `prefers-color-scheme` follows `nativeTheme` and the OS. Chromium UI strings follow the OS locale; add `--lang=en-US` to `app.launchArguments` to pin English. |
 | Long press | Holds for 800 ms by default, compared to 500 ms on the web. |
 | Upload | `setInputFiles` attaches files by path, resolved from the project root, or from memory, where a file keeps the `name` and `mimeType` you give it. A file from memory has no path on disk, so `webUtils.getPathForFile()` returns an empty string for it: use a file path when the Electron app needs a disk-backed file. It works on a file `<input>` and on a button that opens a file chooser, and `[]` clears an input. An input with `webkitdirectory` takes one directory, alone, and gets the files under it. A path that names no file, a directory for any other input or beside other paths, files for an input with `webkitdirectory`, or a path that the file system cannot look up (a name too long, a link loop) is `INVALID_ARGUMENT`, and so are several files for a chooser that takes one. |
-| Crashed renderers | A crashed window fails reads with `APP_NOT_OPEN` until you reload it with `screen.reload()` or restart the app. A crash also adds an error to `app.errors` and that window's `screen.errors`. See [Console logs and errors](#console-logs-and-errors). |
+| Crashed renderers | A crashed window fails reads and input with `APP_NOT_OPEN` until you reload it with `screen.reload()` or restart the app. A crash also adds an error to `app.errors` and that window's `screen.errors`. See [Console logs and errors](#console-logs-and-errors). |
 | Video | The recording follows the active window, through `app.open({ restart: true })` too, and is saved as one `.webm`. Encoding needs ffmpeg with VP9: the one `E2E_FFMPEG_PATH` names, else the one the engine downloaded before and keeps in the e2e cache, else the one on your `PATH`, else one the engine downloads on the first recording. A download that fails, or takes longer than 5 minutes, fails the recording with `ELECTRON_INSTALL_FAILED`, and the next recording tries again. On a platform with no build to download, recording fails with `UNSUPPORTED_CAPABILITY` until you set `E2E_FFMPEG_PATH`. |
 | Headless mode | Electron always opens windows unless your app hides them, and `--headed` has no effect. On Linux CI, run under `xvfb-run`. |
 
@@ -947,6 +949,11 @@ These hold on an Electron target and differ from a web target.
 
 - Content inside an `iframe` or `webview`. A `webview` guest is listed as a
   window, so [`context.waitForScreen()`](/reference/context#waitforscreen) reaches it.
+  Keyboard input to that screen first focuses its `<webview>` element in the
+  host window, and fails with `ACTION_FAILED` when the element cannot take
+  focus. In a packaged app built with the `EnableNodeCliInspectArguments`
+  fuse off, the engine finds the element by the guest's URL, so input also
+  fails when two `<webview>` elements in one window show the same URL.
 - Routes and cookies. Use `session.defaultSession` in
   [`app.evaluate()`](#evaluate) instead.
 - Session save and restore.
@@ -968,7 +975,8 @@ through [`app.logs`](/reference/app#logs) and
   appear in `app.errors`, which holds errors from windows and renderer
   crashes.
 - Same-site frames report logs and errors under their parent window.
-  Workers and frames from another site don't appear in `logs` or `errors`.
+  Workers, frames from another site, and DevTools windows the app opens
+  don't appear in `logs` or `errors`.
 - When a window's renderer crashes, `app.errors` and that window's
   `screen.errors` add an entry with `name` set to `Crash`, `message` set to
   `a window's renderer crashed`, and an empty `stack`.

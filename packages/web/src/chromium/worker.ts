@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {
   ConfigurationError,
   EngineError,
@@ -7,12 +10,12 @@ import {
   type EngineRuntime,
   type EngineStartOptions,
 } from '@e2e-dev/core/engine';
-import type { CdpEndpointResolver } from '../browser-connection.ts';
+import type { CdpEndpointResolver, CdpTarget } from '../browser-connection.ts';
 import type { ResolvedWebApp } from '../definition.ts';
 import type { WebExtension } from '../fixtures.ts';
 import { libraryGapsMessage } from '../host-libraries.ts';
 import { ConfiguredInitScripts } from '../init-scripts.ts';
-import { browserLibraryGaps } from '../install.ts';
+import { browserLibraryGaps, projectEnv } from '../install.ts';
 import { contextSettings, isPersistent, type WebLaunchOptions } from '../options.ts';
 import { credentialOrigins } from '../protected-app.ts';
 import { WorkerLeases, type BrowserLease } from '../provider.ts';
@@ -23,6 +26,7 @@ import { Ffmpeg } from './ffmpeg.ts';
 import { connectChromium, launchChromium, type LaunchedChromium } from './launch.ts';
 import { ChromiumConnection } from './shared-browser.ts';
 import { ChromiumSurface } from './surface.ts';
+import { startWatchdog, type Watchdog } from './watchdog.ts';
 
 const BROWSER_LAUNCH_TIMEOUT_MS = 60_000;
 
@@ -31,6 +35,12 @@ export interface ChromiumPersistentBinding {
   readonly reconnect: CdpEndpointResolver;
   readonly usedContexts?: Set<string>;
   readonly lease?: BrowserLease;
+}
+
+interface EndpointSource {
+  readonly name: string;
+  readonly resolve: CdpEndpointResolver;
+  readonly replaces?: (cause: unknown) => boolean;
 }
 
 export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOptions> {
@@ -45,6 +55,7 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
   private readonly usedContexts = new Set<string>();
   private readonly handles = new Set<ChromiumSurface>();
   private readonly members = new Set<ChromiumSurface>();
+  private scratch: Promise<{ readonly dir: string; readonly watchdog: Watchdog }> | undefined;
   private disposed = false;
 
   private constructor(readonly settings: WebSettings, options: EngineStartOptions<unknown>, app: ResolvedWebApp) {
@@ -70,7 +81,8 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
     ]);
     const failed = settled.find((outcome) => outcome.status === 'rejected');
     if (failed !== undefined) {
-      await raceAbort(worker.dispose({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }), options.signal, 'closing the browser').catch(() => undefined);
+      const disposing = worker.dispose({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) });
+      await (worker.leases === undefined ? raceAbort(disposing, options.signal, 'closing the browser') : disposing).catch(() => undefined);
       throw failed.reason;
     }
     return worker;
@@ -89,6 +101,15 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
     }
     this.handles.add(handle);
     return handle;
+  }
+
+  async attemptDir(): Promise<string> {
+    this.scratch ??= mkdtemp(path.resolve(os.tmpdir(), 'e2e-web-')).then((dir) => ({ dir, watchdog: startWatchdog(undefined, dir) }), (cause: unknown) => {
+      this.scratch = undefined;
+      throw cause;
+    });
+    const { dir } = await this.scratch;
+    return mkdtemp(path.join(dir, 'attempt-'));
   }
 
   begin(handle: ChromiumSurface): void {
@@ -129,6 +150,11 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
       }
     }
     this.handles.clear();
+    const scratch = await this.scratch?.catch(() => undefined);
+    if (scratch !== undefined) {
+      await rm(scratch.dir, { recursive: true, force: true }).catch(() => undefined);
+      scratch.watchdog.release();
+    }
     if (failure !== undefined) throw translateCdpError(failure.cause, 'dispose');
   }
 
@@ -144,7 +170,7 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
       if (cause instanceof EngineError && (verb !== 'launch' || cause.code !== 'ENGINE_FAILURE' || cause.message.includes('web({ chromiumSandbox: false })'))) {
         throw cause;
       }
-      const gaps = verb === 'launch' ? await browserLibraryGaps(settings.browserName, process.env, this.headed, { signal }).catch(() => undefined) : undefined;
+      const gaps = verb === 'launch' ? await browserLibraryGaps(settings.browserName, projectEnv(this.projectRoot), this.headed, { signal }).catch(() => undefined) : undefined;
       const problem = gaps && libraryGapsMessage(settings.browserName, gaps);
       if (problem === undefined && cause instanceof EngineError) throw cause;
       const reason = problem === undefined ? message(cause) : `${problem}\nlaunch error: ${message(cause)}`;
@@ -157,6 +183,7 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
     const { settings } = this;
     return launchChromium({
       browserName: settings.browserName,
+      projectRoot: this.projectRoot,
       headed: this.headed,
       chromiumSandbox: settings.chromiumSandbox,
       deviceScaleFactor: viewport === null ? undefined : (settings.deviceScaleFactor ?? 1),
@@ -166,22 +193,32 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
     });
   }
 
-  private async connectRemote(source: { readonly name: string; readonly resolve: CdpEndpointResolver }, signal: AbortSignal): Promise<LaunchedChromium> {
-    const resolved = await source.resolve(signal);
-    const target = typeof resolved === 'string' ? { endpoint: resolved } : resolved;
-    if (signal.aborted) throw cancelled('browser connect cancelled');
-    if (typeof target?.endpoint !== 'string' || target.endpoint.trim() === '') {
-      throw new EngineError('ENGINE_FAILURE', `${source.name} resolved to an empty CDP endpoint`, { retryable: false });
+  private async connectRemote(source: EndpointSource, signal: AbortSignal): Promise<LaunchedChromium> {
+    const resolve = async (): Promise<CdpTarget> => {
+      const resolved = await source.resolve(signal);
+      const target = typeof resolved === 'string' ? { endpoint: resolved } : resolved;
+      if (signal.aborted) throw cancelled('browser connect cancelled');
+      if (typeof target?.endpoint !== 'string' || target.endpoint.trim() === '') {
+        throw new EngineError('ENGINE_FAILURE', `${source.name} resolved to an empty CDP endpoint`, { retryable: false });
+      }
+      return target;
+    };
+    const options = { timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS, signal };
+    const target = await resolve();
+    try {
+      return await connectChromium(target, options);
+    } catch (cause) {
+      if (signal.aborted || source.replaces?.(cause) !== true) throw cause;
+      return connectChromium(await resolve(), options);
     }
-    return connectChromium(target, { timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS, signal });
   }
 
-  private endpointSource(): { readonly name: string; readonly resolve: CdpEndpointResolver } | undefined {
+  private endpointSource(): EndpointSource | undefined {
     const { connect } = this.settings;
     if (connect !== undefined) return { name: 'connect.cdpEndpoint', resolve: connect.cdpEndpoint };
     const leases = this.leases;
     if (leases === undefined) return undefined;
-    return { name: 'the browser provider', resolve: (signal) => leases.endpoint(signal) };
+    return { name: 'the browser provider', resolve: (signal) => leases.endpoint(signal), replaces: (cause) => leases.replacesPrepared(cause) };
   }
 
   async persistentBinding(attemptId: string, signal: AbortSignal, log?: (line: string) => void): Promise<ChromiumPersistentBinding | undefined> {

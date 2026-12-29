@@ -41,10 +41,25 @@ export type ClockCall =
   | { readonly method: 'install' | 'pauseAt' | 'setFixedTime' | 'setSystemTime' | 'fastForward' | 'runFor'; readonly ms: number }
   | { readonly method: 'resume' };
 
-export interface ClockHost {
-  readonly __pwClock?: {
-    readonly builtins: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame' | 'setTimeout' | 'clearTimeout'>;
-    readonly controller: { now(): number };
+export function clockModel(): { apply(call: ClockCall): void; now(): number | undefined } {
+  let origin: number | undefined;
+  let ticks = 0;
+  let fixed: number | undefined;
+  return {
+    apply(call) {
+      if (call.method === 'install' || call.method === 'setSystemTime' || call.method === 'pauseAt') {
+        origin = call.ms;
+        ticks = 0;
+        fixed = undefined;
+      } else if (call.method === 'setFixedTime') {
+        origin ??= 0;
+        fixed = call.ms;
+      } else if (call.method !== 'resume') {
+        origin ??= 0;
+        ticks = Math.ceil(ticks + (call.method === 'fastForward' ? Math.trunc(call.ms) : call.ms));
+      }
+    },
+    now: () => origin === undefined ? undefined : fixed ?? origin + ticks,
   };
 }
 

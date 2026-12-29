@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
-import { isolatedReaderScripts, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason } from '@e2e-dev/dom';
+import { isolatedReaderScripts, mayAffectGeometry, nodeOp, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
 import { ProtocolError, type Connection, type Session } from '@e2e-dev/dom/cdp';
 import type { ClockCall } from '../clock.ts';
 import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
@@ -12,7 +12,6 @@ import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/i
 import { downloadCancelSignal } from './downloads.ts';
 import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { clockControl } from './in-page/clock.ts';
-import { mayAffectGeometry, nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import { connectionProblem } from './reachability.ts';
 
@@ -431,7 +430,8 @@ export class NavigationError extends Error {
 }
 
 function thrown(details: Protocol.Runtime.ExceptionDetails): string {
-  return details.exception?.description ?? details.text;
+  const { exception, text } = details;
+  return exception?.description ?? (exception?.value === undefined ? text : String(exception.value));
 }
 
 function argument(value: unknown): Protocol.Runtime.CallArgument {
@@ -654,9 +654,12 @@ export class CdpPage {
   private pendingDocument: { readonly key: string; readonly url: string } | undefined;
   private readonly seenMainLoaders = new Set<string>();
   private pendingErrorNavigation: { readonly beforeCommit: number } | undefined;
+  private failedMainDocument: { readonly loaderId: string; readonly errorText: string } | undefined;
   private documents = 0;
   private withinDocument = 0;
   private movedWithinDocument = 0;
+  private readonly subframeTraversals = new Set<string>();
+  private movedSubframe: { readonly frameId: string; readonly loaderId: string | undefined } | undefined;
   private readonly inflight = new Map<string, InflightRequest>();
   private readonly documentRequests = new Map<string, string>();
   private networkQuietSince = Date.now();
@@ -1574,7 +1577,7 @@ export class CdpPage {
       return new TestError('ACTION_FAILED', `navigation failed: ${failure.message}`, { cause: failure });
     }
     if (options.appUnreachable === true) {
-      const reason = unreachableReason(failure);
+      const reason = unreachableReason(errorText);
       if (reason !== undefined) return new EngineError('APP_UNREACHABLE', reason, { retryable: false, cause: failure });
     }
     return failure;
@@ -1619,6 +1622,8 @@ export class CdpPage {
       return;
     }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit, crashesBefore);
+    const failed = this.failedMainDocument;
+    if (failed?.loaderId === answer.loaderId) throw this.navigationFailure(failed.errorText, url, options);
     if (options.settleScripts && this.scriptLoader === answer.loaderId) {
       const allowance = Math.min(200, (deadline - Date.now()) / 2);
       if (allowance > 0) {
@@ -1739,7 +1744,8 @@ export class CdpPage {
   }
 
   showsErrorPage(): boolean {
-    return this.frameStates.get(this.mainFrameId)?.unreachableUrl !== undefined;
+    const frame = this.frameStates.get(this.mainFrameId);
+    return frame !== undefined && (frame.unreachableUrl !== undefined || this.failedMainDocument?.loaderId === frame.loaderId);
   }
 
   private throwIfErrorPage(): void {
@@ -1786,7 +1792,8 @@ export class CdpPage {
             documents = this.documents;
             moved = this.movedWithinDocument;
             targetEntry = entry.id;
-            const snap = { before, documents, moved };
+            this.subframeTraversals.clear();
+            const snap = { before, documents, moved, subframe: this.movedSubframe };
             await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
             return { entryUrl: entry.url, snapshot: snap };
           },
@@ -1796,11 +1803,24 @@ export class CdpPage {
         );
         targetUrl = entryUrl;
         await this.waitFor(
-          () => (this.documents !== snapshot.documents || this.movedWithinDocument !== snapshot.moved ? true : undefined),
+          () => (this.documents !== snapshot.documents || this.movedWithinDocument !== snapshot.moved || this.movedSubframe !== snapshot.subframe ? true : undefined),
           Math.max(1, deadline - Date.now()),
           'navigation',
           signal,
         );
+        const subframe = this.movedSubframe;
+        if (this.documents === snapshot.documents && subframe !== snapshot.subframe && subframe?.loaderId !== undefined && options.waitUntil !== 'commit') {
+          const event = options.waitUntil === 'domcontentloaded' ? 'DOMContentLoaded' : 'load';
+          await this.waitFor(
+            () => {
+              const frame = this.frameStates.get(subframe.frameId);
+              return frame === undefined || frame.loaderId !== subframe.loaderId || frame.lifecycle.has(event) ? true : undefined;
+            },
+            Math.max(1, deadline - Date.now()),
+            `navigation waiting for ${event}`,
+            signal,
+          );
+        }
         if (this.documents === snapshot.documents) {
           await this.settle(undefined, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'navigation');
           return;
@@ -2217,6 +2237,7 @@ export class CdpPage {
       this.documentRequests.delete(key);
       const frame = this.frameStates.get(documentFrame);
       if (frame !== undefined && errorText !== undefined) frame.loadError = errorText;
+      if (errorText !== undefined && errorText !== 'net::ERR_ABORTED' && documentFrame === this.mainFrameId) this.failedMainDocument = { loaderId: requestId, errorText };
       if (errorText !== undefined && this.pendingDocument?.key === key) this.pendingDocument = undefined;
     }
     if (!this.inflight.delete(requestId)) return;
@@ -2247,6 +2268,7 @@ export class CdpPage {
           if (frame.loaderId !== '') this.seenMainLoaders.add(frame.loaderId);
         }
         this.committed(frame, session, true, type === 'BackForwardCacheRestore');
+        if (this.subframeTraversals.delete(frame.id)) this.movedSubframe = { frameId: frame.id, loaderId: frame.loaderId };
         if (frame.id === this.mainFrameId) for (const handler of this.urlHandlers) handler(this.url());
         this.changed();
       }),
@@ -2258,8 +2280,13 @@ export class CdpPage {
           this.withinDocument += 1;
           if (navigationType !== 'historyApi') this.movedWithinDocument += 1;
           for (const handler of this.urlHandlers) handler(url);
+        } else if (navigationType !== 'historyApi' && this.subframeTraversals.delete(frameId)) {
+          this.movedSubframe = { frameId, loaderId: frame?.loaderId };
         }
         this.changed();
+      }),
+      session.on('Page.frameStartedNavigating', ({ frameId, navigationType }) => {
+        if (frameId !== this.mainFrameId && (navigationType === 'historyDifferentDocument' || navigationType === 'historySameDocument')) this.subframeTraversals.add(frameId);
       }),
       session.on('Page.frameDetached', ({ frameId, reason }) => {
         if (reason !== 'swap') this.removeFrame(frameId);

@@ -3,7 +3,7 @@
 use super::adb::{Device, Shell, Socket};
 use super::artifacts;
 use super::protocol::{self, Arguments, Hello, Operation, Reader, Refusal, Reply, Tree};
-use super::tree::fold_roles;
+use super::tree::{fold_roles, hide_faded_drawings};
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use std::fmt::Write as _;
@@ -231,11 +231,12 @@ impl Agent {
     }
 
     /// `for_snapshot` asks as well whether a window forbids captures, which takes a capture to tell.
-    pub fn tree(&mut self, max_depth: Option<u32>, max_children: Option<u32>, for_snapshot: bool, call: &Call) -> Outcome<Tree> {
-        let limit = |limit: Option<u32>| limit.map_or(-1, |limit| i32::try_from(limit).unwrap_or(i32::MAX));
-        let arguments = Arguments::default().int(limit(max_depth)).int(limit(max_children)).flag(for_snapshot);
+    pub fn tree(&mut self, for_snapshot: bool, call: &Call) -> Outcome<Tree> {
+        /// The server can stop at a depth, or after some children of a node.
+        const NO_LIMIT: i32 = -1;
+        let arguments = Arguments::default().int(NO_LIMIT).int(NO_LIMIT).flag(for_snapshot);
         let answer = self.request(Operation::Tree, &arguments, call)?;
-        Reader::new(&answer).tree().map(fold_roles)
+        Reader::new(&answer).tree().map(fold_roles).map(hide_faded_drawings)
     }
 
     pub fn key(&mut self, code: i32, meta: i32, call: &Call) -> Outcome<()> {
