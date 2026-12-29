@@ -7,8 +7,8 @@ import { screenId, type Windows } from '../../src/windows.ts';
 import { answeringSession } from './helpers/session.ts';
 import { call, testSurface } from './helpers/surface.ts';
 
-function openWindow(windows: Windows, id: string, answer?: (method: string) => object) {
-  const window = windows.add(new PageTarget(id, answeringSession(answer), `file:///${id}.html`));
+function openWindow(windows: Windows, id: string, answer?: (method: string) => object, refuse?: (method: string) => string | undefined) {
+  const window = windows.add(new PageTarget(id, answeringSession(answer, refuse), `file:///${id}.html`));
 
   if (window === undefined) {
     throw new Error(`window ${id} was not registered`);
@@ -91,11 +91,17 @@ describe('observing a window that navigates', () => {
     rect: null, origin: null, parent: -1,
   };
 
-  function navigatingWindow(navigations: number, readMs = 0) {
+  function navigatingWindow(navigations: number, readMs = 0, torn = 0) {
     const surface = testSurface();
     vi.spyOn(surface['app'], 'running', 'get').mockReturnValue(true);
     const windows = surface['windowList'];
     let reads = 0;
+    let refused = 0;
+    const refuse = (method: string): string | undefined => {
+      if (method !== 'Runtime.callFunctionOn' || refused >= torn) return undefined;
+      refused += 1;
+      return 'Inspected target navigated or closed';
+    };
     const window = openWindow(windows, '1', (method) => {
       if (method === 'Runtime.evaluate') return { result: { objectId: 'reader' } };
       if (method !== 'Runtime.callFunctionOn') return {};
@@ -104,7 +110,7 @@ describe('observing a window that navigates', () => {
       if (reads <= navigations) window.page.documentChanged();
       const read: PageRead = { nodes: [ROOT], ids: ['n1'], truncated: false, title: `document ${reads}`, viewport: { width: 800, height: 600 }, selected: {}, invalid: {} };
       return { result: { value: JSON.stringify(read) } };
-    });
+    }, refuse);
     return surface;
   }
 
@@ -114,6 +120,14 @@ describe('observing a window that navigates', () => {
     const snapshot = await surface.observe({}, call(5_000));
 
     expect(snapshot.root.name).toBe('document 3');
+  });
+
+  it('reads again when the target navigated away before the window reported the new document', async () => {
+    const surface = navigatingWindow(0, 0, 2);
+
+    const snapshot = await surface.observe({}, call(5_000));
+
+    expect(snapshot.root.name).toBe('document 1');
   });
 
   it('reads again until the call runs out of time while the window keeps navigating, then fails stale', async () => {
