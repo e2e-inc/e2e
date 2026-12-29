@@ -1139,17 +1139,27 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           }
         } else if (caretToEnd && isEditableEl(target)) {
           const doc = ownerDocOf(target);
-          const walker = doc.createTreeWalker(target, NodeFilter.SHOW_TEXT, {
-            acceptNode: (node: Node) => (/\S/.test((node as Text).data) && node.parentElement?.isContentEditable === true ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
-          });
-          let last: Text | null = null;
-          for (let text = walker.nextNode() as Text | null; text !== null; text = walker.nextNode() as Text | null) last = text;
           const selection = doc.getSelection();
-          if (last === null) {
-            selection?.selectAllChildren(target);
-            selection?.collapseToEnd();
+          const anchor = selection?.anchorNode ?? null;
+          if (selection === null || (!selection.isCollapsed && anchor !== null && target.contains(anchor))) return 'held';
+          const walker = doc.createTreeWalker(target, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+            acceptNode: (at: Node) => {
+              if (at.parentElement?.isContentEditable !== true) return NodeFilter.FILTER_SKIP;
+              if (at.nodeType === Node.TEXT_NODE) return /\S/.test((at as Text).data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+              return tagOf(at as Element) === 'BR' || !isEditableEl(at as Element) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+            },
+          });
+          let last: Node | null = null;
+          for (let at = walker.nextNode(); at !== null; at = walker.nextNode()) last = at;
+          const parent = last?.parentNode ?? null;
+          if (last === null || parent === null) {
+            selection.selectAllChildren(target);
+            selection.collapseToEnd();
+          } else if (last.nodeType === Node.TEXT_NODE) {
+            selection.collapse(last, (last as Text).data.length);
           } else {
-            selection?.collapse(last, last.data.length);
+            const index = [...childNodesOf(parent)].indexOf(last as ChildNode);
+            selection.collapse(parent, tagOf(last as Element) === 'BR' ? index : index + 1);
           }
         }
         return 'held';

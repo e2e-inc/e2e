@@ -64,19 +64,31 @@ test.describe('forms', { tags: ['forms'] }, () => {
   });
 
   test('pressSequentially appends to a prefilled field it focuses', async ({ screen }) => {
-    await screen.navigate(content('<input aria-label="City" value="War"><textarea aria-label="Note">Hello</textarea><div contenteditable role="textbox" aria-label="Rich">Hello</div><input aria-label="Amount" value="10" onfocus="this.select()">'));
+    await screen.navigate(content([
+      '<input aria-label="City" value="War"><textarea aria-label="Note">Hello</textarea>',
+      '<div contenteditable role="textbox" aria-label="Rich">Hello <b>big</b></div>',
+      '<div contenteditable role="textbox" aria-label="Lines"><p>Hello</p><p><br></p></div>',
+      '<input aria-label="Amount" value="10" onfocus="this.select()">',
+      '<div contenteditable role="textbox" aria-label="Draft" onfocus="getSelection().selectAllChildren(this)">Hello</div>',
+    ].join('')));
     const city = screen.getByRole('textbox', 'City');
     const note = screen.getByRole('textbox', 'Note');
     const rich = screen.getByRole('textbox', 'Rich');
+    const lines = screen.getByRole('textbox', 'Lines');
     const amount = screen.getByRole('textbox', 'Amount');
+    const draft = screen.getByRole('textbox', 'Draft');
     await city.press('Home');
     await note.pressSequentially('saw');
     await city.pressSequentially('saw');
     await rich.pressSequentially('saw');
+    await lines.pressSequentially('saw');
     await amount.pressSequentially('25');
+    await draft.pressSequentially('saw');
     await expect(city).toHaveValue('Warsaw');
     await expect(note).toHaveValue('Hellosaw');
-    await expect(rich).toHaveText('Hellosaw');
+    await expect(rich).toHaveText('Hello bigsaw');
+    await expect(screen.locator('[aria-label="Lines"] p:last-child')).toHaveText('saw');
     await expect(amount).toHaveValue('25');
+    await expect(draft).toHaveText('saw');
   });
 });
