@@ -64,6 +64,8 @@ export class StandbyWorker {
 
   private constructor(private readonly child: ChildProcess, private readonly env: NodeJS.ProcessEnv) {
     this.closed = new Promise((resolve) => child.once('close', () => resolve()));
+    child.unref();
+    child.channel?.unref();
   }
 
   adopt(env: NodeJS.ProcessEnv): ChildProcess | undefined {
@@ -72,6 +74,7 @@ export class StandbyWorker {
     const running = child.pid !== undefined && child.connected && child.exitCode === null && child.signalCode === null;
     if (running && isDeepStrictEqual(env, this.env)) {
       this.state = 'adopted';
+      this.ref();
       return child;
     }
     void this.discard();
@@ -81,8 +84,14 @@ export class StandbyWorker {
   async discard(): Promise<void> {
     if (this.state === 'adopted') return;
     this.state = 'discarded';
+    this.ref();
     this.child.kill('SIGKILL');
     await this.closed;
+  }
+
+  private ref(): void {
+    this.child.ref();
+    this.child.channel?.ref();
   }
 }
 

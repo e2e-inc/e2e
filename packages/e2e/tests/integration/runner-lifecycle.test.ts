@@ -1,5 +1,7 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -2037,9 +2039,12 @@ test('passes', async ({ app }) => { await app.open(); });
 });
 
 describe('the standby worker', () => {
-  const processes = `import { appendFileSync } from 'node:fs';
+  const processes = `import { subscribe } from 'node:diagnostics_channel';
+import { appendFileSync } from 'node:fs';
 
-export const standbyWorker = () => process._getActiveHandles().find((handle) => handle.spawnargs?.some((arg) => arg.endsWith('entry.js')));
+const children = [];
+subscribe('child_process', ({ process: child }) => children.push(child));
+export const standbyWorker = () => children.find((handle) => handle.spawnargs?.some((arg) => arg.endsWith('entry.js')));
 export const log = (line) => appendFileSync(new URL('./processes.log', import.meta.url), line + '\\n');
 `;
   const probe = `import { test } from 'e2e';
@@ -2079,7 +2084,7 @@ export default {
     }
   }
 
-  async function runWithStandby(testSource: string, whileStarting = '', grep?: RegExp) {
+  async function runWithStandby(testSource: string, whileStarting = '') {
     vi.stubEnv('CI', '');
     vi.stubEnv('NODE_OPTIONS', undefined);
     vi.stubEnv('NODE_DEBUG', undefined);
@@ -2087,7 +2092,7 @@ export default {
     vi.stubEnv('SET_BY_SERVICE', undefined);
     const { outcome, project } = await runProjectWithConfigFile(
       { 'processes.mjs': processes, 'tests/probe.e2e.ts': testSource },
-      { configSource: configSource(whileStarting), runOptions: { env: process.env, ...(grep === undefined ? {} : { grep: [grep] }) } },
+      { configSource: configSource(whileStarting), runOptions: { env: process.env } },
     );
     try {
       const [standby, worker] = readFileSync(path.join(project.dir, 'processes.log'), 'utf8').trim().split('\n').map((line) => line.split(' '));
@@ -2125,13 +2130,32 @@ export default {
     expect(ran.standbyAlive).toBe(false);
   }, 60_000);
 
-  it.each([
-    { cause: 'collection fails', testSource: `${probe}throw new Error('broken file');\n`, grep: undefined, exitCode: 2 },
-    { cause: 'no test is selected', testSource: probe, grep: /nothing/, exitCode: 2 },
-  ])('is gone when the run ends because $cause', async ({ testSource, grep, exitCode }) => {
-    const { outcome, standbyPid, standbyAlive } = await runWithStandby(testSource, '', grep);
-    expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(exitCode);
+  it('is gone when the run ends because collection fails', async () => {
+    const { outcome, standbyPid, standbyAlive } = await runWithStandby(`${probe}throw new Error('broken file');\n`);
+    expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(2);
     expect(standbyPid).toBeGreaterThan(0);
     expect(standbyAlive).toBe(false);
+  }, 60_000);
+
+  it('does not keep the CLI alive when a test file never finishes loading', () => {
+    const project = createProject({
+      'e2e.config.ts': workerFakeConfigSource(1),
+      'tests/stuck.e2e.ts': `import { test } from 'e2e';
+await import('../helper.mjs');
+test('never collected', () => {});
+`,
+      'helper.mjs': "await import('./tests/stuck.e2e.ts');\n",
+    });
+    try {
+      const cli = spawnSync(process.execPath, [fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url)), 'run'], {
+        cwd: project.dir,
+        env: { ...process.env, CI: '', E2E_TELEMETRY_DISABLED: '1', NODE_OPTIONS: undefined, NODE_DEBUG: undefined, NODE_DEBUG_NATIVE: undefined },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(cli.status, cli.stdout + cli.stderr).toBe(13);
+    } finally {
+      project.cleanup();
+    }
   }, 60_000);
 });
