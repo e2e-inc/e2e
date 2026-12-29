@@ -81,12 +81,13 @@ test.describe('stack presentations', () => {
     await screen.getByTestId('open-transparent-modal').tap();
     await expect(screen.getByTestId('close-transparent-modal')).toBeVisible();
     const tap = await attempt(screen.getByTestId('under-button').tap(REFUSAL));
-    await expect(screen.getByTestId('modal-under-presses')).toHaveText('modal-under-presses: 0');
-    await expect(screen.getByTestId('modal-backdrop-presses')).toHaveText('modal-backdrop-presses: 0');
-    expect(tap).toBe('refused');
     await screen.getByTestId('close-transparent-modal').tap();
     await expect(screen.getByTestId('last-closed')).toHaveText('last-closed: transparent-modal');
     await expect(screen.getByTestId('modal-closes')).toHaveText('modal-closes: 1');
+    await expect(screen.getByTestId('under-presses')).toHaveText('under-presses: 0');
+    await screen.getByTestId('open-transparent-modal').tap();
+    await expect(screen.getByTestId('modal-backdrop-presses')).toHaveText('modal-backdrop-presses: 0');
+    expect(tap).toBe('refused');
   });
 
   test('typing in the header search bar filters 40 rows to the eight that match, and a tap on one presses that row', async ({ context, screen }) => {

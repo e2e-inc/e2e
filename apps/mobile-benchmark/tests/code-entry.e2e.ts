@@ -3,6 +3,10 @@ import { QUICK, expect, knownGap, openScenario, outcome, test } from './fixtures
 const CODE = '428193';
 const CODE_DIGITS = CODE.split('');
 
+const TYPED_AT_ONCE = 'the driver sends the whole text in one go, and boxes that move focus on every character keep only the first';
+
+const READ_BACK = 'the driver fails a fill whose text the field did not keep as it was sent';
+
 const SCRIPTS = [
   ['German', 'Wünderbar'],
   ['accented French', 'naïve café'],
@@ -17,16 +21,17 @@ test.describe('code entry', () => {
     await openScenario(context, 'Code Entry');
   });
 
-  test('a code typed after one tap on the first box fills the six auto-advancing boxes and verifies once', QUICK, async ({ screen }) => {
+  test('a code typed after one tap on the first box fills the six auto-advancing boxes and verifies once', async ({ context, screen }) => {
     await screen.getByTestId('tab-otp').tap();
     await screen.getByTestId('otp-1').tap();
     await screen.keyboard.type(CODE);
+    knownGap(context, { android: TYPED_AT_ONCE });
     await expect(screen.getByTestId('otp-status')).toHaveText('otp-status: verified');
     await expect(screen.getByTestId('otp-value')).toHaveText(`otp-value: ${CODE}`);
     await expect(screen.getByTestId('otp-attempts')).toHaveText('otp-attempts: 1');
   });
 
-  test('filling the six one-character boxes one by one verifies the code once', async ({ screen }) => {
+  test('filling the six one-character boxes one by one verifies the code once', QUICK, async ({ screen }) => {
     await screen.getByTestId('tab-otp').tap();
     for (const [index, digit] of CODE_DIGITS.entries()) {
       await screen.getByTestId(`otp-${index + 1}`).fill(digit);
@@ -36,11 +41,12 @@ test.describe('code entry', () => {
     await expect(screen.getByTestId('otp-attempts')).toHaveText('otp-attempts: 1');
   });
 
-  test('a wrong code is rejected and cleared, and the right code typed into the refocused first box verifies', async ({ screen }) => {
+  test('a wrong code is rejected and cleared, and the right code typed into the refocused first box verifies', async ({ context, screen }) => {
     await screen.getByTestId('tab-otp').tap();
     const status = screen.getByTestId('otp-status');
     await screen.getByTestId('otp-1').tap();
     await screen.keyboard.type('111111');
+    knownGap(context, { android: TYPED_AT_ONCE });
     await expect(status).toHaveText('otp-status: rejected 1');
     await expect(screen.getByTestId('otp-value')).toHaveText('otp-value:');
     await expect(screen.getByTestId('otp-1')).toBeFocused();
@@ -117,12 +123,13 @@ test.describe('code entry', () => {
   });
 
   test('a fill the formatter turns into the same text as the placeholder still reads as that text', async ({ context, screen }) => {
-    knownGap(context, {
-      ios: 'iOS reports a field that holds the same text as its placeholder as empty, so fill and toHaveValue read nothing',
-    });
     await screen.getByTestId('tab-phone').tap();
     const phone = screen.getByTestId('phone-input');
-    await phone.fill('5551234567');
+    knownGap(context, {
+      ios: 'iOS reports a field that holds the same text as its placeholder as empty, so the driver reads nothing back and fails the fill',
+      android: `the formatter turns the digits into the text of the placeholder, and ${READ_BACK}`,
+    });
+    expect(await outcome(phone.fill('5551234567'))).toBe('done');
     await expect(screen.getByTestId('phone-digits')).toHaveText('phone-digits: 5551234567');
     await expect(screen.getByTestId('phone-value')).toHaveText('phone-value: (555) 123-4567');
     await expect(phone).toHaveValue('(555) 123-4567');
@@ -165,9 +172,10 @@ test.describe('code entry', () => {
     await expect(length).toHaveText('long-length: 0');
   });
 
-  test('a fill longer than the field allows keeps the first five characters', async ({ screen }) => {
+  test('a fill longer than the field allows keeps the first five characters', async ({ context, screen }) => {
     await screen.getByTestId('tab-text').tap();
-    await screen.getByTestId('max-input').fill('1234567');
+    knownGap(context, { ios: `the field keeps five of the seven characters, and ${READ_BACK}` });
+    expect(await outcome(screen.getByTestId('max-input').fill('1234567'))).toBe('done');
     await expect(screen.getByTestId('max-value')).toHaveText('max-value: 12345');
   });
 

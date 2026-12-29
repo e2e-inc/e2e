@@ -38,8 +38,8 @@ test.describe('drawer and tabs', () => {
 
   test('a press on the dimmed area beside the open drawer closes it and presses nothing under it', async ({ context, screen }) => {
     const reason = 'the tap goes to the centre of the dimmed area, which the drawer panel covers: it is reported as done and the drawer stays open';
-    knownGap(context, { ios: reason, android: reason });
     await openDrawer(screen);
+    knownGap(context, { ios: reason, android: reason });
     await screen.getByLabel('Close drawer').tap();
     await expectClosedOverUntouchedContent(screen);
   });
@@ -102,13 +102,13 @@ test.describe('drawer and tabs', () => {
   });
 
   test('the badge of a bottom tab reads 3 on that tab', async ({ context, screen }) => {
-    knownGap(context, {
-      iosSimulator: 'on iOS 26 the tab bar item draws a 3, but its node has no value and no node holds the badge; iOS 27 puts the 3 in the value',
-    });
     await screen.getByTestId('open-shop').tap();
     await expect(screen.getByRole('tab', /^Feed/)).toBeSelected();
     const orders = async (): Promise<string> =>
       (await screen.tree()).split('\n').find((line) => line.includes('Orders')) ?? '';
+    knownGap(context, {
+      iosSimulator: 'on iOS 26 the tab bar item draws a 3, but its node has no value and no node holds the badge; iOS 27 puts the 3 in the value',
+    });
     await expect.poll(orders, { timeout: 5_000 }).toMatch(/\b3\b/);
   });
 

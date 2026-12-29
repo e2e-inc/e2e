@@ -45,6 +45,16 @@ test.describe('control inventory', QUICK, () => {
     expect(await screen.getByTestId('name-input').getAttribute('placeholder')).toBe('Type your name');
   });
 
+  test('label and placeholder queries on a container find the field inside it, and none in a container beside it', async ({ screen }) => {
+    const page = screen.getByTestId('inventory-scroll');
+    await expect(page.getByLabel('Name field')).toHaveValue('Ada Lovelace');
+    await expect(page.getByPlaceholder('Type your name')).toHaveValue('Ada Lovelace');
+    const tabs = screen.getByTestId('section-tabs');
+    await expect(tabs).toHaveCount(1);
+    await expect(tabs.getByLabel('Name field')).toHaveCount(0);
+    await expect(tabs.getByPlaceholder('Type your name')).toHaveCount(0);
+  });
+
   test('getAttribute reads the label, resource id, and class an Appium suite asks for', async ({ platform, screen }) => {
     const field = screen.getByTestId('name-input');
     expect(await field.getAttribute('resource-id')).toBe('name-input');

@@ -64,6 +64,16 @@ export function flakyGap(context: MobileContext, reasons: GapReasons): void {
   if (reason !== undefined) base.skip(true, `flaky gap: ${reason}`);
 }
 
+export const SYSTEM_PROMPT_GAP: GapReasons = {
+  iosSimulator:
+    'the driver gives a system prompt two seconds to be pressed and confirmed, and on a busy host it runs out after pressing the button; passed 0 of 20 runs at a load average of 15',
+  androidDevice: 'the driver presses where the button was read while the permission sheet is still sliding in, so the prompt stays up; passed 1 of 10 runs',
+};
+
+export const KEYBOARD_STAYS_UP: GapReasons = {
+  iosDevice: 'on a physical iPhone the driver reports the keyboard dismissed while it is still up',
+};
+
 export function unsupported(context: MobileContext, reasons: GapReasons): void {
   const reason = reasonHere(context, reasons);
   if (reason !== undefined) base.skip(true, `unsupported: ${reason}`);

@@ -46,7 +46,7 @@ test.describe('api inventory', () => {
     expect(tree).toContain('Name field');
   });
 
-  test('a recording the test starts and stops is a video file on disk', async ({ screen }) => {
+  test('a recording the test starts and stops is a video file on disk', { video: 'off' }, async ({ screen }) => {
     await screen.startRecording({ name: 'inventory' });
     await screen.getByTestId('tab-gestures').tap();
     await expect(screen.getByTestId('double-tap-target')).toBeVisible();

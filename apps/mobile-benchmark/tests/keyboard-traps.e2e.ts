@@ -1,4 +1,4 @@
-import { QUICK, expect, knownGap, openScenario, softKeyboardShown, test } from './fixtures.ts';
+import { KEYBOARD_STAYS_UP, QUICK, expect, knownGap, openScenario, softKeyboardShown, test } from './fixtures.ts';
 
 const ENTER_KINDS = ['done', 'go', 'next', 'search', 'send', 'default'] as const;
 
@@ -32,18 +32,19 @@ test.describe('keyboard traps', () => {
     await screen.getByTestId('tab-first-tap').tap();
     await screen.getByTestId('note-field').fill('Buy milk');
     test.skip(!(await softKeyboardShown(screen)), 'this device shows no soft keyboard, so no tap is eaten');
+    await screen.getByTestId('save-note').tap();
     knownGap(context, {
       ios: 'the scroll view spends the tap on dismissing the keyboard, and the tap is still reported as done',
       android: 'the scroll view spends the tap on dismissing the keyboard, and the tap is still reported as done',
     });
-    await screen.getByTestId('save-note').tap();
     await expect(screen.getByTestId('save-presses')).toHaveText('save-presses: 1');
     await expect(screen.getByTestId('saved-note')).toHaveText('saved-note: Buy milk');
   });
 
-  test('a two-line story is submitted once after the keyboard over a multiline field with no Done control is dismissed', async ({ screen }) => {
+  test('a two-line story is submitted once after the keyboard over a multiline field with no Done control is dismissed', async ({ context, screen }) => {
     await screen.getByTestId('tab-multiline').tap();
     await screen.getByTestId('story-field').fill('Once upon a time\nThe end');
+    knownGap(context, KEYBOARD_STAYS_UP);
     await screen.keyboard.dismiss();
     await screen.getByTestId('submit-story').tap();
     await expect(screen.getByTestId('story-lines')).toHaveText('story-lines: 2');

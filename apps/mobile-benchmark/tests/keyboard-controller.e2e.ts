@@ -66,7 +66,6 @@ test.describe('keyboard controller', () => {
   });
 
   test('three messages go out through a composer that rides the keyboard, and the keyboard never closes between them', QUICK, async ({ context, screen }) => {
-    knownGap(context, { iosDevice: 'every fill makes the software keyboard leave the screen once and come back, so the composer counts three hides' });
     await screen.getByTestId('tab-sticky').tap();
     const input = screen.getByTestId('sticky-input');
     for (const [index, text] of ['First message', 'Second message', 'Third and last'].entries()) {
@@ -77,6 +76,7 @@ test.describe('keyboard controller', () => {
       await expect(input).toHaveValue('');
     }
     await expect(screen.getByTestId('sticky-empty-sends')).toHaveText('sticky-empty-sends: 0');
+    knownGap(context, { iosDevice: 'every fill makes the software keyboard leave the screen once and come back, so the composer counts three hides' });
     await expect(screen.getByTestId('keyboard-hides')).toHaveText('keyboard-hides: 0');
   });
 

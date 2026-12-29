@@ -1,5 +1,5 @@
 import type { MobileContext } from '@e2e-dev/mobile';
-import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, openScenario, test } from './fixtures.ts';
 
 const APP_ID = 'dev.e2e.benchmark';
 const LINK = 'e2e-benchmark://app-lifecycle';
@@ -65,10 +65,6 @@ test('a deep link to the open screen arrives as one url event without restarting
 });
 
 test('a deep link that starts the closed app lands on the screen and is reported as its initial link', async ({ app, context, screen }) => {
-  knownGap(context, {
-    ios: 'navigate launches the app and then opens the link, so the app never starts from the link',
-    android: 'navigate launches the app and then opens the link, so the app never starts from the link',
-  });
   await app.close();
   const initial = screen.getByTestId('initial-link');
   await followLink(context, `${LINK}?ref=cold`, () => initial.isVisible());

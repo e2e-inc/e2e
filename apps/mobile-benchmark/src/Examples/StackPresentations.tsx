@@ -502,6 +502,14 @@ function DetailScreen() {
     [navigation, setResults],
   );
 
+  useEffect(
+    () =>
+      navigation.addListener("gestureCancel", () => {
+        edgeSwipe.current = false;
+      }),
+    [navigation],
+  );
+
   return (
     <View
       style={[lab.screen, lab.content]}

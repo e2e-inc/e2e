@@ -8,22 +8,22 @@ test.describe('late overlay', () => {
   });
 
   test('accepting an alert that shows 1200 ms after the tap allows tracking and touches nothing behind it', QUICK, async ({ context, screen }) => {
+    await screen.getByTestId('tab-alert').tap();
+    await screen.getByTestId('request-tracking').tap();
     knownGap(context, {
       iosDevice: 'context.alert on a physical iPhone times out in the runner when the alert arrives after the call',
     });
-    await screen.getByTestId('tab-alert').tap();
-    await screen.getByTestId('request-tracking').tap();
     expect(await outcome(context.alert('accept'))).toBe('done');
     await expect(screen.getByTestId('tracking-decision')).toHaveText('tracking-decision: allowed');
     await expect(screen.getByTestId('leaked-touches')).toHaveText('leaked-touches: 0');
   });
 
   test('dismissing an alert that shows 1200 ms after the tap denies tracking and touches nothing behind it', async ({ context, screen }) => {
+    await screen.getByTestId('tab-alert').tap();
+    await screen.getByTestId('request-tracking').tap();
     knownGap(context, {
       iosDevice: 'context.alert on a physical iPhone times out in the runner when the alert arrives after the call',
     });
-    await screen.getByTestId('tab-alert').tap();
-    await screen.getByTestId('request-tracking').tap();
     expect(await outcome(context.alert('dismiss'))).toBe('done');
     await expect(screen.getByTestId('tracking-decision')).toHaveText('tracking-decision: denied');
     await expect(screen.getByTestId('leaked-touches')).toHaveText('leaked-touches: 0');
@@ -37,8 +37,9 @@ test.describe('late overlay', () => {
     await screen.getByTestId('sign-in').tap();
     const tap = await attempt(screen.getByTestId('continue').tap(REFUSAL));
     await expect(screen.getByTestId('signed-in')).toHaveText('signed-in: yes');
+    await screen.getByTestId('save-password-not-now').tap();
+    await expect(screen.getByTestId('password-choice')).toHaveText('password-choice: not-now');
     await expect(screen.getByTestId('swallowed-taps')).toHaveText('swallowed-taps: 0');
-    await expect(screen.getByTestId('password-choice')).toHaveText('password-choice: none');
     await expect(screen.getByTestId('continued')).toHaveText(tap === 'done' ? 'continued: yes' : 'continued: no');
   });
 

@@ -1,5 +1,5 @@
 import type { Locator } from 'e2e';
-import { QUICK, expect, knownGap, openScenario, outcome, test } from './fixtures.ts';
+import { QUICK, attempt, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>;
 
@@ -32,22 +32,23 @@ test.describe('native pickers', () => {
   });
 
   test('choosing day 20 in the popover of the compact date picker sets the date to 2026-01-20', { platforms: ['ios'] }, async ({ context, screen }) => {
-    knownGap(context, POPOVER_ALONE);
     await screen.getByRole('button', 'Date Picker').tap();
     await screen.getByText('20').tap();
+    knownGap(context, POPOVER_ALONE);
     await expect(screen.getByTestId('date')).toHaveText('date: 2026-01-20');
     await expect(screen.getByTestId('date-changes')).toHaveText('date-changes: 1');
     await expect(screen.getByTestId('behind-presses')).toHaveText('behind-presses: 0');
   });
 
   test('a tap on the dismiss region around the open date popover closes it and presses nothing behind it', { platforms: ['ios'] }, async ({ context, screen }) => {
-    knownGap(context, {
-      ios: 'the tap on the dismiss region is refused as covered by the popover that sits in its middle',
-    });
     await screen.getByRole('button', 'Date Picker').tap();
     const dismiss = screen.getByRole('button', 'dismiss popup');
     await expect(dismiss).toBeVisible();
-    expect(await outcome(dismiss.tap(REFUSAL))).toBe('done');
+    const tapped = await attempt(dismiss.tap(REFUSAL));
+    knownGap(context, {
+      ios: 'the tap on the dismiss region is refused as covered by the popover that sits in its middle',
+    });
+    expect(tapped).toBe('done');
     await expect(dismiss).toHaveCount(0);
     await expect(screen.getByTestId('date')).toHaveText('date: 2026-01-15');
     await expect(screen.getByTestId('behind-presses')).toHaveText('behind-presses: 0');
@@ -62,10 +63,10 @@ test.describe('native pickers', () => {
   });
 
   test('a tap on the row below the selected minute in the popover of the compact time picker moves the time one minute forward', { platforms: ['ios'] }, async ({ context, screen }) => {
-    knownGap(context, POPOVER_ALONE);
     await screen.getByTestId('tab-time').tap();
     await screen.getByRole('button', 'Time Picker').tap();
     await tapRowBelow(screen.getByDisplayValue(/minutes$/));
+    knownGap(context, POPOVER_ALONE);
     await expect(screen.getByTestId('time')).toHaveText('time: 09:01');
     await expect(screen.getByTestId('behind-presses')).toHaveText('behind-presses: 0');
   });
@@ -127,13 +128,14 @@ test.describe('native pickers', () => {
   });
 
   test('a tap outside the open select dropdown closes it without choosing and presses nothing behind it', { platforms: ['android'] }, async ({ context, screen }) => {
-    knownGap(context, {
-      android: 'while the dropdown is open the tree lists only its popup window, so the pad beside it cannot be found',
-    });
     await screen.getByTestId('tab-select').tap();
     await screen.getByTestId('planet-dropdown').tap();
     await expect(screen.getByText('Neptune')).toBeVisible();
-    expect(await outcome(screen.getByTestId('behind-pad').tap(REFUSAL))).toBe('done');
+    const tapped = await attempt(screen.getByTestId('behind-pad').tap(REFUSAL));
+    knownGap(context, {
+      android: 'while the dropdown is open the tree lists only its popup window, so the pad beside it cannot be found',
+    });
+    expect(tapped).toBe('done');
     await expect(screen.getByText('Neptune')).toHaveCount(0);
     await expect(screen.getByTestId('dropdown-planet')).toHaveText('dropdown-planet: earth');
     await expect(screen.getByTestId('select-changes')).toHaveText('select-changes: 0');

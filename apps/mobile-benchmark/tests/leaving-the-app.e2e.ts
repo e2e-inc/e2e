@@ -1,5 +1,5 @@
 import type { MobileContext } from '@e2e-dev/mobile';
-import { BUILDS, QUICK, expect, knownGap, openScenario, outcome, test, unsupported } from './fixtures.ts';
+import { BUILDS, QUICK, SYSTEM_PROMPT_GAP, expect, flakyGap, knownGap, openScenario, outcome, test, unsupported } from './fixtures.ts';
 
 const BENCHMARK = 'dev.e2e.benchmark';
 const AWAY = { timeout: 15_000 };
@@ -73,10 +73,10 @@ test.describe('leaving the app', () => {
   });
 
   test('cancelling a sign in session reports it once and gives the app back', async ({ context, screen }) => {
-    knownGap(context, BROWSER_BAR);
     await screen.getByTestId('open-auth').tap();
     if (context.platform === 'ios') {
       await screen.getByRole('button', 'Continue').tap();
+      knownGap(context, BROWSER_BAR);
       expect(await outcome(screen.getByRole('button', 'Cancel').tap(AWAY))).toBe('done');
     } else {
       await backOutOfTheBrowser(context);
@@ -89,9 +89,9 @@ test.describe('leaving the app', () => {
   });
 
   test('an in-app browser closed by its Done button, or left by the back action on Android, reports once and gives the app back', async ({ context, screen }) => {
-    knownGap(context, BROWSER_BAR);
     await screen.getByTestId('open-browser').tap();
     if (context.platform === 'ios') {
+      knownGap(context, BROWSER_BAR);
       expect(await outcome(screen.getByRole('button', 'Done').tap(AWAY))).toBe('done');
       await expect(screen.getByTestId('browser-result')).toHaveText('browser-result: cancel');
     } else {
@@ -116,10 +116,12 @@ test.describe('leaving the app', () => {
   });
 
   test('while the browser a link opened is in front, the foreground app is no longer the benchmark', async ({ context }) => {
-    knownGap(context, {
-      ios: 'foregroundApp() answers from the session, so it names the benchmark while the browser is in front',
+    await tripThrough(context, 'url', async () => {
+      knownGap(context, {
+        ios: 'foregroundApp() answers from the session, so it names the benchmark while the browser is in front',
+      });
+      await expect.poll(() => inFront(context), AWAY).not.toBe(BENCHMARK);
     });
-    await tripThrough(context, 'url', () => expect.poll(() => inFront(context), AWAY).not.toBe(BENCHMARK));
   });
 
   test('a value the app copies comes back when the app reads the clipboard, and is on the clipboard of a device that can show it', QUICK, async ({ context, screen }) => {
@@ -136,12 +138,12 @@ test.describe('leaving the app', () => {
 
   test('a value put on the clipboard from outside reaches the app once the system allows the paste', { platforms: DEVICE_CLIPBOARD }, async ({ context, screen }) => {
     unsupported(context, NO_CLIPBOARD);
-    knownGap(context, {
-      ios: 'context.alert("accept") recognizes no button of the paste prompt, whose buttons read Allow Paste and Don’t Allow Paste',
-    });
     await context.setClipboard('outside-73');
     await screen.getByTestId('tab-clipboard').tap();
     await screen.getByTestId('paste-value').tap();
+    knownGap(context, {
+      ios: 'context.alert("accept") recognizes no button of the paste prompt, whose buttons read Allow Paste and Don’t Allow Paste',
+    });
     expect(await outcome(context.alert('accept'))).toBe('done');
     await expect(screen.getByTestId('pasted')).toHaveText('pasted: outside-73');
     await expect(screen.getByTestId('paste-reads')).toHaveText('paste-reads: 1');
@@ -161,7 +163,7 @@ test.describe('leaving the app', () => {
 test.describe('leaving the app for a notification', () => {
   test.beforeEach(async ({ context, platform }) => {
     test.skip(platform === 'ios' && BUILDS.ios === undefined, 'no build to reinstall the app from, which is how iOS forgets the answer');
-    test.skip(platform === 'ios' && process.env.CI === 'true', 'on a busy CI runner the driver runs out of its two seconds confirming the press on the system prompt');
+    flakyGap(context, SYSTEM_PROMPT_GAP);
     await forgetNotificationAnswer(context);
     await openScenario(context, 'Leaving The App');
   });
@@ -176,13 +178,13 @@ test.describe('leaving the app for a notification', () => {
   });
 
   test('a press on the banner of a received notification opens that notification once', async ({ context, screen }) => {
+    await allowNotifications(context);
+    await screen.getByTestId('schedule-order-9').tap();
+    await expect(screen.getByTestId('received')).toHaveText('received: 1', AWAY);
     knownGap(context, {
       ios: 'the system draws the banner over the app and the tree lists only the app, so the banner is not found',
       androidEmulator: 'the banner is on screen for five seconds and the tree lists only the app, so the banner is not found',
     });
-    await allowNotifications(context);
-    await screen.getByTestId('schedule-order-9').tap();
-    await expect(screen.getByTestId('received')).toHaveText('received: 1', AWAY);
     await screen.getByText('Lab order-9 is ready').tap();
     await expect(screen.getByTestId('opened')).toHaveText('opened: order-9');
     await expect(screen.getByTestId('opens')).toHaveText('opens: 1');

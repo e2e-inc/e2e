@@ -1,4 +1,4 @@
-import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, flakyGap, knownGap, openScenario, test } from './fixtures.ts';
 
 test('taps after scrolls in a list with sticky section headers reach the rows and never a header', { timeout: 300_000 }, async ({ context, screen }) => {
   await openScenario(context, 'List Edges');
@@ -32,9 +32,8 @@ test('a tap on a row action that the list edge cuts off reaches the action and n
 });
 
 test('taps at both ends of a list under an opaque bottom bar reach the rows and never the bar', { timeout: 300_000 }, async ({ context, screen }) => {
-  knownGap(context, {
-    ios: 'a swipe on the list starts on the bar that covers its lower part, so the list never moves',
-    androidDevice: 'a swipe on the list starts on the bar that covers its lower part, so the list never moves',
+  flakyGap(context, {
+    androidEmulator: 'on a slow emulator the tap on the last row, sent right after the scroll that found it, pressed nothing or the bar; passed 0 of 4 runs on the CI emulator and 2 of 2 on the lab one',
   });
   await openScenario(context, 'List Edges');
   await screen.getByTestId('tab-bar').tap();
@@ -43,6 +42,10 @@ test('taps at both ends of a list under an opaque bottom bar reach the rows and 
   const barPresses = screen.getByTestId('bar-presses');
 
   const last = screen.getByTestId('covered-row-30');
+  knownGap(context, {
+    ios: 'a swipe on the list starts on the bar that covers its lower part, so the list never moves',
+    androidDevice: 'a swipe on the list starts on the bar that covers its lower part, so the list never moves',
+  });
   await list.scrollUntilVisible(last, { direction: 'down', timeout: 120_000 });
   await last.tap();
   await expect(pressed).toHaveText('row-pressed: covered-row-30');

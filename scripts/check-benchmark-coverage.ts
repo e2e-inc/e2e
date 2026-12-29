@@ -85,7 +85,7 @@ const mobileApi: ApiSurface[] = [
     members: [...members(CORE_TYPES, 'ScreenQueries'), ...members(CORE_TYPES, 'Screen'), ...members(MOBILE_FIXTURES, 'MobileScreenMembers')].filter((member) => member !== 'keyboard'),
   },
   { name: 'keyboard', receivers: ['keyboard'], members: [...members(CORE_TYPES, 'Keyboard'), ...members(MOBILE_FIXTURES, 'MobileKeyboard')] },
-  { name: 'locator', members: members(CORE_TYPES, 'Locator') },
+  { name: 'locator', members: [...members(CORE_TYPES, 'ScreenQueries'), ...members(CORE_TYPES, 'Locator')] },
   { name: 'expect', members: members(EXPECT_TYPES, 'AsyncExpectation').filter((member) => member !== 'not') },
   {
     name: 'expect(screen)',

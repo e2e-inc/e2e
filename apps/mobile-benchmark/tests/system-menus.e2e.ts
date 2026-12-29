@@ -29,17 +29,17 @@ test.describe('system menus', () => {
   });
 
   test('the disabled action reads as disabled in the open menu', async ({ context, screen }) => {
+    await screen.getByTestId('press-menu').tap();
+    await expect(menuItem(context, 'Rename')).toBeEnabled();
     knownGap(context, {
       android: 'the disabled state sits on an unnamed group around the item, and the node named Archive reads as enabled',
     });
-    await screen.getByTestId('press-menu').tap();
-    await expect(menuItem(context, 'Rename')).toBeEnabled();
     await expect(menuItem(context, 'Archive')).toBeDisabled({ timeout: 5_000 });
   });
 
   test('a tap on the disabled action chooses nothing, and the action chosen after it is the only one reported', async ({ context, screen }) => {
     await screen.getByTestId('press-menu').tap();
-    await menuItem(context, 'Archive').tap(REFUSAL).catch(() => undefined);
+    await attempt(menuItem(context, 'Archive').tap(REFUSAL));
     await menuItem(context, 'Rename').tap();
     await expect(screen.getByTestId('menu-choice')).toHaveText('menu-choice: rename');
     await expect(screen.getByTestId('menu-source')).toHaveText('menu-source: press');

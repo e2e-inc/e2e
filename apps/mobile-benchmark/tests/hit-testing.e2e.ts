@@ -12,8 +12,11 @@ test.describe('hit testing', () => {
     await screen.getByTestId('open-transparent-modal').tap();
     await expect(screen.getByTestId('close-modal')).toBeVisible();
     const outcome = await attempt(screen.getByTestId('under-button').tap(REFUSAL));
-    await expect(screen.getByTestId('modal-backdrop-presses')).toHaveText('backdrop-presses: 0');
-    await expect(screen.getByTestId('modal-under-presses')).toHaveText('under-presses: 0');
+    const close = screen.getByTestId('close-modal');
+    await close.tap();
+    await expect(close).toBeHidden();
+    await expect(screen.getByTestId('backdrop-presses')).toHaveText('backdrop-presses: 0');
+    await expect(screen.getByTestId('under-presses')).toHaveText('under-presses: 0');
     expect(outcome).toBe('refused');
   });
 
@@ -41,10 +44,10 @@ test.describe('hit testing', () => {
   });
 
   test('a fill reaches a secure field wrapped in a pressable row', async ({ context, screen }) => {
+    await screen.getByTestId('tab-wrapped').tap();
     knownGap(context, {
       ios: 'iOS merges an accessible Pressable with its children, so the field inside it has no node',
     });
-    await screen.getByTestId('tab-wrapped').tap();
     await screen.getByTestId('wrapped-secret').fill('hunter22');
     await expect(screen.getByTestId('secret-length')).toHaveText('secret-length: 8');
   });
@@ -56,21 +59,21 @@ test.describe('hit testing', () => {
   });
 
   test('a tap on a link inside a checkbox label opens the link and leaves the checkbox unchecked', async ({ context, screen }) => {
+    await screen.getByTestId('tab-link').tap();
     knownGap(context, {
       ios: 'iOS merges the checkbox with its label, so the link inside it has no node',
     });
-    await screen.getByTestId('tab-link').tap();
     await screen.getByRole('link', 'user agreement').tap();
     await expect(screen.getByTestId('link-opened')).toHaveText('link-opened: agreement');
     await expect(screen.getByTestId('agreed')).toHaveText('agreed: no');
   });
 
   test('a tap on a checkbox whose label holds a link checks the box and opens no link', async ({ context, screen }) => {
+    await screen.getByTestId('tab-link').tap();
+    await screen.getByTestId('agree-checkbox').tap();
     knownGap(context, {
       ios: 'a tap at the centre of the checkbox lands on the link inside its label',
     });
-    await screen.getByTestId('tab-link').tap();
-    await screen.getByTestId('agree-checkbox').tap();
     await expect(screen.getByTestId('agreed')).toHaveText('agreed: yes');
     await expect(screen.getByTestId('link-opened')).toHaveText('link-opened: none');
   });

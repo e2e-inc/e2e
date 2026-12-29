@@ -83,10 +83,10 @@ test.describe('bottom sheet', () => {
   });
 
   test('a note typed into a field inside a sheet is submitted once, with the keyboard holding the sheet up', async ({ context, screen }) => {
+    await screen.getByTestId('tab-input').tap();
     knownGap(context, {
       ios: 'the sheet library marks its container accessible and iOS merges the field into it, so the field has no node and the fill finds nothing',
     });
-    await screen.getByTestId('tab-input').tap();
     await screen.getByTestId('sheet-input').fill('Ship it');
     await screen.getByTestId('sheet-submit').tap();
     await expect(screen.getByTestId('submitted')).toHaveText('submitted: Ship it');

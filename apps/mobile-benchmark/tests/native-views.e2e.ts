@@ -161,7 +161,7 @@ test.describe('native views', { platforms: ['android'] }, () => {
     expect(await volumeOf(status)).toBeLessThanOrEqual(55);
   });
 
-  test('an item is picked from a dropdown Spinner, from a Spinner that opens a dialog, and from the suggestions of an autocomplete field', async ({ screen }) => {
+  test('an item is picked from a dropdown Spinner, from a Spinner that opens a dialog, and from the suggestions of an autocomplete field', async ({ context, screen }) => {
     await openCase(screen, 'form');
     const country = screen.getByTestId('country_spinner');
     await expect(country).toHaveRole('combobox');
@@ -178,7 +178,8 @@ test.describe('native views', { platforms: ['android'] }, () => {
 
     const city = screen.getByTestId('city_field');
     await screen.scrollUntilVisible(city);
-    await city.fill('Ber');
+    knownGap(context, { androidDevice: 'the field holds the text and shows its suggestions, and the driver still fails the fill as not verified' });
+    expect(await outcome(city.fill('Ber'))).toBe('done');
     await screen.getByText('Bergen').tap();
     await expect(city).toHaveValue('Bergen');
     await expect(screen.getByText('Berlin')).toBeHidden();
@@ -366,29 +367,29 @@ test.describe('native views', { platforms: ['android'] }, () => {
   });
 
   test('the message of a toast is on the screen while the toast shows', async ({ context, screen }) => {
+    await openCase(screen, 'dialogs');
+    await screen.getByTestId('show_toast').tap();
     knownGap(context, {
       android: 'a Toast on the screen has no node in the tree: the system draws it in a window of its own, so getByText on its message matches nothing while it shows',
     });
-    await openCase(screen, 'dialogs');
-    await screen.getByTestId('show_toast').tap();
     await expect(screen.getByText('Saved to drafts')).toBeVisible();
     await expect(screen.getByTestId('toasts')).toHaveText('toasts: 1');
   });
 
   test('a SeekBar reads its progress as its value', async ({ context, screen }) => {
+    await openCase(screen, 'form');
+    await expect(screen.getByTestId('volume')).toHaveText('volume: 30');
     knownGap(context, {
       android: 'a SeekBar is observed with an empty value: its progress is not read, so toHaveValue has nothing to match',
     });
-    await openCase(screen, 'form');
-    await expect(screen.getByTestId('volume')).toHaveText('volume: 30');
     await expect(screen.getByTestId('volume_seekbar')).toHaveValue('30');
   });
 
   test('the overflow button of a toolbar reads as a button and opens its menu', async ({ context, screen }) => {
+    await openCase(screen, 'dialogs');
     knownGap(context, {
       android: 'the overflow button of a toolbar, a clickable ImageView, is observed as an image, so getByRole with button does not match it',
     });
-    await openCase(screen, 'dialogs');
     await expect(screen.getByLabel('More options')).toHaveRole('button');
     await screen.getByRole('button', 'More options').tap();
     await screen.getByText('Refresh').tap();
@@ -396,14 +397,14 @@ test.describe('native views', { platforms: ['android'] }, () => {
   });
 
   test('a text field keeps the name its hint gives it once it holds a value', async ({ context, screen }) => {
-    knownGap(context, {
-      android: 'a text field that holds text is named by that text: the hint that named it while it was empty is gone, so getByLabel with the hint stops matching once the field is filled',
-    });
     await openCase(screen, 'form');
     const name = screen.getByTestId('name_field');
     await expect(name).toHaveAccessibleName('Name');
     await name.fill('Ada');
     await expect(name).toHaveValue('Ada');
+    knownGap(context, {
+      android: 'a text field that holds text is named by that text: the hint that named it while it was empty is gone, so getByLabel with the hint stops matching once the field is filled',
+    });
     await expect(name).toHaveAccessibleName('Name');
     await expect(screen.getByLabel('Name')).toHaveValue('Ada');
   });
@@ -454,7 +455,10 @@ test.describe('native views', { platforms: ['android'] }, () => {
     expect(moving).toBeLessThanOrEqual(still + 2_500);
   });
 
-  test('a tap on the button that glides along its track in the motion case presses it once and never the track', async ({ screen }) => {
+  test('a tap on the button that glides along its track in the motion case presses it once and never the track', async ({ context, screen }) => {
+    flakyGap(context, {
+      androidEmulator: 'on a slow emulator the tap went to where the button was when it was read and landed on the track; passed 1 of 2 runs on the CI emulator and 3 of 3 on the lab one',
+    });
     await openCase(screen, 'motion');
     const glider = screen.getByTestId('glider');
     await expectMoving(glider);

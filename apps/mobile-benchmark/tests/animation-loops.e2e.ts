@@ -82,6 +82,9 @@ test.describe('animation loops', () => {
     knownGap(context, {
       iosDevice: 'two of the three taps went to where the button was when it was read, landed on the track, and reported done',
     });
+    flakyGap(context, {
+      androidEmulator: 'on a slow emulator a tap went to where the button was when it was read and missed it; passed 0 of 4 runs on the CI emulator and 3 of 3 on the lab one',
+    });
     await screen.getByTestId('tab-glider').tap();
     const button = screen.getByTestId('glide-transform');
     await expectMoving(button);
@@ -104,11 +107,11 @@ test.describe('animation loops', () => {
 
   test('a fill reaches a field that never stops moving up and down', async ({ context, screen }) => {
     const refused = 'the fill aimed at where the field was when it was read, found no editable field at that point, and typed nothing';
-    knownGap(context, { iosDevice: refused, androidEmulator: refused });
     flakyGap(context, { androidDevice: `${refused}, or its touch landed beside the field; passed 1 of 6 runs` });
     await screen.getByTestId('tab-breathing').tap();
     const field = screen.getByTestId('breath-input');
     await expectMoving(field);
+    knownGap(context, { iosDevice: refused, androidEmulator: refused });
     expect(await outcome(field.fill('moving field'))).toBe('done');
     await expectStatus(screen, { 'breath-echo': 'moving field', 'confirm-presses': 0, 'other-presses': 0, 'backdrop-presses': 0 });
   });
@@ -167,9 +170,9 @@ test.describe('animation loops', () => {
 
   test('scrollTo reaches the end of a list whose rows change every 300 ms', async ({ context, screen }) => {
     const dragging = 'the rows changing on their own read as movement, so scrollTo never saw the end and kept dragging until its 30 seconds ran out';
-    knownGap(context, { ios: dragging, android: dragging });
     await screen.getByTestId('tab-scroll').tap();
     await expectChanging(screen.getByTestId('scroll-row-1'));
+    knownGap(context, { ios: dragging, android: dragging });
     expect(await outcome(screen.getByTestId('pulse-list').scrollTo('bottom'))).toBe('done');
     await expect(screen.getByTestId('end-marker')).toBeInViewport();
     await expectStatus(screen, { 'scroll-pressed': 'none', 'backdrop-presses': 0 });

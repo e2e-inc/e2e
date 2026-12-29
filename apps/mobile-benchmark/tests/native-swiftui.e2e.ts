@@ -31,7 +31,6 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
   });
 
   test('values set and saved in the SwiftUI form come back to React Native when Done closes the screen', async ({ context, screen }) => {
-    knownGap(context, { iosDevice: 'check on the SwiftUI toggle is refused as not hittable while the toggle is in plain view' });
     await openCase(screen, 'form');
     const save = screen.getByTestId('save-form');
     await expect(save).toBeDisabled();
@@ -46,6 +45,7 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
     await expect(toggle).toHaveRole('switch');
     await expect(toggle).toHaveAccessibleName('Newsletter');
     await expect(toggle).not.toBeChecked();
+    knownGap(context, { iosDevice: 'check on the SwiftUI toggle is refused as not hittable while the toggle is in plain view' });
     expect(await outcome(toggle.check())).toBe('done');
     await expect(toggle).toBeChecked();
 
@@ -111,21 +111,21 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
   });
 
   test('the Done button of the SwiftUI toolbar is found by its accessibility identifier', async ({ context, screen }) => {
+    await screen.getByTestId('open-native').tap();
     knownGap(context, {
       iosSimulator: 'on iOS 26 a SwiftUI toolbar button is two nodes with one identifier, the button and a wrapper around it, so the test id is ambiguous; iOS 27 has one node',
     });
-    await screen.getByTestId('open-native').tap();
     expect(await outcome(screen.getByTestId('native-done').tap(REFUSAL))).toBe('done');
     await expect(screen.getByTestId('closed-by')).toHaveText('closed-by: done');
   });
 
   test('a tap on a menu picker opens its menu, and the option tapped there becomes the plan', async ({ context, screen }) => {
-    knownGap(context, {
-      ios: 'the tap goes to the middle of the picker row, where nothing opens the menu, and is reported done',
-    });
     await openCase(screen, 'form');
     const picker = screen.getByTestId('plan-picker');
     await picker.tap();
+    knownGap(context, {
+      ios: 'the tap goes to the middle of the picker row, where nothing opens the menu, and is reported done',
+    });
     await expect(screen.getByRole('button', 'Team')).toBeVisible(REFUSAL);
     await screen.getByRole('button', 'Team').tap();
     await expect(screen.getByTestId('plan')).toHaveText('plan: team');
@@ -195,10 +195,10 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
   });
 
   test('a confirmation dialog reads as a dialog named after its title', async ({ context, screen }) => {
-    knownGap(context, { iosSimulator: 'on a simulator the dialog reads as a group, on iOS 26 and iOS 27; a physical iPhone reads it as a dialog' });
     await openCase(screen, 'sheets');
     await screen.getByTestId('open-dialog').tap();
     await expect(prompt(screen, 'dialog', 'Delete this draft?')).toBeVisible();
+    knownGap(context, { iosSimulator: 'on a simulator the dialog reads as a group, on iOS 26 and iOS 27; a physical iPhone reads it as a dialog' });
     await expect(screen.getByRole('dialog', 'Delete this draft?')).toBeVisible(REFUSAL);
   });
 
@@ -231,11 +231,11 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
   });
 
   test('a tap on a menu button in a list row opens its menu, and the submenu item tapped there is the one choice made', async ({ context, screen }) => {
+    await openCase(screen, 'menus');
     knownGap(context, {
       iosSimulator: 'the tap is refused: the menu button reads as covered by its own label',
       iosDevice: 'the tap on the menu button is reported done and no menu opens',
     });
-    await openCase(screen, 'menus');
     expect(await outcome(screen.getByTestId('actions-menu').tap(REFUSAL))).toBe('done');
     await screen.getByRole('button', 'Move to').tap();
     await screen.getByRole('button', 'Archive').tap();
@@ -278,9 +278,6 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
   });
 
   test('a combined card, an icon button, a selected chip, a valued rating, a progress bar, and a disclosure read as shown and follow each tap', async ({ context, screen }) => {
-    knownGap(context, {
-      iosDevice: 'on the shorter screen of the iPhone 16 the Advanced header lies under the status panel pinned to the bottom: the tap is reported done, lands on the panel, and the group stays collapsed',
-    });
     await openCase(screen, 'semantics');
     const card = screen.getByTestId('order-card');
     await expect(card).toHaveRole('button');
@@ -318,6 +315,9 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
     const beta = screen.getByTestId('beta-toggle');
     await expect(beta).toHaveCount(0);
     await screen.getByRole('button', 'Advanced').tap();
+    knownGap(context, {
+      iosDevice: 'on the shorter screen of the iPhone 16 the Advanced header lies under the status panel pinned to the bottom: the tap is reported done, lands on the panel, and the group stays collapsed',
+    });
     await expect(screen.getByTestId('advanced')).toHaveText('advanced: expanded');
     await screen.swipe({ direction: 'down', distance: 0.4 });
     await beta.check();
@@ -326,32 +326,32 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
   });
 
   test('a tap on a calendar day under the pinned bottom bar selects that day, and the bar takes no press', async ({ context, screen }) => {
+    await openCase(screen, 'pickers');
+    await screen.getByLabel(/(January 20|20 January)$/).tap();
     knownGap(context, {
       ios: 'the day reads as visible under the bar pinned to the bottom, and the tap is reported done after it lands on the bar, which counts a press',
     });
-    await openCase(screen, 'pickers');
-    await screen.getByLabel(/(January 20|20 January)$/).tap();
     await expect(screen.getByTestId('delivery-day')).toHaveText('delivery-day: 2026-01-20');
     await expect(screen.getByTestId('bar-presses')).toHaveText('bar-presses: 0');
   });
 
   test('the keyboard over a SwiftUI form is put away by a keyboard dismissal', async ({ context, screen }) => {
+    await openCase(screen, 'form');
+    await screen.getByTestId('name-field').fill('Grace');
     knownGap(context, {
       ios: 'keyboard.dismiss fails with UNSUPPORTED_CAPABILITY: the keyboard stayed up after the drag it tried',
     });
-    await openCase(screen, 'form');
-    await screen.getByTestId('name-field').fill('Grace');
     expect(await outcome(screen.keyboard.dismiss())).toBe('done');
     await screen.getByTestId('save-form').tap();
     await expect(screen.getByTestId('saves')).toHaveText('saves: 1');
   });
 
   test('the delete control of a row in edit mode reveals Delete, and the tap on it removes that row only', async ({ context, screen }) => {
+    await openCase(screen, 'list');
+    await screen.getByRole('button', 'Edit').tap();
     knownGap(context, {
       ios: 'the tap is refused: the delete control is two image nodes in one place, and each reads as covered by the other',
     });
-    await openCase(screen, 'list');
-    await screen.getByRole('button', 'Edit').tap();
     expect(await outcome(listRow(screen, 2).getByRole('image', 'remove').first().tap(REFUSAL))).toBe('done');
     await screen.getByRole('button', 'Delete').tap();
     await expect(screen.getByTestId('rows-left')).toHaveText('rows-left: 199');
@@ -359,14 +359,14 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
   });
 
   test('a drag on the grabber of a sheet as soon as it has opened grows the sheet to its large detent', async ({ context, screen }) => {
-    knownGap(context, {
-      iosSimulator: 'on iOS 26 the drag is reported done and the sheet stays at medium: it starts before the sheet has finished opening, and the same drag repeated a moment later grows the sheet',
-    });
     await openCase(screen, 'sheets');
     await screen.getByTestId('open-sheet').tap();
     const grabber = await boxOf(screen.getByRole('button', 'Sheet Grabber'), 'sheet grabber');
     const x = grabber.x + grabber.width / 2;
     await screen.swipe({ from: { x, y: grabber.y + grabber.height / 2 }, to: { x, y: 100 }, duration: 600 });
+    knownGap(context, {
+      iosSimulator: 'on iOS 26 the drag is reported done and the sheet stays at medium: it starts before the sheet has finished opening, and the same drag repeated a moment later grows the sheet',
+    });
     await expect(screen.getByTestId('sheet-detent')).toHaveText('sheet-detent: large');
   });
 

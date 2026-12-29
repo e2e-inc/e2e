@@ -55,9 +55,9 @@ test.describe('native compose', { platforms: ['android'] }, () => {
   });
 
   test('the keyboard that covers the Save button of the Compose form is dismissed, and the button under it takes a tap', async ({ context, screen }) => {
-    knownGap(context, { androidDevice: 'keyboard.dismiss fails with UNSUPPORTED_CAPABILITY: the keyboard stayed up after the drag it tried' });
     await openCase(screen, 'form');
     await screen.getByTestId('name-field').fill('Ada');
+    knownGap(context, { androidDevice: 'keyboard.dismiss fails with UNSUPPORTED_CAPABILITY: the keyboard stayed up after the drag it tried' });
     expect(await outcome(screen.keyboard.dismiss())).toBe('done');
     await expect.poll(() => screen.keyboard.isShown()).toBe(false);
     await screen.getByTestId('save-button').tap();
@@ -270,7 +270,7 @@ test.describe('native compose', { platforms: ['android'] }, () => {
     const submit = screen.getByTestId('submit-button');
     await expect(submit).toHaveRole('button');
     await expect(submit).toBeDisabled();
-    await submit.tap({ timeout: 3_000 }).catch(() => undefined);
+    await attempt(submit.tap({ timeout: 3_000 }));
     await expect(screen.getByTestId('submit-presses')).toHaveText('submit-presses: 0');
 
     const airplane = screen.getByTestId('airplane-toggle');
@@ -281,10 +281,10 @@ test.describe('native compose', { platforms: ['android'] }, () => {
   });
 
   test('buttons and toggles that merge their descendants are named by the text and content descriptions inside them', async ({ context, screen }) => {
+    await openCase(screen, 'semantics');
     knownGap(context, {
       android: 'a Compose node that merges its descendants is observed with an empty name: the text or content description of the child inside it is not read as its name, so getByRole with a name matches nothing',
     });
-    await openCase(screen, 'semantics');
     await expect(screen.getByTestId('track-button')).toHaveAccessibleName('Track');
     await expect(screen.getByTestId('share-button')).toHaveAccessibleName('Share order');
     await expect(screen.getByTestId('airplane-toggle')).toHaveAccessibleName('Airplane mode');
@@ -293,10 +293,10 @@ test.describe('native compose', { platforms: ['android'] }, () => {
   });
 
   test('a Material 3 Switch reads as a switch, and tabs and navigation bar items read as tabs', async ({ context, screen }) => {
+    await openCase(screen, 'form');
     knownGap(context, {
       android: 'a Compose node with the Switch or Tab role is observed as a group: Compose puts both roles in the role description of a plain View',
     });
-    await openCase(screen, 'form');
     await expect(screen.getByTestId('notifications-switch')).toHaveRole('switch');
     await screen.back();
     await screen.getByTestId('case-pager').tap();
@@ -305,11 +305,11 @@ test.describe('native compose', { platforms: ['android'] }, () => {
   });
 
   test('a Material 3 Slider reads its position as its value', async ({ context, screen }) => {
+    await openCase(screen, 'form');
+    await expect(screen.getByTestId('volume')).toHaveText('volume: 30');
     knownGap(context, {
       android: 'a Compose Slider is observed with an empty value: its position is not read, so toHaveValue has nothing to match',
     });
-    await openCase(screen, 'form');
-    await expect(screen.getByTestId('volume')).toHaveText('volume: 30');
     await expect(screen.getByTestId('volume-slider')).toHaveValue('30');
   });
 

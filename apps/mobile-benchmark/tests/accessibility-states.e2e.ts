@@ -1,4 +1,4 @@
-import { QUICK, expect, knownGap, openScenario, test } from './fixtures.ts';
+import { QUICK, attempt, expect, knownGap, openScenario, test } from './fixtures.ts';
 
 test.describe('accessibility states', () => {
   test.beforeEach(async ({ context }) => {
@@ -6,15 +6,15 @@ test.describe('accessibility states', () => {
   });
 
   test('toBeExpanded follows the accordion header that was tapped last', async ({ context, screen }) => {
-    knownGap(context, {
-      ios: 'the capture carries no expanded state for a React Native control',
-      android: 'the capture carries no expanded state for a React Native control',
-    });
     await screen.getByTestId('tab-disclosure').tap();
     const first = screen.getByTestId('faq-1');
     const second = screen.getByTestId('faq-2');
     await expect(first).not.toBeExpanded();
     await first.tap();
+    knownGap(context, {
+      ios: 'the capture carries no expanded state for a React Native control',
+      android: 'the capture carries no expanded state for a React Native control',
+    });
     await expect(first).toBeExpanded();
     await expect(second).not.toBeExpanded();
     await second.tap();
@@ -85,7 +85,7 @@ test.describe('accessibility states', () => {
     await screen.getByTestId('tab-states').tap();
     const button = screen.getByTestId('disabled-button');
     await expect(button).toBeDisabled();
-    await button.tap({ timeout: 3_000 }).catch(() => undefined);
+    await attempt(button.tap({ timeout: 3_000 }));
     await screen.getByTestId('mixed-checkbox').tap();
     await expect(screen.getByTestId('mixed-state')).toHaveText('mixed-state: checked');
     knownGap(context, {
@@ -133,11 +133,11 @@ test.describe('accessibility states', () => {
   });
 
   test('role queries find an image, a heading, and a link by name', async ({ context, screen }) => {
+    await screen.getByTestId('tab-names').tap();
+    await expect(screen.getByRole('image', 'Benchmark logo')).toBeVisible();
     knownGap(context, {
       ios: 'the iOS capture carries no header trait, so a heading reads as plain text',
     });
-    await screen.getByTestId('tab-names').tap();
-    await expect(screen.getByRole('image', 'Benchmark logo')).toBeVisible();
     await expect(screen.getByRole('heading', 'Invoices')).toBeVisible();
     await expect(screen.getByRole('link', 'Billing help')).toBeVisible();
     await expect(screen.getByTestId('link-presses')).toHaveText('link-presses: 0');
@@ -151,10 +151,10 @@ test.describe('accessibility states', () => {
   });
 
   test('toBeEditable tells an editable field from a read-only one', async ({ context, screen }) => {
+    await screen.getByTestId('tab-names').tap();
     knownGap(context, {
       ios: 'an editable iOS text field does not pass toBeEditable',
     });
-    await screen.getByTestId('tab-names').tap();
     await expect(screen.getByTestId('editable-field')).toBeEditable();
     await expect(screen.getByTestId('empty-field')).toBeEditable();
     await expect(screen.getByTestId('readonly-field')).not.toBeEditable();
@@ -162,11 +162,11 @@ test.describe('accessibility states', () => {
   });
 
   test('toHaveRole reads a labelled button as a button and a text link as a link', async ({ context, screen }) => {
+    await screen.getByTestId('tab-names').tap();
+    await expect(screen.getByTestId('labelled-button')).toHaveRole('button');
     knownGap(context, {
       ios: 'the iOS capture carries no link trait, so a text link reads as plain text',
     });
-    await screen.getByTestId('tab-names').tap();
-    await expect(screen.getByTestId('labelled-button')).toHaveRole('button');
     await expect(screen.getByTestId('link-out')).toHaveRole('link');
   });
 
@@ -181,11 +181,11 @@ test.describe('accessibility states', () => {
   });
 
   test('a native Android toast is found by its text', { platforms: ['android'] }, async ({ context, screen }) => {
+    await screen.getByTestId('tab-live').tap();
+    await screen.getByTestId('native-toast').tap();
     knownGap(context, {
       android: 'an Android toast lives in its own window and never enters the capture',
     });
-    await screen.getByTestId('tab-live').tap();
-    await screen.getByTestId('native-toast').tap();
     await expect(screen.getByText('Saved to drafts')).toBeVisible();
     await expect(screen.getByTestId('native-toasts')).toHaveText('native-toasts: 1');
   });

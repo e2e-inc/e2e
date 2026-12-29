@@ -105,12 +105,12 @@ test.describe('native uikit', { platforms: ['ios'] }, () => {
   });
 
   test('a tap on a compact date picker opens its calendar, and the day tapped there becomes the due date', async ({ context, screen }) => {
-    knownGap(context, {
-      ios: 'the tap goes to the middle of the date picker, left of the date it shows, and is reported done with no calendar open',
-    });
     await openCase(screen, 'controls');
     await screen.getByTestId('due-date').getByRole('button', 'Date Picker').tap();
     const day = screen.getByLabel(/(January 20|20 January)$/);
+    knownGap(context, {
+      ios: 'the tap goes to the middle of the date picker, left of the date it shows, and is reported done with no calendar open',
+    });
     await expect(day).toBeVisible(REFUSAL);
     await day.tap();
     await expect(screen.getByTestId('due')).toHaveText('due: 2026-01-20');
@@ -197,10 +197,10 @@ test.describe('native uikit', { platforms: ['ios'] }, () => {
   });
 
   test('an alert reads as an alert named after its title', async ({ context, screen }) => {
-    knownGap(context, { iosSimulator: 'on a simulator the alert reads as a group, on iOS 26 and iOS 27; a physical iPhone reads it as an alert' });
     await openCase(screen, 'alerts');
     await screen.getByTestId('open-rename').tap();
     await expect(prompt(screen, 'alert', 'Rename file')).toBeVisible();
+    knownGap(context, { iosSimulator: 'on a simulator the alert reads as a group, on iOS 26 and iOS 27; a physical iPhone reads it as an alert' });
     await expect(screen.getByRole('alert', 'Rename file')).toBeVisible(REFUSAL);
   });
 
@@ -253,14 +253,14 @@ test.describe('native uikit', { platforms: ['ios'] }, () => {
   });
 
   test('a page sheet swiped down as soon as it has opened is dismissed', async ({ context, screen }) => {
-    knownGap(context, {
-      iosSimulator: 'the swipe that starts right after the sheet opens is reported done and the sheet stays open',
-    });
     await openCase(screen, 'presentation');
     await screen.getByTestId('open-sheet').tap();
     const title = await boxOf(screen.getByText('Delivery options'), 'sheet title');
     const x = title.x + title.width / 2;
     await screen.swipe({ from: { x, y: title.y + title.height / 2 }, to: { x, y: '96%' }, duration: 300 });
+    knownGap(context, {
+      iosSimulator: 'the swipe that starts right after the sheet opens is reported done and the sheet stays open',
+    });
     await expect(screen.getByTestId('sheet-closed-by')).toHaveText('sheet-closed-by: outside');
   });
 
@@ -303,14 +303,14 @@ test.describe('native uikit', { platforms: ['ios'] }, () => {
   });
 
   test('a cell that the right edge of the screen cuts off takes a tap', async ({ context, screen }) => {
-    knownGap(context, {
-      iosSimulator: 'the tap is refused: the cell reads as covered by its own title label',
-    });
     await openCase(screen, 'collection');
     const cell = screen.getByTestId('cell-1-3');
     const whole = await boxOf(screen.getByTestId('cell-1-2'), 'cell-1-2');
     const cut = await boxOf(cell, 'cell-1-3');
     expect(cut.width).toBeLessThan(whole.width);
+    knownGap(context, {
+      iosSimulator: 'the tap is refused: the cell reads as covered by its own title label',
+    });
     expect(await outcome(cell.tap(REFUSAL))).toBe('done');
     await expect(screen.getByTestId('last-cell')).toHaveText('last-cell: 1-3');
     await expect(screen.getByTestId('total-taps')).toHaveText('total-taps: 1');

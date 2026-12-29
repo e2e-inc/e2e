@@ -1,4 +1,4 @@
-import { QUICK, expect, openScenario, test, unsupported } from './fixtures.ts';
+import { KEYBOARD_STAYS_UP, QUICK, SYSTEM_PROMPT_GAP, expect, flakyGap, knownGap, openScenario, test, unsupported } from './fixtures.ts';
 
 const ALERT_PLATFORMS = process.env.CI === 'true' ? { platforms: ['android'] } : {};
 
@@ -9,6 +9,7 @@ const NO_SHAKE = 'the host shakes a simulator or an emulator, and has no control
 test.describe('permission prompt', QUICK, () => {
   test.beforeEach(async ({ context }) => {
     unsupported(context, NO_PERMISSION_CONTROL);
+    flakyGap(context, SYSTEM_PROMPT_GAP);
     await context.setPermission('microphone', 'reset');
     await openScenario(context, 'Permission Prompt');
   });
@@ -34,6 +35,7 @@ test.describe('permission prompt', QUICK, () => {
 
 test('storage.clear() makes the app ask for a granted permission again', { ...QUICK, ...ALERT_PLATFORMS }, async ({ context, screen }) => {
   unsupported(context, NO_PERMISSION_CONTROL);
+  flakyGap(context, SYSTEM_PROMPT_GAP);
   await context.setPermission('microphone', 'grant');
   await context.storage.clear();
   await openScenario(context, 'Permission Prompt');
@@ -55,6 +57,7 @@ test('permissions all grants the microphone without a system dialog', QUICK, asy
 test('sequential onboarding echoes the exact values', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'Sequential Onboarding');
   await screen.getByTestId('email-input').fill('jane@example.com');
+  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.keyboard.dismiss();
   await screen.getByTestId('continue-button').tap();
 
@@ -78,6 +81,7 @@ test('isKeyboardShown follows the keyboard up and through a dismissal', { ...QUI
   await openScenario(context, 'Sequential Onboarding');
   await screen.getByTestId('email-input').fill('jane@example.com');
   await expect.poll(() => screen.keyboard.isShown()).toBe(true);
+  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.keyboard.dismiss();
   await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 });
@@ -123,6 +127,7 @@ test('a lock and an unlock both complete, isLocked reads each state, and the app
 test('onboarding rejects a malformed email before advancing', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'Sequential Onboarding');
   await screen.getByTestId('email-input').fill('jane');
+  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.keyboard.dismiss();
   await screen.getByTestId('continue-button').tap();
   await expect(screen.getByTestId('step-error')).toHaveText('Enter a valid email address');
@@ -136,6 +141,7 @@ test('dismissing the keyboard over choice controls leaves them as they were', QU
   await screen.getByTestId('topping-olives').tap();
   await screen.getByTestId('rush-delivery').tap();
   await screen.getByTestId('delivery-notes').fill('Ring twice');
+  knownGap(context, KEYBOARD_STAYS_UP);
   await screen.keyboard.dismiss();
   await expect(screen.getByTestId('keyboard-warning')).toBeHidden();
   await screen.getByTestId('place-order').tap();

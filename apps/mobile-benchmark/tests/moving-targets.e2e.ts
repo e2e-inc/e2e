@@ -19,13 +19,14 @@ test.describe('moving targets', () => {
   });
 
   test('a tap on a button that another button replaces in place presses the first one or is refused, never the replacement', async ({ context, screen }) => {
-    knownGap(context, {
-      iosDevice: 'the tap goes to where the button was read, after another one replaced it',
-    });
     await screen.getByTestId('tab-swap').tap();
     await screen.getByTestId('prepare-swap').tap();
     const outcome = await attempt(screen.getByTestId('archive').tap(REFUSAL));
-    await expect(screen.getByTestId('delete-presses')).toHaveText('delete-presses: 0');
+    knownGap(context, {
+      iosDevice: 'the tap goes to where the button was read, after another one replaced it',
+    });
+    await screen.getByTestId('delete').tap();
+    await expect(screen.getByTestId('delete-presses')).toHaveText('delete-presses: 1');
     await expect(screen.getByTestId('archive-presses')).toHaveText(outcome === 'done' ? 'archive-presses: 1' : 'archive-presses: 0');
   });
 

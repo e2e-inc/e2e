@@ -47,15 +47,15 @@ test('a carousel inside a pager scrolls to a far item without turning the page, 
 });
 
 test('a swipe on a pager turns the page although a carousel fills the middle of it', async ({ context, screen }) => {
-  knownGap(context, {
-    ios: 'a swipe on an element starts at its centre, which here is the carousel inside the pager',
-    android: 'a swipe on an element starts at its centre, which here is the carousel inside the pager',
-  });
   await openScenario(context, 'Horizontal Scrollers');
   await screen.getByTestId('tab-nested').tap();
   const page = screen.getByTestId('page');
   await expect(page).toHaveText('page: 1');
   await screen.getByTestId('outer-pager').swipe({ direction: 'right', distance: 0.65 });
+  knownGap(context, {
+    ios: 'a swipe on an element starts at its centre, which here is the carousel inside the pager',
+    android: 'a swipe on an element starts at its centre, which here is the carousel inside the pager',
+  });
   await expect(page).toHaveText('page: 2');
 });
 
