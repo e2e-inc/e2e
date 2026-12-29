@@ -2,4 +2,4 @@
 '@e2e-dev/electron': patch
 ---
 
-Fix `screen.keyboard.type()` right after `app.open()` losing the keys on Linux: `app.open()` now waits for the first window to draw a frame, so an `autofocus` field has focus before input arrives.
+Fix input right after `app.open()` being lost. `app.open()` now waits until the first window has run its deferred and module scripts and drawn a frame, so an `autofocus` field has focus (on Linux) and handlers from a slow bundle are attached.
