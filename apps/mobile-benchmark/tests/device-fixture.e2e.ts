@@ -1,4 +1,4 @@
-import { BUILDS, QUICK, expect, openScenario, test, unsupported } from './fixtures.ts';
+import { BUILDS, QUICK, expect, flakyGap, openScenario, test, unsupported } from './fixtures.ts';
 
 const APP_ID = 'dev.e2e.benchmark';
 
@@ -23,6 +23,10 @@ test.describe('device fixture', QUICK, () => {
   });
 
   test('setOrientation rotates the window and viewport dimensions', async ({ context, screen }) => {
+    flakyGap(context, {
+      iosSimulator:
+        'screen.viewport() right after setOrientation can read the window before or in the middle of its rotation; passed 2 of 7 tries on the CI simulator and 1 of 7 on the lab ones',
+    });
     const orientation = screen.getByTestId('orientation');
     await expect(orientation).toHaveText('orientation: portrait');
     const portrait = await screen.viewport();
