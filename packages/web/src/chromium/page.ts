@@ -1620,7 +1620,7 @@ export class CdpPage {
     }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit, crashesBefore);
     const failed = this.failedMainDocument;
-    if (failed?.loaderId === answer.loaderId && failed.errorText !== 'net::ERR_ABORTED') throw this.navigationFailure(failed.errorText, url, options);
+    if (failed?.loaderId === answer.loaderId) throw this.navigationFailure(failed.errorText, url, options);
     if (options.settleScripts && this.scriptLoader === answer.loaderId) {
       const allowance = Math.min(200, (deadline - Date.now()) / 2);
       if (allowance > 0) {
@@ -2219,7 +2219,7 @@ export class CdpPage {
       this.documentRequests.delete(key);
       const frame = this.frameStates.get(documentFrame);
       if (frame !== undefined && errorText !== undefined) frame.loadError = errorText;
-      if (errorText !== undefined && documentFrame === this.mainFrameId) this.failedMainDocument = { loaderId: requestId, errorText };
+      if (errorText !== undefined && errorText !== 'net::ERR_ABORTED' && documentFrame === this.mainFrameId) this.failedMainDocument = { loaderId: requestId, errorText };
       if (errorText !== undefined && this.pendingDocument?.key === key) this.pendingDocument = undefined;
     }
     if (!this.inflight.delete(requestId)) return;
