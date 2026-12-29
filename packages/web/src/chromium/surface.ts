@@ -701,7 +701,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   ): Promise<CdpPage> {
     const { settings } = this;
     const userAgent = settings.userAgent ?? binding.browser.userAgent;
-    const viewport = this.viewport === null ? null : (options.viewport ?? this.viewport);
+    const attachedViewport = this.viewport;
+    const viewport = attachedViewport === null ? null : (options.viewport ?? attachedViewport);
     const page = await CdpPage.attach({
       connection: binding.browser.connection,
       targetId,
@@ -726,6 +727,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       onSession: (session, info) => this.sessionStarted(binding, targetId, session, info, options.popupUrl),
     });
     binding.pages.set(targetId, page);
+    if (this.viewport !== attachedViewport && this.viewport !== null) this.pendingViewports.set(page, this.viewport);
     page.onClose(() => this.pageClosed(binding, page));
     return page;
   }
