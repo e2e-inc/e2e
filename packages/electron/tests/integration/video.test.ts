@@ -114,18 +114,18 @@ app.whenReady().then(async () => {
     expect(sizes).toEqual([[200, 120], [400, 300]]);
   });
 
-  it('keeps one video when the next window is as large but the first one has a scrollbar', async () => {
-    const scrolling = JSON.stringify(dataUrl('<title>Long</title><style>::-webkit-scrollbar { width: 16px }</style><body style="margin:0;height:3000px">'));
-    await using context = await launchApp(`app.whenReady().then(async () => {
-  await new BrowserWindow({ show: ${SHOWN}, width: 400, height: 300, useContentSize: true }).loadURL(${scrolling});
-  await new BrowserWindow({ show: ${SHOWN}, width: 400, height: 300, useContentSize: true }).loadURL(${page('Plain', 'rgb(0,0,255)')});
+  it('keeps one video when the next window is only a little larger', async () => {
+    await using context = await launchApp(`require('electron').Menu.setApplicationMenu(null);
+app.whenReady().then(async () => {
+  await new BrowserWindow({ show: ${SHOWN}, width: 400, height: 300, useContentSize: true }).loadURL(${page('First', 'rgb(255,0,0)')});
+  await new BrowserWindow({ show: ${SHOWN}, width: 440, height: 330, useContentSize: true }).loadURL(${page('Second', 'rgb(0,0,255)')});
 });`);
     await context.app.open();
-    const plain = await context.waitForScreen({ title: 'Plain' });
+    const second = await context.waitForScreen({ title: 'Second' });
 
     await context.screen.startRecording();
     await record(400);
-    await plain.activate();
+    await second.activate();
     await record(400);
 
     expect(await context.screen.stopRecording()).toHaveLength(1);

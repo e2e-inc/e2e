@@ -14,6 +14,7 @@ const LAST_SCREEN_MS = 2_000;
 const SWITCH_WAIT_MS = 2_000;
 const STOP_SCREENCAST_MS = 2_000;
 const VIEWPORT_MS = 2_000;
+const SPLIT_GROWTH = 1.25;
 
 interface Size {
   readonly width: number;
@@ -118,7 +119,7 @@ export class Recorder {
 
   private fit(size: Size): Part {
     const current = this.part;
-    if (current !== undefined && size.width <= current.encoder.size.width && size.height <= current.encoder.size.height) return current;
+    if (current !== undefined && size.width <= current.encoder.size.width * SPLIT_GROWTH && size.height <= current.encoder.size.height * SPLIT_GROWTH) return current;
     if (current !== undefined) this.retire(current);
     const count = this.finished.length;
     const relative = count === 0 ? this.relative : this.relative.replace(/\.webm$/, `-part${String(count + 1)}.webm`);
