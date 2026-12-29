@@ -13,7 +13,7 @@ const STDERR_TAIL = 2_000;
 const LAST_SCREEN_MS = 2_000;
 const SWITCH_WAIT_MS = 2_000;
 const STOP_SCREENCAST_MS = 2_000;
-const LAYOUT_METRICS_MS = 2_000;
+const VIEWPORT_MS = 2_000;
 
 interface Size {
   readonly width: number;
@@ -61,10 +61,11 @@ export class Recorder {
     this.source = undefined;
     if (page === undefined || page.isClosed()) return;
     const { session } = page;
-    const metrics = await answerWithin(session.send('Page.getLayoutMetrics'), LAYOUT_METRICS_MS);
+    const measuring = session.send('Runtime.evaluate', { expression: '[innerWidth, innerHeight]', returnByValue: true });
+    const read = this.part === undefined ? await measuring : await answerWithin(measuring, VIEWPORT_MS);
     if (this.stopped) return;
-    const view = metrics?.cssVisualViewport;
-    const part = view === undefined ? this.part : this.fit({ width: Math.max(2, Math.floor(view.clientWidth / 2) * 2), height: Math.max(2, Math.floor(view.clientHeight / 2) * 2) });
+    const [width, height] = Array.isArray(read?.result.value) ? read.result.value.map(Number) : [];
+    const part = width === undefined || height === undefined ? this.part : this.fit({ width: Math.max(2, Math.floor(width / 2) * 2), height: Math.max(2, Math.floor(height / 2) * 2) });
     if (part === undefined) return;
     const { encoder } = part;
     const off = session.on('Page.screencastFrame', (frame) => {

@@ -10,7 +10,7 @@ interface Held {
 }
 
 function pageReply(method: string): object {
-  if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: 100, clientHeight: 100 } };
+  if (method === 'Runtime.evaluate') return { result: { value: [100, 100] } };
   if (method === 'Page.captureScreenshot') return { data: 'AAAA' };
   return {};
 }
@@ -101,7 +101,7 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     writeFileSync(encoder, '#!/bin/sh\ncat > /dev/null\n', { mode: 0o755 });
     const one = new FakePage();
     const busy = new FakePage();
-    busy.hold('Page.getLayoutMetrics');
+    busy.hold('Runtime.evaluate');
     const recorder = new Recorder(encoder, directory, 'video.webm');
     try {
       recorder.follow(one.asTarget());

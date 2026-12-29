@@ -114,6 +114,23 @@ app.whenReady().then(async () => {
     expect(sizes).toEqual([[200, 120], [400, 300]]);
   });
 
+  it('keeps one video when the next window is as large but the first one has a scrollbar', async () => {
+    const scrolling = JSON.stringify(dataUrl('<title>Long</title><style>::-webkit-scrollbar { width: 16px }</style><body style="margin:0;height:3000px">'));
+    await using context = await launchApp(`app.whenReady().then(async () => {
+  await new BrowserWindow({ show: ${SHOWN}, width: 400, height: 300, useContentSize: true }).loadURL(${scrolling});
+  await new BrowserWindow({ show: ${SHOWN}, width: 400, height: 300, useContentSize: true }).loadURL(${page('Plain', 'rgb(0,0,255)')});
+});`);
+    await context.app.open();
+    const plain = await context.waitForScreen({ title: 'Plain' });
+
+    await context.screen.startRecording();
+    await record(400);
+    await plain.activate();
+    await record(400);
+
+    expect(await context.screen.stopRecording()).toHaveLength(1);
+  });
+
   it(SHOWN ? 'records a window the app showed and then hid' : 'records a window the app never showed', async () => {
     const blinking = '<body style="margin:0;background:rgb(255,0,0)"><script>let blue = false; setInterval(() => { blue = !blue; document.body.style.background = blue ? "rgb(0,0,255)" : "rgb(255,0,0)"; }, 100)</script>';
     await using context = await launchApp(`app.whenReady().then(async () => {
