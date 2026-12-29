@@ -900,12 +900,13 @@ remove();
 
 - Register in `beforeEach` to cover each test. Use the same
   [screen object](/reference/context#which-screen-a-call-goes-to) for the
-  trigger and the actions it protects. A popup needs its own handler.
+  trigger and the actions it protects. Each object returned by
+  `context.screens()` needs its own handler, even for the same window.
 - e2e checks the trigger before a locator action, while waiting for its target,
   during `locator.waitFor()` and locator assertions, and before each capture
   in a screenshot assertion. Each trigger adds a lookup on every poll, even
   when nothing matches. Read calls like `isVisible()` and `textContent()`
-  do not run handlers.
+  and agent actions do not run handlers.
 - Once an action starts, a handler cannot interrupt it. A banner can still
   block a tap while the browser waits for the button to stop moving or become
   uncovered. If the button starts disabled, use
@@ -917,6 +918,9 @@ remove();
   returned, that step waits for the overlay to close without tapping again.
 - Await every action inside the handler. Once it returns, e2e rejects new
   actions from it. If it throws, the steps waiting for it fail with that error.
+  If a banner can close on its own, check `await button.isVisible()` inside
+  the handler before tapping. A tap can still fail if the button disappears
+  after the check.
 - Handlers run one at a time. After an overlay closes, e2e checks again from
   the first registered handler. Actions inside a handler do not trigger other
   handlers. Call `remove()` before tapping the trigger yourself. Removing a
@@ -925,6 +929,7 @@ remove();
 | Throws | When |
 | --- | --- |
 | `INVALID_LOCATOR` | The trigger isn't a locator from this screen. |
+| `INVALID_ARGUMENT` | The handler isn't a function. |
 | `LOCATOR_AMBIGUOUS` | The trigger matches more than one element. |
 | `ACTION_FAILED` | The handler times out or the overlay stays visible. |
 

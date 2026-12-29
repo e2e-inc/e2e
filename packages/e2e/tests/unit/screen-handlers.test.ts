@@ -82,11 +82,13 @@ describe('screen.addHandler', () => {
     expect(taps).toEqual(['consent', 'offer', 'submit']);
   });
 
-  it.each(['tap', 'waitFor', 'expect', 'missing frame'] as const)('handles an overlay that appears during a %s retry', async (operation) => {
+  it.each(['tap', 'waitFor', 'expect', 'missing frame', 'drag target', 'positioned tap'] as const)('handles an overlay that appears during a %s retry', async (operation) => {
+    const item: SemanticNode = { ref: { id: 'item', revision: '' }, role: 'button', name: 'Item' };
+    const target = { ...submit, rect: { x: 10, y: 10, width: 40, height: 20 } };
     let nodes: SemanticNode[] = [];
     const { screen } = await screenOver({
       locate: (expression) => {
-        const matches = resolveExpression(expression, nodes);
+        const matches = resolveExpression(expression, [item, ...nodes]);
         if (resolveExpression(expression, [submit]).length > 0) {
           if (nodes.length === 0) nodes = [consent];
           if (operation === 'missing frame' && nodes.includes(consent)) {
@@ -95,16 +97,24 @@ describe('screen.addHandler', () => {
         }
         return matches;
       },
-      observe: () => snapshot(nodes),
-      perform: (ref) => { nodes = ref.id === 'consent' ? [submit] : []; },
+      observe: () => snapshot([item, ...nodes]),
+      actions: ['tap', 'dragTo'],
+      perform: (ref) => { nodes = ref.id === 'consent' ? [target] : []; },
+      performAt: () => { nodes = []; },
       timeoutMs: 1_000,
     });
     screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
     const order = screen.getByRole('button', 'Submit');
-    const action = operation === 'missing frame' ? 'tap' : operation;
-    const ready = action === 'expect' ? expectFixture(order).toBeVisible() : order[action]();
-    await expect(ready).resolves.toBeUndefined();
-    expect(await order.isVisible()).toBe(action !== 'tap');
+    const run = {
+      tap: () => order.tap(),
+      waitFor: () => order.waitFor(),
+      expect: () => expectFixture(order).toBeVisible(),
+      'missing frame': () => order.tap(),
+      'drag target': () => screen.getByRole('button', 'Item').dragTo(order),
+      'positioned tap': () => order.tap({ position: { x: 1, y: 1 } }),
+    };
+    await expect(run[operation]()).resolves.toBeUndefined();
+    expect(await order.isVisible()).toBe(operation === 'waitFor' || operation === 'expect');
   });
 
   it('keeps waiting for a closing overlay without dismissing it twice when the first caller times out', async () => {
@@ -222,6 +232,23 @@ describe('screen.addHandler', () => {
     remove();
     await accept.tap();
     expect(taps).toEqual(['consent']);
+  });
+
+  it('names the unfinished callback when it closes the overlay but never returns', async () => {
+    const { screen, accept, order, taps } = await checkout();
+    const pending = gate();
+    screen.addHandler(accept, async (button) => {
+      await button.tap();
+      await pending.promise;
+    });
+    try {
+      await expect(order.tap({ timeout: 250 })).rejects.toMatchObject({
+        code: 'ACTION_FAILED', message: expect.stringMatching(/callback.*Accept/),
+      });
+      expect(taps).toEqual(['consent']);
+    } finally {
+      pending.open();
+    }
   });
 
   it('waits for the overlay to hide within the triggering action timeout and never clicks through it', async () => {

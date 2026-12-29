@@ -14,21 +14,25 @@ interface Interrupted {
 }
 
 class HandlerTimeout extends TestError {
-  constructor(handler?: Handler) {
-    super('ACTION_FAILED', handler ? `screen.addHandler timed out waiting for ${handler.label} to be hidden` : 'Timed out waiting for a screen handler');
+  constructor(waitingFor: string) {
+    super('ACTION_FAILED', `screen.addHandler timed out waiting for ${waitingFor}`);
+  }
+
+  static hidden(handler: Handler): HandlerTimeout {
+    return new HandlerTimeout(`${handler.label} to be hidden`);
   }
 }
 
 async function invoke(handler: Handler, reads: ReadWindow, signal: AbortSignal): Promise<void> {
   const { deadline } = reads;
-  if (deadline.expired()) throw new HandlerTimeout(handler);
+  if (deadline.expired()) throw HandlerTimeout.hidden(handler);
   const callback = new AbortController();
   const scope = AbortSignal.any([signal, callback.signal]);
   try {
     await withTimeout(
       withAbort(() => runOverlayHandler(scope, async () => handler.run()), scope, cancelledError),
       deadline.remaining(),
-      () => new HandlerTimeout(handler),
+      () => new HandlerTimeout(`the callback for ${handler.label} to finish`),
     );
   } finally {
     callback.abort();
@@ -42,7 +46,7 @@ function waitForHidden(handler: Handler, reads: ReadWindow, signal: AbortSignal)
     reads,
     negated: true,
     evaluate: (window) => handler.visible(window, signal),
-    onTimeout: () => new HandlerTimeout(handler),
+    onTimeout: () => HandlerTimeout.hidden(handler),
   });
 }
 
@@ -73,7 +77,7 @@ export class ScreenHandlers {
       const pending = check.dismissal;
       if (pending !== undefined) {
         const interrupted = await withScopedBudget(reads.deadline.remaining(), signal,
-          () => new HandlerTimeout(),
+          () => new HandlerTimeout('another screen handler'),
           (scope) => withAbort(pending, scope, cancelledError),
         );
         closing = interrupted?.closing;
@@ -107,7 +111,7 @@ export class ScreenHandlers {
     } catch (error) {
       if (!closing && error instanceof Error) this.failures.add(error);
       const timedOut = reads.deadline.expired() && isOperationTimeout(error);
-      if (closing && timedOut) return { error: new HandlerTimeout(handler), closing: handler };
+      if (closing && timedOut) return { error: HandlerTimeout.hidden(handler), closing: handler };
       if (error instanceof Error && (signal.aborted || error instanceof HandlerTimeout || timedOut)) {
         return { error, closing: closing ? handler : undefined };
       }
