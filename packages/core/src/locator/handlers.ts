@@ -1,5 +1,5 @@
 import { TestError } from '../internal/errors.ts';
-import { cancelledError, type Deadline, pollReads, ReadWindow, withAbort, withScopedBudget } from '../internal/time.ts';
+import { cancelledError, isOperationTimeout, pollReads, type ReadWindow, withAbort, withScopedBudget, withTimeout } from '../internal/time.ts';
 import { inOverlayHandler, runOverlayHandler } from '../run/operation-scope.ts';
 
 interface Handler {
@@ -8,9 +8,47 @@ interface Handler {
   run(): void | Promise<void>;
 }
 
+interface Interrupted {
+  readonly error: Error;
+  readonly closing: Handler | undefined;
+}
+
+class HandlerTimeout extends TestError {
+  constructor(handler: Handler) {
+    super('ACTION_FAILED', `screen.addHandler timed out waiting for ${handler.label} to be hidden`);
+  }
+}
+
+async function invoke(handler: Handler, reads: ReadWindow, signal: AbortSignal): Promise<void> {
+  const { deadline } = reads;
+  if (deadline.expired()) throw new HandlerTimeout(handler);
+  const callback = new AbortController();
+  const scope = AbortSignal.any([signal, callback.signal]);
+  try {
+    await withTimeout(
+      withAbort(() => runOverlayHandler(scope, async () => handler.run()), scope, cancelledError),
+      deadline.remaining(),
+      () => new HandlerTimeout(handler),
+    );
+  } finally {
+    callback.abort();
+  }
+}
+
+function waitForHidden(handler: Handler, reads: ReadWindow, signal: AbortSignal): Promise<void> {
+  return pollReads({
+    deadline: reads.deadline,
+    signal,
+    reads,
+    negated: true,
+    evaluate: (window) => handler.visible(window, signal),
+    onTimeout: () => new HandlerTimeout(handler),
+  });
+}
+
 export class ScreenHandlers {
   private readonly handlers = new Set<Handler>();
-  private pending: Promise<void> | undefined;
+  private pending: Promise<Interrupted | undefined> | undefined;
 
   get empty(): boolean {
     return this.handlers.size === 0 && this.pending === undefined;
@@ -21,40 +59,48 @@ export class ScreenHandlers {
     return () => { this.handlers.delete(handler); };
   }
 
-  async check(deadline: Deadline, signal: AbortSignal): Promise<void> {
+  async check(reads: ReadWindow, signal: AbortSignal): Promise<void> {
+    const { deadline } = reads;
     if (inOverlayHandler() || deadline.expired()) return;
-    const pending = this.pending;
-    if (pending) {
-      return withScopedBudget(deadline.remaining(), signal,
-        () => new TestError('ACTION_FAILED', 'Timed out waiting for a screen handler'),
+    let interrupted: Interrupted | undefined;
+    while (this.pending) {
+      const pending = this.pending;
+      const timeout = () => new TestError('ACTION_FAILED', 'Timed out waiting for a screen handler');
+      interrupted = await withScopedBudget(deadline.remaining(), signal, timeout,
         (scope) => withAbort(pending, scope, cancelledError),
       );
+      if (!interrupted) return;
+      if (deadline.expired()) throw timeout();
     }
-    this.pending = this.dismiss(deadline, signal);
+    this.pending = this.dismiss(reads, signal, interrupted?.closing);
     try {
-      await this.pending;
+      const result = await this.pending;
+      if (result) throw result.error;
     } finally {
       this.pending = undefined;
     }
   }
 
-  private async dismiss(deadline: Deadline, signal: AbortSignal): Promise<void> {
-    for (const handler of this.handlers) {
-      const reads = new ReadWindow(deadline);
-      if (!(await handler.visible(reads, signal)) || !this.handlers.has(handler)) continue;
-      const timeout = () => new TestError('ACTION_FAILED', `screen.addHandler timed out waiting for ${handler.label} to be hidden`);
-      if (deadline.expired()) throw timeout();
-      await withScopedBudget(deadline.remaining(), signal, timeout, (scope) =>
-        withAbort(() => runOverlayHandler(scope, async () => handler.run()), scope, cancelledError),
-      );
-      await pollReads({
-        deadline,
-        signal,
-        reads,
-        negated: true,
-        evaluate: (window) => handler.visible(window, signal),
-        onTimeout: timeout,
-      });
+  private async dismiss(reads: ReadWindow, signal: AbortSignal, closing: Handler | undefined): Promise<Interrupted | undefined> {
+    try {
+      if (closing) {
+        await waitForHidden(closing, reads, signal);
+        closing = undefined;
+      }
+      for (const handler of this.handlers) {
+        if (!(await handler.visible(reads, signal)) || !this.handlers.has(handler)) continue;
+        await invoke(handler, reads, signal);
+        closing = handler;
+        await waitForHidden(handler, reads, signal);
+        closing = undefined;
+      }
+      return undefined;
+    } catch (error) {
+      const lookupTimedOut = reads.deadline.expired() && isOperationTimeout(error);
+      if (error instanceof Error && (signal.aborted || error instanceof HandlerTimeout || lookupTimedOut)) {
+        return { error, closing };
+      }
+      throw error;
     }
   }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EngineError, resolveExpression, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
+import { sleep, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { expect as expectFixture } from '../../src/expect/index.ts';
 import { useFakeTime } from '../helpers/fake-time.ts';
 import { gate } from '../helpers/gate.ts';
@@ -67,7 +68,7 @@ describe('screen.addHandler', () => {
     expect(await order.isVisible()).toBe(action !== 'tap');
   });
 
-  it('ignores hidden triggers and waits for a dismissed overlay to disappear before continuing', async () => {
+  it('keeps waiting for a closing overlay without dismissing it twice when the first caller times out', async () => {
     let visible = true;
     const nodes = () => [submit, { ...consent, states: { hidden: !visible } }];
     const { screen } = await screenOver({
@@ -77,11 +78,16 @@ describe('screen.addHandler', () => {
       timeoutMs: 1_000,
     });
     let handled = 0;
+    const entered = gate();
     screen.addHandler(screen.getByRole('button', 'Accept'), () => {
       handled++;
-      setTimeout(() => { visible = false; }, 50);
+      entered.open();
+      setTimeout(() => { visible = false; }, 200);
     });
-    await screen.getByRole('button', 'Submit').tap();
+    const order = screen.getByRole('button', 'Submit');
+    const short = expectFixture(order).toBeVisible({ timeout: 100 });
+    await Promise.race([entered.promise, short]);
+    await Promise.all([expect(short).rejects.toMatchObject({ code: 'ACTION_FAILED' }), order.tap()]);
     await expectFixture(screen.getByRole('button', 'Accept')).toBeHidden();
     expect(handled).toBe(1);
   });
@@ -119,11 +125,16 @@ describe('screen.addHandler', () => {
     expect(taps).toEqual(['consent']);
   });
 
-  it('propagates a handler failure without dispatching the blocked action and lets later calls recover', async () => {
+  it('propagates a handler failure to both callers without repeating it or dispatching the blocked action', async () => {
     const { screen, accept, order, taps } = await checkout();
     const failure = new Error('Consent refused');
-    const remove = screen.addHandler(accept, () => { throw failure; });
-    await expect(order.tap()).rejects.toBe(failure);
+    let calls = 0;
+    const remove = screen.addHandler(accept, () => { calls++; throw failure; });
+    await Promise.all([
+      expect(order.tap()).rejects.toBe(failure),
+      expect(expectFixture(order).toBeVisible()).rejects.toBe(failure),
+    ]);
+    expect(calls).toBe(1);
     remove();
     await accept.tap();
     expect(taps).toEqual(['consent']);
@@ -140,17 +151,65 @@ describe('screen.addHandler', () => {
     expect(taps).toEqual([]);
   });
 
-  it('bounds a pending handler by the assertion timeout and refuses its late input', async () => {
+  it.each(['assertion timeout', 'poll cancellation'] as const)('lets a waiting action continue after %s and refuses late input', async (interruption) => {
     const { screen, accept, order, taps } = await checkout();
+    const entered = gate();
     const resume = gate();
     let late: Promise<void> | undefined;
     screen.addHandler(accept, () => {
+      if (late) return accept.tap();
+      entered.open();
       late = resume.promise.then(() => accept.tap());
       return late;
     });
-    await expect(expectFixture(order).toBeVisible({ timeout: 100 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    const cancelled = interruption === 'poll cancellation';
+    const short = cancelled
+      ? expectFixture(() => expectFixture(order).toBeVisible()).toPass({ timeout: 100 })
+      : expectFixture(order).toBeVisible({ timeout: 100 });
+    await Promise.race([entered.promise, short]);
+    try {
+      await Promise.all([
+        expect(short).rejects.toMatchObject({ code: cancelled ? 'ASSERTION_FAILED' : 'ACTION_FAILED' }),
+        order.tap({ timeout: 1_000 }),
+      ]);
+    } finally {
+      resume.open();
+    }
+    await expect(late).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(taps).toEqual(['consent', 'submit']);
+  });
+
+  it('refuses input left behind by a handler after it returns', async () => {
+    const { screen, accept, order, taps } = await checkout();
+    const resume = gate();
+    let late: Promise<void> | undefined;
+    screen.addHandler(accept, async (button) => {
+      await button.tap();
+      late = resume.promise.then(() => order.tap());
+    });
+    await expectFixture(accept).toBeHidden();
     resume.open();
     await expect(late).rejects.toMatchObject({ code: 'CANCELLED' });
-    expect(taps).toEqual([]);
+    expect(taps).toEqual(['consent']);
+  });
+
+  it('reports the missing target when a slow trigger lookup straddles the action deadline', async () => {
+    const { screen } = await screenOver({
+      locate: (expression, operation) => {
+        if (!resolveExpression(expression, [consent]).length) return [];
+        return withTimeout(
+          sleep(300).then(() => []),
+          operation.timeoutMs,
+          () => new EngineError('OPERATION_TIMEOUT', 'trigger lookup timed out', { retryable: false }),
+        );
+      },
+      observe: () => snapshot([]),
+      perform: () => { throw new Error('No button to tap'); },
+      timeoutMs: 1_000,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
+    await expect(screen.getByRole('button', 'Submit').tap()).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND', message: expect.stringContaining('Submit'),
+    });
   });
 });

@@ -902,15 +902,19 @@ remove();
   [screen object](/reference/context#which-screen-a-call-goes-to) for the
   trigger and the actions it protects. A popup needs its own handler.
 - e2e checks the trigger before a locator action and while polling for its
-  target, a `locator.waitFor()` state or a locator assertion. It doesn't
-  watch in the background. A read like `isVisible()` leaves the overlay alone.
+  target, a `locator.waitFor()` state or a locator assertion. Each registered
+  trigger adds a lookup per poll, even when it's absent. There's no background
+  watcher. A read like `isVisible()` leaves the overlay alone.
 - Once the engine starts an action, the handler can't interrupt it. If a
   banner can appear while a button is disabled, match the enabled button
   with `screen.getByRole('button', { name: 'Order', disabled: false })`.
   That keeps e2e checking for the banner until the button is enabled.
 - When the trigger is visible, e2e calls the handler with that locator and
   waits for it to disappear or become hidden. Both use the calling step's
-  timeout. If the handler throws, the step fails with that error.
+  timeout. A concurrent step keeps its own timeout. If the handler has
+  returned, that step waits for the overlay to close without tapping again.
+- Await every action inside the handler. Once it returns, e2e rejects new
+  actions from it. If it throws, the steps waiting for it fail with that error.
 - Handlers run one at a time in registration order. Actions inside a handler
   don't trigger other handlers. Call the returned function to stop checking
   that trigger. A dismissal already in progress still has to finish.

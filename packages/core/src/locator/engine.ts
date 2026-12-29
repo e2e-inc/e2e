@@ -94,8 +94,11 @@ interface Resolved {
 }
 
 class OverlayReads extends ReadWindow {
+  readonly triggers: ReadWindow;
+
   constructor(deadline: Deadline, cap: Deadline, readonly handlers: ScreenHandlers) {
     super(deadline, cap);
+    this.triggers = new ReadWindow(deadline, cap);
   }
 }
 
@@ -269,7 +272,7 @@ export class LocatorEngine {
     let retried: unknown;
     const startedMs = Date.now();
     for (;;) {
-      if (reads instanceof OverlayReads) await reads.handlers.check(reads.deadline, signal);
+      if (reads instanceof OverlayReads) await reads.handlers.check(reads.triggers, signal);
       try {
         return await reads.read((timeoutMs) => {
           const operation = { ...this.readOperation(timeoutMs), signal };
