@@ -80,17 +80,17 @@ describe('reading a window that closes', () => {
   it('fails with no open window instead of matching nothing, so a negated assertion cannot pass', async () => {
     await windowless(async (surface) => {
       for (const screen of [FIRST_SCREEN, undefined]) {
-        const located = expect(surface.locate(BUTTON, call(5_000, undefined, screen))).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'the app has no open window' });
-        await vi.advanceTimersByTimeAsync(5_000);
+        const located = expect(surface.locate(BUTTON, call(30_000, undefined, screen))).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'the app has no open window' });
+        await vi.advanceTimersByTimeAsync(2_000);
         await located;
       }
     });
   });
 
-  it('waits for the window the app opens late, within the call\'s timeout', async () => {
+  it('waits for the window the app opens next, as a window swap does', async () => {
     await windowless(async (surface) => {
       const located = surface.locate(BUTTON, call(10_000, undefined, FIRST_SCREEN));
-      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(1_000);
       readableWindow(surface, []);
       await vi.advanceTimersByTimeAsync(100);
 
