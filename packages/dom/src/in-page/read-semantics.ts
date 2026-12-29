@@ -1592,7 +1592,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let out = walk.accessible ? beforeContentOf(el) : '';
     for (const child of contentChildrenOf(el, walk)) {
       if (child.nodeType === 3) {
-        if (walk.hiddenAllowed || !foldsChild(el, child)) out += child.nodeValue ?? '';
+        if (!walk.hiddenAllowed && foldsChild(el, child)) continue;
+        const data = child.nodeValue ?? '';
+        const style = styleOf(el);
+        const masked = style !== undefined && TEXT_SECURITY_MASKS.has(style.getPropertyValue('-webkit-text-security')) && !isUnrendered(el) && (data.trim() !== '' || drawsBox(child as Text));
+        out += masked ? securedText(casedText(data, style.textTransform, el, out), style) : data;
         continue;
       }
       if (!(child instanceof Element) || (!walk.hiddenAllowed && (child instanceof SVGTitleElement || child instanceof SVGDescElement))) continue;

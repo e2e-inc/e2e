@@ -4,4 +4,4 @@
 "@e2e-dev/electron": patch
 ---
 
-Fix the `text=` of `screen.tree()` lines showing the characters that `-webkit-text-security` masks on screen. It now reads the mask characters, as `textContent()` and `toHaveText` do.
+Fix `screen.tree()` showing the characters that `-webkit-text-security` masks on screen. Text and names now read mask characters in their place, as Chromium's accessibility tree does, so `getByRole(..., { name })` matches masked content by its masks (for example `'••••'`), not by its hidden characters.
