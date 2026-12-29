@@ -2177,9 +2177,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const refuseFill = (binding: NodeBinding): EngineError =>
       unsupported(`agent-device can only ${action.kind} editable fields; node ${binding.id} is ${binding.node.role ?? 'unknown'}`);
     if (filling && !entry.takesText) throw refuseFill(entry);
-    if (action.kind === 'fill' && entry.oneLine && /[\r\n]/.test(action.value)) {
-      throw unsupported(`agent-device cannot fill a line break into single-line field node ${entry.id}: the device would press Return, which moves focus or submits the form. Remove the line break, and press Enter on the field to submit.`);
-    }
     if (action.kind === 'multiTap' && action.count > MAX_TAP_COUNT) {
       throw unsupported(`agent-device presses at most ${MAX_TAP_COUNT} times in a row; got a count of ${action.count}`);
     }
@@ -2242,6 +2239,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'fill':
         case 'clear': {
           const text = action.kind === 'fill' ? action.value : '';
+          if (target.oneLine && /[\r\n]/.test(text)) {
+            throw unsupported(`agent-device cannot fill a line break into single-line field node ${target.id}: the device would press Return, which moves focus or submits the form. Remove the line break, and press Enter on the field to submit.`);
+          }
           const provider = this.device?.client?.leaseProvider;
           const paced = this.options.platform === 'ios' && (provider === undefined || !PROVIDER_TEXT_BACKENDS.has(provider))
             && action.kind === 'fill' && !action.sensitive && !target.node.states?.secure && /^\d{2,}$/.test(text);
