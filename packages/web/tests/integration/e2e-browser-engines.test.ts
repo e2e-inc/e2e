@@ -417,7 +417,10 @@ describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that naviga
         return void gate.end();
       }
       response.end(`<button>Go</button><script>
-        fetch('/gate').catch(() => {}).then(() => { location.href = ${JSON.stringify(own)}; fetch('/tried').catch(() => {}); });
+        fetch('/gate').catch(() => {}).then(() => {
+          location.href = ${JSON.stringify(own)};
+          return navigator.locks.request('navigation reached the browser', () => {});
+        }).then(() => fetch('/tried')).catch(() => {});
       </script>`);
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
