@@ -6,6 +6,7 @@ import { TestError } from '@e2e-dev/core/engine';
 import type { RequestTracker } from '../../src/request-tracker.ts';
 import {
   call,
+  chromiumOf,
   drive,
   openHandle,
   startWorker,
@@ -78,7 +79,7 @@ function startTestServer(hits: Map<string, number>): Promise<{ server: Server; u
       return;
     }
     if (pathname === '/api/started') {
-      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.writeHead(200, { 'content-type': 'text/plain', 'x-started': '1' });
       response.write('ab');
       held.push(response);
       return;
@@ -550,8 +551,9 @@ describe('context.trackRequests and route times', () => {
   it('settles a beacon whose response started before a navigation', async () => {
     await browser.shown.navigate('/');
     const tracker = await browser.trackRequests('**/api/started');
+    const started = chromiumOf(surface).target(undefined).page.session.once('Network.responseReceivedExtraInfo', ({ headers }) => headers['x-started'] === '1');
     await browser.shown.evaluate(() => navigator.sendBeacon('/api/started', 'x'));
-    await expect.poll(() => hits.get('/api/started')).toBe(1);
+    await started;
 
     await browser.shown.navigate('/other');
     await expect.poll(() => tracker.requests().map(({ state, response }) => ({ state, status: response?.status }))).toEqual([
