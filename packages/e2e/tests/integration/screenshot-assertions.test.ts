@@ -1025,12 +1025,12 @@ test('${title}', async ({ screen }) => {
   );
 
   it(
-    'gives tests whose titles differ only in symbols unnamed screenshots of their own',
+    'gives tests whose titles differ only in symbols unnamed screenshots of their own, and keeps the names that did not collide',
     async () => {
       const { fake } = screenEngine(() => screenPng(WHITE, BLUE));
       const test = `import { test, expect } from 'e2e';
 
-for (const title of ['theme C', 'theme C++', 'theme D']) {
+for (const title of ['theme C', 'theme C++', 'theme D', 'checkout '.repeat(13) + 'C++', 'checkout '.repeat(13) + 'C#']) {
   test(title, async ({ screen }) => {
     await screen.navigate('/');
     await expect(screen).toHaveScreenshot({ timeout: 1000 });
@@ -1049,6 +1049,8 @@ test.describe('theme', () => {
         const files = readdirSync(path.join(project.dir, 'tests', 'symbols.e2e.ts-snapshots'));
         expect(files.filter((file) => /^theme-c-[0-9a-f]{8}-1-fake-/u.test(file))).toHaveLength(3);
         expect(files).toContain(`theme-d-1${SUFFIX}.png`);
+        expect(files).toContain(`${'checkout-'.repeat(11)}c-23f101c4-1${SUFFIX}.png`);
+        expect(files).toContain(`${'checkout-'.repeat(11)}c-c92879d6-1${SUFFIX}.png`);
       } finally {
         project.cleanup();
       }

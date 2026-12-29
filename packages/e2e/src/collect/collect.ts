@@ -23,7 +23,7 @@ import {
 import { parallelPlacements, type ParallelPlacement } from './parallel.ts';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
 import type { TestIdentity } from '../run/records.ts';
-import { screenshotTitle } from '../run/screenshots.ts';
+import { unnamedScreenshotTitle } from '../run/screenshots.ts';
 import type { TestOptions } from '../types/test.ts';
 
 export interface CollectedTest extends RegisteredTest, TestIdentity {
@@ -315,7 +315,7 @@ function toCollectedTests(
       selected &&
       (lines === undefined || (declaredIn(absolutePath, registered.source) && lines.includes(registered.source!.line))),
   );
-  const screenshotTitles = registration.tests.map((registered) => screenshotTitle(registered.titlePath));
+  const screenshotTitles = registration.tests.map((registered) => unnamedScreenshotTitle(registered.titlePath, false));
   const titlePaths = new Map<string, Set<string>>();
   for (const [index, registered] of registration.tests.entries()) {
     const title = screenshotTitles[index]!;
