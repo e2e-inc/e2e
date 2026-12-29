@@ -1054,6 +1054,9 @@ overrides it for one run.
   written. The previous run's `report.json`,
   `ai-trace.json`, and `results/` stay as they were, so `--last-failed` still
   reads the last run that executed.
+- One run at a time uses an output directory. A second `e2e run` or
+  `e2e explore` into it fails with `RUNNER_BUSY` and writes nothing there. Pass
+  `--output <dir>` to run both at once.
 - An `e2e mcp` session writes its attempt's artifacts under `results/mcp/` and
   never clears it.
 - The replay cache stays in [`cache.dir`](#dir) whatever `output` says.
