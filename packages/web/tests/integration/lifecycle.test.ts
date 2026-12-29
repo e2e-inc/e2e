@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode, VideoFile, VideoSegment } from '@e2e-dev/core/engine';
 import { web, type WebEngine } from '../../src/index.ts';
 import { selectorNode } from '../helpers/locators.ts';
@@ -902,22 +902,21 @@ describe('web engine lifecycle', () => {
     let stderr = '';
     child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
     const exited = new Promise<number | null>((resolve) => child.once('close', resolve));
-    try {
-      await new Promise<void>((resolve, reject) => {
-        child.stdout.on('data', (chunk: Buffer) => {
-          stdout += chunk.toString();
-          if (stdout.includes('recording\n')) resolve();
-        });
-        void exited.then(() => reject(new Error(`the recorder exited before it recorded: ${stderr}`)));
+    onTestFinished(() => {
+      if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid!, 'SIGKILL');
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString();
+        if (stdout.includes('recording\n')) resolve();
       });
-      process.kill(-child.pid!, 'SIGINT');
-      expect(await exited, stderr).toBe(0);
-      const sizes: unknown = JSON.parse(stdout.slice(stdout.indexOf('recording\n') + 'recording\n'.length));
-      expect(sizes, stderr).toEqual([expect.any(Number)]);
-      expect((sizes as number[])[0]).toBeGreaterThan(0);
-    } finally {
-      if (child.exitCode === null) process.kill(-child.pid!, 'SIGKILL');
-    }
+      void exited.then(() => reject(new Error(`the recorder exited before it recorded: ${stderr}`)));
+    });
+    process.kill(-child.pid!, 'SIGINT');
+    expect(await exited, stderr).toBe(0);
+    const sizes: unknown = JSON.parse(stdout.slice(stdout.indexOf('recording\n') + 'recording\n'.length));
+    expect(sizes, stderr).toEqual([expect.any(Number)]);
+    expect((sizes as number[])[0]).toBeGreaterThan(0);
   }, 90_000);
 
   it('stops waiting on a handle dispose once its budget is aborted, and recovers on the next handle', async () => {
