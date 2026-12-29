@@ -1,7 +1,6 @@
 import { waitDeadline } from '@e2e-dev/core/engine';
 import type { RawObservedNode } from '@e2e-dev/dom';
-import { describe, expect, it } from 'vitest';
-import { Budget } from '../../src/budget.ts';
+import { describe, expect, it, vi } from 'vitest';
 import type { PageRead } from '../../src/devtools.ts';
 import { PageTarget } from '../../src/page.ts';
 import { screenId, type Windows } from '../../src/windows.ts';
@@ -92,7 +91,9 @@ describe('observing a window that navigates', () => {
     rect: null, origin: null, parent: -1,
   };
 
-  function navigatingWindow(surface: ReturnType<typeof testSurface>, navigations: number) {
+  function navigatingWindow(navigations: number) {
+    const surface = testSurface();
+    vi.spyOn(surface['app'], 'running', 'get').mockReturnValue(true);
     const windows = surface['windowList'];
     let reads = 0;
     const window = openWindow(windows, '1', (method) => {
@@ -103,23 +104,20 @@ describe('observing a window that navigates', () => {
       const read: PageRead = { nodes: [ROOT], ids: ['n1'], truncated: false, title: `document ${reads}`, viewport: { width: 800, height: 600 }, selected: {}, invalid: {} };
       return { result: { value: JSON.stringify(read) } };
     });
-    return window;
+    return surface;
   }
 
   it('reads the document the window loaded when a navigation lands during the read', async () => {
-    const surface = testSurface();
-    const window = navigatingWindow(surface, 2);
+    const surface = navigatingWindow(2);
 
-    const read = await surface['readThroughNavigation'](undefined, new Budget(call(5_000), 'observe'));
+    const snapshot = await surface.observe({}, call(5_000));
 
-    expect(read?.root.name).toBe('document 3');
-    expect(read?.generation).toBe(window.page.generation);
+    expect(snapshot.root.name).toBe('document 3');
   });
 
   it('fails stale once the call runs out of time while the window keeps navigating', async () => {
-    const surface = testSurface();
-    navigatingWindow(surface, Number.POSITIVE_INFINITY);
+    const surface = navigatingWindow(Number.POSITIVE_INFINITY);
 
-    await expect(surface['readThroughNavigation'](undefined, new Budget(call(200), 'observe'))).rejects.toMatchObject({ code: 'NODE_STALE' });
+    await expect(surface.observe({}, call(200))).rejects.toMatchObject({ code: 'NODE_STALE' });
   });
 });
