@@ -59,30 +59,27 @@ test.describe('animation loops', () => {
 
   test('a tap on a button that a transform glides along its track presses it once and never the track', async ({ context, screen }) => {
     const missed = 'the tap went to where the button was when it was read, landed on the track the button had left, and reported done';
-    knownGap(context, { iosDevice: missed });
     flakyGap(context, { androidEmulator: `${missed}; passed 1 of 5 runs on the CI emulator and 8 of 9 on the lab one` });
     await screen.getByTestId('tab-glider').tap();
     const button = screen.getByTestId('glide-transform');
     await expectMoving(button);
     await button.tap();
+    knownGap(context, { iosDevice: missed });
     await expectStatus(screen, { 'transform-presses': 1, 'layout-presses': 0, 'track-presses': 0, 'backdrop-presses': 0 });
   });
 
   test('a tap on a button that layout glides along its track presses it once and never the track', async ({ context, screen }) => {
     const missed = 'the tap went to where the button was when it was read, landed on the track the button had left, and reported done';
-    knownGap(context, { iosDevice: missed });
     flakyGap(context, { androidEmulator: `${missed}; passed 17 of 18 runs` });
     await screen.getByTestId('tab-glider').tap();
     const button = screen.getByTestId('glide-layout');
     await expectMoving(button);
     await button.tap();
+    knownGap(context, { iosDevice: missed });
     await expectStatus(screen, { 'layout-presses': 1, 'transform-presses': 0, 'track-presses': 0, 'backdrop-presses': 0 });
   });
 
   test('three taps in a row on a gliding button count 3 and never touch the track', async ({ context, screen }) => {
-    knownGap(context, {
-      iosDevice: 'two of the three taps went to where the button was when it was read, landed on the track, and reported done',
-    });
     flakyGap(context, {
       androidEmulator: 'on a slow emulator a tap went to where the button was when it was read and missed it; passed 0 of 4 runs on the CI emulator and 3 of 3 on the lab one',
     });
@@ -90,6 +87,9 @@ test.describe('animation loops', () => {
     const button = screen.getByTestId('glide-transform');
     await expectMoving(button);
     for (let tap = 0; tap < 3; tap += 1) await button.tap();
+    knownGap(context, {
+      iosDevice: 'two of the three taps went to where the button was when it was read, landed on the track, and reported done',
+    });
     await expectStatus(screen, { 'transform-presses': 3, 'layout-presses': 0, 'track-presses': 0, 'backdrop-presses': 0 });
   });
 
