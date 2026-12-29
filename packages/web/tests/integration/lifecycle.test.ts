@@ -1,6 +1,9 @@
-import { existsSync, statSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode, VideoFile, VideoSegment } from '@e2e-dev/core/engine';
 import { web, type WebEngine } from '../../src/index.ts';
 import { selectorNode } from '../helpers/locators.ts';
@@ -857,6 +860,65 @@ describe('web engine lifecycle', () => {
     await expect(open.close()).resolves.toBeUndefined();
   });
 
+  it('removes the temporary files of a worker whose process dies before it disposes', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'e2e-web-crash-'));
+    const entry = pathToFileURL(path.resolve(import.meta.dirname, '../../dist/index.js')).href;
+    const script = `
+      import { web } from ${JSON.stringify(entry)};
+      const worker = await web({ app: { url: ${JSON.stringify(app.url)} } }).start({ projectRoot: process.cwd(), headed: false, signal: new AbortController().signal, onEvent() {} });
+      await worker.launch({ signal: new AbortController().signal, onEvent() {} });
+      process.exit(3);
+    `;
+    try {
+      const exit = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
+        const child = execFile(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp }, timeout: 60_000 }, (_, __, stderr) => resolve({ code: child.exitCode, stderr }));
+      });
+      expect(exit.code, exit.stderr).toBe(3);
+      await vi.waitFor(() => expect(readdirSync(tmp).filter((name) => name.startsWith('e2e-'))).toEqual([]), { timeout: 15_000, interval: 100 });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  it.skipIf(process.platform === 'win32')('keeps the video when a terminal Ctrl+C sends SIGINT to the whole process group', async () => {
+    const entry = pathToFileURL(path.resolve(import.meta.dirname, '../../dist/index.js')).href;
+    const script = `
+      import { web } from ${JSON.stringify(entry)};
+      const operation = () => ({ signal: new AbortController().signal, timeoutMs: 30000, origin: 'test' });
+      const worker = await web({ app: { url: ${JSON.stringify(app.url)} } }).start({ projectRoot: process.cwd(), headed: false, signal: new AbortController().signal, onEvent() {} });
+      const handle = await worker.launch({ signal: new AbortController().signal, onEvent() {} });
+      await handle.navigate({ url: ${JSON.stringify(`${app.url}/`)} }, operation());
+      await handle.artifacts.startVideo(operation());
+      process.once('SIGINT', async () => {
+        const result = await handle.artifacts.stopVideo(operation()).then((segments) => segments.map((segment) => segment.data.size), (error) => error.message);
+        await handle.dispose({ signal: AbortSignal.timeout(10000) });
+        await worker.dispose({ signal: AbortSignal.timeout(30000) });
+        process.stdout.write(JSON.stringify(result) + '\\n', () => process.exit(0));
+      });
+      process.stdout.write('recording\\n');
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    const exited = new Promise<number | null>((resolve) => child.once('close', resolve));
+    onTestFinished(() => {
+      if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid!, 'SIGKILL');
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString();
+        if (stdout.includes('recording\n')) resolve();
+      });
+      void exited.then(() => reject(new Error(`the recorder exited before it recorded: ${stderr}`)));
+    });
+    process.kill(-child.pid!, 'SIGINT');
+    expect(await exited, stderr).toBe(0);
+    const sizes: unknown = JSON.parse(stdout.slice(stdout.indexOf('recording\n') + 'recording\n'.length));
+    expect(sizes, stderr).toEqual([expect.any(Number)]);
+    expect((sizes as number[])[0]).toBeGreaterThan(0);
+  }, 90_000);
+
   it('stops waiting on a handle dispose once its budget is aborted, and recovers on the next handle', async () => {
     const engine = web({ app: { url: app.url } });
     const worker = await startOn(engine);
@@ -896,6 +958,7 @@ describe('web engine lifecycle', () => {
       };
       await handle.navigate({ url: `${app.url}/state?set=abc` }, operation());
       expect(await token()).toBe('abc');
+      await (await testPage(handle)).evaluate(() => { localStorage.setItem('length', 'kept'); });
       const state = await handle.storage!.get(operation());
       expect(state.data.type).toBe('application/json');
       expect(JSON.parse(await state.data.text())).toMatchObject({ format: 'playwright-storage-state', version: 2 });
@@ -907,6 +970,7 @@ describe('web engine lifecycle', () => {
       await handle.storage!.set(state, operation());
       await handle.navigate({ url: `${app.url}/state` }, operation());
       expect(await token()).toBe('abc');
+      expect(await (await testPage(handle)).evaluate(() => localStorage.getItem('length'))).toBe('kept');
 
       await handle.openApp({ restart: true }, operation());
       expect((await handle.observe({}, operation())).location).toBe(`${app.url}/`);
@@ -920,21 +984,30 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('reopens the app on a fresh browser after Chromium is killed', async () => {
+  it('fails with ENGINE_FAILURE after Chromium is killed, then reopens the app on a fresh browser, also when a state reset comes first', async () => {
     const engine = web({ app: { url: app.url } });
     await withHandle(engine, async (handle) => {
+      const kill = async (): Promise<void> => {
+        const browser = await chromiumOf(handle).worker.acquireBrowser(operation().signal);
+        const { processInfo } = await browser.connection.root.send('SystemInfo.getProcessInfo');
+        const pid = processInfo.find(({ type }) => type === 'browser')?.id;
+        if (pid === undefined) throw new Error('Chromium did not report its browser PID');
+        const disconnected = new Promise<void>((resolve) => browser.onDisconnect(resolve));
+        process.kill(pid, 'SIGKILL');
+        await disconnected;
+      };
       await handle.openApp(undefined, operation());
-      const browser = await chromiumOf(handle).worker.acquireBrowser(operation().signal);
-      const { processInfo } = await browser.connection.root.send('SystemInfo.getProcessInfo');
-      const pid = processInfo.find(({ type }) => type === 'browser')?.id;
-      if (pid === undefined) throw new Error('Chromium did not report its browser PID');
-      const disconnected = new Promise<void>((resolve) => browser.onDisconnect(resolve));
-      process.kill(pid, 'SIGKILL');
-      await disconnected;
+      await kill();
 
+      await expect(handle.locate(byRole('heading'), operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('CDP transport disconnected') });
       await handle.openApp(undefined, operation());
       expect((await handle.locate(byRole('heading'), operation())).map(({ name }) => name)).toEqual(['Home']);
       expect((await handle.screens.list(operation())).screens).toHaveLength(1);
+
+      await kill();
+      await handle.reset(operation());
+      await handle.openApp(undefined, operation());
+      expect((await handle.locate(byRole('heading'), operation())).map(({ name }) => name)).toEqual(['Home']);
     });
   }, 60_000);
 
@@ -1160,6 +1233,19 @@ describe('web engine lifecycle', () => {
         expect(frame.padded, `${label} padded`).toBeLessThan(0.01);
         expect(frame.inked, `${label} inked`).toBeGreaterThan(0.0005);
       }
+    });
+  });
+
+  it('keeps the last video frame at CSS pixels like the screencast frames under deviceScaleFactor', async () => {
+    const engine = web({ app: { url: app.url }, viewport: { width: 320, height: 240 }, deviceScaleFactor: 2, screencast: { size: { width: 640, height: 480 } } });
+    await withHandle(engine, async (handle) => {
+      await handle.navigate({ url: `${app.url}/` }, operation());
+      await handle.artifacts.startVideo!(operation());
+      await waitForPaint(handle);
+      const [segment] = videoFiles(await handle.artifacts.stopVideo!(operation()));
+      const frame = await lastFrame(await testPage(handle), Buffer.from(await segment!.data.arrayBuffer()));
+      expect({ width: frame.width, height: frame.height }).toEqual({ width: 640, height: 480 });
+      expect(frame.padded).toBeGreaterThan(0.7);
     });
   });
 

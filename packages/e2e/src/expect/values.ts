@@ -18,6 +18,7 @@ import { anySignal, checkOptions, retry, track } from './retry.ts';
 import { describeExpected, isInstance, matchesThrown } from './thrown.ts';
 import { collectionEquality } from './collection-equality.ts';
 import { arrayBufferEquality } from './array-buffer-equality.ts';
+import { symbolSubsetEquality } from './symbol-subset-equality.ts';
 import { vitestExpect } from './vitest-expect.ts';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -231,7 +232,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     }
     const { equals, iterableEquality, subsetEquality } = vitestExpect();
     this.check(
-      equals(actual, expected, [collectionEquality, iterableEquality, arrayBufferEquality, keylessEquality, subsetEquality]),
+      equals(actual, expected, [collectionEquality, iterableEquality, arrayBufferEquality, keylessEquality, symbolSubsetEquality(), subsetEquality]),
       () => `expected ${format(actual)} to match object ${format(expected)}`,
       () => `expected ${format(actual)} not to match object ${format(expected)}`,
     );
@@ -298,7 +299,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
 
   toHaveProperty(path: PropertyPath, ...expected: [] | [expected: unknown]): void {
     const keys = typeof path === 'string' ? path.split('.') : [...path];
-    if (keys.length === 0 || keys.some((key) => key === '')) {
+    if (keys.length === 0 || (typeof path === 'string' && keys.includes(''))) {
       this.fail(`toHaveProperty takes a dotted path or an array of keys, got ${format(path)}`);
     }
     const label = keys.map(String).join('.');
@@ -485,10 +486,10 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     );
   }
 
-  private compareNumber(name: string, expected: number, holds: (actual: number) => boolean, phrase: string): void {
+  private compareNumber(name: string, expected: number, holds: (actual: number | bigint) => boolean, phrase: string): void {
     if (typeof expected !== 'bigint') requireNumber(name, expected);
     const actual = this.actual as unknown;
-    if (typeof actual !== 'number') this.fail(`${name} requires a number, got ${format(actual)}`);
+    if (typeof actual !== 'number' && typeof actual !== 'bigint') this.fail(`${name} requires a number, got ${format(actual)}`);
     this.check(
       holds(actual),
       () => `expected ${actual} to be ${phrase} ${expected}`,

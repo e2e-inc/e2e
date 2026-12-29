@@ -79,7 +79,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   ]);
   const rawChecked: ((this: HTMLInputElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.get;
   const rawSelected: ((this: HTMLOptionElement) => boolean) | undefined = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'selected')?.get;
-  const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
+  const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName).toUpperCase();
   const localOf = (el: Element): string => (rawLocalName !== undefined ? rawLocalName.call(el) : el.localName);
   const namespaceOf = (el: Element): string | null => (rawNamespaceURI !== undefined ? rawNamespaceURI.call(el) : el.namespaceURI);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
@@ -242,8 +242,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const value = getAttr(el, attribute);
     return value === null ? null : value.toLowerCase() === 'true';
   };
-
-  const ARIA_EXPANDED_ROLES = ['application', 'button', 'checkbox', 'combobox', 'gridcell', 'link', 'listbox', 'menuitem', 'row', 'rowheader', 'tab', 'treeitem', 'columnheader', 'menuitemcheckbox', 'menuitemradio', 'switch'];
 
   const ARIA_CHECKED_ROLES = ['checkbox', 'menuitemcheckbox', 'option', 'radio', 'switch', 'menuitemradio', 'treeitem'];
 
@@ -1752,13 +1750,19 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   };
 
   const directTextOf = memoized((el: Element): string => {
-    if (skipsContents(el, styleOf(el))) return '';
-    let out = '';
-    for (const child of Array.from(childNodesOf(el))) {
-      if (child.nodeType === 3) out += child.nodeValue ?? '';
-    }
-    return out.replace(/\s+/g, ' ').trim();
+    if (skipsContents(el, styleOf(el)) || (el instanceof HTMLSlotElement && el.assignedNodes().length > 0 && flowsInLine(el))) return '';
+    return textNodesOf(el, renderedChildrenOf(el)).replace(/\s+/g, ' ').trim();
   });
+
+  const textNodesOf = (el: Element, nodes: readonly Node[]): string => {
+    let out = '';
+    for (const child of nodes) {
+      if (foldsChild(el, child)) continue;
+      if (child.nodeType === 3) out += child.nodeValue ?? '';
+      if (child instanceof HTMLSlotElement && child.assignedNodes().length > 0 && flowsInLine(child)) out += textNodesOf(child, child.assignedNodes());
+    }
+    return out;
+  };
 
   const LINE_BREAKING_TAGS = [...SKIP_TAGS, ...OPAQUE_TAGS, 'iframe', 'img', 'input', 'select', 'textarea', 'br'];
 
@@ -1786,6 +1790,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const lineRunOf = (el: Element): string => {
     let out = '';
     for (const child of renderedChildrenOf(el)) {
+      if (foldsChild(el, child)) continue;
       if (child.nodeType === 3) out += child.nodeValue ?? '';
       if (child.nodeType !== 1) continue;
       const inner = child as Element;
@@ -1818,7 +1823,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   });
 
   const isReadInLine = memoized((el: Element): boolean => {
-    const parent = assignedSlotOf(el) ?? parentOrHostOf(el);
+    const parent = flatParentOf(el);
     if (parent === null || !flowsInLine(el)) return false;
     if (!ownsLine(parent)) return isReadInLine(parent);
     const fits = projection.textLimit === null || lineTextOf(parent).length <= projection.textLimit;
@@ -2030,6 +2035,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       }
     }
     return false;
+  };
+
+  const isUnreadTag = (el: Element, tag: string): boolean => {
+    if (SKIP_TAGS.indexOf(tag) === -1) return false;
+    if (tag !== 'object') return true;
+    const style = styleOf(el);
+    if (style === undefined) return true;
+    const children = Array.from(childNodesOf(el));
+    return !children.some((child) => child instanceof Element && rawCheckVisibility?.call(child) === true) && !showsAny(children, style);
   };
 
   const isHiddenForAria = memoized((el: Element): boolean => {
@@ -2643,7 +2657,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const rect = rawRect.width > 0 || rawRect.height > 0 || clientRectsOf(el).length > 0 ? rawRect : null;
     const role = isDocumentRoot ? 'document' : roleOf(el, tag);
     const level = levelOf(el, tag, role);
-    const expanded = tag === 'details' && isHtml(el) && ARIA_EXPANDED_ROLES.indexOf(role ?? '') !== -1 ? getAttr(el, 'open') !== null : ariaBoolean(el, 'aria-expanded');
+    const expanded = tag === 'details' && isHtml(el) ? getAttr(el, 'open') !== null : ariaBoolean(el, 'aria-expanded');
 
     let ariaRead: RawObservedNode['ariaRead'];
     if (options.mode.kind === 'all' && target !== el && (role !== null || ariaRoleOf(el) !== null)) {
@@ -2946,7 +2960,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (remaining === 0) return observation() as SemanticResult<Mode, Registry>;
       const walkFiltered = (el: Element, parent: number, aboveUnread: boolean, aboveAriaHidden: boolean): void => {
         const tag = tagOf(el).toLowerCase();
-        const unread = aboveUnread || SKIP_TAGS.indexOf(tag) !== -1;
+        const unread = aboveUnread || isUnreadTag(el, tag);
         const ariaHidden = aboveAriaHidden || (getAttr(el, 'aria-hidden') ?? '').toLowerCase() === 'true' || slotAriaHiddenOf(el);
         const skipRole = filter.kind === 'role' && ariaHidden;
         if (skipRole && !countSkipped) return;
@@ -2999,7 +3013,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const walkAll = (el: Element, parent: number, above: Above): void => {
       if (truncated) return;
       const tag = tagOf(el).toLowerCase();
-      const unread = above.unread || SKIP_TAGS.indexOf(tag) !== -1;
+      const unread = above.unread || isUnreadTag(el, tag);
       const style = styleOf(el);
       const ariaHidden = above.ariaHidden || slotPathOf(el).ariaHidden || (getAttr(el, 'aria-hidden') ?? '').toLowerCase() === 'true';
       let index = parent;
@@ -3063,15 +3077,19 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (truncated || walked.has(el)) return;
     walked.add(el);
     const tag = tagOf(el).toLowerCase();
-    if (SKIP_TAGS.indexOf(tag) !== -1) return;
+    if (tag !== 'frame' && tag !== 'frameset' && isUnreadTag(el, tag)) return;
     const style = styleOf(el);
     const place = modal === undefined ? 'inside' : modal.placeOf(el);
     if (place === 'outside') return;
     if ((place === 'ancestor' ? hidesSubtreeOfModal(el, style) : hidesSubtree(el, style)) || slotPathOf(el, modal).dropped) return;
+    if (tag === 'frameset') {
+      for (const child of childrenOf(el)) walk(child, parent);
+      return;
+    }
     const hidden = isHidden(el);
-    if (hidden && (tag === 'iframe' || tag === 'select')) return;
+    if (hidden && (tag === 'iframe' || tag === 'frame' || tag === 'select')) return;
 
-    if (tag === 'iframe') {
+    if (tag === 'iframe' || tag === 'frame') {
       if (nodes.length >= maxNodes) {
         truncated = true;
         return;

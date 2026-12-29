@@ -43,6 +43,8 @@ const FRAME_INPUT = new Set(['mouse.move', 'mouse.wheel', 'hover', 'longPress', 
 
 const TOUCH_FRAME_INPUT = new Set(['tap', 'doubleTap', 'multiTap', 'check', 'uncheck', 'setInputFiles', 'setInputFilePayloads']);
 
+const KEYBOARD_INPUT = new Set(['fill', 'clear', 'press', 'keyboard.type', 'keyboard.press', 'keyboard.insertText', 'keyboard.down', 'keyboard.up']);
+
 const CRASH_RELOAD_WAIT_MS = 2_000;
 
 const TRACE_READ_MS = 1_000;
@@ -124,7 +126,7 @@ export class ElectronSurface {
         this.versions = facts;
       },
     };
-    this.userDataDir = mkdtempSync(path.join(tmpdir(), 'e2e-electron-'));
+    this.userDataDir = mkdtempSync(path.resolve(tmpdir(), 'e2e-electron-'));
   }
 
   private emit(event: EngineEvent): void {
@@ -333,12 +335,13 @@ export class ElectronSurface {
     return Number.isNaN(major) ? undefined : major;
   }
 
-  private requireWindow(operation: EngineCall): AppWindow {
+  private requireWindow(operation: EngineCall, { crashedOk = false }: { readonly crashedOk?: boolean } = {}): AppWindow {
     if (!this.app.running) throw this.app.notRunning();
     const where = this.windowList.resolve(operation.screenId);
     if (where.kind === 'none') throw invalidState('the app has no open window');
     if (where.kind === 'closed') throw closedScreen(where.screen);
     if (where.window.page.touchEmulationError !== undefined) throw where.window.page.touchEmulationError;
+    if (!crashedOk && this.windowList.isCrashed(where.window)) throw crashed();
     return where.window;
   }
 
@@ -353,6 +356,10 @@ export class ElectronSurface {
         if (hiddenThrottled && needsFrames && !(await this.app.windowVisible(page))) {
           budget.check();
           release = page.keepDrawing();
+        }
+        if (KEYBOARD_INPUT.has(label)) {
+          await page.takeKeyboard(() => budget.check());
+          budget.check();
         }
         await input(budget);
       }, budget.deadline));
@@ -402,7 +409,7 @@ export class ElectronSurface {
   }
 
   async pressNativeKey(key: string, operation: EngineCall): Promise<void> {
-    const window = this.requireWindow(operation);
+    const window = this.requireWindow(operation, { crashedOk: true });
     nativeCombo(key);
     const driver = nativeDriver('a native key press');
     await this.act(operation, 'keyboard.press', window, async (budget) => {
@@ -488,7 +495,8 @@ export class ElectronSurface {
   async reloadWindow(window: AppWindow, operation: EngineCall): Promise<void> {
     const api = 'screen.reload';
     if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
-    await withBudget(operation, api, (budget) => window.page.reload(budget, operation.signal));
+    const { page } = window;
+    await withBudget(operation, api, (budget) => page.reload(budget, operation.signal, page.isGuest() ? () => this.app.reloadGuest(page, () => budget.check()) : undefined));
   }
 
   private async windowTitle(window: AppWindow, operation: EngineCall): Promise<string> {
@@ -560,7 +568,7 @@ export class ElectronSurface {
   }
 
   async back(operation: EngineCall): Promise<void> {
-    const window = this.requireWindow(operation);
+    const window = this.requireWindow(operation, { crashedOk: true });
     await this.act(operation, 'back', window, async (budget) => {
       const { page } = window;
       const { session } = page;
@@ -590,6 +598,8 @@ export class ElectronSurface {
         },
         onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the window did not show its previous page in time', { retryable: false }),
       });
+      const failure = page.generation === before.document ? undefined : page.loadFailure();
+      if (failure !== undefined) throw failure;
     });
   }
 
@@ -626,7 +636,7 @@ export class ElectronSurface {
       const copies = path.join(this.scratch(), 'downloads');
       mkdirSync(copies, { recursive: true });
       this.downloads += 1;
-      const copy = path.join(copies, `${String(this.downloads)}${path.extname(finished.filename)}`);
+      const copy = path.join(copies, String(this.downloads));
       await copyFile(finished.path, copy);
       data = await openAsBlob(copy);
     } catch {

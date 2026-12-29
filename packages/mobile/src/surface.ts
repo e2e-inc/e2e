@@ -43,6 +43,7 @@ import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
 import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
 import {
+  holdsOneLine,
   isWithin,
   keyboardElementsTop,
   keyboardBand,
@@ -255,6 +256,7 @@ interface NodeBinding {
   readonly originUnknown: boolean;
   readonly captureViewport: ViewportSize | undefined;
   readonly takesText: boolean;
+  readonly oneLine: boolean;
   readonly ordinal: number;
   readonly lookalikes: number;
   readonly read: ScreenRead;
@@ -1363,7 +1365,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     });
   }
 
-  private async deliverLink(url: URL, app: string | undefined, signal: AbortSignal): Promise<void> {
+  private async deliverLink(url: URL, app: string | undefined, relaunch: boolean, signal: AbortSignal): Promise<void> {
     const target = app ?? this.pinnedApp;
     if (target === undefined && this.options.platform === 'ios') {
       throw new TestError(
@@ -1377,6 +1379,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         ...this.selection(),
         snapshot: false,
         ...(target === undefined ? { app: url.href } : { app: target, url: url.href }),
+        ...(relaunch ? { relaunch: true } : {}),
       }),
       signal,
     ).catch((cause: unknown) => {
@@ -1473,10 +1476,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const timeout = new AbortController();
     return this.lifecycle(AbortSignal.any([signal, timeout.signal]), async () => {
       const target = app ?? this.pinnedApp;
-      if (target !== undefined && target === this.pinnedApp && this.handle?.launched.has(target) !== true) {
-        await this.startApp(target, { relaunch: true }, signal);
-      }
-      const deliver = () => this.deliverLink(url, app, signal);
+      const { launchArguments, permissions } = this.app;
+      const starts = target !== undefined && target === this.pinnedApp && this.handle?.launched.has(target) !== true;
+      const linkStarts = starts && launchArguments === undefined;
+      if (linkStarts && permissions !== undefined) await this.presetPermissions(target, permissions, signal);
+      if (starts && !linkStarts) await this.startApp(target, { relaunch: true }, signal);
+      const deliver = () => {
+        const sent = this.deliverLink(url, app, linkStarts, signal);
+        return linkStarts ? this.timed('launch', sent) : sent;
+      };
       if (input === undefined) return deliver();
 
       let pending: Promise<void> | undefined;
@@ -1875,6 +1883,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.screen,
       takesText: mayTakeText(entry.node),
+      oneLine: holdsOneLine(entry),
       ordinal: place?.ordinal ?? -1,
       lookalikes: place?.group.length ?? 0,
       refsGeneration: snapshot.refsGeneration,
@@ -2236,6 +2245,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'fill':
         case 'clear': {
           const text = action.kind === 'fill' ? action.value : '';
+          if (target.oneLine && /[\r\n]/.test(text)) {
+            throw unsupported(`agent-device cannot fill a line break into single-line field node ${target.id}: the device would press Return, which moves focus or submits the form. Remove the line break, and press Enter on the field to submit.`);
+          }
           const provider = this.device?.client?.leaseProvider;
           const paced = this.options.platform === 'ios' && (provider === undefined || !PROVIDER_TEXT_BACKENDS.has(provider))
             && action.kind === 'fill' && !action.sensitive && !target.node.states?.secure && /^\d{2,}$/.test(text);

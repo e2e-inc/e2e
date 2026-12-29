@@ -105,6 +105,31 @@ it('reads the shadow tree an inline custom element renders, open or closed, and 
   ]);
 });
 
+it('reads text a shadow root holds outside any element, open or closed, and light text slotted under a block wrapper', async () => {
+  const nodes = await observe(`
+    <order-status></order-status>
+    <order-total></order-total>
+    <closed-notice></closed-notice>
+    <order-card>Your order has shipped</order-card>
+    <closed-price><span>$42</span></closed-price>
+    <fallback-card>Total <span>$42</span></fallback-card>
+    <block-slot>Delivered today</block-slot>
+    <script>
+      const define = (name, mode, html) => customElements.define(name, class extends HTMLElement {
+        connectedCallback() { this.attachShadow({ mode }).innerHTML = html; }
+      });
+      define('order-status', 'open', 'Order confirmed');
+      define('order-total', 'open', '<b>Total</b> 42 dollars');
+      define('closed-notice', 'closed', 'Payment declined');
+      define('order-card', 'open', '<div><slot></slot></div>');
+      define('closed-price', 'closed', 'Total<div><slot></slot></div>');
+      define('fallback-card', 'open', '<div><slot>No total</slot></div>');
+      define('block-slot', 'open', '<slot style="display: block"></slot>');
+    </script>
+  `);
+  expect(lines(nodes)).toEqual(['Order confirmed', 'Total 42 dollars', 'Payment declined', 'Your order has shipped', 'Total', '$42', 'Total $42', 'Delivered today']);
+});
+
 it('reads no slotted text a hidden slot hides, and lists a slotted child that shows itself again', async () => {
   const nodes = await observe(`
     <p>Status <hidden-slot>secret <span style="visibility:visible">shown</span></hidden-slot> end</p>
@@ -121,4 +146,16 @@ it('reads no slotted text a hidden slot hides, and lists a slotted child that sh
 it('keeps listing the inline text of a line too long for the text bound, so nothing past the cut is lost', async () => {
   const nodes = await observe(`<p>${'word '.repeat(120)}<strong>Total: $42</strong></p>`);
   expect(nodes.map((node) => node.text)).toEqual([expect.stringMatching(/^word word/), 'Total: $42']);
+});
+
+it('reads no bare text in the folded body of closed details, and reads it once the details open', async () => {
+  const faq = '<summary>What is the refund window?</summary>Refunds are accepted for 30 days.';
+  expect(lines(await observe(`<details>${faq}</details>`))).toEqual(['group', '"What is the refund window?" What is the refund window?']);
+  expect(lines(await observe(`<details open>${faq}</details>`))).toEqual([
+    'group Refunds are accepted for 30 days.',
+    '"What is the refund window?" What is the refund window?',
+  ]);
+  const inline = 'style="display:inline"';
+  const footnote = await observe(`<div>Fees apply <details ${inline}><summary ${inline}>[1]</summary>Waived for members.</details> today.</div>`);
+  expect(footnote[0]!.text).toBe('Fees apply [1] today.');
 });
