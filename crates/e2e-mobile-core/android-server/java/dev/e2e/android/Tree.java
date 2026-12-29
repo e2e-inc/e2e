@@ -27,6 +27,8 @@ final class Tree {
   /** Deeper than any layout, and shallow enough for the stack. */
   static final int DEEPEST = 256;
   private static final long CAPTURE_SECONDS = 10;
+  /** No window of Android has an id below zero. */
+  private static final int TOAST_WINDOW = -2;
 
   private final UiAutomation ui;
   private final Screen screen;
@@ -67,11 +69,14 @@ final class Tree {
     Device.display(reply);
     screen.statusBar(display.width(), display.height(), statusBar(windows, display));
     reply.number(screen.quietBefore(started)).number(screen.unseenBefore(started)).flag(hidden != null && Nodes.result(hidden, CAPTURE_SECONDS));
-    reply.out.writeShort(windows.size());
+    Toasts.Toast toast = screen.toasts.shown();
+    reply.out.writeShort(windows.size() + (toast == null ? 0 : 1));
+    int front = 0;
     for (int i = 0; i < windows.size(); i++) {
       AccessibilityWindowInfo window = windows.get(i);
       Rect bounds = new Rect();
       window.getBoundsInScreen(bounds);
+      front = Math.max(front, window.getLayer());
       reply.number(window.getId());
       reply.out.writeByte(window.getType());
       reply.flag(window.isActive()).number(window.getLayer());
@@ -80,6 +85,33 @@ final class Tree {
       reply.flag(tree != null);
       if (tree != null) node(reply, tree);
     }
+    if (toast != null) toast(reply, toast, front + 1);
+  }
+
+  /**
+   * A window for the toast, made up of what its event said: one text for each it read out, in the box of the window. It takes
+   * no touches, so the box of what does is empty.
+   */
+  private static void toast(Writer reply, Toasts.Toast toast, int layer) throws Exception {
+    reply.number(TOAST_WINDOW);
+    reply.out.writeByte(AccessibilityWindowInfo.TYPE_SYSTEM);
+    reply.flag(false).number(layer).rect(toast.frame).rect(new Rect()).text("Toast").flag(true);
+    start(reply, ENABLED | VISIBLE, toast.id, toast.frame, 0, "android.widget.Toast", toast.owner, null, null, null, null);
+    reply.out.writeShort(toast.texts.size());
+    for (int i = 0; i < toast.texts.size(); i++) {
+      String text = toast.texts.get(i);
+      start(reply, ENABLED | VISIBLE, toast.id + 1 + i, toast.frame, i, "android.widget.TextView", toast.owner, null, text, null, null);
+      reply.out.writeShort(0);
+    }
+  }
+
+  /** What every node starts with. After it comes what its bits tell of, and then its children. */
+  private static void start(
+      Writer reply, int bits, int id, Rect bounds, int order, CharSequence type, CharSequence owner, CharSequence resource,
+      CharSequence text, CharSequence description, CharSequence hint) throws Exception {
+    reply.number(bits).number(id).rect(bounds);
+    reply.out.writeShort(order);
+    reply.text(type).text(owner).text(resource).text(text).text(description).text(hint);
   }
 
   /** The height of the status bar, or 0 when none is up. */
@@ -133,13 +165,12 @@ final class Tree {
     if (role != null || state != null || !actions.isEmpty()) bits |= EXTRAS;
     Rect bounds = new Rect();
     node.getBoundsInScreen(bounds);
-    // Made of the ids of the view, of what it draws itself, and of the window.
-    reply.number(bits).number(node.hashCode()).rect(bounds);
-    reply.out.writeShort(node.getDrawingOrder());
-    reply.text(node.getClassName()).text(node.getPackageName()).text(node.getViewIdResourceName());
     // A password never leaves the device, not even as the dots that give its length away.
-    reply.text(password && !node.isShowingHintText() ? null : node.getText());
-    reply.text(node.getContentDescription()).text(node.getHintText());
+    CharSequence text = password && !node.isShowingHintText() ? null : node.getText();
+    // The id is made of the ids of the view, of what it draws itself, and of the window.
+    start(
+        reply, bits, node.hashCode(), bounds, node.getDrawingOrder(), node.getClassName(), node.getPackageName(),
+        node.getViewIdResourceName(), text, node.getContentDescription(), node.getHintText());
     if ((bits & EXTRAS) != 0) {
       reply.text(role).text(state);
       reply.out.writeByte(Math.min(actions.size(), 255));

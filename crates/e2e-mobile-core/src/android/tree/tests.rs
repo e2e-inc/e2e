@@ -99,6 +99,22 @@ fn a_tap_reaches_what_nothing_covers() {
 }
 
 #[test]
+fn a_toast_is_read_over_the_app_and_takes_nothing_from_it() {
+    let button = node(1, bits::CLICKABLE, [0, 2100, 1080, 2300]);
+    let mut app = window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), button]);
+    app.active = true;
+    let frame = [329, 2159, 751, 2274];
+    let message = Node { text: Some("Saved to drafts".into()), ..node(1, 0, frame) };
+    // As the server writes it: a system window in front, of the app that posted it, which takes no touches.
+    let mut toast = window(3, 2, "dev.app", Bounds { left: 329, top: 2159, right: 751, bottom: 2274 }, vec![node(0, 0, frame), message]);
+    toast.touchable = Bounds::default();
+    let read = read(&tree(vec![toast, app]), false);
+    assert_eq!(read.nodes.iter().map(|node| node.label.as_deref()).collect::<Vec<_>>(), [None, None, None, Some("Saved to drafts")]);
+    assert_eq!(read.nodes.iter().map(|node| node.hittable).collect::<Vec<_>>(), [true; 4], "the button under the toast takes the tap");
+    assert_eq!((read.app_bundle_id.as_deref(), read.truncated), (Some("dev.app"), false));
+}
+
+#[test]
 fn a_keyboard_that_slid_out_is_absent_although_its_window_stays() {
     let mut keyboard = window(INPUT_METHOD, 2, "ime", WHOLE, vec![node(0, 0, [0, 2400, 1080, 3200])]);
     keyboard.touchable = Bounds { left: 0, top: 2400, right: 1080, bottom: 3200 };
