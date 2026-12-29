@@ -78,6 +78,19 @@ describe('the context fixture', () => {
     expect(JSON.stringify(steps.all())).not.toMatch(/SECRET|HASH|app\.url|app\.command/);
   });
 
+  it.each([
+    ['https://app.test/login?next=SECRET', ': the page replaced it with its own navigation to https://app.test/login'],
+    ['https://app.test/reset/s%45cret', ''],
+    ['https://secret.app.test/login', ''],
+  ])('names the page that replaced a private navigation only when its URL repeats nothing private: %s', async (replacement, named) => {
+    const { context, steps } = await windowed({
+      navigation: true,
+      onNavigate: () => { throw Object.assign(new TestError('ACTION_FAILED', 'aborted'), { errorText: 'net::ERR_ABORTED', replacement }); },
+    });
+    await expect(context.screen.navigate('https://app.test/reset?token=SECRET')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: `navigation to https://app.test/reset failed: net::ERR_ABORTED${named}` });
+    expect(JSON.stringify(steps.all())).not.toMatch(/s(?:e|%45)cret/i);
+  });
+
   it('reads its agent on first use, not when the context is made', async () => {
     const bare = await windowed();
     const refused = await failure(() => bare.fixtures.agent);

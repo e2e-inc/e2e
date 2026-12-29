@@ -429,9 +429,13 @@ interface DocumentRequests {
 }
 
 export class NavigationError extends Error {
+  readonly replacement: string | undefined;
+
   constructor(readonly errorText: string, readonly url: string, replacement?: string) {
-    super(`${errorText} at ${url}${replacement === undefined ? '' : `: the page replaced it with its own navigation to ${navigationLabel(replacement)}`}`);
+    const label = replacement === undefined ? undefined : navigationLabel(replacement);
+    super(`${errorText} at ${url}${label === undefined ? '' : `: the page replaced it with its own navigation to ${label}`}`);
     this.name = 'NavigationError';
+    this.replacement = label;
   }
 }
 
@@ -1643,15 +1647,16 @@ export class CdpPage {
     try {
       const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
       answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
-      if (answer.errorText === 'net::ERR_ABORTED') replacement = await this.replacementUrl(documents, deadline, options.signal);
+      if (answer.errorText === 'net::ERR_ABORTED' && answer.isDownload !== true) {
+        this.pendingErrorNavigation = undefined;
+        replacement = await this.replacementUrl(documents, deadline, options.signal);
+      }
     } finally {
       documents.off();
     }
     if (answer.isDownload === true) throw this.navigationFailure('Download is starting', url, options);
     if (answer.errorText !== undefined && answer.errorText !== '') {
-      this.pendingErrorNavigation = answer.errorText !== 'net::ERR_ABORTED' && answer.loaderId !== undefined
-        ? { beforeCommit }
-        : undefined;
+      if (answer.errorText !== 'net::ERR_ABORTED') this.pendingErrorNavigation = answer.loaderId === undefined ? undefined : { beforeCommit };
       throw answer.errorText === UNSPECIFIED_FAILURE
         ? await this.unspecifiedNavigationFailure(url, options, deadline)
         : this.navigationFailure(answer.errorText, url, options, replacement);
