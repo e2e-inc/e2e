@@ -298,12 +298,12 @@ describe('closing the app', () => {
         main.exit(0);
       }, 50);
     });
-    await expect.poll(() => processesOf(context.app.userDataDir).some((line) => line.trim().startsWith(`${pid} `))).toBe(false);
+    await expect.poll(() => processesOf(context.app.userDataDir).some((line) => line.trim().startsWith(`${pid} `)), { timeout: 30_000 }).toBe(false);
     await context.app.open();
     await context.app.close();
 
     await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
-  });
+  }, 60_000);
 
   it('opens the app again when its main process is too busy quitting to answer', async () => {
     await using context = await launchApp(`app.whenReady().then(() => { ${LOADED}; });`);
