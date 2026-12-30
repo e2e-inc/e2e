@@ -25,7 +25,6 @@ import { registerMergeReportsCommand } from './merge-reports-command.ts';
 import { registerSessionCommand } from './session-command.ts';
 import { docsLine, examples, helpSection, pc } from './help.ts';
 import { EXIT_CODES } from './exit-codes.ts';
-import type { DoctorReport } from './doctor.ts';
 import type { FeedbackReport } from './feedback.ts';
 import { ERROR_CODE_LIMIT, FEEDBACK_LIMITS, FEEDBACK_TYPES } from './feedback-bounds.ts';
 import { resolveInitBaseDir } from './init/cwd.ts';
@@ -978,9 +977,8 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       if (options.json === true) output.leaveStdout();
       const signals = new SignalLadder();
       const disarm = signals.arm();
-      let report: DoctorReport;
       try {
-        report = await doctor({
+        const report = await doctor({
           version,
           cwd: process.cwd(),
           env: process.env,
@@ -991,14 +989,14 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           signal: signals.interruptSignal,
           notice: (targetName, line) => process.stderr.write(`${bounded(`[${targetName}] ${line}`)}\n`),
         });
+        output.end();
+        if (options.json === true) writeTerminal('stdout', `${JSON.stringify(report, null, 2)}\n`);
+        else process.stdout.write(formatDoctorReport(report));
+        const exitCode = report.ok ? 0 : 2;
+        process.exitCode = signals.interruptSignal.aborted ? 130 : exitCode;
       } finally {
         disarm();
       }
-      output.end();
-      if (options.json === true) writeTerminal('stdout', `${JSON.stringify(report, null, 2)}\n`);
-      else process.stdout.write(formatDoctorReport(report));
-      const exitCode = report.ok ? 0 : 2;
-      process.exitCode = signals.interruptSignal.aborted ? 130 : exitCode;
     });
 
   registerCacheCommand(program);

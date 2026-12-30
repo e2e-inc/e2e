@@ -1,4 +1,5 @@
 import { leftWorkBehind } from '@e2e-dev/core/lib/internal/abandoned';
+import { deliveredHeldSignal } from '../internal/held-signals.ts';
 import { killManagedProcessGroups, stopsSettled } from '../run/managed-process.ts';
 import { claimProcessOutput, type RunnerOutput } from '../run/process-output.ts';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
@@ -23,6 +24,7 @@ export async function exitIfStopped(exit: () => void = () => process.exit()): Pr
   if (process.exitCode === 130) killManagedProcessGroups();
   await stopsSettled();
   await drainRunnerOutput();
+  if (deliveredHeldSignal()) return;
   exit();
 }
 

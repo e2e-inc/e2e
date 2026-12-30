@@ -291,11 +291,19 @@ test.afterAll(() => log('afterAll.end'));
     });
   }, 60_000);
 
-  it('one Ctrl-C reaches a signal listener the config added only after the teardown and the report', async () => {
-    const exiting = `${config()}
-process.once('SIGINT', () => {
-  log(process.send === undefined ? 'runner listener' : 'worker listener');
-  process.exit(130);
+  it.each([
+    ['exits the process', `log(name);
+  process.exit(130);`],
+    ['resends the signal when no other listener is left, and finishes later', `if (process.listenerCount('SIGINT') === 1) {
+    process.off('SIGINT', onSigint);
+    process.kill(process.pid, 'SIGINT');
+  }
+  setTimeout(() => log(name), 100);`],
+  ])('one Ctrl-C reaches a config signal listener that %s only after the teardown and the report', async (_, body) => {
+    const listening = `${config()}
+const name = process.send === undefined ? 'runner listener' : 'worker listener';
+process.on('SIGINT', function onSigint() {
+  ${body}
 });
 `;
     const file = `${SLEEPING_TEST}
@@ -304,7 +312,7 @@ test.afterEach(async () => {
   log('afterEach.end');
 });
 `;
-    await withRunningCli({ files: { 'e2e.config.ts': exiting, 'tests/sleep.e2e.ts': file }, until: 'test.start' }, async (run) => {
+    await withRunningCli({ files: { 'e2e.config.ts': listening, 'tests/sleep.e2e.ts': file }, until: 'test.start' }, async (run) => {
       run.signalGroup('SIGINT');
       expect(await run.exit, run.output()).toBe(130);
       expect(run.events().slice(run.events().indexOf('test.start') + 1), run.output()).toEqual([

@@ -1,5 +1,11 @@
 type StopSignal = 'SIGINT' | 'SIGTERM' | 'SIGHUP';
 
+let delivered = false;
+
+export function deliveredHeldSignal(): boolean {
+  return delivered;
+}
+
 export function holdSignals(own: Readonly<Record<StopSignal, () => void>>): () => void {
   const signals = Object.keys(own) as StopSignal[];
   // oxlint-disable-next-line typescript/unbound-method -- applied with the caller's own `this`
@@ -23,6 +29,14 @@ export function holdSignals(own: Readonly<Record<StopSignal, () => void>>): () =
     holding = false;
     if (process.emit === holdingEmit) process.emit = emit;
     for (const signal of signals) process.off(signal, own[signal]);
-    if (received !== undefined) Reflect.apply(emit, process, [received.signal, ...received.args]);
+    if (received === undefined || process.listenerCount(received.signal) === 0) return;
+    delivered = true;
+    const stillHandled = (): void => undefined;
+    process.on(received.signal, stillHandled);
+    try {
+      Reflect.apply(emit, process, [received.signal, ...received.args]);
+    } finally {
+      process.off(received.signal, stillHandled);
+    }
   };
 }
