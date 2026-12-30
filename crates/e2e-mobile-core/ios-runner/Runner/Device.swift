@@ -39,14 +39,11 @@ final class Device {
       return Response(json: "null", blob: try screenshot(jpeg: (r["jpeg"] as? NSNumber)?.doubleValue))
 
     case "tap", "multi_tap", "long_press":
-      // Each tap is a finger of its own, which takes a moment to come up: a short one is gone before it touches. They
-      // follow each other as fast as testmanagerd plays them, whatever the time between them says.
-      let single = r["op"] as? String != "multi_tap"
-      let hold = max(n("holdMs", single ? 30 : 100), 1) / 1000, step = hold + 0.06
-      let strokes = (0..<max(Int(n("count", 1)), 1)).map { i in
-        E2EStroke(from: at("x", "y"), to: at("x", "y"), start: Double(i) * step, hold: 0, move: 0, lift: hold)
-      }
-      try touch(strokes)
+      // Each tap is an event of its own. Of the fingers that tap one after another in one event, an iPhone on iOS 27
+      // loses the second, as it does of XCTest's own double tap. testmanagerd plays one event at a time and answers
+      // some 200 ms after the lift, so that is how far apart the taps land.
+      let stroke = E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: max(n("holdMs", 30), 1) / 1000)
+      try touch([stroke], times: max(Int(n("count", 1)), 1))
       return done
     case "drag":
       let hold = n("holdMs") / 1000, move = max(n("durationMs"), 1) / 1000
@@ -186,7 +183,8 @@ final class Device {
     return try fallback()
   }
 
-  private func touch(_ strokes: [E2EStroke]) throws {
+  /// Plays the strokes as one event, `times` in a row.
+  private func touch(_ strokes: [E2EStroke], times: Int = 1) throws {
     let front = foreground()
     try prefer("touch") {
       let turned = strokes.map { stroke in
@@ -195,13 +193,16 @@ final class Device {
         stroke.to = Self.portrait(stroke.to, front.interfaceOrientation())
         return stroke
       }
-      fingers.sent(turned)
-      // The confirmation names no touch, so only a single one can wait for it.
-      try E2EPrivate.touch(turned, count: turned.count, confirm: turned.count == 1)
+      for left in (0..<times).reversed() {
+        fingers.sent(turned)
+        // The confirmation names no touch, so only a single one can wait for it. One that another follows waits for
+        // testmanagerd instead, which plays no two events at once.
+        try E2EPrivate.touch(turned, count: turned.count, confirm: turned.count == 1 && left == 0)
+      }
     } else: {
       let origin = front.coordinate(withNormalizedOffset: .zero)
       func coordinate(_ point: CGPoint) -> XCUICoordinate { origin.withOffset(CGVector(dx: point.x, dy: point.y)) }
-      for stroke in strokes {
+      for stroke in Array(repeating: strokes, count: times).joined() {
         let from = coordinate(stroke.from)
         if stroke.move > 0 {
           let speed = hypot(stroke.to.x - stroke.from.x, stroke.to.y - stroke.from.y) / stroke.move
