@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { functionSource, plainData } from '../../src/evaluate.ts';
 
@@ -81,6 +82,7 @@ describe('plainData', () => {
       },
     })).toThrow('holds an Error at .failure');
     expect(() => plainData({ cause: Object.assign(new Error('locked'), { code: 'E_LOCKED' }) })).toThrow('holds an Error at .cause');
+    expect(() => plainData({ cause: runInNewContext('Object.assign(new Error("locked"), { code: "E_LOCKED" })') as unknown })).toThrow('holds an Error at .cause');
     expect(() => plainData(new (class Greeter {
       greet(): string {
         return 'hi';

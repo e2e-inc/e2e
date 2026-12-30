@@ -96,9 +96,9 @@ export function plainData(value: unknown, refuse: (reason: string) => never = (r
     if (holders.has(item) || depth > 32) return undefined;
     const prototype: unknown = Object.getPrototypeOf(item);
     const instance = !Array.isArray(item) && prototype !== null && Object.getPrototypeOf(prototype) !== null;
-    const keyed = /^\[object (Storage|DOMStringMap)\]$/.test(Object.prototype.toString.call(item));
-    const hidden = Object.keys(item).length === 0 && !keyed;
-    const lossy = hidden || item instanceof Error || item instanceof Map || item instanceof Set;
+    const tag = Object.prototype.toString.call(item);
+    const keyed = /^\[object (Storage|DOMStringMap)\]$/.test(tag);
+    const lossy = (Object.keys(item).length === 0 && !keyed) || /^\[object (Error|Map|Set)\]$/.test(tag);
     if (instance && lossy) {
       if (at === undefined) return undefined;
       const maker: unknown = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
