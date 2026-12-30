@@ -217,10 +217,8 @@ async function clickNode(step: Step, options: { readonly clickCount: number; rea
   const { devtools, window, backendNodeId, budget } = step;
   const { page } = window;
   const { modifiers, ...pointer } = options;
-  const sentBefore = budget.sent;
   await closingOwnWindow(budget, window, () =>
     withModifiers(budget, window, modifiers, async () => {
-      if (!sentBefore) budget.withdraw();
       for (;;) {
         const at = await actionablePoint(step, true);
         if (!(await devtools.callOn(page, backendNodeId, 'hitTest', at.x, at.y)).ok) {

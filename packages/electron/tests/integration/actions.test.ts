@@ -84,6 +84,22 @@ describe('a tap', () => {
     await expect(output).toHaveText('Saved');
   });
 
+  it('fails a tap without sending its held modifier again when the keydown replaces the target', async () => {
+    await using context = await launchApp(oneWindow(`<button>Save</button>
+      <script>
+        addEventListener('keydown', (event) => {
+          if (event.key !== 'Shift') return;
+          document.body.dataset.keydowns = String(Number(document.body.dataset.keydowns ?? 0) + 1);
+          const button = document.querySelector('button');
+          button.replaceWith(button.cloneNode(true));
+        });
+      </script>`));
+    await context.app.open();
+
+    await expect(context.screen.getByRole('button', 'Save').tap({ modifiers: ['Shift'], timeout: 3_000 })).rejects.toThrow(/the node went away while the input was sent/);
+    expect(await context.screen.evaluate(() => document.body.dataset['keydowns'])).toBe('1');
+  });
+
   it('reads and acts on the document a javascript: link puts in place', async () => {
     const replacement = '<title>Replacement</title><label><input type=checkbox>After</label>';
     await using context = await launchApp(oneWindow(`<a href="javascript:'${replacement}'">Replace</a>`));
