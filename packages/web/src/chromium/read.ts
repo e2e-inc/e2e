@@ -661,9 +661,10 @@ export async function isCdpHitAt(page: CdpPage, ref: NodeRef, registry: CdpRefRe
       local = { x: point.x - offset.x, y: point.y - offset.y };
       const framed = await page.frameOffset(home.frameId, local);
       if (framed === undefined) throw stale(`node ${ref.id} was in a frame that is no longer in the page`);
+      if (framed.x !== offset.x || framed.y !== offset.y) return true;
       if (!framed.hit) return false;
     }
-    return (await page.callNodeOp(home.frameId, objectId, 'hitTest', [local.x, local.y])).ok;
+    return (await page.callNodeOp(home.frameId, objectId, 'hitTest', [local.x, local.y, true])).ok;
   } catch (cause) {
     if (isNavigationRaceError(cause)) throw stale('the page loaded another document while the node was hit-tested', cause);
     throw cause;

@@ -19,6 +19,10 @@ const DOCUMENT = `
     <h3 style="margin: 0">Card title</h3>
     <a id="stretched" href="#card" style="position: static">Read more<span style="position: absolute; inset: 0"></span></a>
   </div>
+  <div role="button" style="position: absolute; left: 10px; top: 300px; width: 300px; height: 60px">
+    <span id="behind" role="checkbox" aria-checked="false" tabindex="0" style="${AT(10, 10)}">Archive</span>
+    <button id="front" style="position: absolute; left: 0; top: 0; width: 300px; height: 60px; margin: 0">Open</button>
+  </div>
   <iframe id="frame" style="position: absolute; left: 10px; top: 400px; width: 300px; height: 100px; border: 0"
     srcdoc="<button id='framed' style='position: absolute; left: 50px; top: 10px; width: 200px; height: 40px'>Framed</button>"></iframe>
   <div style="position: absolute; left: 160px; top: 400px; width: 200px; height: 100px; background: #fff"></div>
@@ -63,6 +67,8 @@ describe('point hit tests on the web engine', () => {
     expect(await hits('#under', 100, 30)).toBe(false);
     expect(await hits('#first', 100, 160)).toBe(false);
     expect(await hits('#stretched', 500, 80)).toBe(true);
+    expect(await hits('#front', 100, 330)).toBe(true);
+    expect(await hits('#behind', 100, 330)).toBe(false);
   });
 
   it('maps the point into a frame and sees what covers the frame', async () => {

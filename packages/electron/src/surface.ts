@@ -606,7 +606,7 @@ export class ElectronSurface {
     const { window, node } = this.windowList.bind(ref, operation.screenId);
     const at = whole(point);
     return await withBudget(operation, 'hit test', async () =>
-      (await hitTest({ devtools: this.devtools, window, backendNodeId: await this.devtools.backendNodeOf(window.page, node) }, at.x, at.y)).ok,
+      (await hitTest({ devtools: this.devtools, window, backendNodeId: await this.devtools.backendNodeOf(window.page, node) }, at.x, at.y, true)).ok,
     );
   }
 

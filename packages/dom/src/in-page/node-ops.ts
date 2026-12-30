@@ -89,7 +89,7 @@ export interface NodeOps {
   checkVisible(): Readiness;
   checkConnected(): Readiness;
   checkEnabled(enabled: boolean): Readiness;
-  hitTest(x: number, y: number): Readiness;
+  hitTest(x: number, y: number, exact?: boolean): Readiness;
   scrollIntoView(block?: ScrollAlign): void;
   focus(resetSelection?: boolean): 'held' | 'moved' | 'none' | 'closed' | 'custom' | 'customReset';
   blur(): void;
@@ -718,10 +718,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     target.dispatchEvent(new NativeEvent('input', { bubbles: true, composed: true }));
     target.dispatchEvent(new NativeEvent('change', { bubbles: true }));
   };
-  const hitTestFor = (element: Element, x: number, y: number): Readiness => {
+  const hitTestFor = (element: Element, x: number, y: number, exact = false): Readiness => {
     const hit = deepAt(ownerDocOf(element), x, y);
     if (hit === null) return { ok: false, reason: 'its centre is outside the window' };
-    const control = elMatches(element, 'input, textarea, select') || isEditableEl(element) ? element : (elClosest(element, 'button, [role=button], a, [role=link]') ?? element);
+    const control = exact || elMatches(element, 'input, textarea, select') || isEditableEl(element) ? element : (elClosest(element, 'button, [role=button], a, [role=link]') ?? element);
     for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
       if (at === element || at === control) return { ok: true };
     }
@@ -1118,8 +1118,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (style.visibility !== 'visible' && (style.display !== 'contents' || !visible(element))) return { ok: false, reason: 'it is not visible' };
       return { ok: true };
     },
-    hitTest(x, y) {
-      return hitTestFor(live(), x, y);
+    hitTest(x, y, exact) {
+      return hitTestFor(live(), x, y, exact);
     },
     scrollIntoView(block = 'center') {
       const element = live();

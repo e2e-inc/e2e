@@ -69,9 +69,9 @@ export async function waitReady<K extends ReadinessCheck>(target: WaitTarget, ch
   });
 }
 
-export async function hitTest(target: Pick<WaitTarget, 'devtools' | 'window' | 'backendNodeId'>, x: number, y: number): Promise<Readiness> {
+export async function hitTest(target: Pick<WaitTarget, 'devtools' | 'window' | 'backendNodeId'>, x: number, y: number, exact = false): Promise<Readiness> {
   const { devtools, window, backendNodeId } = target;
-  const hit = await devtools.callOn(window.page, backendNodeId, 'hitTest', x, y);
+  const hit = await devtools.callOn(window.page, backendNodeId, 'hitTest', x, y, exact);
   return hit.ok || (await devtools.callOn(window.page, backendNodeId, 'ownTreeHit', x, y)) ? { ok: true } : hit;
 }
 
