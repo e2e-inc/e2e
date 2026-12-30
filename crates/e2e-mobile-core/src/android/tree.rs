@@ -148,16 +148,21 @@ pub fn hide_faded_drawings(mut tree: Tree) -> Tree {
 /// Marks what a disabled control holds as disabled with it. Android disables one view at a time: the row of a menu is disabled
 /// and its title is not, though both are grey and a tap on either does nothing. What takes a touch of its own, can be checked,
 /// or scrolls says so for itself, since a disabled group still passes touches on to what is in it.
+///
+/// Only a control hands its state down: a view that takes touches or can be checked, as a disabled menu row and a disabled
+/// `Pressable` of React Native both still say they do. A layout that is disabled and takes none has turned off a gesture of
+/// its own, as a `SwipeRefreshLayout` does to stop a pull to refresh, and what it holds is as live as before.
 pub fn disable_contents(mut tree: Tree) -> Tree {
     for window in &mut tree.windows {
         let parents = parents(&window.nodes);
-        let mut disabled: Vec<bool> = Vec::with_capacity(window.nodes.len());
+        let mut handed_down: Vec<bool> = Vec::with_capacity(window.nodes.len());
         for (node, parent) in window.nodes.iter_mut().zip(parents) {
-            let acts = takes_touches(node) || node.has(bits::CHECKABLE | bits::SCROLLABLE);
-            if !acts && parent.is_some_and(|parent| disabled[parent]) {
+            let is_control = takes_touches(node) || node.has(bits::CHECKABLE);
+            let inherits = !is_control && !node.has(bits::SCROLLABLE) && parent.is_some_and(|parent| handed_down[parent]);
+            if inherits {
                 node.bits &= !bits::ENABLED;
             }
-            disabled.push(!node.has(bits::ENABLED));
+            handed_down.push(inherits || is_control && !node.has(bits::ENABLED));
         }
     }
     tree

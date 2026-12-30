@@ -204,11 +204,15 @@ fn what_a_disabled_control_holds_is_disabled_with_it() {
         node(2, bits::CHECKABLE, [300, 0, 400, 100]),
         node(1, bits::CLICKABLE, [0, 100, 500, 200]),
         node(2, 0, [0, 100, 500, 200]),
+        // A layout that turned off a gesture of its own, as a `SwipeRefreshLayout` does to stop a pull to refresh.
+        off(node(1, 0, [0, 200, 500, 600])),
+        node(2, 0, [0, 200, 500, 300]),
     ];
     let read = read(&disable_contents(tree(vec![window(APPLICATION, 1, "android", WHOLE, nodes)])), false);
     let enabled: Vec<bool> = read.nodes.iter().map(|node| node.enabled).collect();
-    assert_eq!(enabled, [true, false, false, false, true, true, true, true, true], "a button and a checkbox in the row speak for themselves");
-    assert!(!read.nodes[3].hittable && read.nodes[5].hittable);
+    assert_eq!(enabled[..9], [true, false, false, false, true, true, true, true, true], "a button and a checkbox in the row speak for themselves");
+    assert_eq!(enabled[9..], [false, true], "what a disabled layout holds is as live as before");
+    assert!(!read.nodes[3].hittable && read.nodes[5].hittable && read.nodes[10].hittable);
 }
 
 /// The tabs of react-native-tab-view, which draws each label twice and fades one of them out, and the page beside the open one.
