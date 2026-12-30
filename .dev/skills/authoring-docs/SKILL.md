@@ -43,13 +43,13 @@ When fixing a bug, edit docs or a skill only if an existing line now says someth
 
 Keep guides KISS and easy to follow on a first read. Get readers to a working example or first test fast - don't make them wade through launch flags, framework-specific setups, or edge cases up front. Fold secondary setup paths (like Expo dev builds) into an `Accordion` after the basic config, or move them to `docs/reference/`.
 
-Whenever a guide grows past ~400 lines or a section grows by a paragraph or more, run a tightening pass:
+Whenever a section grows by a paragraph or more, run a tightening pass on that section (if an entire guide has grown past ~400 lines, restructure it in a separate docs-only PR rather than bundling it into a feature PR):
 
 - **Move, don't duplicate**: push provider/SDK contracts, lookup matrices, exhaustive limitation lists, and niche recipes to `docs/reference/`, and delete anything the guide repeats verbatim from reference.
 - **Keep snippets runnable in sequence**: when shortening a config snippet that follows an earlier setup step, either preserve required fields (like `agents.default.model`) or scope the snippet to just the edited target/block so copy-pasting doesn't break the next example.
 - **Keep real caveats and blast-radius warnings**: double-check every shortened line against `src/` so you never drop a destructive scope warning (e.g. a call that resets state across all apps on a simulator).
 - **Preserve searchable names when merging into reference**: when deduplicating a guide caveat into `docs/reference/`, keep concrete library, tool, and error names users search for (e.g. `expo-secure-store`), not just the abstract underlying mechanism.
-- **Audit semantic inbound links, not just broken anchors**: `pnpm docs:check` checks that an `#anchor` still exists, not that moved content is still under it. When moving content out of a heading that stays behind, grep all inbound links to that page/anchor across English `docs/` and retarget links whose surrounding text expects the moved content.
+- **Audit semantic inbound links, not just broken anchors**: `pnpm docs:check` checks that an `#anchor` still exists, not that moved content is still under it. When moving content out of a heading that stays behind, grep all inbound links to that page/anchor and retarget links whose surrounding text expects the moved content (for translated links, see [references/translations.md](references/translations.md)).
 - **Update moved example mappings**: if you move a verified `docs/examples/` snippet to another page, update its page path in `scripts/check-docs-examples.ts`.
 
 ## Structure and MDX components
