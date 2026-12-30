@@ -354,8 +354,9 @@ export function pageRead(
   }, base64);
   if (!enterFrames) return sent;
   const frames: (Element | null)[] = [];
-  for (const [index, node] of read.nodes.entries()) {
-    if (node.frame !== undefined) frames[node.frame] = elementOf(read.ids[index]!) ?? null;
+  for (let index = 0; index < read.nodes.length; index += 1) {
+    const at = read.nodes[index]!.frame;
+    if (at !== undefined) frames[at] = elementOf(read.ids[index]!) ?? null;
   }
   return frames.length === 0 ? sent : [sent, ...frames];
 }
