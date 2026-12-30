@@ -66,10 +66,15 @@ export class Keyboard {
   private readonly localModifiers = new Set<Modifier>();
   private readonly localKeys = new Set<string>();
   private readonly pinnedModifiers = new Set<Modifier>();
+  private cancelDrag: (() => Promise<boolean>) | undefined;
   constructor(
     private readonly target: InputTarget,
     private readonly shared: HeldInput,
   ) {}
+
+  cancelsDrag(cancel: () => Promise<boolean>): void {
+    this.cancelDrag = cancel;
+  }
 
   modifiers(): ReadonlySet<Modifier> {
     return new Set<Modifier>([...this.shared.modifiers.keys(), ...this.localModifiers, ...this.pinnedModifiers]);
@@ -100,6 +105,7 @@ export class Keyboard {
 
   async down(key: string, options?: { readonly local?: boolean }): Promise<void> {
     const description = this.describe(key);
+    if (description.code === 'Escape' && this.cancelDrag !== undefined && await this.cancelDrag()) return;
     const local = options?.local === true;
     const modifier = isModifier(description.key) ? description.key : undefined;
     const autoRepeat = this.shared.keys.has(description.code) || this.localKeys.has(description.code);
@@ -197,6 +203,7 @@ export class Mouse {
     dragProbe?: DragProbe,
   ) {
     this.drag = new HtmlDrag(target.session, dragProbe);
+    keyboard.cancelsDrag(() => this.drag.end({ x: this.x, y: this.y, modifiers: modifiersMask(keyboard.modifiers()) }, true));
   }
 
   reset(): void {

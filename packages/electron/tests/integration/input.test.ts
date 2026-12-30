@@ -53,22 +53,28 @@ describe('pointer input in a hidden window', () => {
   });
 });
 
-describe('HTML drag through screen.mouse', () => {
-  it('drops on a zone that one move after the drag start reaches', async () => {
-    await using context = await launchApp(oneWindow(`<title>Drag</title><body style="margin:0">
+const DRAG_PAGE = `<title>Drag</title><body style="margin:0">
   <div id="source" draggable="true" style="width:100px;height:100px">Source</div>
   <div id="zone" style="width:100px;height:100px;margin-top:100px">Zone</div>
   <output></output>
   <script>
     const source = document.getElementById('source');
     const zone = document.getElementById('zone');
+    const output = document.querySelector('output');
     source.addEventListener('dragstart', (event) => event.dataTransfer.setData('text/plain', 'payload'));
+    source.addEventListener('dragend', (event) => {
+      if (output.textContent === '') output.textContent = 'ended ' + event.dataTransfer.dropEffect;
+    });
     zone.addEventListener('dragover', (event) => event.preventDefault());
     zone.addEventListener('drop', (event) => {
       event.preventDefault();
-      document.querySelector('output').textContent = 'dropped ' + event.dataTransfer.getData('text/plain');
+      output.textContent = 'dropped ' + event.dataTransfer.getData('text/plain');
     });
-  </script></body>`));
+  </script></body>`;
+
+describe('HTML drag through screen.mouse', () => {
+  it('drops on a zone that one move after the drag start reaches', async () => {
+    await using context = await launchApp(oneWindow(DRAG_PAGE));
     await context.app.open();
     const { screen } = context;
 
@@ -79,6 +85,22 @@ describe('HTML drag through screen.mouse', () => {
     await screen.mouse.up();
 
     await expect(screen.getByRole('status')).toHaveText('dropped payload');
+  });
+
+  it('cancels the drag on Escape, so the release drops nothing', async () => {
+    await using context = await launchApp(oneWindow(DRAG_PAGE));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.mouse.move(50, 50);
+    await screen.mouse.down();
+    await screen.mouse.move(50, 250);
+    await screen.mouse.move(55, 250);
+    await screen.keyboard.press('Escape');
+    await screen.mouse.move(60, 250);
+    await screen.mouse.up();
+
+    await expect(screen.getByRole('status')).toHaveText('ended none');
   });
 });
 
