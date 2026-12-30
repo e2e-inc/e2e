@@ -33,13 +33,25 @@ function writtenForms(value: string): ReadonlySet<string> {
 
 function encodedForms(value: string): string[] {
   const wellFormed = Buffer.from(value).toString();
+  const component = encodeURIComponent(wellFormed);
+  const uri = encodeURI(wellFormed);
   return [
     value,
     JSON.stringify(value).slice(1, -1),
-    encodeURIComponent(wellFormed),
-    encodeURI(wellFormed),
+    component,
+    uri,
+    component.replaceAll("'", '%27'),
+    uri.replaceAll("'", '%27'),
     new URLSearchParams([['', value]]).toString().slice(1),
+    ...(/[\t\n\r]/.test(value) ? [] : browserUrlForms(value)),
   ];
+}
+
+function browserUrlForms(value: string): string[] {
+  const url = new URL('http://x/');
+  url.search = `_${value}`;
+  url.hash = `_${value}`;
+  return [url.search.slice(2), url.hash.slice(2)];
 }
 
 /** An append-only list of secret names and values. */

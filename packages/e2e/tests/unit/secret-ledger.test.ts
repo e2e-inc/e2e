@@ -42,6 +42,13 @@ describe('SecretLedger', () => {
     expect(ledger.redact(`/reset/${encodeURI(value)}/done`)).toBe('/reset/<secret:member>/done');
   });
 
+  it('redacts the value as a browser writes it into a URL', () => {
+    const ledger = new SecretLedger([['passphrase', "correct horse's battery|50%"]]);
+    expect(ledger.redact('/connected?key=correct%20horse%27s%20battery|50%')).toBe('/connected?key=<secret:passphrase>');
+    expect(ledger.redact('/connected?key=correct%20horse%27s%20battery%7C50%25')).toBe('/connected?key=<secret:passphrase>');
+    expect(ledger.redact('/#correct%20horse\'s%20battery|50%')).toBe('/#<secret:passphrase>');
+  });
+
   it('redacts a file value without its trailing newline, as a single-line field holds it', () => {
     const ledger = new SecretLedger([
       ['apiKey', 'faketoken-Zq7Lm2Xv9Rb4Kd\n'],
