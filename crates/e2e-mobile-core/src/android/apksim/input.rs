@@ -238,6 +238,10 @@ impl ApksimSession {
                 )
                 .with_hint("the app moved the focus on: take a snapshot, and fill the field that has it now"));
             }
+            if is_secret(self.ime(call)?.kind) {
+                // The keyboard knows a password that accessibility does not, and the engine logs what it types.
+                return self.keys_in_app(&params.text, KeyGoal::FilledApp, params.key_delay_ms, call);
+            }
             let field = focused(&views).map(|now| now.field);
             return self.send_text(&params.text, params.key_delay_ms, Goal { field, is_fill: true }, call).map(drop);
         }

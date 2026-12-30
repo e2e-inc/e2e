@@ -706,48 +706,81 @@ fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_th
     assert!(engine.changes().is_empty());
 }
 
+/// How the first of two fields behaves, which refuses a text that is set and takes keys alone.
+#[derive(Clone, Copy, Default)]
+struct KeysOnly {
+    /// What the keys that empty the field leave of `old`.
+    left: &'static str,
+    /// The focus goes to the second field once the first is empty.
+    moves_on: bool,
+    /// The keyboard has the field for a password, and accessibility does not.
+    is_secret_to_keyboard: bool,
+    /// A filter of the field drops what the keyboard hands it.
+    drops_text: bool,
+}
+
+/// Fills that field. Answers with how the fill ended, what the engine was told, which is what it logs, and what the field shows.
+fn fill_by_keys(text: &str, app: KeysOnly) -> (Result<(), (DriverErrorCode, String)>, Vec<String>, String) {
+    const TEXT_REFUSED: u8 = 4;
+    let state = Arc::new(Mutex::new(("old".to_owned(), true)));
+    let typed = state.clone();
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" if app.is_secret_to_keyboard => SECURE_IME.to_vec(),
+        "input ime" => ok(json!({ "startInputs": 1, "editorInputType": "0x1", "lastStartInput": "editor{fieldId=0xffffffff}" }).to_string()),
+        _ => {
+            if let Some(text) = command.strip_prefix("input text ").filter(|_| !app.drops_text) {
+                typed.lock().unwrap().0 += &serde_json::from_str::<String>(text).unwrap();
+            }
+            ok("ok\n")
+        }
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let shown = state.clone();
+    serve_or_refuse(&socket, move |operation, arguments| {
+        let mut state = shown.lock().unwrap();
+        if operation == Operation::Tree as u8 {
+            let field = Some("android.widget.EditText");
+            let focus = |has: bool| if has { FIELD | bits::FOCUSED } else { FIELD };
+            let wire = wire_node(one_window("dev.app/dev.app.Main", 2), focus(state.1), 2, [0, 0, 1080, 100], [field, None, Some(&state.0), None], 0);
+            return (0, wire_node(wire, focus(!state.1), 3, [0, 100, 1080, 200], [field, None, Some("kept"), None], 0).0);
+        }
+        if operation == Operation::Key as u8 && arguments[..4] == keycode::DEL.to_be_bytes() {
+            *state = (app.left.to_owned(), !(app.moves_on && app.left.is_empty()));
+        }
+        if operation == Operation::Type as u8 {
+            state.0 += std::str::from_utf8(&arguments[4..]).unwrap();
+        }
+        (if operation == Operation::SetText as u8 { TEXT_REFUSED } else { 0 }, Vec::new())
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    let done = session.fill(&fill(0, text, false), &call(5000)).map_err(|failure| (failure.code, failure.message));
+    let shows = state.lock().unwrap().0.clone();
+    (done, engine.changes(), shows)
+}
+
 #[test]
 fn a_field_that_takes_only_keys_gets_its_text_while_it_has_the_focus_and_is_cleared_only_when_it_shows_empty() {
-    const TEXT_REFUSED: u8 = 4;
-    // What a fill of the first of two fields comes to, and what the engine was told to type. The app can move the focus to
-    // the second field once the first is empty, and can ignore the keys that empty it.
-    let filled = |text: &str, moves_on: bool, ignores_keys: bool| {
-        let engine = FakeEngine::replying(|command| match command {
-            "ping" => ok("pong\n"),
-            "dump-views" => REACT_NATIVE.to_vec(),
-            "layers" => LAYERS.to_vec(),
-            "input ime" => SECURE_IME.to_vec(),
-            _ => ok("ok\n"),
-        });
-        let mut session = engine.session();
-        let socket = engine.home.create("demo").server_socket();
-        let (mut shown, mut has_focus) = ("old", true);
-        serve_or_refuse(&socket, move |operation, arguments| {
-            if operation == Operation::Tree as u8 {
-                let field = Some("android.widget.EditText");
-                let focus = |has: bool| if has { FIELD | bits::FOCUSED } else { FIELD };
-                let wire = wire_node(one_window("dev.app/dev.app.Main", 2), focus(has_focus), 2, [0, 0, 1080, 100], [field, None, Some(shown), None], 0);
-                return (0, wire_node(wire, focus(!has_focus), 3, [0, 100, 1080, 200], [field, None, Some("kept"), None], 0).0);
-            }
-            if operation == Operation::Key as u8 && arguments[..4] == keycode::DEL.to_be_bytes() && !ignores_keys {
-                (shown, has_focus) = ("", !moves_on);
-            }
-            (if operation == Operation::SetText as u8 { TEXT_REFUSED } else { 0 }, Vec::new())
-        });
-        session.server = Server::connect(&socket, &call(5000)).unwrap();
-        let done = session.fill(&fill(0, text, false), &call(5000)).map_err(|failure| (failure.code, failure.message));
-        (done, engine.changes())
-    };
-    assert_eq!(filled("new", false, false), (Ok(()), vec!["input text \"new\"".to_owned()]));
-    let (moved, typed) = filled("new", true, false);
+    assert_eq!(fill_by_keys("new", KeysOnly::default()), (Ok(()), vec!["input text \"new\"".to_owned()], "new".to_owned()));
+    let (moved, typed, _) = fill_by_keys("new", KeysOnly { moves_on: true, ..KeysOnly::default() });
     assert!(matches!(&moved, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("lost the focus")), "{moved:?}");
     assert_eq!(typed, Vec::<String>::new(), "the next field gets nothing of a text that is not its own");
-    assert_eq!(filled("", false, false), (Ok(()), Vec::new()));
+    assert_eq!(fill_by_keys("", KeysOnly::default()), (Ok(()), Vec::new(), String::new()));
     for text in ["", "new"] {
-        let (kept, typed) = filled(text, false, true);
+        let (kept, typed, _) = fill_by_keys(text, KeysOnly { left: "old", ..KeysOnly::default() });
         assert!(matches!(&kept, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("did not keep")), "{kept:?}");
         assert_eq!(typed, Vec::<String>::new(), "nothing is typed after a text that is still there");
     }
+}
+
+#[test]
+fn a_password_that_the_keyboard_alone_knows_gets_its_keys_from_the_server_and_none_from_the_engine() {
+    let (done, logged, shows) = fill_by_keys("hunter2", KeysOnly { is_secret_to_keyboard: true, ..KeysOnly::default() });
+    assert_eq!(logged.len(), 0, "the engine writes each of its commands to its log, and it got {}", logged.len());
+    assert_eq!((done, shows.as_str()), (Ok(()), "hunter2"));
 }
 
 /// A field of the app that `form` runs.
