@@ -88,6 +88,7 @@ export async function expectScreenshot(
         if (comparison.kind !== 'match') throw await mismatch(run, expected, shot.image, comparison, shot.moved, cause);
         throw cause;
       }
+      shot.keepBoxes();
       return shot;
     }
     if (expected !== undefined && (negated || !store.update) && store.written.has(file)) {

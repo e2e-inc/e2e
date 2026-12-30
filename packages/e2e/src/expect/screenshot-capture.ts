@@ -24,7 +24,7 @@ export interface CapturedImage {
   rgba(): Promise<RgbaImage>;
 }
 
-export type Capture = { readonly image: CapturedImage; readonly moved?: string } | { readonly missing: string };
+export type Capture = { readonly image: CapturedImage; readonly moved: string | undefined; keepBoxes(): void } | { readonly missing: string };
 
 function decodedImage(image: RgbaImage): CapturedImage {
   const resolved = Promise.resolve(image);
@@ -102,8 +102,12 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   const masks = await maskBoxes(context, request, reads);
   let crop: ImageBox | undefined;
   const done = (image: CapturedImage, painted: readonly (readonly ImageBox[])[]): Capture => {
-    const moved = movedSince(state, request, { target: crop, masks: painted });
-    return moved === undefined ? { image } : { image, moved };
+    const current = { target: crop, masks: painted };
+    return {
+      image,
+      moved: movedSince(state.previous, request, current),
+      keepBoxes() { state.previous = current; },
+    };
   };
   const pixelScale = pixels.scale > 0 ? pixels.scale : 1;
   const native = request.scale === 'device' || pixelScale === 1;
@@ -156,9 +160,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   return done(decodedImage(paintBoxes(image, boxes, request.maskColor)), painted);
 }
 
-function movedSince(state: CaptureState, request: CaptureRequest, current: Boxes): string | undefined {
-  const { previous } = state;
-  state.previous = current;
+function movedSince(previous: Boxes | undefined, request: CaptureRequest, current: Boxes): string | undefined {
   if (previous === undefined) return undefined;
   if (request.target.kind === 'locator' && !sameBoxes([previous.target], [current.target])) {
     return `${describeExpression(request.target.expression)} moved between the last two screenshots, so its crop never held still. If an animation moves it, compare a container that holds still, or stop the animation first`;

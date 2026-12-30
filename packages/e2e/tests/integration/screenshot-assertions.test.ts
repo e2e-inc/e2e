@@ -1419,6 +1419,29 @@ test('checkout', async ({ screen }) => {
     expect(dismissed).toBe(true);
   }, 30_000);
 
+  it.each(['returns', 'stays shifted'])('compares mask positions across a discarded overlay when the mask %s', async (position) => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    const clock = TREE.children![1]!;
+    const shifted = { ...clock, rect: { ...clock.rect!, y: 80 } };
+    let frame = 0;
+    let showing = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression) => resolveExpression(expression, showing ? [accept, shifted] : [frame >= 3 && position === 'stays shifted' ? shifted : clock]),
+      perform: () => { showing = false; },
+      pixels: () => {
+        frame += 1;
+        showing = frame === 2;
+        if (frame === 3) vi.setSystemTime(Date.now() + 2_000);
+        return { pixels: screenPng(WHITE, RED) };
+      },
+    });
+    const attempt = await compareWithHandler(fake, screenPng(WHITE, BLUE).data,
+      `await expect(screen).toHaveScreenshot('home', { mask: [screen.getByTestId('clock')], timeout: 1_000 });`);
+    expect(attempt.error?.code).toBe('ASSERTION_FAILED');
+    expect(attempt.error?.message).toContain(position === 'returns' ? '--update-snapshots' : 'the mask getByTestId("clock") moved');
+  }, 30_000);
+
   it('discards pixels when a parallel tap dismisses the overlay before the last check', async () => {
     const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
     const submitted = gate();
