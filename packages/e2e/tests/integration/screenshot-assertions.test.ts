@@ -1205,7 +1205,7 @@ test('home', async ({ screen }) => {
     }
   }
 
-  it('keeps the screenshot diff when the next overlay lookup runs out of time', async () => {
+  async function compareWithSlowOverlay(matcher: 'toHaveScreenshot' | 'not.toHaveScreenshot') {
     let captured = false;
     const fake = createFakeEngine({
       tree: TREE,
@@ -1219,25 +1219,32 @@ test('home', async ({ screen }) => {
         return { pixels: screenPng(WHITE, RED) };
       },
     });
-    const attempt = await compareWithHandler(fake, screenPng(WHITE, BLUE).data, `await expect(screen).toHaveScreenshot('home', { timeout: 1_000 });`);
+    return compareWithHandler(fake, screenPng(WHITE, BLUE).data, `await expect(screen).${matcher}('home', { timeout: 1_000 });`);
+  }
+
+  it('keeps the screenshot diff when the next overlay lookup runs out of time', async () => {
+    const attempt = await compareWithSlowOverlay('toHaveScreenshot');
     expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining(`${BUTTON.width * BUTTON.height} pixels`) });
     expect(attempt.artifacts.map((artifact) => path.posix.basename(artifact.path ?? ''))).toContain('home-diff.png');
   }, 30_000);
 
+  it('does not accept a screenshot difference when the next overlay lookup runs out of time', async () => {
+    const attempt = await compareWithSlowOverlay('not.toHaveScreenshot');
+    expect(attempt.error).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('Accept') });
+  }, 30_000);
+
   it('shares the expired screenshot allowance across masks with an inactive handler', async () => {
     const budgets: number[] = [];
-    let captured = false;
     const fake = createFakeEngine({
       tree: TREE,
-      locate: (_expression, call) => {
-        if (captured) {
+      locate: (expression, call) => {
+        if (expression.kind === 'query' && expression.query.kind === 'testId') {
           budgets.push(call.timeoutMs);
           vi.setSystemTime(Date.now() + 100);
         }
         return [];
       },
       pixels: () => {
-        captured = true;
         vi.setSystemTime(Date.now() + 2_000);
         return { pixels: screenPng(WHITE, BLUE) };
       },
@@ -1288,13 +1295,15 @@ test('checkout', async ({ screen }) => {
     }
   }, 30_000);
 
-  it.each([BUTTON.height, 800])('does not count an overlay revealed during capture as a change to a scrolled locator of height %i', async (height) => {
+  it.each(['screen', 'locator without scrolling', 'scrolled locator', 'tall locator'])('does not count an overlay revealed during capture as a change to a %s', async (subject) => {
     const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    const height = subject === 'tall locator' ? 800 : BUTTON.height;
     const submit = { ...TREE.children![0]!, rect: { ...BUTTON, height } };
     let showing = false;
     let dismissed = false;
     const fake = createFakeEngine({
       tree: TREE,
+      ...(subject === 'locator without scrolling' ? { actions: ['tap'] as const } : {}),
       locate: (expression) => resolveExpression(expression, showing ? [accept, submit] : [submit]),
       perform: (ref) => {
         if (ref.id === 'accept') {
@@ -1309,9 +1318,10 @@ test('checkout', async ({ screen }) => {
     });
     const visibleHeight = Math.min(height, HEIGHT - BUTTON.y);
     const data = new Uint8Array(BUTTON.width * visibleHeight * 4).fill(255);
-    const baseline = encodeSync({ width: BUTTON.width, height: visibleHeight, data }, { format: 'png' });
+    const baseline = subject === 'screen' ? screenPng(WHITE, WHITE).data : encodeSync({ width: BUTTON.width, height: visibleHeight, data }, { format: 'png' });
+    const target = subject === 'screen' ? 'screen' : "screen.getByRole('button', 'Submit')";
     const attempt = await compareWithHandler(fake, baseline,
-      `await expect(screen.getByRole('button', 'Submit')).not.toHaveScreenshot('home', { timeout: 1_000 });`);
+      `await expect(${target}).not.toHaveScreenshot('home', { timeout: 1_000 });`);
     expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('screen still matches') });
     expect(dismissed).toBe(true);
   }, 30_000);

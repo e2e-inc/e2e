@@ -903,10 +903,11 @@ remove();
   trigger and the actions it protects. Each object returned by
   `context.screens()` needs its own handler, even for the same window.
 - e2e checks the trigger before a locator action, while waiting for its target,
-  during `locator.waitFor()` and locator assertions, and before each capture
-  in a screenshot assertion. Each trigger adds a lookup on every poll, even
-  when nothing matches. Read calls like `isVisible()` and `textContent()`
-  and agent actions do not run handlers.
+  during `locator.waitFor()` and locator assertions, and before and after each
+  capture in a screenshot assertion. If a handler dismisses an overlay after
+  capture, e2e discards the image and retries within the assertion timeout.
+- Each check looks up the trigger even when nothing matches. Agent actions
+  and read calls like `isVisible()` and `textContent()` do not run handlers.
 - Once an action starts, a handler cannot interrupt it. A banner can still
   block a tap while the browser waits for the button to stop moving or become
   uncovered. If the button starts disabled, use

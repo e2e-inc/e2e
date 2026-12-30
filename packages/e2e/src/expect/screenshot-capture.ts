@@ -41,7 +41,7 @@ interface Cut {
   readonly keep: Keep | undefined;
 }
 
-const OVERLAY_DURING_CAPTURE = { missing: 'an overlay appeared while capturing the locator' };
+const OVERLAY_DURING_CAPTURE = { missing: 'an overlay appeared while taking the screenshot' };
 
 interface Keep {
   readonly box: ImageBox;
@@ -92,7 +92,6 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   }
   const { pixels } = observation;
   if (pixels === undefined) return { missing: 'the engine returned no screenshot' };
-  if (state.scrolled && await engine.checkOverlays(reads)) return OVERLAY_DURING_CAPTURE;
   const masked: ImageBox[] = [];
   for (const mask of request.masks) {
     const hiddenKeepBox = engine.session.domClasses && !inNestedDocument(mask);
