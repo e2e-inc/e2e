@@ -41,8 +41,8 @@ final class Device {
     case "tap", "multi_tap", "long_press":
       // Several taps go as one stream that keeps the time between them. As fingers of one ordinary event they land back
       // to back on an iPhone on iOS 27, as those of XCTest's own double tap do, and React Native then misses the second.
-      // Where iOS plays no stream, each tap is an event of its own: testmanagerd plays one at a time and answers some
-      // 200 ms after the lift, which is too late for a double tap that waits 200 ms for its second tap.
+      // Where XCTest cannot send a stream, each tap is an event of its own: testmanagerd plays one at a time and answers
+      // some 200 ms after the lift, which is too late for a double tap that waits 200 ms for its second tap.
       let stroke = E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: max(n("holdMs", 30), 1) / 1000)
       try touch([stroke], times: max(Int(n("count", 1)), 1))
       return done
@@ -222,7 +222,7 @@ final class Device {
   /// double tap takes that, as react-native-gesture-handler's does, and so does one that wants two touches 40 ms apart.
   private static let apart = 0.09
 
-  /// Taps `times` as one stream. False when this iOS plays no such stream, and it has then touched nothing.
+  /// Taps `times` as one stream. False when XCTest cannot send one here, and nothing went out then.
   private func taps(_ stroke: E2EStroke, _ times: Int) throws -> Bool {
     guard fast.contains("taps") else { return false }
     fingers.sent((0..<times).map { tap in

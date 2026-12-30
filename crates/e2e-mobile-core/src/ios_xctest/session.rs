@@ -72,8 +72,8 @@ const MOTION_QUALITY: f64 = 0.4;
 const VIDEO_PART: usize = 4 << 20;
 /// How long the runner may take to drop a recording that was read.
 const DROPPED: Duration = Duration::from_secs(5);
-/// How far apart the taps of several land at most. The runner sends them as one stream, 120 ms apart, where iOS plays
-/// one. Elsewhere each is an event of its own, which testmanagerd answers some 230 ms after its lift.
+/// How far apart the taps of several land at most. The runner sends them as one stream, 120 ms apart, where XCTest
+/// can send one. Elsewhere each is an event of its own, which testmanagerd answers some 230 ms after its lift.
 const TAP_EVERY: Duration = Duration::from_millis(260);
 
 /// What Xcode's tools do on the Mac that holds the device, and the runner cannot.

@@ -72,8 +72,8 @@ A recording of a physical device is made from screenshots, so it has fewer
 frames a second than a simulator's: about 7 on an iPhone 16.
 
 The taps of `doubleTap()` and `tap({ count })` land about 120 ms apart on a
-physical iPhone or iPad, measured on iOS 27. An iOS that does not take them as
-one event gets each tap as an event of its own, and they land about 260 ms
+physical iPhone or iPad, measured on iOS 27. Where XCTest cannot send
+them as one event, each tap is an event of its own, and they land about 260 ms
 apart: too slow for a double tap recognizer that waits 200 ms for the second
 tap, as the one of react-native-gesture-handler does by default. A count fails
 before the first tap when 260 ms a tap does not fit in the call's timeout, and

@@ -168,17 +168,14 @@ static BOOL Send(XCSynthesizedEventRecord *record, NSString *_Nullable confirmat
   }
   // XCTest's own `synthesizeEvent:` refuses a stream for a daemon that it takes to be too old to place one on the screen.
   // The daemon of iOS 27 plays it where it was composed, which is where it belongs.
-  __block NSError *refused = nil;
   __block BOOL handed = NO;
   BOOL played = Play(count * (hold + gap) + 10, nil, ^(E2EReply reply) {
-    [daemon _XCT_synthesizeEvent:record implicitConfirmationInterval:5 completion:^(NSError *failure) {
-      refused = failure;
-      reply(failure == nil, failure);
-    }];
+    [daemon _XCT_synthesizeEvent:record implicitConfirmationInterval:5 completion:^(NSError *failure) { reply(failure == nil, failure); }];
     handed = YES;
   }, error);
-  // The daemon checks an event before it plays it, so one that it refuses has touched nothing.
-  if (!played && (refused || !handed) && error) *error = Failed(E2EFailureMissing, refused.localizedDescription ?: @"testmanagerd took no stream of taps");
+  // Only a stream that never went out can go as events instead. After one that the daemon refused, it turns every other
+  // event down too, for seconds at least, as if the stream still played.
+  if (!played && !handed && error) *error = Failed(E2EFailureMissing, @"testmanagerd took no stream of taps");
   return played;
 }
 
