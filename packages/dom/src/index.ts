@@ -16,3 +16,4 @@ export { browserApp, type BrowserApp } from './browser-app.ts';
 export { browserCacheDirectory } from './browser-cache.ts';
 export { Ffmpeg } from './ffmpeg.ts';
 export type { FfmpegInstallFailure } from './ffmpeg.ts';
+export { FrameEncoder } from './frame-encoder.ts';
