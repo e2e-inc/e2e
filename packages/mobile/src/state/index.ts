@@ -117,11 +117,16 @@ export async function parseMobileAppState(
   const appGroups = new Map<string, Buffer>();
   const appGroupPreferences = new Map<string, Map<string, Buffer>>();
   let keychainDb: Buffer | undefined;
+  let webViewCookies: Buffer | undefined;
 
   for (const [entryPath, bytes] of files) {
     if (entryPath === 'container.tar') continue;
     if (entryPath === 'keychain.db') {
       keychainDb = bytes;
+      continue;
+    }
+    if (entryPath === 'webview-cookies.binarycookies') {
+      webViewCookies = bytes;
       continue;
     }
     const parts = entryPath.split('/');
@@ -157,6 +162,7 @@ export async function parseMobileAppState(
     appGroups,
     appGroupPreferences,
     ...(keychainDb === undefined ? {} : { keychainDb }),
+    ...(webViewCookies === undefined ? {} : { webViewCookies }),
   };
 }
 

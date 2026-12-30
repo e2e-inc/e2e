@@ -2,11 +2,11 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { devNull } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineStorageData } from '@e2e-dev/core/engine';
 import { packMobileStateBlob, SQLITE_HEADER } from '../../src/state/codec.ts';
 import { parseMobileAppState } from '../../src/state/index.ts';
-import { captureIosState, restoreIosState, type IosAppStateData } from '../../src/state/ios.ts';
+import { captureIosState, clearIosState, restoreIosState, type IosAppStateData } from '../../src/state/ios.ts';
 import { defaultStateCommandRunner } from '../../src/state/runner.ts';
 import {
   bootStateHarness,
@@ -106,6 +106,96 @@ describe('iOS simulator state capture and restore', () => {
     expect(existsSync(path.join(simB.dataDir, 'Documents', 'session.json'))).toBe(false);
     expect(existsSync(path.join(simB.groupDir!, 'shared-token.txt'))).toBe(false);
     expect(calls).toContain('xcrun simctl keychain UDID-B reset');
+  });
+
+  describe('WebView cookies in the simulator-wide file', () => {
+    const appId = 'com.example.app';
+
+    function simulator(udid: string, cookies?: string) {
+      const sim = makeSimulatorLayout(udid, `APP-${udid}`);
+      if (cookies !== undefined) {
+        mkdirSync(path.dirname(sim.webViewCookiesPath), { recursive: true });
+        writeFileSync(sim.webViewCookiesPath, cookies);
+      }
+      return sim;
+    }
+
+    async function boot(sim: ReturnType<typeof simulator>, deviceId: string, slot = 0, failTerminate = false) {
+      const { runner } = createIosRunner(new Map([[deviceId, sim]]), { failTerminate });
+      return bootStateHarness({ platform: 'ios', bundleId: appId, deviceId, slot, runner });
+    }
+
+    it.each([
+      ['replaces the cookies of the last user', 'cook-bob'],
+      ['creates the file on a simulator without one', undefined],
+    ])('%s on restore and removes them at close', async (_case, before) => {
+      const simA = simulator('UDID-A', 'cook-ada');
+      const simB = simulator('UDID-B', before);
+      const hA = await boot(simA, 'UDID-A');
+      const saved = await hA.handle.storage!.get(stateCall());
+      expect(readFileSync(simA.webViewCookiesPath, 'utf8')).toBe('cook-ada');
+      await endAttempt(hA);
+      expect(existsSync(simA.webViewCookiesPath)).toBe(false);
+
+      const hB = await boot(simB, 'UDID-B', 1);
+      await hB.handle.storage!.set(saved, stateCall());
+      expect(readFileSync(simB.webViewCookiesPath, 'utf8')).toBe('cook-ada');
+      expect(readdirSync(path.dirname(simB.webViewCookiesPath))).toEqual(['Cookies.binarycookies']);
+      await endAttempt(hB);
+      expect(existsSync(simB.webViewCookiesPath)).toBe(false);
+    });
+
+    it.each([
+      ['has no cookie file', undefined],
+      ['has an empty cookie file', ''],
+    ])('removes the cookies of the last user when the saved simulator %s', async (_case, cookies) => {
+      const saved = await (await boot(simulator('UDID-A', cookies), 'UDID-A')).handle.storage!.get(stateCall());
+      const simB = simulator('UDID-B', 'cook-bob');
+      await (await boot(simB, 'UDID-B', 1)).handle.storage!.set(saved, stateCall());
+      expect(existsSync(simB.webViewCookiesPath)).toBe(false);
+    });
+
+    it('keeps the current cookies when the restore is refused or cannot stop the app', async () => {
+      const container = { path: 'container.tar', data: Buffer.alloc(0) };
+      const state = (cookies: string) => packMobileStateBlob({ platform: 'ios', appId }, [
+        container,
+        { path: 'webview-cookies.binarycookies', data: Buffer.from(cookies) },
+      ]);
+      const sim = simulator('UDID-A', 'cook-bob');
+      const refused = await boot(sim, 'UDID-A');
+      await expect(refused.handle.storage!.set(await state('not cookies'), stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      const stuck = await boot(sim, 'UDID-A', 1, true);
+      await expect(stuck.handle.storage!.set(await state('cook-ada'), stateCall())).rejects.toThrow('could not terminate');
+      expect(readFileSync(sim.webViewCookiesPath, 'utf8')).toBe('cook-bob');
+    });
+
+    it('removes the cookies at close even when the app was uninstalled', async () => {
+      const home = makeTempDir('e2e-home-');
+      const cookies = path.join(home, 'Library/Developer/CoreSimulator/Devices/UDID-A/data/Library/Cookies/Cookies.binarycookies');
+      mkdirSync(path.dirname(cookies), { recursive: true });
+      writeFileSync(cookies, 'cook-ada');
+      const { runner } = createIosRunner(new Map());
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      try {
+        await expect(clearIosState({ platform: 'ios', deviceId: 'UDID-A', appId, env: {} }, runner, new AbortController().signal))
+          .rejects.toThrow('reinstall the same build');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(existsSync(cookies)).toBe(false);
+    });
+
+    it('counts the cookies toward the capture and restore limits', async () => {
+      const sim = simulator('UDID-A', `cook${'x'.repeat(5_000)}`);
+      const { runner } = createIosRunner(new Map([['UDID-A', sim]]));
+      const context = { platform: 'ios' as const, deviceId: 'UDID-A', appId, env: {} };
+      const { signal } = new AbortController();
+      const data = (await parseMobileAppState(await captureIosState(context, runner, signal), 'ios', appId)) as IosAppStateData;
+      const limits = { maxUncompressedBytes: data.containerTar.length + 4_000 };
+      await expect(captureIosState(context, runner, signal, limits)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      await expect(restoreIosState(data, context, runner, signal, limits)).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    });
   });
 
   it('rejects symlinked Preferences, malformed plists, truncated keychains, and oversized paths before mutating', async () => {
