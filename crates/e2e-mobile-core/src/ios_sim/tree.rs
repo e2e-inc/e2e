@@ -733,7 +733,10 @@ impl Modals {
             let Some(modal) = held.iter().rev().find(stays).copied() else { continue };
             behind[window + 1..modal].fill(true);
             behind[held[0]] = false;
-            let panels: Vec<_> = held.iter().filter(|at| **at <= modal && stays(at)).map(|at| (*at, panel(&elements[*at..ends[*at]], screen))).collect();
+            // Each screen covers what is behind its panel, whether or not a read has said that it hides it: one can open a
+            // popover before it was read once.
+            let in_front = held.iter().filter(|at| **at <= modal && !has_left(&elements[**at + 1..ends[**at]], screen));
+            let panels: Vec<_> = in_front.map(|at| (*at, panel(&elements[*at..ends[*at]], screen))).collect();
             // The position of each open ancestor.
             let mut open: Vec<usize> = Vec::new();
             for at in window + 1..modal {
@@ -1773,6 +1776,41 @@ mod tests {
         let tree = read(&everything, SCREEN, false);
         let hittable: Vec<_> = tree.nodes.iter().skip(1).filter_map(|node| Some((node.label.as_deref()?, node.hittable))).collect();
         assert_eq!(hittable, [("date: 2026-01-01", false), ("Save", false), ("15", true), ("dismiss popup", true)]);
+    }
+
+    /// A screen that fills the display can open a popover before it was read once. UIKit lists the popover alone then, and no
+    /// read has said that the screen in between hides the first one.
+    #[test]
+    fn a_popover_brings_back_nothing_from_behind_the_screen_it_opened_on() {
+        let full = [0.0, 0.0, 390.0, 844.0];
+        let of = |class: &str, address: &str, depth: u32| Element { class: class.into(), address: address.into(), ..el(depth, OTHER, "", full) };
+        let mut window = app();
+        window[1].address = "window".into();
+        let root = [of(PRESENTATION, "root", 2), of(PRESENTED, "", 3), el(4, STATIC_TEXT, "first screen", [20.0, 100.0, 300.0, 20.0])];
+        let cover = [of(PRESENTATION, "cover", 2), of("UIView", "", 3), el(4, STATIC_TEXT, "date: 2026-01-01", [20.0, 100.0, 300.0, 20.0])];
+        let picker = [
+            of(PRESENTATION, "picker", 2),
+            of("_UIDatePickerContainerView", "", 3),
+            of("UIView", "", 4),
+            Element { class: DATE_PLATTER.into(), ..el(5, OTHER, "", [20.0, 300.0, 350.0, 330.0]) },
+            el(6, BUTTON, "15", [100.0, 400.0, 40.0, 40.0]),
+            Element { identifier: AROUND_POPOVER.into(), ..el(4, BUTTON, "dismiss popup", full) },
+        ];
+        let screen = |parts: &[&[Element]]| [window.as_slice(), parts.concat().as_slice()].concat();
+        let pid = std::process::id() as i32;
+        for cover_was_read in [false, true] {
+            let mut modals = Modals::default();
+            modals.note(pid, &screen(&[&root]));
+            if cover_was_read {
+                modals.note(pid, &screen(&[&cover]));
+            }
+            modals.note(pid, &screen(&[&picker]));
+            let mut everything = screen(&[&root, &cover, &picker]);
+            modals.leave_out_what_is_behind(pid, &mut everything);
+            let tree = read(&everything, SCREEN, false);
+            let shown: Vec<_> = tree.nodes.iter().skip(1).filter_map(|node| Some((node.label.as_deref()?, node.hittable))).collect();
+            assert_eq!(shown, [("date: 2026-01-01", false), ("15", true), ("dismiss popup", true)], "the screen was read before: {cover_was_read}");
+        }
     }
 
     /// UIKit gives the address of a view that is gone to the next one, and that one need not be modal.
