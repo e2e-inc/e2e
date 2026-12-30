@@ -56,11 +56,14 @@ describe('locators', () => {
     await context.app.open();
     const { screen } = context;
 
-    await screen.evaluate(() => {
+    const listBottom = await screen.evaluate(() => {
       const items = document.createDocumentFragment();
       for (let index = 0; index < 150_000; index += 1) items.append(document.createElement('li'));
-      document.querySelector('ul')?.append(items);
+      const list = document.querySelector('ul');
+      list?.append(items);
+      return list?.getBoundingClientRect().bottom ?? 0;
     });
+    expect(listBottom).toBeGreaterThan(0);
 
     const failure = await screen.locator('li').first().tap(REFUSAL_WAIT).then(() => undefined, (error: unknown) => error);
 
