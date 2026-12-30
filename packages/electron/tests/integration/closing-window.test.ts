@@ -30,6 +30,7 @@ const POPUP = `
 <input type="radio" aria-label="RadioCloseOnChange" onchange="window.close()">
 <input type="checkbox" aria-label="UndoOnWindow">
 <button onmousedown="quit()" onkeydown="quit()">Quit</button>
+<button disabled>WaitsDisabled</button>
 <script>
 addEventListener('keydown', (event) => (event.key === 'Shift' || event.key === 'Escape') && window.close());
 document.getElementById('shadow').attachShadow({ mode: 'open' }).innerHTML = '<input type="checkbox" aria-label="ShadowCloseOnChange" onchange="window.close()">';
@@ -162,6 +163,14 @@ describe('a window closed by its own input on Electron', () => {
     await session.app.open();
     const popup = await openPopup(session);
     await expect(popup.getByRole('textbox', 'CloseOnFocus').press('a')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
+  it('fails a tap whose window closes on its own while the tap waits for the element, before any input is sent', async () => {
+    await using session = await launch(host);
+    await session.app.open();
+    const popup = await openPopup(session);
+    await popup.evaluate(() => setTimeout(() => window.close(), 300));
+    await expect(popup.getByRole('button', 'WaitsDisabled').tap({ timeout: 5_000 })).rejects.toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringMatching(/the window closed/) });
   });
 
   it('fails a click or a key press whose app quits under it', async () => {

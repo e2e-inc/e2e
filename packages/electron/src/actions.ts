@@ -218,11 +218,13 @@ async function clickNode(step: Step, options: { readonly clickCount: number; rea
   const { page } = window;
   const { modifiers, ...pointer } = options;
   const sentBefore = budget.sent;
+  let read: ViewportPoint | undefined = await actionablePoint(step, true);
   await closingOwnWindow(budget, window, () =>
     withModifiers(budget, window, modifiers, async () => {
       const keyed = budget.sent;
       for (;;) {
-        const at = await actionablePoint(step, true);
+        const at = read ?? (await actionablePoint(step, true));
+        read = undefined;
         const hit = await devtools.callOn(page, backendNodeId, 'hitTest', at.x, at.y);
         if (!hit.ok) {
           if (await devtools.callOn(page, backendNodeId, 'ownTreeHit', at.x, at.y)) return click(budget, window, at, pointer);
@@ -239,8 +241,8 @@ async function clickNode(step: Step, options: { readonly clickCount: number; rea
         try {
           await Promise.race([click(budget, window, at, pointer), dialog]);
         } finally {
-          const read = devtools.callOn(page, backendNodeId, 'pressGuarded').catch((): PressVerdict => ({ ok: true, blocked: 0 }));
-          verdict = await Promise.race([read, dialog]).finally(stopDialog);
+          const guarded = devtools.callOn(page, backendNodeId, 'pressGuarded').catch((): PressVerdict => ({ ok: true, blocked: 0 }));
+          verdict = await Promise.race([guarded, dialog]).finally(stopDialog);
         }
         if (verdict.ok) return;
         const missed = `the element moved, was covered, or stopped taking the action as the pointer pressed it: ${verdict.reason}`;
@@ -249,6 +251,7 @@ async function clickNode(step: Step, options: { readonly clickCount: number; rea
         if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${missed}`);
       }
     }),
+    () => budget.sent,
   );
 }
 
@@ -881,7 +884,7 @@ async function click(budget: Budget, window: AppWindow, at: ViewportPoint, optio
   await closingOwnWindow(budget, window, () => withModifiers(budget, window, modifiers, () => budget.send(() => window.page.mouse.click(at.x, at.y, button, clickCount, budget))));
 }
 
-async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => Promise<void>): Promise<void> {
+async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => Promise<void>, sent: () => boolean = () => true): Promise<void> {
   const { page } = window;
   const navigations = page.documentNavigations;
   await checkOpen(budget, window);
@@ -890,7 +893,7 @@ async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => 
   } catch (cause) {
     if (budget.call.signal.aborted || cause instanceof EngineError) throw cause;
     const closed = page.isClosed() || closedWindow(cause);
-    if (closed && (await closedAlone(page, budget, navigations))) return;
+    if (closed && sent() && (await closedAlone(page, budget, navigations))) return;
     throw cause;
   }
 }
