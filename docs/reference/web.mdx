@@ -520,13 +520,17 @@ web({ touchscreen: true }); // default: false
   remaining drags.
 - A touch `dragTo()` sends touch events and doesn't trigger HTML drag-and-drop
   on `draggable="true"` elements.
+- A touch `longPress()` puts a finger down, waits `duration`, and lifts it.
+  Headless Chromium doesn't run its long-press gesture for that, so the press
+  ends as a tap: the page gets `click` and no `contextmenu`, and a long press
+  on a link follows it.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_CONFIG` | `touchscreen` isn't a boolean, or `touchscreen: true` is set on a persistent context such as `connect.reconnectEndpoint` or a `scope: 'attempt'` provider. |
 | `UNSUPPORTED_CAPABILITY` | `touchscreen: true` on Firefox or WebKit. |
 | `ACTION_FAILED` | A touch swipe is too short to pan, lacks visible room, or, for a swipe on an element, starts under another element. A swipe between two points checks distance only. |
-| `ACTION_FAILED` | A touch `dragTo()` whose target is off screen or covered once the source is in view, since `dragTo()` doesn't scroll to the target. |
+| `ACTION_FAILED` | A touch `dragTo()` whose target is covered, or doesn't fit on screen together with the source, since `dragTo()` doesn't scroll once the finger is down. |
 | `ACTION_FAILED` | A tap, long press, drag, or swipe cut short by the action's `timeout`. The active touch is cancelled before the action fails. |
 
 #### `userAgent`
@@ -1106,7 +1110,8 @@ A web target's `context` holds the operations shared by its tabs. Use
   `addInitScript`, and [`clock`](#clock).
 - `setViewport` sizes the active tab and every tab opened after it.
 - [`emulateMedia`](#media-emulation) changes media on all open and future tabs.
-- [`setNetwork`](#setnetwork) takes every tab and service worker offline.
+- [`setNetwork`](#setnetwork) takes every tab, shared worker, and service
+  worker offline.
 - A tab the app opens stays in the background until `activate` on its
   screen makes it active. See [Tabs](#tabs).
 - Every call is a recorded `context.<method>` step, such as `context.route`.
@@ -1658,9 +1663,9 @@ await context.setNetwork('online');
 - Offline, a request that reaches the network fails as it does with no
   connection, and `navigator.onLine` is `false`. The open page gets an
   `offline` event.
-- It covers every tab, every tab opened after, and the page's service
-  workers. A worker can still answer from its cache, so `screen.reload()`
-  loads a page it cached.
+- It covers every tab, every tab opened after, and the page's shared and
+  service workers. A service worker can still answer from its cache, so
+  `screen.reload()` loads a page it cached.
 - The browser's HTTP cache still answers too, with a response that is still
   fresh. A navigation to a page no cache holds fails.
 - A connection that is already open, such as an event stream, stays open.
@@ -1839,6 +1844,9 @@ await context.clock.fastForward('30:00'); // jumps 30 minutes, firing each due t
   It holds through navigation, `app.open({ restart: true })`, and
   `context.storage.clear()`, and
   ends with the attempt.
+- After `setFixedTime`, `pauseAt` keeps the fixed time in pages already
+  open, but a page loaded later drops it and shows the paused clock's time,
+  as in Playwright.
 - After `context.storage.clear()` or a session restore, a paused or fixed clock
   comes back as it was. A running one loses the real time that passed
   before the clear.
@@ -2188,7 +2196,8 @@ bar included.
 its `stop` does one of two things:
 
 - Writes a file into the directory it gets and returns `{ file }`. e2e keeps
-  it as `video/<file>` beside the attempt's other artifacts.
+  it as a numbered file such as `video/001.mp4` beside the attempt's other
+  artifacts.
 - Returns `{ url, mediaType }` for a recording the service keeps. The
   report links to it.
 

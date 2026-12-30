@@ -23,7 +23,7 @@ export interface WantedOption {
 
 type TouchLanding = 'unseen' | 'touched' | 'missed' | 'clicked' | 'clickMissed';
 
-export type ScrollAlign = 'start' | 'center' | 'end';
+export type ScrollAlign = 'start' | 'center' | 'end' | 'nearest';
 
 type ActionableProbe =
   | {
@@ -439,6 +439,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const alignDelta = (pos: number, size: number, low: number, high: number): number => {
       if (block === 'start') return pos - low;
       if (block === 'end') return pos + size - high;
+      if (block === 'nearest') {
+        if (pos < low && pos + size > high) return 0;
+        return pos < low ? pos - low : Math.max(0, pos + size - high);
+      }
       return pos + size / 2 - (low + (high - low) / 2);
     };
     const isViewportFixed = (el: Element): boolean => !(el instanceof HTMLElement) || el.offsetParent === null;
@@ -505,8 +509,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return found;
   };
-  const deepAt = (doc: Document, x: number, y: number): Element | null => {
+  const deepAt = (doc: Document, clientX: number, clientY: number): Element | null => {
     if (typeof doc.elementFromPoint !== 'function') return null;
+    const root = doc.documentElement;
+    const inherited = root === null ? 1 : cssZoomOf(root) / (Number.parseFloat(getComputedStyle(root).zoom) || 1);
+    const scale = Number.isFinite(inherited) && inherited > 0 ? inherited : 1;
+    const x = clientX * scale;
+    const y = clientY * scale;
     let hit = doc.elementFromPoint(x, y);
     const visited = new Set<Element>();
     while (hit !== null && !visited.has(hit)) {
@@ -1119,6 +1128,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (isHtmlEl(target) && hasCustomFocus?.(target) === true) {
         return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
       }
+      const caretToEnd = !resetSelection && !wasFocused;
+      if (caretToEnd && (isInput(target) || isTextArea(target)) && target.selectionStart !== null) {
+        const end = target.value.length;
+        if (target.selectionStart !== end || target.selectionEnd !== end) target.setSelectionRange(end, end);
+      }
       let took = false;
       const onFocus = (event: Event): void => {
         if (event.target === target) took = true;
@@ -1135,6 +1149,30 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           try {
             target.setSelectionRange(0, 0);
           } catch {
+          }
+        } else if (caretToEnd && isEditableEl(target) && !isInput(target) && !isTextArea(target)) {
+          const doc = ownerDocOf(target);
+          const selection = doc.getSelection();
+          const anchor = selection?.anchorNode ?? null;
+          if (selection === null || (!selection.isCollapsed && anchor !== null && target.contains(anchor))) return 'held';
+          const walker = doc.createTreeWalker(target, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+            acceptNode: (at: Node) => {
+              if (at.parentElement?.isContentEditable !== true) return NodeFilter.FILTER_REJECT;
+              if (at.nodeType === Node.TEXT_NODE) return /\S/.test((at as Text).data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+              return tagOf(at as Element) === 'BR' || !isEditableEl(at as Element) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+            },
+          });
+          let last: Node | null = null;
+          for (let at = walker.nextNode(); at !== null; at = walker.nextNode()) last = at;
+          const parent = last?.parentNode ?? null;
+          if (last === null || parent === null) {
+            selection.selectAllChildren(target);
+            selection.collapseToEnd();
+          } else if (last.nodeType === Node.TEXT_NODE) {
+            selection.collapse(last, (last as Text).data.length);
+          } else {
+            const index = [...childNodesOf(parent)].indexOf(last as ChildNode);
+            selection.collapse(parent, tagOf(last as Element) === 'BR' ? index : index + 1);
           }
         }
         return 'held';
@@ -1183,7 +1221,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       if (isHtmlEl(host)) host.focus();
       host.removeEventListener('focus', onFocus);
-      if (took && !target.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return 'replaced';
+      const swapped = !target.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body;
+      if (took && swapped) {
+        if (host === target) return 'replaced';
+        live();
+      }
       live(false);
       const selectsUnfocused = allowUnfocusable && !field && !took && unfocusableHost(host);
       if (!focusInHost(host) && !selectsUnfocused) return 'lostFocus';
@@ -1847,12 +1889,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           return { kind: 'applySet', value: checked.value };
         }
       }
+      const whole = editingHost(initial) === initial;
       const selected = ops.selectContents(value !== '');
       if (selected !== 'held') return { kind: selected };
       await drainMicrotasks();
       modalState = undefined;
       const doc = ownerDocOf(initial);
-      if (!initial.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return { kind: 'replaced' };
+      if (!initial.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) {
+        if (whole) return { kind: 'replaced' };
+        live();
+      }
       const target = live(false);
       const host = editingHost(target);
       if (!(value === '' ? focusInHost(host) : keepsInput(host))) return { kind: 'lostFocus' };
