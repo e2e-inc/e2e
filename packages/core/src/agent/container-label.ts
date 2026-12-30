@@ -100,8 +100,9 @@ export function rowTexts(row: RedactedNode): string[] {
   if (row.role === 'article' && sectionHeading(row) !== undefined) return [];
   const texts: string[] = [];
   const visit = (node: RedactedNode) => {
-    if (node.states?.hidden || node.role === 'button' || isRow(node) || isValueControl(node)) return;
-    const text = node.children?.length ? '' : collapseText(node.text ?? node.name ?? '');
+    if (node.states?.hidden || node.role === 'button' || isRow(node)) return;
+    if (node.role === 'option' && !node.states?.selected) return;
+    const text = node.children?.length || isValueControl(node) ? '' : collapseText(node.text ?? node.name ?? '');
     if (text !== '') texts.push(text);
     node.children?.forEach(visit);
   };

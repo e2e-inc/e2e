@@ -906,7 +906,8 @@ export class ActionDispatcher {
     const row = enclosingRow(node.ref.id, nodes, parents)?.ref.id;
     const rowChecked = row !== undefined && observation === this.actedFrom && this.actedRows.has(row);
     const title = containerKey(node.ref.id, nodes, parents);
-    const rowKey = rowChecked ? title : containerKey(node.ref.id, nodes, parents, true);
+    const titleTells = rowChecked && (describePosition(node, title, nodes)?.of ?? 1) === 1;
+    const rowKey = titleTells ? title : containerKey(node.ref.id, nodes, parents, true);
     const idScope = recordingIdScope(node, rowKey, nodes, parents, title);
     const within = (idScope === 'ambiguous' ? undefined : idScope?.within) ?? rowKey;
     const position = describePosition(node, within, observation.nodes);

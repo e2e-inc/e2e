@@ -402,7 +402,7 @@ describe('trace cache: a control only its row tells apart', () => {
     async runStep(context: StepExecutorContext) {
       const { text } = await context.observe();
       if (context.step.instruction === 'archive the Acme invoice') {
-        const row = text.split(/(?=#\S+ row )/).find((part) => part.includes('cell "Acme"'))!;
+        const row = text.split(/(?=#\S+ row )/).find((part) => /cell "Acme"|combobox "Plan" value="Free"/.test(part))!;
         await context.actions.tap({ id: nodeIdFor(row, /button "Archive"/) });
         return { status: 'passed' as const, summary: 'archived', verify: [{ role: 'status', name: 'Result', check: 'exact', expected: 'Invoice archived' }] };
       }
@@ -425,7 +425,7 @@ describe('trace cache: a control only its row tells apart', () => {
     project = createProject({
       'tests/rows.e2e.ts': `import { test, expect } from 'e2e';
 
-for (const layout of ['price', 'status', 'dated']) {
+for (const layout of ['price', 'status', 'options', 'dated']) {
   test(layout, async ({ agent, screen }) => {
     await screen.navigate('/invoice-rows?layout=' + layout);
     await agent.act('archive the Acme invoice');
@@ -433,11 +433,13 @@ for (const layout of ['price', 'status', 'dated']) {
   });
 }
 
-test('cart', async ({ agent, screen }) => {
-  await screen.navigate('/cart-rows');
-  await agent.act('add two more tees');
-  await expect(screen.getByRole('status')).toHaveText('4 items');
-});
+for (const stocked of [0, 1]) {
+  test('cart ' + stocked, async ({ agent, screen }) => {
+    await screen.navigate('/cart-rows?stocked=' + stocked);
+    await agent.act('add two more tees');
+    await expect(screen.getByTestId('added')).toHaveText('TeeTee');
+  });
+}
 `,
     });
   }, 60_000);
@@ -457,9 +459,11 @@ test('cart', async ({ agent, screen }) => {
     app.setVariant('b');
     const strict = await run(true);
     const act = (title: string) => resultByTitle(strict, title).attempts.at(-1)!.steps.find((step) => step.api === 'agent.act')!;
-    expect(act('price').error?.code).toBe('REPLAY_STALE');
-    expect(act('price').cache).toMatchObject({ reason: 'target-not-found', replayedActions: 0 });
-    for (const title of ['status', 'dated', 'cart']) {
+    for (const [title, replayedActions] of [['price', 0], ['options', 0], ['cart 1', 1]] as const) {
+      expect(act(title).error?.code, title).toBe('REPLAY_STALE');
+      expect(act(title).cache, title).toMatchObject({ reason: 'target-not-found', replayedActions });
+    }
+    for (const title of ['status', 'dated', 'cart 0']) {
       expect(resultByTitle(strict, title).status, title).toBe('passed');
       expect(act(title).cache, title).toMatchObject({ mode: 'self-finalized' });
     }
