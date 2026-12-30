@@ -594,7 +594,6 @@ export function createRequestTracker(
     {
       name: 'context.trackRequests.waitFor',
       label: (first) => (typeof first === 'function' ? 'predicate' : pattern.stepLabel),
-      errorLabel: (first) => (typeof first === 'function' ? 'predicate' : pattern.label),
       verifies: true,
       timeout: (first, second) => {
         const opts = typeof first === 'function' ? second : first;
@@ -780,7 +779,7 @@ export function createRequestTracker(
     },
   );
 
-  const stopStep = step({ name: 'context.trackRequests.stop', label: () => pattern.stepLabel, errorLabel: () => pattern.label }, async () => undefined);
+  const stopStep = step({ name: 'context.trackRequests.stop', label: () => pattern.stepLabel }, async () => undefined);
   const stop = (): Promise<void> => {
     stopTracking();
     return stopStep();
