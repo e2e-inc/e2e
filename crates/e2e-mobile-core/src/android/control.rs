@@ -753,7 +753,7 @@ impl AndroidSession {
             return Ok(Lock::Open);
         }
         self.wake(call)?;
-        let left = call.until(SHOWS, POLL, || Ok(self.dismiss_lock(call)?.then_some(())))?;
+        let left = call.until(SHOWS, POLL, || Ok(self.dismiss_lock(call)?.then_some(()))).map_err(DriverFailure::delivered)?;
         Ok(if left.is_some() { Lock::Open } else { Lock::Stays })
     }
 
