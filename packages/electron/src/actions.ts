@@ -376,6 +376,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       ...(step.context.touchscreen && control.backendNodeId !== step.backendNodeId ? { control: control.backendNodeId } : {}),
     });
     if ((await readChecked(control)) === want) return;
+    const generation = window.page.generation;
     try {
       await primaryTap(step, at);
     } catch (cause) {
@@ -409,13 +410,14 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
             throw notActionable(`clicking the element did not ${kind} it: the control its label names now is ${want ? 'unchecked' : 'checked'}`);
           }
           if (!read && left === null) {
-            if (watch?.reported() === want) return true;
+            if (watch?.reported() === want || window.page.generation !== generation) return true;
             let replacement: Replacement | undefined;
             try {
               replacement = await replacementOf(step, current, earlier);
             } catch (later) {
               const closedLater = await closedAfter(later);
               if (closedLater !== undefined) return closedLater;
+              if (tornDown(later)) return true;
               throw later;
             }
             if (replacement === undefined) return true;
