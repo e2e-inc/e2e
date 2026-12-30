@@ -234,8 +234,9 @@ What to expect:
 - Typed text (`type()`, `pressSequentially()`, and a fill the field refused to
   take directly) goes through apksim, which writes it to
   `~/.apksim/run/<instance>/last_crash.txt` if the app crashes. Text typed into
-  a password field goes through the helper instead and is not written.
-  `sensitive` text is never typed: fill the field with it.
+  a password field goes through the helper instead and is not written. A
+  character there that no key types fails with `INVALID_ARGUMENT`: fill the
+  field instead. `sensitive` text is never typed: fill the field with it.
 - The app's clock is in UTC, whatever the time zone of your machine.
 - An app that something else started in the instance has no helper. apksim then
   says less of its screen: no React Native `testID`, headings, hints, or slider

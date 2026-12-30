@@ -286,11 +286,13 @@ impl ApksimSession {
             let arguments = Arguments::default().int(goal as i32).text(run);
             let sent = ready.and_then(|()| match self.ask(Operation::Type, &arguments, call)? {
                 Ok(_) => Ok(()),
-                Err((Refusal::Unspellable, _)) => Err(DriverFailure::invalid_argument(format!(
-                    "{}: no key types some characters of this text, and what is for a password is never put on the clipboard",
-                    call.label()
-                ))
-                .with_hint("fill the field instead of typing into it")),
+                Err((Refusal::Unspellable, _)) => {
+                    let label = call.label();
+                    let failure = format!("{label}: no key types some characters of this text, and what is for a password is never put on the clipboard");
+                    let failure = DriverFailure::invalid_argument(failure);
+                    // A fill that came here was refused by its field already, which takes keys alone.
+                    Err(if goal == KeyGoal::Focus { failure.with_hint("fill the field instead of typing into it") } else { failure })
+                }
                 Err((_, failure)) => Err(failure),
             });
             sent.map_err(|failure| if at > 0 { failure.delivered() } else { failure })?;

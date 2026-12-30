@@ -740,10 +740,12 @@ fn a_password_gets_nothing_over_the_clipboard() {
     session.server = Server::connect(&socket, &call(5000)).unwrap();
     let pasted = |asked: &Mutex<Vec<u8>>| std::mem::take(&mut *asked.lock().unwrap()).iter().filter(|operation| **operation == Operation::Paste as u8).count();
 
+    // Only who typed can fill instead.
+    let refused = |failure: DriverFailure| (failure.code, failure.hint.is_some_and(|hint| hint.contains("fill the field")));
     let typed = session.type_text(&TypeParams { text: "hunter2\u{e9}".into(), sensitive: false, key_delay_ms: None }, &call(5000));
-    assert_eq!((pasted(&asked), typed.map_err(|failure| failure.code)), (0, Err(DriverErrorCode::InvalidArgument)), "typed");
+    assert_eq!((pasted(&asked), typed.map_err(refused)), (0, Err((DriverErrorCode::InvalidArgument, true))), "typed");
     let filled = session.fill(&fill(0, "hunter2\u{e9}", false), &call(5000));
-    assert_eq!((pasted(&asked), filled.map_err(|failure| failure.code)), (0, Err(DriverErrorCode::InvalidArgument)), "filled");
+    assert_eq!((pasted(&asked), filled.map_err(refused)), (0, Err((DriverErrorCode::InvalidArgument, false))), "filled");
     assert!(engine.changes().is_empty());
 }
 
