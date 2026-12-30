@@ -10,6 +10,9 @@ instead of a full LLM agent. On each step, the decision model picks an action
 and a target element from the screen tree, while a small text model chooses
 what text to type.
 
+The [replay cache](/cache) doesn't record these steps, so each one calls the
+models on every run and fails under `--strict-cache`.
+
 Any AI SDK decision model that answers `choice` questions with probabilities
 works (such as TypeSafe Jev or OpenAI `gpt-6-luna`). The same package also
 provides `decisionFilter()` for running only affected tests on pull requests

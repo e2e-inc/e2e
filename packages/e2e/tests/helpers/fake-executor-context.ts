@@ -1,4 +1,4 @@
-import type { ExecutorActions, ExecutorStep, ExecutorVerb, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
+import type { ExecutorActions, ExecutorCode, ExecutorStep, ExecutorVerb, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 
 export interface FakeExecutorContext {
   readonly context: StepExecutorContext;
@@ -9,6 +9,7 @@ export interface FakeExecutorContextOptions {
   readonly verbs?: readonly ExecutorVerb[];
   readonly tapModifiers?: boolean;
   readonly secrets?: ExecutorStep['secrets'];
+  readonly run?: (code: string) => void;
 }
 
 export function wholeVocabularyContexts(): readonly StepExecutorContext[] {
@@ -54,6 +55,16 @@ export function fakeExecutorContext(options: FakeExecutorContextOptions = {}): F
     dismissKeyboard: refuse('dismissKeyboard'),
     hitTest: refuse('hitTest'),
   };
+  const code: ExecutorCode = {
+    members: { screen: ['getByRole'], app: [], context: [], services: [], tools: [] },
+    records: true,
+    needsCheck: false,
+    run: async (source) => {
+      if (options.run === undefined) return refuse('run_code')();
+      options.run(source);
+      return { ok: true, acted: true, output: 'The code ran to its end.' };
+    },
+  };
   const signal = new AbortController().signal;
   const context: StepExecutorContext = {
     step: {
@@ -80,6 +91,7 @@ export function fakeExecutorContext(options: FakeExecutorContextOptions = {}): F
     },
     observe: refuse('observe'),
     actions,
+    code,
     attachTranscript: () => undefined,
     attachTurns: () => undefined,
     attachScreenshot: async () => 'screenshot',

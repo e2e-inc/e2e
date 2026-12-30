@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { grammarAgent } from '../helpers/grammar-agent.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { counterTarget, resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';
@@ -67,7 +68,7 @@ test('failed verdict inherits the runtime code', async ({ app, agent }) => {
 
 const LOOP_SUITE = `import { test, expect } from 'e2e';
 
-test('default agent increments the counter', async ({ app, agent, screen }) => {
+test('tool loop increments the counter', async ({ app, agent, screen }) => {
   await app.open();
   await agent.act('increment the counter once and verify it shows 1');
   await expect(screen.getByRole('status')).toHaveText('1');
@@ -597,7 +598,7 @@ describe('loop guards and transcripts', () => {
     const { outcome, project } = await runProject(
       { 'tests/loop-guard.e2e.ts': LOOP_GUARD_SUITE },
       {
-        config: { tests: 'tests/**/*.e2e.ts', targets: [counterTarget('counter')], agents: { default: { model } } },
+        config: { tests: 'tests/**/*.e2e.ts', targets: [counterTarget('counter')], agents: { default: grammarAgent(model) } },
         runOptions: { debug: true },
       },
     );
@@ -624,7 +625,7 @@ describe('loop guards and transcripts', () => {
   }, 120_000);
 });
 
-describe('agent.act with the default ToolLoopAgent executor', () => {
+describe('agent.act with a tool loop over the grammar tools', () => {
   let app: FixtureApp;
   let outcome: RunOutcome;
   let project: FixtureProject;
@@ -655,7 +656,7 @@ describe('agent.act with the default ToolLoopAgent executor', () => {
         appUrl: app.url,
         config: {
           tests: 'tests/**/*.e2e.ts',
-          agents: { default: { model, context: 'This is the e2e fixture application.' } },
+          agents: { default: { ...grammarAgent(model), context: 'This is the e2e fixture application.' } },
         },
       },
     );
@@ -669,10 +670,10 @@ describe('agent.act with the default ToolLoopAgent executor', () => {
   });
 
   it('drives the step through the tool loop to a passed verdict', () => {
-    expect(resultByTitle(outcome, 'default agent increments the counter').status).toBe('passed');
+    expect(resultByTitle(outcome, 'tool loop increments the counter').status).toBe('passed');
   });
 
-  it('offers the default toolset and concludes through complete_step', () => {
+  it('offers every grammar tool the engine supports and concludes through complete_step', () => {
     expect(loopCalls.length).toBeGreaterThanOrEqual(2);
     expect(loopCalls[0]!.toolNames).toEqual([
       'back',
@@ -701,7 +702,6 @@ describe('agent.act with the default ToolLoopAgent executor', () => {
       'tap_at',
       'type',
       'type_at',
-      'type_secret',
       'upload',
     ]);
     expect(loopCalls[0]!.prompt).toContain('increment the counter once');
@@ -712,7 +712,7 @@ describe('agent.act with the default ToolLoopAgent executor', () => {
   });
 
   it('accounts executor model calls in the step metrics and provenance', () => {
-    const attempt = resultByTitle(outcome, 'default agent increments the counter').attempts.at(
+    const attempt = resultByTitle(outcome, 'tool loop increments the counter').attempts.at(
       -1,
     )!;
     const step = attempt.steps.find((candidate) => candidate.api === 'agent.act');
@@ -733,7 +733,7 @@ describe('agent.act with the default ToolLoopAgent executor', () => {
 
 const DELAYED_SUITE = `import { test, expect } from 'e2e';
 
-test('default agent reads the second view', async ({ agent, screen }) => {
+test('tool loop reads the second view', async ({ agent, screen }) => {
   await screen.navigate('/delayed');
   await agent.act('continue to the second view');
   await expect(screen.getByRole('heading', { name: 'Second view' })).toBeVisible();
@@ -742,7 +742,7 @@ test('default agent reads the second view', async ({ agent, screen }) => {
 
 const DEAD_END_SUITE = `import { test } from 'e2e';
 
-test('default agent taps a control with no effect', async ({ screen, agent }) => {
+test('tool loop taps a control with no effect', async ({ screen, agent }) => {
   await screen.navigate('/delayed');
   await agent.act('tap the dead end button once and report what happened');
 });
@@ -750,7 +750,7 @@ test('default agent taps a control with no effect', async ({ screen, agent }) =>
 
 const BATCH_SUITE = `import { test, expect } from 'e2e';
 
-test('default agent fills two fields in one turn', async ({ app, agent, screen }) => {
+test('tool loop fills two fields in one turn', async ({ app, agent, screen }) => {
   await app.open();
   // Finish the fixture's unrelated timer before testing an unchanged screen.
   await expect(screen.getByRole('button', { name: 'Late arrival' })).toBeVisible();
@@ -760,7 +760,7 @@ test('default agent fills two fields in one turn', async ({ app, agent, screen }
 });
 `;
 
-describe('the default agent reads action results after their effect', () => {
+describe('a tool loop reads action results after their effect', () => {
   let app: FixtureApp;
 
   beforeAll(async () => {
@@ -785,10 +785,10 @@ describe('the default agent reads action results after their effect', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/delayed.e2e.ts': DELAYED_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
     );
     try {
-      expect(resultByTitle(outcome, 'default agent reads the second view').status).toBe('passed');
+      expect(resultByTitle(outcome, 'tool loop reads the second view').status).toBe('passed');
       expect(loopCalls).toHaveLength(2);
       const result = loopCalls[1]!.lastToolResult;
       expect(result).toContain('Screen changes since revision');
@@ -814,10 +814,10 @@ describe('the default agent reads action results after their effect', () => {
     });
     const { outcome, project } = await withAcceleratedClock(() => runProject(
       { 'tests/dead-end.e2e.ts': DEAD_END_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
     ));
     try {
-      expect(resultByTitle(outcome, 'default agent taps a control with no effect').status).toBe('passed');
+      expect(resultByTitle(outcome, 'tool loop taps a control with no effect').status).toBe('passed');
       expect(loopCalls[1]!.lastToolResult).toContain('No listed node changed within the wait after this action');
       expect(loopCalls[1]!.lastToolResult).not.toMatch(/^(added|changed|removed) #n\d+ /m);
     } finally {
@@ -843,10 +843,10 @@ describe('the default agent reads action results after their effect', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/batch.e2e.ts': BATCH_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
     );
     try {
-      const result = resultByTitle(outcome, 'default agent fills two fields in one turn');
+      const result = resultByTitle(outcome, 'tool loop fills two fields in one turn');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
       const [first, second] = loopCalls[1]!.toolResults;
@@ -866,7 +866,7 @@ describe('the default agent reads action results after their effect', () => {
 
 const CHURN_SUITE = `import { test, expect } from 'e2e';
 
-test('default agent taps a control that remounts under it', async ({ agent, screen }) => {
+test('tool loop taps a control that remounts under it', async ({ agent, screen }) => {
   await screen.navigate('/churn');
   await agent.act('tap the "Tap me" button three times');
   await expect(screen.getByRole('status')).toHaveText('3 / 3');
@@ -886,10 +886,10 @@ describe('a targeted action re-finds a node that went stale', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/churn.e2e.ts': CHURN_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
     );
     try {
-      const result = resultByTitle(outcome, 'default agent taps a control that remounts under it');
+      const result = resultByTitle(outcome, 'tool loop taps a control that remounts under it');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
       const step = result.attempts.at(-1)!.steps.find((candidate) => candidate.api === 'agent.act')!;
@@ -918,10 +918,10 @@ describe('a targeted action re-finds a node that went stale', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/churn.e2e.ts': CHURN_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
     );
     try {
-      const result = resultByTitle(outcome, 'default agent taps a control that remounts under it');
+      const result = resultByTitle(outcome, 'tool loop taps a control that remounts under it');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
       const step = result.attempts.at(-1)!.steps.find((candidate) => candidate.api === 'agent.act')!;

@@ -1,7 +1,6 @@
 import path from 'node:path';
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
-import { describeTarget } from '@e2e-dev/core/lib/agent/actions';
 import type { ExecutorNode, ExecutorObservation, ExecutorObserveOptions, PointHit, ActionContext } from '@e2e-dev/core/lib/agent/executor';
 import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
 import { typedThroughKeyboard } from '@e2e-dev/core/lib/agent/primitives';
@@ -13,7 +12,7 @@ import { codedMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/er
 import { collapseText } from '@e2e-dev/core/lib/internal/text';
 import { filterExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
-import { relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
+import { findAgain } from '@e2e-dev/core/lib/agent/find-again';
 import { BUILT_IN_NAMES } from '../collect/built-ins.ts';
 import type { Role } from '@e2e-dev/core/lib/types';
 import { oxcParser, oxcTransform } from '../config/typescript.ts';
@@ -252,10 +251,9 @@ export class SessionTestLines {
     for (let index = this.earlier.length - 1; index >= 0; index -= 1) {
       const was = this.earlier[index]!.nodes.get(id)?.node;
       if (was === undefined) continue;
-      const descriptor = describeTarget(asRedacted(was));
-      if (descriptor === undefined) return undefined;
-      const relocated = relocateDescriptor(descriptor, screen.redacted);
-      return relocated.kind === 'found' ? screen.nodes.get(relocated.id) : undefined;
+      const found = findAgain(asRedacted(was), screen.redacted);
+      const at = [...screen.redacted].find(([, node]) => node === found)?.[0];
+      return at === undefined ? undefined : screen.nodes.get(at);
     }
     return undefined;
   }

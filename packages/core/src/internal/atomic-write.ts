@@ -10,19 +10,27 @@ function temporaryPath(filePath: string): string {
   return `${filePath}.${randomBytes(8).toString('hex')}.tmp`;
 }
 
+export async function placeFile<T>(
+  filePath: string,
+  content: string | Uint8Array,
+  options: AtomicWriteOptions,
+  place: (temporary: string) => Promise<T>,
+): Promise<T> {
+  const temporary = temporaryPath(filePath);
+  try {
+    await writeFile(temporary, content, { encoding: 'utf8', mode: options.mode });
+    return await place(temporary);
+  } finally {
+    await unlink(temporary).catch(() => undefined);
+  }
+}
+
 export async function writeFileAtomic(
   filePath: string,
   content: string | Uint8Array,
   options: AtomicWriteOptions = {},
 ): Promise<void> {
-  const temporary = temporaryPath(filePath);
-  try {
-    await writeFile(temporary, content, { encoding: 'utf8', mode: options.mode });
-    await rename(temporary, filePath);
-  } catch (cause) {
-    await unlink(temporary).catch(() => undefined);
-    throw cause;
-  }
+  await placeFile(filePath, content, options, (temporary) => rename(temporary, filePath));
 }
 
 export function writeFileAtomicSync(filePath: string, content: string, options: AtomicWriteOptions = {}): void {

@@ -1,45 +1,38 @@
 import { describe, it } from 'vitest';
 import type { Agent } from '@e2e-dev/core';
 import type { ElectronScreen } from '@e2e-dev/electron/engine';
-import { expect } from 'e2e';
-import { launchApp, oneWindow, scriptedModel, toolCall } from './app.ts';
+import { expect, type StepExecutor } from 'e2e';
+import { launchApp, oneWindow } from './app.ts';
 
-const TYPED = 'Typed into the focused field.';
+const TYPED = 'typed';
 
 const REFUSED = 'nothing that takes text has keyboard focus; tap the field first';
 
 function typingAgent() {
-  const values: { readonly value: string; readonly replace: boolean }[] = [];
-  const answers: string[] = [];
-  let calls = 0;
-  let pending: string | undefined;
+  let pending: { readonly value: string; readonly replace: boolean } = { value: '', replace: false };
+  let answer = '';
 
-  const model = scriptedModel(({ prompt }) => {
-    calls += 1;
-    const id = String(calls);
-    const result = prompt.flatMap((message) => (message.role === 'tool' && typeof message.content !== 'string' ? message.content : [])).find((part) => part.toolCallId === pending);
+  const executor: StepExecutor = {
+    name: 'typing',
+    async runStep({ actions }) {
+      answer = await actions.typeText(pending.value, { replace: pending.replace }).then(
+        () => TYPED,
+        (cause: unknown) => (cause instanceof Error && 'code' in cause ? `${String(cause.code)}: ${cause.message}` : String(cause)),
+      );
 
-    if (result === undefined) {
-      pending = id;
+      return { status: 'passed', summary: 'Typed.' };
+    },
+  };
 
-      return toolCall(id, 'type', values.shift());
-    }
-
-    answers.push(JSON.stringify(result.output));
-    pending = undefined;
-
-    return toolCall(id, 'complete_step', { status: 'passed', summary: 'Typed.' });
-  });
-
-  async function typeInto(screen: ElectronScreen, agent: Agent, focus: () => void, value: string, replace = false): Promise<string | undefined> {
+  async function typeInto(screen: ElectronScreen, agent: Agent, focus: () => void, value: string, replace = false): Promise<string> {
     await screen.evaluate(focus);
-    values.push({ value, replace });
+    pending = { value, replace };
     await agent.act(`Type ${value}`);
 
-    return answers.at(-1);
+    return answer;
   }
 
-  return { model, typeInto };
+  return { executor, typeInto };
 }
 
 function showing(html: string): string {
@@ -58,7 +51,7 @@ describe('the agent typing into the focused element', () => {
       const closed = document.getElementById('closed').attachShadow({ mode: 'closed' });
       closed.innerHTML = '<input aria-label="Closed">';
       document.getElementById('closed').addEventListener('focus-field', () => closed.querySelector('input').focus());
-    </script>`), { agents: { default: { model: typing.model } } });
+    </script>`), { agents: { default: { executor: typing.executor } } });
     await context.app.open();
     const { screen } = context;
 
@@ -78,7 +71,7 @@ describe('the agent typing into the focused element', () => {
       <textarea id="read-only" readonly aria-label="Read-only"></textarea>
       <div id="editor" contenteditable="true"></div>
       <ul id="list" role="listbox" tabindex="0" aria-label="List"></ul>
-      <button id="button">Button</button>`), { agents: { default: { model: typing.model } } });
+      <button id="button">Button</button>`), { agents: { default: { executor: typing.executor } } });
     await context.app.open();
     const { screen } = context;
 
@@ -101,7 +94,7 @@ describe('the agent typing into the focused element', () => {
       <div id="widget" tabindex="0">Widget</div>
       <a id="link" href="#x">Link</a>
       <svg><a id="svg-link" href="#y"><text y="10">SVG link</text></a></svg>
-      <select id="pick"><option>A</option></select>`), { agents: { default: { model: typing.model } } });
+      <select id="pick"><option>A</option></select>`), { agents: { default: { executor: typing.executor } } });
     await context.app.open();
     const { screen } = context;
 
@@ -135,7 +128,7 @@ describe('the agent typing into the focused element', () => {
         });
         keys.addEventListener('input', () => { model.textContent += keys.value; keys.value = ''; selected = false; });
         document.getElementById('search').addEventListener('keydown', (event) => { if (all(event)) document.getElementById('draft').focus(); });
-      </script>`), { agents: { default: { model: typing.model } } });
+      </script>`), { agents: { default: { executor: typing.executor } } });
     await context.app.open();
     const { screen } = context;
     await expect.poll(() => screen.evaluate(() => document.querySelector('iframe')?.contentDocument?.querySelector('input')?.value)).toBe('old');

@@ -193,7 +193,7 @@ function resultOf(text: string): JsonValue {
 
 export function webMcpOf(step: EngineStepFactory, host: WebMcpHost): WebMcp {
   return {
-    listTools: step({ name: 'screen.webMcp.listTools' }, async (operationCall) => {
+    listTools: step({ name: 'screen.webMcp.listTools', reads: true }, async (operationCall) => {
       const label = 'screen.webMcp.listTools';
       const answer = await host.run(operationCall, label, (tab) => tab.list(label), (cause, operationLabel) => host.translate(cause, operationLabel));
       return answer.tools;

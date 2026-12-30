@@ -1,0 +1,462 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { EngineStepFactory, EngineStepOptions } from '../engine/index.ts';
+import type { EngineCall, LocatorAction, NodeRef, PointerAction, SemanticNode, TargetSession, ViewportPoint } from '../engine/surface.ts';
+import { markAbandonedRejection } from '../internal/abandoned.ts';
+import { asEngineError, classifyError, errorMessage, isE2EError, mayHaveCommitted, TestError } from '../internal/errors.ts';
+import { timestamp } from '../internal/ids.ts';
+import { refuseUrlCredentials } from '../internal/urls.ts';
+import { OperationQueue } from '../internal/operation-queue.ts';
+import type { Deadline } from '../internal/time.ts';
+import { AttemptBudget } from '../run/budget.ts';
+import type { StepRecorder } from '../run/steps.ts';
+import type { ActionDetails, ActionEvent, ActionName } from '../types.ts';
+import { AgentError } from './error.ts';
+import type { AgentContext } from './invocation.ts';
+import type { ReplayMachine, ReplayPort } from './replay-machine.ts';
+
+export type CodeAccess = 'act' | 'read';
+
+type Details = Partial<ActionDetails[keyof ActionDetails]>;
+
+interface Dispatch {
+  readonly action: ActionName | `tool:${string}`;
+  readonly api?: string;
+  readonly details?: Details;
+}
+
+interface CommitOptions {
+  readonly unsentOnTimeout?: boolean;
+  readonly prepare?: () => Promise<void>;
+}
+
+interface CodeCall {
+  readonly name: string;
+  readonly api: string;
+  readonly summary: string;
+  readonly commits: OperationQueue;
+  turn?: Promise<() => void>;
+  reserved: boolean;
+  ended: boolean;
+  dispatched?: Dispatch;
+}
+
+export interface CodeBlock {
+  readonly access: CodeAccess;
+  readonly signal: AbortSignal;
+  readonly pending: Set<Promise<unknown>>;
+  readonly performed: string[];
+  closed: boolean;
+  sent: number;
+  moves: number;
+  checks: number;
+  servicesUsed: boolean;
+  outcome: { looks: number; checks: number };
+  uncertain?: string;
+}
+
+export interface FenceHost {
+  readonly signal: AbortSignal;
+  readonly deadline: Deadline;
+  reserve(): Promise<void>;
+  committed(event: (fields: Pick<ActionEvent, 'index' | 'source'>) => ActionEvent): Promise<void>;
+  unseal(sealed: string, node: SemanticNode | undefined): Promise<string>;
+}
+
+class Turns {
+  private last: Promise<void> = Promise.resolve();
+
+  async take(): Promise<() => void> {
+    const before = this.last;
+    let release: () => void = () => undefined;
+    this.last = new Promise((resolve) => {
+      release = resolve;
+    });
+    await before;
+    return release;
+  }
+}
+
+const UNSENT_CODES: ReadonlySet<string> = new Set([
+  'NODE_STALE',
+  'FRAME_NOT_FOUND',
+  'FRAME_AMBIGUOUS',
+  'NOT_ACTIONABLE',
+  'UNSUPPORTED_CAPABILITY',
+  'INVALID_STATE',
+  'INVALID_ARGUMENT',
+  'INVALID_CONFIG',
+  'POLICY_DENIED',
+  'APP_URL_REQUIRED',
+]);
+
+const LOCATOR_ACTIONS: Readonly<Record<LocatorAction['kind'], ActionName>> = {
+  tap: 'tap',
+  multiTap: 'tap',
+  doubleTap: 'doubleTap',
+  secondaryTap: 'secondaryTap',
+  longPress: 'longPress',
+  fill: 'type',
+  clear: 'type',
+  press: 'press',
+  check: 'check',
+  uncheck: 'check',
+  focus: 'focus',
+  blur: 'focus',
+  hover: 'hover',
+  scrollIntoView: 'scrollTo',
+  scrollTo: 'scrollTo',
+  swipe: 'scroll',
+  selectOption: 'select',
+  setInputFiles: 'upload',
+  setInputFilePayloads: 'upload',
+  dragTo: 'drag',
+};
+
+function pointDispatch(point: ViewportPoint, action: PointerAction): Dispatch {
+  const at = { x: Math.round(point.x), y: Math.round(point.y) };
+  if (action.kind === 'swipe') return { action: 'scroll' };
+  if (action.kind === 'hover') return { action: 'hoverAt', details: { point: at } };
+  if (action.kind !== 'dragTo' && action.kind !== 'swipeTo') return { action: 'tapAt', details: { point: at } };
+  const to = { x: Math.round(action.target.x), y: Math.round(action.target.y) };
+  return { action: action.kind === 'dragTo' ? 'dragAt' : 'swipeAt', details: { from: at, to } };
+}
+
+export function isUnsent(cause: unknown, unsentOnTimeout: boolean): boolean {
+  const code = asEngineError(cause)?.code ?? (isE2EError(cause) ? cause.code : undefined);
+  return code !== undefined && !mayHaveCommitted(cause) && (UNSENT_CODES.has(code) || (unsentOnTimeout && code === 'OPERATION_TIMEOUT'));
+}
+
+const SEARCHES_BY_SCROLLING = 'screen.scrollUntilVisible';
+
+export class CodeFence {
+  readonly session: TargetSession;
+  readonly steps: StepRecorder;
+  readonly budget: AttemptBudget;
+
+  private readonly turns = new Turns();
+  private readonly blocks = new AsyncLocalStorage<CodeBlock>();
+  private readonly calls = new AsyncLocalStorage<CodeCall>();
+  private readonly committing = new AsyncLocalStorage<true>();
+  private readonly located = new Map<string, SemanticNode>();
+  private block: CodeBlock | undefined;
+
+  constructor(
+    private readonly runtime: Pick<AgentContext, 'engine' | 'steps' | 'redact'>,
+    private readonly host: FenceHost,
+    private readonly machine: ReplayMachine,
+  ) {
+    this.session = this.fencedSession(runtime.engine.session);
+    this.steps = fencedSteps(runtime.steps, this.runCall.bind(this));
+    this.budget = new AttemptBudget(host.signal, host.deadline);
+    this.budget.end();
+  }
+
+  open(access: CodeAccess, timeoutMs: number): { readonly block: CodeBlock; readonly abort: AbortController } {
+    if (this.block !== undefined) throw new TestError('INVALID_ARGUMENT', 'step code is already running; send one run_code call at a time');
+    const abort = this.budget.enter(this.host.signal, Math.min(timeoutMs, this.host.deadline.remaining()));
+    const block: CodeBlock = {
+      access, signal: this.budget.signal, pending: new Set(), performed: [], closed: false, sent: 0, moves: 0, checks: 0, servicesUsed: false, outcome: { looks: 0, checks: 0 },
+    };
+    this.block = block;
+    return { block, abort };
+  }
+
+  within<T>(block: CodeBlock, body: () => Promise<T>): Promise<T> {
+    return this.blocks.run(block, body);
+  }
+
+  close(block: CodeBlock): void {
+    if (this.block !== block) return;
+    if (this.machine.state.pending === 'sent' && this.machine.send(['result', false])) block.uncertain ??= 'an action still running when the code ended';
+    block.closed = true;
+    this.block = undefined;
+    this.located.clear();
+    this.budget.end();
+  }
+
+  async drain(block: CodeBlock): Promise<number> {
+    const unawaited = block.pending.size;
+    while (block.pending.size > 0) await Promise.allSettled(block.pending);
+    return unawaited;
+  }
+
+  stepFactory(build: EngineStepFactory): EngineStepFactory {
+    return <Args extends unknown[], Result>(options: EngineStepOptions<Args>, run: (call: EngineCall, ...args: Args) => Promise<Result>) => {
+      const reads = options.reads ?? options.verifies ?? options.kind === 'assertion';
+      return build(options, (call, ...args: Args) =>
+        (reads ? this.look(() => run(call, ...args)) : this.commit('screen', { action: 'script' }, () => run(call, ...args))));
+    };
+  }
+
+  checked(): void {
+    const block = this.blocks.getStore();
+    if (block === undefined || block.closed) return;
+    block.checks += 1;
+    block.outcome.checks += 1;
+  }
+
+  servicesUsed(): void {
+    this.active.servicesUsed = true;
+  }
+
+  tool<T>(name: string, mutates: boolean, body: () => Promise<T>, summary?: string): Promise<T> {
+    const reported = (): Promise<T> => this.reported(`tool:${name}`, body);
+    return this.runCall('agent', `tools.${name}`, '', () => (mutates ? this.commit('tools', { action: `tool:${name}` }, reported) : reported()), summary === undefined ? {} : { summary });
+  }
+
+  private get searching(): boolean {
+    return this.calls.getStore()?.api === SEARCHES_BY_SCROLLING;
+  }
+
+  private get active(): CodeBlock {
+    const block = this.blocks.getStore();
+    if (block === undefined || block.closed) throw new TestError('CANCELLED', 'the step code that made this call has ended; await every call before it returns');
+    return block;
+  }
+
+  private runCall<T>(_kind: string, api: string, label: string, body: () => Promise<T>, options: { readonly verifies?: boolean; readonly summary?: string } = {}): Promise<T> {
+    let block: CodeBlock;
+    try {
+      block = this.active;
+    } catch (cause) {
+      markAbandonedRejection(cause);
+      return Promise.reject(cause);
+    }
+    const around = this.calls.getStore();
+    if (around?.ended === false && (around.turn !== undefined || this.committing.getStore() === true)) return body();
+    const name = this.runtime.redact(label === '' ? api : `${api} ${label}`);
+    const call: CodeCall = { api, name, summary: options.summary ?? name, commits: new OperationQueue(), reserved: false, ended: false };
+    const running = this.calls.run(call, async () => {
+      try {
+        const value = await body();
+        if (options.verifies === true) this.checked();
+        await this.report(call, block);
+        return value;
+      } catch (cause) {
+        const error = asEngineError(cause) === undefined ? cause : classifyError(cause);
+        markAbandonedRejection(error);
+        await this.report(call, block);
+        throw error;
+      } finally {
+        call.ended = true;
+        void call.turn?.then((release) => call.commits.run(() => Promise.resolve(release())));
+      }
+    });
+    block.pending.add(running);
+    const ended = (): void => void block.pending.delete(running);
+    running.then(ended, ended);
+    return running;
+  }
+
+  private async report(call: CodeCall, block: CodeBlock): Promise<void> {
+    const { dispatched } = call;
+    if (dispatched === undefined) return;
+    delete call.dispatched;
+    block.performed.push(call.name);
+    await this.host.committed((fields) => ({ ...fields, action: dispatched.action, summary: call.summary, ...dispatched.details }) as ActionEvent);
+  }
+
+  private look<T>(body: () => Promise<T>): Promise<T> {
+    this.active.outcome.looks += 1;
+    return body();
+  }
+
+  private async inTurn<T>(dispatch: Dispatch, body: (block: CodeBlock, name: string) => Promise<T>, nested: () => Promise<T>): Promise<T> {
+    const block = this.active;
+    if (this.committing.getStore() === true) return nested();
+    const call = this.calls.getStore();
+    if (call === undefined) throw new AgentError('POLICY_DENIED', `${dispatch.action} was refused: step code acts only through the members of screen, app, context, and tools`);
+    call.turn ??= this.turns.take();
+    await call.turn;
+    return call.commits.run(async () => {
+      if (call.ended || block.closed) throw new TestError('CANCELLED', `${call.name} ended before it acted`);
+      this.requireAccess(block, call.name);
+      if (!call.reserved) {
+        call.reserved = true;
+        await this.host.reserve();
+      }
+      if (block.signal.aborted) throw block.signal.reason;
+      try {
+        const value = await this.committing.run(true, () => body(block, call.name));
+        block.outcome = { looks: 0, checks: 0 };
+        call.dispatched = dispatch;
+        return value;
+      } catch (cause) {
+        if (this.machine.state.effect === 'unknown') delete call.dispatched;
+        throw cause;
+      }
+    });
+  }
+
+  private move<T>(dispatch: Dispatch, body: () => Promise<T>): Promise<T> {
+    return this.inTurn(dispatch, async (block, name) => {
+      this.requireOpenGate(name);
+      try {
+        const value = await body();
+        block.moves += 1;
+        return value;
+      } catch (cause) {
+        if (mayHaveCommitted(cause)) this.scrolledBlindly(block, name);
+        throw cause;
+      }
+    }, body);
+  }
+
+  private scrolledBlindly(block: CodeBlock, name: string): void {
+    if (!this.machine.send(['arm', 'screen'])) return;
+    this.machine.send(['dispatch', 'screen']);
+    this.machine.send(['result', false]);
+    block.sent += 1;
+    block.uncertain = name;
+  }
+
+  private commit<T>(port: ReplayPort, dispatch: Dispatch, body: () => Promise<T>, { unsentOnTimeout = false, prepare }: CommitOptions = {}): Promise<T> {
+    return this.inTurn(dispatch, async (block, name) => {
+      if (prepare !== undefined) {
+        await prepare();
+        if (block.signal.aborted) throw block.signal.reason;
+      }
+      if (!this.machine.send(['arm', port])) this.requireOpenGate(name, true);
+      this.machine.send(['dispatch', port]);
+      block.sent += 1;
+      try {
+        const value = await body();
+        this.machine.send(['result', true]);
+        return value;
+      } catch (cause) {
+        if (port === 'screen' && isUnsent(cause, unsentOnTimeout)) {
+          block.sent -= 1;
+          this.machine.send(['reject']);
+        } else if (this.machine.send(['result', false])) {
+          block.uncertain = name;
+        }
+        throw cause;
+      }
+    }, async () => {
+      await prepare?.();
+      return body();
+    });
+  }
+
+  private requireAccess(block: CodeBlock, name: string): void {
+    if (block.access === 'read') throw new AgentError('POLICY_DENIED', `${name} changes or moves the app, and this code may only read the screen`);
+    this.requireOpenGate(name);
+  }
+
+  private requireOpenGate(name: string, refused = this.machine.state.phase !== 'executing'): void {
+    if (refused) throw new AgentError('POLICY_DENIED', `${name} was refused: an earlier action may already have gone through, so this step can only look now`);
+  }
+
+  private async reported<T>(name: string, body: () => Promise<T>): Promise<T> {
+    const startedAt = timestamp();
+    const startedMs = Date.now();
+    const record = (status: 'passed' | 'failed', cause?: unknown): void =>
+      this.runtime.steps.recordEvent({
+        kind: 'engine',
+        name,
+        startedAt,
+        durationMs: Date.now() - startedMs,
+        status,
+        ...(cause === undefined ? this.described() : { code: classifyError(cause).code, detail: this.runtime.redact(errorMessage(cause)).split('\n')[0]!.trim() }),
+      });
+    this.runtime.steps.activity('action');
+    try {
+      const value = await body();
+      record('passed');
+      return value;
+    } catch (cause) {
+      record('failed', cause);
+      throw cause;
+    }
+  }
+
+  private described(): { readonly detail?: string } {
+    const call = this.calls.getStore();
+    return call === undefined ? {} : { detail: call.name };
+  }
+
+  private fencedSession(session: TargetSession): TargetSession {
+    const input = <T>(dispatch: Dispatch, body: () => Promise<T>, prepare?: () => Promise<void>): Promise<T> =>
+      this.commit('screen', dispatch, body, { unsentOnTimeout: true, ...(prepare === undefined ? {} : { prepare }) });
+    const typed = <T>(dispatch: Dispatch, body: () => Promise<T>): Promise<T> => input(dispatch, () => this.reported(dispatch.action, body));
+    const outward = <T>(dispatch: Dispatch, body: () => Promise<T>): Promise<T> => this.commit('screen', dispatch, () => this.reported(dispatch.action, body));
+    const overrides: Partial<TargetSession> = {
+      observe: (operation, options) => this.look(() => session.observe(operation, options)),
+      locateNodes: (expression, operation) => this.look(async () => {
+        const nodes = await session.locateNodes(expression, operation);
+        for (const node of nodes) this.located.set(nodeKey(node.ref, operation), { ref: node.ref, ...(node.role === undefined ? {} : { role: node.role }), ...(node.inputPurpose === undefined ? {} : { inputPurpose: node.inputPurpose }), states: { ...node.states } });
+        return nodes;
+      }),
+      perform: (ref, action, operation) => {
+        if (action.kind === 'fill' && action.sensitive) {
+          let { value } = action;
+          return input({ action: 'typeSecret' }, () => session.perform(ref, { ...action, value }, operation), async () => {
+            value = await this.host.unseal(action.value, this.located.get(nodeKey(ref, operation)));
+          });
+        }
+        const dispatch: Dispatch = { action: LOCATOR_ACTIONS[action.kind] };
+        const run = (): Promise<void> => session.perform(ref, action, operation);
+        const scrolls = action.kind === 'scrollIntoView' || action.kind === 'scrollTo' || (action.kind === 'swipe' && this.searching);
+        return scrolls ? this.move(dispatch, run) : input(dispatch, run);
+      },
+      swipe: (action, operation) => {
+        const run = (): Promise<void> => this.reported('scroll', () => session.swipe(action, operation));
+        return this.searching ? this.move({ action: 'scroll' }, run) : input({ action: 'scroll' }, run);
+      },
+      performAt: (point, action, operation) => input(pointDispatch(point, action), () => session.performAt(point, action, operation)),
+      keyboard: {
+        type: (text, options, operation) => typed({ action: 'typeText' }, () => session.keyboard.type(text, options, operation)),
+        press: (key, operation) => typed({ action: 'pressKey' }, () => session.keyboard.press(key, operation)),
+        dismiss: (operation) => typed({ action: 'dismissKeyboard' }, () => session.keyboard.dismiss(operation)),
+      },
+      app: {
+        hasOpen: session.app.hasOpen,
+        navigate: async (url, operation, options) => {
+          refuseUrlCredentials(url);
+          return outward({ action: 'navigate' }, () => session.app.navigate(url, { ...operation, origin: 'agent' }, options));
+        },
+        back: (operation) => outward({ action: 'back' }, () => session.app.back(operation)),
+        resize: (size, operation) => outward({ action: 'resize' }, () => session.app.resize(size, operation)),
+        switchTab: (index, operation) => outward({ action: 'switchTab' }, () => session.app.switchTab(index, operation)),
+        closeTab: (index, operation) => outward({ action: 'closeTab' }, () => session.app.closeTab(index, operation)),
+        open: (operation, options) => outward({ action: 'script' }, () => session.app.open(operation, options)),
+        close: (operation) => outward({ action: 'script' }, () => session.app.close(operation)),
+        reset: (operation) => outward({ action: 'script' }, () => session.app.reset(operation)),
+      },
+      windows: {
+        ...session.windows,
+        list: (operation) => this.look(() => session.windows.list(operation)),
+        url: (operation) => this.look(() => session.windows.url(operation)),
+        title: (operation) => this.look(() => session.windows.title(operation)),
+        focus: (id, operation) => outward({ action: 'switchTab' }, () => session.windows.focus(id, operation)),
+        close: (id, operation) => outward({ action: 'closeTab' }, () => session.windows.close(id, operation)),
+        open: (operation) => outward({ action: 'script' }, () => session.windows.open(operation)),
+      },
+      extend: () => undefined,
+      close: () => Promise.reject(new AgentError('POLICY_DENIED', 'step code cannot close the session')),
+      captureState: session.captureState === undefined ? undefined : (operation) => this.look(() => session.captureState!(operation)),
+      restoreState: session.restoreState === undefined ? undefined : (state, operation) => outward({ action: 'script' }, () => session.restoreState!(state, operation)),
+    };
+    return new Proxy(session, {
+      get: (target, key) => {
+        if (Object.hasOwn(overrides, key)) return overrides[key as keyof TargetSession];
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+      },
+    });
+  }
+}
+
+function fencedSteps(steps: StepRecorder, run: StepRecorder['run']): StepRecorder {
+  return new Proxy(steps, {
+    get: (target, key) => {
+      if (key === 'run') return run;
+      const value: unknown = Reflect.get(target, key, target);
+      return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+    },
+  });
+}
+
+function nodeKey(ref: NodeRef, { screenId }: EngineCall): string {
+  return `${screenId ?? ''}\n${ref.id}`;
+}

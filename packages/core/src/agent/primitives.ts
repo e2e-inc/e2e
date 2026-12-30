@@ -1,17 +1,15 @@
 import { redactToolResult } from './redaction.ts';
 import type { StepResult, Tool, ToolSet } from 'ai';
 import { z } from 'zod';
-import { MAX_VERIFY_CHECKS, REPLAY_PREDICATES, readChecks } from '../cache/checks.ts';
 import { fillWithKeyboardRecovery } from './fill.ts';
-import { isTapActionName, type NodeActionName, type PointActionName } from '../cache/trace.ts';
 import { KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
 import type { ViewportPoint } from '../engine/surface.ts';
 import { codedMessage, TestError } from '../internal/errors.ts';
 import { VIEWPORT_LIMITS } from '../internal/geometry.ts';
 import { isPlainObject } from '../internal/options.ts';
 import type { AgentErrorCode } from '../types.ts';
-import { READ_ONLY_GRAMMAR, RECORDED_BY_HARNESS } from './action-names.ts';
-import { isRuntimeHardStop, BLOCKABLE_CODES, type ActionContext, type PointDragResult, type StepExecutorContext, type StepVerdict } from './executor.ts';
+import { isTapActionName, READ_ONLY_GRAMMAR, RUN_CODE, type NodeActionName, type PointActionName } from './action-names.ts';
+import { isRuntimeHardStop, BLOCKABLE_CODES, type ActionContext, type ExecutorCode, type PointDragResult, type StepExecutorContext, type StepVerdict } from './executor.ts';
 import { cacheTokenFields, readCost } from './model/sdk.ts';
 import { markWaitingTool } from './loop-guards.ts';
 import { OperationQueue } from '../internal/operation-queue.ts';
@@ -38,6 +36,11 @@ const MODEL_ERROR_CODES = [
 
 const MAX_VERDICT_SUMMARY_CHARS = 2_000;
 
+const CHECK_FIRST =
+  'Rejected once: no expect has passed since the last action, so nothing proves the outcome. ' +
+  'Do not repeat an action. Run run_code with an await expect(...) for what this step changed, then call complete_step again; both fit in one turn. ' +
+  'When nothing on screen proves the outcome, call complete_step again as it was.';
+
 const MAX_SCROLL_TIMES = 20;
 const MAX_SCROLL_TO_TEXT_CHARS = 200;
 const MAX_PRESS_TIMES = 20;
@@ -53,7 +56,7 @@ const MODEL_BLOCKABLE_CODES = MODEL_ERROR_CODES.filter((code) => BLOCKABLE_CODES
 /** The verdict rules the built-in agent appends to its instructions. */
 export const VERDICT_RULES = `Verdict rules:
 - When the step's goal is achieved, or you are certain it cannot be, call complete_step exactly once.
-- Conclude from the newest screen and changes already in this conversation; never guess success. Observe again before concluding only when the newest result shows work still in progress (a spinner, "Saving…", a pending state), or when a press that commits something (a save, a submit, a delete) showed no confirmation.
+- Conclude from the newest screen and changes already in this conversation; never guess success. Check the screen again before concluding only when the newest result shows work still in progress (a spinner, "Saving…", a pending state), or when a press that commits something (a save, a submit, a delete) showed no confirmation.
 - "passed" means the application behaved as the step required. "failed" means it did not. "blocked" means credentials, the environment, or test setup prevented a product verdict — blocked says nothing about the product and requires an errorCode.`;
 
 function schemaTool<Schema extends z.ZodObject, Output = string>(definition: {
@@ -109,46 +112,13 @@ export interface VerdictTool {
   concluded(): boolean;
 }
 
-const CHECKS_RULE =
-  'This step is recorded for replay. With a passed verdict, send verify: one to six checks a replay runs on the screen to confirm it reached the same outcome. ' +
-  'Write each check from a screen you have seen after the step\'s last action, never from what you expect it to show. ' +
-  'Check what this step changed, on its own subject and with its exact amount (the row of the item it added, the total after the change, the box it ticked), not the page chrome or anything already true before the step. ' +
-  'For a result on screen, send its current node id and the property to check, e.g. {"node":"n42","check":"exact","expected":"Order confirmed"}. The runner builds a locator. For hidden or count use a locator instead, scoped by a parent testId in withinTestId. ' +
-  'Use the smallest set that proves the result. Check exact result text, including the subject and amount. A heading alone cannot prove a submission. Use contains only alongside a positive result. Never quote passwords, tokens or codes in a check or summary. Include the exact content of any new alert. Use withinTestId for count and pair any disappearance with a fresh positive result such as the deletion confirmation. ' +
-  'Avoid values the app generates on each run (ids, timestamps, order numbers) unless the step is about them. ' +
-  'Keep requested values, amounts, counts and existing record IDs exact. ' +
-  'Leave verify out when the screen offers nothing stable and specific to check: the step is then not cached, which is safe.';
-
-function verifySchema() {
-  const field = z.string().min(1).max(240);
-  const check = z.strictObject({
-    node: field.optional().describe('Observation id such as n42. Use alone with check and expected, never with locator fields.'),
-    testId: field.optional().describe('The node\'s testid, as the screen lists it.'),
-    role: field.optional().describe('The node\'s role, as the screen lists it; include name for visible.'),
-    name: field.optional().describe('With role only: the node\'s whole accessible name.'),
-    text: field.optional().describe('The node\'s whole visible text, when it has no testId and no distinct role and name.'),
-    withinTestId: field.optional().describe('The testId of one parent the node sits inside.'),
-    check: z.enum(REPLAY_PREDICATES).describe(
-      'visible or hidden: the node is shown or gone. checked or unchecked: a checkbox, switch, or radio state. exact or contains: the node\'s text equals or contains expected. value: an input holds expected. count: exactly expected nodes match.',
-    ),
-    expected: z.string().max(240).optional().describe('Only with exact, contains, value (the text) or count (a whole number such as "3").'),
-  });
-  return z
-    .array(check)
-    .min(1)
-    .max(MAX_VERIFY_CHECKS)
-    .optional()
-    .describe(`With status passed only. ${CHECKS_RULE}`);
-}
-
 /** What `createVerdictTool` builds beyond the step's kind. */
 export interface VerdictToolOptions {
   /**
-   * Offers `verify` beside the verdict, for a step whose actions are recorded
-   * for replay (`StepExecutorContext.recordChecks`). The verdict carries the
-   * checks only when they are valid and the step passed.
+   * The step's `context.code`. While it `needsCheck`, the tool refuses the
+   * first passed verdict and asks for an `expect` that proves the outcome.
    */
-  readonly checks?: boolean | NonNullable<StepExecutorContext['recordChecks']>;
+  readonly code?: ExecutorCode | undefined;
 }
 
 /**
@@ -162,11 +132,12 @@ export interface VerdictToolOptions {
  * @param kind The step's kind. On `act`, `ASSERTION_INCONCLUSIVE` is dropped
  * from a failed verdict the same way, since only an assertion can be
  * inconclusive. Omit it to keep every code a failed verdict sends.
- * @param options `checks` adds the `verify` field; see `VerdictToolOptions`.
+ * @param options `code` asks for a missing outcome check; see `VerdictToolOptions`.
  */
 export function createVerdictTool(kind?: 'act' | 'assert', options: VerdictToolOptions = {}): VerdictTool {
   let verdict: StepVerdict | undefined;
-  const withChecks = !!options.checks && kind !== 'assert';
+  const code = kind === 'assert' ? undefined : options.code;
+  let askedForCheck = false;
   const tool = schemaTool({
     description:
       'Conclude the step with the final verdict. passed = the application behaved as required and you verified it. failed = the application did not behave as required. blocked = credentials, environment, or test setup prevented a product verdict; blocked requires errorCode.',
@@ -183,9 +154,8 @@ export function createVerdictTool(kind?: 'act' | 'assert', options: VerdictToolO
         .enum(MODEL_ERROR_CODES)
         .optional()
         .describe('Why the step failed or what blocked it. Only with status failed or blocked; a passed step carries none.'),
-      ...(withChecks ? { verify: verifySchema() } : {}),
     }),
-    execute: async (input: { status: StepVerdict['status']; summary: string; errorCode?: (typeof MODEL_ERROR_CODES)[number] | undefined; verify?: unknown }) => {
+    execute: async (input) => {
       if (verdict !== undefined) return 'The step already concluded.';
       if (
         input.status === 'blocked' &&
@@ -199,22 +169,19 @@ export function createVerdictTool(kind?: 'act' | 'assert', options: VerdictToolO
         );
       }
       const ignored = input.status === 'passed' || (kind === 'act' && input.errorCode === 'ASSERTION_INCONCLUSIVE');
-      const proposal = withChecks && input.status === 'passed' ? input.verify : undefined;
-      const verify = proposal !== undefined && typeof options.checks === 'function'
-        ? options.checks(proposal)
-        : readChecks(proposal);
-      if (typeof verify === 'string') {
-        return `Rejected: ${verify}. Do not repeat the action. Observe again, correct verify, or fail the step if the outcome is wrong. If successful but unverifiable, omit verify to finish uncached.`;
+      let unchecked = '';
+      if (input.status === 'passed' && code?.needsCheck === true) {
+        if (!askedForCheck) {
+          askedForCheck = true;
+          return CHECK_FIRST;
+        }
+        unchecked = ' No check ran after the last action, so this step will not replay from the cache.';
       }
       verdict = {
         status: input.status,
         summary: input.summary,
         ...(input.errorCode === undefined || ignored ? {} : { errorCode: input.errorCode }),
-        ...(verify === undefined ? {} : { verify }),
       };
-      const unchecked = withChecks && input.status === 'passed' && verify === undefined
-        ? ' No usable verify came with it, so this step will not replay from the cache.'
-        : '';
       if (input.errorCode === undefined || !ignored) return `Step concluded.${unchecked}`;
       return input.status === 'passed'
         ? `Step concluded as passed; the errorCode ${input.errorCode} you sent does not apply to a passed verdict and was ignored.${unchecked}`
@@ -242,7 +209,6 @@ interface GrammarToolSetup extends GrammarToolOptions {
   readonly onActionFailed?: ((cause: unknown) => void) | undefined;
   readonly screen?: ScreenPresenter;
   readonly saveScreenshot?: ((file: string) => Promise<string>) | undefined;
-  readonly secretsListedByCaller?: boolean | undefined;
 }
 
 const NODE_VERBS: readonly {
@@ -373,21 +339,16 @@ export function grammarTools(
   context: ActionContext,
   options: GrammarToolSetup = {},
 ): ToolSet {
-  const { guard, screen, verbs, inOrder, present, perform, acting } = verbKit(context, options);
+  const kit = verbKit(context, options);
+  const { screen, verbs, inOrder, perform, acting } = kit;
 
   const target = z
     .string()
     .min(1)
     .describe('Node id from any screen in this conversation that is still present, e.g. "n42"');
 
-  const tools: ToolSet = {
-    observe: markWaitingTool(screenTool({
-      description:
-        'Look at the screen again and get what changed since the screen you last received. Action results already include their changes, so call this only after waiting for something in progress, or to check whether a press that commits something (a save, a submit, a delete) went through; never to re-read another action\'s result.',
-      inputSchema: z.object({}),
-      execute: () => inOrder(() => guard(() => present('Observed.', { expectChange: false, keyboardNote: false }))),
-    })),
-  };
+  const { observe, screenshot } = lookTools(context, kit, options);
+  const tools: ToolSet = { observe };
   const modifiers = z
     .array(z.enum(KEY_MODIFIERS))
     .optional()
@@ -644,39 +605,14 @@ export function grammarTools(
       execute: ({ tab }) => acting({ done: `Closed tab ${String(tab)}.`, attempt: `close_tab ${String(tab)}` }, () => context.actions.closeTab(tab)),
     });
   }
-  const description =
-    'Attach a screenshot of the current viewport. Use it when the screen lists too little to act on (a canvas, a map, an image, a game, a system sheet) or contradicts what you expect. From then on every action result carries a fresh screenshot too, so you can see what each action did.';
-  const look = async (): Promise<ScreenOutput> => screen.present(await context.observe({ pixels: true }));
-  const save = options.saveScreenshot;
-  tools['screenshot'] =
-    save === undefined
-      ?
-        markWaitingTool(screenTool({ description, inputSchema: z.object({}), execute: () => inOrder(() => guard(look)) }))
-      : screenTool({
-          description: `${description} With path, also saves the full-resolution screenshot as a PNG file and returns its absolute path.`,
-          inputSchema: z.object({
-            path: z.string().regex(/\.png$/i, 'a .png file').optional().describe('PNG file to save it to, inside the project and relative to its root, e.g. "screenshots/checkout.png"'),
-          }),
-          execute: ({ path }) =>
-            inOrder(() =>
-              guard(async () => {
-                const shown = await look();
-                if (path === undefined) return shown;
-                const saved = `Saved to ${await save(path)}`;
-                return typeof shown === 'string' ? `${shown}\n${saved}` : { ...shown, text: `${shown.text}\n${saved}` };
-              }),
-            ),
-        });
+  tools['screenshot'] = screenshot;
   Object.assign(tools, createPointTools(context, { screen, inOrder, perform }));
   const secrets = context.step.secrets;
-  const listedByCaller = options.secretsListedByCaller === true;
-  if (verbs.has('typeSecret') && (listedByCaller || secrets.length > 0)) {
+  if (verbs.has('typeSecret') && secrets.length > 0) {
     tools['type_secret'] = screenTool({
       description:
         'Fill one declared secret into an input by its name; the plaintext never passes through you. A password fills only a password field; a generic-secret fills any editable input. ' +
-        (listedByCaller
-          ? 'The step message lists the secrets it declares.'
-          : `Available: ${secrets.map((secret) => `"${secret.name}" (${secret.purpose})`).join(', ')}.`),
+        `Available: ${secrets.map((secret) => `"${secret.name}" (${secret.purpose})`).join(', ')}.`,
       inputSchema: z.object({ target, name: z.string().min(1) }),
       execute: ({ target: id, name }) =>
         acting(
@@ -686,7 +622,6 @@ export function grammarTools(
         ),
     });
   }
-  for (const tool of Object.values(tools)) Object.assign(tool, { [RECORDED_BY_HARNESS]: tool.execute });
   if (context.verifyOnly === true) {
     return Object.fromEntries(Object.entries(tools).filter(([name]) => name === 'observe' || name === 'screenshot'));
   }
@@ -694,6 +629,62 @@ export function grammarTools(
   return Object.fromEntries(
     Object.entries(tools).filter(([name]) => name in READ_ONLY_GRAMMAR && (name !== 'screenshot' || context.step.vision !== false)),
   );
+}
+
+function lookTools(
+  context: ActionContext,
+  { guard, screen, inOrder, present }: ReturnType<typeof verbKit>,
+  options: GrammarToolSetup,
+): { readonly observe: Tool; readonly screenshot: Tool } {
+  const observe = markWaitingTool(screenTool({
+    description:
+      `Look at the screen again and get what changed since the screen you last received. Action results already include their changes, so call this only after waiting for something in progress, or to check whether a press that commits something (a save, a submit, a delete) went through; never to re-read another action's result.`,
+    inputSchema: z.object({}),
+    execute: () => inOrder(() => guard(() => present('Observed.', { expectChange: false, keyboardNote: false }))),
+  }));
+  const description =
+    'Attach a screenshot of the current viewport. Use it when the screen lists too little to act on (a canvas, a map, an image, a game, a system sheet) or contradicts what you expect. From then on every action result carries a fresh screenshot too, so you can see what each action did.';
+  const look = async (): Promise<ScreenOutput> => screen.present(await context.observe({ pixels: true }));
+  const save = options.saveScreenshot;
+  if (save === undefined) {
+    return { observe, screenshot: markWaitingTool(screenTool({ description, inputSchema: z.object({}), execute: () => inOrder(() => guard(look)) })) };
+  }
+  const screenshot = screenTool({
+    description: `${description} With path, also saves the full-resolution screenshot as a PNG file and returns its absolute path.`,
+    inputSchema: z.object({
+      path: z.string().regex(/\.png$/i, 'a .png file').optional().describe('PNG file to save it to, inside the project and relative to its root, e.g. "screenshots/checkout.png"'),
+    }),
+    execute: ({ path }) =>
+      inOrder(() =>
+        guard(async () => {
+          const shown = await look();
+          if (path === undefined) return shown;
+          const saved = `Saved to ${await save(path)}`;
+          return typeof shown === 'string' ? `${shown}\n${saved}` : { ...shown, text: `${shown.text}\n${saved}` };
+        }),
+      ),
+  });
+  return { observe, screenshot };
+}
+
+const RUN_CODE_DESCRIPTION =
+  'Act on the app: run JavaScript, the body of an async function with screen, app, context, services, expect, params, secrets, and tools in scope. ' +
+  'The result has what the code returned and logged, then what changed on screen. Code that throws stops there, and the result lists the actions that already went through.';
+
+export function codeTools(context: StepExecutorContext, code: ExecutorCode, options: GrammarToolSetup): ToolSet {
+  const kit = verbKit(context, options);
+  const { guard, inOrder, present } = kit;
+  return {
+    [RUN_CODE]: screenTool({
+      description: RUN_CODE_DESCRIPTION,
+      inputSchema: z.object({ code: z.string().min(1).describe('JavaScript: statements that await each call') }),
+      execute: ({ code: source }) => inOrder(() => guard(async () => {
+        const { ok, acted, output } = await code.run(source);
+        return present(ok ? output : `${RUN_CODE} failed: ${output}`, { expectChange: ok && acted });
+      })),
+    }),
+    screenshot: lookTools(context, kit, options).screenshot,
+  };
 }
 
 async function typeIntoNode(

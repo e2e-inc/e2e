@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { extracted, fakeCalls, installFakeModel, judgment, type FakeCall } from '../helpers/fake-model.ts';
-import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';
 import type { RunOutcome } from '../helpers/run-project.ts';
@@ -506,8 +506,8 @@ test('the judge is pointed at vision after a secret fill', async ({ app, agent }
   beforeAll(async () => {
     app = await startFixtureApp();
     const model = installFakeLoopModel((call) => {
-      if (call.toolNames.includes('type_secret') && call.lastToolResult === '') {
-        return [{ toolName: 'type_secret', input: { target: nodeIdFor(call.prompt, /textbox "Password"/), name: 'member.password' } }];
+      if (call.lastToolResult === '') {
+        return [{ toolName: 'run_code', input: { code: "await screen.getByLabel('Password').fill(secrets['member.password']);" } }];
       }
       return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'filled the password' } }];
     });
@@ -538,7 +538,7 @@ test('the judge is pointed at vision after a secret fill', async ({ app, agent }
     const attempt = result.attempts.at(-1)!;
     const filled = attempt.steps.find((step) => step.api === 'agent.act')!;
     expect(filled.status).toBe('passed');
-    expect(filled.events.some((event) => event.kind === 'engine' && event.name === 'typeSecret' && event.status === 'passed')).toBe(true);
+    expect(filled.events).toContainEqual(expect.objectContaining({ kind: 'policy', name: 'secret.fill', decision: 'allowed' }));
     expect(attempt.steps.find((step) => step.api === 'agent.assert')!.status).toBe('failed');
     expect(attempt.error!.code).toBe('ASSERTION_INCONCLUSIVE');
     expect(attempt.error!.message).toContain('no order total or line items are on this screen');

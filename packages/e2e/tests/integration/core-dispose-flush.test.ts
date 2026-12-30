@@ -31,7 +31,7 @@ describe('dispose() with a stalled cache flush', { timeout: 60_000 }, () => {
         write: async () => {
           flushing = true;
           await release.promise;
-          return { bytes: 1 };
+          return true;
         },
       } },
     } satisfies LaunchOptions;

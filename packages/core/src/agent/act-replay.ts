@@ -1,0 +1,206 @@
+import type { AttemptEvidence, CacheWrite, RecordedStep } from '../cache/context.ts';
+import type { RecordedModel } from '../cache/provenance.ts';
+import { errorMessage } from '../internal/errors.ts';
+import type { StepCacheInfo } from '../run/steps.ts';
+import { showsOutcome, type CodeTimeouts } from './code-run.ts';
+import { statementsOf } from './code-statements.ts';
+import { describeCodeError } from './code-source.ts';
+import { ActionHookError, isAgentError, isModelUnreachable } from './error.ts';
+import { isRuntimeHardStop, type ReplayedPrefix, type StepVerdict } from './executor.ts';
+import type { AgentContext } from './invocation.ts';
+import type { LoadedReplay, ReplayEntry } from './replay-lookup.ts';
+import type { ReplayMachine } from './replay-machine.ts';
+import { MAX_TARGETED_ACTION_MS } from './settle-policy.ts';
+import type { StepAccounting } from './step-accounting.ts';
+import type { ReplayRun, StepCode, TakeOver } from './step-code.ts';
+
+export type StepOutcome = 'passed' | 'failed' | 'no-verdict';
+
+export function failedStepOutcome(cause: unknown): Exclude<StepOutcome, 'passed'> {
+  if (isModelUnreachable(cause) || cause instanceof ActionHookError) return 'no-verdict';
+  return isAgentError(cause) && cause.code === 'CANCELLED' ? 'no-verdict' : 'failed';
+}
+
+export interface ActReplayOptions {
+  readonly runtime: AgentContext;
+  readonly accounting: StepAccounting;
+  readonly entry: ReplayEntry;
+  readonly code: StepCode;
+  readonly machine: ReplayMachine;
+  readonly step: Readonly<RecordedStep>;
+  readonly reusableSummary: boolean;
+}
+
+export class ActReplay {
+  private info: StepCacheInfo | undefined;
+  private prefix: ReplayedPrefix | undefined;
+
+  constructor(private readonly options: ActReplayOptions) {}
+
+  get cacheInfo(): StepCacheInfo | undefined {
+    return this.info;
+  }
+
+  get replayedPrefix(): ReplayedPrefix | undefined {
+    return this.prefix;
+  }
+
+  async begin(): Promise<StepVerdict | undefined> {
+    const { entry, machine, code } = this.options;
+    const lookup = await entry.read();
+    code.record(entry.records);
+    if (lookup.status === 'miss') {
+      machine.missed(entry.edited);
+      this.info = entry.missed(lookup.reason, 0, lookup.detail);
+      if (entry.cache.strict !== false) throw await entry.missingError(lookup);
+      return undefined;
+    }
+    machine.found(entry.edited);
+    this.replaying(true);
+    try {
+      return await this.replay(lookup.replay);
+    } finally {
+      this.replaying(false);
+    }
+  }
+
+  async conclude(outcome: StepOutcome, summary: string | undefined, recordedBy: RecordedModel | undefined): Promise<void> {
+    const { entry, machine, code, step } = this.options;
+    const { state } = machine;
+    if (entry.cache.mode !== 'read-write') return;
+    if (outcome === 'no-verdict') return;
+    if (outcome === 'failed') {
+      if (machine.send(['settle', false]) && machine.state.storeOp === 'evict') {
+        this.decided(await entry.evict().catch((cause: unknown) => {
+          this.note(`The recording was not deleted: ${errorMessage(cause)}`);
+          return 'kept' as const;
+        }));
+      }
+      return;
+    }
+    const recorded = state.replayHit || entry.edited ? undefined : code.recorded();
+    if (recorded !== undefined && recorded.body === undefined) {
+      this.note(`Not recorded: ${recorded.why}.`);
+    }
+    const body = recorded?.body;
+    const actions = body === undefined ? 0 : recorded?.actions ?? 0;
+    entry.cache.staged.push({
+      step,
+      settle: async (evidence) => {
+        if (evidence === 'open') return state.replayHit ? 'kept' : 'unconfirmed';
+        const proven = evidence === 'confirmed' && (state.replayHit || body !== undefined || !state.replayRan);
+        machine.send(['settle', proven]);
+        if (machine.state.storeOp === 'evict') return entry.evict();
+        if (body === undefined) return this.unwritten(evidence);
+        if (evidence !== 'confirmed') return 'unconfirmed';
+        return entry.write(body, { summary: this.options.reusableSummary && summary !== undefined ? summary : 'step passed', actions, recordedBy });
+      },
+    });
+  }
+
+  private note(text: string): void {
+    this.info = this.info && { ...this.info, detail: this.options.entry.detail([this.info.detail, text].filter(Boolean).join(' ')) };
+  }
+
+  private unwritten(evidence: AttemptEvidence): CacheWrite {
+    const { machine, entry } = this.options;
+    if (machine.state.replayHit || entry.edited) return 'kept';
+    return evidence === 'confirmed' ? 'not-recorded' : 'unconfirmed';
+  }
+
+  private decided(write: CacheWrite): void {
+    this.options.entry.cache.staged.push({ step: this.options.step, settle: () => Promise.resolve(write) });
+  }
+
+  private replaying(active: boolean): void {
+    this.options.runtime.steps.replaying(active);
+    this.options.accounting.replaying(active);
+  }
+
+  private get remainingMs(): number {
+    return Math.max(1, this.options.accounting.remainingMs());
+  }
+
+  private async replay({ recording, firstLine }: LoadedReplay): Promise<StepVerdict | undefined> {
+    const { machine, entry, code, runtime } = this.options;
+    const { config } = runtime;
+    const total = recording.actions;
+    const recordedBy = recording.recordedBy === undefined ? {} : { recordedBy: recording.recordedBy };
+    const timeouts: CodeTimeouts = { action: Math.min(config.actionTimeout, MAX_TARGETED_ACTION_MS), assertion: config.assertionTimeout };
+    const statements = entry.edited || entry.cache.strict !== false ? [{ code: recording.body, line: 1 }] : statementsOf(recording.body);
+    const ran = await this.ran(code.replay(statements, timeouts, this.remainingMs));
+    const { block, thrown } = ran;
+    const done = block.performed.length;
+    const failure = thrown === undefined ? NOTHING_CHECKED : describeCodeError(thrown.cause, firstLine + (statements[ran.ran.length]?.line ?? 1) - 1);
+    const proven = thrown === undefined && showsOutcome(block);
+    if (thrown === undefined && machine.complete(proven, block.moves > 0)) {
+      if (!proven) return this.handOff('end-mismatch', ran, total, `the code ran to its end, but ${failure}`, recordedBy);
+      this.info = { mode: 'self-finalized', replayedActions: done, totalActions: total, entry: entry.key, ...recordedBy };
+      return { status: 'passed', summary: replaySummary(done, recording.summary) };
+    }
+    const detail = thrown === undefined ? 'the recorded code changed nothing' : failure;
+    if (machine.state.effect === 'none' && !block.servicesUsed) {
+      machine.send(['scriptError']);
+      return this.missed(total, detail, recordedBy);
+    }
+    const taken = code.takeOver(ran, total);
+    if (taken === undefined) machine.send(['lock']);
+    return this.handOff(block.uncertain === undefined ? 'action-failed' : 'action-uncertain', ran, total, detail, recordedBy, taken);
+  }
+
+  private async ran(running: Promise<ReplayRun>): Promise<ReplayRun> {
+    const ran = await running;
+    const { accounting } = this.options;
+    if (accounting.hardStop !== undefined) throw accounting.hardStop;
+    if (ran.thrown !== undefined && isRuntimeHardStop(ran.thrown.cause)) throw ran.thrown.cause;
+    accounting.checkpoint(ran.thrown?.cause);
+    return ran;
+  }
+
+  private missed(total: number, detail: string, recordedBy: Pick<StepCacheInfo, 'recordedBy'>): undefined {
+    const { entry } = this.options;
+    this.info = { ...entry.missed('action-failed', total, detail), ...recordedBy };
+    if (entry.cache.strict !== false) throw entry.staleError('action-failed', entry.detail(detail));
+    return undefined;
+  }
+
+  private handOff(
+    stopReason: ReplayedPrefix['stopReason'],
+    { block }: ReplayRun,
+    total: number,
+    detail: string,
+    recordedBy: Pick<StepCacheInfo, 'recordedBy'>,
+    taken?: TakeOver,
+  ): undefined {
+    const { entry } = this.options;
+    const replayedActions = taken?.performed ?? [...block.performed];
+    this.prefix = {
+      replayedActions,
+      totalActions: total,
+      stopReason,
+      detail: entry.detail(detail),
+      ...(block.uncertain === undefined ? {} : { uncertainAction: block.uncertain }),
+      ...(taken === undefined ? {} : { failedCode: entry.detail(taken.failed), variables: taken.variables }),
+    };
+    this.info = { ...entry.missed(stopReason, total, detail), ...recordedBy, mode: 'agent-concluded', replayedActions: replayedActions.length };
+    if (entry.cache.strict !== false) {
+      this.info = { ...this.info, mode: 'missed' };
+      throw entry.staleError(stopReason, entry.detail(detail));
+    }
+    return undefined;
+  }
+}
+
+const NOTHING_CHECKED = 'no expect ran after its last action, so nothing shows that the step worked';
+const REPLAY_NOTICE_START = 'replayed ';
+const RECORDED_VERDICT_SEPARATOR = '; recorded verdict: ';
+
+function replaySummary(executed: number, recorded: string): string {
+  return `${REPLAY_NOTICE_START}${String(executed)} recorded ${executed === 1 ? 'action' : 'actions'} with no model call${RECORDED_VERDICT_SEPARATOR}${recorded}`;
+}
+
+export function recordedVerdictOf(summary: string): string {
+  if (!summary.startsWith(REPLAY_NOTICE_START)) return summary;
+  const at = summary.indexOf(RECORDED_VERDICT_SEPARATOR);
+  return at === -1 ? summary : summary.slice(at + RECORDED_VERDICT_SEPARATOR.length);
+}

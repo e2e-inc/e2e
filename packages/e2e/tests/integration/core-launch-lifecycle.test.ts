@@ -9,7 +9,7 @@ import { defineEngine, EngineError } from '@e2e-dev/core/lib/engine/index';
 import { classifyError } from '@e2e-dev/core/lib/internal/errors';
 import { createFakeEngine, startWith } from '../helpers/fake-engine.ts';
 import { gate } from '../helpers/gate.ts';
-import { scripted, shop } from '../helpers/core-shop.ts';
+import { runRecorded, scripted, shop } from '../helpers/core-shop.ts';
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
 
@@ -35,7 +35,7 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
   }
 
   const recordings = (cacheDir: string): string[] =>
-    existsSync(cacheDir) ? readdirSync(cacheDir, { recursive: true }).map(String).filter((file) => file.endsWith('.replay.yaml')) : [];
+    existsSync(cacheDir) ? readdirSync(cacheDir, { recursive: true }).map(String).filter((file) => file.endsWith('.replay.md')) : [];
 
   it('refuses an aborted signal with CANCELLED before the engine prepares, for direct and prepared launches', async () => {
     const fake = createFakeEngine({ preparedWorkers: 1 });
@@ -430,9 +430,9 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     };
 
     it.each([
-      { refused: true, expected: 'replays the recovery tap after a refused dismissal' },
-      { refused: false, expected: 'stops before a tap that depended on an unverified dismissal' },
-    ])('$expected', async ({ refused }) => {
+      { sent: 'nothing', refused: true, outcome: 'missed', touched: ['Exposed'] },
+      { sent: 'a drag', refused: false, outcome: 'may or may not have gone through', touched: [] },
+    ])('taps after a failed keyboard dismissal only when it sent nothing (sent $sent)', async ({ refused, outcome, touched }) => {
       const taps: string[] = [];
       const engine = defineEngine({
         name: 'keyboard-drag', version: '1', platform: 'fixture', appIdentity: () => 'keyboard-drag',
@@ -461,24 +461,20 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
       });
       const executor: StepExecutor = {
         name: 'keyboard-recovery',
-        async runStep(context) {
-          await expect(context.actions.dismissKeyboard()).rejects.toThrow(refused ? 'no safe drag point' : 'keyboard still open after drag');
-          expect((await context.observe()).text).toContain('Exposed');
-          await context.actions.tapAt({ x: 100, y: 720 });
-          return { status: 'passed', summary: 'submitted', verify: [{ role: 'status', name: 'Submitted', check: 'visible' }] };
-        },
+        runStep: (context) => runRecorded(
+          context,
+          "await screen.keyboard.dismiss().catch(() => undefined);\nawait screen.tapAt({ x: 100, y: 720 });",
+          "await screen.getByRole('status', 'Submitted').waitFor();",
+          'submitted',
+        ),
       };
-      for (const replay of [false, true]) {
-        const strict = replay && refused;
-        await using session = await host(engine, {
-          cache: { mode: 'read-write', dir: path.join(dir, 'cache'), strict },
-          agents: { default: { executor } },
-        });
-        const result = await session.agent.act('submit');
-        await session.screen.getByRole('status', 'Submitted').waitFor();
-        expect(result.cache).toMatchObject(strict ? { mode: 'self-finalized' } : { reason: 'no-entry' });
-      }
-      expect(taps).toEqual(['Exposed', 'Exposed']);
+      await using session = await host(engine, {
+        cache: { mode: 'read-write', dir: path.join(dir, 'cache') },
+        agents: { default: { executor } },
+      });
+      const ended = await session.agent.act('submit').then(({ cache }) => cache?.mode, (cause: Error) => cause.message);
+      expect(ended).toContain(outcome);
+      expect(taps).toEqual(touched);
     });
 
     it('isolates recordings by context and agent name, including outside a test', async () => {

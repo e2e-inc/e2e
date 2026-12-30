@@ -28,7 +28,7 @@ export interface ActiveStep {
 export function activeStep(ctx: StepExecutorContext, extra: ExtraTools): ActiveStep {
   const active: ActiveStep = {
     ctx,
-    conclusion: createVerdictTool(ctx.step.kind, { checks: ctx.recordChecks ?? false }),
+    conclusion: createVerdictTool(ctx.step.kind),
     halted: undefined,
     denied: undefined,
     transcript: [],
@@ -55,10 +55,6 @@ function guardedExtra(extra: ExtraTools, guard: (body: () => Promise<unknown>) =
 
 export function verdictOf(active: ActiveStep): StepVerdict | undefined {
   return active.conclusion.verdict();
-}
-
-export function recordsChecks(ctx: StepExecutorContext): boolean {
-  return ctx.recordChecks !== undefined && ctx.step.kind === 'act';
 }
 
 export interface StepSlot {
@@ -123,7 +119,7 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
       return { text: `${name} failed: ${said.split('\n')[0] ?? ''}`, isError: true };
     }
   };
-  const serve = (name: string, tool: SdkTool, readOnly: boolean, verifies: boolean, answer: (active: ActiveStep, args: unknown) => Promise<ToolResult>): ServedTool => ({
+  const serve = (name: string, tool: SdkTool, readOnly: boolean, answer: (active: ActiveStep, args: unknown) => Promise<ToolResult>): ServedTool => ({
     name,
     get description() {
       const described = name === 'type_secret' ? TYPE_SECRET : (tool.description ?? name);
@@ -137,19 +133,16 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
         if (!readOnly && active.ctx.step.kind === 'assert') {
           throw new Error('this step is an assertion: read the screen and conclude, do not change it');
         }
-        if (!verifies && active.ctx.verifyOnly === true) {
-          throw new Error('this step only verifies what already ran: read the screen and conclude, do not change it');
-        }
         if (active.tools[name] === undefined) throw new Error(unavailable(name));
         return answer(active, await validated(tool.inputSchema, args));
       }),
   });
   const widest = widestStep(first);
-  const assertionContext = Object.create(first, { step: { value: { ...first.step, kind: 'assert' } }, verifyOnly: { value: false } }) as StepExecutorContext;
+  const assertionContext = Object.create(first, { step: { value: { ...first.step, kind: 'assert' } } }) as StepExecutorContext;
   const readOnlyTools = createGrammarTools(assertionContext);
   const actions = createGrammarTools(widest) as SdkTools;
   const tools = Object.entries(actions).map(([name, tool]) =>
-    serve(name, tool, Object.hasOwn(readOnlyTools, name), name === 'observe' || name === 'screenshot', async (active, args) => screen(await runAction(active.tools, name, args))),
+    serve(name, tool, Object.hasOwn(readOnlyTools, name), async (active, args) => screen(await runAction(active.tools, name, args))),
   );
   const offered = createProjectTools(widest, extra) as SdkTools;
   for (const [name, defined] of Object.entries(extra)) {
@@ -161,20 +154,20 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     const unlisted = unlistable(name, tool.inputSchema);
     if (unlisted !== undefined) throw new ConfigurationError('INVALID_CONFIG', `the ${name} tool cannot be listed to an ACP agent: ${unlisted}`);
     const readOnly = !defined.annotations.mutates;
-    tools.push(serve(name, tool, readOnly, readOnly, async (active, input) => projectResult(active, name, input, await run(active.tools, name, input))));
+    tools.push(serve(name, tool, readOnly, async (active, input) => projectResult(active, name, input, await run(active.tools, name, input))));
   }
-  const conclusion = createVerdictTool('act', { checks: true }).tool as SdkTool;
+  const conclusion = createVerdictTool('act').tool as SdkTool;
   tools.push({
     name: 'complete_step',
     get description() {
       return redactStepText(first, conclusion.description ?? 'complete_step');
     },
-    inputSchema: listedSchema(verifyWhenRecorded(conclusion.inputSchema)),
+    inputSchema: listedSchema(conclusion.inputSchema),
     readOnly: true,
     openWorld: false,
     run: (args) =>
       guarded('complete_step', async (active) => {
-        const input = await validated(conclusion.inputSchema, recordsChecks(active.ctx) ? args : withoutVerify(args));
+        const input = await validated(conclusion.inputSchema, args);
         const answer = await runAction({ complete_step: active.conclusion.tool as SdkTool }, 'complete_step', input);
         const text = typeof answer === 'string' ? answer : answer.text;
         return { text: active.conclusion.concluded() ? `${text} Wait for the next instruction.` : text };
@@ -225,22 +218,7 @@ const TYPE_SECRET =
 function widestStep(first: StepExecutorContext): StepExecutorContext {
   return Object.create(first, {
     step: { value: { ...first.step, kind: 'act', inputParams: [], secrets: [{ name: 'secret', purpose: 'password' }] } },
-    verifyOnly: { value: false },
   }) as StepExecutorContext;
-}
-
-const VERIFY_WHEN_RECORDED = "Leave out unless the step's message says the step is recorded for replay: any other step ignores it. On a recorded step:";
-
-function verifyWhenRecorded(schema: unknown): unknown {
-  const verdict = schema as z.ZodObject<{ verify?: z.ZodType }>;
-  const { verify } = verdict.shape;
-  if (verify === undefined) return schema;
-  return verdict.extend({ verify: verify.describe(`${VERIFY_WHEN_RECORDED} ${verify.description ?? ''}`) });
-}
-
-function withoutVerify(args: Record<string, unknown>): Record<string, unknown> {
-  const { verify: _verify, ...rest } = args;
-  return rest;
 }
 
 function unavailable(name: string): string {

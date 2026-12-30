@@ -18,10 +18,8 @@ describe('the look after scrolling to text', () => {
   it.each([0, 3])('keeps the stability check without another change wait after %i pages', async (pages) => {
     let observations = 0;
     let afterScroll = 0;
-    let executorCalls = 0;
     let observationsAtLastSwipe: number | undefined;
     const beforeTap: number[] = [];
-    const continuations: boolean[] = [];
     const fake = createFakeEngine({
       platform: 'ios',
       actions: ['tap', 'swipe'],
@@ -29,7 +27,6 @@ describe('the look after scrolling to text', () => {
       perform: (_ref, action) => {
         if (action.kind === 'swipe') {
           observationsAtLastSwipe = observations;
-          continuations.push(action.continuation === true);
         }
         if (action.kind === 'tap' && observationsAtLastSwipe !== undefined) beforeTap.push(observations - observationsAtLastSwipe);
       },
@@ -50,34 +47,25 @@ describe('the look after scrolling to text', () => {
     const executor: StepExecutor = {
       name: 'scroll-settle', version: '1',
       async runStep(context) {
-        executorCalls += 1;
         await context.observe();
         await context.actions.scrollUntil('Final row', 'down');
         const started = observations;
         const screen = await context.observe();
         afterScroll = observations - started;
         await context.actions.tap({ id: nodeIdFor(screen.text, /button "Final row"/u) });
-        return { status: 'passed', summary: 'tapped the final row', verify: [{ role: 'status', name: 'Result', check: 'exact', expected: 'tapped' }] };
+        return { status: 'passed', summary: 'tapped the final row' };
       },
     };
     const project = createProject({ 'tests/scroll.e2e.ts': SUITE });
     const options = {
       appUrl: FAKE_APP_URL,
-      config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'device', engine: fake.engine }], agents: { default: { executor } }, cache: 'read-write' as const },
+      config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'device', engine: fake.engine }], agents: { default: { executor } } },
     };
     try {
-      const recorded = await runExisting(project, options);
-      expect(continuations).not.toContain(true);
-      continuations.length = 0;
-      const replayed = await runExisting(project, options);
-      expect(recorded.exitCode, JSON.stringify(recorded.report.run.errors)).toBe(0);
-      expect(replayed.exitCode).toBe(0);
-      expect(executorCalls).toBe(1);
-      const replay = resultByTitle(replayed, 'reaches and taps the row').attempts[0]!.steps.find((step) => step.api === 'agent.act');
-      expect(replay?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2 });
+      const { exitCode, report } = await runExisting(project, options);
+      expect(exitCode, JSON.stringify(report.run.errors)).toBe(0);
       expect(afterScroll).toBe(2);
-      expect(beforeTap).toEqual(pages > 0 ? [4, 4] : []);
-      expect(continuations).toEqual(pages > 0 ? [false, false, true] : []);
+      expect(beforeTap).toEqual(pages > 0 ? [4] : []);
     } finally {
       project.cleanup();
     }

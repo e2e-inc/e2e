@@ -6,7 +6,3 @@ const asWritten = (text: string): string => text;
 export function redacted(node: SemanticNode, redact: (text: string) => string = asWritten): RedactedNode {
   return redactNode(node, redact);
 }
-
-export function redactedNodes(list: readonly SemanticNode[], redact?: (text: string) => string): Map<string, RedactedNode> {
-  return new Map(list.map((node) => [node.ref.id, redacted(node, redact)]));
-}

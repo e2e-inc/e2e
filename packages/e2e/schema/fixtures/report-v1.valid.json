@@ -298,12 +298,11 @@
                 "cache": {
                   "mode": "missed",
                   "recordedBy": { "provider": "example", "model": "model-A" },
-                  "reason": "gap",
-                  "derived": "minted-token",
+                  "reason": "invalid-entry",
                   "replayedActions": 0,
                   "totalActions": 2,
                   "entry": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                  "detail": "at action 1 of 2, type a value read off the screen",
+                  "detail": "the recording was made by a newer release",
                   "write": "saved"
                 },
                 "artifacts": [],
@@ -536,9 +535,7 @@
                 },
                 "cache": {
                   "mode": "missed",
-                  "reason": "gap",
-                  "derived": "minted-token",
-                  "notRecorded": "param-collision",
+                  "reason": "invalid-entry",
                   "replayedActions": 0,
                   "totalActions": 2
                 },
@@ -866,8 +863,7 @@
                   },
                   "cache": {
                     "mode": "missed",
-                    "reason": "gap",
-                    "derived": "minted-token",
+                    "reason": "invalid-entry",
                     "replayedActions": 0,
                     "totalActions": 2
                   },

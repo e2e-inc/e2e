@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { EngineError, type SemanticNode } from 'e2e/engine';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
+import { codingModel } from '../helpers/coding-model.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { createProject, resultByTitle, runExisting } from '../helpers/run-project.ts';
 
@@ -27,7 +28,7 @@ describe('secret fill stale retry', () => {
       const fake = createFakeEngine({
         tree,
         onOpen: () => { tree.children = [field]; },
-        locate: () => tree.children.filter((node) => node.role === 'status'),
+        locate: (expression) => tree.children.filter(({ role }) => role === (expression.kind === 'query' && expression.query.kind === 'label' ? 'textbox' : 'status')),
         perform: (_ref, action, operation) => {
           if (action.kind !== 'fill') throw new Error('expected fill');
           origins.push(operation.origin);
@@ -45,14 +46,18 @@ describe('secret fill stale retry', () => {
         async runStep(context) {
           const observation = await context.observe();
           await context.actions.typeSecret({ id: nodeIdFor(observation.text, /textbox "Password"/) }, 'member.password');
-          return { status: 'passed', summary: 'filled', verify: [{ role: 'status', name: 'Saved', check: 'visible' }] };
+          return { status: 'passed', summary: 'filled' };
         },
       };
+      const coder = codingModel({ 'fill the password': {
+        code: ["await screen.getByLabel('Password').fill(secrets['member.password']);"],
+        check: "await expect(screen.getByRole('status')).toBeVisible();",
+      } });
       const project = createProject({ 'tests/input.e2e.ts': SUITE });
       const options = {
         config: {
           targets: [{ name: 'fake', engine: fake.engine }],
-          agents: { default: { executor } },
+          agents: { default: replay ? { model: coder.model } : { executor } },
           credentials: { member: { username: 'example', password: 'private-fixture-value' } },
           cache: 'read-write' as const,
         },
@@ -60,7 +65,7 @@ describe('secret fill stale retry', () => {
       try {
         const recorded = replay ? await runExisting(project, options) : undefined;
         const recording = recorded && resultByTitle(recorded, 'fills the account password');
-        expect(recording?.status).toBe(replay ? 'passed' : undefined);
+        expect(recording?.status, JSON.stringify(recording?.attempts[0]?.error)).toBe(replay ? 'passed' : undefined);
         expect(recording?.attempts[0]?.steps.find((entry) => entry.api === 'agent.act')?.cache?.write).toBe(replay ? 'saved' : undefined);
         dispatched = 0;
         origins.length = 0;
@@ -72,7 +77,7 @@ describe('secret fill stale retry', () => {
         expect(dispatched).toBe(disabled ? 0 : 1);
         expect(origins).toEqual(Array(disabled ? 1 : 2).fill(replay ? 'test' : 'agent'));
         expect(step.metrics?.actionSteps).toBe(replay && disabled ? 2 : 1);
-        expect(step.events.filter((event) => event.kind === 'observation' && event.name === 'relocate')).toHaveLength(1);
+        expect(step.events.filter((event) => event.kind === 'observation' && event.name === 'relocate')).toHaveLength(replay ? 0 : 1);
         expect(step.events.filter((event) => event.kind === 'policy' && event.name === 'secret.fill' && event.status === 'passed')).toHaveLength(disabled ? 1 : 2);
         expect(JSON.stringify(step).includes('POLICY_DENIED')).toBe(disabled);
         expect(step.cache?.mode === 'self-finalized').toBe(replay && !disabled);

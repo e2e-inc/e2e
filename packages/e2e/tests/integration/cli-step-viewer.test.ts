@@ -329,6 +329,7 @@ const { engine } = createFakeEngine({
 const executor = {
   name: 'tap',
   async runStep(context) {
+    await context.observe();
     await context.actions.tapAt({ x: 10, y: 10 });
     return { status: 'passed', summary: 'Tapped Submit' };
   },

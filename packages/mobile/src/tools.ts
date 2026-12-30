@@ -80,8 +80,7 @@ function pack(engines: readonly Engine[]): { active: () => AgentDeviceSurface; a
  * tool is offered only on the platforms those engines drive. At execution
  * the pack dispatches to the one surface with a handle open in this worker.
  *
- * Mutating tools are recorded as replay gaps by the trace cache; a step that
- * stays within the grammar verbs replays zero-turn, so prefer the engine's
+ * A replay of a recorded step calls these tools again. Prefer the engine's
  * `app.bundleId` over `open_app` when a test always starts in the same app.
  */
 export function mobileTools(
@@ -116,7 +115,7 @@ export function mobileTools(
     alert: defineTool(
       deviceTool({
         description:
-          'Accept or dismiss a visible system alert or permission prompt. Use it when the alert\'s buttons are not listed on screen; a listed button tapped by id is the same tap and replays from the trace cache, this tool does not.',
+          'Accept or dismiss a visible system alert or permission prompt. Use it when the alert\'s buttons are not listed on screen; tap a listed button instead.',
         inputSchema: z.object({ action: z.enum(['accept', 'dismiss']) }),
         execute: async ({ action }, options) => {
           const surface = active();

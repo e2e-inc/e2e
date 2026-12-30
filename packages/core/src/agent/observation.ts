@@ -1,4 +1,4 @@
-import { appLocation, appNavigation } from '../cache/route.ts';
+import { appLocation, appNavigation } from '../internal/app-location.ts';
 import type { Observation, SemanticNode, ViewportSize } from '../engine/surface.ts';
 import { sha256Hex } from '../internal/ids.ts';
 import { collapseText } from '../internal/text.ts';
@@ -369,16 +369,13 @@ export interface SettleClock {
   readonly signal: AbortSignal;
 }
 
-export type ConfirmsChange<T> = (previous: T, current: T, firstPair: boolean) => boolean;
-
-export interface PendingChange<T> {
+export interface PendingChange {
   readonly shape: string;
   readonly deadlineMs: number;
-  readonly confirmsChange?: ConfirmsChange<T> | undefined;
 }
 
 export interface SettleOptions<T> {
-  readonly changedFrom?: PendingChange<T> | undefined;
+  readonly changedFrom?: PendingChange | undefined;
   readonly changeShapeOf?: ((value: T) => string | undefined) | undefined;
   readonly transitional?: ((value: T) => boolean) | undefined;
   readonly stableWaitMs: number;
@@ -400,20 +397,16 @@ export async function settleObservation<T>(
   let held = false;
   if (options.changedFrom !== undefined) {
     const changeShapeOf = options.changeShapeOf ?? shapeOf;
-    let firstPair = true;
     while (
       (changeShapeOf(value) === options.changedFrom.shape || transitional(value)) &&
       Date.now() < options.changedFrom.deadlineMs &&
       clock.remainingMs() > pollMs
     ) {
       await sleep(pollMs, clock.signal);
-      const previous = value;
       value = await capture();
       const next = shapeOf(value);
       if (next === undefined) return value;
       held = next === shape && !transitional(value);
-      if (held && options.changedFrom.confirmsChange?.(previous, value, firstPair) === true) return value;
-      firstPair = false;
       shape = next;
     }
   }

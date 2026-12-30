@@ -12,7 +12,7 @@ const { run } = (await import(builtRunnerModule)) as {
   run: (options: object) => Promise<{ status: string }>;
 };
 
-it('offers pixel verbs after a secret fill', async () => {
+it('offers screenshots and the device tools after a secret fill', async () => {
   const root = fileURLToPath(new URL('../../../e2e/tests/tmp-projects/', import.meta.url));
   mkdirSync(root, { recursive: true });
   const project = mkdtempSync(path.join(root, 'tool-pixels-'));
@@ -24,11 +24,13 @@ it('offers pixel verbs after a secret fill', async () => {
     });`);
   const engine = buildEngine(mobileRuntime({ app: { bundleId: SETTINGS_ID }, platform: 'ios' }, createFakeDriver().driver));
   let offered: string[] = [];
+  let prompt = '';
   const model = {
     specificationVersion: 'v4' as const, provider: 'test', modelId: 'scripted', supportedUrls: {},
     doStream: async () => { throw new Error('unused'); },
-    doGenerate: async (options: { tools?: readonly { name: string }[] }) => {
+    doGenerate: async (options: { tools?: readonly { name: string }[]; prompt: unknown }) => {
       offered = (options.tools ?? []).map((tool) => tool.name);
+      prompt = JSON.stringify(options.prompt);
       return {
         content: [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'complete_step',
           input: JSON.stringify({ status: 'passed', summary: 'inspected' }) }],
@@ -44,9 +46,9 @@ it('offers pixel verbs after a secret fill', async () => {
       agents: { default: { tools: mobileTools(engine), model } },
     } });
     expect(outcome.status).toBe('passed');
-    expect(offered).toContain('open_app');
+    expect(prompt).toContain('await tools.open_app(input)');
+    expect(offered).toContain('run_code');
     expect(offered).toContain('screenshot');
-    expect(offered).toContain('tap_at');
   } finally {
     rmSync(project, { recursive: true, force: true });
   }

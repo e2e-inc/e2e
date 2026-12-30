@@ -3,16 +3,6 @@ import type { RedactedNode } from './observation.ts';
 
 const MAX_ROW_BUTTONS = 6;
 
-export function withinParts(within: string): readonly string[] {
-  if (!within.startsWith('[')) return [within];
-  try {
-    const parts: unknown = JSON.parse(within);
-    return Array.isArray(parts) && parts.length > 0 && parts.every((part) => typeof part === 'string') ? parts : [within];
-  } catch {
-    return [within];
-  }
-}
-
 function firstLeaf(node: RedactedNode, skipButtons: boolean, except?: string): RedactedNode | undefined {
   for (const child of node.children ?? []) {
     if (child.states?.hidden || child.ref.id === except || (skipButtons && child.role === 'button')) continue;
@@ -96,38 +86,6 @@ export function rowLabel(row: RedactedNode, except: string | undefined, leaf: st
   const labels = [...groups, ...(identifiedByTitle(row, buttons, except) ? [] : buttons), leaf, name].filter(Boolean);
   const label = labels.length > 1 ? JSON.stringify(labels) : labels[0];
   return label && collapseText(label);
-}
-
-export function resultScopeLabel(parent: RedactedNode, resultId?: string): string | undefined {
-  if (parent.role === 'row' || parent.role === 'listitem' || parent.role === 'article') {
-    return rowLabel(parent, resultId, rowTitle(parent, resultId));
-  }
-  const label = ownLabel(parent);
-  return label && collapseText(label);
-}
-
-export function priorScopeLabel(parent: RedactedNode): string | undefined {
-  return resultScopeLabel(parent, firstLeaf(parent, true)?.ref.id);
-}
-
-export function scopeBeforeTap(before: RedactedNode, after: RedactedNode, tapped: string, priorResult: string | undefined, result: string): string | undefined {
-  if (before.role !== after.role || !['row', 'listitem', 'article'].includes(before.role ?? '')) return undefined;
-  const prior = rowButtons(before, priorResult);
-  const index = prior.findIndex((button) => button.id === tapped);
-  if (index < 0) return undefined;
-  const next = rowButtons(after, result);
-  if (next.length === prior.length) next.splice(index, 1);
-  prior.splice(index, 1);
-  const leaf = rowTitle(after, result);
-  const kept = identifyingButtons(prior);
-  const shown = identifyingButtons(next);
-  const titled = identifiedByTitle(before, kept, priorResult) && identifiedByTitle(after, shown, result);
-  if (!titled && (kept.length !== shown.length || kept.some((label, i) => label !== shown[i]))) return undefined;
-  if (!leaf && (ownLabel(before) !== ownLabel(after) || (!kept.length && !ownLabel(after)))) return undefined;
-  if (rowTitle(before, priorResult) !== leaf) {
-    if (priorResult !== undefined || rowTitle(before, firstLeaf(before, true)?.ref.id) !== leaf) return undefined;
-  }
-  return rowLabel(before, priorResult, leaf);
 }
 
 export function ownLabel(node: RedactedNode): string | undefined {

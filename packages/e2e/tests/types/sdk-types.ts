@@ -54,7 +54,8 @@ import {
   type StepExecutor,
   type StepExecutorContext,
   type StepVerdict,
-  type ReplayCheck,
+  type ExecutorCode,
+  type ExecutorCodeResult,
   type StepTurn,
   type StoredArtifact,
   type StoredArtifactLink,
@@ -182,6 +183,13 @@ void (coreApp.close({ timeout: 1_000 }) satisfies Promise<void>);
 declare const remoteStore: CacheStore;
 // @ts-expect-error TraceCacheStore is CacheStore: the store serves the replay cache
 declare const renamedStore: import('../../src/index.ts').TraceCacheStore;
+({
+  read: async (key) => ({ status: 'hit', source: key, version: 'v1' }),
+  write: async (_key, { name, source }, { expectedVersion }) => [name satisfies string, source satisfies string].length > 0 && expectedVersion === null,
+  delete: async (_key, { expectedVersion }) => expectedVersion !== null,
+}) satisfies Pick<CacheStore, 'read' | 'write' | 'delete'>;
+// @ts-expect-error a write says whether it stored the entry, so a lost race is reported
+({ write: async () => {} }) satisfies Pick<CacheStore, 'write'>;
 renamedStore;
 declare const artifactStore: ArtifactStore;
 const checkType = (_value: unknown): void => {};
@@ -3012,8 +3020,16 @@ createGrammarTools(executorContext, { onActionFailed: () => undefined });
 const conclusion = createVerdictTool();
 ({ complete_step: conclusion.tool }) satisfies ToolSet;
 conclusion.verdict() satisfies StepVerdict | undefined;
-const recorder = createVerdictTool('act', { checks: executorContext.recordChecks ?? false });
-recorder.verdict()?.verify satisfies readonly ReplayCheck[] | undefined;
+executorContext.code satisfies ExecutorCode | undefined;
+({
+  name: 'coder',
+  runStep: async ({ code }) => {
+    if (code === undefined) return { status: 'blocked', summary: 'an assertion' };
+    const ran = await code.run("await screen.getByRole('button', 'Pay').tap();");
+    [ran satisfies ExecutorCodeResult, code.records satisfies boolean, code.needsCheck satisfies boolean, code.members.tools satisfies readonly string[]];
+    return { status: ran.ok ? 'passed' : 'failed', summary: ran.output };
+  },
+}) satisfies StepExecutor;
 executorContext.verifyOnly satisfies boolean | undefined;
 VERDICT_RULES satisfies string;
 declare const thrown: unknown;

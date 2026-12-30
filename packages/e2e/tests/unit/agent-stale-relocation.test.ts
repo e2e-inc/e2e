@@ -104,23 +104,6 @@ describe('agent action on a stale node', () => {
     expect(`save-${result.counts.observe}`).toBe(result.tappedId);
   });
 
-  it('re-finds a repeated control by its container when a layout shift makes the first tap stale', async () => {
-    const result = await runStaleTap({
-      observe: (gen, performs) => {
-        const rows = performs > 0
-          ? [listRow(gen, 'C', 'Offer C', { name: 'Reserve now' }), listRow(gen, 'B', 'Offer B', { name: 'Reserve now' }), listRow(gen, 'A', 'Offer A', { name: 'Reserve now' })]
-          : [listRow(gen, 'A', 'Offer A', { name: 'Reserve now' }), listRow(gen, 'B', 'Offer B', { name: 'Reserve now' }), listRow(gen, 'C', 'Offer C', { name: 'Reserve now' })];
-        const extra: SemanticNode[] = performs > 0 ? [{ ref: { id: `chat-${gen}`, revision: '' }, role: 'text', text: 'Chat with us' }] : [];
-        return [...extra, ...rows];
-      },
-      targetId: (gen) => `btn-B-${gen}`,
-    });
-    expect(result.failure).toBeUndefined();
-    expect(result.counts.perform).toBe(2);
-    expect(result.performedIds).toEqual([result.tappedId, `btn-B-${result.counts.observe}`]);
-    expect(result.performedIds[1]).not.toBe(result.performedIds[0]);
-  });
-
   it('fails closed when twins cannot be uniquely identified, with duplicate container labels or uncontained', async () => {
     const duplicateContainer = await runStaleTap({
       observe: (gen, performs) =>
@@ -211,110 +194,6 @@ describe('agent action on a stale node', () => {
       expect(result.counts.perform).toBe(2);
       expect(result.performedIds.every((id) => id.startsWith('btn-alpha-'))).toBe(true);
     }
-  });
-
-  it('preserves a unique testId acquired during an earlier stale retry when the control moves containers', async () => {
-    const result = await runStaleTap({
-      observe: (gen, performs) => {
-        if (performs === 0) return [listRow(gen, 'alpha', 'Inbox')];
-        if (performs === 1) return [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' })];
-        return [listRow(gen, 'beta', 'Inbox', { testId: 'item-beta' }), listRow(gen, 'alpha', 'Archive', { testId: 'item-alpha' })];
-      },
-      targetId: (gen) => `btn-alpha-${gen}`,
-      staleCount: 2,
-    });
-    expect(result.failure).toBeUndefined();
-    expect(result.counts.perform).toBe(3);
-    expect(result.performedIds.every((id) => id.startsWith('btn-alpha-'))).toBe(true);
-  });
-
-  it("remembers another control's testId across retries so it cannot authorize a cross-container match", async () => {
-    const shared = await runStaleTap({
-      observe: (gen, performs) => {
-        if (performs === 0) return [listRow(gen, 'alpha', 'Inbox', { testId: 'open-btn' }), listRow(gen, 'beta', 'Archive', { testId: 'open-btn' })];
-        if (performs === 1) return [listRow(gen, 'alpha', 'Inbox', { testId: 'open-btn' })];
-        return [listRow(gen, 'beta', 'Archive', { testId: 'open-btn' })];
-      },
-      targetId: (gen) => `btn-alpha-${gen}`,
-      staleCount: 2,
-    });
-    expect(shared.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    expect(shared.counts.perform).toBe(2);
-    expect(shared.performedIds.every((id) => id.startsWith('btn-alpha-'))).toBe(true);
-
-    const acquired = await runStaleTap({
-      observe: (gen, performs) => {
-        if (performs === 0) return [
-          listRow(gen, 'alpha', 'Inbox'),
-          listRow(gen, 'beta', 'Archive', { testId: 'open-btn' }),
-          listRow(gen, 'charlie', 'Spam', { testId: 'open-btn' }),
-          listRow(gen, 'delta', 'Drafts', { testId: 'other' }),
-        ];
-        if (performs === 1) return [listRow(gen, 'alpha', 'Inbox', { testId: 'open-btn' }), listRow(gen, 'delta', 'Drafts', { testId: 'other' })];
-        return [listRow(gen, 'beta', 'Archive', { testId: 'open-btn' }), listRow(gen, 'delta', 'Drafts', { testId: 'other' })];
-      },
-      targetId: (gen) => `btn-alpha-${gen}`,
-      staleCount: 2,
-    });
-    expect(acquired.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    expect(acquired.counts.perform).toBe(2);
-    expect(acquired.performedIds.every((id) => id.startsWith('btn-alpha-'))).toBe(true);
-  });
-
-  it('still relocates uncontained buttons with distinct names sharing a testId or exact minted testIds', async () => {
-    const distinctNames = await runStaleTap({
-      observe: (gen) => [
-        { ref: { id: `save-${gen}`, revision: '' }, role: 'button', name: 'Save', testId: 'action' },
-        { ref: { id: `cancel-${gen}`, revision: '' }, role: 'button', name: 'Cancel', testId: 'action' },
-      ],
-      targetId: (gen) => `save-${gen}`,
-    });
-    expect(distinctNames.failure).toBeUndefined();
-    expect(distinctNames.counts.perform).toBe(2);
-    expect(distinctNames.performedIds).toEqual([distinctNames.tappedId, `save-${distinctNames.counts.observe}`]);
-
-    const minted = await runStaleTap({
-      observe: (gen) => [
-        { ref: { id: `del-1-${gen}`, revision: '' }, role: 'button', testId: 'delete-a1b2c3d4' },
-        { ref: { id: `del-2-${gen}`, revision: '' }, role: 'button', testId: 'delete-d4c3b2a1' },
-      ],
-      targetId: (gen) => `del-1-${gen}`,
-    });
-    expect(minted.failure).toBeUndefined();
-    expect(minted.counts.perform).toBe(2);
-    expect(minted.performedIds).toEqual([minted.tappedId, `del-1-${minted.counts.observe}`]);
-  });
-
-  it('falls back globally when a no-testId control changes container label only if it never had twins', async () => {
-    const unique = await runStaleTap({
-      observe: (gen, performs) => [
-        {
-          ref: { id: `dialog-${gen}`, revision: '' },
-          role: 'dialog',
-          children: [
-            { ref: { id: `title-${gen}`, revision: '' }, role: 'text', text: performs > 0 ? 'Results' : 'Loading...' },
-            { ref: { id: `save-${gen}`, revision: '' }, role: 'button', name: 'Save' },
-          ],
-        },
-      ],
-      targetId: (gen) => `save-${gen}`,
-    });
-    expect(unique.failure).toBeUndefined();
-    expect(unique.counts.perform).toBe(2);
-    expect(unique.performedIds).toEqual([unique.tappedId, `save-${unique.counts.observe}`]);
-
-    const previouslyTwinned = await runStaleTap({
-      observe: (gen, performs) => {
-        if (performs === 0) return [listRow(gen, 'alpha', 'Inbox'), listRow(gen, 'beta', 'Archive')];
-        if (performs === 1) return [listRow(gen, 'alpha', 'Inbox')];
-        return [listRow(gen, 'beta', 'Archive')];
-      },
-      targetId: (gen) => `btn-alpha-${gen}`,
-      staleCount: 2,
-    });
-    expect(previouslyTwinned.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    expect(previouslyTwinned.counts.perform).toBe(2);
-    expect(previouslyTwinned.performedIds.every((id) => id.startsWith('btn-alpha-'))).toBe(true);
   });
 
   it('stops when a previously unique testId becomes globally ambiguous instead of falling back to the old container', async () => {

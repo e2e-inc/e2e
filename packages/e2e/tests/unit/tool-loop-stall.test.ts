@@ -84,7 +84,7 @@ describe('withStallGuard', () => {
   });
 });
 
-const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
+const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked', toModelOutput: ({ output }) => ({ type: 'text' as const, value: String(output) }) }, { mutates: false });
 
 const runtime = (config: Partial<E2EConfig>) =>
   attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', appIdentity: () => 'fake', start: startWith({ observe: async () => snapshot([]) }) }), { config });
@@ -147,7 +147,7 @@ describe('tool loop step timeout', () => {
   });
 
   it('reports a loop note on a turn whole, after the clipped tool results', async () => {
-    const read = defineTool({ inputSchema: z.object({}), execute: async () => 'x'.repeat(2_000) }, { mutates: false });
+    const read = defineTool({ inputSchema: z.object({}), execute: async () => 'x'.repeat(2_000), toModelOutput: ({ output }) => ({ type: 'text' as const, value: String(output) }) }, { mutates: false });
     const model = installFakeLoopModel(({ turn }) => {
       if (turn === 1) return [{ toolName: 'read', input: {} }];
       throw new Error('prompt is too long: 300000 tokens > 200000 maximum');
@@ -162,7 +162,7 @@ describe('tool loop step timeout', () => {
   });
 
   it('clips tool output that reads like a loop note with the rest of the outcome', async () => {
-    const read = defineTool({ inputSchema: z.object({}), execute: async () => Array.from({ length: 200 }, () => '[loop] not the runner').join('\n') }, { mutates: false });
+    const read = defineTool({ inputSchema: z.object({}), execute: async () => Array.from({ length: 200 }, () => '[loop] not the runner').join('\n'), toModelOutput: ({ output }) => ({ type: 'text' as const, value: String(output) }) }, { mutates: false });
     const model = installFakeLoopModel(({ turn }) => {
       if (turn === 1) return [1, 2, 3, 4, 5, 6].map(() => ({ toolName: 'read', input: {} }));
       return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }];

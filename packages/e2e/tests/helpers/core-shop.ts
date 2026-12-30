@@ -1,4 +1,4 @@
-import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
+import type { StepExecutor, StepExecutorContext, StepVerdict } from '@e2e-dev/core/lib/agent/executor';
 import type { ScriptedNode } from './scripted-scene.ts';
 
 export function shop(): ScriptedNode[] {
@@ -18,11 +18,15 @@ export function shop(): ScriptedNode[] {
   ];
 }
 
-function idOf(text: string, role: string, name: string): string {
-  const line = text.split('\n').find((candidate) => candidate.includes(` ${role} "${name}"`));
-  const id = line?.match(/#(\S+)/)?.[1];
-  if (id === undefined) throw new Error(`no ${role} "${name}" in:\n${text}`);
-  return id;
+const CHECKOUT = `await screen.getByRole('button', 'Add to cart').tap();
+await screen.getByRole('checkbox', 'Apply coupon SAVE10').check();
+await screen.getByRole('button', 'Pay now').tap();`;
+
+export async function runRecorded({ code }: StepExecutorContext, act: string, check: string, summary: string): Promise<StepVerdict> {
+  if (code === undefined) throw new Error('the step has no code runner');
+  const acted = await code.run(act);
+  const held = acted.ok ? await code.run(check) : acted;
+  return held.ok ? { status: 'passed', summary } : { status: 'failed', summary: held.output };
 }
 
 export function scripted(): StepExecutor & { calls: number } {
@@ -32,15 +36,7 @@ export function scripted(): StepExecutor & { calls: number } {
     calls: 0,
     async runStep(context: StepExecutorContext) {
       brain.calls += 1;
-      const tap = async (role: string, name: string): Promise<void> => {
-        const { text } = await context.observe();
-        await context.actions.tap({ id: idOf(text, role, name) });
-      };
-      await tap('button', 'Add to cart');
-      const { text } = await context.observe();
-      await context.actions.check({ id: idOf(text, 'checkbox', 'Apply coupon SAVE10') }, true);
-      await tap('button', 'Pay now');
-      return { status: 'passed' as const, summary: 'paid', verify: [{ role: 'status', name: 'Paid', check: 'visible' }] as const };
+      return runRecorded(context, CHECKOUT, "await screen.getByRole('status', 'Paid').waitFor();", 'paid');
     },
   };
   return brain;

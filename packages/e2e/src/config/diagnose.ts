@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TRACE_SCHEMA_VERSION } from '@e2e-dev/core/lib/cache/trace';
 import { errorMessage, withHint } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
@@ -37,9 +36,9 @@ const REMOVED_EXPORTS: Readonly<Record<string, Readonly<Record<string, string>>>
     RUNTIME_CODES:
       "RUNTIME_CODES was removed from e2e: STEP_BUDGET_EXHAUSTED, STEP_TIMEOUT, and CANCELLED are the runtime's own codes, which an executor carries but never assigns",
     buildTraceEntry:
-      `buildTraceEntry was removed from e2e: a CacheStore's read returns the trace its write received as entry: { schemaVersion: '${TRACE_SCHEMA_VERSION}', createdAt, payload }, with a UTC ISO timestamp in createdAt; the runner validates it`,
+      "buildTraceEntry was removed from e2e: a CacheStore keeps the source its write received and returns it from read with a version; the runner validates it",
     readTraceEntry:
-      'readTraceEntry was removed from e2e: a CacheStore returns the entry it stored as is, the runner validates it',
+      'readTraceEntry was removed from e2e: a CacheStore returns the source it stored as is, the runner validates it',
   },
   'e2e/agent': {
     createAgent:

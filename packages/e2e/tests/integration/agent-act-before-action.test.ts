@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { codingModel } from '../helpers/coding-model.ts';
+import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
+import { grammarAgent } from '../helpers/grammar-agent.ts';
+import { replayFiles } from '../helpers/replay-files.ts';
 import { createProject, resultByTitle, runExisting, runProject, type RunOutcome } from '../helpers/run-project.ts';
-import { readEntries } from '../helpers/trace-cache.ts';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 
 const TITLE = 'captures before incrementing';
@@ -24,11 +26,12 @@ test(${JSON.stringify(TITLE)}, async ({ app, agent, screen }) => {
 });
 `;
 
+const INCREMENT = "await screen.getByRole('button', 'Increment').tap();";
+
 function twoTaps(withChecks = true) {
-  const verify = withChecks ? [{ role: 'status', name: 'Counter', check: 'exact', expected: '2' }] : undefined;
-  return installFakeLoopModel(call => call.turn <= 2
-    ? [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Increment"/) } }]
-    : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'incremented twice', verify } }]);
+  return codingModel({
+    'increment twice': { code: [INCREMENT, INCREMENT], ...(withChecks ? { check: "await expect(screen.getByRole('status')).toHaveText('2');" } : {}) },
+  });
 }
 
 function labels(outcome: RunOutcome, title = TITLE): string[] {
@@ -43,16 +46,19 @@ describe('agent.act onBeforeAction', () => {
 
   it('captures the starting screens in the built-in loop and verified replay, with no after-images', async () => {
     const project = createProject({ 'tests/before.e2e.ts': SUITE });
-    const options = () => ({ appUrl: app.url, config: { agents: { default: { model: twoTaps() } }, cache: 'read-write' as const } });
+    const run = () => {
+      const { calls, model } = twoTaps();
+      return runExisting(project, { appUrl: app.url, config: { agents: { default: { model } }, cache: 'read-write' } }).then((outcome) => ({ calls, outcome }));
+    };
     try {
-      const recorded = await runExisting(project, options());
+      const { outcome: recorded } = await run();
       expect(resultByTitle(recorded, TITLE).status).toBe('passed');
       expect(labels(recorded)).toEqual(['before 1 model', 'before 2 model']);
-      expect(await readEntries(project)).toHaveLength(1);
-      const replayed = await runExisting(project, options());
+      expect(replayFiles(project)).toHaveLength(1);
+      const { calls, outcome: replayed } = await run();
       expect(resultByTitle(replayed, TITLE).status).toBe('passed');
       expect(labels(replayed)).toEqual(['before 1 replay', 'before 2 replay']);
-      expect(loopCalls).toHaveLength(0);
+      expect(calls).toEqual([]);
     } finally { project.cleanup(); }
   }, 120_000);
 
@@ -67,7 +73,7 @@ test('observer fails', async ({ app, agent, screen }) => {
   await expect(screen.getByRole('status')).toHaveText('0');
   throw failure;
 });`;
-    const { outcome, project } = await runProject({ 'tests/before.e2e.ts': suite }, { appUrl: app.url, config: { agents: { default: { model: twoTaps() } } } });
+    const { outcome, project } = await runProject({ 'tests/before.e2e.ts': suite }, { appUrl: app.url, config: { agents: { default: { model: twoTaps().model } } } });
     try {
       const attempt = resultByTitle(outcome, 'observer fails').attempts[0]!;
       expect(attempt.error).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('onBeforeAction failed: before broke') });
@@ -78,29 +84,32 @@ test('observer fails', async ({ app, agent, screen }) => {
 
   it('preserves a verified recording when a replay observer fails before dispatch', async () => {
     const project = createProject({ 'tests/before.e2e.ts': SUITE });
-    const options = () => ({ appUrl: app.url, config: { agents: { default: { model: twoTaps() } }, cache: 'read-write' as const } });
+    const run = () => {
+      const { calls, model } = twoTaps();
+      return runExisting(project, { appUrl: app.url, config: { agents: { default: { model } }, cache: 'read-write' } }).then((outcome) => ({ calls, outcome }));
+    };
     try {
-      const recorded = await runExisting(project, options());
+      const { outcome: recorded } = await run();
       expect(resultByTitle(recorded, TITLE).status).toBe('passed');
-      const files = (await readEntries(project)).map(({ file }) => [file, readFileSync(file, 'utf8')] as const);
+      const files = replayFiles(project);
       expect(files).toHaveLength(1);
       writeFileSync(path.join(project.dir, 'tests/before.e2e.ts'), SUITE.replace(
         "onBeforeAction: async ({ index, source }) => {",
         "onBeforeAction: async ({ index, source }) => { if (source === 'replay') throw new Error('replay observer broke');",
       ));
-      const replayed = await runExisting(project, options());
+      const { calls, outcome: replayed } = await run();
       expect(resultByTitle(replayed, TITLE).attempts[0]!.error?.message).toContain('onBeforeAction failed: replay observer broke');
-      expect(loopCalls).toHaveLength(0);
-      expect((await readEntries(project)).map(({ file }) => [file, readFileSync(file, 'utf8')] as const)).toEqual(files);
+      expect(calls).toEqual([]);
+      expect(replayFiles(project)).toEqual(files);
     } finally { project.cleanup(); }
   }, 120_000);
 
   it('does not substitute observer assertions for missing replay checks', async () => {
     const suite = SUITE.replace("  await expect(screen.getByRole('status')).toHaveText('2');", '');
-    const { outcome, project } = await runProject({ 'tests/before.e2e.ts': suite }, { appUrl: app.url, config: { agents: { default: { model: twoTaps(false) } }, cache: 'read-write' } });
+    const { outcome, project } = await runProject({ 'tests/before.e2e.ts': suite }, { appUrl: app.url, config: { agents: { default: { model: twoTaps(false).model } }, cache: 'read-write' } });
     try {
       expect(resultByTitle(outcome, TITLE).status).toBe('passed');
-      expect(await readEntries(project)).toEqual([]);
+      expect(replayFiles(project)).toEqual([]);
     } finally { project.cleanup(); }
   });
 
@@ -135,7 +144,7 @@ test('failed dispatch', async ({ app, agent, screen }) => {
   });
   await expect(screen.getByRole('status')).toHaveText('0');
 });`;
-    const { outcome, project } = await runProject({ 'tests/before.e2e.ts': suite }, { appUrl: app.url, config: { agents: { default: { model } } } });
+    const { outcome, project } = await runProject({ 'tests/before.e2e.ts': suite }, { appUrl: app.url, config: { agents: { default: grammarAgent(model) } } });
     try {
       expect(resultByTitle(outcome, 'failed dispatch').status).toBe('passed');
       expect(labels(outcome, 'failed dispatch')).toEqual(['before 1']);

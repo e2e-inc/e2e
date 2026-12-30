@@ -13,12 +13,10 @@ import {
 } from '@e2e-dev/core/lib/agent/observation';
 import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { ObservationFeed } from '@e2e-dev/core/lib/agent/observation-feed';
-import { replayTrace } from '@e2e-dev/core/lib/agent/replay';
 import { OperationQueue } from '@e2e-dev/core/lib/internal/operation-queue';
 import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
 import type { StepAccounting } from '@e2e-dev/core/lib/agent/step-accounting';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
-import { makeHost, trace } from '../helpers/replay-host.ts';
 
 function node(id: string, extra: Partial<SemanticNode> = {}): SemanticNode {
   return { ref: { id, revision: 'r1' }, ...extra };
@@ -64,28 +62,6 @@ function makeFeed(capture: () => Promise<Observation>, api: 'agent.act' | 'agent
   });
 }
 
-it.each([
-  [{ onPath: '/checkout' }, 'target-not-found'],
-  [{}, 'target-not-found'],
-] as const)('keeps the replay guard for %j when the capture budget expires in the queue', async (scope, stopReason) => {
-  const capture = vi.fn(async () => observation(node('pay', { role: 'button', name: 'Pay' })));
-  const feed = makeFeed(capture);
-  const host = makeHost({});
-  host.observe = (mode, _target, clock) => {
-    vi.setSystemTime(Date.now() + clock!.remainingMs());
-    return feed.probe(mode, clock);
-  };
-  vi.useFakeTimers();
-  try {
-    const recorded = trace([{ name: 'tap', summary: 'pay', target: { role: 'button', name: 'Pay' }, ...scope }]);
-    expect(await replayTrace(host, recorded)).toMatchObject({ completed: false, executed: 0, stopReason });
-    expect(capture).not.toHaveBeenCalled();
-    expect(host.calls).toEqual([]);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 it('enforces tree-only observation requests, projection, and unavailable-tree fallback', async () => {
   let raw: Observation = observation(node('root'), PIXELS);
   const capture = vi.fn(async () => raw);
@@ -109,24 +85,6 @@ it('enforces tree-only observation requests, projection, and unavailable-tree fa
     pixels: PIXELS,
   };
   await expect(feed.observe()).rejects.toMatchObject({ code: 'POLICY_DENIED' });
-});
-
-it('flags a step whose screens listed a one-time-code field, and keeps the flag for the rest of the step', async () => {
-  const marked = node('root', {
-    role: 'document',
-    children: [node('box', { role: 'textbox', name: 'Digit 1', inputPurpose: 'one-time-code' })],
-  });
-  const plain = node('root', { role: 'document', children: [node('box', { role: 'textbox', name: 'Digit 1' })] });
-  let screen = marked;
-  const withCode = makeFeed(async () => observation(screen));
-  await withCode.observe();
-  expect(withCode.oneTimeCodeShown).toBe(true);
-  screen = plain;
-  await withCode.observe();
-  expect(withCode.oneTimeCodeShown).toBe(true);
-  const without = makeFeed(async () => observation(plain));
-  await without.observe();
-  expect(without.oneTimeCodeShown).toBe(false);
 });
 
 describe('prepareObservation', () => {

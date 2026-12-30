@@ -1,5 +1,5 @@
 import type { ResultStatus } from '../run/records.ts';
-import type { RecordedModel } from '@e2e-dev/core/lib/cache/trace';
+import type { RecordedModel } from '@e2e-dev/core/lib/cache/provenance';
 import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import type { RunEventOf } from '../run/events.ts';
 import type { StepActivity, StepEvent, StepKind } from '@e2e-dev/core/lib/run/steps';

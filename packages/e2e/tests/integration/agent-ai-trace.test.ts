@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { JsonTraceSerializer } from '@opentelemetry/otlp-transformer';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
 import {
   createProject,
   resultByTitle,
@@ -29,11 +29,12 @@ test('default agent increments the counter', async ({ app, agent, screen }) => {
 
 const RESPONDER_SOURCE = `(call) => {
   if (call.turn === 1) {
-    const line = call.prompt.split('\\n').find((candidate) => /button "Increment"/.test(candidate)) ?? '';
-    const match = /#(\\S+)/.exec(line);
-    return [{ toolName: 'tap', input: { target: match ? match[1] : 'n1' } }];
+    return [{ toolName: 'run_code', input: { code: "await screen.getByRole('button', 'Increment').tap();" } }];
   }
-  return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'tapped once; the counter shows 1' } }];
+  return [
+    { toolName: 'run_code', input: { code: "await expect(screen.getByRole('status')).toHaveText('1');" } },
+    { toolName: 'complete_step', input: { status: 'passed', summary: 'tapped once; the counter shows 1' } },
+  ];
 }`;
 
 const STEP = 'agent.act "increment the counter once and verify it shows 1"';
@@ -72,9 +73,10 @@ describe('--ai-trace on the in-process transport', () => {
     app = await startFixtureApp();
     const model = installFakeLoopModel((call) => {
       if (call.turn === 1) {
-        return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Increment"/) } }];
+        return [{ toolName: 'run_code', input: { code: "await screen.getByRole('button', 'Increment').tap();" } }];
       }
       return [
+        { toolName: 'run_code', input: { code: "await expect(screen.getByRole('status')).toHaveText('1');" } },
         {
           toolName: 'complete_step',
           input: { status: 'passed', summary: 'tapped once; the counter shows 1' },
@@ -126,9 +128,9 @@ describe('--ai-trace on the in-process transport', () => {
     for (const turn of turns) {
       expect(attributesOf(turn)).toMatchObject({ 'gen_ai.operation.name': 'chat', 'gen_ai.provider.name': 'fake-loop', 'gen_ai.request.model': 'scripted-loop' });
     }
-    expect(jsonAttribute(turns[0]!, 'gen_ai.output.messages')).toMatchObject([{ role: 'assistant', parts: [{ type: 'tool_call', name: 'tap' }] }]);
+    expect(jsonAttribute(turns[0]!, 'gen_ai.output.messages')).toMatchObject([{ role: 'assistant', parts: [{ type: 'tool_call', name: 'run_code' }] }]);
     expect(jsonAttribute(turns[1]!, 'gen_ai.input.messages')).toMatchObject(expect.arrayContaining([{ role: 'tool', parts: [expect.objectContaining({ type: 'tool_call_response' })] }]));
-    expect(within(spans, step!, 'execute_tool ').map((span) => span.name)).toEqual(['execute_tool tap', 'execute_tool complete_step']);
+    expect(within(spans, step!, 'execute_tool ').map((span) => span.name)).toEqual(['execute_tool run_code', 'execute_tool run_code', 'execute_tool complete_step']);
   });
 });
 

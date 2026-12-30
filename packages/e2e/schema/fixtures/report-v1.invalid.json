@@ -135,7 +135,6 @@
                 "cache": {
                   "mode": "missed",
                   "reason": "gap",
-                  "derived": "tool-output",
                   "replayedActions": 0,
                   "totalActions": 1
                 },

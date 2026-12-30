@@ -37,7 +37,7 @@ import type {
   TextMatchOptions,
 } from '../types.ts';
 import type { StepRecorder } from '../run/steps.ts';
-import { attributeOf, denySecureRead, isNodeVisible, locatorDetails, readsFieldValue, translateLocatorError, type LocatorEngine } from './engine.ts';
+import { attributeOf, denySecureRead, isNodeVisible, locatorDetails, readsFieldValue, translateLocatorError, type ActionBuilder, type LocatorEngine } from './engine.ts';
 import { createKeyboard } from './keyboard.ts';
 import {
   describeExpression,
@@ -63,6 +63,7 @@ export interface ScreenContext {
   readonly secrets: SecretResolver;
   readonly artifacts: ArtifactSink;
   readonly projectRoot?: string;
+  readonly authorizeFiles?: (paths: readonly string[]) => readonly string[];
   readonly renderTree: (observation: Observation) => string;
 }
 
@@ -415,7 +416,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
 
   private perform(
     verb: string,
-    action: LocatorAction | ((deadline: Deadline) => Promise<LocatorAction>),
+    action: LocatorAction | ActionBuilder,
     options: ActionOptions | undefined,
   ): Promise<void> {
     rejectUnknownOptions(verb, options, ['timeout']);
@@ -583,9 +584,13 @@ class LocatorImpl extends QueriesImpl implements Locator {
         if (typeof entry !== 'string' || entry.trim() === '') {
           throw new TestError('INVALID_ARGUMENT', 'setInputFiles paths must be non-empty strings');
         }
-        return base === undefined ? entry : nodePath.resolve(base, entry);
+        return entry;
       });
-      return this.perform('setInputFiles', { kind: 'setInputFiles', paths }, options);
+      const { authorizeFiles } = this.context;
+      const resolved = authorizeFiles === undefined || paths.length === 0
+        ? paths.map((entry) => (base === undefined ? entry : nodePath.resolve(base, entry)))
+        : authorizeFiles(paths);
+      return this.perform('setInputFiles', { kind: 'setInputFiles', paths: resolved }, options);
     }
     const payloads = list.map((entry) => {
       if (!isFilePayload(entry)) {

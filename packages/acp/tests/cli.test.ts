@@ -17,14 +17,14 @@ const SCRIPT = {
   'Step: Add a todo named Buy milk.': [
     { call: 'type', on: 'textbox "New todo"', args: { value: 'Buy milk' } },
     { call: 'tap', on: 'button "Add"' },
-    { call: 'complete_step', args: { status: 'passed', summary: 'done', verify: [{ text: 'Buy milk', check: 'visible' }] } },
+    { call: 'complete_step', args: { status: 'passed', summary: 'done' } },
   ],
   'Assertion: The list shows Buy milk.': [pass],
   'Step: Sign in as Ada.': [
     { call: 'type', on: 'textbox "Name"', args: { value: 'Ada' } },
     { call: 'type_secret', on: 'textbox "Password"', args: { name: 'admin.password' } },
     { call: 'tap', on: 'button "Sign in"' },
-    { call: 'complete_step', args: { status: 'passed', summary: 'done', verify: [{ role: 'status', check: 'exact', expected: 'Hello Ada' }] } },
+    { call: 'complete_step', args: { status: 'passed', summary: 'done' } },
   ],
 };
 const errorSchema = z.object({ category: z.string(), code: z.string(), message: z.string() });
@@ -204,10 +204,10 @@ describe('acp executor through the built CLI and real Chromium', () => {
     });
   });
 
-  it('replays recorded act steps without the agent', () => {
+  it('runs every step with the agent again, since its actions record no replay', () => {
     expect(runs[1]?.status.get('todo flow')).toBe('passed');
     expect(runs[1]?.status.get('secret login')).toBe('passed');
-    expect(runs[1]?.prompts.some((prompt) => prompt.includes('Step:'))).toBe(false);
+    expect(runs[1]?.prompts.some((prompt) => prompt.includes('Step: Add a todo named Buy milk.'))).toBe(true);
     expect(runs[1]?.prompts.some((prompt) => prompt.includes('Assertion: The list shows Buy milk.'))).toBe(true);
   });
 });

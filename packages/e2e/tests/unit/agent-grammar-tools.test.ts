@@ -9,7 +9,6 @@ import { createGrammarTools, createVerdictTool, grammarTools } from '@e2e-dev/co
 import { createBuiltInAgent, createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
-import type { StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { fakeExecutorContext, wholeVocabularyContexts } from '../helpers/fake-executor-context.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 
@@ -173,14 +172,6 @@ describe('the grammar tools have closed schemas', () => {
     expect(schema.safeParse({ status: 'blocked', summary: 'done', errorCode: 'ENVIRONMENT_UNAVAILABLE' }).success).toBe(true);
   });
 
-  it('offers verify only on a recorded step and refuses unknown fields that could drop a constraint', () => {
-    const verify = [{ testId: 'status', check: 'visible' }];
-    const recorded = schemaOf({ complete_step: createVerdictTool('act', { checks: true }).tool }, 'complete_step');
-    expect(recorded.parse({ status: 'passed', summary: 'done', verify })).toEqual({ status: 'passed', summary: 'done', verify });
-    expect(recorded.safeParse({ status: 'passed', summary: 'done', verify: [{ ...verify[0], withIn: 'invoice' }] }).success).toBe(false);
-    expect(schemaOf({ complete_step: createVerdictTool('act').tool }, 'complete_step').safeParse({ status: 'passed', summary: 'done', verify }).success).toBe(false);
-  });
-
   it('keeps the first verdict: a later complete_step in the same turn cannot turn a failure into a pass', async () => {
     const conclusion = createVerdictTool();
     const options = { toolCallId: 'verdict', messages: [], context: undefined };
@@ -239,7 +230,7 @@ it('offers read-only project tools alongside assertion exploration', () => {
   expect(Object.keys(createProjectTools(context, tools))).toEqual(['read_status', 'write_status']);
 });
 
-it('offers a verify-only step its looks and read-only project tools, and tells it not to act even when no action was replayed', async () => {
+it('offers a verify-only step its looks alone, and tells it not to act even when no action was replayed', async () => {
   await loadAiSdk();
   const { context } = fakeExecutorContext({ secrets: [] });
   const tool = { inputSchema: z.object({}), execute: async () => 'read' };
@@ -247,41 +238,9 @@ it('offers a verify-only step its looks and read-only project tools, and tells i
   const observe = async () => ({ revision: '1', text: '#n1 status "Counter" "1"', truncated: false, viewport: { width: 800, height: 600 } });
   const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'the counter shows 1' } }]);
   await expect(createBuiltInAgent({ tools }).runStep({ ...context, model, observe, verifyOnly: true })).resolves.toMatchObject({ status: 'passed' });
-  expect(loopCalls[0]!.toolNames).toEqual(['complete_step', 'observe', 'read_status', 'screenshot']);
+  expect(loopCalls[0]!.toolNames).toEqual(['complete_step', 'screenshot']);
   expect(loopCalls[0]!.prompt).toContain('Judge, without acting, whether this test step took effect');
   expect(loopCalls[0]!.prompt).toContain('Do not act');
-});
-
-describe('a same-turn pass on a step recorded for replay', () => {
-  beforeAll(() => loadAiSdk());
-
-  const viewport = { width: 800, height: 600 };
-  const guessed = [{ role: 'status', name: 'Counter', check: 'exact', expected: '5' }];
-
-  const counter = (budgets: Partial<StepExecutorContext['budgets']> = {}) => {
-    const { context } = fakeExecutorContext({ secrets: [] });
-    let count = 0;
-    const observe = async () => ({ revision: String(count), text: `#n1 button "Increment"\n#n2 status "Counter" "${String(count)}"`, truncated: false, viewport });
-    const tap = async () => {
-      count += 1;
-    };
-    const step = { ...context, observe, actions: { ...context.actions, tap }, budgets: { ...context.budgets, ...budgets }, recordChecks: () => 'not observed' };
-    return { step, taps: () => count };
-  };
-  const tapAndPass = [
-    { toolName: 'tap', input: { target: 'n1' } },
-    { toolName: 'complete_step', input: { status: 'passed', summary: 'tapped Increment', verify: guessed } },
-  ];
-
-  it('asks for observed results and discards checks sent alongside the action', async () => {
-    const { step, taps } = counter();
-    const model = installFakeLoopModel(() => tapAndPass);
-    await expect(createBuiltInAgent().runStep({ ...step, model })).resolves.toEqual({ status: 'passed', summary: 'tapped Increment' });
-    expect(taps()).toBe(1);
-    expect(loopCalls).toHaveLength(1);
-    expect(loopCalls[0]!.system).toContain('Read the result of the last action');
-    expect(loopCalls[0]!.system).not.toContain('conclude before seeing');
-  });
 });
 
 it('offers type_param only for a fresh field and keeps its reference separate from literal text', () => {
@@ -294,32 +253,7 @@ it('offers type_param only for a fresh field and keeps its reference separate fr
   expect(schemaOf(tools, 'type_param').safeParse(mixed).success).toBe(false);
 });
 
-describe('type_secret leaves the act tool set the same across steps', () => {
-  it('describes it the same with the secrets listed by the caller, and fails a call on a step that declares none', async () => {
-    const bare = fakeExecutorContext({ secrets: [] });
-    const declared = fakeExecutorContext();
-    const without = grammarTools(bare.context, { secretsListedByCaller: true })['type_secret'];
-    const listed = grammarTools(declared.context, { secretsListedByCaller: true })['type_secret'];
-    expect(without?.description).toBe(listed?.description);
-    expect(listed?.description).not.toContain('admin');
-    expect(createGrammarTools(bare.context)).not.toHaveProperty('type_secret');
-    expect(createGrammarTools(declared.context)['type_secret']?.description).toContain('"admin" (password)');
-  });
-
-  it('sends a call on a step that declares no secrets to the dispatcher, whose refusal reads as a failed action', async () => {
-    const { context } = fakeExecutorContext({ secrets: [] });
-    const typeSecret = vi.fn(async () => {
-      throw new AgentError('POLICY_DENIED', 'secret "admin" was not declared in this step\'s params; only declared secrets can be filled');
-    });
-    const observe = async () => ({ revision: '1', text: '#n1 textbox "Password"', truncated: false, viewport: { width: 800, height: 600 } });
-    const tool = grammarTools({ ...context, observe, actions: { ...context.actions, typeSecret } }, { secretsListedByCaller: true })['type_secret'];
-    const result = await tool!.execute!({ target: 'n1', name: 'admin' }, { toolCallId: 'fill', messages: [], context: undefined });
-    const text = typeof result === 'string' ? result : result.text;
-    expect(typeSecret).toHaveBeenCalledExactlyOnceWith({ id: 'n1' }, 'admin');
-    expect(text).toMatch(/^type_secret "admin" into #n1 failed: POLICY_DENIED: secret "admin" was not declared/u);
-    expect(isFailedResult('type_secret', text)).toBe(true);
-  });
-
+describe('secrets leave the act tool set the same across steps', () => {
   it('offers the built-in act loop the same tools with and without a secret, and lists the secret in the opening message', async () => {
     const observe = async () => ({
       revision: '1', text: '#n1 textbox "Password"', truncated: false,
@@ -331,10 +265,10 @@ describe('type_secret leaves the act tool set the same across steps', () => {
       await expect(createBuiltInAgent().runStep({ ...context, model, observe })).resolves.toMatchObject({ status: 'passed' });
     }
     expect(loopCalls).toHaveLength(2);
-    expect(loopCalls[0]!.toolNames).toContain('type_secret');
+    expect(loopCalls[0]!.toolNames).toEqual(['complete_step', 'run_code', 'screenshot']);
     expect(loopCalls[1]!.toolNames).toEqual(loopCalls[0]!.toolNames);
-    expect(loopCalls[0]!.prompt).not.toContain('Secrets to fill');
-    expect(loopCalls[1]!.prompt).toContain('Secrets to fill with type_secret, by name: "admin" (password).');
+    expect(loopCalls[0]!.prompt).not.toContain('opaque handles');
+    expect(loopCalls[1]!.prompt).toContain('secrets["admin"] (password)');
   });
 });
 
@@ -403,17 +337,17 @@ describe('a press with no target names only what it pressed', () => {
   });
 });
 
-describe('the loop guard waits longer on the built-in observe only', () => {
+describe('the loop guard waits longer on the built-in looks only', () => {
   beforeAll(() => loadAiSdk());
 
-  const observeUntilForced = () => {
+  const observeUntilForced = (toolName: 'observe' | 'screenshot') => {
     let observed = 0;
     const model = installFakeLoopModel((call) => {
       if (call.toolNames.length === 1 && call.toolNames[0] === 'complete_step') {
         return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'still saving' } }];
       }
       observed += 1;
-      return [{ toolName: 'observe', input: {} }];
+      return [{ toolName, input: {} }];
     });
     return { model, observed: () => observed };
   };
@@ -425,14 +359,14 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     expect([...waitingToolNames(grammarTools(context, { saveScreenshot: async (file) => file }))]).toEqual(['observe']);
   });
 
-  it('lets the built-in act loop observe ten times while a save stays in progress', async () => {
+  it('lets the built-in act loop look ten times while a save stays in progress', async () => {
     const { context } = fakeExecutorContext({ secrets: [] });
     const observe = async () => ({ revision: '1', text: '#n1 button "Saving" [disabled]', truncated: false, viewport: { width: 800, height: 600 } });
-    const { model, observed } = observeUntilForced();
+    const { model, observed } = observeUntilForced('screenshot');
     await expect(createBuiltInAgent().runStep({ ...context, model, observe })).resolves.toMatchObject({ status: 'failed' });
     expect(observed()).toBe(10);
     const warned = loopCalls.find((call) => call.lastPrompt.includes('the screen was looked at several times in a row with no change'));
-    expect(warned?.lastPrompt).toContain('Observe again only while the screen still shows the work in progress');
+    expect(warned?.lastPrompt).toContain('Look again only while the screen still shows the work in progress');
     expect(warned?.lastPrompt).toContain('once it is done, do what the step still asks for, then call complete_step');
     expect(warned?.lastPrompt).not.toContain('going in circles');
   });
@@ -448,7 +382,7 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     };
     const model = installFakeLoopModel((call) => {
       if (call.toolNames.length === 1) return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'forced' } }];
-      return [{ toolName: 'observe', input: {} }];
+      return [{ toolName: 'screenshot', input: {} }];
     });
     await createBuiltInAgent().runStep({ ...context, model, observe });
     const added = (notice: string) =>
@@ -471,14 +405,14 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     const model = installFakeLoopModel((call) => {
       if (call.toolNames.length === 1) return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'forced' } }];
       observed += 1;
-      return [{ toolName: 'observe', input: {} }];
+      return [{ toolName: 'screenshot', input: {} }];
     });
     await createBuiltInAgent().runStep({ ...context, model, observe });
     expect(observed).toBe(13);
   });
 
   it('warns each wait in a step, not only the first', async () => {
-    const { context } = fakeExecutorContext({ secrets: [] });
+    const { context } = fakeExecutorContext({ secrets: [], run: () => undefined });
     let looks = 0;
     const screenAt = (look: number) => {
       if (look <= 7) return '#n1 button "Saving" [disabled]';
@@ -494,9 +428,9 @@ describe('the loop guard waits longer on the built-in observe only', () => {
       if (call.toolNames.length === 1) return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'forced' } }];
       if (!sent && call.lastToolResult.includes('"Send"')) {
         sent = true;
-        return [{ toolName: 'tap', input: { target: 'n2' } }];
+        return [{ toolName: 'run_code', input: { code: 'tap' } }];
       }
-      return [{ toolName: 'observe', input: {} }];
+      return [{ toolName: 'screenshot', input: {} }];
     });
     await createBuiltInAgent().runStep({ ...context, model, observe });
     const notice = 'the screen was looked at several times in a row with no change';
@@ -506,7 +440,7 @@ describe('the loop guard waits longer on the built-in observe only', () => {
   });
 
   it('lets the act loop go on to the step\'s next action when the tenth observe shows the save finished', async () => {
-    const { context } = fakeExecutorContext({ secrets: [] });
+    const { context } = fakeExecutorContext({ secrets: [], run: () => undefined });
     let looks = 0;
     const observe = async () => {
       looks += 1;
@@ -516,16 +450,16 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     const tools: string[] = [];
     const model = installFakeLoopModel((call) => {
       if (call.toolNames.length === 1) return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'forced' } }];
-      if (tools.at(-1) === 'tap') return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'saved, then opened the list' } }];
+      if (tools.at(-1) === 'run_code') return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'saved, then opened the list' } }];
       if (call.lastToolResult.includes('"Product list"')) {
-        tools.push('tap');
-        return [{ toolName: 'tap', input: { target: 'n2' } }];
+        tools.push('run_code');
+        return [{ toolName: 'run_code', input: { code: 'tap' } }];
       }
-      tools.push('observe');
-      return [{ toolName: 'observe', input: {} }];
+      tools.push('screenshot');
+      return [{ toolName: 'screenshot', input: {} }];
     });
     await expect(createBuiltInAgent().runStep({ ...context, model, observe })).resolves.toMatchObject({ status: 'passed' });
-    expect(tools).toEqual([...Array.from({ length: 10 }, () => 'observe'), 'tap']);
+    expect(tools).toEqual([...Array.from({ length: 10 }, () => 'screenshot'), 'run_code']);
   });
 
   it('counts only the calls an executor keeps in the history it sends, not the ones its prepareMessages summarized away', async () => {
@@ -619,7 +553,7 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     const { context } = fakeExecutorContext({ secrets: [] });
     const writes: string[] = [];
     const executor = createToolLoopExecutor({ name: 'custom', system: 'Record observations.', ...offer(() => writes.push('row')) });
-    const { model, observed } = observeUntilForced();
+    const { model, observed } = observeUntilForced('observe');
     await expect(executor.runStep({ ...context, model })).resolves.toMatchObject({ status: 'failed' });
     expect(observed()).toBe(5);
     expect(writes).toHaveLength(5);

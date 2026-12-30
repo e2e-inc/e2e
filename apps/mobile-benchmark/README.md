@@ -65,33 +65,16 @@ the recordings committed under `.e2e/cache/` and calls the model for a step
 with none. Both platforms' entries are recorded on a Mac with `test:agent`
 (below), an iPhone 17 Pro simulator on the pinned iOS runtime and a Pixel 7
 API 36 emulator, and committed in the same pull request as the scenario
-change. Android runs with `--strict-cache`, so an `agent.act` never calls
-the model: a recording that no longer replays fails its step as
-`REPLAY_STALE`, and a step with none, or with a `gap` or `truncated` one, as
-`REPLAY_MISSING`. The scenarios tagged `live` type a value read off the
-screen, which records as a gap, so the strict
-pass leaves them out and a second pass runs them with the model.
-iOS replays leniently, and strict mode waits on the scenarios below. Three
-have no iOS recording, so the model runs them on every run, while every
-Android scenario has one. The iOS recordings of the `live` scenarios and of
-Apple Pay Billing Address stop at a gap. Of the other iOS recordings, two
-hand off on every run and three more on the CI simulator only.
+change. Android runs with `--strict-cache`, so `agent.act` and
+`agent.extract` never call the model: a recording that no longer replays fails
+its step as `REPLAY_STALE`, and a step with none, or an `agent.assert`, as
+`REPLAY_MISSING`.
+The scenarios tagged `live` need the model, so the strict pass leaves them
+out and a second pass runs them. iOS replays leniently.
 
-- Vision Only and Product Catalog: no iOS recording is committed.
-- Stripe PaymentSheet: no recording is committed. The card form's fields are
-  not in the tree after the Card tab is tapped on the sheet.
-- Debounced Search: the replay looks before the debounced results render,
-  and relocation settles on the search field's wrapper, which reads
-  "Benchmark Target" too, instead of waiting for the result row.
-- Choice Controls: the keyboard the notes field raises covers the Mushrooms
-  checkbox, which iOS then drops from the tree.
-- Login Form (CI only): the CI simulator reads the screen's route as its
-  title, `Login Form`, where a Mac reads the back button's `Benchmark
-  Examples`, so the recorded start route does not match.
-- Photo Picker (CI only, until a CI run shows otherwise): the recorded tap
-  names the photo by its capture time, `Photo, October 15, 10:27 AM`.
-- Permission Prompt (CI only): every recorded action replays, but the
-  recorded end state, `Microphone enabled`, does not show.
+Android `.replay.md` recordings are committed for the strict pass; iOS recordings
+still need to be recorded with `test:agent`, so iOS calls the model for every
+step until then.
 
 Each job posts its run to the pull request as one comment (`e2e ios:
 44 passed`, `e2e android agent: ...`) through `@e2e-dev/github`, like the web

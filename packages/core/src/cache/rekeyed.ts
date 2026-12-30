@@ -1,48 +1,33 @@
 import type { ResolvedCacheConfig } from '../config/resolve.ts';
+import type { ReplayRecording } from './replay-file.ts';
 import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from './store.ts';
-import { callDigest } from './identity.ts';
-import type { ActionTrace, TraceProvenance } from './trace.ts';
 
 export class StoredRecordings {
   private readonly store: FileCacheStore;
-  private listing: Promise<ReadonlyMap<string, readonly string[]>> | undefined;
+  private listing: Promise<ReadonlyMap<string, readonly ReplayRecording[]>> | undefined;
 
   constructor(store: FileCacheStore) {
     this.store = store;
   }
 
-  async underAnotherKey(keyHash: string, step: TraceProvenance): Promise<{ readonly keyHash: string; readonly keyedBy?: ActionTrace['keyedBy'] } | 'unlisted' | undefined> {
-    const key = callDigest(step);
-    if (key === undefined) return undefined;
-    let listing: ReadonlyMap<string, readonly string[]>;
+  async underAnotherKey(key: string, call: string): Promise<ReplayRecording | 'unlisted' | undefined> {
     try {
-      this.listing ??= this.list().catch((cause: unknown) => {
-        this.listing = undefined;
-        throw cause;
-      });
-      listing = await this.listing;
+      this.listing ??= this.list();
+      return (await this.listing).get(call)?.find((recording) => recording.key !== key);
     } catch {
+      this.listing = undefined;
       return 'unlisted';
     }
-    for (const candidate of listing.get(key) ?? []) {
-      if (candidate === keyHash) continue;
-      const read = await this.store.read(candidate).catch(() => undefined);
-      if (read?.status === 'hit') {
-        const keyedBy = read.entry.payload.keyedBy;
-        return { keyHash: candidate, ...(keyedBy === undefined ? {} : { keyedBy }) };
-      }
-    }
-    return undefined;
   }
 
-  private async list(): Promise<ReadonlyMap<string, readonly string[]>> {
-    const steps = new Map<string, string[]>();
-    for (const { keyHash, read } of await this.store.recordings()) {
-      if (!keyHash || read.status !== 'hit' || read.entry.payload.truncated === true || read.entry.payload.assertionDigest) continue;
-      const key = callDigest(read.entry.payload.recordedFor);
-      if (key !== undefined) steps.set(key, [...(steps.get(key) ?? []), keyHash]);
+  private async list(): Promise<ReadonlyMap<string, readonly ReplayRecording[]>> {
+    const calls = new Map<string, ReplayRecording[]>();
+    for (const { read } of await this.store.recordings()) {
+      if (read.status !== 'hit') continue;
+      const { recording } = read;
+      calls.set(recording.call, [...(calls.get(recording.call) ?? []), recording]);
     }
-    return steps;
+    return calls;
   }
 }
 

@@ -10,6 +10,8 @@ import { createScreenExpectation } from './screenshot.ts';
 import { soften } from './soft.ts';
 import { createValueExpectation } from './values.ts';
 import { vitestExpect } from './vitest-expect.ts';
+import { outsideAttempt } from './attempt.ts';
+import { stepExpect } from '@e2e-dev/core/lib/agent/code-run';
 
 function dispatch(actual: Locator, message?: string): AsyncExpectation;
 function dispatch(actual: WindowScreen & { url(): Promise<string> }, message?: string): BrowserScreenExpectation;
@@ -74,3 +76,5 @@ export const expect: Expect = Object.assign(dispatch, {
   stringMatching: (sample: string | RegExp): AsymmetricMatcher => reusableStringMatching(sample),
   closeTo: (expected: number, digits?: number): AsymmetricMatcher => new CloseTo(expected, digits),
 });
+
+stepExpect.set(globalThis, { expect, run: outsideAttempt });

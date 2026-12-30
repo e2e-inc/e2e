@@ -569,7 +569,7 @@ export class CdpNetworkManager {
     this.headers = settings.headers === undefined ? undefined : lowercaseNames(settings.headers);
     this.requests = settings.waiters.requests;
     this.responses = settings.waiters.responses;
-    this.readBody = settings.step({ name: 'context.waitForResponse.body' }, readWithBudget);
+    this.readBody = settings.step({ name: 'context.waitForResponse.body', reads: true }, readWithBudget);
   }
 
   onRouteAbort(listener: AbortListener): () => void {

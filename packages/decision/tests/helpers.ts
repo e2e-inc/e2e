@@ -106,7 +106,6 @@ export function context(options: {
   maxModelCalls?: number;
   model?: unknown;
   ledger?: string;
-  replayedPrefix?: StepExecutorContext['replayedPrefix'];
   verbs?: ExecutorVerb[];
   signal?: AbortSignal;
   params?: Readonly<Record<string, JsonValue>>;
@@ -153,7 +152,6 @@ export function context(options: {
     actions, observe,
     attachTranscript: (text) => { transcripts.push(text); }, attachTurns: (seen) => { turns.push(...seen); }, attachScreenshot: async () => 'screenshot',
     budgets: { maxActions: 25, maxModelCalls: options.maxModelCalls ?? 25, remainingMs: () => 60000, actionsUsed: () => 0, recordModelCall: (call) => { usage.push(call ?? {}); }, runTool: (_call, body) => body() },
-    ...(options.replayedPrefix === undefined ? {} : { replayedPrefix: options.replayedPrefix }),
   };
   return { ctx, usage, observe, actions, turns, transcripts };
 }

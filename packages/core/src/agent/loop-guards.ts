@@ -1,7 +1,7 @@
 import type { ModelMessage } from 'ai';
 import { sha256Hex } from '../internal/ids.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
-import { GRAMMAR_TOOL_NAMES } from './action-names.ts';
+import { GRAMMAR_TOOL_NAMES, RUN_CODE } from './action-names.ts';
 import { maskClocks } from './observation.ts';
 import { reportsScreenChange, toolResultTexts, withoutRefs } from './screen-update.ts';
 
@@ -278,7 +278,7 @@ export function extractToolResults(messages: readonly ModelMessage[], concludeTo
 export function isFailedResult(toolName: string, text: string): boolean {
   const first = text.split('\n', 1)[0] ?? '';
   if (/^(?:Action |Tool "[^"]*" )failed: /.test(first)) return true;
-  return GRAMMAR_TOOL_NAMES.has(toolName) && /^[a-z_]+(?: .*)? failed: /.test(first);
+  return (toolName === RUN_CODE || GRAMMAR_TOOL_NAMES.has(toolName)) && /^[a-z_]+(?: .*)? failed: /.test(first);
 }
 
 export function checkFailureStreak(

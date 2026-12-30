@@ -1,13 +1,12 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ExecutorNode } from '@e2e-dev/core/lib/agent/executor';
 import type { ArtifactStore, StoredArtifact } from '../../src/types/artifacts.ts';
 import type { RunOutcome } from '../../src/run/runner.ts';
-import { findNode } from '../helpers/executor-tree.ts';
+import { codingModel } from '../helpers/coding-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { contentsUnder, createProject, resultByTitle, runExisting, type FixtureProject } from '../helpers/run-project.ts';
-import { entriesFor, readEntries } from '../helpers/trace-cache.ts';
+import { onlyReplay } from '../helpers/replay-files.ts';
 
 const SECRET = 'filled-secret-Qx7#"&=2718';
 
@@ -19,7 +18,7 @@ test('fills through screen', async ({ app, screen }) => {
   await screen.getByLabel('Password').fill(credentials.user('member').password);
 });
 
-test('fills through the executor', async ({ app, agent, screen }) => {
+test('fills through the agent', async ({ app, agent, screen }) => {
   await app.open();
   await agent.act('enter the password', { params: { password: credentials.user('member').password } });
   await expect(screen.getByLabel('Password')).toBeVisible();
@@ -47,6 +46,9 @@ test('fills a visible field', async ({ app, screen }) => {
   await screen.screenshot('after-fill');
 });
 `;
+
+const CODE = `await screen.getByLabel('Password').fill(secrets['member.password']);
+await screen.getByRole('button', 'Increment').tap();`;
 
 function capturing(): ArtifactStore & { puts: StoredArtifact[] } {
   const puts: StoredArtifact[] = [];
@@ -78,18 +80,7 @@ describe('filled secrets', () => {
         artifacts: { store },
         credentials: { member: { username: 'ada', password: SECRET } },
         agents: {
-          default: {
-            executor: {
-              name: 'secret-filler',
-              async runStep(context) {
-                const observation = await context.observe({ tree: true });
-                const find = (match: (node: ExecutorNode) => boolean) => findNode(observation.tree, match);
-                await context.actions.typeSecret({ id: find((node) => node.states?.secure === true)!.id }, 'member.password');
-                await context.actions.tap({ id: find((node) => node.role === 'button' && node.name === 'Increment')!.id });
-                return { status: 'passed', summary: 'filled', verify: [{ role: 'status', name: 'Counter', check: 'exact', expected: '1' }] };
-              },
-            },
-          },
+          default: { model: codingModel({ 'enter the password': { code: [CODE], check: "await expect(screen.getByRole('status')).toHaveText('1');" } }).model },
         },
       },
     });
@@ -133,18 +124,8 @@ describe('filled secrets', () => {
     expect(store.puts.find((stored) => stored.path === download.path)).toMatchObject({ redaction: 'complete' });
   });
 
-  it('records the executor fill in the cache by the secret name alone, with no value', async () => {
-    expect(await readEntries(project)).toHaveLength(1);
-    const [entry] = await entriesFor(project, 'fills through the executor');
-    expect(entry!.payload.actions).toEqual([
-      {
-        name: 'typeSecret',
-        summary: expect.stringContaining('member.password'),
-        target: expect.objectContaining({ role: 'textbox', name: 'Password' }),
-        secret: 'member.password',
-      },
-      expect.objectContaining({ name: 'tap', target: expect.objectContaining({ role: 'button', name: 'Increment' }) }),
-    ]);
+  it('records the code that filled it by the secret name alone', () => {
+    expect(onlyReplay(project).source).toContain(CODE.split('\n')[0]);
   });
 
   it('leaves the plaintext nowhere under .e2e, in the report, or in what the store received', () => {

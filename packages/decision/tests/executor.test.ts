@@ -126,18 +126,11 @@ describe('keyboard', () => {
     expect(fixture.actions.dismissKeyboard).toHaveBeenCalledTimes(1);
     expect(requests[1]?.questions.operation?.criteria).toHaveProperty('dismiss_keyboard');
   });
-  it.each(['replay', 'live'])('withholds another dismissal after an uncertain %s gesture until the keyboard closes', async (source) => {
-    const live = source === 'live';
+  it('withholds another dismissal after an uncertain gesture until the keyboard closes', async () => {
     const summary = 'dismiss the keyboard';
-    const recovery = ['scroll_down', 'scroll_up'];
-    const { model, requests } = scriptedDecision(choose(inTurn(live ? ['dismiss_keyboard', ...recovery] : recovery, 'blocked')));
-    const fixture = context({
-      tree: BUTTONS,
-      replayedPrefix: live ? undefined : {
-        replayedActions: [], totalActions: 1, stopReason: 'action-uncertain', uncertainAction: summary,
-      },
-    });
-    const visibility = live ? [true, true, false, true] : [true, false, true];
+    const { model, requests } = scriptedDecision(choose(inTurn(['dismiss_keyboard', 'scroll_down', 'scroll_up'], 'blocked')));
+    const fixture = context({ tree: BUTTONS });
+    const visibility = [true, true, false, true];
     let look = 0;
     fixture.observe.mockImplementation(async () => ({
       revision: String(look), text: 'Form', truncated: false, viewport: { width: 800, height: 600 }, tree: BUTTONS,
@@ -147,11 +140,11 @@ describe('keyboard', () => {
       retryable: false, cause: new EngineError('ACTION_MAY_HAVE_COMMITTED', 'Swipe sent', { retryable: false }),
     }));
     await decisionExecutor({ model }).runStep(fixture.ctx);
-    const retry = requests[live ? 1 : 0];
+    const retry = requests[1];
     expect(retry?.questions.operation?.criteria).not.toHaveProperty('dismiss_keyboard');
     expect(retry?.state).toMatchObject({ recentActions: [{ action: summary, uncertain: true }] });
     expect(requests.at(-1)?.questions.operation?.criteria).toHaveProperty('dismiss_keyboard');
-    expect(fixture.actions.dismissKeyboard).toHaveBeenCalledTimes(live ? 1 : 0);
+    expect(fixture.actions.dismissKeyboard).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -186,7 +179,7 @@ describe('field text', () => {
     const text = scriptedText(['Buy milk']);
     const fixture = context({ tree: FIELD, model: text.model });
     const executor = decisionExecutor({ model: scripted.model, textModel: text.model });
-    expect(executor.cache).toBe('inherit');
+    expect(executor.cache).toBe('off');
     expect(executor.model).toBe(text.model);
     const verdict = await executor.runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'passed' });
@@ -292,22 +285,6 @@ describe('terminal checks', () => {
       expect(verdict).toMatchObject(expected);
       expect(requests.filter((request) => 'verdict' in request.questions)).toHaveLength(2);
     }
-  });
-  it.each([
-    ['holds', { status: 'passed' }, 1],
-    ['fails', { status: 'failed', errorCode: 'ACTION_FAILED' }, 1],
-    ['inconclusive', { status: 'failed', errorCode: 'ACTION_FAILED' }, 2],
-  ] as const)('judges a verify-only step from the screen without offering an operation (%s)', async (choice, expected, checks) => {
-    const { model, requests } = scriptedDecision(() => ({ choice }));
-    const fixture = context({
-      tree: BUTTONS,
-      replayedPrefix: { replayedActions: ['tap button "Save"'], totalActions: 1, stopReason: 'end-mismatch' },
-    });
-    const verdict = await decisionExecutor({ model }).runStep({ ...fixture.ctx, verifyOnly: true });
-    expect(verdict).toMatchObject(expected);
-    expect(requests.map((request) => Object.keys(request.questions))).toEqual(Array.from({ length: checks }, () => ['verdict']));
-    expect(requests[0]?.questions['verdict']?.instructions).toContain('1. tap button "Save"');
-    for (const action of Object.values(fixture.actions)) expect(action).not.toHaveBeenCalled();
   });
   it('counts a completion check under the gate as a rejection', async () => {
     const { model } = scriptedDecision((id, keys) => {
@@ -610,53 +587,6 @@ describe('context', () => {
     expect(JSON.stringify(state)).not.toContain('admin.password');
     expect(JSON.stringify(state)).not.toContain('nested.token');
   });
-  it('seeds history from a replayed prefix and flags the uncertain action', async () => {
-    const { model, requests } = scriptedDecision(actOnce('tap'));
-    const fixture = context({
-      tree: BUTTONS,
-      replayedPrefix: {
-        replayedActions: ['tap button Save'],
-        totalActions: 2,
-        stopReason: 'action-uncertain',
-        uncertainAction: 'type Name',
-      },
-    });
-    await decisionExecutor({ model }).runStep(fixture.ctx);
-    const state = requests[0]?.state as Record<string, unknown[]> | undefined;
-    const history = state?.recentActions as Record<string, unknown>[] | undefined;
-    if (history === undefined) throw new Error('expected recent actions in the first request');
-    expect(history[0]).toMatchObject({ action: 'tap button Save', replayed: true });
-    expect(history[1]).toMatchObject({ action: 'type Name', uncertain: true });
-    expect(history[1]).not.toHaveProperty('pageChanged');
-  });
-  it('keeps secret handles out of replayed summaries', async () => {
-    const { model, requests } = scriptedDecision(choose('done'));
-    const fixture = context({
-      tree: BUTTONS,
-      replayedPrefix: {
-        replayedActions: [
-          'tap button "password"',
-          'fill secret "password" into textbox "Password"',
-          'fill secret "a.very.long.secret.handle.name.cut.at.40…" into textbox "Token"',
-        ],
-        totalActions: 4,
-        stopReason: 'action-uncertain',
-        uncertainAction: 'tap button "Sign in"',
-      },
-    });
-    await decisionExecutor({ model }).runStep(fixture.ctx);
-    const expected = [
-      'tap button "password"',
-      'fill secret <secret> into textbox "Password"',
-      'fill secret <secret> into textbox "Token"',
-    ];
-    const decision = requests[0]?.state as { recentActions: { action: string }[] };
-    expect(decision.recentActions.slice(0, 3).map((entry) => entry.action)).toEqual(expected);
-    const check = requests[1]?.questions['verdict']?.instructions ?? '';
-    for (const line of expected) expect(check).toContain(line);
-    expect(JSON.stringify(requests.map((request) => request.questions))).not.toContain('secret \\"password\\"');
-    expect(JSON.stringify(requests.map((request) => request.state))).not.toContain('secret \\"password\\"');
-  });
   it('sends only the last 10 actions', async () => {
     const operation = inTurn(Array.from({ length: 12 }, () => 'tap'), 'done');
     const { model, requests } = scriptedDecision(choose(operation));
@@ -703,41 +633,10 @@ describe('context', () => {
     ] };
     const { model, requests } = scriptedDecision(choose('done'));
     const fixture = context({ tree });
-    const verify = [{ role: 'status', name: 'Greeting', check: 'exact', expected: 'Welcome back, admin!' }] as const;
-    const verdict = await decisionExecutor({ model }).runStep({
-      ...fixture.ctx,
-      recordChecks(proposal) {
-        expect(proposal).toEqual([{ node: 'greeting', check: 'exact', expected: 'Welcome back, admin!' }]);
-        return verify;
-      },
-    });
-    expect(verdict.verify).toEqual(verify);
+    await decisionExecutor({ model }).runStep(fixture.ctx);
     const check = requests.find((request) => 'verdict' in request.questions);
     const state = check?.state as { page: { text: string } } | undefined;
     expect(state?.page.text).toContain('Greeting text="Welcome back, admin!"');
-  });
-  it('offers a heading and test ID text after live regions as recordable results', async () => {
-    const tree: ExecutorNode = { id: 'root', children: [
-      { id: 'title', role: 'heading', name: 'Your cart' },
-      { id: 'count', testId: 'cart-count', text: '1 item' },
-      { id: 'price', testId: 'cart-price', text: '$25' },
-      { id: 'hint', text: 'Free shipping over $50' },
-      { id: 'toast', role: 'status', text: 'Added to cart' },
-    ] };
-    const { model, requests } = scriptedDecision((id) => ({ choice: { operation: 'done', result: '3' }[id] ?? 'holds' }));
-    const proposals: unknown[] = [];
-    await decisionExecutor({ model }).runStep({
-      ...context({ tree }).ctx,
-      recordChecks(proposal) {
-        proposals.push(proposal);
-        return 'rejected';
-      },
-    });
-    const check = requests.find((request) => 'verdict' in request.questions);
-    expect(check?.questions['result']?.criteria).toEqual({
-      1: 'Added to cart', 2: 'Your cart', 3: '1 item', none: expect.any(String),
-    });
-    expect(proposals).toEqual([[{ node: 'count', check: 'exact', expected: '1 item' }]]);
   });
   it('shows filled fields to the completion check even when the step cannot type', async () => {
     const tree: ExecutorNode = { id: 'root', children: [

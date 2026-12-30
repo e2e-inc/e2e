@@ -42,18 +42,18 @@ export const PROJECT_TOOL_EVENT_PREFIX = 'tool:';
 
 export const MCP_SESSION_SURFACE = 'an e2e mcp session';
 
+export const RUN_CODE = 'run_code';
+
 export const HARNESS_TOOL_NAMES: ReadonlyMap<string, string> = new Map([
   ['complete_step', 'every agent step'],
   ['locate', MCP_SESSION_SURFACE],
-  ['run_code', MCP_SESSION_SURFACE],
+  [RUN_CODE, 'an agent step and an e2e mcp session'],
   ['test_lines', MCP_SESSION_SURFACE],
   ['start_recording', MCP_SESSION_SURFACE],
   ['stop_recording', MCP_SESSION_SURFACE],
   ['report_finding', 'e2e explore'],
   ['read_app_log', 'e2e explore'],
 ]);
-
-export const RECORDED_BY_HARNESS = Symbol.for('e2e.recorded-by-harness.v1');
 
 export const GRAMMAR_TOOL_NAMES: ReadonlySet<string> = new Set([
   'observe',
@@ -87,3 +87,45 @@ export const GRAMMAR_TOOL_NAMES: ReadonlySet<string> = new Set([
   'select_at',
   'dismiss_keyboard',
 ]);
+
+const NODE_ACTION_NAMES = ['tap', 'doubleTap', 'longPress', 'secondaryTap', 'hover', 'scrollTo'] as const;
+
+export type NodeActionName = (typeof NODE_ACTION_NAMES)[number];
+
+const TAP_ACTION_NAMES = ['tap', 'doubleTap', 'secondaryTap'] as const satisfies readonly NodeActionName[];
+
+export type PointActionName = 'tapAt' | 'hoverAt';
+
+export type PointPathActionName = 'dragAt' | 'swipeAt';
+
+export function isTapActionName(name: string): name is (typeof TAP_ACTION_NAMES)[number] {
+  return TAP_ACTION_NAMES.some((each) => each === name);
+}
+
+export function isNodeAction<A extends { readonly name: string }>(action: A): action is Extract<A, { readonly name: NodeActionName }> {
+  return NODE_ACTION_NAMES.some((name) => name === action.name);
+}
+
+export type CommittedActionName =
+  | NodeActionName
+  | PointActionName
+  | PointPathActionName
+  | 'type'
+  | 'typeSecret'
+  | 'press'
+  | 'select'
+  | 'check'
+  | 'focus'
+  | 'upload'
+  | 'drag'
+  | 'scroll'
+  | 'scrollUntil'
+  | 'navigate'
+  | 'back'
+  | 'resize'
+  | 'switchTab'
+  | 'closeTab'
+  | 'typeText'
+  | 'pressKey'
+  | 'dismissKeyboard'
+  | 'script';

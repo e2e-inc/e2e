@@ -143,13 +143,13 @@ these:
 
 | Member | Unlocks |
 | --- | --- |
-| `observe(options, call)` | Agent observations and the replay cache |
+| `observe(options, call)` | Agent observations |
 | `perform(ref, action, call)` + `actions` | Node actions of the declared kinds, including viewport scrolling through `swipe` |
 | `locate(expression, call)` | `screen`, `Locator`, and `expect(locator)` |
-| `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs |
+| `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, and the same calls in agent code |
 | `info(call)` | Facts about the device or browser on the trace page, such as `{ device: 'iPhone 16' }` |
 
-A handle that opens URLs declares `baseUrl`, the app's URL, so replays match
+A handle that opens URLs declares `baseUrl`, the app's URL, so reports show
 its pages by path. See [App](/reference/engine#app).
 
 Pointer actions, `keyboard`, `screens`, `storage`, `artifacts`, and
@@ -231,7 +231,7 @@ runner assigns revisions and checks staleness.
   id. The `testId` query matches only that field.
 
 An observation's optional `location`, such as a URL or a screen title,
-goes to the model and the report, and anchors replay cache entries.
+goes to the model and the report.
 
 ## Keyboard
 
@@ -258,16 +258,14 @@ For a UI without a semantic tree, return a `root` with no children, plus
 `pixels`, from `observe`. Implement `performAt` and declare its kinds in
 `pointerActions: { kinds }`.
 
-The agent acts through tools such as `tap_at`, and the runner passes the
-point to `performAt` when no listed node is at it. Coordinate actions replay
-only at the recorded viewport size.
+The agent acts through calls such as `screen.tapAt()`, and the runner passes
+the point to `performAt`.
 
 ## Handle secrets
 
 A secret fill reaches the engine as a `fill` action with
-`sensitive: true`, with no separate capability flag. For an agent's
-`type_secret`, the runner has already checked the credential, the
-observation, and the field. A test's `fill(secret)` skips these
+`sensitive: true`, with no separate capability flag. For a fill by the agent,
+the runner has already checked the field. A test's `fill(secret)` skips these
 [checks](/reference/security#secret-fills). Handle the fill
 securely, or throw
 `UNSUPPORTED_CAPABILITY`. Screenshots after it still go to the model,
@@ -370,7 +368,7 @@ See [`extend` in `e2e/engine`](/reference/engine#extensions).
 An engine with tabs or windows declares `screens`, with `list`, `focus`,
 `close`, and optionally `open`. A test then reaches each one through
 [`context.screens()`](/reference/context), and its `screen` stays on the
-first. The agent gets `switch_tab` and `close_tab`.
+first. Agent code can call `screen.switchTab()` and `screen.closeTab()`.
 
 Each call names its screen in `call.screenId`: an id your `list` returned,
 or `FIRST_SCREEN`. Never give a screen the id `first`, which is what

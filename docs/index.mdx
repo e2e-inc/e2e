@@ -35,9 +35,9 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
 - **Less test maintenance.** Describe the user goal instead of fragile
   chains of selectors and waits. When the UI shifts, the agent adapts so you
   fix fewer tests.
-- **Fast, cheap reruns.** After an `agent.act` step passes and its checks
-  confirm the result, e2e [caches the recorded actions](/cache). Future runs
-  replay them with zero model calls and fall back to the agent only when the
+- **Fast, cheap reruns.** After an `agent.act` step passes and a check
+  confirms the result, e2e [saves the agent's code](/cache). Future runs
+  replay it with zero model calls and fall back to the agent only when the
   app changes.
 
 ## How it works
@@ -62,13 +62,12 @@ CI without calling a model:
   your [coding agent](/coding-agents) write them). They don't need a model
   or API key.
 - **Committed recordings.** [Commit your replay cache](/cache#commit-the-replay-cache)
-  so CI replays recorded `agent.act` steps with zero model calls. Pass
-  [`--strict-cache`](/cache#fail-on-a-stale-recording) and `agent.act` never
-  calls a model: a step whose recording is missing, incomplete, or stale
-  fails.
+  so CI replays recorded steps with zero model calls. Pass
+  [`--strict-cache`](/cache#fail-on-a-stale-recording) and a step whose
+  recording is missing or stale fails instead of calling a model.
 - **Deterministic checks.** `expect(locator)` runs locally with no model.
-  `agent.assert` can [reuse checks](/cache#assertion-checks) on an unchanged
-  screen. It still needs a model for misses, as do `agent.waitFor` and `agent.extract`.
+  `agent.extract` can [replay as code](/cache#extractions) too.
+  `agent.assert` and `agent.waitFor` always need a model.
 
 ## Get started
 

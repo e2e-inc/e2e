@@ -3,13 +3,13 @@ import { timestamp } from '../internal/ids.ts';
 import type { Deadline } from '../internal/time.ts';
 import type { StepMetrics, StepModelInfo } from '../run/steps.ts';
 import type { AgentErrorCode } from '../types.ts';
+import { MAX_TARGETED_ACTION_MS } from './settle-policy.ts';
 import { AgentError, isAgentError } from './error.ts';
 import type { ExecutorModelCall, StepExecutor } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
 import { boundedOperation, checkStepClock } from './phases.ts';
 import { ModelUsage, reasoningField, tokenFields } from './usage.ts';
 
-const MAX_TARGETED_ACTION_MS = 15_000;
 
 export interface StepAccountingOptions {
   readonly api: string;

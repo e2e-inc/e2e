@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { grammarAgent } from '../helpers/grammar-agent.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { resultByTitle, runProject, runProjectWithConfigFile } from '../helpers/run-project.ts';
@@ -50,7 +51,7 @@ describe('secret fill policy under a hostile model', () => {
         appUrl: app.url,
         config: {
           tests: 'tests/**/*.e2e.ts',
-          agents: { default: { model } },
+          agents: { default: grammarAgent(model) },
           credentials: CREDS,
           secrets: { 'stripe-key': 'sk_live_generic_4242' },
         },
@@ -91,7 +92,7 @@ describe('secret fill policy under a hostile model', () => {
       { 'tests/secret.e2e.ts': SECRET_SUITE },
       {
         appUrl: app.url,
-        config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } }, credentials: CREDS },
+        config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) }, credentials: CREDS },
         runOptions: { debug: true },
       },
     );
@@ -178,7 +179,7 @@ test('defiant model', async ({ app, agent }) => {
 `;
     const { outcome, project } = await runProject(
       { 'tests/defiant.e2e.ts': suite },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
     );
     try {
       const result = resultByTitle(outcome, 'defiant model');

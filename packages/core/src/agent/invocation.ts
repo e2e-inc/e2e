@@ -19,7 +19,9 @@ import type {
   StepRecorder,
   VisionDegradation,
 } from '../run/steps.ts';
-import type { AgentTool, JsonValue, VisionMode } from '../types.ts';
+import type { EngineStepFactory } from '../engine/index.ts';
+import type { AttemptBudget } from '../run/budget.ts';
+import type { AgentTool, JsonValue, Screen, VisionMode } from '../types.ts';
 import { AgentError } from './error.ts';
 import { ModelUsage, reasoningField, tokenFields } from './usage.ts';
 import type { ExecutorAttempt, StepExecutor } from './executor.ts';
@@ -57,7 +59,30 @@ export function requireLiveModel(agent: AgentSelection, api: string): void {
   throw markUnservedModel(error, error.message);
 }
 
+export function refuseUnrecorded(runtime: Pick<AgentContext, 'cache'>, what: string): void {
+  if (runtime.cache === undefined || runtime.cache.strict === false) return;
+  throw new AgentError('REPLAY_MISSING', `${what} is never recorded, and cache.strict hands no step to the agent; run it without cache.strict`);
+}
+
+export interface CodeSurface {
+  readonly screen: Screen;
+  readonly app: object;
+  readonly context: object;
+  readonly services: object;
+  readonly engine: LocatorEngine;
+}
+
+export interface CodeSurfaceOptions {
+  readonly session: TargetSession;
+  readonly steps: StepRecorder;
+  readonly budget: AttemptBudget;
+  readonly secrets: SecretResolver;
+  readonly guard: (build: EngineStepFactory) => EngineStepFactory;
+  readonly authorizeFiles: (paths: readonly string[]) => readonly string[];
+}
+
 export interface AgentContext {
+  readonly openCode: (options: CodeSurfaceOptions) => CodeSurface;
   readonly engine: LocatorEngine;
   readonly steps: StepRecorder;
   readonly select: (name: string | undefined) => AgentSelection;
@@ -110,6 +135,7 @@ export class Invocation {
   private readonly systemBytes: number;
   private readonly instructionBytes: number;
   readonly agent: AgentSelection;
+  private readonly failureListeners: ((cause: unknown) => void)[] = [];
 
   constructor(
     private readonly runtime: AgentContext,
@@ -321,6 +347,14 @@ export class Invocation {
 
   note(details: { explanation?: string }): void {
     if (details.explanation !== undefined) this.explanation = details.explanation;
+  }
+
+  onFailure(listener: (cause: unknown) => void): void {
+    this.failureListeners.push(listener);
+  }
+
+  failed(cause: unknown): void {
+    for (const listener of this.failureListeners) listener(cause);
   }
 
   finish(): void {

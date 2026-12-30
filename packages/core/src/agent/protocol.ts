@@ -5,10 +5,7 @@ type JudgmentVerdict = 'holds' | 'fails' | 'inconclusive';
 
 const JUDGMENT_VERDICTS: readonly JudgmentVerdict[] = ['holds', 'fails', 'inconclusive'];
 
-const ASSERT_PROPERTIES = ['exact', 'checked', 'unchecked'] as const;
-
-export interface JudgmentResponse {
-  readonly verify?: readonly { readonly node: string; readonly check: (typeof ASSERT_PROPERTIES)[number] }[];
+interface JudgmentResponse {
   readonly protocolVersion: 'agent-judgment-2';
   readonly explanation: string;
   readonly verdict: JudgmentVerdict;
@@ -20,7 +17,7 @@ export type ProtocolValidation<T> =
 
 const EXPLANATION_MAX_LENGTH = 8192;
 
-export const LIVE_JUDGMENT_SCHEMA: JSONSchema7 = {
+export const JUDGMENT_SCHEMA: JSONSchema7 = {
   type: 'object',
   additionalProperties: false,
   required: ['protocolVersion', 'explanation', 'verdict'],
@@ -31,44 +28,25 @@ export const LIVE_JUDGMENT_SCHEMA: JSONSchema7 = {
   },
 };
 
-export const JUDGMENT_SCHEMA: JSONSchema7 = {
-  ...LIVE_JUDGMENT_SCHEMA,
-  required: [...(LIVE_JUDGMENT_SCHEMA.required ?? []), 'verify'],
-  properties: {
-    ...LIVE_JUDGMENT_SCHEMA.properties,
-    verify: {
-      type: 'array', maxItems: 6,
-      items: {
-        type: 'object', additionalProperties: false, required: ['node', 'check'],
-        properties: {
-          node: { type: 'string', minLength: 1, maxLength: 240 },
-          check: { type: 'string', enum: [...ASSERT_PROPERTIES] },
-        },
-      },
-    },
-  },
-};
+const CODE_FIELD = { type: ['string', 'null'], description: 'JavaScript that repeats this answer on a later run, or null' } as const;
 
-function validPicks(value: unknown): value is NonNullable<JudgmentResponse['verify']> {
-  return Array.isArray(value) && value.length <= 6 && value.every((item: unknown) => {
-    const pick = asClosedRecord(item, ['node', 'check']);
-    return pick !== null && typeof pick['node'] === 'string' && pick['node'].length > 0 && [...pick['node']].length <= 240 && ASSERT_PROPERTIES.some((name) => name === pick['check']);
-  });
+function codeOf(value: unknown): { readonly code?: string } | undefined {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'string') return undefined;
+  return value.trim() === '' ? {} : { code: value };
 }
 
 export function validateJudgmentResponse(value: unknown): ProtocolValidation<JudgmentResponse> {
-  const record = asClosedRecord(value, ['protocolVersion', 'verdict', 'explanation', 'verify']);
+  const record = asClosedRecord(value, ['protocolVersion', 'verdict', 'explanation']);
   if (record === null) return fail('response is not an agent-judgment-2 object');
   if (record['protocolVersion'] !== 'agent-judgment-2') return fail('unknown protocolVersion');
-  const verify = record['verify'];
-  if (verify !== undefined && !validPicks(verify)) return fail('verify must list up to six observed nodes and their properties');
   const verdict = record['verdict'];
   if (!isJudgmentVerdict(verdict)) return fail('verdict must be "holds", "fails", or "inconclusive"');
   const explanation = asExplanation(record['explanation']);
   if (explanation === null) return fail('explanation must be a bounded string');
   return {
     ok: true,
-    value: { protocolVersion: 'agent-judgment-2', verdict, explanation, ...(verify === undefined ? {} : { verify }) },
+    value: { protocolVersion: 'agent-judgment-2', verdict, explanation },
   };
 }
 
@@ -81,12 +59,12 @@ export const EXPLORE_PLAN = Symbol.for('e2e.explore.plan.v1');
 export const EXTRACT_SCHEMA_NAME = 'agent-extract-2';
 
 type ExtractResponse =
-  | { readonly found: true; readonly value: unknown }
+  | { readonly found: true; readonly value: unknown; readonly code?: string }
   | { readonly found: false; readonly missing: string | undefined };
 
 const EXTRACT_VALUE_DEFINITION = 'extractValue';
 
-export function extractSchema(shape: JSONSchema7): JSONSchema7 {
+export function extractSchema(shape: JSONSchema7, record: boolean): JSONSchema7 {
   const { definitions, $defs, ...value } = shape;
   const selfReferencing = refersToRoot(value) || Object.values({ ...definitions, ...$defs }).some(refersToRoot);
   const name = freeName(EXTRACT_VALUE_DEFINITION, new Set([...Object.keys(definitions ?? {}), ...Object.keys($defs ?? {})]));
@@ -99,11 +77,12 @@ export function extractSchema(shape: JSONSchema7): JSONSchema7 {
   return {
     type: 'object',
     additionalProperties: false,
-    required: ['found', 'value', 'missing'],
+    required: ['found', 'value', 'missing', ...(record ? ['code'] : [])],
     properties: {
       found: { type: 'boolean', description: 'false only when the observation cannot answer the instruction' },
       value: { anyOf: [selfReferencing ? { $ref: target } : value, { type: 'null' }], description: 'the extracted data; null when not found' },
       missing: { type: ['string', 'null'], description: 'when not found, what the observation lacks; null otherwise' },
+      ...(record ? { code: { ...CODE_FIELD, type: [...CODE_FIELD.type] } } : {}),
     },
     ...(Object.keys(hoisted).length === 0 ? {} : { definitions: hoisted }),
     ...($defs === undefined ? {} : { $defs: moved($defs) }),
@@ -137,9 +116,11 @@ function retargetRootRefs<Schema>(schema: Schema, target: string): Schema {
 }
 
 export function validateExtractResponse(value: unknown): ProtocolValidation<ExtractResponse> {
-  const record = asClosedRecord(value, ['found', 'value', 'missing']);
+  const record = asClosedRecord(value, ['found', 'value', 'missing', 'code']);
   if (record === null) return fail('response is not an agent-extract-2 object with found, value, and missing');
-  if (record['found'] === true) return { ok: true, value: { found: true, value: record['value'] } };
+  const code = codeOf(record['code']);
+  if (code === undefined) return fail('code must be a string or null');
+  if (record['found'] === true) return { ok: true, value: { found: true, value: record['value'], ...code } };
   if (record['found'] !== false) return fail('found must be true or false');
   const missing = record['missing'];
   if (missing === null || missing === undefined) return { ok: true, value: { found: false, missing: undefined } };

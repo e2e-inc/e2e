@@ -126,7 +126,7 @@ export function resolveCacheConfig(
     if (store !== undefined && !isCacheStore(store)) {
       throw new ConfigurationError(
         'INVALID_CONFIG',
-        'cache.store must implement CacheStore: { writable, read(keyHash), write(keyHash, payload) }',
+        'cache.store must implement CacheStore: { writable, read(key), write(key, { name, source }, { expectedVersion }) }',
       );
     }
     if (value.dir !== undefined) {

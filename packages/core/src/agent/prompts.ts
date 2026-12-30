@@ -146,13 +146,6 @@ export const JUDGMENT_REQUEST = [
   'Respond with { "protocolVersion": "agent-judgment-2", "explanation": <short reason grounded in the observation>, "verdict": "holds" | "fails" | "inconclusive" }.',
 ].join('\n');
 
-export const RECORD_ASSERTION = [
-  JUDGMENT_REQUEST,
-  'Always include a "verify" array in that object. Only for "holds", identify up to six observed nodes whose exact text or checked state proves the entire assertion.',
-  'Example: "verify": [{"node":"n42","check":"exact"}]. Use "checked" or "unchecked" for a toggle.',
-  'Use [] for "fails", "inconclusive", a subjective judgment, absence, sensitive data, or when those properties alone cannot establish every part. Never change the verdict to make it cacheable.',
-].join('\n');
-
 export const PLAN_REQUEST = [
   'Choose the next step or conclude the exploration using the goal, the run so far, and the current observation.',
   'You can plan a check before its outcome is visible. Base any assessment on what was actually observed.',
@@ -171,6 +164,20 @@ export const EXTRACT_REQUEST = [
   'The value is checked against the caller\'s schema. An attached response schema gives the value\'s shape, its types and fields;',
   'the caller\'s rules on values, such as ranges, lengths, and patterns, are not shown. Without an attached schema, follow',
   'the shape the instruction implies. Rejections list the errors and the required field paths.',
+].join('\n');
+
+const RECORDING_RULES = [
+  'It is the body of an async function with screen and expect in scope. It can only read the screen, and it runs on later runs without you, against fresh data.',
+  'Find nodes with screen.getByRole(role, name), getByLabel(text), getByText(text), or getByTestId(id), as the observation lists them, and scope one with .filter({ hasText }), .first(), or .nth(i). A string matches the whole text; a regular expression matches part of it. Code cannot use node ids.',
+  'Read with await locator.textContent(), inputValue(), allTextContents(), count(), or isVisible(), after an await expect(locator).toBeVisible() so that the value is there. expect(locator) also has toHaveText, toContainText, toHaveValue, toBeChecked, toHaveCount, and .not; expect(value) has toBe, toEqual, toContain, and toBeCloseTo.',
+  'Compute what the instruction asks to compare or add up from what the screen shows.',
+];
+
+export const RECORD_EXTRACTION = [
+  EXTRACT_REQUEST,
+  'Also include "code" in that object: when found is true, JavaScript that reads the same value from the screen again and returns it in the shape of "value".',
+  ...RECORDING_RULES,
+  'Never spell an extracted value out in the code. Use null when found is false or when code cannot read the value.',
 ].join('\n');
 
 export const EXTRACT_REPAIR_OUTLET =

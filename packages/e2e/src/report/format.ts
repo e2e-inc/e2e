@@ -218,7 +218,7 @@ export interface CacheTally {
   notSaved: number;
 }
 
-const NOT_SAVED: ReadonlySet<CacheWrite> = new Set(['unconfirmed', 'no-change', 'not-written']);
+const NOT_SAVED: ReadonlySet<CacheWrite> = new Set(['unconfirmed', 'not-recorded', 'not-written']);
 
 export function notSavedCount(steps: readonly StepRecord[]): number {
   return steps.filter((step) => step.cache?.write !== undefined && NOT_SAVED.has(step.cache.write)).length;

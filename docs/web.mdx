@@ -148,8 +148,9 @@ export default defineConfig({
 ## Viewports
 
 Set a viewport on the target to run a suite at that size, or call
-`context.setViewport()` during a test. The agent resizes with its
-[`resize_viewport`](/reference/agent#action-tools) tool.
+`context.setViewport()` during a test. The agent resizes with
+`screen.resize({ width, height })`, which only [agent code](/reference/agent#what-the-agent-can-call)
+has.
 
 ### One size per target
 

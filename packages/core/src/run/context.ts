@@ -95,7 +95,7 @@ function windowMembers(context: ScreenContext, id: string): Omit<WindowScreen, k
   };
 }
 
-function buildScreen<Built extends Screen>(
+export function buildScreen<Built extends Screen>(
   context: ScreenContext,
   extender: ScreenExtender | undefined,
   lifecycle: (engine: LocatorEngine) => AppLifecycle,

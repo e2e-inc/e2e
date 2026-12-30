@@ -22,7 +22,7 @@ it('redacts recorded model metadata only in the step record', async () => {
   expect(cache.recordedBy).toEqual({ provider: 'fixture-value', model: 'model-fixture-value' });
 });
 
-it('redacts a guest step cache with the host ledger and drops attribution that no longer fits the report', async () => {
+it('redacts a guest step cache with the host ledger and bounds attribution to what the report takes', async () => {
   const redact = (text: string): string => text.replaceAll('!', '<secret:fixture>');
   const steps = new StepRecorder('attempt', { redact });
   const cache: StepCacheInfo = {
@@ -36,7 +36,10 @@ it('redacts a guest step cache with the host ledger and drops attribution that n
 
   const longCache = { ...cache, recordedBy: { provider: 'provider', model: `${'m'.repeat(299)}!` } };
   await steps.run('agent', 'agent.act', 'own step', async () => steps.attachAgentDetails({ cache: longCache }));
-  expect(steps.all()[1]?.cache).toEqual({ mode: 'self-finalized', replayedActions: 2, totalActions: 2, entry: 'entry-key' });
+  const bounded = steps.all()[1]?.cache?.recordedBy;
+  expect(bounded?.provider).toBe('provider');
+  expect(bounded?.model.length).toBeLessThanOrEqual(300);
+  expect(bounded?.model).not.toContain('!');
 });
 
 describe('StepRecorder.lastVerifiedStepIndex', () => {

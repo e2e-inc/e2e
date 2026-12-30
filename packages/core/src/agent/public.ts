@@ -4,10 +4,10 @@
  * object (`agents: { default: { model, system, tools } }`), and `defineTool`
  * makes its project tools. `createToolLoopExecutor` is the built-in agent's
  * loop with a caller's own prompt and tool vocabulary, for a custom brain
- * under `{ executor }`. `createGrammarTools` and `BASE_RULES` are the
- * built-in agent's action tools and their rules, and `createVerdictTool` and
- * `VERDICT_RULES` its `complete_step`, for a loop or an executor that keeps
- * the built-in actions and verdicts, and `createProjectTools` runs
+ * under `{ executor }`. `createGrammarTools` and `BASE_RULES` are one
+ * tool per action and the rules for them, and `createVerdictTool` and
+ * `VERDICT_RULES` the built-in agent's `complete_step`, for a loop or an
+ * executor that acts through tools instead of `context.code`, and `createProjectTools` runs
  * `defineTool` tools under a step's accounting for an executor that offers
  * them. The socket vocabulary itself, `StepExecutor` and its
  * verdicts, lives on the main `e2e` entrypoint, so a hand-rolled executor

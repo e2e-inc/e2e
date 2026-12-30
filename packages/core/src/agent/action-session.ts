@@ -29,7 +29,7 @@ export function createActionSession(runtime: AgentContext, options: ActionSessio
       maxObservationBytes: runtime.config.agent.maxObservationBytes,
       maxInputTokens: runtime.config.agent.maxInputTokens,
     },
-    actions: { instruction: '', params, secrets, trace: () => undefined },
+    actions: { instruction: '', params, secrets },
   });
   const context: ActionContext = {
     step: { kind: 'act', secrets: [...secrets.values()].map(({ name, purpose }) => ({ name, purpose })) },

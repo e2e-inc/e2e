@@ -29,7 +29,7 @@ describe('agent-extract-2', () => {
       name: z.string().min(1),
       get children() { return z.array(Category); },
     });
-    const envelope = extractSchema((await deriveJsonSchema(Category))!);
+    const envelope = extractSchema((await deriveJsonSchema(Category))!, false);
     expect(envelope.properties?.['value']).toMatchObject({ anyOf: [{ $ref: '#/definitions/extractValue' }, { type: 'null' }] });
     expect(envelope.definitions?.['extractValue']).toEqual({
       type: 'object',
@@ -46,7 +46,7 @@ describe('agent-extract-2', () => {
       properties: { label: { $ref: '#/definitions/extractValue' }, children: { type: 'array', items: { $ref: '#' } } },
       definitions: { extractValue: { type: 'string' } },
     } as const;
-    const envelope = extractSchema(shape);
+    const envelope = extractSchema(shape, false);
     expect(envelope.definitions?.['extractValue']).toEqual({ type: 'string' });
     expect(envelope.properties?.['value']).toMatchObject({ anyOf: [{ $ref: '#/definitions/extractValue2' }, { type: 'null' }] });
     expect(envelope.definitions?.['extractValue2']).toEqual({
@@ -66,7 +66,7 @@ describe('agent-extract-2', () => {
       size: z.enum(['S', 'M']),
       tags: z.array(z.string()).min(2),
     }));
-    const envelope = extractSchema(shape!);
+    const envelope = extractSchema(shape!, false);
     expect(envelope).toEqual({
       type: 'object',
       additionalProperties: false,
