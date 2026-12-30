@@ -140,7 +140,7 @@ An emulator that the engine boots leaves its lock screen by itself, unless the
 lock has a PIN, pattern, or password.
 
 A session that opens while Android is still starting, as after the device or
-its system restarted, waits for it for up to a minute.
+its system restarted, waits for it for up to 30 seconds.
 
 ### Swipes on a simulator and on Android
 

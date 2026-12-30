@@ -25,7 +25,8 @@ const READY: &str = "e2e-ready";
 
 /// How long Android may take to start, as it does again once its system server ended: one that ran out of memory does. A
 /// phone takes some fifteen seconds, and meanwhile it turns the server down at once, or starts it and has no app to open.
-const ANDROID_STARTS: Duration = Duration::from_secs(60);
+/// Like `START`, it is less than the minute a run gives an engine to start, so that the reason is what the run shows.
+const ANDROID_STARTS: Duration = Duration::from_secs(30);
 const ANDROID_LOOK: Duration = Duration::from_millis(250);
 
 /// Enough for a device that answers to say how far Android is.
