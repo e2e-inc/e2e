@@ -44,7 +44,7 @@ describe('opening the app', () => {
     expect(await withView.screens()).toHaveLength(1);
   });
 
-  it('lists a <webview> guest as a separate screen that reloads without its host, and gives an untitled guest or view no title of its host window', async () => {
+  it('lists a <webview> guest as a separate screen that reloads and closes without its host, and gives an untitled guest or view no title of its host window', async () => {
     const page = '<title>Host</title><webview src="data:text/html,<title>Guest</title>"></webview><webview src="data:text/html,<p>Untitled</p>"></webview>';
     await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(page))}));`);
     await context.app.open();
@@ -73,6 +73,12 @@ describe('opening the app', () => {
     expect(await guest.isClosed()).toBe(false);
     expect(await guest.evaluate(() => Reflect.get(window, 'kept') ?? null)).toBeNull();
     expect(await context.screen.evaluate(() => Reflect.get(window, 'kept') ?? null)).toBe(true);
+
+    await guest.close();
+
+    expect(await guest.isClosed()).toBe(true);
+    expect(await context.screens({ title: 'Guest' })).toHaveLength(0);
+    expect(await context.screen.title()).toBe('Host');
   });
 
   it('waits for a window that loads its first page late, and lists a later window once it loads', async () => {
@@ -99,6 +105,19 @@ describe('opening the app', () => {
 
     expect(await context.screen.url()).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
     expect(await context.screen.title()).toBe('Slow');
+  });
+
+  it('waits for a module script that the server is slow to send, and stays on the window when its <webview> guest loads first', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => {
+      const server = require('node:http').createServer((request, response) => {
+        if (request.url === '/bundle.js') setTimeout(() => response.writeHead(200, { 'Content-Type': 'text/javascript' }).end('document.title = "Ready"'), 800);
+        else response.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Waiting</title><webview src="data:text/html,<title>Guest</title>"></webview><script type="module" src="/bundle.js"></script>');
+      });
+      server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
+    });`);
+    await context.app.open();
+
+    expect(await context.screen.title()).toBe('Ready');
   });
 
   it('opens on a later window when the first one closes before it loads', async () => {
@@ -164,6 +183,15 @@ describe('opening the app', () => {
 
     expect(Date.now() - started).toBeLessThan(4000);
     expect(message).toMatch(/opened no window that loaded a page within \d+ms: 1 window has loaded nothing yet/);
+    await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
+  });
+
+  it('fails when its only window could not load its page, and names the address', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadFile('missing.html').catch(() => undefined));`, { timeout: 4000 });
+
+    const message = await failureOf(context.app.open());
+
+    expect(message).toMatch(/opened no window that loaded a page within \d+ms: its window could not load file:.*\/missing\.html/);
     await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
   });
 
@@ -270,6 +298,19 @@ describe('closing the app', () => {
     await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
   });
 
+  it('keeps the cookies that an app saved when app.close() ends an app that hides its window instead of closing it', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => { const window = new BrowserWindow({ show: false }); window.on('close', (event) => { event.preventDefault(); window.hide(); }); window.loadURL(${JSON.stringify(dataUrl('<title>Loaded</title>'))}); });`);
+    await context.app.open();
+    await context.app.evaluate(async ({ session }) => {
+      await session.defaultSession.cookies.set({ url: 'https://app.invalid/', name: 'token', value: 'saved', expirationDate: Date.now() / 1000 + 3600 });
+    });
+
+    await context.app.close();
+    await context.app.open();
+
+    expect(await context.app.evaluate(async ({ session }) => (await session.defaultSession.cookies.get({ name: 'token' }))[0]?.value)).toBe('saved');
+  });
+
   it('keeps using the app when the app cancels a quit that it started, and app.open() does not relaunch it', async () => {
     await using context = await launchApp(`app.whenReady().then(() => { ${LOADED}; });`);
     await context.app.open();
@@ -298,12 +339,18 @@ describe('closing the app', () => {
 
     expect(await context.app.evaluate(() => process.pid)).toBe(pid);
     expect(await context.screen.title()).toBe('Host');
+
+    await guest.close();
+
+    expect(await guest.isClosed()).toBe(true);
   });
 
   it.each([
-    ['its main process is busy before it quits', `app.on('window-all-closed', () => { const end = Date.now() + 300; while (Date.now() < end); app.quit(); });`, 'window.close()'],
-    ['the page is busy before its close reaches the main process', `app.on('window-all-closed', () => app.quit());`, 'setTimeout(() => { const end = Date.now() + 300; while (Date.now() < end); }); window.close()'],
-  ])('opens the app again when a tap closes its last window and the app quits, while %s', async (_case, quit, onclick) => {
+    ['quits while its main process is busy', `app.on('window-all-closed', () => { const end = Date.now() + 300; while (Date.now() < end); app.quit(); });`, 'window.close()'],
+    ['quits while the page is busy before its close reaches the main process', `app.on('window-all-closed', () => app.quit());`, 'setTimeout(() => { const end = Date.now() + 300; while (Date.now() < end); }); window.close()'],
+    ['ends with app.exit()', `app.on('window-all-closed', () => app.exit(0));`, 'window.close()'],
+    ['ends with process.exit()', `app.on('window-all-closed', () => process.exit(0));`, 'window.close()'],
+  ])('opens the app again when a tap closes its last window and the app %s', async (_case, quit, onclick) => {
     await using context = await launchApp(`${quit} ${oneWindow(`<title>Loaded</title><button onclick="${onclick}">Quit</button>`)}`);
     await context.app.open();
     const pid = await context.app.evaluate(() => process.pid);
@@ -315,6 +362,24 @@ describe('closing the app', () => {
     expect(await context.app.evaluate(() => process.pid)).not.toBe(pid);
     expect(await context.screen.title()).toBe('Loaded');
   });
+
+  it.skipIf(process.platform === 'win32')('ends the instance that app.relaunch() starts, so no part of the app runs after close()', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => { ${LOADED}; });`);
+    await context.app.open();
+    const pid = await context.app.evaluate(() => process.pid);
+
+    await context.app.evaluate(({ app: main }) => {
+      setTimeout(() => {
+        main.relaunch();
+        main.exit(0);
+      }, 50);
+    });
+    await expect.poll(() => processesOf(context.app.userDataDir).some((line) => line.trim().startsWith(`${pid} `)), { timeout: 30_000 }).toBe(false);
+    await context.app.open();
+    await context.app.close();
+
+    await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
+  }, 60_000);
 
   it('opens the app again when its main process is too busy quitting to answer', async () => {
     await using context = await launchApp(`app.whenReady().then(() => { ${LOADED}; });`);

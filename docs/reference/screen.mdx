@@ -184,10 +184,12 @@ widget, such as `tooltip` or `figure`, matches nothing on a phone.
 A `contenteditable` editing host, the root a TipTap, ProseMirror, Lexical, or
 Slate editor renders into, is a `textbox`.
 
-- Its value is its text as rendered. While it has focus, its `selection` is
-  the text selected inside it. The value keeps spaces and newlines, so
-  `toHaveValue` and `inputValue()` read a `white-space: pre-wrap` editor like
-  a textarea.
+- Its value is its text as rendered (`innerText`). While it has focus, its
+  `selection` is the text selected inside it. The value keeps spaces and
+  newlines, so `toHaveValue` and `inputValue()` read a `white-space: pre-wrap`
+  editor much like a textarea.
+- On Chromium, a blank line that `fill()` types into a `pre-wrap` editor can
+  read as two newlines, so `toHaveValue` may not match the typed text.
 - An empty editor reads as `''`: one holding only the `<p><br></p>` or the
   zero-width no-break space its editor pads an empty line with. That padding
   is never part of a value.
@@ -306,9 +308,10 @@ screen.getByTestId(/total-budgeted$/);
 
 - On the web, `testId` is the value of the engine's test-id attribute
   (`web({ testIdAttribute })`, default `data-testid`).
-- On a device, it is the accessibility identifier or resource id. For
-  namespacing, see the mobile engine's
-  [Android resource ids](/reference/mobile#capabilities).
+- On a device, it is the accessibility identifier or resource id. See
+  [Test ids by framework](/reference/mobile#test-ids-by-framework) for how
+  each UI framework sets it, and
+  [Android resource ids](/reference/mobile#capabilities) for namespacing.
 - A string matches the whole id, case-sensitive; a `RegExp` tests it.
 - `visible` is the only option.
 
@@ -555,11 +558,16 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
   files too.
 - `label` names the step and joins the file name.
 - A screenshot taken while the page navigates captures the document showing.
+- On the web, a screenshot, `locator.screenshot()` included, jumps each finite
+  time-based animation to its end and leaves it there. A CSS animation fires
+  `animationend`, a Web Animation fires `finish`, and `finished` resolves, so
+  a toast that removes itself when its animation ends is gone after the
+  capture. Scroll-driven and zero-rate animations stay where they are.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | An unknown option, a `clip` that is not a rectangle with a positive size, or a `clip` with nothing inside the viewport or page. |
-| `UNSUPPORTED_CAPABILITY` | The engine takes no screenshots, `fullPage` on an engine that can't capture beyond the viewport, `clip` on an engine without `observe` or whose screenshot is not a PNG, or on Electron a full page more than 16384 image pixels on a side (clip it). |
+| `UNSUPPORTED_CAPABILITY` | The engine takes no screenshots, `fullPage` on an engine that can't capture beyond the viewport, `clip` on an engine without `observe` or whose screenshot is not a PNG, on Electron a full page more than 16384 image pixels on a side, or on Firefox and WebKit a full page of more than 16777216 image pixels or 32768 on a side (clip it). |
 | `ACTION_FAILED` | In Chromium, the page stayed too busy to capture, such as in a long script or a third-party widget that never answers, until the action timeout. |
 | `POLICY_DENIED` | On Electron, the window loaded another document while the screenshot was taken. |
 | `ENGINE_FAILURE` | The capture failed. |
@@ -697,7 +705,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 - Takes a `ScreenPoint` of numbers or percentages, in the same unit as
   [`tapAt`](#screen-tapat).
 - The page or device decides what receives the gesture. In a browser or Electron, this sends two touch taps with touchscreen emulation on ([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)) and a primary-button double-click otherwise.
-- On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/mobile#known-device-limitations) for their timing on iOS.
+- On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/reference/mobile#known-device-limitations) for their timing on iOS.
 - Defaults to `config.actionTimeout`.
 
 | Throws | When |
@@ -730,8 +738,8 @@ await screen.swipe({
 await screen.swipe({ from: { x: '50%', y: '80%' }, to: { x: '50%', y: '20%' } });
 ```
 
-Pass `{ direction, distance?, duration? }` to scroll. On web and mobile, this
-scrolls the container under the screen's center, or the whole screen if none is
+Pass `{ direction, distance?, duration? }` to scroll. On web, Electron, and
+mobile, this scrolls the container under the screen's center, or the whole screen if none is
 there.
 
 - `direction` sets which way the content moves, not the finger. `'down'`
@@ -745,11 +753,11 @@ On a device, each drag covers at most `0.65` of the container, so larger
 `distance` values split into equal drags. Content coasts after the finger lifts
 and can travel past `distance`, and a shorter `duration` flings it further.
 
-On the web, the swipe moves the pointer to the screen's center, sends one wheel
-event for `distance` of the container, and ignores `duration`. Moving the
-pointer can trigger hover states. Inside an iframe, `distance` uses the
-viewport size, so call [`locator.swipe()`](#swipe) on the pane to scroll by its
-own size. With touchscreen emulation on
+On the web and Electron, the swipe moves the pointer to the screen's center,
+sends one wheel event for `distance` of the container, and ignores `duration`.
+Moving the pointer can trigger hover states. Inside an iframe on the web,
+`distance` uses the viewport size, so call [`locator.swipe()`](#swipe) on the
+pane to scroll by its own size. With touchscreen emulation on
 ([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)),
 it sends touch drags instead of a wheel event without moving the pointer,
 following the device rules above (inside an iframe on the web, `distance` still
@@ -1278,6 +1286,9 @@ await screen.getByLabel('City').pressSequentially('War', { delay: 50 });
 - Focus, pauses, and keystrokes share the one action deadline: a pause is cut
   short at it and no character is sent past it.
 - The step records the locator, not the text, like `fill`.
+- On the web and in Electron, a field that already has focus takes the text
+  at its caret. An `email` or `number` input has no caret position to set, so
+  the browser decides where the text goes.
 
 | Throws | When |
 | --- | --- |
@@ -1390,6 +1401,10 @@ focus(options?: ActionOptions): Promise<void>;
 await screen.getByLabel('Email').focus();
 ```
 
+On the web and in Electron, a text field, textarea, or contenteditable element
+that did not have focus gets its caret at the end of its content. A focus
+handler on the page that selects the content still applies.
+
 #### `blur`
 
 ```ts
@@ -1426,13 +1441,15 @@ await screen.getByLabel('Receipt').setInputFiles({
 await screen.getByLabel('Receipt').setInputFiles([]);
 ```
 
-Web only. A path resolves from the project root. Pass a plain object with only the fields of `FilePayload`: `name: string`, `mimeType: string`, and `buffer: Buffer`. Pass one payload or an array of payloads; do not mix paths and payloads in an array. The combined payload size must be less than 50 MiB. For larger files, use a path if the target supports transferring files of that size. An empty array clears the input and fires `input` and `change`. A button that opens a file chooser accepts the same inputs.
+Web only. A path resolves from the project root. Pass a plain object with only the fields of `FilePayload`: `name: string`, `mimeType: string`, and `buffer: Buffer`. Pass one payload or an array of payloads; do not mix paths and payloads in an array. The combined payload size must be less than 50 MiB. For larger files, use a path if the target supports transferring files of that size. An empty array clears the input and fires `input` and `change`. A button that opens a file chooser accepts the same inputs. The action waits until a file input is enabled and not inert, and fails with `ACTION_FAILED` at the timeout.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A blank or missing path, a path under a directory the runner cannot search, an invalid payload, mixed paths and payloads, or payloads totaling 50 MiB or more. Passing several files to an input without `multiple` also fails with this code. |
 | `UNSUPPORTED_CAPABILITY` | On a device, or for payloads on an engine that does not declare `setInputFilePayloads`. |
 | `ACTION_FAILED` | A button that opens no file chooser, or opens a File System Access picker (`showOpenFilePicker()`) in place of a file input. |
+
+<ExampleBanner slug="file-upload" />
 
 #### `dragTo`
 
@@ -1447,6 +1464,11 @@ await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'
 With touchscreen emulation on ([web](/reference/web#touchscreen),
 [Electron](/reference/electron#touchscreen)), `dragTo` sends touch events and
 doesn't start HTML drag and drop (`draggable="true"`).
+
+If the drop target is in the page but hidden until the source is pressed,
+locate it with `getByTestId()` or `screen.locator()`: a role query skips hidden
+elements, so `dragTo` fails with `LOCATOR_NOT_FOUND` before the press. A target
+that the press adds to the page can't be found either way.
 
 | Throws | When |
 | --- | --- |

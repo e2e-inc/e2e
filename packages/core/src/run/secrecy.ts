@@ -13,6 +13,7 @@ import type { Secret } from '../types.ts';
 interface SharedSecrets {
   readonly values: Map<string, { readonly entry: readonly [string, string]; owners: number }>;
   revision: number;
+  appSecretSeen?: true;
 }
 
 const sharedSlot = realmSlot<SharedSecrets>(sharedSecretsBrand);
@@ -81,6 +82,7 @@ export const PROVIDER_KEY_VARIABLES: readonly string[] = [
   'CRUSOE_API_KEY',
   'DEEPINFRA_API_KEY',
   'DEEPSEEK_API_KEY',
+  'E2E_API_KEY',
   'FIREWORKS_API_KEY',
   'FRIENDLI_TOKEN',
   'GEMINI_API_KEY',
@@ -168,6 +170,19 @@ const besideStatic: SecretsBeside = {
 
 export const processSecrets = new SecretLedger([], processSecretsBeside);
 
+function registerAppSecret(name: string, value: string): void {
+  processSecrets.register(name, value);
+  noteAppSecret();
+}
+
+export function noteAppSecret(): void {
+  shared().appSecretSeen = true;
+}
+
+export function processHasSeenAppSecret(): boolean {
+  return shared().appSecretSeen === true;
+}
+
 export function redactError(text: string): string {
   return processSecrets.redact(text);
 }
@@ -229,7 +244,7 @@ export function registerEngineRedactions(engines: Iterable<Pick<Engine, 'redacti
       }
       for (const value of entry.values) {
         validateRedactionValue(value, 'each engine.redactions() value');
-        processSecrets.register(entry.name, value);
+        registerAppSecret(entry.name, value);
         if (secrets !== undefined) {
           staticLedger(secrets).register(entry.name, value);
           staticOutputLedgers.get(secrets)?.register(entry.name, value);
@@ -242,6 +257,7 @@ export function registerEngineRedactions(engines: Iterable<Pick<Engine, 'redacti
 function seedProcess(secrets: ResolvedConfig['allSecrets']): SecretList {
   setErrorRedactor(redactError);
   registerProviderKeys(process.env);
+  if (secrets.size > 0) noteAppSecret();
   const entries = staticSecretLedger(secrets).entries();
   for (const [name, value] of entries) processSecrets.register(name, value);
   return entries;
@@ -263,7 +279,7 @@ const sharingByLedger = new WeakMap<SecretLedger, Sharing>();
 
 function learn(ledger: SecretLedger, name: string, value: string): void {
   if (ledger.register(name, value)) sharingByLedger.get(ledger)?.add(name, value);
-  processSecrets.register(name, value);
+  registerAppSecret(name, value);
 }
 
 export async function resolveSecretValue(

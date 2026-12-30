@@ -12,6 +12,7 @@ import {
   READER_INIT_SCRIPTS,
   readSemanticsFunction,
   REGISTRY_KEY,
+  reportChecked,
   SECURE_FIELD_SELECTOR,
   type JsonTransfer,
   type RawObservedNode,
@@ -25,23 +26,11 @@ import { thrown, WORLD_NAME, type PageTarget } from './page.ts';
 
 const CALL = 'function (...args) { return this(...args); }';
 const OWN_OPS: Record<keyof OwnNodeOps, true> = {
-  checkConnected: true,
-  checkEnabled: true,
-  hitTest: true,
-  checkStable: true,
-  scrollIntoView: true,
-  focus: true,
-  blur: true,
+  ownTreePoint: true,
+  ownTreeHit: true,
   checkEditable: true,
   setValue: true,
   selectContents: true,
-  followLabel: true,
-  checkControlEnabled: true,
-  readChecked: true,
-  readCheckedAsLeft: true,
-  watchChecked: true,
-  checkFileInput: true,
-  isNativeRadio: true,
 };
 const NODE_OP = `(() => {
   const readSemanticsFunction = ${readSemanticsFunction.toString()};
@@ -53,8 +42,30 @@ const NODE_OP = `(() => {
   const ownOps = new Set(${JSON.stringify(Object.keys(OWN_OPS))});
   return (node, name, args) => (ownOps.has(name) ? own : shared)(node, name, args);
 })()`;
+const WATCH_CHECKED = `(() => {
+  const reportChecked = ${reportChecked.toString()};
+  return (node, binding, watches, id, ms) => {
+    const stop = reportChecked(node, binding, id, ms);
+    if (stop === null) return false;
+    const registry = Symbol.for(watches);
+    const stops = globalThis[registry] ?? new Map();
+    globalThis[registry] = stops;
+    stops.set(id, () => {
+      stops.delete(id);
+      stop();
+    });
+    return true;
+  };
+})()`;
+const FRAME_OWNERS: ReadonlySet<string> = new Set(['IFRAME', 'FRAME', 'WEBVIEW']);
 const IN_VIEW = inView.toString();
 const ACTIVE_UNDER = activeUnder.toString();
+
+interface FocusedElement {
+  readonly nodeName: string;
+  readonly backendNodeId: number;
+  op<K extends 'takesText' | 'selectAll'>(name: K, args: Parameters<NodeOps[K]>): Promise<boolean>;
+}
 
 export interface PageReadOptions {
   readonly testIdAttribute: string;
@@ -95,6 +106,9 @@ const PAGE_READ = `(options, selectors, screen, valued) => {
     } catch (error) {
       invalid[selector] = error instanceof Error ? error.message : String(error);
     }
+  }
+  if (options.mode.kind === 'all' && keep.size > options.mode.maxNodes) {
+    return encodeJsonTransfer({ nodes: [], ids: [], truncated: true, title: document.title, viewport: { width: innerWidth, height: innerHeight }, selected: Object.create(null), invalid }, true);
   }
   const registry = ${JSON.stringify(REGISTRY_KEY)};
   const read = readSemantics(document.documentElement, { ...options, registry, keep });
@@ -263,6 +277,10 @@ export class DevTools {
     });
   }
 
+  watchChecked(page: PageTarget, backendNodeId: number, binding: string, watches: string, id: string, ms: number): Promise<boolean> {
+    return this.callScript(page, backendNodeId, WATCH_CHECKED, [binding, watches, id, ms]);
+  }
+
   unwatchChecked(page: PageTarget, watches: string, id: string, generation: number): void {
     if (page.isClosed() || page.generation !== generation) return;
     const world = page.currentWorld();
@@ -309,16 +327,29 @@ export class DevTools {
     });
   }
 
-  focusedTakesText(page: PageTarget, replacing: boolean): Promise<boolean> {
+  focusedTextField(page: PageTarget, replacing: boolean): Promise<number | undefined> {
+    return this.onFocused(page, undefined, async (focused) => ((await focused.op('takesText', [replacing])) ? focused.backendNodeId : undefined));
+  }
+
+  selectFocused(page: PageTarget, field: number, send: (select: () => Promise<boolean>) => Promise<boolean>): Promise<boolean> {
+    return this.onFocused(page, false, (focused) => {
+      if (focused.backendNodeId !== field) return Promise.resolve(false);
+      return FRAME_OWNERS.has(focused.nodeName) ? Promise.resolve(true) : send(() => focused.op('selectAll', []));
+    });
+  }
+
+  private onFocused<T>(page: PageTarget, unfocused: T, run: (focused: FocusedElement) => Promise<T>): Promise<T> {
     return this.inWorld(page, async (session, executionContextId, objectGroup) => {
       const focusedUnder = async (objectId: string): Promise<string | undefined> =>
         (await session.send('Runtime.callFunctionOn', { objectId, functionDeclaration: ACTIVE_UNDER, arguments: [{ objectId }], objectGroup })).result.objectId;
       const { result: document } = await session.send('Runtime.evaluate', { expression: 'document', contextId: executionContextId, objectGroup });
       const first = document.objectId === undefined ? undefined : await focusedUnder(document.objectId);
-      if (first === undefined) return false;
+      if (first === undefined) return unfocused;
       let active: string = first;
+      let described: { readonly nodeName: string; readonly backendNodeId: number };
       for (;;) {
         const { node } = await session.send('DOM.describeNode', { objectId: active, depth: 1, pierce: true });
+        described = node;
         const closed = node.shadowRoots?.find((root) => root.shadowRootType === 'closed');
         if (closed === undefined) break;
         const { object: root } = await session.send('DOM.resolveNode', { backendNodeId: closed.backendNodeId, executionContextId, objectGroup });
@@ -326,14 +357,20 @@ export class DevTools {
         if (inner === undefined) break;
         active = inner;
       }
-      const { result } = await session.send('Runtime.callFunctionOn', {
-        objectId: await page.script(NODE_OP, executionContextId),
-        functionDeclaration: CALL,
-        objectGroup,
-        arguments: [{ objectId: active }, { value: 'takesText' satisfies keyof NodeOps }, { value: [replacing] }],
-        returnByValue: true,
+      return run({
+        nodeName: described.nodeName,
+        backendNodeId: described.backendNodeId,
+        op: async (name, args) => {
+          const { result } = await session.send('Runtime.callFunctionOn', {
+            objectId: await page.script(NODE_OP, executionContextId),
+            functionDeclaration: CALL,
+            objectGroup,
+            arguments: [{ objectId: active }, { value: name }, { value: args }],
+            returnByValue: true,
+          });
+          return result.value === true;
+        },
       });
-      return result.value === true;
     });
   }
 

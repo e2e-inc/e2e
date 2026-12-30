@@ -1,6 +1,9 @@
 import { CallBudget, EngineError, raceAbort, TestError, withTimeout, type EngineCall, type EngineScreenshotOptions, type ObservationPixels, type ScreenshotScale } from '@e2e-dev/core/engine';
 import { placeMasks, removeMasks } from '@e2e-dev/dom';
-import { stale, translateCdpError } from './errors.ts';
+import { ProtocolError } from '@e2e-dev/dom/cdp';
+import type { Protocol } from 'devtools-protocol';
+import { BROWSER_TITLES } from '../browser-connection.ts';
+import { isDisconnectedError, stale, translateCdpError } from './errors.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import type { CdpPage } from './page.ts';
 
@@ -9,6 +12,10 @@ const PIXEL_CAPTURE_TIMEOUT_MS = 10_000;
 const FRAME_TIMEOUT_MS = 2_000;
 
 const FONTS_TIMEOUT_MS = 5_000;
+
+const MAX_PAINTED_PIXELS = 16_777_216;
+
+const MAX_PAINTED_SIDE = 32_768;
 
 interface Viewport {
   readonly width: number;
@@ -73,12 +80,33 @@ const FONTS_SETTLED = `(async () => {
   await Promise.race([fonts.ready, loaded()]);
 })()`;
 
+const FONTS_LOADING = `(() => {
+  document.documentElement?.getBoundingClientRect();
+  return [...document.fonts].some((face) => face.status === 'loading');
+})()`;
+
 function fontsTimedOut(): EngineError {
   return new EngineError('OPERATION_TIMEOUT', "the screenshot timed out waiting for the page's web fonts to load", { retryable: false });
 }
 
+function childFrames(page: CdpPage): string[] {
+  return page.frames()
+    .filter((frame) => frame.frameId !== page.mainFrame && frame.mainWorldId !== undefined && !page.sessionCrashed(frame.session) && !page.setupFailed(frame.frameId))
+    .map((frame) => frame.frameId);
+}
+
+async function frameFontsLoaded(page: CdpPage, frameId: string, probeMs: number, waitMs: number): Promise<void> {
+  if (!await inFrame<boolean>(page, frameId, FONTS_LOADING, probeMs).catch(() => false)) return;
+  await page.nonStallingEvaluate(frameId, `Promise.race([${FONTS_SETTLED}, new Promise((resolve) => setTimeout(resolve, ${Math.ceil(waitMs)}))]).then(() => undefined)`);
+}
+
 async function settleFonts(page: CdpPage, budget: CallBudget, wholeTimeout: boolean): Promise<void> {
-  const ready = page.nonStallingEvaluate(FONTS_SETTLED).catch(() => undefined);
+  const probeMs = Math.min(FRAME_TIMEOUT_MS, budget.deadline.remaining() / 2);
+  const childMs = Math.max(1, Math.min(FONTS_TIMEOUT_MS, budget.deadline.remaining() / 2));
+  const ready = Promise.all([
+    page.nonStallingEvaluate(page.mainFrame, FONTS_SETTLED).catch(() => undefined),
+    ...childFrames(page).map((frameId) => withTimeout(frameFontsLoaded(page, frameId, probeMs, childMs), childMs, busy).catch(() => undefined)),
+  ]);
   if (wholeTimeout) {
     await withTimeout(raceAbort(ready, budget.call.signal, 'screenshot fonts'), Math.max(1, budget.waits.remaining()), fontsTimedOut);
     return;
@@ -95,9 +123,7 @@ async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'devic
   budget.check();
   if (page.generation !== generation) throw stale('the page loaded another document while the screenshot waited for its fonts');
   const { signal } = budget.call;
-  const children = page.frames()
-    .filter((frame) => frame.frameId !== page.mainFrame && frame.mainWorldId !== undefined && !page.sessionCrashed(frame.session) && !page.setupFailed(frame.frameId))
-    .map((frame) => frame.frameId);
+  const children = childFrames(page);
   const childMs = Math.min(FRAME_TIMEOUT_MS, budget.deadline.remaining() / 2);
   const main = inFrame<Viewport>(page, page.mainFrame, HOLD_STILL, budget.deadline.remaining());
   const held = Promise.all(children.map((frameId) => inFrame(page, frameId, HOLD_STILL, childMs).then(() => true, () => false)));
@@ -136,19 +162,23 @@ function overlap(
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
+function leftOverflow({ cssVisualViewport: visual, cssLayoutViewport: layout, cssContentSize: content }: Protocol.Page.GetLayoutMetricsResponse): number {
+  return layout.pageX - visual.pageX >= 1 ? content.width - visual.clientWidth : 0;
+}
+
 async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', viewport: Viewport, signal: AbortSignal): Promise<Shot> {
   const { session } = page;
   const ratio = viewport.ratio > 0 ? viewport.ratio : 1;
   if (!region.fullPage) {
-    const clip = scale === 'css' && ratio !== 1 ? { x: viewport.x, y: viewport.y, width: viewport.width, height: viewport.height, scale: 1 / ratio } : undefined;
+    const clip = scale === 'css' && ratio !== 1 ? { x: viewport.x + leftOverflow(await session.send('Page.getLayoutMetrics')), y: viewport.y, width: viewport.width, height: viewport.height, scale: 1 / ratio } : undefined;
     const { data } = await session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, ...(clip === undefined ? {} : { clip }) });
     return { image: Buffer.from(data, 'base64'), logicalWidth: viewport.width, ratio };
   }
   const metrics = await session.send('Page.getLayoutMetrics');
   if (signal.aborted) throw new EngineError('OPERATION_TIMEOUT', 'the screenshot ended before capture started', { retryable: false });
   const zoom = metrics.cssVisualViewport.zoom ?? 1;
-  const scrolled = { x: metrics.cssVisualViewport.pageX, y: metrics.cssVisualViewport.pageY };
-  const content = metrics.cssContentSize;
+  const { cssVisualViewport: visual, cssContentSize: content } = metrics;
+  const scrolled = { x: visual.pageX + leftOverflow(metrics), y: visual.pageY };
   const whole = { x: 0, y: 0, width: Math.ceil(content.width), height: Math.ceil(content.height) };
   let kept = whole;
   if (region.clip !== undefined) {
@@ -163,7 +193,11 @@ async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', 
     ({ data } = await session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, clip, captureBeyondViewport: true }));
   } catch (cause) {
     await page.restoreTouchEmulation().catch(() => undefined);
-    throw cause;
+    const width = Math.ceil(clip.width * clip.scale * ratio);
+    const height = Math.ceil(clip.height * clip.scale * ratio);
+    const pastLimit = width * height > MAX_PAINTED_PIXELS || Math.max(width, height) > MAX_PAINTED_SIDE;
+    if (page.browser === 'chromium' || !pastLimit || !(cause instanceof ProtocolError) || isDisconnectedError(cause)) throw cause;
+    throw new EngineError('UNSUPPORTED_CAPABILITY', `${BROWSER_TITLES[page.browser]} refused a ${width}x${height} capture: it paints at most ${MAX_PAINTED_PIXELS} pixels, and ${MAX_PAINTED_SIDE} on a side, in one screenshot; capture a clip of the page`, { retryable: false, cause });
   }
   await page.restoreTouchEmulation();
   return { image: Buffer.from(data, 'base64'), logicalWidth: kept.width, ratio, scroll: scrolled };

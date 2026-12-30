@@ -9,6 +9,7 @@ import { launch, type SessionEvent } from '@e2e-dev/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { surfaceOf, web } from '../../src/engine.ts';
 import { installedExecutable } from '../../src/install.ts';
+import { call, openHandle, startWorker } from '../helpers/harness.ts';
 import { decodePng } from '../helpers/png.ts';
 import { SELF_SIGNED } from '../helpers/tls.ts';
 
@@ -91,6 +92,7 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
         markHidden();
         return void response.end();
       }
+      if (request.url?.startsWith('/long?')) return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><body style="margin:0"><div style="height:${Number(request.url.slice('/long?'.length))}px">Long</div>`);
       if (request.url === '/moved') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><h1>Moved</h1>');
       if (request.url === '/missing-font') {
         const timer = setTimeout(() => response.writeHead(404).end(), 500);
@@ -226,6 +228,36 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     await screen.getByRole('textbox', { name: 'Name' }).focus();
     await body.pressSequentially('Hi');
     expect(await state()).toEqual(['Ada', 'Hi']);
+  }, 60_000);
+
+  it.skipIf(!ready)('taps buttons inside a CSS-zoomed iframe and a frame nested in it, and refuses them where an overlay in the zoomed frame covers them', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/');
+    const press = (name: string) => `onclick="top.document.title = '${name}'"`;
+    const nested = `<body style="margin:0"><button style="position:absolute;left:20px;top:20px;width:80px;height:30px" ${press('Inner')}>Inner</button>`;
+    await screen.evaluate((html) => {
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frame.style.cssText = 'zoom:1.5;width:400px;height:300px;border:0';
+      frame.srcdoc = html;
+      return null;
+    }, `<body style="margin:0"><button style="position:absolute;left:5px;top:5px;width:80px;height:30px" ${press('Go')}>Go</button>`
+      + `<div class="cover" hidden style="position:absolute;left:35px;top:5px;width:20px;height:30px" ${press('covered')}></div>`
+      + `<iframe srcdoc="${nested.replaceAll('"', '&quot;')}" style="position:absolute;left:60px;top:120px;width:200px;height:100px;border:0"></iframe>`
+      + `<div class="cover" hidden style="position:absolute;left:100px;top:140px;width:40px;height:30px" ${press('covered')}></div>`);
+    const zoomed = screen.frameLocator('iframe');
+    const buttons = [['Go', zoomed.getByRole('button', { name: 'Go' })], ['Inner', zoomed.frameLocator('iframe').getByRole('button', { name: 'Inner' })]] as const;
+    for (const [name, button] of buttons) {
+      await button.tap();
+      expect(await screen.evaluate(() => document.title)).toBe(name);
+    }
+    await screen.evaluate(() => {
+      document.title = '';
+      for (const cover of document.querySelector('iframe')!.contentDocument!.querySelectorAll<HTMLElement>('.cover')) cover.hidden = false;
+      return null;
+    });
+    for (const [, button] of buttons) await expect(button.tap({ timeout: 2_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await screen.evaluate(() => document.title)).toBe('');
   }, 60_000);
 
   it.skipIf(!ready)('uploads a folder with relative paths, through the input and its chooser', async () => {
@@ -388,6 +420,21 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     }
   }, 60_000);
 
+  it.skipIf(!ready).each([
+    ['more pixels than', { deviceScaleFactor: 0.75 }, 15_000],
+    ['a longer side than', { viewport: { width: 390, height: 844 } }, 34_000],
+  ] as const)('refuses CSS-scale pixels of a page with %s the browser paints in one screenshot with UNSUPPORTED_CAPABILITY', async (_size, options, height) => {
+    const { worker } = await startWorker(web({ browser, ...options, app: { url } }));
+    const { handle, close } = await openHandle(worker);
+    try {
+      await handle.navigate({ url: `${url}/long?${height}` }, call({ timeoutMs: 30_000 }));
+      await expect(handle.observe({ pixels: true, fullPage: true }, call({ timeoutMs: 30_000 }))).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    } finally {
+      await close();
+      await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+    }
+  }, 60_000);
+
   it.skipIf(!ready)('takes a screenshot while an image never loads, once the fallback web font arrives', async () => {
     await using client = await launch(web({ browser, app: { url } }));
     const { screen } = client;
@@ -476,7 +523,7 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
 
 describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that navigates itself during a navigation', (browser) => {
   const ready = browser === 'chromium' || INSTALLED[browser];
-  const followsChromiumRules = browser === 'chromium';
+  const followsChromiumRules = ready && browser !== 'webkit';
   let server: Server;
   let url = '';
   let own = '';
@@ -530,7 +577,7 @@ describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that naviga
   };
   const shown = ({ screen }: Awaited<ReturnType<typeof open>>) => screen.evaluate(() => `${location.pathname} ${document.body.textContent}`);
 
-  it.skipIf(!followsChromiumRules)('finishes reload() when the clicked page loads the same URL itself', async () => {
+  it.skipIf(browser !== 'chromium')('finishes reload() when the clicked page loads the same URL itself', async () => {
     await using client = await open('/page', { answersAsked: false });
     await client.screen.getByRole('button', { name: 'Go' }).click();
     await client.screen.reload();
@@ -550,7 +597,7 @@ describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that naviga
     });
   }, 60_000);
 
-  it.skipIf(!ready || browser !== 'firefox')('says where the clicked page went when it replaces reload()', async () => {
+  it.skipIf(!ready || browser !== 'webkit')('says where the clicked page went when it replaces reload()', async () => {
     await using client = await open('/own?token=secret', { answersAsked: false });
     await client.screen.getByRole('button', { name: 'Go' }).click();
     await expect(client.screen.reload()).rejects.toMatchObject({

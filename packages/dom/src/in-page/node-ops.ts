@@ -23,7 +23,9 @@ export interface WantedOption {
 
 type TouchLanding = 'unseen' | 'touched' | 'missed' | 'clicked' | 'clickMissed';
 
-export type ScrollAlign = 'start' | 'center' | 'end';
+export type ScrollAlign = 'start' | 'center' | 'end' | 'nearest';
+
+export const RETRY_ALIGNS: readonly ScrollAlign[] = ['end', 'center', 'start'];
 
 type ActionableProbe =
   | {
@@ -48,12 +50,13 @@ type SwipeArea = { readonly ok: true; readonly box: Rect; readonly shown: Rect }
 type FillOutcome =
   | { readonly kind: 'set'; readonly result: Readiness }
   | { readonly kind: 'applySet'; readonly value: string }
-  | { readonly kind: 'insert' }
+  | { readonly kind: 'insert'; readonly text: string }
   | { readonly kind: 'lostFocus' }
   | { readonly kind: 'replaced' };
 
 type CheckState =
   | { readonly kind: 'none' }
+  | { readonly kind: 'unstated' }
   | { readonly kind: 'already' }
   | { readonly kind: 'radio' }
   | { readonly kind: 'toggle'; readonly native: boolean };
@@ -88,11 +91,11 @@ export interface NodeOps {
   checkEnabled(enabled: boolean): Readiness;
   hitTest(x: number, y: number): Readiness;
   scrollIntoView(block?: ScrollAlign): void;
-  focus(resetSelection?: boolean): 'held' | 'moved' | 'none' | 'custom' | 'customReset';
+  focus(resetSelection?: boolean): 'held' | 'moved' | 'none' | 'closed' | 'custom' | 'customReset';
   blur(): void;
   checkEditable(): Readiness;
   selectContents(allowUnfocusable: boolean): 'held' | 'lostFocus' | 'replaced';
-  readChecked(): boolean | null;
+  readChecked(): boolean | 'unstated' | null;
   checkSelect(wanted: WantedOption): Readiness;
   selectOption(wanted: WantedOption): Readiness;
   clearFiles(inDocument?: boolean): void;
@@ -126,6 +129,10 @@ export interface NodeOps {
   commitSetValue(value: string): Readiness | 'replaced';
   checkState(want: boolean): CheckState;
   fileInputState(count: number): FileInputState;
+  watchUpload(): void;
+  uploadSettled(): Promise<void>;
+  unwatchUpload(): void;
+  checkFileInput(): Readiness;
 }
 
 export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> {
@@ -178,6 +185,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const retainedUploads = () => globalWeakMap<object, unknown>('e2e.retainedUploadFiles');
   const touchWatches = () => globalWeakMap<Element, { landing: TouchLanding; readonly stop: () => void }>('e2e.touchWatches');
   const pressGuards = () => globalWeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }>('e2e.pressGuards');
+  const uploadWatches = () => globalWeakMap<Element, { readonly settled: Promise<void>; readonly stop: () => void }>('e2e.uploadWatches');
   const live = (beforeMutation = true): Element => {
     if (owner?.isConnected !== true) {
       throw new Error(beforeMutation ? 'Node is detached before action: it is no longer in the document' : 'Node is detached: it is no longer in the document');
@@ -250,6 +258,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isSvgEl = (el: Element): el is SVGElement => namespaceOf(el) === 'http://www.w3.org/2000/svg';
   const isMathEl = (el: Element): el is MathMLElement => typeof MathMLElement === 'function' && namespaceOf(el) === 'http://www.w3.org/1998/Math/MathML';
   const isHtmlSvgOrMathEl = (el: Element): el is HTMLElement | SVGElement | MathMLElement => isHtmlEl(el) || isSvgEl(el) || isMathEl(el);
+  const callFocusMethod = (el: HTMLElement | SVGElement | MathMLElement, method: 'focus' | 'blur'): void => {
+    if (typeof el[method] === 'function') {
+      el[method]();
+      return;
+    }
+    if (isHtmlEl(el)) HTMLElement.prototype[method].call(el);
+    else if (isSvgEl(el)) SVGElement.prototype[method].call(el);
+    else MathMLElement.prototype[method].call(el);
+  };
   const isInput = (el: Element): el is HTMLInputElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'input';
   const isTextArea = (el: Element): el is HTMLTextAreaElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'textarea';
   const isSelect = (el: Element): el is HTMLSelectElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'select';
@@ -439,6 +456,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const alignDelta = (pos: number, size: number, low: number, high: number): number => {
       if (block === 'start') return pos - low;
       if (block === 'end') return pos + size - high;
+      if (block === 'nearest') {
+        if (pos < low && pos + size > high) return 0;
+        return pos < low ? pos - low : Math.max(0, pos + size - high);
+      }
       return pos + size / 2 - (low + (high - low) / 2);
     };
     const isViewportFixed = (el: Element): boolean => !(el instanceof HTMLElement) || el.offsetParent === null;
@@ -505,8 +526,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return found;
   };
-  const deepAt = (doc: Document, x: number, y: number): Element | null => {
+  const deepAt = (doc: Document, clientX: number, clientY: number): Element | null => {
     if (typeof doc.elementFromPoint !== 'function') return null;
+    const root = doc.documentElement;
+    const inherited = root === null ? 1 : cssZoomOf(root) / (Number.parseFloat(getComputedStyle(root).zoom) || 1);
+    const scale = Number.isFinite(inherited) && inherited > 0 ? inherited : 1;
+    const x = clientX * scale;
+    const y = clientY * scale;
     let hit = doc.elementFromPoint(x, y);
     const visited = new Set<Element>();
     while (hit !== null && !visited.has(hit)) {
@@ -935,6 +961,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const box = elRect(element);
     return box.width > 0 && box.height > 0;
   };
+  const overflowScrolls = (element: Element, overflow: string): boolean =>
+    overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay' || (isTextArea(element) && overflow !== 'hidden' && overflow !== 'clip');
   const scrollContainer = (start: Element, vertical: boolean, fromCenter: boolean): Element | null => {
     const doc = ownerDocOf(start);
     const view = doc.defaultView ?? window;
@@ -953,8 +981,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (room < 1) return false;
       if (element === scrolling) return viewportScrolls();
       if (element === doc.body && bodyGives) return false;
-      const overflow = overflowOf(view.getComputedStyle(element));
-      return overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay';
+      return overflowScrolls(element, overflowOf(view.getComputedStyle(element)));
     };
     let from: Element | null = start;
     if (fromCenter && scrolls(scrolling)) return scrolling;
@@ -1011,7 +1038,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const range = vertical ? at.scrollHeight - at.clientHeight : at.scrollWidth - at.clientWidth;
       if (range < 1) return false;
       const style = getComputedStyle(at);
-      return /auto|scroll|overlay/.test(vertical ? style.overflowY : style.overflowX);
+      return overflowScrolls(at, vertical ? style.overflowY : style.overflowX);
     };
     const doc = ownerDocOf(element);
     if (element === doc.scrollingElement || !scrollsAlong(element)) return aimed;
@@ -1034,8 +1061,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     };
     const offCentre = (x: number, y: number): number =>
       Math.hypot((x - (left + right) / 2) / (right - left), (y - (top + bottom) / 2) / (bottom - top));
-    const candidates = along(left, right).flatMap((x) => along(top, bottom).map((y) => ({ x, y })))
-      .toSorted((a, b) => offCentre(a.x, a.y) - offCentre(b.x, b.y));
+    const candidates = along(left, right).flatMap((x) => along(top, bottom).map((y) => ({ x, y })));
+    candidates.sort((a, b) => offCentre(a.x, a.y) - offCentre(b.x, b.y));
     for (const point of candidates) {
       if (reaches(point.x, point.y)) return { ...aimed, point };
     }
@@ -1112,12 +1139,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const wasFocused = holdsFocus(target);
       const prevRoot = rootNodeOf(target);
       const prevActive = isDocument(prevRoot) || isShadowRoot(prevRoot) ? prevRoot.activeElement : ownerDocOf(target).activeElement;
-      if (isEditableEl(target) && !wasFocused && prevActive !== null && isHtmlSvgOrMathEl(prevActive)) {
-        prevActive.blur();
-      }
+      const focusLeavesEditor = prevActive !== null && isHtmlSvgOrMathEl(prevActive) && !(isEditableEl(prevActive) && editingHost(prevActive) === editingHost(target));
+      if (isEditableEl(target) && !wasFocused && focusLeavesEditor) callFocusMethod(prevActive, 'blur');
       const hasCustomFocus = (globalThis as Record<symbol, ((el: Element) => boolean) | undefined>)[Symbol.for('e2e.hasCustomFocus')];
       if (isHtmlEl(target) && hasCustomFocus?.(target) === true) {
         return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
+      }
+      const caretToEnd = !resetSelection && !wasFocused;
+      if (caretToEnd && (isInput(target) || isTextArea(target)) && target.selectionStart !== null) {
+        const end = target.value.length;
+        if (target.selectionStart !== end || target.selectionEnd !== end) target.setSelectionRange(end, end);
       }
       let took = false;
       const onFocus = (event: Event): void => {
@@ -1125,16 +1156,41 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       };
       prevRoot.addEventListener('focus', onFocus, true);
       if (isHtmlSvgOrMathEl(target)) {
-        target.focus();
-        target.focus();
+        callFocusMethod(target, 'focus');
+        callFocusMethod(target, 'focus');
       }
       prevRoot.removeEventListener('focus', onFocus, true);
+      if (window.closed) return 'closed';
       if (holdsFocus(target)) {
         focusFrameOf(target);
         if (resetSelection && !wasFocused && isInput(target)) {
           try {
             target.setSelectionRange(0, 0);
           } catch {
+          }
+        } else if (caretToEnd && isEditableEl(target) && !isInput(target) && !isTextArea(target)) {
+          const doc = ownerDocOf(target);
+          const selection = doc.getSelection();
+          const anchor = selection?.anchorNode ?? null;
+          if (selection === null || (!selection.isCollapsed && anchor !== null && target.contains(anchor))) return 'held';
+          const walker = doc.createTreeWalker(target, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+            acceptNode: (at: Node) => {
+              if (at.parentElement?.isContentEditable !== true) return NodeFilter.FILTER_REJECT;
+              if (at.nodeType === Node.TEXT_NODE) return /\S/.test((at as Text).data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+              return tagOf(at as Element) === 'BR' || !isEditableEl(at as Element) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+            },
+          });
+          let last: Node | null = null;
+          for (let at = walker.nextNode(); at !== null; at = walker.nextNode()) last = at;
+          const parent = last?.parentNode ?? null;
+          if (last === null || parent === null) {
+            selection.selectAllChildren(target);
+            selection.collapseToEnd();
+          } else if (last.nodeType === Node.TEXT_NODE) {
+            selection.collapse(last, (last as Text).data.length);
+          } else {
+            const index = [...childNodesOf(parent)].indexOf(last as ChildNode);
+            selection.collapse(parent, tagOf(last as Element) === 'BR' ? index : index + 1);
           }
         }
         return 'held';
@@ -1162,7 +1218,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (field !== undefined ? readOnlyOf(field) : readOnly(element)) return { ok: false, reason: 'it is read-only' };
       if (!visible(element)) return { ok: false, reason: 'it is not visible' };
       if (isInput(element) && field === undefined) return { ok: false, reason: `Input of type ${JSON.stringify(type)} cannot be filled`, final: true };
-      if (field === undefined && !isEditableEl(element)) return { ok: false, reason: 'Element is not an <input>, <textarea> or [contenteditable] element', final: true };
+      if (field === undefined && !isEditableEl(element)) {
+        const notText = 'Element is not an <input>, <textarea> or [contenteditable] element';
+        return { ok: false, reason: isSelect(element) ? `${notText}: it is a <select>, so select one of its options instead` : notText, final: true };
+      }
       return { ok: true };
     },
     selectContents(allowUnfocusable) {
@@ -1183,7 +1242,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       if (isHtmlEl(host)) host.focus();
       host.removeEventListener('focus', onFocus);
-      if (took && !target.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return 'replaced';
+      const swapped = !target.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body;
+      if (took && swapped) {
+        if (host === target) return 'replaced';
+        live();
+      }
       live(false);
       const selectsUnfocused = allowUnfocusable && !field && !took && unfocusableHost(host);
       if (!focusInHost(host) && !selectsUnfocused) return 'lostFocus';
@@ -1202,7 +1265,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const role = explicitRole(target) || (isHtmlEl(target) && tagOf(target).toLowerCase() === 'option' ? 'option' : '');
       if (!CHECKED_ROLES.has(role)) return null;
       const aria = elGetAttr(target, 'aria-checked')?.toLowerCase();
-      return aria === 'true';
+      if (aria === 'true') return true;
+      return aria === 'false' || aria === 'mixed' ? false : 'unstated';
     },
     checkSelect(wanted) {
       const matched = live();
@@ -1225,6 +1289,31 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     fileInputKind() {
       const input = owner instanceof HTMLInputElement ? owner : null;
       return { directory: input?.webkitdirectory === true, multiple: input?.multiple === true };
+    },
+    watchUpload() {
+      const input = fileInput(false);
+      const watches = uploadWatches();
+      watches.get(input)?.stop();
+      const types = ['input', 'change', 'cancel'];
+      let resolve = (): void => undefined;
+      const settled = new Promise<void>((done) => {
+        resolve = done;
+      });
+      const stop = (): void => {
+        for (const type of types) EventTarget.prototype.removeEventListener.call(input, type, stop, true);
+        resolve();
+      };
+      for (const type of types) EventTarget.prototype.addEventListener.call(input, type, stop, true);
+      watches.set(input, { settled, stop });
+    },
+    uploadSettled() {
+      return (owner === null ? undefined : uploadWatches().get(owner))?.settled ?? Promise.resolve();
+    },
+    unwatchUpload() {
+      if (owner === null) return;
+      const watches = uploadWatches();
+      watches.get(owner)?.stop();
+      watches.delete(owner);
     },
     clearFiles(inDocument = true) {
       const input = fileInput(inDocument);
@@ -1836,10 +1925,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           (clock?.builtins ?? view).setTimeout(resolve, 0);
         });
       const initial = live();
+      let text = value;
       if (isInput(initial)) {
         const type = typeOf(initial);
-        if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) {
-          return { kind: 'set', result: { ok: false, reason: 'Cannot type text into input[type=number]' } };
+        if (type === 'number') {
+          text = value.trim();
+          if (Number.isNaN(Number(text))) return { kind: 'set', result: { ok: false, reason: 'Cannot type text into input[type=number]' } };
         }
         if (SET_VALUE_TYPES.has(type)) {
           const checked = validateDirectValue(initial, value);
@@ -1847,20 +1938,25 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           return { kind: 'applySet', value: checked.value };
         }
       }
-      const selected = ops.selectContents(value !== '');
+      const whole = editingHost(initial) === initial;
+      const selected = ops.selectContents(text !== '');
       if (selected !== 'held') return { kind: selected };
       await drainMicrotasks();
       modalState = undefined;
       const doc = ownerDocOf(initial);
-      if (!initial.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) return { kind: 'replaced' };
+      if (!initial.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) {
+        if (whole) return { kind: 'replaced' };
+        live();
+      }
       const target = live(false);
       const host = editingHost(target);
-      if (!(value === '' ? focusInHost(host) : keepsInput(host))) return { kind: 'lostFocus' };
-      return { kind: 'insert' };
+      if (!(text === '' ? focusInHost(host) : keepsInput(host))) return { kind: 'lostFocus' };
+      return { kind: 'insert', text };
     },
     checkState(want) {
       const now = ops.readChecked();
       if (now === null) return { kind: 'none' };
+      if (now === 'unstated') return { kind: 'unstated' };
       if (now === want) return { kind: 'already' };
       if (!want && ops.isNativeRadio()) return { kind: 'radio' };
       return { kind: 'toggle', native: ops.readCheckedAsLeft() !== null };
@@ -1870,6 +1966,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!(element instanceof HTMLInputElement) || element.type !== 'file') return { kind: 'chooser' };
       if (count > 1 && !element.multiple && !element.webkitdirectory) return { kind: 'invalid', reason: `the file input takes one file, not ${count}: it has no multiple attribute` };
       return { kind: 'ready' };
+    },
+    checkFileInput() {
+      const element = labelled();
+      if (!isInput(element) || typeOf(element) !== 'file') return { ok: false, reason: 'it is not a file input' };
+      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
+      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
+      return { ok: true };
     },
   };
   const run = ops[name] as (...values: Parameters<NodeOps[K]>) => ReturnType<NodeOps[K]>;
@@ -1966,18 +2069,32 @@ export function reportChecked(input: Node, binding: string, id: string, ms: numb
   if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
   const root = input.getRootNode();
   const last = root instanceof ShadowRoot ? root : window;
+  let landedOpen = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cleanup = (): void => {
     clearTimeout(timer);
+    window.removeEventListener('click', clicked, true);
+    input.removeEventListener('click', clicked, true);
+    last.removeEventListener('change', arriving, true);
     last.removeEventListener('change', changed);
   };
+  const clicked = (event: Event): void => {
+    if (event.composedPath().includes(input)) landedOpen = event.isTrusted && !window.closed;
+  };
   const changed = (event: Event): void => {
-    if (!event.isTrusted || event.target !== input) return;
+    if (!landedOpen || !event.isTrusted || event.target !== input) return;
     Reflect.apply(report, undefined, [`${id}:${input.checked ? '1' : '0'}`]);
     cleanup();
   };
-  last.addEventListener('change', changed);
-  timer = setTimeout(cleanup, ms);
+  const arriving = (event: Event): void => {
+    if (!event.isTrusted || event.target !== input) return;
+    last.removeEventListener('change', changed);
+    last.addEventListener('change', changed);
+  };
+  window.addEventListener('click', clicked, true);
+  input.addEventListener('click', clicked, true);
+  last.addEventListener('change', arriving, true);
+  timer = setTimeout(cleanup, Math.min(Math.max(1, ms), 2 ** 31 - 1));
   return cleanup;
 }
 
