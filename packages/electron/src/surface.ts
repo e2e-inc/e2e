@@ -28,7 +28,7 @@ import { desktopDriver, driverCall, requireAccessibility, type DesktopDriver } f
 import { DevTools } from './devtools.ts';
 import { DialogRouter, type DialogHandler } from './dialogs.ts';
 import type { ElectronMainModule, ElectronMenuItem } from './fixtures.ts';
-import { closedWindow, invalidState, notActionable } from './errors.ts';
+import { closedWindow, invalidState, notActionable, tornDown } from './errors.ts';
 import { checkJsonArgument, EvaluateError, functionSource } from './evaluate.ts';
 import { ensureFfmpeg } from './ffmpeg.ts';
 import { menuItems, pressMenuPath } from './menu.ts';
@@ -44,8 +44,10 @@ const FRAME_INPUT = new Set(['mouse.move', 'mouse.wheel', 'hover', 'longPress', 
 const TOUCH_FRAME_INPUT = new Set(['tap', 'doubleTap', 'multiTap', 'check', 'uncheck', 'setInputFiles', 'setInputFilePayloads']);
 
 const KEYBOARD_INPUT = new Set(['fill', 'clear', 'press', 'keyboard.type', 'keyboard.press', 'keyboard.insertText', 'keyboard.down', 'keyboard.up']);
+const FOCUSED_KEYBOARD_INPUT = new Set(['keyboard.type', 'keyboard.press', 'keyboard.insertText', 'keyboard.down', 'keyboard.up']);
 
 const CRASH_RELOAD_WAIT_MS = 2_000;
+const WINDOW_POLL_MS = 50;
 
 const TRACE_READ_MS = 1_000;
 
@@ -241,11 +243,17 @@ export class ElectronSurface {
     return await this.inTarget(screen, deadline, (window) => readWindow(this.devtools, window, 'tree', this.readContext()));
   }
 
-  private async inTarget<T>(screen: string | undefined, deadline: Deadline, read: (window: AppWindow) => Promise<T>): Promise<T | undefined> {
+  private async inTarget<T>(screen: string | undefined, deadline: Deadline, read: (window: AppWindow) => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
     let named: AppWindow | undefined;
     for (;;) {
       const where = this.windowList.resolve(screen);
-      if (where.kind === 'none') return undefined;
+      if (where.kind === 'none') {
+        if (deadline.expired()) return undefined;
+        if (!this.app.running) throw this.app.notRunning();
+        named = undefined;
+        await sleep(Math.min(WINDOW_POLL_MS, deadline.remaining()), signal);
+        continue;
+      }
       if (where.kind === 'closed') throw closedScreen(where.screen);
       const { window } = where;
       if (window.page.touchEmulationError !== undefined) throw window.page.touchEmulationError;
@@ -283,7 +291,8 @@ export class ElectronSurface {
       try {
         return await this.readTarget(screen, new Deadline(0));
       } catch (cause) {
-        if (!(cause instanceof EngineError && cause.code === 'NODE_STALE') || !budget.live() || budget.waits.expired()) throw cause;
+        const navigated = cause instanceof EngineError ? cause.code === 'NODE_STALE' : tornDown(cause);
+        if (!navigated || !budget.live() || budget.waits.expired()) throw cause;
       }
     }
   }
@@ -313,9 +322,10 @@ export class ElectronSurface {
     if (!this.app.running) throw this.app.notRunning();
     return await withBudget(operation, 'locate', async (budget) => {
       const traced = this.setup.traced === true;
-      const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) => locateIn(this.devtools, window, expression, this.readContext(), traced));
-      if (located === undefined) return [];
+      const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) => locateIn(this.devtools, window, expression, this.readContext(), traced), operation.signal);
+      if (located === undefined) throw invalidState('the app has no open window');
       if (traced && located.screen !== undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
+      this.windowList.rememberLocator(located.nodes.map((node) => node.ref), expression);
       return located.nodes;
     });
   }
@@ -355,7 +365,7 @@ export class ElectronSurface {
     return where.window;
   }
 
-  private async act(operation: EngineCall, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>): Promise<void> {
+  private async act(operation: EngineCall, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>, native = false): Promise<void> {
     const { page } = window;
     let release: (() => void) | undefined;
     try {
@@ -369,6 +379,10 @@ export class ElectronSurface {
         }
         if (KEYBOARD_INPUT.has(label)) {
           await page.takeKeyboard(() => budget.check());
+          budget.check();
+        }
+        if (!native && FOCUSED_KEYBOARD_INPUT.has(label)) {
+          await this.app.refocusWebview(page, () => budget.check());
           budget.check();
         }
         await input(budget);
@@ -399,7 +413,9 @@ export class ElectronSurface {
     const { window, node } = this.windowList.bind(ref, operation.screenId);
     await this.act(operation, action.kind, window, async (budget) => {
       this.windowList.bind(ref, operation.screenId);
-      return await performOnNode(this.actions(operation), window, await this.devtools.backendNodeOf(window.page, node), action, budget);
+      const expression = this.windowList.locatorOf(ref);
+      const located = expression === undefined ? undefined : { ref, expression, locate: async (part: LocatorExpression) => (await locateIn(this.devtools, window, part, this.readContext())).nodes.map((each) => each.ref) };
+      return await performOnNode({ ...this.actions(operation), ...(located === undefined ? {} : { located }) }, window, await this.devtools.backendNodeOf(window.page, node), action, budget);
     });
   }
 
@@ -430,7 +446,7 @@ export class ElectronSurface {
       await driverCall(driver, budget, true, (call) => driver.press({ pid, windowId, combo, physical: false, ...call }));
       const pressed = parseKey(key)?.key;
       if (pressed !== undefined) window.page.keyboard.forget(pressed.kind === 'named' ? pressed.name : pressed.char);
-    });
+    }, true);
   }
 
   async menuItems(operation: EngineCall): Promise<readonly ElectronMenuItem[]> {

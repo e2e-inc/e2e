@@ -100,7 +100,7 @@ Read-only tools passed here replay like configured tools in
 ## Cached runs
 
 A step that calls a read-only tool (`mutates: false`) can replay from the
-[cache](/cache#limits-and-gaps) without calling the model.
+[cache](/reference/config#limits-and-gaps) without calling the model.
 
 On replay, e2e runs the tool again with the recorded input and compares the new
 output with the recorded one. If the output matches, replay continues,
@@ -304,7 +304,7 @@ and `alert`. Spread it to add your own tools beside it:
 tools: { ...mobileTools(iphone, pixel), seedCart },
 ```
 
-See [Agent tools](/mobile#agent-tools) for the setup. A tool of your own
+See [Agent tools](/reference/mobile#agent-tools) for the setup. A tool of your own
 that needs a raw driver session gets the running device's client from
 [`unstable_deviceSession`](/reference/mobile#unstable_devicesession).
 

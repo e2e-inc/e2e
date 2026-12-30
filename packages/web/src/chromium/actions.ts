@@ -5,7 +5,7 @@ import { BROWSER_TITLES } from '../browser-connection.ts';
 import { scrollTimeout } from '../scroll-to.ts';
 import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
-import { CLOSED_SHADOW_ROOTS_KEY, nextFrame, reportChecked, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, nextFrame, reportChecked, RETRY_ALIGNS, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
 import {
   CallBudget,
   EngineError,
@@ -23,7 +23,6 @@ import {
   type EngineTypeOptions,
   type KeyModifier,
   type LocatorAction,
-  type LocatorExpression,
   type NodeRef,
   type PointerAction,
   type ScrollDirection,
@@ -31,12 +30,11 @@ import {
   type ViewportPoint,
   withTimeout,
 } from '@e2e-dev/core/engine';
-import type { Session } from '@e2e-dev/dom/cdp';
-import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
+import { checkedInAxTree, type Session } from '@e2e-dev/dom/cdp';
+import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, toPage, waitFrames, waitFillable, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type LocatedCheck, type NodeTarget } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale, translateCdpError } from './errors.ts';
 import { locate } from './locate.ts';
-import { withOwnBuiltins } from './own-builtins.ts';
 import { newObjectGroup, WORLD_NAME, type CdpPage } from './page.ts';
 import { ROOT_NODE_ID, unchangedSinceLocate, type CdpRefRegistry, type RefHome } from './read.ts';
 
@@ -58,6 +56,8 @@ const TOUCH_REST_MS = 60;
 const MAX_DRAG_SHARE = 0.65;
 const FRAME_SHOWN_ACTIONS: ReadonlySet<LocatorAction['kind']> = new Set(['tap', 'doubleTap', 'secondaryTap', 'multiTap', 'longPress', 'hover', 'check', 'uncheck', 'dragTo']);
 
+const TAP_ACTIONS: ReadonlySet<LocatorAction['kind']> = new Set(['tap', 'doubleTap', 'secondaryTap', 'multiTap']);
+
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
 type SwipePath = { readonly from: ViewportPoint; readonly to: ViewportPoint };
@@ -73,6 +73,7 @@ interface Step extends NodeTarget {
   readonly remote: boolean;
   readonly touchscreen: boolean;
   readonly stageUpload: StageUpload | undefined;
+  readonly located?: LocatedCheck;
 }
 
 function gesture(budget: CallBudget): { readonly signal: AbortSignal; readonly check: () => void } {
@@ -125,6 +126,10 @@ async function matchOf(page: CdpPage, registry: CdpRefRegistry, home: RefHome, d
 async function verifyUnique(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<void> {
   const watch = home.unique?.watch;
   if (watch !== undefined && (await unchangedSinceLocate(page, home.frameId, watch))) return;
+  await confirmMatch(page, registry, home, deadline, signal);
+}
+
+async function confirmMatch(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<void> {
   const match = await currentMatch(page, registry, home, deadline, signal);
   if (match.frameId !== home.frameId || match.registryId !== home.registryId) throw stale('the located element changed before the action ran');
 }
@@ -140,6 +145,8 @@ export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: Node
     if (FRAME_SHOWN_ACTIONS.has(action.kind) && home.frameId !== page.mainFrame) {
       await waitFrameShown(step, () => verifyUnique(page, registry, home, budget.waits, budget.call.signal));
     }
+    const watch = home.frameId === page.mainFrame && TAP_ACTIONS.has(action.kind) ? home.unique?.watch : undefined;
+    if (watch !== undefined) return act({ ...step, located: { watch, confirm: () => confirmMatch(page, registry, home, budget.waits, budget.call.signal) } }, action);
     await verifyUnique(page, registry, home, budget.waits, budget.call.signal);
     return act(step, action);
   });
@@ -283,7 +290,7 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
   const clickCount = action.kind === 'doubleTap' ? 2 : taps;
   const { modifiers } = action;
   if (step.touchscreen && action.kind !== 'secondaryTap' && action.pointer !== 'mouse') return touchTapNode(step, clickCount, modifiers);
-  await clickNode(step, await actionableTarget(step, true, { followFrame: true }), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
+  await clickNode(step, await actionableTarget(step, true, { followFrame: true, located: step.located }), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
 }
 
 async function primaryTap(step: Step, skip?: () => Promise<boolean>): Promise<void> {
@@ -367,8 +374,7 @@ async function scrollIntoView(step: Step): Promise<void> {
 }
 
 async function fill(label: Step, value: string): Promise<void> {
-  await waitReady(label, 'checkEditable');
-  const step = await followLabel(label);
+  const step = await waitFillable(label);
   const { budget, page } = step;
   const inSubframe = step.frameId !== page.mainFrame;
   const first = !budget.sent;
@@ -389,8 +395,9 @@ async function fill(label: Step, value: string): Promise<void> {
     if (!committed.ok) throw notActionable(committed.reason);
     return;
   }
-  if (value === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
-  else await budget.send(() => page.keyboard.insertText(value));
+  const text = outcome.kind === 'insert' ? outcome.text : value;
+  if (text === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
+  else await budget.send(() => page.keyboard.insertText(text));
 }
 
 async function selectFocusedText(budget: CallBudget, page: CdpPage): Promise<void> {
@@ -482,8 +489,34 @@ async function watchChecked(control: Step): Promise<{ readonly reported: () => b
   return { reported: () => reported, stop };
 }
 
-async function toggleOf(control: Step, want: boolean, verb: string): Promise<{ readonly native: boolean } | undefined> {
+async function checkedInTree(control: Step): Promise<boolean | null> {
+  const frame = control.page.frame(control.frameId);
+  if (frame === undefined) throw stale('the frame the element is in went away');
+  const objectGroup = newObjectGroup();
+  try {
+    const objectId = await control.page.resolveRegistryId(control.frameId, control.registryId, objectGroup);
+    return await checkedInAxTree(frame.session, { objectId });
+  } finally {
+    control.page.releaseGroup(control.frameId, objectGroup);
+  }
+}
+
+async function readChecked(control: Step): Promise<boolean | null> {
+  const own = await op(control, 'readChecked');
+  if (typeof own === 'boolean') return own;
+  return (await checkedInTree(control)) ?? (own === 'unstated' ? false : null);
+}
+
+async function checkState(control: Step, want: boolean): Promise<Exclude<ReturnType<NodeOps['checkState']>, { readonly kind: 'unstated' }>> {
   const state = await op(control, 'checkState', want);
+  if (state.kind !== 'none' && state.kind !== 'unstated') return state;
+  const checked = (await checkedInTree(control)) ?? (state.kind === 'unstated' ? false : null);
+  if (checked === null) return { kind: 'none' };
+  return checked === want ? { kind: 'already' } : { kind: 'toggle', native: false };
+}
+
+async function toggleOf(control: Step, want: boolean, verb: string): Promise<{ readonly native: boolean } | undefined> {
+  const state = await checkState(control, want);
   if (state.kind === 'none') throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${verb}`);
   if (state.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
   return state.kind === 'already' ? undefined : state;
@@ -513,7 +546,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
     : unchanged(' before its tab closed');
   try {
     try {
-      await primaryTap(step, async () => (await op(control, 'checkState', want)).kind === 'already');
+      await primaryTap(step, async () => (await checkState(control, want)).kind === 'already');
     } catch (cause) {
       if (!tabClosed() || !budget.sent) throw cause;
       if (watch?.reported() === want) return;
@@ -529,7 +562,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
         const firstRead = first;
         first = false;
         try {
-          return (await op(current, 'readChecked')) === want;
+          return (await readChecked(current)) === want;
         } catch (cause) {
           await noticeTabClosed(current, cause);
           if (tabClosed()) {
@@ -557,31 +590,6 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
 async function noticeTabClosed({ page, frameId }: Step, cause: unknown): Promise<void> {
   if (frameId === page.mainFrame || page.isClosed() || !(isStaleProtocolError(cause) || isDisconnectedError(cause))) return;
   await page.session.send('Runtime.evaluate', { expression: '0', returnByValue: true }).catch(() => undefined);
-}
-
-function withoutIndexes(expression: LocatorExpression): LocatorExpression {
-  switch (expression.kind) {
-    case 'index':
-      return withoutIndexes(expression.source);
-    case 'query': {
-      const scope = expression.scope === undefined ? undefined : withoutIndexes(expression.scope);
-      return scope === undefined || scope === expression.scope ? expression : { ...expression, scope };
-    }
-    case 'filter': {
-      const source = withoutIndexes(expression.source);
-      return source === expression.source ? expression : { ...expression, source };
-    }
-    case 'custom': {
-      const source = expression.source === undefined ? undefined : withoutIndexes(expression.source);
-      const scope = expression.scope === undefined ? undefined : withoutIndexes(expression.scope);
-      return source === expression.source && scope === expression.scope ? expression : { ...expression, ...(source === undefined ? {} : { source }), ...(scope === undefined ? {} : { scope }) };
-    }
-    case 'union': {
-      const left = withoutIndexes(expression.left);
-      const right = withoutIndexes(expression.right);
-      return left === expression.left && right === expression.right ? expression : { ...expression, left, right };
-    }
-  }
 }
 
 const homeKey = ({ frameId, registryId }: Pick<RefHome, 'frameId' | 'registryId'>): string => `${frameId}\n${registryId}`;
@@ -766,6 +774,8 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
       step.call.signal,
     );
   }
+  await waitReady(step, 'checkFileInput');
+  if (target !== step) target = await followLabel(step);
   await withHandle(target, (objectId) => attach(step.budget, { page: target.page, frameId: target.frameId, objectId }, upload, true));
 }
 
@@ -823,36 +833,12 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
   if (frame === undefined) throw new EngineError('NODE_STALE', 'the frame the file input is in went away', { retryable: true });
   await budget.send(() => frame.session.send('Runtime.callFunctionOn', { objectId: input.objectId, functionDeclaration: 'function () {}', userGesture: true }));
   if (upload.directory) {
-    const armed = frame.session.send('Runtime.callFunctionOn', {
-      objectId: input.objectId,
-      functionDeclaration: withOwnBuiltins(`function () {
-        const events = ['input', 'change', 'cancel'];
-        this.__e2eDirDone = new Promise((resolve) => {
-          const onDone = () => { cleanup(); resolve(true); };
-          const cleanup = () => {
-            for (const type of events) this.removeEventListener(type, onDone, true);
-          };
-          for (const type of events) this.addEventListener(type, onDone, true);
-          this.__e2eDirCleanup = cleanup;
-        });
-      }`),
-      returnByValue: true,
-    });
-    await armed;
+    await op(input, 'watchUpload');
     try {
       await budget.send(() => frame.session.send('DOM.setFileInputFiles', { files: [...upload.paths], objectId: input.objectId }));
-      await budget.send(() => frame.session.send('Runtime.callFunctionOn', {
-        objectId: input.objectId,
-        functionDeclaration: 'function () { return this.__e2eDirDone; }',
-        awaitPromise: true,
-        returnByValue: true,
-      }));
+      await sendOp(budget, input, 'uploadSettled');
     } finally {
-      await frame.session.send('Runtime.callFunctionOn', {
-        objectId: input.objectId,
-        functionDeclaration: 'function () { this.__e2eDirCleanup?.(); delete this.__e2eDirCleanup; delete this.__e2eDirDone; }',
-        returnByValue: true,
-      }).catch(() => undefined);
+      await op(input, 'unwatchUpload').catch(() => undefined);
     }
     return;
   }
@@ -1078,11 +1064,16 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
     const inMainFrame = step.frameId === page.mainFrame;
     let at = target;
     for (;;) {
-      let missed = inMainFrame || page.mouse.isAt(at.point.x, at.point.y) ? undefined : await moveOnto(step, at);
-      missed ??= await missedUnderPointer(step, at, false, true);
-      if (missed === undefined) {
-        const settledBefore = page.mouse.pressInputsSettled;
-        const guarded = await guardPress(step);
+      let missed: string | undefined;
+      if (!inMainFrame) {
+        if (!page.mouse.isAt(at.point.x, at.point.y)) missed = await moveOnto(step, at);
+        missed ??= await missedUnderPointer(step, at, false, true);
+      }
+      const settledBefore = page.mouse.pressInputsSettled;
+      const guarded = missed ?? await guardPress(step, inMainFrame ? at.point : undefined);
+      if (typeof guarded === 'string') {
+        missed = guarded;
+      } else {
         const first = !budget.sent;
         const inputs = 2 * (options.clickCount ?? 1);
         let verdict: PressVerdict = { ok: true, blocked: 0 };
@@ -1111,21 +1102,31 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
   await page.keyboard.withModifiers(modifiers, gesture(budget), run, true);
 }
 
-async function guardPress(step: Step): Promise<() => Promise<PressVerdict>> {
+async function guardPress(step: Step, at: ViewportPoint | undefined): Promise<string | (() => Promise<PressVerdict>)> {
+  const { page, frameId, registryId } = step;
   const group = newObjectGroup();
-  const release = (): void => step.page.releaseGroup(step.frameId, group);
-  const objectId = await step.page.callNodeOpForObject(step.frameId, { registryId: step.registryId }, 'guardPress', group).catch((cause: unknown) => {
+  const release = (): void => page.releaseGroup(frameId, group);
+  const install = async (): Promise<string | { readonly objectId: string }> => {
+    if (at !== undefined) {
+      const guard = await page.guardPressable(frameId, registryId, at.x, at.y, group);
+      return 'missed' in guard ? `the element moved, was covered, or stopped taking the action as the pointer reached it: ${guard.missed}` : guard;
+    }
+    const objectId = await page.callNodeOpForObject(frameId, { registryId }, 'guardPress', group);
+    if (objectId === null) throw stale('the element left the document before the press');
+    return { objectId };
+  };
+  const guard = await install().catch((cause: unknown) => {
     release();
     throw cause;
   });
-  if (objectId === null) {
+  if (typeof guard === 'string') {
     release();
-    throw stale('the element left the document before the press');
+    return guard;
   }
-  const guarded = { page: step.page, frameId: step.frameId, objectId };
+  const guarded = { page, frameId, objectId: guard.objectId };
   return () => {
     const read = op(guarded, 'pressGuarded').catch((): PressVerdict => ({ ok: true, blocked: 0 })).finally(release);
-    return step.page.hasOpenDialog() ? Promise.resolve({ ok: true, blocked: 0 }) : read;
+    return page.hasOpenDialog() ? Promise.resolve({ ok: true, blocked: 0 }) : read;
   };
 }
 
@@ -1446,7 +1447,7 @@ async function touchTapNode(step: Step, count: number, modifiers: readonly KeyMo
   const group = newObjectGroup();
   let watch: TouchWatch | undefined;
   try {
-    const target = await actionableTarget(step, true);
+    const target = await actionableTarget(step, true, { located: step.located });
     if (skip !== undefined && (await skip())) return;
     await touchGesture(page, budget, modifiers, async (touch) => {
       await confirmUnderPointer(step, target);
@@ -1539,9 +1540,16 @@ async function touchDrag(
 async function touchDragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
   const { page, registry } = step;
   const otherHome = registry.lookup(action.target);
-  const from = await actionableTarget(step, false);
+  let from = await actionableTarget(step, false);
   let to = from.point;
   if (await dropTargetShown(step, otherHome)) {
+    const shown = await untilMatched(step, otherHome, (node) => op(node, 'probeActionable', false, false));
+    if (!shown.ok) {
+      await untilMatched(step, otherHome, (node) => op(node, 'scrollIntoView', 'nearest'));
+      await dropTarget(step, otherHome);
+      await op(step, 'scrollIntoView', 'nearest');
+      from = await actionableTarget(step, false);
+    }
     ({ found: { point: to } } = await dropTarget(step, otherHome, false));
     const again = await actionableTarget(step, false, { scroll: false });
     if (again.point.x !== from.point.x || again.point.y !== from.point.y) throw stale('the dragTo source moved while its target was waited on');

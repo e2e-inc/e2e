@@ -13,6 +13,8 @@ handles, navigation and upload limits, and credential scoping are boundaries.
 
 ## Reference
 
+<Fold>
+
 | Section | Covers |
 | --- | --- |
 | [Model input](#model-input) | What the model reads in each step |
@@ -159,6 +161,7 @@ the scheme, host, and port of `app.url`, plus the extras
 ### Site check
 
 Observations leave out child frames from other sites, and `data:` frames.
+A `blob:` frame belongs to the site of the page that made it.
 The browser engine compares hostnames without a public suffix list, so a
 shared hosting domain such as `vercel.app` counts as one site. On a target
 whose `app.url` is a file, which has no site, only frames the browser shows
@@ -261,7 +264,7 @@ agent's `system`, and an `e2e explore` goal.
 
 | Rule | Detail |
 | --- | --- |
-| Forms matched | The whole value: as written, JSON-escaped, or URL-encoded. The match is case-sensitive. |
+| Forms matched | The whole value: as written, JSON-escaped, or URL-encoded. A value with leading or trailing whitespace, such as a file's final newline, also matches without it if at least 6 characters remain. The match is case-sensitive. |
 | When | Text is redacted once, as it's captured, with the values known by then. A value a secret provider returns later isn't masked in text already recorded. |
 | Observed screen | Every string (names, text, values, test ids, attributes, selectors, frame paths) is redacted once, before the model, an executor's tree, a replay cache descriptor, or a replay check reads it. |
 | Titles | Redacted when the runner collects the test file. The test id, `--grep`, reporters, and artifact and failure-page file names see `<secret:name>`. Two titles that differ only in a secret value are a duplicate title path. |
@@ -282,7 +285,7 @@ earlier replies, and the config's `system` text.
 
 | Source | Name in the marker |
 | --- | --- |
-| The key variable of each [model provider](/models), such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, and `OPENROUTER_API_KEY`, plus `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, `VERCEL_OIDC_TOKEN`, and `WINDSURF_API_KEY`, in the environment of the run or of an `acp()` agent | The variable |
+| The key variable of each [model provider](/models), such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, and `OPENROUTER_API_KEY`, plus `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `E2E_API_KEY`, `GEMINI_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, `VERCEL_OIDC_TOKEN`, and `WINDSURF_API_KEY`, in the environment of the run or of an `acp()` agent | The variable |
 | A [subscription login](/subscriptions) the run sends | `<provider>.access-token`, `<provider>.refresh-token` |
 | The login `codex()` finds in `auth.json` under the agent's `CODEX_HOME`, or `.codex` in its home | `codex.api-key`, `codex.id-token`, `codex.access-token`, `codex.refresh-token` |
 | The API key in an explicit `DEFAULT_AUTH_REQUEST` that `codex()` sends to its adapter | `codex.api-key` |
@@ -532,3 +535,5 @@ a test drive a copy of a macOS app that you started.
 | Launch arguments | A running copy cannot be given the target's `launchArguments`, so launching it fails with `INVALID_STATE` rather than drive a copy set up otherwise. |
 | Model input | The same as for a launched app: the redacted tree, and screenshots. What the copy shows, such as your messages and documents, reaches your model provider. |
 | Secret fills | Authorized as in any session. See [secret fills](#secret-fills). |
+
+</Fold>

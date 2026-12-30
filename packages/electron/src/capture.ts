@@ -38,10 +38,11 @@ async function captureViewport(window: AppWindow, scale: 'css' | 'device'): Prom
   let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
   let logicalWidth: number | undefined;
   if (scale === 'css') {
-    const [{ cssVisualViewport: scrolled }, { width, height }, ratio] = await Promise.all([page.session.send('Page.getLayoutMetrics'), page.evaluate(viewportSize), page.evaluate(pixelRatio)]);
+    const [{ cssVisualViewport: scrolled, cssLayoutViewport: layout, cssContentSize: content }, { width, height }, ratio] = await Promise.all([page.session.send('Page.getLayoutMetrics'), page.evaluate(viewportSize), page.evaluate(pixelRatio)]);
     logicalWidth = width;
     const zoom = scrolled.zoom ?? 1;
-    if (ratio !== 1) clip = { x: scrolled.pageX * zoom, y: scrolled.pageY * zoom, width: width * zoom, height: height * zoom, scale: 1 / ratio };
+    const x = layout.pageX - scrolled.pageX >= 1 ? scrolled.pageX + content.width - scrolled.clientWidth : scrolled.pageX;
+    if (ratio !== 1) clip = { x: x * zoom, y: scrolled.pageY * zoom, width: width * zoom, height: height * zoom, scale: 1 / ratio };
   }
   const { data } = await page.captured(() => page.session.send('Page.captureScreenshot', { format: 'png', ...(clip === undefined ? {} : { clip }) }));
   return { image: Buffer.from(data, 'base64'), ...(logicalWidth === undefined ? {} : { logicalWidth }) };
@@ -49,7 +50,7 @@ async function captureViewport(window: AppWindow, scale: 'css' | 'device'): Prom
 
 async function capturePage(window: AppWindow, scale: 'css' | 'device', region: EngineScreenshotOptions): Promise<Shot> {
   const { page } = window;
-  const [{ cssContentSize: content, cssVisualViewport: scrolled }, ratio] = await Promise.all([page.session.send('Page.getLayoutMetrics'), page.evaluate(pixelRatio)]);
+  const [{ cssContentSize: content, cssVisualViewport: visual, cssLayoutViewport: layout }, ratio] = await Promise.all([page.session.send('Page.getLayoutMetrics'), page.evaluate(pixelRatio)]);
   const whole = { x: 0, y: 0, width: Math.ceil(content.width), height: Math.ceil(content.height) };
   let kept = whole;
   if (region.clip !== undefined) {
@@ -65,11 +66,12 @@ async function capturePage(window: AppWindow, scale: 'css' | 'device', region: E
       `a ${Math.ceil(output.width)}x${Math.ceil(output.height)} capture is past the ${MAX_CAPTURE_PIXELS} pixels on a side Electron paints in one screenshot; capture a clip of the page`,
     );
   }
-  const zoom = scrolled.zoom ?? 1;
+  const zoom = visual.zoom ?? 1;
+  const extent = content.width - visual.clientWidth;
   const clip = { x: kept.x * zoom, y: kept.y * zoom, width: kept.width * zoom, height: kept.height * zoom, scale: scale === 'css' ? 1 / ratio : 1 };
   try {
     const { data } = await page.captured(() => page.session.send('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true }));
-    return { image: Buffer.from(data, 'base64'), logicalWidth: kept.width, scroll: { x: scrolled.pageX, y: scrolled.pageY } };
+    return { image: Buffer.from(data, 'base64'), logicalWidth: kept.width, scroll: { x: layout.pageX - visual.pageX >= 1 ? visual.pageX + extent : visual.pageX, y: visual.pageY } };
   } finally {
     if (page.emulatesTouch && !page.isClosed()) {
       await emulateTouch(page.session).catch((cause: unknown) => {

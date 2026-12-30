@@ -661,7 +661,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const casedText = (data: string, transform: string, parent: Element, before: string): string => {
     if (transform !== 'uppercase' && transform !== 'lowercase' && transform !== 'capitalize') return data;
     let lang: string | undefined;
-    for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = at.getAttribute('lang') ?? undefined;
+    for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = getAttr(at, 'lang') ?? undefined;
     const upper = (text: string): string => {
       try {
         return text.toLocaleUpperCase(lang);
@@ -1406,7 +1406,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }),
       );
     }
-    if (contributions.join(' ') === '') return null;
+    if (contributions.join(' ').trim() === '') return null;
     return contributions.map((text) => text.replace(/\s+/g, ' ').trim()).filter((name) => name !== '');
   };
 
@@ -2392,6 +2392,35 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return false;
   };
 
+  const ownedTargetsOf = (owner: Element): Element[] => {
+    const owned: Element[] = [];
+    for (const id of (getAttr(owner, 'aria-owns') ?? '').trim().split(/\s+/)) {
+      const target = id === '' ? null : referencedElementOf(owner, id);
+      if (target !== null && owned.indexOf(target) === -1 && !isInFlatTree(element, target)) owned.push(target);
+    }
+    return owned;
+  };
+
+  const isDrawnByLabelOrOwned = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
+    isDrawnByLabel(el, style) || (style?.visibility === 'visible' && ownedTargetsOf(el).some((target) => !isHidden(target)));
+
+  const isInsideButtonOrLink = (el: Element): boolean => {
+    for (let at = flatParentOf(el); at !== null; at = flatParentOf(at)) {
+      const role = implicitRole(at);
+      if ((role === 'button' || role === 'link') && (!isHidden(at) || isDrawnByLabelOrOwned(at, styleOf(at)))) return true;
+    }
+    return false;
+  };
+
+  const hasGeneratedContent = (el: Element): boolean => {
+    const view = ownerDocOf(el).defaultView;
+    if (view === null || isInsideButtonOrLink(el)) return false;
+    return (['::before', '::after'] as const).some((pseudo) => {
+      const style = view.getComputedStyle(el, pseudo);
+      return style.display !== 'none' && style.visibility === 'visible' && style.opacity !== '0' && !/^(none|normal|"\s*")$/.test(style.content);
+    });
+  };
+
   const isVisibleEmptyBox = memoized((el: Element): boolean => {
     const style = styleOf(el);
     if (style === undefined) return false;
@@ -2401,7 +2430,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (directTextOf(el) !== '') return false;
     const rect = rectOf(el);
     if (rect.width < MIN_BOX_SIDE || rect.height < MIN_BOX_SIDE) return false;
-    return hasPaint(style);
+    return hasPaint(style) || hasGeneratedContent(el);
   });
 
   const originAndPath = (value: string, base: string): string => {
@@ -2500,11 +2529,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return isA(root, ShadowRoot) ? root.host : null;
   };
 
-  const ariaDisabledInChain = memoizedUp((el) => parentOrHostOf(el), (el: Element): boolean => {
+  const ariaDisabledInChain = memoizedUp((el) => flatParentOf(el), (el: Element): boolean => {
     const attribute = (getAttr(el, 'aria-disabled') ?? '').toLowerCase();
     if (attribute === 'true') return true;
     if (attribute === 'false') return false;
-    const parent = parentOrHostOf(el);
+    const parent = flatParentOf(el);
     return parent === null ? false : ariaDisabledInChain(parent);
   });
 
@@ -2802,6 +2831,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const markFrame = (node: RawObservedNode, el: Element, style: CSSStyleDeclaration | undefined): void => {
     node.frameSelector = frameSelectorOf(el);
     node.frameInset = frameInsetOf(el, style);
+    if (options.mode.kind === 'all' && (style?.visibility !== 'visible' || (rawCheckVisibility === undefined ? isHidden(el) : !rawCheckVisibility.call(el)))) node.frameHidden = true;
     if (registry === undefined) return;
     node.frame = frames.length;
     frames.push((el as HTMLIFrameElement).contentWindow);
@@ -3082,15 +3112,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const walked = new Set<Element>();
   const emittedOptions = new Set<Element>();
-  const ownedTargetsOf = (owner: Element): Element[] => {
-    const owned: Element[] = [];
-    for (const id of (getAttr(owner, 'aria-owns') ?? '').trim().split(/\s+/)) {
-      const target = id === '' ? null : referencedElementOf(owner, id);
-      if (target !== null && owned.indexOf(target) === -1 && !isInFlatTree(element, target)) owned.push(target);
-    }
-    return owned;
-  };
-
   const isDroppedAbove = (target: Element): boolean => {
     for (let at = flatParentOf(target); at !== null && at !== element; at = flatParentOf(at)) {
       const style = styleOf(at);
@@ -3131,10 +3152,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
 
     let nextParent = parent;
-    const drawnByLabel = hidden && isDrawnByLabel(el, style);
     const owned = ownedTargetsOf(el);
-    const drawnByOwned = hidden && !drawnByLabel && style?.visibility === 'visible' && owned.some((target) => !isHidden(target));
-    const isVisible = !hidden || drawnByLabel || drawnByOwned;
+    const drawnAnyway = hidden && isDrawnByLabelOrOwned(el, style);
+    const isVisible = !hidden || drawnAnyway;
     if (place !== 'ancestor' && isVisible) {
       if (isInteresting(el) || isVisibleEmptyBox(el)) {
         if (nodes.length >= maxNodes) {
@@ -3143,7 +3163,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }
         nextParent = include(el, parent, style);
         if (tag === 'option') emittedOptions.add(el);
-        if (drawnByLabel || drawnByOwned) nodes[nextParent]!.states.hidden = false;
+        if (drawnAnyway) nodes[nextParent]!.states.hidden = false;
       }
     }
     if (tag === 'select') {
