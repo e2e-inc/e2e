@@ -99,13 +99,14 @@ export function plainData(value: unknown, refuse: (reason: string) => never = (r
     const tag = Object.prototype.toString.call(item);
     const keyed = /^\[object (Storage|DOMStringMap)\]$/.test(tag);
     const lossy = (Object.keys(item).length === 0 && !keyed) || /^\[object (Error|Map|Set)\]$/.test(tag);
-    if (instance && lossy) {
+    const reject = (): undefined => {
       if (at === undefined) return undefined;
       const maker: unknown = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
       const name = typeof maker === 'function' && maker.name !== '' ? maker.name : 'class instance';
       const kind = `${/^[AEIOU]/.test(name) ? 'an' : 'a'} ${name}`;
-      refuse(`${at === '' ? `is ${kind}` : `holds ${kind} at ${at}`}, which is not plain JSON. Return plain data: copy the fields you need into a plain object, or return nothing if you do not need the result`);
-    }
+      return refuse(`${at === '' ? `is ${kind}` : `holds ${kind} at ${at}`}, which is not plain JSON. Return plain data: copy the fields you need into a plain object, or return nothing if you do not need the result`);
+    };
+    if (instance && lossy) return reject();
     const inner = instance ? undefined : at;
     holders.add(item);
     try {
@@ -121,6 +122,7 @@ export function plainData(value: unknown, refuse: (reason: string) => never = (r
         const entry = plain(read, depth + 1, inner === undefined ? undefined : `${inner}.${key}`);
         if (entry !== undefined) Object.defineProperty(out, key, { value: entry, enumerable: true, writable: true, configurable: true });
       }
+      if (instance && !keyed && Object.keys(out).length === 0) return reject();
       return out;
     } finally {
       holders.delete(item);

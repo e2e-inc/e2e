@@ -93,6 +93,9 @@ describe('plainData', () => {
       handlers = new Map([['x', 1]]);
       list = [new Set([1])];
     })())).toEqual({ delay: 50, list: [null] });
+    expect(() => plainData({ form: new (class Form {
+      field = new Map([['a', 1]]);
+    })() })).toThrow('holds a Form at .form');
     expect(plainData([Object.create(null) as object, { nested: Object.assign(Object.create(null) as object, { x: 1 }) }])).toEqual([{}, { nested: { x: 1 } }]);
   });
 });

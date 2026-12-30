@@ -13,6 +13,7 @@ describe('app.evaluate', () => {
     expect(typeof await context.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0])).toBe('object');
     expect(typeof await context.app.evaluate(({ ipcMain }) => ipcMain.on('e2e-probe', () => undefined))).toBe('object');
     expect(await context.screen.evaluate(() => document.body.dataset)).toEqual({});
+    await expect(context.screen.evaluate(() => document.querySelectorAll('title'))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('screen.evaluate: the result is a NodeList') });
     await expect(context.app.evaluate(() => new Map([['a', 1]]))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('app.evaluate: the result is a Map, which is not plain JSON') });
 
     const cyclic: Record<string, unknown> = {};
