@@ -8,7 +8,7 @@ import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 import { classifyError, codedMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
 import type { Shard, TagMode } from '../collect/select.ts';
 import type { ListedPair, RunOptions, RunOutcome } from '../run/runner.ts';
-import { claimRunnerOutput } from './run-output.ts';
+import { claimRunnerOutput, releaseSignals } from './run-output.ts';
 import { writeTerminal } from '../run/process-output.ts';
 import { STEP_BOUNDS, TIMEOUT_BOUNDS } from '../explore/bounds.ts';
 import { BUILTIN_REPORTERS, isBuiltinReporter } from '../report/builtin-id.ts';
@@ -271,7 +271,7 @@ async function runToOutcome(
   } catch (cause) {
     reportFailure(telemetry, cause);
   } finally {
-    release();
+    await releaseSignals(signals.interruptSignal, release);
   }
 }
 
@@ -323,7 +323,7 @@ async function watchToOutcome(
   } catch (cause) {
     reportFailure(telemetry, cause);
   } finally {
-    release();
+    await releaseSignals(signals.interruptSignal, release);
   }
 }
 
@@ -995,7 +995,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
         const exitCode = report.ok ? 0 : 2;
         process.exitCode = signals.interruptSignal.aborted ? 130 : exitCode;
       } finally {
-        disarm();
+        await releaseSignals(signals.interruptSignal, disarm);
       }
     });
 

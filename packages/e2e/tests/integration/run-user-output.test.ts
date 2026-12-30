@@ -308,7 +308,7 @@ describe('a worker that finished its work', () => {
     cleanedUp = true;
     console.error('worker cleaned up');
   }));
-  process.once('exit', () => console.error(\`worker exit, cleaned up: \${cleanedUp}\`));
+  process.once('exit', () => process.stderr.write(\`worker exit, cleaned up: \${cleanedUp}\`));
   ${hook}
 }
 `);

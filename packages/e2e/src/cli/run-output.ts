@@ -19,6 +19,11 @@ async function drainRunnerOutput(): Promise<void> {
   await Promise.all([process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => void stream.write('', () => resolve()))));
 }
 
+export async function releaseSignals(interrupt: AbortSignal, release: () => void): Promise<void> {
+  if (interrupt.aborted) await drainRunnerOutput();
+  release();
+}
+
 export async function exitIfStopped(exit: () => void = () => process.exit()): Promise<void> {
   if (process.exitCode !== 130 && !leftWorkBehind()) return;
   if (process.exitCode === 130) killManagedProcessGroups();

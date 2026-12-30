@@ -82,13 +82,14 @@ function failAfterFlush(): void {
 
 let draining = false;
 
-function exitWhenDrained(releaseSignals: () => void): void {
+function exitWhenDrained(flushOutput: () => void, releaseSignals: () => void): void {
   const exit = (): void => process.exit(0);
   const flushTimer = setTimeout(exit, FLUSH_GRACE_MS).unref();
   void flushOutbox().then(() => {
     clearTimeout(flushTimer);
     draining = true;
     process.exitCode = 0;
+    process.once('exit', flushOutput);
     process.channel?.unref();
     setTimeout(exit, DRAIN_GRACE_MS).unref();
     releaseSignals();
@@ -295,7 +296,7 @@ export function startWorkerProcess(bufferedMessages: readonly ChildProcessInboun
           emit,
           emitCleanupError: (outbound) => Promise.race([send(outbound), disconnected]),
           fatal,
-          finished: () => exitWhenDrained(releaseSignals),
+          finished: () => exitWhenDrained(flushOutput, releaseSignals),
         },
         async () => {
           if (message.bootstrap.aiTrace) {
