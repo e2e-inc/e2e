@@ -94,12 +94,14 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   const { pixels } = observation;
   if (pixels === undefined) return { missing: 'the engine returned no screenshot' };
   const masks = await maskBoxes(context, request, reads);
-  const moved = movedSince(state, request, { target: cut.keep?.box, masks });
-  const masked = masks.flat();
+  const done = (image: CapturedImage, painted: readonly (readonly ImageBox[])[]): Capture => {
+    const moved = movedSince(state, request, { target: cut.keep?.box, masks: painted });
+    return moved === undefined ? { image } : { image, moved };
+  };
   const pixelScale = pixels.scale > 0 ? pixels.scale : 1;
   const native = request.scale === 'device' || pixelScale === 1;
   if (native && cut.keep === undefined && request.masks.length === 0 && request.maskRegions.length === 0) {
-    return captured(rawPngImage(pixels.data), moved);
+    return done(rawPngImage(pixels.data), []);
   }
   const boxScale = request.scale === 'device' ? pixelScale : 1;
   const scroll = pixels.scroll ?? { x: 0, y: 0 };
@@ -130,22 +132,19 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
       corner = kept;
     }
   }
-  if (masked.length === 0 && request.maskRegions.length === 0) return captured(decodedImage(image), moved);
-  const boxes: ImageBox[] = masked.map((rect) => {
+  const painted = masks.map((rects) => rects.flatMap((rect) => {
     const [left, right] = paintedSpan(rect.x + scroll.x, rect.width, boxScale, engine.session.domClasses);
     const [top, bottom] = paintedSpan(rect.y + scroll.y, rect.height, boxScale, engine.session.domClasses);
-    return { x: left - corner.x, y: top - corner.y, width: right - left, height: bottom - top };
-  });
+    return clipBox(image, { x: left - corner.x, y: top - corner.y, width: right - left, height: bottom - top }) ?? [];
+  }));
+  const boxes = painted.flat();
+  if (boxes.length === 0 && request.maskRegions.length === 0) return done(decodedImage(image), painted);
   const regionsScroll = cut.keep?.scrolls === true;
   for (const region of request.maskRegions) {
     const pixelBox = clipBox(whole, scaleBox(scrolledBox(region, regionsScroll, scroll), boxScale));
     if (pixelBox !== undefined) boxes.push({ ...pixelBox, x: pixelBox.x - corner.x, y: pixelBox.y - corner.y });
   }
-  return captured(decodedImage(paintBoxes(image, boxes, request.maskColor)), moved);
-}
-
-function captured(image: CapturedImage, moved: string | undefined): Capture {
-  return moved === undefined ? { image } : { image, moved };
+  return done(decodedImage(paintBoxes(image, boxes, request.maskColor)), painted);
 }
 
 function movedSince(state: CaptureState, request: CaptureRequest, current: Boxes): string | undefined {
