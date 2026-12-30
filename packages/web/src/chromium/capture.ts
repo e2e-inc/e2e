@@ -1,5 +1,6 @@
 import { CallBudget, EngineError, raceAbort, TestError, withTimeout, type EngineCall, type EngineScreenshotOptions, type ObservationPixels, type ScreenshotScale } from '@e2e-dev/core/engine';
 import { placeMasks, removeMasks } from '@e2e-dev/dom';
+import type { Protocol } from 'devtools-protocol';
 import { stale, translateCdpError } from './errors.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import type { CdpPage } from './page.ts';
@@ -155,20 +156,23 @@ function overlap(
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
+function leftOverflow({ cssVisualViewport: visual, cssLayoutViewport: layout, cssContentSize: content }: Protocol.Page.GetLayoutMetricsResponse): number {
+  return layout.pageX - visual.pageX >= 1 ? content.width - visual.clientWidth : 0;
+}
+
 async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', viewport: Viewport, signal: AbortSignal): Promise<Shot> {
   const { session } = page;
   const ratio = viewport.ratio > 0 ? viewport.ratio : 1;
   if (!region.fullPage) {
-    const clip = scale === 'css' && ratio !== 1 ? { x: viewport.x, y: viewport.y, width: viewport.width, height: viewport.height, scale: 1 / ratio } : undefined;
+    const clip = scale === 'css' && ratio !== 1 ? { x: viewport.x + leftOverflow(await session.send('Page.getLayoutMetrics')), y: viewport.y, width: viewport.width, height: viewport.height, scale: 1 / ratio } : undefined;
     const { data } = await session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, ...(clip === undefined ? {} : { clip }) });
     return { image: Buffer.from(data, 'base64'), logicalWidth: viewport.width, ratio };
   }
   const metrics = await session.send('Page.getLayoutMetrics');
   if (signal.aborted) throw new EngineError('OPERATION_TIMEOUT', 'the screenshot ended before capture started', { retryable: false });
   const zoom = metrics.cssVisualViewport.zoom ?? 1;
-  const { cssVisualViewport: visual, cssLayoutViewport: layout, cssContentSize: content } = metrics;
-  const extent = content.width - visual.clientWidth;
-  const scrolled = { x: layout.pageX - visual.pageX >= 1 ? visual.pageX + extent : visual.pageX, y: visual.pageY };
+  const { cssVisualViewport: visual, cssContentSize: content } = metrics;
+  const scrolled = { x: visual.pageX + leftOverflow(metrics), y: visual.pageY };
   const whole = { x: 0, y: 0, width: Math.ceil(content.width), height: Math.ceil(content.height) };
   let kept = whole;
   if (region.clip !== undefined) {
