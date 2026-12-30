@@ -69,6 +69,15 @@ describe('swipe()', () => {
     await expect.poll(() => context.screen.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(50);
   });
 
+  it('scrolls the window by its own share past a reversed list under the centre that already sits at its end', async () => {
+    await using context = await launchApp(oneWindow('<body style="margin:0"><div style="height:250px"></div><div style="height:100px;overflow:auto;display:flex;flex-direction:column-reverse"><div style="flex:none;height:2000px"></div></div><div style="height:5000px"></div></body>'));
+    await context.app.open();
+
+    await context.screen.swipe({ direction: 'down', distance: 0.5 });
+
+    await expect.poll(() => context.screen.evaluate(() => Math.round((scrollY / innerHeight) * 10) / 10)).toBe(0.5);
+  });
+
   it('scrolls the swiped list itself when a nested pane covers its centre', async () => {
     const page = `<body style="margin:0"><div id="feed" role="region" aria-label="Feed" style="width:320px;height:400px;overflow:auto">
       <div style="height:80px">first post</div>
