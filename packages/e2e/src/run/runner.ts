@@ -65,7 +65,7 @@ import { nextRerunDir, pruneArtifacts } from './result-paths.ts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
 import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, rerunPairKey, retainCollectedHistory, type RerunCollection } from './last-run.ts';
 import { loadTimings, writeTimings } from './timings.ts';
-import { childProcessSpawner } from './worker/handle.ts';
+import { childProcessSpawner, StandbyWorker } from './worker/handle.ts';
 import { copyServiceValues, NO_SERVICES, servicesToStart, startServices, targetServiceViews, type RunServices } from './services.ts';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '../types/project.ts';
@@ -850,6 +850,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   });
 
   let unlockOutput = (): void => undefined;
+  let standby: StandbyWorker | undefined;
   const executeRun = async (): Promise<void> => {
     const interrupted = interruptController.signal;
     if (interrupted.aborted) return;
@@ -869,6 +870,9 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       recordFailure(selected.error, 'collection');
       return;
     }
+
+    const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
+    if (workerConfigPath !== undefined) standby = StandbyWorker.start(config.projectRoot, env);
 
     const setupStep = async <T>(step: SetupStep, work: () => Promise<T>, outcomeOf: (result: T) => SetupOutcome | undefined = () => undefined): Promise<T> => {
       emit({ type: 'setup', step, state: 'started' });
@@ -959,7 +963,6 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     for (const message of recordingNotices(selection.perTarget, { explore: options.tests?.explore !== undefined })) notice({ source: { kind: 'run' }, level: 'warning', message });
     for (const message of emptyTargetNotices(selection)) notice({ source: { kind: 'run' }, level: 'warning', message });
 
-    const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
     const inProcess = workerConfigPath === undefined;
     const runWorkers = inProcess ? 1 : config.workers;
     let plans = buildWorkPlans(selection, collection, config.projectRoot, runWorkers, options.tests?.file);
@@ -1121,6 +1124,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             debug: debug.enabled,
             aiTrace: aiTrace !== undefined,
             env,
+            standby,
           });
 
     const hold = options.hold;
@@ -1229,6 +1233,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       await executeRun();
     } catch (cause) {
       recordFailure(cause);
+    } finally {
+      await standby?.discard();
     }
     for (const result of pendingNonRun) recordResult(result);
     for (const teardown of [

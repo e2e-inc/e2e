@@ -59,12 +59,47 @@ function inFrame<T>(page: CdpPage, frameId: string, source: string, timeoutMs: n
   return withTimeout(page.evaluateEngineWorld<T>(frameId, withOwnBuiltins(source)), Math.max(1, timeoutMs), busy);
 }
 
+const FONTS_SETTLED = `(async () => {
+  const fonts = document.fonts;
+  const loading = () => {
+    document.documentElement?.getBoundingClientRect();
+    return [...fonts].filter((face) => face.status === 'loading');
+  };
+  const loaded = async () => {
+    for (let faces = loading(); faces.length > 0; faces = loading()) {
+      await Promise.all(faces.map((face) => face.loaded.catch(() => undefined)));
+    }
+  };
+  await Promise.race([fonts.ready, loaded()]);
+})()`;
+
+const FONTS_LOADING = `(() => {
+  document.documentElement?.getBoundingClientRect();
+  return [...document.fonts].some((face) => face.status === 'loading');
+})()`;
+
 function fontsTimedOut(): EngineError {
   return new EngineError('OPERATION_TIMEOUT', "the screenshot timed out waiting for the page's web fonts to load", { retryable: false });
 }
 
+function childFrames(page: CdpPage): string[] {
+  return page.frames()
+    .filter((frame) => frame.frameId !== page.mainFrame && frame.mainWorldId !== undefined && !page.sessionCrashed(frame.session) && !page.setupFailed(frame.frameId))
+    .map((frame) => frame.frameId);
+}
+
+async function frameFontsLoaded(page: CdpPage, frameId: string, probeMs: number, waitMs: number): Promise<void> {
+  if (!await inFrame<boolean>(page, frameId, FONTS_LOADING, probeMs).catch(() => false)) return;
+  await page.nonStallingEvaluate(frameId, `Promise.race([${FONTS_SETTLED}, new Promise((resolve) => setTimeout(resolve, ${Math.ceil(waitMs)}))]).then(() => undefined)`);
+}
+
 async function settleFonts(page: CdpPage, budget: CallBudget, wholeTimeout: boolean): Promise<void> {
-  const ready = page.nonStallingEvaluate('document.fonts.ready.then(() => undefined)').catch(() => undefined);
+  const probeMs = Math.min(FRAME_TIMEOUT_MS, budget.deadline.remaining() / 2);
+  const childMs = Math.max(1, Math.min(FONTS_TIMEOUT_MS, budget.deadline.remaining() / 2));
+  const ready = Promise.all([
+    page.nonStallingEvaluate(page.mainFrame, FONTS_SETTLED).catch(() => undefined),
+    ...childFrames(page).map((frameId) => withTimeout(frameFontsLoaded(page, frameId, probeMs, childMs), childMs, busy).catch(() => undefined)),
+  ]);
   if (wholeTimeout) {
     await withTimeout(raceAbort(ready, budget.call.signal, 'screenshot fonts'), Math.max(1, budget.waits.remaining()), fontsTimedOut);
     return;
@@ -81,9 +116,7 @@ async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'devic
   budget.check();
   if (page.generation !== generation) throw stale('the page loaded another document while the screenshot waited for its fonts');
   const { signal } = budget.call;
-  const children = page.frames()
-    .filter((frame) => frame.frameId !== page.mainFrame && frame.mainWorldId !== undefined && !page.sessionCrashed(frame.session) && !page.setupFailed(frame.frameId))
-    .map((frame) => frame.frameId);
+  const children = childFrames(page);
   const childMs = Math.min(FRAME_TIMEOUT_MS, budget.deadline.remaining() / 2);
   const main = inFrame<Viewport>(page, page.mainFrame, HOLD_STILL, budget.deadline.remaining());
   const held = Promise.all(children.map((frameId) => inFrame(page, frameId, HOLD_STILL, childMs).then(() => true, () => false)));
@@ -133,8 +166,9 @@ async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', 
   const metrics = await session.send('Page.getLayoutMetrics');
   if (signal.aborted) throw new EngineError('OPERATION_TIMEOUT', 'the screenshot ended before capture started', { retryable: false });
   const zoom = metrics.cssVisualViewport.zoom ?? 1;
-  const scrolled = { x: metrics.cssVisualViewport.pageX, y: metrics.cssVisualViewport.pageY };
-  const content = metrics.cssContentSize;
+  const { cssVisualViewport: visual, cssLayoutViewport: layout, cssContentSize: content } = metrics;
+  const extent = content.width - visual.clientWidth;
+  const scrolled = { x: layout.pageX - visual.pageX >= 1 ? visual.pageX + extent : visual.pageX, y: visual.pageY };
   const whole = { x: 0, y: 0, width: Math.ceil(content.width), height: Math.ceil(content.height) };
   let kept = whole;
   if (region.clip !== undefined) {

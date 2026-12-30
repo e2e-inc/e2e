@@ -1,10 +1,11 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode, VideoFile, VideoSegment } from '@e2e-dev/core/engine';
+import { Ffmpeg } from '@e2e-dev/dom';
 import { web, type WebEngine } from '../../src/index.ts';
 import { selectorNode } from '../helpers/locators.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -16,6 +17,13 @@ function videoFiles(segments: readonly VideoSegment[]): VideoFile[] {
     if (!('data' in segment)) throw new Error(`expected a video file, got a link to ${segment.url}`);
     return segment;
   });
+}
+
+async function frameTimes(file: string): Promise<number[]> {
+  const ffmpeg = await new Ffmpeg((message) => new Error(message)).ensure(process.env, AbortSignal.timeout(30_000));
+  const packets = execFileSync(ffmpeg, ['-v', 'error', '-i', file, '-c', 'copy', '-f', 'framecrc', '-'], { encoding: 'utf8' });
+  expect(packets).toContain('#tb 0: 1/1000');
+  return packets.split('\n').filter((line) => /^\d/.test(line)).map((line) => Number(line.split(',')[2]));
 }
 
 const cleanup = () => ({ signal: AbortSignal.timeout(30_000) });
@@ -142,6 +150,76 @@ describe('web engine lifecycle', () => {
         expect(chromiumOf(second.handle).cookieJar().root).toBe(browser);
       } finally {
         await second.close();
+      }
+    } finally {
+      await worker.dispose(cleanup());
+    }
+  });
+
+  it('opens the next handle on a tab prepared behind the running one, isolated and in the foreground', async () => {
+    const worker = await startOn(web({ app: { url: app.url } }));
+    const presence = () => [document.visibilityState, document.hasFocus(), localStorage.getItem('token')];
+    try {
+      await (await openHandle(worker)).close();
+      const running = await openHandle(worker);
+      const { root, browserContextId } = chromiumOf(running.handle).cookieJar();
+      await chromiumOf(running.handle).addInitScript(`for (const name of ['blur', 'visibilitychange']) addEventListener(name, () => localStorage.setItem('token', name), true)`);
+      const others = async () => (await root.send('Target.getBrowserContexts')).browserContextIds.filter((id) => id !== browserContextId);
+      await running.handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
+      const page = await testPage(running.handle);
+      const tabs = async () => (await root.send('Target.getTargets')).targetInfos.filter(({ type }) => type === 'page').map((tab) => tab.browserContextId);
+      const [prepared] = await vi.waitFor(async () => {
+        const ids = await others();
+        expect(ids).toHaveLength(1);
+        expect(await tabs()).toContain(ids[0]);
+        return ids;
+      });
+      expect(await page.evaluate(presence)).toEqual(['visible', true, 'kept']);
+      await running.close();
+
+      const next = await openHandle(worker, { overrides: { viewport: { width: 500, height: 400 } } });
+      try {
+        const surface = chromiumOf(next.handle);
+        expect(surface.cookieJar().browserContextId).toBe(prepared);
+        await surface.addInitScript('window.early = (window.early ?? 0) + 1');
+        await next.handle.navigate({ url: `${app.url}/state` }, operation());
+        const claimed = await testPage(next.handle);
+        expect(await claimed.evaluate(presence)).toEqual(['visible', true, null]);
+        expect(await claimed.evaluate('[window.early, innerWidth, innerHeight]')).toEqual([1, 500, 400]);
+        expect(surface.openTabs()).toHaveLength(1);
+      } finally {
+        await next.close();
+      }
+    } finally {
+      await worker.dispose(cleanup());
+    }
+  });
+
+  it.each(['before', 'after'] as const)('opens a new tab when the prepared one crashed %s the next handle took it', async (crash) => {
+    const engine = web({ app: { url: app.url } });
+    const worker = await startOn(engine);
+    try {
+      await (await openHandle(worker)).close();
+      const running = await openHandle(worker);
+      const { connection } = (await chromiumOf(running.handle).targetOf(operation(), { openPage: true })).page;
+      const preparing = connection.root.once('Target.attachedToTarget', ({ targetInfo }) => targetInfo.type === 'page');
+      await openHome(engine, running.handle, app);
+      const { sessionId, targetInfo } = await preparing;
+      const killRenderers = async () => {
+        const crashed = connection.session(sessionId).once('Inspector.targetCrashed');
+        const { processInfo } = await connection.root.send('SystemInfo.getProcessInfo');
+        for (const { id, type } of processInfo) if (type === 'renderer') process.kill(id, 'SIGKILL');
+        await crashed;
+      };
+      if (crash === 'before') await killRenderers();
+      await running.close();
+      const next = await openHandle(worker);
+      try {
+        expect(chromiumOf(next.handle).cookieJar().browserContextId === targetInfo.browserContextId).toBe(crash === 'after');
+        if (crash === 'after') await killRenderers();
+        expect(await openHome(engine, next.handle, app)).toBe('Home');
+      } finally {
+        await next.close();
       }
     } finally {
       await worker.dispose(cleanup());
@@ -761,6 +839,21 @@ describe('web engine lifecycle', () => {
       });
     });
 
+    it('swipes a list taller than the short pane it scrolls in by its distance, without first jumping the pane to its end', async () => {
+      await inHandle(async (handle) => {
+        await handle.navigate({ url: `${app.url}/` }, operation());
+        const page = await testPage(handle);
+        await page.setContent(`
+          <body style="margin: 0"><div id="pane" style="height: 300px; overflow: auto"><h2 style="height: 40px; margin: 0">Head</h2><ul aria-label="Feed" style="height: 4000px; margin: 0"></ul></div></body>`);
+        const [feed] = await handle.locate(byRole('list'), operation());
+        const scrollTop = () => page.evaluate(() => document.querySelector('#pane')?.scrollTop);
+        await handle.perform(feed!.ref, { kind: 'swipe', direction: 'up', distance: 0.02, durationMs: 200 }, operation());
+        expect(await scrollTop()).toBe(0);
+        await handle.perform(feed!.ref, { kind: 'swipe', direction: 'down', distance: 0.02, durationMs: 200 }, operation());
+        await expect.poll(scrollTop).toBe(120);
+      });
+    });
+
     it('walks through a display:contents element to the fields it lays out', async () => {
       await inHandle(async (handle) => {
         await handle.navigate({ url: `${app.url}/contents` }, operation());
@@ -1211,7 +1304,7 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('records a video started mid-test at the viewport size, each time it starts', async () => {
+  it('records a video started mid-test at the viewport size with a frame every 40 ms, each time it starts', async () => {
     const engine = web({ app: { url: app.url } });
     await withHandle(engine, async (handle) => {
       await handle.navigate({ url: `${app.url}/` }, operation());
@@ -1226,6 +1319,11 @@ describe('web engine lifecycle', () => {
       }
       expect(['video.webm', 'video-part2.webm'].map((name) => existsSync(path.join(handle.dir, name)))).toEqual([true, true]);
       expect(segments).toHaveLength(2);
+      for (const name of ['video.webm', 'video-part2.webm']) {
+        const times = await frameTimes(path.join(handle.dir, name));
+        expect(times.length, name).toBeGreaterThan(1);
+        expect(times, name).toEqual(times.map((_, frame) => frame * 40));
+      }
       for (const [index, segment] of segments.entries()) {
         const label = `segment ${String(index + 1)}`;
         const frame = await lastFrame(viewer, Buffer.from(await segment.data.arrayBuffer()));
@@ -1303,6 +1401,29 @@ describe('web engine lifecycle', () => {
       expect(await loadFont('/late-font?observe')).toBe('loading');
       expect((await handle.observe({ pixels: true }, operation())).pixels).toBeDefined();
       expect(await fontsStatus()).toBe('loaded');
+
+      await page.evaluate(() => new Promise<void>((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<p>framed</p>';
+        frame.addEventListener('load', () => resolve(), { once: true });
+        document.body.append(frame);
+      }));
+      const loadFrameFont = (url: string) => page.evaluate((source: string) => {
+        const view = document.querySelector('iframe')!.contentWindow as typeof window;
+        const face = new view.FontFace('Late', `url(${source})`);
+        view.document.fonts.add(face);
+        face.load().catch(() => undefined);
+        return view.document.fonts.status;
+      }, `${app.url}${url}`);
+      const frameFontsStatus = () => page.evaluate(() => document.querySelector('iframe')!.contentDocument!.fonts.status);
+
+      expect(await loadFrameFont('/late-font?frame')).toBe('loading');
+      await handle.artifacts.screenshot({}, operation());
+      expect(await frameFontsStatus()).toBe('loaded');
+
+      expect(await loadFrameFont('/late-font?ms=600000&frame')).toBe('loading');
+      await handle.artifacts.screenshot({}, call({ signal: new AbortController().signal, timeoutMs: 6_000 }));
+      expect(await frameFontsStatus()).toBe('loading');
 
       expect(await loadFont('/late-font?ms=6000')).toBe('loading');
       await handle.artifacts.screenshot({}, call({ signal: new AbortController().signal, timeoutMs: 15_000 }));
