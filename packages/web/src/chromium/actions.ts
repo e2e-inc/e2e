@@ -207,7 +207,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
       return scrollIntoView(step);
     case 'fill':
     case 'clear':
-      return fill(step, action.kind === 'fill' ? action.value : '');
+      return action.kind === 'fill' ? fill(step, action.value, action.sensitive) : fill(step, '', false);
     case 'check':
     case 'uncheck':
       return setChecked(step, action.kind === 'check');
@@ -373,7 +373,7 @@ async function scrollIntoView(step: Step): Promise<void> {
   });
 }
 
-async function fill(label: Step, value: string): Promise<void> {
+async function fill(label: Step, value: string, sensitive: boolean): Promise<void> {
   const step = await waitFillable(label);
   const { budget, page } = step;
   const inSubframe = step.frameId !== page.mainFrame;
@@ -384,7 +384,10 @@ async function fill(label: Step, value: string): Promise<void> {
     return;
   }
   if (outcome.kind === 'lostFocus') throw lostFocus();
-  if (outcome.kind === 'replaced') await selectFocusedText(budget, page);
+  if (outcome.kind === 'replaced') {
+    if (sensitive && outcome.leftPasswordField) throw notActionable('the app replaced the password field with a field that is not one as it took focus, so the secret was not typed');
+    await selectFocusedText(budget, page);
+  }
   if (inSubframe) {
     const ancestor = await page.checkFrameAncestors(step.frameId);
     if (!ancestor.ok) throw notActionable(`the element cannot take the action: ${ancestor.reason}`);
