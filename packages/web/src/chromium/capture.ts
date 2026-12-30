@@ -152,7 +152,10 @@ async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'devic
   const children = childFrames(page);
   const childMs = Math.min(FRAME_TIMEOUT_MS, budget.deadline.remaining() / 2);
   const main = inFrame<Viewport>(page, page.mainFrame, HOLD_STILL, showingFallback && page.navigating ? childMs : budget.deadline.remaining());
-  const mainHeld = main.then(() => true, () => false);
+  let mainHeld = false;
+  main.then(() => {
+    mainHeld = true;
+  }, () => undefined);
   const held = Promise.all(children.map((frameId) => inFrame(page, frameId, HOLD_STILL, childMs).then(() => true, () => false)));
   const shotAbort = new AbortController();
   try {
@@ -164,7 +167,8 @@ async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'devic
     shotAbort.abort();
     const letGo = (frameId: string): Promise<unknown> => inFrame(page, frameId, LET_GO, FRAME_TIMEOUT_MS).catch(() => undefined);
     const released = [page.mainFrame, ...children].map(letGo);
-    const answered = [await mainHeld, ...await held];
+    const childrenHeld = await held;
+    const answered = [mainHeld, ...childrenHeld];
     await Promise.all(released.filter((_, index) => answered[index] === true));
   }
 }

@@ -86,6 +86,39 @@ it('captures the new document when Chromium leaves the capture unanswered across
   }
 });
 
+it('starts the next screenshot at once after a cancelled one gives up on a page that never holds still', async () => {
+  const { worker } = await startWorker({ app: { url: `${origin}/still` }, viewport });
+  try {
+    const { handle } = await openHandle(worker);
+    await handle.navigate({ url: `${origin}/still` }, operation());
+    const { session } = handle.target(undefined).page;
+    const send = session.send.bind(session);
+    let reached: () => void = () => undefined;
+    const holding = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let held = false;
+    vi.spyOn(session, 'send').mockImplementation((method, ...params) => {
+      if (method === 'Runtime.evaluate' && !held && JSON.stringify(params).includes('devicePixelRatio')) {
+        held = true;
+        reached();
+        return new Promise(() => undefined);
+      }
+      return send(method, ...params as Parameters<typeof send> extends [unknown, ...infer Rest] ? Rest : never);
+    });
+    const cancel = new AbortController();
+    const cancelled = blobBytes(handle.artifacts.screenshot({ fullPage: true }, call({ signal: cancel.signal, timeoutMs: 30_000 })));
+    await holding;
+    cancel.abort();
+    await expect(cancelled).rejects.toThrow();
+    const image = decodePng(await blobBytes(handle.artifacts.screenshot({}, operation(5_000))));
+    expect(image.pixelAt(160, 100)).toEqual([0, 0, 255, 255]);
+  } finally {
+    vi.restoreAllMocks();
+    await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+  }
+});
+
 it('captures the document showing while a form submission waits for its response', async () => {
   const { worker } = await startWorker({ app: { url: `${origin}/form` }, viewport });
   try {
