@@ -141,6 +141,9 @@ fn whole(pieces: &Receiver<Vec<u8>>, call: &Call) -> String {
 const SETTINGS: [&str; 4] =
     ["control_socket = on", "sysprop = droidsim.renderer=auto", "sysprop = droidsim.audio=auto", "sysprop = droidsim.anr_timeout_ms=5000"];
 
+/// The time zone of Java in an engine. No setting or property moves it.
+const ZONE: &str = "UTC";
+
 /// What `list --json` says of an app.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -309,6 +312,9 @@ impl Cli {
         command.args(["-c", WARDEN, "e2e-apksim"]).arg(&self.program).args(ARGUMENTS).stdin(Stdio::piped());
         // Settings of the user's own could open a window or keep a log.
         command.env("DROIDSIM_CONFIG", "none").args(["run", "--instance", &instance.name]);
+        // Java keeps UTC in an engine whatever the host's zone is, and native code follows the host's. Left alone, a time that
+        // the app's JavaScript made reads hours off in a dialog of Android's, so both get the one zone that Java has.
+        command.env("TZ", ZONE);
         command.args(SETTINGS.iter().flat_map(|setting| ["--set", setting]));
         command.args(["--", &format!("--instrument={}", artifacts::INSTRUMENTATION), "-w", "--headless", "-e", "socket"]).arg(socket);
         // SAFETY: between fork and exec it only calls `setsid`, which is async-signal-safe.
@@ -478,6 +484,15 @@ pub mod tests {
         let has = |start: &str| environment.lines().any(|line| line.starts_with(start));
         assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some() && !has("CARGO_"), "cargo's variables stand in for a secret");
         assert!(has("PATH=") && has("HOME=") && has("ANDROID_CLI_APKSIM=1") && has("DROIDSIM_CONFIG=none"), "{environment}");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn native_code_of_an_app_gets_the_time_zone_that_java_keeps_in_an_engine() {
+        let directory = scratch("zone");
+        drop(started(&directory));
+        let environment = std::fs::read_to_string(directory.join("pid.env")).unwrap();
+        assert_eq!(environment.lines().filter(|line| line.starts_with("TZ=")).collect::<Vec<_>>(), ["TZ=UTC"]);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

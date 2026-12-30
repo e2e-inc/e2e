@@ -233,6 +233,7 @@ What to expect:
   it to `~/.apksim/run/<instance>/last_crash.txt` if the app crashes. Text typed
   into a password field goes through the helper instead and is not written.
   `sensitive` text is never typed: fill the field with it.
+- The app's clock is in UTC, whatever the time zone of your machine.
 - An app that something else started in the instance has no helper. apksim then
   says less of its screen: no React Native `testID`, headings, hints, or slider
   values, and for classic views no `tab` role and nothing about what is checked
