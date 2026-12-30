@@ -109,6 +109,8 @@ pub struct Greeting {
 }
 
 pub struct Client {
+    /// Changes whenever the authenticated connection is replaced.
+    pub(super) generation: u64,
     link: Link,
     wire: Option<(Box<dyn Wire>, Instant)>,
     restart: Option<Restart>,
@@ -132,7 +134,7 @@ enum Why {
 impl Client {
     /// `restart` is for a runner that this machine can start again.
     pub fn new(link: Link, restart: Option<Restart>) -> Self {
-        Self { link, wire: None, restart, restore: None }
+        Self { generation: 0, link, wire: None, restart, restore: None }
     }
 
     /// Asks the runner who it is, which also proves that the token is right and nothing else answers on the port.
@@ -217,6 +219,7 @@ impl Client {
             Err(Why::Lost(cause)) => return Err(unreachable(&cause, call)),
             Err(Why::Stopped(_)) => return Err(unreachable(&"it did not answer", call)),
         }
+        self.generation += 1;
         self.wire = Some((wire, Instant::now()));
         Ok(())
     }
@@ -338,7 +341,7 @@ mod tests {
             let call = Call::new("tap", Duration::from_secs(60), token.clone());
             let link = Link { route: Route::Tcp { host: "127.0.0.1".into(), port: 1 }, token: "secret".into() };
             let wire = Trickle { reply: reply.clone(), moved: 0, at, token };
-            let mut client = Client { link, wire: Some((Box::new(wire), Instant::now())), restart: None, restore: None };
+            let mut client = Client { generation: 0, link, wire: Some((Box::new(wire), Instant::now())), restart: None, restore: None };
             let failure = client.send(effect, request.clone(), &call).err().unwrap();
             assert_eq!(failure.code, DriverErrorCode::Cancelled);
             failure.delivered
