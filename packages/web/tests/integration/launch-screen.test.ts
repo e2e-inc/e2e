@@ -70,7 +70,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         return;
       }
       if (request.url === '/password-select' || request.url === '/password-select?calm') {
-        response.end(`<!doctype html><input id="search"><input id="password" type="password" value="old" maxlength="13" onselect="${request.url.endsWith('?calm') ? '' : 'setTimeout(() => search.focus())'}" oninput="this.dataset.events += ' input'" onchange="this.dataset.events += ' change'" data-events=""><input id="locked" type="password" value="old" onfocus="this.readOnly = true">`);
+        response.end(`<!doctype html><input id="search"><input id="password" type="password" value="old" maxlength="13" onselect="${request.url.endsWith('?calm') ? '' : 'setTimeout(() => search.focus())'}" oninput="this.dataset.events += ' input'" onchange="this.dataset.events += ' change'" data-events=""><input id="locked" type="password" value="old" onfocus="this.readOnly = true"><input id="pin" type="number" autocomplete="current-password">`);
         return;
       }
       if (request.url === '/checkout') {
@@ -193,7 +193,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
   });
 
   it('sets a password secret in one step, so a page that moves focus as the field is selected gets none of it in a plain field', async () => {
-    await using context = await launch(web({ app: { url } }), { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), secrets: { PIN: 'select-secret-4821' } });
+    await using context = await launch(web({ app: { url } }), { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), secrets: { PIN: 'select-secret-4821', CODE: ' 482193 ' } });
     const fields = () => context.screen.evaluate(() => {
       const [search, password] = document.querySelectorAll('input');
       return [search?.value ?? null, password?.value ?? null, password?.dataset['events'] ?? null];
@@ -203,6 +203,8 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await fields()).toEqual(['', 'select-secret', ' input change']);
     await expect(context.screen.locator('#locked').fill(secrets.get('PIN'), { timeout: 2_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     expect(await context.screen.evaluate(() => document.querySelectorAll('input')[2]?.value ?? null)).toBe('old');
+    await context.screen.locator('#pin').fill(secrets.get('CODE'));
+    expect(await context.screen.evaluate(() => document.querySelectorAll('input')[3]?.value ?? null)).toBe('482193');
     for (let attempt = 0; attempt < 10; attempt += 1) {
       await context.screen.navigate('/password-select');
       const filled = await context.screen.locator('#password').fill(secrets.get('PIN')).then(() => true, (error: unknown) => {

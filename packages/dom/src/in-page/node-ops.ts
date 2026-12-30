@@ -53,7 +53,7 @@ type FillOutcome =
   | { readonly kind: 'set'; readonly result: Readiness }
   | { readonly kind: 'applySet'; readonly value: string }
   | { readonly kind: 'insert'; readonly text: string }
-  | { readonly kind: 'setPassword' }
+  | { readonly kind: 'setPassword'; readonly text: string }
   | { readonly kind: 'lostFocus' }
   | { readonly kind: 'replaced'; readonly passwordOnly: boolean };
 
@@ -2025,7 +2025,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const host = editingHost(target);
       if (!(text === '' ? focusInHost(host) : keepsInput(host))) return { kind: 'lostFocus' };
       if (passwordOnly && !isPasswordField(target)) return { kind: 'set', result: { ok: false, reason: 'the app turned the password field into a field that is not one as it took focus, so the secret was not typed' } };
-      return passwordOnly ? { kind: 'setPassword' } : { kind: 'insert', text };
+      return { kind: passwordOnly ? 'setPassword' : 'insert', text };
     },
     checkState(want) {
       const now = ops.readChecked();

@@ -404,7 +404,7 @@ async function fill(label: Step, value: string, sensitive: boolean): Promise<voi
     return;
   }
   if (outcome.kind === 'setPassword') {
-    if (!(await sendOp(budget, step, 'setPassword', value))) throw notActionable('the password field lost focus or stopped being a password field, so the secret was not filled');
+    if (!(await sendOp(budget, step, 'setPassword', outcome.text))) throw notActionable('the password field lost focus or stopped being a password field, so the secret was not filled');
     return;
   }
   const text = outcome.kind === 'insert' ? outcome.text : value;
