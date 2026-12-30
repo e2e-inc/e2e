@@ -217,8 +217,10 @@ async function clickNode(step: Step, options: { readonly clickCount: number; rea
   const { devtools, window, backendNodeId, budget } = step;
   const { page } = window;
   const { modifiers, ...pointer } = options;
+  const sentBefore = budget.sent;
   await closingOwnWindow(budget, window, () =>
     withModifiers(budget, window, modifiers, async () => {
+      const keyed = budget.sent;
       for (;;) {
         const at = await actionablePoint(step, true);
         const hit = await devtools.callOn(page, backendNodeId, 'hitTest', at.x, at.y);
@@ -228,7 +230,6 @@ async function clickNode(step: Step, options: { readonly clickCount: number; rea
           budget.check();
           continue;
         }
-        const first = !budget.sent;
         await devtools.callOn(page, backendNodeId, 'guardPress');
         let stopDialog: () => void = () => undefined;
         const dialog = new Promise<PressVerdict>((resolve) => {
@@ -243,8 +244,8 @@ async function clickNode(step: Step, options: { readonly clickCount: number; rea
         }
         if (verdict.ok) return;
         const missed = `the element moved, was covered, or stopped taking the action as the pointer pressed it: ${verdict.reason}`;
-        if (!first || verdict.blocked < 2 * pointer.clickCount) throw stale(missed);
-        budget.withdraw();
+        if (sentBefore || verdict.blocked < 2 * pointer.clickCount) throw stale(missed);
+        if (!keyed) budget.withdraw();
         if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${missed}`);
       }
     }),

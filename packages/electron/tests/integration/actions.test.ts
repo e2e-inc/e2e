@@ -82,6 +82,11 @@ describe('a tap', () => {
     await context.screen.evaluate(() => (document.querySelector('output')!.textContent = ''));
     await context.screen.getByRole('button', 'Save').tap({ modifiers: ['Shift'], timeout: 5_000 });
     await expect(output).toHaveText('Saved');
+
+    await context.screen.evaluate(() => (document.querySelector('output')!.textContent = ''));
+    await context.screen.getByText('More options').hover();
+    await context.screen.getByRole('button', 'Save').tap({ modifiers: ['Alt'], timeout: 5_000 });
+    await expect(output).toHaveText('Saved');
   });
 
   it('fails a tap without sending its held modifier again when the keydown replaces the target', async () => {
