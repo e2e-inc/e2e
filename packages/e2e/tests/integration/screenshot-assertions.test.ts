@@ -319,17 +319,31 @@ test('looser pixels', async ({ screen }) => {
     'names a match or mask that moved between screenshots, and fails a match that never held still in view without a scroll error',
     async () => {
       let shift = 0;
+      let statusReads = 0;
+      const node = (id: string, rect: NonNullable<SemanticNode['rect']>, hidden = false): SemanticNode => ({ ref: { id, revision: '' }, role: id, name: id, rect, states: { hidden } });
       const fake = createFakeEngine({
         tree: TREE,
         locate: (expression) => {
-          const node = TREE.children![expression.kind === 'query' && expression.query.kind === 'role' ? 0 : 1]!;
-          return [{ ...node, rect: { ...node.rect!, x: node.rect!.x + shift } }];
+          const role = expression.kind === 'query' && expression.query.kind === 'role' && expression.query.value.kind === 'string' ? expression.query.value.value : undefined;
+          switch (role) {
+            case 'status':
+              statusReads += 1;
+              return [node('status', { x: 300 + shift, y: 10, width: 50, height: 10 }, statusReads === 1)];
+            default: {
+              const found = TREE.children![role === 'button' ? 0 : 1]!;
+              return [{ ...found, rect: { ...found.rect!, x: found.rect!.x + shift } }];
+            }
+          }
         },
         observe: () => {
           shift = 4 - shift;
         },
-        perform: (ref, action) => {
-          if (ref.id === 'clock' && action.kind === 'scrollIntoView') throw engineFailure('NOT_ACTIONABLE', 'the element cannot be scrolled into view: it is still moving');
+        perform: async (ref, action, call) => {
+          if (action.kind !== 'scrollIntoView') return;
+          if (ref.id === 'status') {
+            await new Promise((resolve) => setTimeout(resolve, call.timeoutMs));
+          }
+          if (ref.id === 'clock' || ref.id === 'status') throw engineFailure('NOT_ACTIONABLE', 'the element cannot be scrolled into view: it is still moving');
         },
         pixels: () => ({ pixels: screenPng(WHITE, BLUE) }),
       });
@@ -349,6 +363,11 @@ test('unscrollable match', async ({ screen }) => {
   await screen.navigate('/');
   await expect(screen.getByTestId('clock')).toHaveScreenshot('clock', { timeout: 1000 });
 });
+
+test('match shown while moving', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen.getByRole('status')).toHaveScreenshot('status', { timeout: 1000 });
+});
 `;
       const options = { appUrl: FAKE_APP_URL, config: fakeConfig(fake) };
       const { outcome, project } = await runProject({ 'tests/moving.e2e.ts': test }, options);
@@ -363,6 +382,7 @@ test('unscrollable match', async ({ screen }) => {
           code: 'ASSERTION_FAILED',
           message: expect.stringContaining('getByTestId("clock") cannot be cropped: the element cannot be scrolled into view: it is still moving'),
         });
+        expect(attemptOf(outcome, 'match shown while moving').error?.message).toContain('getByRole("status") cannot be cropped: the element cannot be scrolled into view: it is still moving');
         const stored = path.join(project.dir, 'tests', 'moving.e2e.ts-snapshots');
         expect(existsSync(stored)).toBe(false);
 

@@ -263,7 +263,6 @@ async function matchCut(context: ScreenContext, expression: LocatorExpression, r
       if (!isE2EError(cause)) throw cause;
       const late = cause.code === 'ACTION_FAILED' && cause.cause === undefined && reads.deadline.expired();
       if (late || scrollIntoViewGaveUp(cause.cause)) {
-        if (!isNodeVisible(node)) return { missing: `${shown} is not visible` };
         const engineError = asEngineError(cause.cause);
         if (engineError?.code === 'NOT_ACTIONABLE') state.unscrolled = engineError.message;
         const reason = state.unscrolled ?? 'it was not in view and still before the timeout';
