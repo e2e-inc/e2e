@@ -155,6 +155,8 @@ describe('Mouse', () => {
     await expect(mouse.move(50, 60, ended)).rejects.toThrow('timed out');
     await expect(mouse.click(70, 80, 'right', 1, ended)).rejects.toThrow('timed out');
     expect(events.filter((event) => event['method'] === 'Input.dispatchMouseEvent').map((event) => event['type'])).toEqual(['mousePressed']);
+    await mouse.up();
+    expect(events.at(-1)).toMatchObject({ type: 'mouseReleased', x: 0, y: 0 });
   });
 
   it('cancels a window\'s HTML drag when another window releases the button, so a later move there is a plain move', async () => {

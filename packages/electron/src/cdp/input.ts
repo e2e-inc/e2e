@@ -229,16 +229,18 @@ export class Mouse {
   }
 
   async move(x: number, y: number, budget?: InputBudget): Promise<void> {
-    this.x = x;
-    this.y = y;
     const point: DragPoint = { x, y, modifiers: modifiersMask(this.keyboard.modifiers()) };
     if (this.drag.active()) {
+      this.x = x;
+      this.y = y;
       await this.drag.over(point);
       return;
     }
     const button = this.localLastButton !== 'none' ? this.localLastButton : this.shared.lastButton;
     const buttons = buttonsMask(this.heldButtons());
     const send = async (): Promise<DragPoint> => {
+      this.x = x;
+      this.y = y;
       await this.target.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, buttons, force: pressure(buttons), ...point });
       return point;
     };
