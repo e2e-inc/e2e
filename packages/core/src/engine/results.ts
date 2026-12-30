@@ -156,6 +156,10 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
     if (typeof handle.measureViewportIntersection !== 'function') return 'declares measureViewportIntersection as a non-function';
     if (typeof handle.locate !== 'function') return 'declares measureViewportIntersection without locate';
   }
+  if (handle.isHitAt !== undefined) {
+    if (typeof handle.isHitAt !== 'function') return 'declares isHitAt as a non-function';
+    if (typeof handle.observe !== 'function') return 'declares isHitAt without observe';
+  }
   return undefined;
 }
 

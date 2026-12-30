@@ -51,34 +51,59 @@ const screen = observationOf(
   }),
 );
 
+const reachesAll = () => Promise.resolve(true);
+
 describe('hitTest', () => {
-  it('resolves a point inside a control to the innermost control', () => {
-    const hit = hitTest(screen, { x: 50, y: 30 });
+  it('resolves a point inside a control to the innermost control', async () => {
+    const hit = await hitTest(screen, { x: 50, y: 30 }, reachesAll);
     expect(hit.control?.ref.id).toBe('n2');
     expect(hit.under?.ref.id).toBe('n2');
   });
 
-  it('reports what is under a point that lands on no control', () => {
-    const hit = hitTest(screen, { x: 640, y: 120 });
+  it('reports what is under a point that lands on no control', async () => {
+    const hit = await hitTest(screen, { x: 640, y: 120 }, reachesAll);
     expect(hit.control).toBeUndefined();
     expect(hit.under?.ref.id).toBe('n5');
   });
 
-  it('skips hidden and disabled controls', () => {
-    expect(hitTest(screen, { x: 250, y: 30 }).control).toBeUndefined();
-    expect(hitTest(screen, { x: 250, y: 30 }).under?.ref.id).toBe('n1');
-    expect(hitTest(screen, { x: 450, y: 30 }).control).toBeUndefined();
+  it('skips hidden and disabled controls', async () => {
+    expect((await hitTest(screen, { x: 250, y: 30 }, reachesAll)).control).toBeUndefined();
+    expect((await hitTest(screen, { x: 250, y: 30 }, reachesAll)).under?.ref.id).toBe('n1');
+    expect((await hitTest(screen, { x: 450, y: 30 }, reachesAll)).control).toBeUndefined();
   });
 
-  it('finds a control inside a nested document, whose box is in top-level viewport pixels too', () => {
-    const framed = hitTest(screen, { x: 50, y: 220 });
+  it('finds a control inside a nested document, whose box is in top-level viewport pixels too', async () => {
+    const framed = await hitTest(screen, { x: 50, y: 220 }, reachesAll);
     expect(framed.control?.ref.id).toBe('n6');
     expect(framed.under?.ref.id).toBe('n6');
   });
 
-  it('treats the box as half-open so adjacent controls never share an edge', () => {
-    expect(hitTest(screen, { x: 110, y: 30 }).control).toBeUndefined();
-    expect(hitTest(screen, { x: 109, y: 30 }).control?.ref.id).toBe('n2');
+  it('treats the box as half-open so adjacent controls never share an edge', async () => {
+    expect((await hitTest(screen, { x: 110, y: 30 }, reachesAll)).control).toBeUndefined();
+    expect((await hitTest(screen, { x: 109, y: 30 }, reachesAll)).control?.ref.id).toBe('n2');
+  });
+
+  it('skips a listed control something else covers at the point, as the engine reports it', async () => {
+    const covered = observationOf(
+      node('root', {
+        role: 'document',
+        rect: rect(0, 0, 1280, 720),
+        children: [
+          node('n1', { role: 'form', rect: rect(0, 0, 1280, 720), children: [node('n2', { role: 'button', name: 'Delete account', rect: rect(100, 200, 300, 40) })] }),
+          node('n3', { role: 'button', name: 'Cancel', rect: rect(100, 200, 300, 40) }),
+        ],
+      }),
+    );
+    const point = { x: 250, y: 220 };
+    const overlay = await hitTest(covered, point, (found) => Promise.resolve(found.ref.id === 'n3'));
+    expect(overlay.control?.ref.id).toBe('n3');
+    expect(overlay.under?.ref.id).toBe('n3');
+    expect(overlay.covered).toBeUndefined();
+
+    const unlisted = await hitTest(covered, point, () => Promise.resolve(false));
+    expect(unlisted.control).toBeUndefined();
+    expect(unlisted.covered?.ref.id).toBe('n2');
+    expect(unlisted.under?.ref.id).toBe('root');
   });
 });
 

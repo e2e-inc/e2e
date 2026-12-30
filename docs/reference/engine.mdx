@@ -231,6 +231,7 @@ camera. Every operation takes an [`EngineCall`](#enginecall) last.
 | [`perform`, `actions`](#actions) | method, `EngineActions` |
 | [`performAt`, `pointerActions`](#pointer-actions) | method, `EnginePointerActions` |
 | [`measureViewportIntersection`](#viewport-intersection) | method |
+| [`isHitAt`](#point-hit-test) | method |
 | [`info`](#info) | method |
 | [`navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset`](#navigation) | methods |
 | [`flush`](#flush) | method |
@@ -252,6 +253,7 @@ export interface EngineSessionHandle<Extension extends EngineExtension = EngineE
   performAt?(point: ViewportPoint, action: PointerAction, call: EngineCall): Promise<void>;
   readonly pointerActions?: EnginePointerActions;
   measureViewportIntersection?(ref: NodeRef, call: EngineCall): Promise<ViewportIntersection>;
+  isHitAt?(ref: NodeRef, point: ViewportPoint, call: EngineCall): Promise<boolean>;
   info?(call: EngineCall): Promise<Readonly<Record<string, string>>>;
   navigate?(options: EngineNavigateOptions, call: EngineCall): Promise<void>;
   back?(call: EngineCall): Promise<void>;
@@ -335,6 +337,7 @@ which member. Two gaps are found as the handle opens:
 | `actions.modifiers: true` | `perform` | `modifiers` on `tap`, `doubleTap`, `multiTap`, and `secondaryTap`. |
 | `locate` | `observe` | `screen`, `Locator`, `expect(locator)`. |
 | `measureViewportIntersection` | `locate` | `expect(locator).toBeInViewport()`. |
+| `isHitAt` | `observe` | The agent's point tools skip a listed control that something else covers at the point. See [Point hit test](#point-hit-test). |
 | `performAt` + `pointerActions` | `observe` | One pointer action at a viewport point, with no node behind it. |
 | `keyboard.{type,press,dismiss?}` | `observe` | Input to whatever holds focus. |
 | `screens.{list,focus,close,open?}` | `observe` | `context.screens()`, `context.waitForScreen()`, the window members of each screen, and with `open`, `context.newScreen()`. See [Screens](#screens). |
@@ -347,6 +350,19 @@ which member. Two gaps are found as the handle opens:
 | `logs: true` | - | [`app.logs`](/reference/app#logs) and [`screen.logs`](/reference/context#screen-logs-and-screen-errors), read from the handle's `console` [events](#events). |
 | `errors: true` | - | [`app.errors`](/reference/app#errors) and [`screen.errors`](/reference/context#screen-logs-and-screen-errors), read from the handle's `pageError` [events](#events). |
 | `extend` | - | Members on `context` and each screen, and agent tools. See [Extensions](#extensions). |
+
+#### Point hit test
+
+`isHitAt(ref, point, call)` answers whether a pointer at a viewport point
+would reach a node from the newest observation. Return `true` when what is
+painted on top at the point is the node or inside it, and `false` when
+something else covers it there, such as an overlay, a sticky header, or the
+clip of a scroll container. Do not scroll or send input. Return `true` when
+the platform cannot tell, and throw `NODE_STALE` when the node no longer
+binds.
+
+The agent's point tools ask it for each listed node under the point before
+they act on one by id. Without it they trust the node rectangles.
 
 #### Viewport intersection
 
@@ -419,8 +435,9 @@ An undeclared verb is absent from the toolset.
   the second point as its `target`. An engine that also declares the
   `dragTo` pointer kind gets `drag_at` alone.
 - `type_at`, `press_at`, and `select_at` go through `perform` when the point
-  lands on a node the tree lists. Elsewhere `type_at` and `press_at` fall
-  back to `keyboard`.
+  lands on a node the tree lists and, with [`isHitAt`](#point-hit-test),
+  nothing covers it there. Elsewhere `type_at` and `press_at` fall back to
+  `keyboard`.
 - `switch_tab` and `close_tab` count tabs in the order `screens.list`
   returns them, and go through `screens.focus` and `screens.close`.
 

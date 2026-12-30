@@ -210,6 +210,18 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
    */
   measureViewportIntersection?(ref: NodeRef, call: EngineCall): Promise<ViewportIntersection>;
   /**
+   * Requires `observe`. Whether a pointer at a viewport point, in the CSS
+   * pixels of `SemanticNode.rect`, would reach a node from the newest
+   * observation: true when what is painted on top there is the node or
+   * inside it, false when something else covers it at that point (an
+   * overlay, a sticky header, the clip of a scrolled container). Reads only:
+   * no scrolling, no input. The agent's point tools ask it before they act
+   * on a listed node by id; without it they trust the node rectangles.
+   * Answer true when the platform cannot tell. Throw `NODE_STALE` if the
+   * node no longer binds.
+   */
+  isHitAt?(ref: NodeRef, point: ViewportPoint, call: EngineCall): Promise<boolean>;
+  /**
    * Facts about what the handle runs on, for the trace page:
    * `{ browser: 'chromium 141' }`, `{ device: 'iPhone 16' }`. Read once
    * the handle opens and again as each attempt settles, a later value

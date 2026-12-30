@@ -30,7 +30,7 @@ import { ReplayTarget } from './replay.ts';
 import { resolveScrollTarget } from './scroll-target.ts';
 import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent } from './phases.ts';
-import { describePointAction, describePointDrag, describePointHit, hitTest, POINT_VERBS } from './point-tap.ts';
+import { describePointAction, describePointDrag, describePointHit, hitTest, POINT_VERBS, type HitTest } from './point-tap.ts';
 import { nodeReading, normalizeReading, pageLanded, pageMoved, readPage, type PageReading } from './reading.ts';
 import { isTransitionalObservation, SETTLE_POLL_MS, type AgentObservation, type ConfirmsChange, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
 import { fillWithKeyboardRecovery } from './fill.ts';
@@ -192,16 +192,27 @@ export class ActionDispatcher {
 
   hitTest(point: ViewportPoint): Promise<PointHit> {
     requireFinitePoint(point, 'hitTest');
-    return this.queue.run(() => {
+    return this.queue.run(async () => {
       const observation = this.feed.requireLatest();
       const clamped = clampToViewport(point, observation.viewport);
-      const hit = hitTest(observation, clamped);
-      return Promise.resolve({
+      const hit = await this.hitAt(observation, clamped);
+      return {
         point: clamped,
         ...(hit.control === undefined ? {} : { control: { id: hit.control.ref.id } }),
         ...(hit.under === undefined ? {} : { under: { id: hit.under.ref.id } }),
-        summary: describePointHit({ point: clamped, control: hit.control, under: hit.under, observation }),
-      });
+        summary: describePointHit({ point: clamped, control: hit.control, under: hit.under, covered: hit.covered, observation }),
+      };
+    });
+  }
+
+  private hitAt(observation: AgentObservation, point: ViewportPoint): Promise<HitTest> {
+    return hitTest(observation, point, async (node) => {
+      try {
+        return await this.session.isHitAt(node.ref, point, this.accounting.operation());
+      } catch (cause) {
+        if (asEngineError(cause)?.code === 'NODE_STALE') return true;
+        throw cause;
+      }
     });
   }
 
@@ -216,7 +227,7 @@ export class ActionDispatcher {
     return this.queue.run(async () => {
       const observation = this.feed.requireLatest();
       const clamped = clampToViewport(point, observation.viewport);
-      const hit = hitTest(observation, clamped);
+      const hit = await this.hitAt(observation, clamped);
       const control = hit.control !== undefined && !this.verbs.has(verb) && this.verbs.has(nodeVerb) ? hit.control : undefined;
       const summary = describePointAction({
         verb,
@@ -258,8 +269,8 @@ export class ActionDispatcher {
       const observation = this.feed.requireLatest();
       const start = clampToViewport(from, observation.viewport);
       const end = clampToViewport(to, observation.viewport);
-      const fromHit = hitTest(observation, start);
-      const toHit = hitTest(observation, end);
+      const fromHit = await this.hitAt(observation, start);
+      const toHit = await this.hitAt(observation, end);
       const byId =
         verb === 'dragAt' &&
         !this.verbs.has('dragAt') &&

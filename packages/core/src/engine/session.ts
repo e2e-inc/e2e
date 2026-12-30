@@ -294,6 +294,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const locateRaw = guard('locators (screen)', onHandle, (h) => h.locate);
   const observeRaw = guard('observation', onHandle, (h) => h.observe);
   const viewportIntersectionRaw = guard('viewport geometry (toBeInViewport)', onHandle, (h) => h.measureViewportIntersection);
+  const isHitAtRaw = guard('point hit tests', onHandle, (h) => h.isHitAt);
   const performRaw = guard('actions', onHandle, (h) => h.perform);
   const performAtRaw = guard('point actions', onHandle, (h) => h.performAt);
   const screenshotRaw = guard('screenshots', (h) => h.artifacts, (artifacts) => artifacts.screenshot);
@@ -677,6 +678,10 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     async viewportIntersection(ref, operation) {
       rejectSupersededLocate(ref, operation);
       return checkIntersection(await viewportIntersectionRaw(operation, ref), engine.name);
+    },
+    async isHitAt(ref, point, operation) {
+      if (handle?.isHitAt === undefined) return true;
+      return (await isHitAtRaw(operation, ref, point)) !== false;
     },
     async perform(ref, action, operation) {
       if (!declared.actions.has(action.kind)) unsupported(`the "${action.kind}" action`);

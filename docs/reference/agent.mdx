@@ -490,6 +490,8 @@ The built-in agent offers these tools:
   scrolling cannot clear the control, the agent can use `tap_at` on a part
   clearly visible in a fresh screenshot. This requires bare-point taps.
 - `type_at`, `press_at`, and `select_at` check each point against the tree.
+  On web and Electron, a listed control that something else covers at the
+  point does not count.
   A point on a listed control gets the same policy checks and
   [replay cache](/cache) recording as an action by id. A `tap_at` or
   `hover_at` point replays inside the node under it.

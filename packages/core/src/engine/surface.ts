@@ -222,6 +222,7 @@ export interface TargetSession {
   observe(operation: SessionCall, options?: EngineObserveOptions): Promise<Observation>;
   locateNodes(expression: LocatorExpression, operation: SessionCall): Promise<readonly SemanticNode[]>;
   viewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection>;
+  isHitAt(ref: NodeRef, point: ViewportPoint, operation: EngineCall): Promise<boolean>;
   perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void>;
   swipe(action: SwipeAction, operation: EngineCall): Promise<void>;
   rootRef(operation: EngineCall): Promise<NodeRef>;

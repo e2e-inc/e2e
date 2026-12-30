@@ -22,39 +22,51 @@ export function imagePointToViewport(
 export interface HitTest {
   readonly control: RedactedNode | undefined;
   readonly under: RedactedNode | undefined;
+  readonly covered?: RedactedNode;
 }
 
-export function hitTest(observation: AgentObservation, point: ViewportPoint): HitTest {
+export type PointReach = (node: RedactedNode) => Promise<boolean>;
+
+export async function hitTest(observation: AgentObservation, point: ViewportPoint, reaches: PointReach): Promise<HitTest> {
   if (observation.kind === 'pixels') return { control: undefined, under: undefined };
-  return {
-    control: innermostAt(observation, point, (node) => INTERACTIVE_ROLES.has(node.role ?? '') && node.states?.disabled !== true),
-    under: innermostAt(observation, point),
+  const nodes = nodesAt(observation, point);
+  const known = new Map<string, Promise<boolean>>();
+  const reached = (node: RedactedNode): Promise<boolean> => {
+    if (node.ref.id === observation.tree.ref.id) return Promise.resolve(true);
+    let answer = known.get(node.ref.id);
+    if (answer === undefined) {
+      answer = reaches(node);
+      known.set(node.ref.id, answer);
+    }
+    return answer;
   };
+  const controls = nodes.filter((node) => INTERACTIVE_ROLES.has(node.role ?? '') && node.states?.disabled !== true);
+  const control = await firstReached(controls, reached);
+  const covered = control === undefined ? controls[0] : undefined;
+  return { control, under: await firstReached(nodes, reached), ...(covered === undefined ? {} : { covered }) };
 }
 
-function innermostAt(
-  observation: SemanticAgentObservation,
-  point: ViewportPoint,
-  accept: (node: RedactedNode) => boolean = () => true,
-): RedactedNode | undefined {
-  let best: { node: RedactedNode; depth: number; area: number } | undefined;
+async function firstReached(nodes: readonly RedactedNode[], reached: PointReach): Promise<RedactedNode | undefined> {
+  for (const node of nodes) {
+    if (await reached(node)) return node;
+  }
+  return undefined;
+}
+
+function nodesAt(observation: SemanticAgentObservation, point: ViewportPoint): RedactedNode[] {
+  const found: { node: RedactedNode; depth: number; area: number }[] = [];
   for (const node of observation.nodes.values()) {
     const rect = node.rect;
     if (rect === undefined || rect.width <= 0 || rect.height <= 0) continue;
-    if (node.states?.hidden === true || !containsPoint(rect, point) || !accept(node)) continue;
-    const candidate = { node, depth: depthOf(node.ref.id, observation.parents), area: rect.width * rect.height };
-    if (inner(candidate, best)) best = candidate;
+    if (node.states?.hidden === true || !containsPoint(rect, point)) continue;
+    found.push({ node, depth: depthOf(node.ref.id, observation.parents), area: rect.width * rect.height });
   }
-  return best?.node;
+  return found.toSorted(innerFirst).map((each) => each.node);
 }
 
-function inner(
-  candidate: { depth: number; area: number },
-  best: { depth: number; area: number } | undefined,
-): boolean {
-  if (best === undefined) return true;
-  if (candidate.depth !== best.depth) return candidate.depth > best.depth;
-  return candidate.area < best.area;
+function innerFirst(a: { depth: number; area: number }, b: { depth: number; area: number }): number {
+  if (a.depth !== b.depth) return b.depth - a.depth;
+  return a.area - b.area;
 }
 
 function depthOf(id: string, parents: ReadonlyMap<string, string>): number {
@@ -128,10 +140,12 @@ export function describePointHit(
     readonly point: ViewportPoint;
     readonly control: RedactedNode | undefined;
     readonly under: RedactedNode | undefined;
+    readonly covered?: RedactedNode | undefined;
   },
 ): string {
   const at = `(${String(input.point.x)}, ${String(input.point.y)})`;
   if (input.control !== undefined) return `${describeNode(input, input.control)}, the control at ${at}`;
+  if (input.covered !== undefined) return `${describeNode(input, input.covered)} is listed at ${at}, but something else covers it there`;
   if (input.under !== undefined) return `no control is listed at ${at}; under it: ${describeNode(input, input.under)}`;
   return `nothing the screen lists is at ${at}`;
 }
