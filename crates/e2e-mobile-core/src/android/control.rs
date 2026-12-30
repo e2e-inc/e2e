@@ -30,6 +30,14 @@ const FOLDS: Duration = Duration::from_secs(15);
 const CLEAR_LOOKS: u32 = 3;
 const CLEAR_LOOK_GAP: Duration = Duration::from_millis(250);
 
+/// What became of a lock screen that was asked to make way.
+enum Lock {
+    Open,
+    /// It wants a PIN, a pattern, or a password.
+    Asks,
+    Stays,
+}
+
 /// How long an app may take to be in front once Android said that it started.
 const COMES_TO_FRONT: Duration = Duration::from_secs(5);
 
@@ -734,39 +742,39 @@ impl AndroidSession {
         Ok(state.awake && !state.locked)
     }
 
-    /// Makes way for an app, which Android opens neither over a lock screen nor on a display that is off. A lock screen that
-    /// asks for nothing is left as a swipe leaves it, the one a phone comes up with after its system started again. One that
-    /// asks for a PIN, a pattern, or a password is its owner's to open.
-    fn leave_lock_screen(&mut self, call: &Call) -> Outcome<()> {
+    /// Turns the display on and leaves a lock screen that asks for nothing, as a swipe does. One that asks for a PIN, a
+    /// pattern, or a password is its owner's to open.
+    fn open_lock(&mut self, call: &Call) -> Outcome<Lock> {
         let state = self.lock_state(call)?;
-        let locked = || {
-            DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: the Android screen is locked", call.label()))
-                .with_hint("unlock the device before opening the app")
-        };
         if state.locked && state.credential {
-            return Err(locked());
+            return Ok(Lock::Asks);
         }
         if state.awake && !state.locked {
-            return Ok(());
+            return Ok(Lock::Open);
         }
         self.wake(call)?;
         let left = call.until(SHOWS, POLL, || Ok(self.dismiss_lock(call)?.then_some(())))?;
-        left.ok_or_else(locked)
+        Ok(if left.is_some() { Lock::Open } else { Lock::Stays })
+    }
+
+    /// Makes way for an app, which Android opens neither over a lock screen nor on a display that is off. The lock screen a
+    /// phone comes up with after its system started again is the one this leaves.
+    fn leave_lock_screen(&mut self, call: &Call) -> Outcome<()> {
+        match self.open_lock(call)? {
+            Lock::Open => Ok(()),
+            Lock::Asks | Lock::Stays => Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: the Android screen is locked", call.label()))
+                .with_hint("unlock the device before opening the app")),
+        }
     }
 
     pub(super) fn unlock_screen(&mut self, call: &Call) -> Outcome<()> {
         self.refuse_tv_lock(call)?;
-        let state = self.lock_state(call)?;
-        if state.locked && state.credential {
-            return Err(DriverFailure::unsupported(format!("{}: the screen lock asks for a PIN, a pattern, or a password", call.label()))
-                .with_hint("unlock the device by hand, or set its screen lock to Swipe"));
+        match self.open_lock(call)? {
+            Lock::Open => Ok(()),
+            Lock::Asks => Err(DriverFailure::unsupported(format!("{}: the screen lock asks for a PIN, a pattern, or a password", call.label()))
+                .with_hint("unlock the device by hand, or set its screen lock to Swipe")),
+            Lock::Stays => Err(DriverFailure::engine(format!("{}: Android still reports the screen locked", call.label())).delivered()),
         }
-        if state.awake && !state.locked {
-            return Ok(());
-        }
-        self.wake(call)?;
-        let missing = DriverFailure::engine(format!("{}: Android still reports the screen locked", call.label()));
-        confirm(call, SHOWS, POLL, missing, || self.dismiss_lock(call))
     }
 
     // Clipboard
