@@ -2460,6 +2460,16 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const isDrawnByLabelOrOwned = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
     isDrawnByLabel(el, style) || (style?.visibility === 'visible' && ownedTargetsOf(el).some((target) => !isHidden(target)));
 
+  const isDrawnByChildren = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
+    style !== undefined
+    && style.display !== 'none'
+    && style.visibility === 'visible'
+    && style.overflowX === 'visible'
+    && style.overflowY === 'visible'
+    && !isSkippedContent(el)
+    && !isInClosedDetails(el)
+    && showsAny(renderedChildrenOf(el), style);
+
   const isInsideButtonOrLink = (el: Element): boolean => {
     for (let at = flatParentOf(el); at !== null; at = flatParentOf(at)) {
       const role = implicitRole(at);
@@ -3278,7 +3288,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
     let nextParent = parent;
     const owned = ownedTargetsOf(el);
-    const drawnAnyway = hidden && isDrawnByLabelOrOwned(el, style);
+    const drawnAnyway = hidden && (isDrawnByLabelOrOwned(el, style) || (isInteresting(el) && isDrawnByChildren(el, style)));
     const isVisible = !hidden || drawnAnyway;
     if (place !== 'ancestor' && isVisible) {
       if (isInteresting(el) || isVisibleEmptyBox(el)) {
