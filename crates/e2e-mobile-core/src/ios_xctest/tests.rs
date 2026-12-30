@@ -834,6 +834,80 @@ impl Host for Mac {
     }
 }
 
+/// A runner that recorded `film`, and answers its first `silent` stops with nothing.
+fn recording(film: Vec<u8>, silent: usize) -> Runner {
+    let mut stops = 0;
+    Runner::start(move |request, _| match request["op"].as_str() {
+        Some("video_stop") if stops < silent => {
+            stops += 1;
+            Answer::Silence
+        }
+        Some("video_stop") => Answer::Json(json!({ "durationMs": 1200, "bytes": film.len() })),
+        Some("video_read") => {
+            let from = request["offset"].as_u64().unwrap() as usize;
+            let most = request["length"].as_u64().unwrap() as usize;
+            Answer::Bytes(film[from..(from + most).min(film.len())].to_vec())
+        }
+        _ => Answer::Json(Value::Null),
+    })
+}
+
+fn video_at(name: &str) -> VideoStartParams {
+    let path = std::env::temp_dir().join(format!("e2e-xctest-{}-{name}.mp4", std::process::id()));
+    VideoStartParams { path: path.to_string_lossy().into_owned(), show_touches: true }
+}
+
+#[test]
+fn a_recording_is_copied_from_the_device_part_by_part() {
+    let film: Vec<u8> = (0..9 << 20).map(|at| (at % 251) as u8).collect();
+    let runner = recording(film.clone(), 0);
+    let mut session = runner.session();
+    let video = video_at("parts");
+    session.start_video(&video, &call(5000)).unwrap();
+    assert_eq!(session.start_video(&video, &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument, "one recording at a time");
+    let stopped = session.stop_video(&call(20_000)).unwrap();
+    assert_eq!(stopped, VideoStopResult { path: video.path.clone(), duration_ms: 1200.0 });
+    assert!(std::fs::read(&video.path).unwrap() == film, "the file is the one on the device");
+    std::fs::remove_file(&video.path).unwrap();
+    let requests = runner.requests();
+    assert_eq!(requests[0], json!({ "op": "video_start", "showTouches": true }));
+    let ops: Vec<&str> = requests.iter().filter_map(|request| request["op"].as_str()).filter(|op| *op != "ping").collect();
+    assert_eq!(ops, ["video_start", "video_stop", "video_read", "video_read", "video_read", "video_discard"]);
+    assert_eq!(session.stop_video(&call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument, "it is over");
+}
+
+#[test]
+fn a_recording_whose_stop_ran_out_of_time_is_there_for_the_next_one() {
+    let runner = recording(b"a film".to_vec(), 1);
+    let mut session = runner.session();
+    let video = video_at("late");
+    session.start_video(&video, &call(5000)).unwrap();
+    let failure = session.stop_video(&call(300)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Timeout, false));
+    assert!(!std::path::Path::new(&video.path).exists(), "a part of a file is none");
+    assert_eq!(session.stop_video(&call(5000)).unwrap().duration_ms, 1200.0);
+    assert_eq!(std::fs::read(&video.path).unwrap(), b"a film");
+    std::fs::remove_file(&video.path).unwrap();
+}
+
+#[test]
+fn a_recording_that_the_runner_lost_is_over_and_says_so() {
+    let runner = Runner::start(|request, _| match request["op"].as_str() {
+        Some("video_stop") => Answer::Refuse("INVALID_ARGUMENT", false),
+        _ => Answer::Json(Value::Null),
+    });
+    let mut session = runner.session();
+    let video = video_at("lost");
+    session.start_video(&video, &call(5000)).unwrap();
+    let failure = session.stop_video(&call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::InvalidArgument, true));
+    assert!(!std::path::Path::new(&video.path).exists());
+    assert_eq!(session.stop_video(&call(5000)).unwrap_err().message, "no recording runs");
+    let nowhere = VideoStartParams { path: "/no/such/folder/film.mp4".into(), show_touches: false };
+    assert_eq!(session.start_video(&nowhere, &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
+    assert_eq!(runner.ops().iter().filter(|op| *op == "video_start").count(), 1, "nothing starts for a file that cannot be written");
+}
+
 #[test]
 fn a_link_that_an_app_was_started_with_is_not_opened_again_in_it() {
     const APP: &str = "com.example.shop";

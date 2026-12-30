@@ -43,6 +43,9 @@ struct Response {
 /// that this is the runner, before the client gives the token away.
 final class Server {
   private static let largestRequest = 1 << 20
+  /// How long a client may be gone before it counts as one that does not come back. One that lost its connection is back
+  /// within a second.
+  private static let gone: TimeInterval = 10
 
   private let listener: Int32
   private let token: [UInt8]
@@ -50,7 +53,11 @@ final class Server {
   private let lock = NSLock()
   private var owner: Int32?
   private var lastUse = Date()
+  /// Nobody was told yet that the last client is gone.
+  private var missed = false
   private var answer: ([String: Any]) -> Response = { _ in Response(json: "null") }
+  /// Called once after each client that left and did not come back, to end what it left running.
+  var abandoned: () -> Void = {}
 
   /// Binds loopback unless `anyInterface`: a simulator shares its Mac's loopback, and usbmuxd connects to a phone's.
   init(port: UInt16, anyInterface: Bool, token: String, idle: TimeInterval) throws {
@@ -76,6 +83,10 @@ final class Server {
     self.answer = answer
     var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
     while !lock.withLock({ owner == nil && -lastUse.timeIntervalSinceNow > idle }) {
+      if lock.withLock({ owner == nil && missed && -lastUse.timeIntervalSinceNow > Self.gone }) {
+        lock.withLock { missed = false }
+        abandoned()
+      }
       guard poll(&waiting, 1, 250) > 0 else { continue }
       let client = accept(listener, nil, nil)
       guard client >= 0 else { continue }
@@ -133,6 +144,7 @@ final class Server {
     lock.withLock {
       guard owner == nil || owner == client else { return false }
       owner = client
+      missed = true
       return true
     }
   }

@@ -68,6 +68,9 @@ them.
 | `E2E_IOS_BUNDLE_PREFIX` | Start of the runner's bundle ids. Default: `dev.e2e.` and the team id in lowercase |
 | `E2E_IOS_ALLOW_PROVISIONING_UPDATES` | `1` or `true` lets Xcode register the phone and create provisioning profiles in the team's account. Off by default |
 
+A recording of a physical device is made from screenshots, so it has fewer
+frames a second than a simulator's: about 7 on an iPhone 16.
+
 ### iOS locators
 
 The tabs at the top of an iPad are `tab`s in locators, as the ones at the bottom

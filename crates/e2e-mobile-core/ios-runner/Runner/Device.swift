@@ -11,12 +11,16 @@ final class Device {
   private var apps: [String: XCUIApplication] = [:]
   /// The apps a request named, the latest last: where to look for the one in front without the private call for it.
   private var named: [String] = []
+  private let fingers = Fingers()
+  private var recorder: Recorder?
 
   init() {
     fast = E2EPrivate.capabilities()
     // Prove the two that can be tried without touching the device.
     if fast.contains("snapshot"), (try? E2EPrivate.snapshot(app(Self.springboard).processID(), maxDepth: 2, behindModals: false)) == nil { fast.remove("snapshot") }
     if fast.contains("screenshot"), (try? E2EPrivate.screenshot("public.jpeg", quality: 0.1)) == nil { fast.remove("screenshot") }
+    // What a runner that was ended while it recorded left behind.
+    try? FileManager.default.removeItem(at: Recorder.file)
   }
 
   func handle(_ r: [String: Any]) throws -> Response {
@@ -86,6 +90,20 @@ final class Device {
       return done
     case "clear_location":
       XCUIDevice.shared.location = nil
+      return done
+
+    case "video_start":
+      try startVideo(showTouches: r["showTouches"] as? Bool ?? false)
+      return done
+    case "video_stop":
+      guard let recorder else { throw Failure("no recording runs", code: "INVALID_ARGUMENT") }
+      let finished = try recorder.stop()
+      return Response(json: "{\"durationMs\":\(Int(finished.seconds * 1000)),\"bytes\":\(finished.bytes)}")
+    case "video_read":
+      return Response(json: "null", blob: try Recorder.read(from: Int(n("offset")), most: Int(n("length"))))
+    case "video_discard":
+      recorder?.discard()
+      recorder = nil
       return done
 
     case "clipboard_read":
@@ -172,6 +190,7 @@ final class Device {
         stroke.to = Self.portrait(stroke.to, front.interfaceOrientation())
         return stroke
       }
+      fingers.sent(turned)
       // The confirmation names no touch, so only a single one can wait for it.
       try E2EPrivate.touch(turned, count: turned.count, confirm: turned.count == 1)
     } else: {
@@ -271,6 +290,31 @@ final class Device {
     let upright = UIGraphicsImageRenderer(size: image.size, format: format)
     let draw = { (_: UIGraphicsImageRendererContext) in image.draw(at: .zero) }
     return quality.map { upright.jpegData(withCompressionQuality: $0, actions: draw) } ?? upright.pngData(actions: draw)
+  }
+
+  /// Starts a recording in the place of one that nobody stopped. Its frames come from a thread of its own, so which
+  /// kind of screenshot they are is settled here.
+  private func startVideo(showTouches: Bool) throws {
+    recorder?.discard()
+    recorder = nil
+    let privately = fast.contains("screenshot")
+    guard let first = Self.frame(privately), let pixels = first.cgImage else { throw Failure("the screen could not be captured") }
+    recorder = try Recorder(first: pixels, turned: first.imageOrientation, fingers: showTouches ? fingers : nil) { Self.frame(privately)?.cgImage }
+  }
+
+  /// Ends what a client that is gone left running, which nobody would stop.
+  func abandon() {
+    recorder?.discard()
+    recorder = nil
+  }
+
+  /// What a frame of a recording is worth: its text stays sharp, and it is a fraction of a PNG to take and to decode.
+  private static let frameQuality = 0.6
+
+  /// The screen for a recording, with its pixels as the display is built and a tag that says how the user sees them.
+  private static func frame(_ privately: Bool) -> UIImage? {
+    if privately { return (try? E2EPrivate.screenshot("public.jpeg", quality: frameQuality)).flatMap { UIImage(data: $0) } }
+    return XCUIScreen.main.screenshot().image
   }
 
   /// The tree of the app in front, or of `app`, as preorder rows `[depth, type, flags, x, y, width, height, identifier,
