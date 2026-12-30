@@ -16,6 +16,7 @@ type Resolution = ReturnType<ResolveHookSync>;
 type NextResolve = Parameters<ResolveHookSync>[2];
 
 const URL_SCHEME = /^[a-z][\d+.a-z-]*:/i;
+const ENCODED_SLASH = /%2f/i;
 const GRAPH_PARAM = 'e2e-graph';
 const FRESH_PARAM = 'e2e';
 const importers = new Map<string, Set<string>>();
@@ -89,7 +90,7 @@ function inFreshLoad(parentURL: string | undefined, resolution: Resolution, key:
   if (parentURL?.startsWith('file:') !== true || !resolution.url.startsWith('file:')) return resolution;
   const parent = new URL(parentURL);
   const child = new URL(resolution.url);
-  if (!isProjectFile(parent) || !isProjectFile(child)) return resolution;
+  if (!isProjectFile(parent) || !isProjectFile(child) || ENCODED_SLASH.test(child.pathname)) return resolution;
   const [parentFile, childFile] = [fileURLToPath(parent), fileURLToPath(child)];
   let known = importers.get(childFile);
   if (known === undefined) importers.set(childFile, (known = new Set()));
@@ -333,10 +334,20 @@ interface FragmentResolution {
 }
 
 const fragmentLoads = new Map<string, string>();
+const reloadUrls = new Map<string, string>();
 
 const loadFragment: LoadHookSync = (url, context, next) => {
   return next(fragmentLoads.get(url) ?? url, context);
 };
+
+function oneUrlPerReload(resolution: Resolution): Resolution {
+  const written = writtenIn(resolution.url);
+  if (written?.key === undefined) return resolution;
+  const reload = JSON.stringify([written.original, written.key, written.graph]);
+  const url = reloadUrls.get(reload);
+  if (url === undefined) reloadUrls.set(reload, resolution.url);
+  return url === undefined || url === resolution.url ? resolution : { ...resolution, url };
+}
 
 const finishFragment: ResolveHookSync = (specifier, context, next) => {
   const previous = freshness.resolvingFragment;
@@ -345,13 +356,13 @@ const finishFragment: ResolveHookSync = (specifier, context, next) => {
   try {
     const { parentURL } = context;
     const result = next(specifier, context);
-    if (!current.inFreshLoad || writtenIn(result.url)) return result;
+    if (!current.inFreshLoad || writtenIn(result.url)) return oneUrlPerReload(result);
     const key = writtenIn(parentURL)?.key ?? atWork.getStore();
     const fresh = current.inFreshLoad(parentURL, result, key);
-    if (fresh !== result) {
-      fragmentLoads.set(fresh.url, result.url);
-    }
-    return fresh;
+    if (fresh === result) return result;
+    const reload = oneUrlPerReload(fresh);
+    if (reload === fresh) fragmentLoads.set(fresh.url, result.url);
+    return reload;
   } finally {
     freshness.resolvingFragment = previous;
   }

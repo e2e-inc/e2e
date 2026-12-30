@@ -506,6 +506,63 @@ test('uses the fixture in ${file}', ({ value }) => {});
     }
   }, 30_000);
 
+  it.each([
+    ['gives a bare import the same fragment', "if (!url.hash) url.hash = '#primary';", ['', '#primary']],
+    ['gives a bare import the same fragment', "if (!url.hash) url.hash = '#primary';", ['#primary', '']],
+    ['drops the fragment', "url.hash = '';", ['', '#primary']],
+    ['sorts the parameters', "if (!url.hash) url.hash = '#primary';\n  url.searchParams.set('a', '1');\n  url.searchParams.sort();", ['', '#primary']],
+  ])('evaluates a module once per file when a resolver %s', (_case, rewrite, suffixes) => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  if (!specifier.includes('/shared.ts')) return result;
+  const url = new URL(result.url);
+  ${rewrite}
+  url.searchParams.set('instrumented', '1');
+  return { ...result, url: url.href };
+} });
+`,
+      'shared.ts': "import { test } from 'e2e'; test('shared', () => {});",
+      ...Object.fromEntries(['a', 'b'].map((file) => [`tests/${file}.e2e.ts`, suffixes.map((suffix) => `import '../shared.ts${suffix}';`).join('\n')])),
+    });
+    try {
+      const report = runFixtureCLI(project.dir);
+      expect(report.run.results.map((result) => result.titlePath.at(-1))).toEqual(['shared', 'shared']);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it('loads a fragment import that a resolver redirects to a URL with an encoded slash', () => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+const generated = 'file:///virtual/tenant%2Ftheme.mjs#primary';
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  return specifier.endsWith('#primary') ? { ...result, url: generated } : result;
+}, load(url, context, next) {
+  return url === generated ? { format: 'module', source: "export const theme = 'generated';", shortCircuit: true } : next(url, context);
+} });
+`,
+      'theme.mjs': "export const theme = 'file';",
+      'tests/a.e2e.ts': `
+import { expect, test } from 'e2e';
+import { theme } from '../theme.mjs#primary';
+test('reads the generated theme', () => { expect(theme).toBe('generated'); });
+`,
+    });
+    try {
+      expect(runFixtureCLI(project.dir).run.results).toHaveLength(1);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
   it('passes each resolved URL to load when imports share an attributes object', () => {
     const project = createProject({
       'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,

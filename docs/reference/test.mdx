@@ -1346,9 +1346,13 @@ export const test = base.extend<{}, { database: Database }>({
   `./db.ts#primary`, hooks that the config registers with
   `module.registerHooks()` can append the same query parameter before the
   runner adds its reload query. For these imports, your `load` hook receives
-  the URL returned by your `resolve` hook. If you cache generated source,
-  ensure the cache key includes every input that can affect the output, or
-  invalidate the cached entry when any input changes.
+  the URL returned by your `resolve` hook, without the reload query that
+  `import.meta.url` can have. If you cache generated source, ensure the cache
+  key includes every input that can affect the output, or invalidate the
+  cached entry when any input changes. If your `resolve` hook redirects such
+  an import to a file in `node_modules` or to a URL that is not `file:`, tests
+  and suite hooks declared there are collected only for the first test file
+  that imports it.
   Different resolved fragments still keep separate fixtures. Use
   `URL.searchParams` to put query parameters before the fragment.
 - On Bun, declare worker fixtures in an imported helper. A worker fixture
