@@ -5,6 +5,7 @@ import { FORM_PAGES } from './fixture-pages/forms.ts';
 import { FRAME_PAGES } from './fixture-pages/frames.ts';
 import { GESTURE_PAGES } from './fixture-pages/gestures.ts';
 import { HOME_PAGES } from './fixture-pages/home.ts';
+import { INVOICE_ROW_PAGES } from './fixture-pages/invoice-rows.ts';
 import { LIVE_PAGES } from './fixture-pages/live.ts';
 import type { FixtureState, PageRenderer } from './fixture-pages/page.ts';
 import { RECORD_PAGES, renderCompany, renderRecord } from './fixture-pages/records.ts';
@@ -29,6 +30,7 @@ const ROUTES: Record<string, PageRenderer> = {
   ...RECORD_PAGES,
   ...SCROLL_PAGES,
   ...SETUP_TWIN_PAGES,
+  ...INVOICE_ROW_PAGES,
 };
 
 const PATTERNS: readonly { readonly pattern: RegExp; readonly render: (match: RegExpExecArray, url: URL) => string }[] = [

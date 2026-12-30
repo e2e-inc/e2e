@@ -1,6 +1,6 @@
 import type { ParamTemplate } from '../cache/template.ts';
 import type { ViewportPoint, ViewportSize } from '../engine/surface.ts';
-import { enclosingRow, firstLeafText, ownLabel, rowLabel, rowTitle, sectionHeading } from './container-label.ts';
+import { enclosingRow, firstLeafText, isRow, ownLabel, rowLabel, rowTexts, rowTitle, sectionHeading, withinParts } from './container-label.ts';
 import { redactNode, type RedactedNode } from './observation.ts';
 import { normalizeReading } from './reading.ts';
 import {
@@ -82,6 +82,7 @@ export function containerKey(
   id: string,
   nodes: ReadonlyMap<string, RedactedNode>,
   parents: ReadonlyMap<string, string>,
+  wholeRow = false,
 ): string | undefined {
   const node = nodes.get(id);
   const own = node === undefined ? '' : normalizeReading(node.name ?? node.text ?? '');
@@ -96,14 +97,16 @@ export function containerKey(
       if (group) groups.push(group);
     }
     if (container !== undefined && (!record || container === record) && CONTAINER_ROLES.has(container.role ?? '')) {
-      const row = container.role === 'row' || container.role === 'listitem' || container.role === 'article';
+      const row = isRow(container);
       const title = row ? rowTitle(container) : firstLeafText(container, container.role === 'dialog');
       const leaf = namedAfterTwinOf(container, nodes.get(came)) ? undefined : title;
       const alert = container.role === 'alert' || container.role === 'alertdialog';
       const label = ownLabel(container);
       if (row) {
         if (!groups.length && leaf && normalizeReading(leaf) === own) return undefined;
-        return rowLabel(container, id, leaf, groups);
+        const texts = wholeRow ? rowTexts(container).filter((text) => normalizeReading(text) !== own) : [];
+        const titled = leaf === undefined ? -1 : texts.indexOf(collapseText(leaf));
+        return rowLabel(container, id, leaf, groups, titled < 0 ? texts : texts.toSpliced(titled, 1));
       }
       const section = container.role === 'region' || container.role === 'group';
       if (section) {
@@ -342,7 +345,7 @@ export function describeTarget(node: RedactedNode): TraceTargetDescriptor | unde
 
 function describeForSummary(target: TraceTargetDescriptor | undefined): string {
   const where = target === undefined ? 'the screen' : targetLabel(target);
-  const placed = target?.within === undefined ? where : `${where} in ${JSON.stringify(bound(target.within, 40))}`;
+  const placed = target?.within === undefined ? where : `${where} in ${JSON.stringify(bound(withinParts(target.within).join(' '), 40))}`;
   return target?.position === undefined
     ? placed
     : `${placed} (${target.position.index + 1} of ${target.position.of})`;
