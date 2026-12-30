@@ -1,6 +1,5 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import type { Protocol } from 'devtools-protocol';
-import { consoleText } from '../../src/console-text.ts';
 import { functionSource, plainData } from '../../src/evaluate.ts';
 
 describe('functionSource', () => {
@@ -48,71 +47,61 @@ describe('plainData', () => {
     expect(plainData(timer)).toEqual({ delay: 50, list: { size: 1 } });
     const shared = { x: 1 };
     expect(plainData({ a: shared, b: shared })).toEqual({ a: { x: 1 }, b: { x: 1 } });
+    class Node {
+      parent: Node | undefined;
+      child: Node | undefined;
+      constructor(readonly name: string) {}
+      toJSON(): Record<string, unknown> {
+        return { name: this.name, parent: this.parent, child: this.child };
+      }
+    }
+    const parent = new Node('parent');
+    parent.child = new Node('child');
+    parent.child.parent = parent;
+    expect(plainData(parent)).toEqual({ name: 'parent', child: { name: 'child' } });
   });
 
-  it('sends a date as its ISO text, a bigint as its digits, and skips a getter that throws', () => {
+  it('sends a value with toJSON as what toJSON returns, a bigint as its digits, and skips a getter that throws', () => {
     const value = {
       at: new Date('2026-01-02T03:04:05.000Z'),
+      link: [new URL('https://example.com/a')],
       big: 12345678901234567890n,
       get broken(): never {
         throw new Error('no');
       },
     };
-    expect(plainData(value)).toEqual({ at: '2026-01-02T03:04:05.000Z', big: '12345678901234567890' });
-  });
-});
-
-describe('consoleText', () => {
-  it('joins a console call\'s arguments as a terminal prints them', () => {
-    expect(
-      consoleText([
-        { type: 'string', value: 'count' },
-        { type: 'number', value: 3 },
-        { type: 'number', unserializableValue: 'NaN' },
-        { type: 'undefined' },
-        { type: 'object', subtype: 'null', value: null },
-        { type: 'boolean', value: false },
-      ]),
-    ).toBe('count 3 NaN undefined null false');
+    expect(plainData(value)).toEqual({ at: '2026-01-02T03:04:05.000Z', link: ['https://example.com/a'], big: '12345678901234567890' });
+    expect(plainData({ model: new (class Model {
+      x = 1;
+      toJSON(): this {
+        return this;
+      }
+    })() })).toEqual({ model: { x: 1 } });
   });
 
-  it('prints an object and an array from their previews, and an error as its description', () => {
-    const object: Protocol.Runtime.RemoteObject = { type: 'object', className: 'Object', description: 'Object', preview: { type: 'object', overflow: false, properties: [{ name: 'a', type: 'number', value: '1' }, { name: 'b', type: 'object', value: 'Object' }] } };
-    const array: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'array', description: 'Array(3)', preview: { type: 'object', subtype: 'array', overflow: true, properties: [{ name: '0', type: 'number', value: '1' }, { name: '1', type: 'number', value: '2' }] } };
-    const error: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'error', description: 'Error: boom\n    at main.js:1:1' };
-    expect(consoleText([object])).toBe('{a: 1, b: Object}');
-    expect(consoleText([array])).toBe('[1, 2, …]');
-    expect(consoleText([error])).toBe('Error: boom\n    at main.js:1:1');
-    expect(consoleText([{ type: 'function', description: 'function run() {}' }])).toBe('function run() {}');
-  });
-
-  it('prints a date, a map, a set, a regular expression, and a typed array as their description, not their internals', () => {
-    const subtyped = (subtype: NonNullable<Protocol.Runtime.ObjectPreview['subtype']>, description: string, properties: Protocol.Runtime.PropertyPreview[] = []): Protocol.Runtime.RemoteObject => ({
-      type: 'object',
-      subtype,
-      description,
-      preview: { type: 'object', subtype, overflow: false, properties },
-    });
-    expect(
-      consoleText([
-        subtyped('date', 'Invalid Date'),
-        subtyped('map', 'Map(2)', [{ name: 'size', type: 'number', value: '2' }]),
-        subtyped('set', 'Set(3)', [{ name: 'size', type: 'number', value: '3' }]),
-        subtyped('regexp', '/a+b/gi', [{ name: 'lastIndex', type: 'number', value: '0' }]),
-        subtyped('typedarray', 'Uint8Array(3)', [{ name: '0', type: 'number', value: '1' }]),
-        subtyped('node', 'body', [{ name: 'text', type: 'string', value: '' }]),
-      ]),
-    ).toBe('Invalid Date Map(2) Set(3) /a+b/gi Uint8Array(3) body');
-  });
-
-  it('prints a preview value V8 shortened as …, so no part of a secret in it reaches the log', () => {
-    const token = `tok_${'a1b2c3d4e5'.repeat(14)}`;
-    const shortened = `${token.slice(0, 50)}…${token.slice(-49)}`;
-    const described = `${'x'.repeat(99)}…`;
-    const note = `${'n'.repeat(50)}…`;
-    const object: Protocol.Runtime.RemoteObject = { type: 'object', className: 'Object', description: 'Object', preview: { type: 'object', overflow: false, properties: [{ name: 'token', type: 'string', value: shortened }, { name: 'view', type: 'object', value: described }, { name: 'note', type: 'string', value: note }] } };
-    const array: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'array', description: 'Array(1)', preview: { type: 'object', subtype: 'array', overflow: false, properties: [{ name: '0', type: 'string', value: shortened }] } };
-    expect(consoleText([object, array])).toBe(`{token: …, view: …, note: ${note}} […]`);
-    expect(consoleText([{ type: 'string', value: token }])).toBe(token);
+  it('refuses a class instance with no toJSON that would lose its data, names where it is, and keeps the fields of any other without what they would lose', () => {
+    expect(() => plainData(new Map([['a', 1]]))).toThrow('is a Map, which is not plain JSON');
+    expect(() => plainData({ items: [1, new Set([2])] })).toThrow('holds a Set at .items[1]');
+    expect(() => plainData({
+      get failure() {
+        return new Error('boom');
+      },
+    })).toThrow('holds an Error at .failure');
+    expect(() => plainData({ cause: Object.assign(new Error('locked'), { code: 'E_LOCKED' }) })).toThrow('holds an Error at .cause');
+    expect(() => plainData({ cause: runInNewContext('Object.assign(new Error("locked"), { code: "E_LOCKED" })') as unknown })).toThrow('holds an Error at .cause');
+    expect(() => plainData(new (class Greeter {
+      greet(): string {
+        return 'hi';
+      }
+    })())).toThrow('is a Greeter');
+    expect(plainData(new (class Emitter {
+      delay = 50;
+      handlers = new Map([['x', 1]]);
+      list = [new Set([1])];
+    })())).toEqual({ delay: 50, list: [null] });
+    expect(() => plainData({ form: new (class Form {
+      field = new Map([['a', 1]]);
+    })() })).toThrow('holds a Form at .form');
+    expect(plainData([Object.create(null) as object, { nested: Object.assign(Object.create(null) as object, { x: 1 }) }])).toEqual([{}, { nested: { x: 1 } }]);
   });
 });

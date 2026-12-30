@@ -125,15 +125,20 @@ function stableId(node: RedactedNode): string | undefined {
 }
 
 export function resultLocator(node: RedactedNode, check: unknown, nodes: ReadonlyMap<string, RedactedNode>, parents: ReadonlyMap<string, string>) {
+  const located = locateResult(node, check, nodes, parents);
+  return typeof located === 'string' ? undefined : located;
+}
+
+export function locateResult(node: RedactedNode, check: unknown, nodes: ReadonlyMap<string, RedactedNode>, parents: ReadonlyMap<string, string>) {
   const scope = recordingIdScope(node, undefined, nodes, parents);
-  if (scope === 'ambiguous') return undefined;
+  if (scope === 'ambiguous') return 'names a node that shares its test ID with another node on the screen, so a replay cannot tell them apart';
   const testId = stableId(node);
   let within = scope?.withinTestId;
   if (!within) {
     const row = enclosingRow(node.ref.id, nodes, parents);
     if (row) {
       within = stableId(row);
-      if (!within) return undefined;
+      if (!within) return 'names a node inside a row, list item or article that has no stable test ID, so a replay cannot tell it from the others';
     }
   }
   const parent = within && [...nodes.values()].find((candidate) => candidate.testId === within);
@@ -141,9 +146,9 @@ export function resultLocator(node: RedactedNode, check: unknown, nodes: Readonl
   const scoped = within ? { withinTestId: within, ...(withinLabel && { withinLabel }) } : {};
   const needsLabel = check === 'visible' && (node.name || node.text || node.value);
   if (testId && scope && !needsLabel) return { ...scoped, testId };
-  if (node.role && node.name && check !== 'pattern') return { ...scoped, role: node.role, name: node.name };
-  if (node.text && check !== 'pattern') return { ...scoped, text: node.text };
-  return node.role ? { ...scoped, role: node.role } : undefined;
+  if (node.role && node.name) return { ...scoped, role: node.role, name: node.name };
+  if (node.text) return { ...scoped, text: node.text };
+  return node.role ? { ...scoped, role: node.role } : 'names a node with no stable test ID, role or fixed text to find it by';
 }
 
 function showsMessage(node: RedactedNode, message: string): boolean {
@@ -252,13 +257,9 @@ export function relocateDescriptor(
     if (descriptor.alertText !== undefined && !enclosingAlert(id, nodes, descriptor.alertText)) {
       return { kind: 'failed', failure: 'target-not-found' };
     }
-    if (descriptor.actionLabel !== undefined || descriptor.actionLabelPattern !== undefined) {
+    if (descriptor.actionLabel !== undefined) {
       const control = describeTarget(nodes.get(id)!);
-      const label = control?.name ?? control?.text;
-      const pattern = descriptor.actionLabelPattern;
-      const matchesLabel = pattern === undefined ? label === descriptor.actionLabel
-        : label !== pattern && label?.replace(/ \(\d+\)$/u, ' ({integer})') === pattern;
-      if (!matchesLabel) return { kind: 'failed', failure: 'target-not-found' };
+      if ((control?.name ?? control?.text) !== descriptor.actionLabel) return { kind: 'failed', failure: 'target-not-found' };
     }
     return { kind: 'found', id };
   }

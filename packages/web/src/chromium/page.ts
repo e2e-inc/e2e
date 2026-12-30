@@ -1,18 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import type { Protocol } from 'devtools-protocol';
-import { callAborted, EngineError, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
-import { isolatedReaderScripts, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason } from '@e2e-dev/dom';
+import { callAborted, EngineError, navigationLabel, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
+import { isolatedReaderScripts, mayAffectGeometry, nodeOp, querySelectorAllDeep, queryXPath, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
+import { ProtocolError, type Connection, type Session } from '@e2e-dev/dom/cdp';
 import type { ClockCall } from '../clock.ts';
 import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import { browserOfProduct, type BrowserName } from '../browser-connection.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
-import { ProtocolError, type Connection, type Session } from './cdp/connection.ts';
 import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
 import { downloadCancelSignal } from './downloads.ts';
 import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { clockControl } from './in-page/clock.ts';
-import { mayAffectGeometry, nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
+import { LOCATE_UNCHANGED } from './locate-watch.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import { connectionProblem } from './reachability.ts';
 
@@ -26,14 +26,18 @@ export type WaitUntil = 'commit' | 'domcontentloaded' | 'load' | 'networkidle';
 
 const NETWORK_IDLE_MS = 500;
 
+const NETWORK_BUFFERS = { maxTotalBufferSize: 200_000_000, enableDurableMessages: true };
+
 const CONTEXT_WAIT_MS = 10_000;
 
-const TITLE_TIMEOUT_MS = 1_000;
+const TITLE_TIMEOUT_MS = 250;
 
 const STALLED = Symbol('stalled');
+const SHOWN = Symbol('shown');
 
 const UNSPECIFIED_FAILURE = 'Navigation failed';
 const CONNECTION_PROBE_MS = 2_000;
+const REPLACEMENT_PROBE_MS = 500;
 
 const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
@@ -86,6 +90,14 @@ const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillV
 
 const READ_SEMANTICS_SOURCE = readSemanticsFunction.toString();
 
+const QUERY_ALL_SOURCE = `(() => {
+  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
+  const queryXPath = ${queryXPath.toString()};
+  return (roots, selector) => querySelectorAllDeep(roots, selector, queryXPath);
+})()`;
+
+const HELPER_SOURCES = { readSemantics: READ_SEMANTICS_SOURCE, queryAll: QUERY_ALL_SOURCE };
+
 const NODE_OP_BIND = withOwnBuiltins(`function () {
   const readSemanticsFunction = this;
   const mayAffectGeometry = ${mayAffectGeometry.toString()};
@@ -107,8 +119,14 @@ const CALL_PRESSABLE = withOwnBuiltins(`function (id, x, y, checkEnabled) {
   }
   return this(element, 'hitTest', [x, y]);
 }`);
+const CALL_GUARD_PRESSABLE = withOwnBuiltins(`function (id, x, y) {
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  const hit = this(element, 'hitTest', [x, y]);
+  return hit.ok ? this(element, 'guardPress', []) : hit.reason;
+}`);
 
-const CALL_FOLLOW_LABEL = withOwnBuiltins(`function (id) {
+const FOLLOW_LABEL = `function (id) {
   const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
   const element = registry?.get(id)?.deref();
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
@@ -124,7 +142,29 @@ const CALL_FOLLOW_LABEL = withOwnBuiltins(`function (id) {
   control[LABEL_REF_KEY] = next;
   registry.set(next, new WeakRef(control));
   return next;
+}`;
+const CALL_FOLLOW_LABEL = withOwnBuiltins(FOLLOW_LABEL);
+
+const CALL_STABLE_UNCHANGED = withOwnBuiltins(`async function (id, watch) {
+  if (!(${LOCATE_UNCHANGED})(watch)) return { kind: 'changed' };
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  const { box, moving } = await this(element, 'stableBox', []);
+  return { kind: 'stable', box, moving };
 }`);
+
+const CALL_PREPARE_FILL = withOwnBuiltins(`function (id) {
+  const controlId = (${FOLLOW_LABEL}).call(this, id);
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})].get(id).deref();
+  const ready = this(element, 'checkEditable', []);
+  return ready.ok ? { ok: true, controlId } : ready;
+}`);
+
+type StableUnchanged =
+  | { readonly kind: 'changed' }
+  | ({ readonly kind: 'stable' } & Awaited<ReturnType<NodeOps['stableBox']>>);
+
+type FillReadiness = { readonly ok: true; readonly controlId: string | null } | Extract<Readiness, { readonly ok: false }>;
 
 const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   const mayAffectGeometry = ${mayAffectGeometry.toString()};
@@ -273,10 +313,15 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   const checkHit = (point) => {
     if (!this.checkVisibility({ visibilityProperty: true })) return false;
     const closed = globalThis[Symbol.for('e2e.closedShadowRoots')];
-    let at = document.elementFromPoint(point.x, point.y);
+    const root = document.documentElement;
+    const inherited = root === null ? 1 : (root.currentCSSZoom ?? 1) / (parseFloat(getComputedStyle(root).zoom) || 1);
+    const scale = Number.isFinite(inherited) && inherited > 0 ? inherited : 1;
+    const x = point.x * scale;
+    const y = point.y * scale;
+    let at = document.elementFromPoint(x, y);
     for (let depth = 0; at !== null && depth < 32; depth += 1) {
       const shadow = at.shadowRoot ?? closed?.get(at);
-      const found = shadow?.elementFromPoint(point.x, point.y) ?? null;
+      const found = shadow?.elementFromPoint(x, y) ?? null;
       if (found === null || found === at) break;
       at = found;
     }
@@ -422,15 +467,25 @@ export interface NavigateOptions {
   readonly referrer?: string;
 }
 
+interface DocumentRequests {
+  readonly latest: () => string | undefined;
+  readonly off: () => void;
+}
+
 export class NavigationError extends Error {
-  constructor(readonly errorText: string, readonly url: string) {
-    super(`${errorText} at ${url}`);
+  readonly replacement: string | undefined;
+
+  constructor(readonly errorText: string, readonly url: string, replacement?: string) {
+    const label = replacement === undefined ? undefined : navigationLabel(replacement);
+    super(`${errorText} at ${url}${label === undefined ? '' : `: the page replaced it with its own navigation to ${label}`}`);
     this.name = 'NavigationError';
+    this.replacement = label;
   }
 }
 
 function thrown(details: Protocol.Runtime.ExceptionDetails): string {
-  return details.exception?.description ?? details.text;
+  const { exception, text } = details;
+  return exception?.description ?? (exception?.value === undefined ? text : String(exception.value));
 }
 
 function argument(value: unknown): Protocol.Runtime.CallArgument {
@@ -551,6 +606,25 @@ const CLOCK_REPLAY = `function (call, at) {
   } catch {}
 }`;
 
+const CLOCK_RESTORE = `async function (calls, now) {
+  if (!('__pwClock' in globalThis)) {
+    for (const { call, at } of calls) (${CLOCK_REPLAY})(call, at);
+    return;
+  }
+  const controller = globalThis.__pwClock.controller;
+  let moment = now;
+  for (const { call, at } of calls) {
+    if (controller.running()) controller.shift(at - moment);
+    moment = at;
+    try {
+      await (call.method === 'resume' ? controller.resume() : controller[call.method](call.ms));
+    } catch (error) {
+      reportError(error);
+    }
+  }
+  if (controller.running()) controller.shift(now - moment);
+}`;
+
 function initScript(source: string): string {
   return `(() => {\n${source}\n})();`;
 }
@@ -638,6 +712,9 @@ export class CdpPage {
   private readonly chooserWaits: ((chooser: FileChooser) => void)[] = [];
   private chooserTurn: Promise<unknown> = Promise.resolve();
   private readonly initScripts: string[];
+  private readonly clockCalls: { readonly call: ClockCall; readonly at: number; readonly sampledAt: number }[] = [];
+  private readonly clockCallsSeen = new Map<string, number>();
+  private clockRestore: Promise<unknown> = Promise.resolve();
   private readonly runInitScriptsNow: boolean;
   private recovering: boolean;
   private emulation: PageEmulation;
@@ -647,14 +724,18 @@ export class CdpPage {
   private readonly openDialogs: { readonly session: Session; open: boolean; decided: boolean }[] = [];
   private closed = false;
   private crashedFlag = false;
+  private titleRead: { readonly read: Promise<string>; readonly startedAt: number } | undefined;
   private crashes = 0;
   private mainFrameNavigating = false;
   private pendingDocument: { readonly key: string; readonly url: string } | undefined;
   private readonly seenMainLoaders = new Set<string>();
   private pendingErrorNavigation: { readonly beforeCommit: number } | undefined;
+  private failedMainDocument: { readonly loaderId: string; readonly errorText: string } | undefined;
   private documents = 0;
   private withinDocument = 0;
   private movedWithinDocument = 0;
+  private readonly subframeTraversals = new Set<string>();
+  private movedSubframe: { readonly frameId: string; readonly loaderId: string | undefined } | undefined;
   private readonly inflight = new Map<string, InflightRequest>();
   private readonly documentRequests = new Map<string, string>();
   private networkQuietSince = Date.now();
@@ -664,7 +745,6 @@ export class CdpPage {
   private readonly failedSessions = new WeakSet<Session>();
   private readonly pendingChildren = new Set<Promise<void>>();
   private readonly crashedSessions = new WeakSet<Session>();
-  private frameChangeCount = 0;
 
   private constructor(options: CdpPageOptions, session: Session, { browser, isMac, isolatedEngine }: BrowserPlatformInfo) {
     this.connection = options.connection;
@@ -768,10 +848,6 @@ export class CdpPage {
     return this.documents;
   }
 
-  get frameChanges(): number {
-    return this.frameChangeCount;
-  }
-
   hasOpenDialog(): boolean {
     return this.openDialogs.some((dialog) => dialog.open);
   }
@@ -851,10 +927,10 @@ export class CdpPage {
       for (let tries = 0; tries < 3; tries += 1) {
         const stall = this.waitForStall();
         try {
-          const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
-          const timer = new Promise<string>((resolve) => setTimeout(() => resolve(''), TITLE_TIMEOUT_MS).unref());
+          const { read, startedAt } = this.titleRead ?? this.readTitle();
+          const timer = new Promise<typeof SHOWN>((resolve) => setTimeout(() => resolve(SHOWN), Math.max(0, startedAt + TITLE_TIMEOUT_MS - Date.now())).unref());
           const title = await Promise.race([read, timer, stall.promise.then(() => this.loadingTitle())]);
-          read.catch(() => undefined);
+          if (title === SHOWN) return await this.shownTitle();
           return typeof title === 'string' ? title : '';
         } catch (cause) {
           if (this.crashedFlag) return '';
@@ -891,11 +967,35 @@ export class CdpPage {
     }
   }
 
-  async nonStallingEvaluate(expression: string): Promise<void> {
+  private readTitle(): { readonly read: Promise<string>; readonly startedAt: number } {
+    const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
+    const pending = { read, startedAt: Date.now() };
+    this.titleRead = pending;
+    const settled = (): void => {
+      if (this.titleRead === pending) this.titleRead = undefined;
+    };
+    read.then(settled, settled);
+    return pending;
+  }
+
+  private async shownTitle(): Promise<string> {
+    try {
+      const history = await Promise.race([
+        this.session.send('Page.getNavigationHistory'),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), TITLE_TIMEOUT_MS).unref()),
+      ]);
+      return history === undefined ? '' : (history.entries[history.currentIndex]?.title ?? '');
+    } catch (cause) {
+      if (cause instanceof ProtocolError && cause.code === -32000 && COMMITTING_PAGE.test(cause.message)) return '';
+      throw cause;
+    }
+  }
+
+  async nonStallingEvaluate(frameId: string, expression: string): Promise<void> {
     if (this.evaluationStalled()) return;
     const stall = this.waitForStall();
     try {
-      const read = this.evaluateIsolated<unknown>(this.mainFrameId, expression);
+      const read = this.evaluateIsolated<unknown>(frameId, expression);
       read.catch(() => undefined);
       await Promise.race([read, stall.promise]);
     } finally {
@@ -1157,6 +1257,46 @@ export class CdpPage {
     return (result.value as string | null) ?? null;
   }
 
+  async stableUnchanged(watch: number, registryId: string): Promise<StableUnchanged> {
+    const frame = this.live(this.mainFrame);
+    const contextId = await this.engineWorld(this.mainFrame);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_STABLE_UNCHANGED,
+      arguments: [{ value: registryId }, { value: watch }],
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as StableUnchanged;
+  }
+
+  async prepareFill(frameId: string, registryId: string): Promise<FillReadiness> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_PREPARE_FILL,
+      arguments: [{ value: registryId }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as FillReadiness;
+  }
+
+  async guardPressable(frameId: string, registryId: string, x: number, y: number, objectGroup: string): Promise<{ readonly objectId: string } | { readonly missed: string }> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_GUARD_PRESSABLE,
+      arguments: [{ value: registryId }, { value: x }, { value: y }],
+      objectGroup,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.objectId === undefined ? { missed: String(result.value) } : { objectId: result.objectId };
+  }
+
   async callNodeOpForObject(
     frameId: string,
     node: string | { readonly registryId: string },
@@ -1180,17 +1320,18 @@ export class CdpPage {
     frameId: string,
     source: string,
     args: readonly Protocol.Runtime.CallArgument[],
-    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly readSemantics?: boolean } = {},
+    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly helpers?: readonly (keyof typeof HELPER_SOURCES | null)[] } = {},
   ): Promise<Protocol.Runtime.RemoteObject> {
     const frame = this.live(frameId);
     const contextId = await this.engineWorld(frameId);
-    const [objectId, readSemanticsId] = options.readSemantics === true
-      ? await Promise.all([this.installed(frame, contextId, source), this.installedReadSemantics(frame, contextId)])
-      : [await this.installed(frame, contextId, source), undefined];
+    const [objectId, ...helpers] = await Promise.all([
+      this.installed(frame, contextId, source),
+      ...(options.helpers ?? []).map(async (helper) => (helper === null ? { value: null } : { objectId: await this.installed(frame, contextId, HELPER_SOURCES[helper]) })),
+    ]);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
       objectId,
       functionDeclaration: CALL_SELF,
-      arguments: readSemanticsId === undefined ? [...args] : [{ objectId: readSemanticsId }, ...args],
+      arguments: [...helpers, ...args],
       returnByValue: options.returnByValue ?? true,
       awaitPromise: true,
       ...(options.objectGroup === undefined ? {} : { objectGroup: options.objectGroup }),
@@ -1411,6 +1552,35 @@ export class CdpPage {
     return { ok: true };
   }
 
+  async frameViewShare(frameId: string): Promise<Parameters<NodeOps['frameViewShare']>[0] | null> {
+    const chain: FrameState[] = [];
+    let frame = this.frameStates.get(frameId);
+    while (frame?.parentId !== undefined) {
+      chain.unshift(frame);
+      frame = this.frameStates.get(frame.parentId);
+    }
+    if (frame === undefined || frame.frameId !== this.mainFrameId) throw stale('the frame the element is in went away');
+    let shown: Parameters<NodeOps['frameViewShare']>[0] = { left: 0, top: 0, right: 1, bottom: 1 };
+    for (const child of chain) {
+      const parent = this.live(frame.frameId);
+      const objectGroup = newObjectGroup();
+      try {
+        const { backendNodeId } = await parent.session.send('DOM.getFrameOwner', { frameId: child.frameId });
+        const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
+        const next = await this.callNodeOp(parent.frameId, owner, 'frameViewShare', [shown]);
+        if (next === null) return null;
+        shown = next;
+      } catch (cause) {
+        if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) throw stale('the frame the element is in went away', cause);
+        throw cause;
+      } finally {
+        this.releaseGroup(parent.frameId, objectGroup);
+      }
+      frame = child;
+    }
+    return shown;
+  }
+
   private async settle(
     before: string | undefined,
     waitUntil: WaitUntil,
@@ -1465,6 +1635,11 @@ export class CdpPage {
     }, timeoutMs, 'screenshot waiting for frames to settle', signal).then(() => undefined);
   }
 
+  waitForPendingNavigation(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (!this.mainFrameNavigating) return Promise.resolve();
+    return this.waitFor(() => (this.mainFrameNavigating ? undefined : true), timeoutMs, 'pending navigation', signal).then(() => undefined);
+  }
+
   waitForLoadState(waitUntil: WaitUntil, timeoutMs: number, signal?: AbortSignal, beforeLoaderId?: string): Promise<void> {
     return this.settle(beforeLoaderId, waitUntil, timeoutMs, signal, 'load state');
   }
@@ -1483,6 +1658,8 @@ export class CdpPage {
     const offStarted = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
       if (frameId === this.mainFrameId) started = true;
     });
+    let documentRequest: string | undefined;
+    let done = false;
     const offRequested = this.session.on('Page.frameRequestedNavigation', ({ frameId, disposition }) => {
       if (frameId === this.mainFrameId && disposition === 'currentTab') started = true;
     });
@@ -1494,6 +1671,19 @@ export class CdpPage {
     };
     const offStopped = this.session.on('Page.frameStoppedLoading', landed);
     const offWithin = this.session.on('Page.navigatedWithinDocument', landed);
+    const offDocument = this.session.on('Network.requestWillBeSent', ({ type, frameId, requestId }) => {
+      if (type === 'Document' && frameId === this.mainFrameId) documentRequest = requestId;
+    });
+    const offAborted = this.session.on('Network.loadingFailed', ({ requestId, errorText }) => {
+      if (errorText !== 'net::ERR_ABORTED' || documentRequest !== requestId) return;
+      void this.session.send('Runtime.evaluate', { expression: '0' })
+        .catch(() => undefined)
+        .then(() => this.session.send('Page.getNavigationHistory'))
+        .catch(() => undefined)
+        .then(() => {
+          if (!done && documentRequest === requestId) landed({ frameId: this.mainFrameId });
+        });
+    });
     const offDialogOpened = this.session.on('Page.javascriptDialogOpening', ({ type }) => {
       beforeUnload = type === 'beforeunload';
       if (this.openDialogs.at(-1)?.decided === false) endFlush();
@@ -1536,24 +1726,27 @@ export class CdpPage {
       }, left, 'navigation after action', waitSignal);
       return result;
     } finally {
+      done = true;
       offStarted();
       offRequested();
       offStopped();
       offWithin();
+      offDocument();
+      offAborted();
       offDialogOpened();
       offDialogClosed();
     }
   }
 
-  private navigationFailure(errorText: string, url: string, options: NavigateOptions): Error {
+  private navigationFailure(errorText: string, url: string, options: NavigateOptions, replacement?: string): Error {
     const aborted = options.checkRouteAbort?.();
-    const failure = new NavigationError(errorText, url);
+    const failure = new NavigationError(errorText, url, aborted === undefined ? replacement : undefined);
     if (aborted !== undefined) return new TestError('ACTION_FAILED', `navigation failed: a route aborted the request for ${aborted}: ${failure.message}`, { cause: failure });
     if (errorText === 'net::ERR_ABORTED' || errorText === 'Download is starting') {
       return new TestError('ACTION_FAILED', `navigation failed: ${failure.message}`, { cause: failure });
     }
     if (options.appUnreachable === true) {
-      const reason = unreachableReason(failure);
+      const reason = unreachableReason(errorText);
       if (reason !== undefined) return new EngineError('APP_UNREACHABLE', reason, { retryable: false, cause: failure });
     }
     return failure;
@@ -1570,6 +1763,35 @@ export class CdpPage {
     return problem.unreachable && cause instanceof NavigationError ? new EngineError('APP_UNREACHABLE', problem.code, { retryable: false, cause }) : cause;
   }
 
+  private watchDocumentRequests(): DocumentRequests {
+    const requests: { readonly requestId: string; url: string }[] = [];
+    const offSent = this.session.on('Network.requestWillBeSent', ({ type, frameId, requestId, request, redirectResponse }) => {
+      if (type !== 'Document' || frameId !== this.mainFrameId) return;
+      const redirected = redirectResponse === undefined ? undefined : requests.findLast((sent) => sent.requestId === requestId);
+      if (redirected !== undefined) redirected.url = request.url;
+      else if (redirectResponse === undefined) requests.push({ requestId, url: request.url });
+    });
+    const offFailed = this.session.on('Network.loadingFailed', ({ requestId }) => {
+      const failed = requests.findIndex((request) => request.requestId === requestId);
+      if (failed !== -1) requests.splice(failed, 1);
+    });
+    return {
+      latest: () => requests.at(-1)?.url,
+      off: () => {
+        offSent();
+        offFailed();
+      },
+    };
+  }
+
+  private async replacementUrl(documents: DocumentRequests, deadline: number, signal: AbortSignal | undefined): Promise<string | undefined> {
+    const announced = this.session.send('Runtime.evaluate', { expression: '0' })
+      .catch(() => undefined)
+      .then(() => this.session.send('Page.getNavigationHistory'));
+    await this.raceWait(announced, Math.max(1, Math.min(REPLACEMENT_PROBE_MS, (deadline - Date.now()) / 2)), signal, 'navigation').catch(() => undefined);
+    return documents.latest();
+  }
+
   async navigate(url: string, options: NavigateOptions): Promise<void> {
     const deadline = Date.now() + options.timeoutMs;
     const frame = this.live(this.mainFrameId);
@@ -1578,16 +1800,25 @@ export class CdpPage {
     const beforeWithin = this.withinDocument;
     const crashesBefore = this.crashes;
     options.signal?.throwIfAborted();
-    const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
-    const answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+    const documents = this.watchDocumentRequests();
+    let answer: Protocol.Page.NavigateResponse;
+    let replacement: string | undefined;
+    try {
+      const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
+      answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+      if (answer.errorText === 'net::ERR_ABORTED' && answer.isDownload !== true) {
+        this.pendingErrorNavigation = undefined;
+        replacement = await this.replacementUrl(documents, deadline, options.signal);
+      }
+    } finally {
+      documents.off();
+    }
     if (answer.isDownload === true) throw this.navigationFailure('Download is starting', url, options);
     if (answer.errorText !== undefined && answer.errorText !== '') {
-      this.pendingErrorNavigation = answer.errorText !== 'net::ERR_ABORTED' && answer.loaderId !== undefined
-        ? { beforeCommit }
-        : undefined;
+      if (answer.errorText !== 'net::ERR_ABORTED') this.pendingErrorNavigation = answer.loaderId === undefined ? undefined : { beforeCommit };
       throw answer.errorText === UNSPECIFIED_FAILURE
         ? await this.unspecifiedNavigationFailure(url, options, deadline)
-        : this.navigationFailure(answer.errorText, url, options);
+        : this.navigationFailure(answer.errorText, url, options, replacement);
     }
     this.pendingErrorNavigation = undefined;
     if (answer.loaderId === undefined) {
@@ -1598,6 +1829,8 @@ export class CdpPage {
       return;
     }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit, crashesBefore);
+    const failed = this.failedMainDocument;
+    if (failed?.loaderId === answer.loaderId) throw this.navigationFailure(failed.errorText, url, options);
     if (options.settleScripts && this.scriptLoader === answer.loaderId) {
       const allowance = Math.min(200, (deadline - Date.now()) / 2);
       if (allowance > 0) {
@@ -1689,6 +1922,7 @@ export class CdpPage {
     let wasErrorPage = current.unreachableUrl !== undefined || current.url.startsWith('chrome-error://');
     let beforeCommit = this.documents;
     options.signal?.throwIfAborted();
+    const documents = this.watchDocumentRequests();
     await this.abortOnBeforeUnloadDismissed(
       () => current.url,
       () => this.documents !== beforeCommit || this.frameStates.get(this.mainFrameId)?.loaderId !== before,
@@ -1709,7 +1943,10 @@ export class CdpPage {
         await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'reload', undefined, beforeCommit, crashesBefore);
       },
       options.signal,
-    );
+    ).catch(async (cause: unknown) => {
+      if (!(cause instanceof NavigationError)) throw cause;
+      throw new NavigationError(cause.errorText, cause.url, await this.replacementUrl(documents, deadline, options.signal));
+    }).finally(documents.off);
     const ended = this.frameStates.get(this.mainFrameId);
     if (ended?.unreachableUrl !== undefined && this.documents === beforeCommit + 1) {
       const stayedOffline = wasErrorPage && ended.loadError === 'net::ERR_INTERNET_DISCONNECTED';
@@ -1718,7 +1955,8 @@ export class CdpPage {
   }
 
   showsErrorPage(): boolean {
-    return this.frameStates.get(this.mainFrameId)?.unreachableUrl !== undefined;
+    const frame = this.frameStates.get(this.mainFrameId);
+    return frame !== undefined && (frame.unreachableUrl !== undefined || this.failedMainDocument?.loaderId === frame.loaderId);
   }
 
   private throwIfErrorPage(): void {
@@ -1765,7 +2003,8 @@ export class CdpPage {
             documents = this.documents;
             moved = this.movedWithinDocument;
             targetEntry = entry.id;
-            const snap = { before, documents, moved };
+            this.subframeTraversals.clear();
+            const snap = { before, documents, moved, subframe: this.movedSubframe };
             await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
             return { entryUrl: entry.url, snapshot: snap };
           },
@@ -1775,11 +2014,24 @@ export class CdpPage {
         );
         targetUrl = entryUrl;
         await this.waitFor(
-          () => (this.documents !== snapshot.documents || this.movedWithinDocument !== snapshot.moved ? true : undefined),
+          () => (this.documents !== snapshot.documents || this.movedWithinDocument !== snapshot.moved || this.movedSubframe !== snapshot.subframe ? true : undefined),
           Math.max(1, deadline - Date.now()),
           'navigation',
           signal,
         );
+        const subframe = this.movedSubframe;
+        if (this.documents === snapshot.documents && subframe !== snapshot.subframe && subframe?.loaderId !== undefined && options.waitUntil !== 'commit') {
+          const event = options.waitUntil === 'domcontentloaded' ? 'DOMContentLoaded' : 'load';
+          await this.waitFor(
+            () => {
+              const frame = this.frameStates.get(subframe.frameId);
+              return frame === undefined || frame.loaderId !== subframe.loaderId || frame.lifecycle.has(event) ? true : undefined;
+            },
+            Math.max(1, deadline - Date.now()),
+            `navigation waiting for ${event}`,
+            signal,
+          );
+        }
         if (this.documents === snapshot.documents) {
           await this.settle(undefined, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), signal, 'navigation');
           return;
@@ -1793,6 +2045,7 @@ export class CdpPage {
       },
     );
     if (this.documents === documents + 1) this.throwIfErrorPage();
+    await this.raceWait(this.clockRestore, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
   }
 
   private async sendActivePage<T>(
@@ -1839,7 +2092,11 @@ export class CdpPage {
   }
 
   async applyClock(call: ClockCall, at?: number): Promise<void> {
+    await this.clockRestore;
     const browserAt = at ?? await this.evaluateIsolated<number>(this.mainFrameId, 'Date.now()').catch(() => Date.now());
+    this.clockCalls.push({ call, at: browserAt, sampledAt: Date.now() });
+    const main = this.frameStates.get(this.mainFrameId);
+    if (main !== undefined) this.clockCallsSeen.set(main.loaderId, this.clockCalls.length);
     await this.addInitScript(clockScript([call], browserAt));
     const failures: unknown[] = [];
     await Promise.all(this.frames().filter(({ mainWorldId }) => mainWorldId !== undefined).map(async ({ frameId }) => {
@@ -2059,7 +2316,7 @@ export class CdpPage {
       session.send('Page.setLifecycleEventsEnabled', { enabled: true }),
       session.send('Runtime.enable'),
       session.send('Log.enable').catch(() => undefined),
-      session.send('Network.enable'),
+      session.send('Network.enable', NETWORK_BUFFERS),
       ...(this.chooserWaits.length > 0 ? [session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)] : []),
       session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }),
       ...(main ? [session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)] : []),
@@ -2104,10 +2361,8 @@ export class CdpPage {
     if (frame === undefined) {
       frame = { frameId, parentId, session, url: '', name: '', loaderId: '', unreachableUrl: undefined, loadError: undefined, lifecycle: new Set(), loading: false, mainWorldId: undefined, isolatedWorldId: undefined, isolated: undefined, functions: new Map() };
       this.frameStates.set(frameId, frame);
-      this.frameChangeCount += 1;
     } else {
       if (frame.session !== session) {
-        this.frameChangeCount += 1;
         this.dropContexts(frame);
         frame.session = session;
       }
@@ -2130,7 +2385,6 @@ export class CdpPage {
     state.name = frame.name ?? '';
     state.unreachableUrl = frame.unreachableUrl;
     if (newDocument) {
-      this.frameChangeCount += 1;
       state.loaderId = frame.loaderId;
       if (navigated) {
         state.lifecycle = restored ? new Set(['DOMContentLoaded', 'load']) : new Set();
@@ -2155,6 +2409,20 @@ export class CdpPage {
     }
   }
 
+  private replayMissedClockCalls(loaderId: string, session: Session): void {
+    const missed = this.clockCalls.slice(this.clockCallsSeen.get(loaderId) ?? 0);
+    const last = this.clockCalls.at(-1);
+    if (missed.length === 0 || last === undefined) return;
+    this.clockCallsSeen.set(loaderId, this.clockCalls.length);
+    const args = [missed, last.at + Date.now() - last.sampledAt];
+    const subframes = [...this.frameStates.values()].flatMap((frame) => {
+      if (frame.frameId === this.mainFrameId) return [];
+      if (frame.session !== session) return [this.evaluateMainWorld(frame.frameId, CLOCK_RESTORE, args)];
+      return frame.mainWorldId === undefined ? [] : [this.evaluateIn(frame, frame.mainWorldId, CLOCK_RESTORE, args)];
+    });
+    this.clockRestore = Promise.all([this.evaluateMainWorld(this.mainFrameId, CLOCK_RESTORE, args), ...subframes].map((replay) => replay.catch(() => undefined)));
+  }
+
   private dropInflight(gone: (request: InflightRequest) => boolean): void {
     if (this.inflight.size === 0) return;
     for (const [requestId, request] of this.inflight) if (gone(request)) this.inflight.delete(requestId);
@@ -2163,7 +2431,7 @@ export class CdpPage {
 
   private removeFrame(frameId: string): void {
     for (const child of Array.from(this.frameStates.values())) if (child.parentId === frameId) this.removeFrame(child.frameId);
-    if (this.frameStates.delete(frameId)) this.frameChangeCount += 1;
+    this.frameStates.delete(frameId);
     this.dropInflight((request) => request.frameId === frameId);
   }
 
@@ -2199,6 +2467,7 @@ export class CdpPage {
       this.documentRequests.delete(key);
       const frame = this.frameStates.get(documentFrame);
       if (frame !== undefined && errorText !== undefined) frame.loadError = errorText;
+      if (errorText !== undefined && errorText !== 'net::ERR_ABORTED' && documentFrame === this.mainFrameId) this.failedMainDocument = { loaderId: requestId, errorText };
       if (errorText !== undefined && this.pendingDocument?.key === key) this.pendingDocument = undefined;
     }
     if (!this.inflight.delete(requestId)) return;
@@ -2228,7 +2497,10 @@ export class CdpPage {
           this.pendingDocument = undefined;
           if (frame.loaderId !== '') this.seenMainLoaders.add(frame.loaderId);
         }
+        if (frame.id === this.mainFrameId && type === 'BackForwardCacheRestore') this.replayMissedClockCalls(frame.loaderId, session);
+        else if (frame.id === this.mainFrameId && this.clockCalls.length > 0) this.clockCallsSeen.set(frame.loaderId, this.clockCalls.length);
         this.committed(frame, session, true, type === 'BackForwardCacheRestore');
+        if (this.subframeTraversals.delete(frame.id)) this.movedSubframe = { frameId: frame.id, loaderId: frame.loaderId };
         if (frame.id === this.mainFrameId) for (const handler of this.urlHandlers) handler(this.url());
         this.changed();
       }),
@@ -2240,8 +2512,13 @@ export class CdpPage {
           this.withinDocument += 1;
           if (navigationType !== 'historyApi') this.movedWithinDocument += 1;
           for (const handler of this.urlHandlers) handler(url);
+        } else if (navigationType !== 'historyApi' && this.subframeTraversals.delete(frameId)) {
+          this.movedSubframe = { frameId, loaderId: frame?.loaderId };
         }
         this.changed();
+      }),
+      session.on('Page.frameStartedNavigating', ({ frameId, navigationType }) => {
+        if (frameId !== this.mainFrameId && (navigationType === 'historyDifferentDocument' || navigationType === 'historySameDocument')) this.subframeTraversals.add(frameId);
       }),
       session.on('Page.frameDetached', ({ frameId, reason }) => {
         if (reason !== 'swap') this.removeFrame(frameId);
@@ -2250,7 +2527,6 @@ export class CdpPage {
       session.on('Page.lifecycleEvent', ({ frameId, loaderId, name }) => {
         const frame = this.frameStates.get(frameId) ?? this.upsertFrame(frameId, undefined, session);
         if (name === 'init') {
-          if (frame.loaderId !== loaderId) this.frameChangeCount += 1;
           if (frameId === this.mainFrameId && loaderId !== '') this.seenMainLoaders.add(loaderId);
           frame.loaderId = loaderId;
           frame.lifecycle = new Set();
@@ -2277,7 +2553,6 @@ export class CdpPage {
         const frame = this.frameStates.get(aux.frameId) ?? this.upsertFrame(aux.frameId, undefined, session);
         if (frame.session !== session) return;
         if (aux.isDefault === true) {
-          this.frameChangeCount += 1;
           frame.mainWorldId = context.id;
           frame.functions.clear();
           this.prewarmEngineWorld(frame);
@@ -2292,7 +2567,6 @@ export class CdpPage {
         if (frame === undefined) return;
         for (const [source, { contextId }] of frame.functions) if (contextId === executionContextId) frame.functions.delete(source);
         if (frame.mainWorldId === executionContextId) {
-          this.frameChangeCount += 1;
           frame.mainWorldId = undefined;
           this.changed();
         }
@@ -2308,10 +2582,7 @@ export class CdpPage {
           if (frame.mainWorldId !== undefined) droppedMain = true;
           this.dropContexts(frame);
         }
-        if (droppedMain) {
-          this.frameChangeCount += 1;
-          this.changed();
-        }
+        if (droppedMain) this.changed();
       }),
       session.on('Network.requestWillBeSent', (event) => {
         this.requestStarted(session, event);
@@ -2331,7 +2602,6 @@ export class CdpPage {
       session.on('Inspector.targetCrashed', () => {
         if (session === this.session || this.crashedSessions.has(session)) return;
         this.crashedSessions.add(session);
-        this.frameChangeCount += 1;
         this.changed();
       }),
     ];
@@ -2379,7 +2649,6 @@ export class CdpPage {
     this.upsertFrame(targetInfo.targetId, existing?.parentId, child);
     await this.setUpSession(child, info, false, this.recovering && !waitingForDebugger).catch(() => {
       this.failedSessions.add(child);
-      this.frameChangeCount += 1;
       this.changed();
     });
   }

@@ -327,6 +327,16 @@ describe('screens', () => {
     });
   });
 
+  it('an engine key press that closes its own tab succeeds', async () => {
+    await withHandle(async ({ handle, members }) => {
+      const popup = await openPopup(handle);
+      await members(popup.id).evaluate("(document.querySelector('input').onkeydown = (event) => { if (event.key === 'Enter') window.close(); }, null)");
+      await tap(handle, NOTE, popup.id);
+      await expect(handle.keyboard.press({ key: 'Enter' }, at(popup.id))).resolves.toBeUndefined();
+      await expect.poll(async () => (await list(handle)).map((screen) => screen.title)).toEqual(['Opener']);
+    });
+  });
+
   it('a closed first screen never reads the popup and a navigation revives it', async () => {
     await withHandle(async ({ handle }) => {
       const popup = await openPopup(handle);
@@ -428,12 +438,12 @@ describe('screens', () => {
     });
   });
 
-  it('lists a tab too busy to say its title with an empty one, holding no other tab back', async () => {
+  it('lists a tab too busy to say its title with the title the browser shows, holding no other tab back', async () => {
     await withHandle(async ({ handle }) => {
       const opened = await handle.screens.open!(at());
       await handle.navigate({ url: '/busy' }, at(opened.id));
       const listed = await handle.screens.list({ ...at(), timeoutMs: 10_000 });
-      expect(listed.screens.map(({ title, location }) => ({ title, location }))).toEqual([{ title: 'Opener', location: `${url}/opener` }, { title: '', location: `${url}/busy` }]);
+      expect(listed.screens.map(({ title, location }) => ({ title, location }))).toEqual([{ title: 'Opener', location: `${url}/opener` }, { title: 'Busy', location: `${url}/busy` }]);
     });
   });
 

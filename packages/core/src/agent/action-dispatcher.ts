@@ -32,7 +32,7 @@ import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent } from './phases.ts';
 import { describePointAction, describePointDrag, describePointHit, hitTest, POINT_VERBS } from './point-tap.ts';
 import { nodeReading, normalizeReading, pageLanded, pageMoved, readPage, type PageReading } from './reading.ts';
-import { SETTLE_POLL_MS, type AgentObservation, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
+import { isTransitionalObservation, SETTLE_POLL_MS, type AgentObservation, type ConfirmsChange, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
 import { fillWithKeyboardRecovery } from './fill.ts';
 import { authorizeSecretFill } from './secrets.ts';
 import { changeWaitAfter, HELD_STILL_MS, SETTLE_AFTER, type SettleMode } from './settle-policy.ts';
@@ -597,8 +597,10 @@ export class ActionDispatcher {
           within = undefined;
           still = 0;
         }
+        const continuation = this.accounting.replayingTrace && list === undefined && found === undefined &&
+          observation.kind === 'semantic' && !observation.truncated && previous !== undefined && reading !== undefined && pageLanded(previous, reading);
         previous = reading;
-        const turned = await this.page(direction, within);
+        const turned = await this.page(direction, within, continuation);
         paged = turned.paged;
         within = turned.within;
         observation = await this.readScrolledPage(previous);
@@ -632,14 +634,16 @@ export class ActionDispatcher {
   private async page(
     direction: ScrollDirection,
     list: ExecutorTarget | undefined,
+    continuation: boolean,
   ): Promise<{ paged: Pick<Extract<RecordableAction, { name: 'scrollUntil' }>, 'node' | 'spans'>; within: ExecutorTarget | undefined }> {
     const resolved = list === undefined ? undefined : this.scrollTargetOrLost(list);
+    const swipe = { kind: 'swipe', direction, ...SCROLL_STEP } as const;
     if (resolved === undefined) {
-      await this.session.swipe({ kind: 'swipe', direction, ...SCROLL_STEP }, this.accounting.actionOperation());
+      await this.session.swipe(continuation ? { ...swipe, continuation: true } : swipe, this.accounting.actionOperation());
       return { paged: {}, within: undefined };
     }
     const { node, observation } = resolved;
-    await this.session.perform(node.ref, { kind: 'swipe', direction, ...SCROLL_STEP }, this.accounting.actionOperation());
+    await this.session.perform(node.ref, swipe, this.accounting.actionOperation());
     return { paged: { node, ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }) }, within: list };
   }
 
@@ -672,9 +676,11 @@ export class ActionDispatcher {
   private declaredSecret(name: string): Secret {
     const secret = this.options.secrets.get(name);
     if (secret === undefined) {
+      const declared = [...this.options.secrets.keys()].map((known) => `"${known}"`).join(', ');
       throw new AgentError(
         'POLICY_DENIED',
-        `secret "${name}" was not declared in this step's params; only declared secrets can be filled`,
+        `secret "${name}" was not declared in this step's params, which declare ${declared === '' ? 'no secrets' : declared}; ` +
+          'type a value the step gives in plain text as ordinary text',
       );
     }
     return secret;
@@ -703,7 +709,7 @@ export class ActionDispatcher {
     await this.before();
     this.assertAllowed(name);
     this.options.trace()?.beforeDispatch();
-    const redaction = { redact: this.runtime.redact, redactCut: this.runtime.redactCut };
+    const { redact } = this.runtime;
     let action: RecordableAction;
     try {
       action = await this.inFlight(() =>
@@ -711,7 +717,7 @@ export class ActionDispatcher {
           this.runtime,
           { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name },
           body,
-          (committed) => ({ detail: describeAction(committed, redaction).summary }),
+          (committed) => ({ detail: describeAction(committed, redact).summary }),
         ),
       );
     } catch (cause) {
@@ -725,7 +731,7 @@ export class ActionDispatcher {
     else if (action.screens > 0) this.actedFrom = undefined;
     this.armAfter(action);
     this.recordTrace(action);
-    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redaction).summary }));
+    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redact).summary }));
   }
 
   private recordTrace(action: RecordableAction): void {
@@ -817,9 +823,17 @@ export class ActionDispatcher {
     if (action.name === 'scrollUntil' && !this.verbs.has('scrollTo')) return;
     const replaying = this.options.trace()?.replaying === true;
     const changeWaitMs = changeWaitAfter(action, { replaying });
-    if (changeWaitMs !== undefined) {
-      this.feed.armChange(changeWaitMs, replaying && action.name === 'switchTab' ? action.tab + 1 : undefined);
+    if (changeWaitMs === undefined) return;
+    const before = this.feed.latest;
+    let confirmsChange: ConfirmsChange<AgentObservation> | undefined;
+    if (replaying && action.name === 'switchTab' && before?.tabs !== undefined && before.tabs.active !== action.tab + 1) {
+      const { count } = before.tabs;
+      const onTab = (seen: AgentObservation) => seen.tabs?.active === action.tab + 1 && seen.tabs.count === count;
+      confirmsChange = (previous, current) => onTab(previous) && onTab(current);
+    } else if (replaying && action.name === 'dismissKeyboard' && keyboardIsHidden(before)) {
+      confirmsChange = (previous, current, firstPair) => firstPair && keyboardIsHidden(previous) && keyboardIsHidden(current);
     }
+    this.feed.armChange(changeWaitMs, confirmsChange);
   }
 
   private commitTargeted(
@@ -903,6 +917,10 @@ export class ActionDispatcher {
     return { recordPolicy: (policy: string, decision: 'allowed' | 'denied', code?: string) => recordPolicyEvent(this.runtime.steps, policy, decision, code) };
   }
 
+}
+
+function keyboardIsHidden(seen: AgentObservation | undefined): boolean {
+  return seen?.kind === 'semantic' && seen.keyboardVisible === false && !seen.truncated && !isTransitionalObservation(seen);
 }
 
 function isInViewport(rect: SemanticNode['rect'], viewport: { readonly width: number; readonly height: number }): boolean {

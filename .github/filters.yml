@@ -54,6 +54,8 @@ web-crosscheck:
   - 'packages/web/tests/helpers/harness.ts'
   - 'packages/web/tests/integration/crosscheck.test.ts'
 
+# `packages/mobile-experimental` is not here: no suite in mobile.yml runs it, and
+# spec.yml's native jobs build and load its driver.
 mobile:
   - '.github/scripts/prepare-android-emulator.mjs'
   - 'packages/mobile/**'
@@ -70,6 +72,7 @@ docs:
   - 'README.md'
   - 'packages/*/README.md'
   - 'docs/**'
+  - 'examples/examples.json'
   - 'skills/e2e/**'
   # The docs check and the modules it imports: the `docs-*.ts` helpers (the
   # example list, the page walker, the languages, the prose reader), and

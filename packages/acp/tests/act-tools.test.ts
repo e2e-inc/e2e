@@ -67,33 +67,10 @@ describe('acp tools', () => {
     expect(callsOf(log, 'visit')[0]).toContain('visited');
   });
 
-  it('lists a tool schema with a counting getter and a proxy without running their code, and fails deep schemas with POLICY_DENIED', () => {
-    let ran = 0;
-    const counted = <Value>(value: Value): Value => {
-      ran += 1;
-      return value;
-    };
-    const getter = Object.defineProperty({ type: 'integer' }, 'minimum', { enumerable: true, get: () => counted(1) });
-    const proxy = new Proxy(
-      { type: 'string' },
-      {
-        get: (target, key, receiver) => counted(Reflect.get(target, key, receiver)),
-        ownKeys: (target) => counted(Reflect.ownKeys(target)),
-        getOwnPropertyDescriptor: (target, key) => counted(Reflect.getOwnPropertyDescriptor(target, key)),
-        getPrototypeOf: (target) => counted(Reflect.getPrototypeOf(target)),
-      },
-    );
-    const listed = listedInput('inspect', { type: 'object', properties: { getter, proxy } });
-    const properties = listed['properties'] as Record<string, unknown>;
-    expect(ran).toBe(0);
-    expect(properties['getter']).toBe(getter);
-    expect(properties['proxy']).toBe(proxy);
-
+  it('lists a deeply nested tool schema as written', () => {
     let deep: Record<string, unknown> = { type: 'string', description: 'deep' };
-    for (let level = 0; level < 50_000; level += 1) deep = { type: 'object', properties: { inner: deep } };
-    expect(() => listedInput('inspect', deep)).toThrow(
-      expect.objectContaining({ code: 'POLICY_DENIED', message: expect.stringContaining('the input schema of tool "inspect" is nested too deep') }),
-    );
+    for (let level = 0; level < 100; level += 1) deep = { type: 'object', properties: { inner: deep } };
+    expect(listedInput('inspect', deep)).toEqual(deep);
   });
 
   it('answers a malformed complete_step with what is wrong with it, and concludes nothing', async () => {
@@ -104,6 +81,15 @@ describe('acp tools', () => {
     const [refused] = callsOf(log, 'complete_step');
     expect(refused).toContain('invalid input: status');
     expect(refused).toContain('"isError":true');
+  });
+
+  it('lists verify for recorded steps only, and ignores one sent on a step that is not recorded', async () => {
+    const { executor, log } = scripted([[{ call: 'complete_step', args: { status: 'passed', summary: 'added', verify: [{ check: 'nope' }] } }]]);
+    const step = context();
+    cleanups.push(step.end);
+    await expect(executor.runStep(step.ctx)).resolves.toEqual({ status: 'passed', summary: 'added' });
+    const session = log().find((entry) => 'session' in entry)?.['session'] as { schemas: Record<string, { properties: Record<string, { description?: string }> }> };
+    expect(session.schemas['complete_step']?.properties['verify']?.description).toContain("Leave out unless the step's message says the step is recorded for replay");
   });
 
   it('lists every action and a complete_step with verify from a verify-only first step, refusing the actions while a step only verifies', async () => {

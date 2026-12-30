@@ -266,13 +266,18 @@ describe('trace cache: a unique() value that looks like a token', () => {
       runExisting(project, { appUrl: app.url, config: cacheConfig(flowsModel([company])), runOptions: { strictCache } });
     try {
       expectPassed(await run(false));
-      const [entry] = await entriesFor(project, company.title);
-      expect(entry?.payload.verify).toEqual([{ role: 'heading', name: '{{param:/name}}', check: 'visible' }]);
+      const [stored] = await readEntries(project);
+      const { payload } = stored!.entry;
+      expect(payload.verify).toEqual([{ role: 'heading', name: '{{param:/name}}', check: 'visible' }]);
+      await replaceRecording(stored!, { ...payload, summary: 'Created User-9f3a1c2e.' });
       writeFileSync(path.join(project.dir, FLOWS_FILE), flowsSuite([named('Acme-3f9a2b1c')], 'record'));
       const strict = await run(true);
       expectPassed(strict);
       expect(loopCalls).toHaveLength(0);
-      expectReplayed(onlyActStep(strict, company.title), 2);
+      const replayed = onlyActStep(strict, company.title);
+      expectReplayed(replayed, 2);
+      expect(replayed.explanation).toContain('recorded verdict');
+      expect(replayed.explanation).not.toContain('User-9f3a1c2e');
     } finally {
       project.cleanup();
       await app.close();

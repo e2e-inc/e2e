@@ -5,9 +5,9 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { ConfigurationError, EngineError, raceAbort, withTimeout } from '@e2e-dev/core/engine';
-import { browserOfProduct, BROWSER_TITLES, type BrowserLaunchOptions, type BrowserName, type CdpTarget } from '../browser-connection.ts';
-import { launchSupportProblem, runnableExecutable } from '../install.ts';
-import { Connection, pipeTransport } from './cdp/connection.ts';
+import { Connection, pipeTransport } from '@e2e-dev/dom/cdp';
+import { browserOfProduct, BROWSER_TITLES, CHROMIUM_SANDBOX_FAILURE, CHROMIUM_SANDBOX_PROBLEM, type BrowserLaunchOptions, type BrowserName, type CdpTarget } from '../browser-connection.ts';
+import { launchSupportProblem, projectEnv, runnableExecutable } from '../install.ts';
 import { connectionFailure, openCdpSocket, type ConnectOptions } from './cdp/socket.ts';
 import { killGroup, startWatchdog, type Watchdog } from './watchdog.ts';
 
@@ -19,6 +19,7 @@ export interface LaunchedChromium {
   readonly version: string;
   readonly userAgent?: string | undefined;
   readonly downloadRoot?: string | undefined;
+  readonly windowScale?: number | undefined;
   isConnected(): boolean;
   onDisconnect(handler: () => void): () => void;
   close(): Promise<void>;
@@ -26,6 +27,7 @@ export interface LaunchedChromium {
 
 interface LaunchOptions extends ConnectOptions {
   readonly browserName?: BrowserName | undefined;
+  readonly projectRoot?: string | undefined;
   readonly headed: boolean;
   readonly chromiumSandbox: boolean;
   readonly deviceScaleFactor?: number | undefined;
@@ -85,7 +87,7 @@ const CHROMIUM_ARGS = [
   '--enable-unsafe-swiftshader',
 ];
 
-function chromiumArgs(profile: string, options: LaunchOptions, fullBuild: boolean): string[] {
+function chromiumArgs(profile: string, options: LaunchOptions, fullBuild: boolean, windowScale: number | undefined): string[] {
   const enabled = new Set<string>();
   const disabled = new Set<string>();
   const args: string[] = [];
@@ -100,7 +102,7 @@ function chromiumArgs(profile: string, options: LaunchOptions, fullBuild: boolea
     for (const feature of match[2]!.split(',')) if (feature) features.add(feature);
   }
   if (!options.chromiumSandbox) args.push('--no-sandbox');
-  if (options.deviceScaleFactor !== undefined && (options.headed || fullBuild)) args.push(`--force-device-scale-factor=${options.deviceScaleFactor}`);
+  if (windowScale !== undefined) args.push(`--force-device-scale-factor=${windowScale}`);
   if (!options.headed) {
     args.push(fullBuild ? '--headless=new' : '--headless', '--hide-scrollbars', '--mute-audio',
       '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4');
@@ -123,7 +125,7 @@ function safariUserAgent({ product, userAgent }: BrowserVersion): string | undef
   return browserOfProduct(product) === 'webkit' && userAgent?.includes('Safari/') === false ? `${userAgent}${SAFARI_SUFFIX}` : undefined;
 }
 
-function browserHandle(connection: Connection, version: BrowserVersion, close: () => Promise<void>, downloadRoot?: string): LaunchedChromium {
+function browserHandle(connection: Connection, version: BrowserVersion, close: () => Promise<void>, downloadRoot?: string, windowScale?: number): LaunchedChromium {
   const { product } = version;
   return {
     connection,
@@ -131,6 +133,7 @@ function browserHandle(connection: Connection, version: BrowserVersion, close: (
     version: product.slice(product.indexOf('/') + 1),
     userAgent: safariUserAgent(version),
     downloadRoot,
+    windowScale,
     isConnected: () => !connection.isClosed(),
     onDisconnect: (handler) => connection.onClose(handler),
     close,
@@ -156,12 +159,8 @@ function launchFailure(child: ChildProcess, title: string, sandbox: boolean): Pr
     const lines = createInterface({ input: child.stderr! });
     lines.on('line', (line) => {
       tail = `${tail}${line}\n`.slice(-8000);
-      if (sandbox && /Chromium sandboxing failed!|No usable sandbox|Running as root without --no-sandbox|Failed to move to new namespace|namespace.*Operation not permitted/i.test(line)) {
-        reject(new EngineError(
-          'ENGINE_FAILURE',
-          'Chromium failed to launch because its sandbox cannot start on this host. Pass web({ chromiumSandbox: false }) to launch without the sandbox.',
-          { retryable: false },
-        ));
+      if (sandbox && CHROMIUM_SANDBOX_FAILURE.test(line)) {
+        reject(new EngineError('ENGINE_FAILURE', CHROMIUM_SANDBOX_PROBLEM, { retryable: false }));
       }
     });
     child.once('error', (cause) => reject(new EngineError('ENGINE_FAILURE', `${title} could not start: ${cause.message}`, { retryable: false, cause })));
@@ -185,18 +184,24 @@ interface LaunchCommand {
   readonly transport: 'pipe' | 'socket';
   readonly directory?: string;
   readonly downloadRoot?: string;
+  readonly windowScale?: number | undefined;
+}
+
+function browsersEnv({ projectRoot }: LaunchOptions): NodeJS.ProcessEnv {
+  return projectRoot === undefined ? process.env : projectEnv(projectRoot);
 }
 
 async function chromiumCommand(options: LaunchOptions, signal: AbortSignal): Promise<LaunchCommand> {
-  const runnable = await raceAbort(() => runnableExecutable('chromium', process.env, options.headed), signal, 'Chromium launch');
+  const runnable = await raceAbort(() => runnableExecutable('chromium', browsersEnv(options), options.headed), signal, 'Chromium launch');
   if (runnable === undefined) throw new EngineError('ENGINE_FAILURE', 'Chromium is not installed. Run "npx @e2e-dev/web install chromium".', { retryable: false });
   signal.throwIfAborted();
   const profile = await mkdtemp(path.join(os.tmpdir(), 'e2e-chromium-'));
-  return { executable: runnable.executable, args: chromiumArgs(profile, options, runnable.fullBuild), transport: 'pipe', directory: profile };
+  const windowScale = options.headed || runnable.fullBuild ? options.deviceScaleFactor : undefined;
+  return { executable: runnable.executable, args: chromiumArgs(profile, options, runnable.fullBuild, windowScale), transport: 'pipe', directory: profile, windowScale: windowScale ?? (options.headed ? undefined : 1) };
 }
 
 async function standaloneCommand(browserName: Exclude<BrowserName, 'chromium'>, options: LaunchOptions, signal: AbortSignal): Promise<LaunchCommand> {
-  const runnable = await raceAbort(() => runnableExecutable(browserName, process.env, false), signal, `${BROWSER_TITLES[browserName]} launch`);
+  const runnable = await raceAbort(() => runnableExecutable(browserName, browsersEnv(options), false), signal, `${BROWSER_TITLES[browserName]} launch`);
   if (runnable === undefined) throw new EngineError('ENGINE_FAILURE', `${browserName} is not installed. Run "npx @e2e-dev/web install ${browserName}".`, { retryable: false });
   signal.throwIfAborted();
   const env = { ...process.env };
@@ -207,10 +212,11 @@ async function standaloneCommand(browserName: Exclude<BrowserName, 'chromium'>, 
       args: ['--engine', browserName, '--remote-debugging-port=0'],
       env: { ...env, E2E_WORKER_DIR: path.join(path.dirname(runnable.executable), 'build', 'engines') },
       transport: 'socket',
+      windowScale: 1,
     };
   }
   if (process.platform === 'linux') delete env['DBUS_SESSION_BUS_ADDRESS'];
-  const command: LaunchCommand = { executable: runnable.executable, args: ['--remote-debugging-pipe'], env, transport: 'pipe' };
+  const command: LaunchCommand = { executable: runnable.executable, args: ['--remote-debugging-pipe'], env, transport: 'pipe', windowScale: 1 };
   if (browserName !== 'webkit' || process.platform !== 'linux') return command;
   const files = await mkdtemp('/tmp/e2e-wpe-');
   await chmod(files, 0o700);
@@ -285,7 +291,7 @@ export async function launchChromium(options: LaunchOptions): Promise<LaunchedCh
     const answered = browserOfProduct(version.product);
     if (answered !== browserName) throw new EngineError('ENGINE_FAILURE', `the ${title} launch started ${BROWSER_TITLES[answered]} (${version.product}) instead`, { retryable: false });
     connection.onClose(() => void close().catch(() => undefined));
-    return browserHandle(connection, version, close, command.downloadRoot);
+    return browserHandle(connection, version, close, command.downloadRoot, command.windowScale);
   } catch (cause) {
     connection?.close();
     await close();

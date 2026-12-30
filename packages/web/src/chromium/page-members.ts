@@ -73,20 +73,31 @@ async function sendKey(api: string, send: () => Promise<void>): Promise<void> {
   }
 }
 
+function inputClosedItsTab(cause: unknown, label: string, tab: ChromiumTabTarget): boolean {
+  const failure = translateCdpError(cause, label, true);
+  return failure instanceof EngineError && failure.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed();
+}
+
 interface TabInput<Args extends unknown[]> {
   readonly label?: (...args: Args) => string;
   readonly timeout?: (...args: Args) => EngineStepBudget | undefined;
   readonly check?: (...args: Args) => void;
+  readonly stepwise?: boolean;
   readonly send: (tab: ChromiumTabTarget, signal: AbortSignal, ...args: Args) => Promise<void>;
 }
 
 function tabInput(surface: ChromiumSurface, step: EngineStepFactory) {
-  return <Args extends unknown[]>(name: string, { label, timeout, check, send }: TabInput<Args>) =>
+  return <Args extends unknown[]>(name: string, { label, timeout, check, stepwise, send }: TabInput<Args>) =>
     step<Args, void>({ name: `screen.${name}`, ...(label === undefined ? {} : { label }), ...(timeout === undefined ? {} : { timeout }) }, async (call, ...args) => {
       check?.(...args);
-      await surface.acted(call, surface.guard(call, name, (operation) => surface.onTab(operation, (tab) => {
+      await surface.acted(call, surface.guard(call, name, (operation) => surface.onTab(operation, async (tab) => {
         tab.page.throwIfCrashed();
-        return send(tab, operation.signal, ...args);
+        try {
+          await send(tab, operation.signal, ...args);
+        } catch (cause) {
+          if (!stepwise && inputClosedItsTab(cause, name, tab)) return;
+          throw cause;
+        }
       }), (cause, failed) => translateCdpError(cause, failed, true)));
     });
 }
@@ -118,6 +129,7 @@ function tabKeyboard(surface: ChromiumSurface, step: EngineStepFactory): WebKeyb
         const delay = options?.delay ?? 0;
         if (typeof delay !== 'number' || !Number.isFinite(delay) || delay < 0) throw new TestError('INVALID_ARGUMENT', `screen.keyboard.type({ delay }) takes a number of milliseconds`);
       },
+      stepwise: true,
       send: ({ page }, signal, text, options) => page.keyboard.type(text, { delay: options?.delay ?? 0, signal }),
     }),
     insertText: input<[text: string]>('keyboard.insertText', { label: charsLabel, check: (text) => plainText(text, 'insertText'), send: ({ page }, _signal, text) => page.keyboard.insertText(text) }),
@@ -126,11 +138,23 @@ function tabKeyboard(surface: ChromiumSurface, step: EngineStepFactory): WebKeyb
 
 function tabMouse(surface: ChromiumSurface, step: EngineStepFactory): WebMouse {
   const input = tabInput(surface, step);
+  const twoNumbers = (call: string) => (...args: unknown[]): void => {
+    const [first, second, ...rest] = args;
+    const finite = (value: unknown): boolean => typeof value === 'number' && Number.isFinite(value);
+    if (!finite(first) || !finite(second) || rest.some((value) => value !== undefined)) {
+      throw new TestError('INVALID_ARGUMENT', `screen.mouse.${call} takes two finite numbers and no options`);
+    }
+  };
+  const noArguments = (method: 'down' | 'up', action: string) => (...args: unknown[]): void => {
+    if (args.some((value) => value !== undefined)) {
+      throw new TestError('INVALID_ARGUMENT', `screen.mouse.${method}() takes no arguments; it ${action} the primary button`);
+    }
+  };
   return {
-    move: input<[x: number, y: number]>('mouse.move', { send: ({ page }, signal, x, y) => page.mouse.move(x, y, { signal }) }),
-    wheel: input<[deltaX: number, deltaY: number]>('mouse.wheel', { send: ({ page }, _signal, deltaX, deltaY) => page.mouse.wheel(deltaX, deltaY) }),
-    down: input<[]>('mouse.down', { send: ({ page }) => page.mouse.down() }),
-    up: input<[]>('mouse.up', { send: ({ page }) => page.mouse.up() }),
+    move: input<[x: number, y: number]>('mouse.move', { check: twoNumbers('move(x, y)'), send: ({ page }, signal, x, y) => page.mouse.move(x, y, { signal }) }),
+    wheel: input<[deltaX: number, deltaY: number]>('mouse.wheel', { check: twoNumbers('wheel(deltaX, deltaY)'), send: ({ page }, _signal, deltaX, deltaY) => page.mouse.wheel(deltaX, deltaY) }),
+    down: input<[]>('mouse.down', { check: noArguments('down', 'presses'), send: ({ page }) => page.mouse.down() }),
+    up: input<[]>('mouse.up', { check: noArguments('up', 'releases'), send: ({ page }) => page.mouse.up() }),
   };
 }
 

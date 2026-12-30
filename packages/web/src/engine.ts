@@ -1,13 +1,14 @@
 import { ConfigurationError, EngineError, rejectUnknownKeys, type Engine, type EngineService } from '@e2e-dev/core/engine';
-import type { Session } from './chromium/cdp/connection.ts';
-import { ChromiumSurface, WEB_SURFACE } from './chromium/surface.ts';
+import type { Session } from '@e2e-dev/dom/cdp';
+import type { ChromiumSurface } from './chromium/surface.ts';
+import { isChromiumSurface, WEB_SURFACE } from './chromium/surface-symbol.ts';
 import { defineWebEngine, MISSING_APP_MESSAGE } from './definition.ts';
 import type { WebExtension } from './fixtures.ts';
 import { isPlainObject, validateContextOptions, validatePixelSize, type WebAppBaseOptions, type WebAppOptions, type WebLaunchOptions, type WebOptions } from './options.ts';
 import { asBrowserProvider, type BrowserProvider, type WebResource } from './provider.ts';
 import { validateInitScripts } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaProblem } from './media.ts';
-import { FIELD_VALUE_CONTROL, headerProblem, originProblem } from './protected-app.ts';
+import { browserOwned, FIELD_VALUE_CONTROL, headerProblem, originProblem } from './protected-app.ts';
 import { BROWSER_NAMES, isBrowserName } from './browser-connection.ts';
 import { invalidState, isClassified, message, type BackgroundHandlers } from './support.ts';
 import { webSettings, type WebSettings } from './worker.ts';
@@ -117,10 +118,10 @@ function runListener(handlers: BackgroundHandlers, event: string, listener: () =
 }
 
 function boundSurface(value: unknown): ChromiumSurface | undefined {
-  if (value instanceof ChromiumSurface) return value;
+  if (isChromiumSurface(value)) return value;
   if (typeof value !== 'object' || value === null || !Object.hasOwn(value, WEB_SURFACE)) return undefined;
   const surface = (value as { readonly [WEB_SURFACE]?: unknown })[WEB_SURFACE];
-  return surface instanceof ChromiumSurface ? surface : undefined;
+  return isChromiumSurface(surface) ? surface : undefined;
 }
 
 /**
@@ -289,6 +290,10 @@ function validateHeaders(headers: unknown): void {
   for (const [name, value] of Object.entries(headers)) {
     const problem = headerProblem(name, value);
     if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `app.headers ${problem}`);
+    const lower = name.toLowerCase();
+    if (browserOwned(lower) && lower !== 'accept-encoding') {
+      throw new ConfigurationError('INVALID_CONFIG', `app.headers cannot set "${name}": the browser sets it on each request and drops a configured value`);
+    }
   }
 }
 

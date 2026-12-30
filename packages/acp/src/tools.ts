@@ -1,4 +1,3 @@
-import { types } from 'node:util';
 import { AgentError, type ExecutorExtension, type StepExecutorContext, type StepVerdict } from 'e2e';
 import { createGrammarTools, createProjectTools, createVerdictTool, isRuntimeHardStop, redactSecrets, redactStepText, type ScreenOutput, type VerdictTool } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
@@ -22,7 +21,7 @@ export interface ActiveStep {
   readonly conclusion: VerdictTool;
   halted: AgentError | undefined;
   denied: string | undefined;
-  readonly calls: string[];
+  readonly transcript: string[];
   readonly tools: SdkTools;
 }
 
@@ -32,7 +31,7 @@ export function activeStep(ctx: StepExecutorContext, extra: ExtraTools): ActiveS
     conclusion: createVerdictTool(ctx.step.kind, { checks: ctx.recordChecks ?? false }),
     halted: undefined,
     denied: undefined,
-    calls: [],
+    transcript: [],
     tools: {
       ...(createProjectTools(ctx, guardedExtra(extra, guard)) as SdkTools),
       ...(createGrammarTools(ctx, { guard }) as SdkTools),
@@ -56,6 +55,10 @@ function guardedExtra(extra: ExtraTools, guard: (body: () => Promise<unknown>) =
 
 export function verdictOf(active: ActiveStep): StepVerdict | undefined {
   return active.conclusion.verdict();
+}
+
+export function recordsChecks(ctx: StepExecutorContext): boolean {
+  return ctx.recordChecks !== undefined && ctx.step.kind === 'act';
 }
 
 export interface StepSlot {
@@ -84,23 +87,31 @@ export async function openingScreen(active: ActiveStep): Promise<string> {
   return typeof output === 'string' ? output : output.text;
 }
 
-export function missingTools(active: ActiveStep, listed: readonly ServedTool[]): string[] {
-  return listed.filter((tool) => tool.name !== 'complete_step' && active.tools[tool.name] === undefined).map((tool) => `${tool.name} (${unavailable(tool.name)})`);
+export function toolsNote(active: ActiveStep, listed: readonly ServedTool[]): string | undefined {
+  const names = listed.map((tool) => tool.name).filter((name) => name !== 'complete_step');
+  const missing = names.filter((name) => active.tools[name] === undefined);
+  if (missing.length === 0) return undefined;
+  const offered = names.filter((name) => active.tools[name] !== undefined);
+  if (offered.length < missing.length) return `Only these tools work in this step: ${[...offered, 'complete_step'].join(', ')}.`;
+  const named = missing.map((name) => {
+    const why = undeclared(name);
+    return why === undefined ? name : `${name} (${why})`;
+  });
+  return `Not offered in this step: ${named.join(', ')}.`;
 }
 
 export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: ExtraTools): ServedTool[] {
-  const current = (name: string): ActiveStep => {
+  const current = (): ActiveStep => {
     const active = slot.active;
     if (active === undefined || stopped(active)) {
       throw new Error('No step is active. Wait for the next instruction.');
     }
-    active.calls.push(name);
     return active;
   };
   const guarded = async (name: string, body: (active: ActiveStep) => Promise<ToolResult>): Promise<ToolResult> => {
     let active: ActiveStep | undefined;
     try {
-      active = current(name);
+      active = current();
       return await body(active);
     } catch (error) {
       if (active !== undefined && isRuntimeHardStop(error)) {
@@ -118,7 +129,7 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
       const described = name === 'type_secret' ? TYPE_SECRET : (tool.description ?? name);
       return typeof described === 'string' ? redactStepText(first, described) : described;
     },
-    inputSchema: listedSchema(name, tool.inputSchema, (text) => redactStepText(first, text)),
+    inputSchema: listedSchema(tool.inputSchema),
     readOnly,
     openWorld: true,
     run: (args) =>
@@ -158,17 +169,54 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     get description() {
       return redactStepText(first, conclusion.description ?? 'complete_step');
     },
-    inputSchema: listedSchema('complete_step', conclusion.inputSchema, (text) => redactStepText(first, text)),
+    inputSchema: listedSchema(verifyWhenRecorded(conclusion.inputSchema)),
     readOnly: true,
     openWorld: false,
     run: (args) =>
       guarded('complete_step', async (active) => {
-        const answer = await runAction({ complete_step: active.conclusion.tool as SdkTool }, 'complete_step', await validated(conclusion.inputSchema, args));
+        const input = await validated(conclusion.inputSchema, recordsChecks(active.ctx) ? args : withoutVerify(args));
+        const answer = await runAction({ complete_step: active.conclusion.tool as SdkTool }, 'complete_step', input);
         const text = typeof answer === 'string' ? answer : answer.text;
         return { text: active.conclusion.concluded() ? `${text} Wait for the next instruction.` : text };
       }),
   });
-  return tools;
+  return tools.map((tool) => transcribed(slot, tool));
+}
+
+const MAX_CALL_CHARS = 400;
+const MAX_REPLY_CHARS = 600;
+const MAX_TRANSCRIPT_CHARS = 262_144;
+const MAX_NOTE_CHARS = MAX_TRANSCRIPT_CHARS / 2;
+
+export function note(active: ActiveStep, line: string): void {
+  active.transcript.push(clip(line, MAX_NOTE_CHARS));
+  active.ctx.attachTranscript(clip(active.transcript.join('\n'), MAX_TRANSCRIPT_CHARS));
+}
+
+function clip(text: string, max: number): string {
+  const safe = redactSecrets(text);
+  return safe.length <= max ? safe : `${safe.slice(0, max)}…[truncated]`;
+}
+
+function transcribed(slot: StepSlot, tool: ServedTool): ServedTool {
+  return {
+    name: tool.name,
+    get description() {
+      return tool.description;
+    },
+    inputSchema: tool.inputSchema,
+    readOnly: tool.readOnly,
+    openWorld: tool.openWorld,
+    run: async (args) => {
+      const active = slot.active;
+      if (active === undefined) return tool.run(args);
+      note(active, `tool call: ${tool.name}(${clip(redactStepText(active.ctx, JSON.stringify(args)), MAX_CALL_CHARS)})`);
+      const result = await tool.run(args);
+      const shown = result.image === undefined ? result.text : `${result.text}\n[screenshot, ${String(Buffer.byteLength(result.image.data, 'base64'))} bytes]`;
+      note(active, `[${tool.name}] ${result.isError === true ? 'error: ' : ''}${clip(redactStepText(active.ctx, shown), MAX_REPLY_CHARS)}`);
+      return result;
+    },
+  };
 }
 
 const TYPE_SECRET =
@@ -181,10 +229,28 @@ function widestStep(first: StepExecutorContext): StepExecutorContext {
   }) as StepExecutorContext;
 }
 
+const VERIFY_WHEN_RECORDED = "Leave out unless the step's message says the step is recorded for replay: any other step ignores it. On a recorded step:";
+
+function verifyWhenRecorded(schema: unknown): unknown {
+  const verdict = schema as z.ZodObject<{ verify?: z.ZodType }>;
+  const { verify } = verdict.shape;
+  if (verify === undefined) return schema;
+  return verdict.extend({ verify: verify.describe(`${VERIFY_WHEN_RECORDED} ${verify.description ?? ''}`) });
+}
+
+function withoutVerify(args: Record<string, unknown>): Record<string, unknown> {
+  const { verify: _verify, ...rest } = args;
+  return rest;
+}
+
 function unavailable(name: string): string {
+  return undeclared(name) ?? `${name} is not available in this step`;
+}
+
+function undeclared(name: string): string | undefined {
   if (name === 'type_param') return 'this step declares no fresh inputs';
   if (name === 'type_secret') return 'this step declares no secrets';
-  return `${name} is not available in this step`;
+  return undefined;
 }
 
 function screen(output: ScreenOutput): ToolResult {
@@ -248,13 +314,11 @@ export function unlistable(name: string, schema: unknown): string | undefined {
   }
 }
 
-function listedSchema(name: string, schema: unknown, redact: (text: string) => string): StandardSchemaWithJSON<Record<string, unknown>> {
-  const standard = (schema as StandardSchemaWithJSON)['~standard'];
-  const raw = inputJsonSchema(schema);
-  const subject = `the input schema of tool ${JSON.stringify(name)}`;
-  maskSchemaDescriptions(raw, (text) => text, subject);
-  const listed = () => maskSchemaDescriptions(raw, redact, subject) as Record<string, unknown>;
-  return { '~standard': { version: 1, vendor: standard.vendor, validate: (value) => ({ value: value as Record<string, unknown> }), jsonSchema: { input: listed, output: listed } } };
+function listedSchema(schema: unknown): StandardSchemaWithJSON<Record<string, unknown>> {
+  const { vendor } = (schema as StandardSchemaWithJSON)['~standard'];
+  const json = inputJsonSchema(schema);
+  const listed = (): Record<string, unknown> => json;
+  return { '~standard': { version: 1, vendor, validate: (value) => ({ value: value as Record<string, unknown> }), jsonSchema: { input: listed, output: listed } } };
 }
 
 function inputJsonSchema(schema: unknown): Record<string, unknown> {
@@ -289,95 +353,4 @@ function objectShaped(json: unknown, root: Record<string, unknown>, following: S
   if (['properties', 'patternProperties', 'additionalProperties', 'required'].some((key) => key in node)) return true;
   const members = ['anyOf', 'oneOf', 'allOf'].flatMap((key) => (Array.isArray(node[key]) ? (node[key] as unknown[]) : []));
   return members.length > 0 && members.every((member) => objectShaped(member, root, following));
-}
-
-const SCHEMA_APPLICATORS: ReadonlySet<string> = new Set([
-  'additionalItems', 'additionalProperties', 'allOf', 'anyOf', 'contains', 'contentSchema', 'else', 'if', 'items',
-  'not', 'oneOf', 'prefixItems', 'propertyNames', 'then', 'unevaluatedItems', 'unevaluatedProperties',
-]);
-
-const SCHEMA_NAME_MAPS: ReadonlySet<string> = new Set(['$defs', 'definitions', 'dependencies', 'dependentSchemas', 'patternProperties', 'properties']);
-
-const SCHEMA_ANNOTATIONS: ReadonlySet<string> = new Set(['$comment', 'description', 'title']);
-
-const INDEX = /^(?:0|[1-9]\d*)$/;
-
-function maskSchemaDescriptions(schema: unknown, redact: (text: string) => string, subject: string): unknown {
-  try {
-    return maskAnnotations(schema, redact, new WeakSet());
-  } catch (cause) {
-    if (!(cause instanceof RangeError)) throw cause;
-    throw new AgentError(
-      'POLICY_DENIED',
-      `${subject} is nested too deep to mask the secret values in its descriptions, so it was not sent: flatten it, or move the nested part into $defs`,
-      { cause },
-    );
-  }
-}
-
-function maskAnnotations(node: unknown, redact: (text: string) => string, path: WeakSet<object>): unknown {
-  if (!holdsPlainData(node) || path.has(node)) return node;
-  path.add(node);
-  const masked = Array.isArray(node)
-    ? rewritten(node, (_index, item) => maskAnnotations(item, redact, path))
-    : rewritten(node, (key, value) => maskedValue(key, value, redact, path));
-  path.delete(node);
-  return masked;
-}
-
-function maskedValue(key: string, value: unknown, redact: (text: string) => string, path: WeakSet<object>): unknown {
-  if (SCHEMA_ANNOTATIONS.has(key)) return typeof value === 'string' ? redact(value) : value;
-  if (SCHEMA_APPLICATORS.has(key)) return maskAnnotations(value, redact, path);
-  if (SCHEMA_NAME_MAPS.has(key) && holdsPlainData(value) && !Array.isArray(value)) {
-    return rewritten(value, (_name, schema) => maskAnnotations(schema, redact, path));
-  }
-  return value;
-}
-
-function rewritten<Node extends object>(node: Node, change: (key: string, value: unknown) => unknown): Node {
-  const descriptors: Record<string, PropertyDescriptor> = Object.getOwnPropertyDescriptors(node);
-  const list = Array.isArray(node);
-  const entries = list ? node.length : 0;
-  let changed = false;
-  for (const [key, descriptor] of Object.entries(descriptors)) {
-    if (list ? !(INDEX.test(key) && Number(key) < entries) : descriptor.enumerable !== true) continue;
-    const next = change(key, descriptor.value);
-    if (Object.is(next, descriptor.value)) continue;
-    descriptor.value = next;
-    changed = true;
-  }
-  if (!changed) return node;
-  const prototype = Object.getPrototypeOf(node) as object | null;
-  return (list ? Object.defineProperties(Object.setPrototypeOf([], prototype), descriptors) : Object.create(prototype, descriptors)) as Node;
-}
-
-function holdsPlainData(node: unknown): node is Record<string, unknown> | unknown[] {
-  if (typeof node !== 'object' || node === null || types.isProxy(node)) return false;
-  const prototype = Object.getPrototypeOf(node) as object | null;
-  const isPlain = Array.isArray(node)
-    ? prototype === Array.prototype || isListPrototype(prototype)
-    : prototype === Object.prototype || prototype === null || isObjectPrototype(prototype);
-  return isPlain && !hasGetter(node) && !writesItsOwnJson(node);
-}
-
-function isObjectPrototype(prototype: object | null): boolean {
-  return prototype !== null && !types.isProxy(prototype) && Object.getPrototypeOf(prototype) === null && holdsNoCode(prototype, '__proto__');
-}
-
-function isListPrototype(prototype: object | null): boolean {
-  if (prototype === null || types.isProxy(prototype) || !Array.isArray(prototype)) return false;
-  return holdsNoCode(prototype) && isObjectPrototype(Object.getPrototypeOf(prototype) as object | null);
-}
-
-function holdsNoCode(prototype: object, accessor?: string): boolean {
-  if (Object.getOwnPropertyDescriptor(prototype, 'toJSON') !== undefined) return false;
-  return Reflect.ownKeys(prototype).every((key) => key === accessor || 'value' in Object.getOwnPropertyDescriptor(prototype, key)!);
-}
-
-function hasGetter(node: object): boolean {
-  return Reflect.ownKeys(node).some((key) => !('value' in Object.getOwnPropertyDescriptor(node, key)!));
-}
-
-function writesItsOwnJson(node: object): boolean {
-  return typeof Object.getOwnPropertyDescriptor(node, 'toJSON')?.value === 'function';
 }

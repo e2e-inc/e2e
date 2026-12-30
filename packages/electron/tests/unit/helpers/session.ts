@@ -1,13 +1,14 @@
-import { Connection, type Session } from '../../../src/cdp/connection.ts';
+import { Connection, type Session } from '@e2e-dev/dom/cdp';
 
-export function answeringSession(answer: (method: string) => object = () => ({})): Session {
-  let receive: (message: string) => void = () => undefined;
+export function answeringSession(answer: (method: string) => object = () => ({}), refuse: (method: string) => string | undefined = () => undefined): Session {
+  let receive: (message: unknown) => void = () => undefined;
   const connection = new Connection({
     send: (message) => {
-      const { id, method }: { readonly id: number; readonly method: string } = JSON.parse(message);
-      const result = answer(method);
+      const { id, method }: { readonly id: number; readonly method: string } = message;
+      const refusal = refuse(method);
+      const reply = refusal === undefined ? { id, result: answer(method) } : { id, error: { code: -32000, message: refusal } };
 
-      queueMicrotask(() => receive(JSON.stringify({ id, result })));
+      queueMicrotask(() => receive(reply));
     },
     onMessage: (handler) => {
       receive = handler;

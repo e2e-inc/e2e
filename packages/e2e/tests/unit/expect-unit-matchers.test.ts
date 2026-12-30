@@ -52,7 +52,7 @@ function liveAttempt(soft = new SoftFailures()): { cut: AbortController; end: Ab
   const cut = new AbortController();
   const end = new AbortController();
   publishAttempt(
-    { attemptId: 'attempt', testKind: 'test', assertionTimeout: 5000, budget: new AttemptBudget(cut.signal, new Deadline(10_000)), soft, toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: () => undefined },
+    { attemptId: 'attempt', testKind: 'test', assertionTimeout: 5000, budget: new AttemptBudget(cut.signal, new Deadline(10_000)), soft, toPass: DEFAULT_PASS_OPTIONS, pollIntervals: DEFAULT_PASS_OPTIONS.intervals, recordSecondaryError: () => undefined },
     end.signal,
   );
   return { cut, end };
@@ -780,7 +780,7 @@ describe('resolves and rejects inside a test', () => {
     const error = scope.close();
     vexpect(error?.code).toBe('STEP_NOT_AWAITED');
     vexpect(error?.message).toBe(
-      'the test body returned before expect(...).resolves.toBe(...) finished; put `await` in front of every expect.poll, resolves, rejects, and toPass matcher',
+      'the test body returned before expect(...).resolves.toBe(...) finished; put `await` in front of every expect.poll, resolves, rejects, toPass, and toPassVideoReview matcher',
     );
     vexpect(error?.stack).toContain('expect-unit-matchers.test.ts');
     vexpect(await pending.then(() => undefined, (cause: unknown) => cause)).toMatchObject({ code: 'CANCELLED' });
@@ -815,5 +815,13 @@ describe('resolves and rejects inside a test', () => {
     } finally {
       end.abort();
     }
+  });
+});
+
+it('names the import when toPassVideoReview is called without opting in', async () => {
+  const pending = e2eExpect({ videos: [], start: 0 }).toPassVideoReview({} as never);
+  await vexpect(pending).rejects.toMatchObject({
+    code: 'UNSUPPORTED_CAPABILITY',
+    message: vexpect.stringContaining("import 'e2e/experimental/video-review'"),
   });
 });

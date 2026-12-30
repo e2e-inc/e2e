@@ -2,10 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { performOnNode, pressKey, type ActionContext } from '../../src/actions.ts';
 import { Budget, withBudget } from '../../src/budget.ts';
-import { Connection } from '../../src/cdp/connection.ts';
+import { Connection } from '@e2e-dev/dom/cdp';
 import { DevTools } from '../../src/devtools.ts';
 import type { NodeOps } from '../../src/in-page/node-ops.ts';
 import { PageTarget } from '../../src/page.ts';
@@ -15,6 +15,7 @@ import { answeringSession } from './helpers/session.ts';
 const made: string[] = [];
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const directory of made.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
@@ -30,11 +31,25 @@ describe('setInputFiles', () => {
     await expect(upload(['missing.txt'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/no file at/) });
     await expect(upload(['x'.repeat(300)])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
+
+  it('fails a folder upload on Chromium before 113 when the window goes away while the input takes the files', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'e2e-electron-folder-'));
+    made.push(folder);
+    const answers: Record<string, unknown> = { fileInputState: { kind: 'ready' }, checkFileInput: { ok: true }, fileInputKind: { directory: true, multiple: false } };
+    const devtools = { callOn: async (_page: unknown, _id: number, op: string) => {
+      if (op === 'uploadSettled') throw new Error('Target closed');
+      return answers[op];
+    } } as unknown as DevTools;
+    const window = { page: { session: { send: async () => ({ nodes: [] }) } } } as unknown as AppWindow;
+    const budget = new Budget({ timeoutMs: 5000, signal: new AbortController().signal, origin: 'test' }, 'setInputFiles');
+
+    await expect(performOnNode({ devtools, projectRoot: '/', chromiumMajor: 108 } as unknown as ActionContext, window, 1, { kind: 'setInputFiles', paths: [folder] }, budget)).rejects.toThrow(/Target closed/);
+  });
 });
 
 async function attachCalls(files: number): Promise<unknown[][]> {
   const calls: unknown[][] = [];
-  const answers: Record<string, unknown> = { isFileInput: true, checkFileInput: { ok: true }, takesFiles: { ok: true } };
+  const answers: Record<string, unknown> = { fileInputState: { kind: 'ready' }, checkFileInput: { ok: true }, fileInputKind: { directory: false, multiple: false } };
   const devtools = { callOn: async (_page: unknown, _id: number, op: string, ...args: unknown[]) => {
     if (op === 'setFiles' || op === 'clearFiles') calls.push([op, ...args.slice(op === 'setFiles' ? 1 : 0)]);
     return answers[op];
@@ -119,15 +134,84 @@ describe('selectOption', () => {
   });
 });
 
+function checkAfterReplacement({ checked, navigates = false, late = false, torn = false }: { readonly checked: boolean; readonly navigates?: boolean; readonly late?: boolean; readonly torn?: boolean }): Promise<void> {
+  let clicked = false;
+  let page: PageTarget | undefined;
+  page = new PageTarget('1', answeringSession((method) => {
+    if (method === 'Input.dispatchMouseEvent' && !clicked) {
+      clicked = true;
+      if (navigates) page?.documentChanged();
+    }
+    if (method === 'DOM.getContentQuads') return { quads: [[0, 0, 10, 0, 10, 10, 0, 10]] };
+    if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+    if (method === 'Runtime.evaluate') return { result: { value: true } };
+    return {};
+  }), 'file:///1.html');
+  const windows = new Windows();
+  const window = windows.add(page)!;
+  const answers: { readonly [K in keyof NodeOps]?: ReturnType<NodeOps[K]> } = { checkState: { kind: 'toggle', native: false }, checkEnabled: { ok: true }, probeActionable: Promise.resolve({ ok: true, point: { x: 5, y: 5 }, ownBox: { x: 0, y: 0, width: 10, height: 10 } }), readCheckedAsLeft: null };
+  const devtools = new (class extends DevTools {
+    override followLabel(_page: PageTarget, backendNodeId: number): Promise<number> {
+      return Promise.resolve(backendNodeId);
+    }
+
+    override backendNodeOf(): Promise<number> {
+      return Promise.resolve(2);
+    }
+
+    override async callOn<K extends keyof NodeOps>(_page: PageTarget, backendNodeId: number, name: K, ..._args: Parameters<NodeOps[K]>): Promise<ReturnType<NodeOps[K]>> {
+      if (name === 'readChecked') {
+        if (backendNodeId === 2) return checked as ReturnType<NodeOps[K]>;
+        if (clicked) throw new Error('No node with given id found');
+        return false as ReturnType<NodeOps[K]>;
+      }
+      const answer = answers[name];
+      if (answer === undefined) throw new Error(`the test has no answer for ${name}`);
+      return answer;
+    }
+  })();
+  const context: ActionContext = {
+    devtools,
+    windows,
+    projectRoot: '/',
+    screen: undefined,
+    touchscreen: false,
+    chromiumMajor: undefined,
+    located: {
+      ref: { id: `1.${page.generation}.n1`, revision: '' },
+      expression: { kind: 'custom', type: 'selector', value: '#box' },
+      locate: () => {
+        if (late) vi.setSystemTime(Date.now() + 20_000);
+        if (torn) return Promise.reject(new Error('Execution context was destroyed.'));
+        return Promise.resolve([{ id: `1.${page.generation}.n2`, revision: '' }]);
+      },
+    },
+  };
+  const budget = new Budget({ timeoutMs: late ? 10_000 : 2_000, signal: new AbortController().signal, origin: 'test' }, 'check');
+  return performOnNode(context, window, 1, { kind: 'check' }, budget);
+}
+
+describe('check', () => {
+  it('passes when the last read before the deadline finds the control that replaced the clicked one checked', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await expect(checkAfterReplacement({ checked: true, late: true })).resolves.toBeUndefined();
+  });
+
+  it('counts a click that loads another document as done, and reads no lookalike control in the new document', async () => {
+    await expect(checkAfterReplacement({ checked: false, navigates: true })).resolves.toBeUndefined();
+    await expect(checkAfterReplacement({ checked: false, torn: true })).resolves.toBeUndefined();
+  });
+});
+
 describe('pressKey', () => {
   it('fails at once when the browser connection drops after a navigation while the key is sent, not at its deadline', async () => {
-    let receive: (message: string) => void = () => undefined;
+    let receive: (message: unknown) => void = () => undefined;
     let drop: () => void = () => undefined;
     let page: PageTarget | undefined;
     const connection = new Connection({
       send: (message) => {
-        const { id, method }: { readonly id: number; readonly method: string } = JSON.parse(message);
-        if (method === 'Runtime.evaluate') queueMicrotask(() => receive(JSON.stringify({ id, result: { result: { value: true } } })));
+        const { id, method }: { readonly id: number; readonly method: string } = message;
+        if (method === 'Runtime.evaluate') queueMicrotask(() => receive({ id, result: { result: { value: true } } }));
         if (method === 'Input.dispatchKeyEvent') queueMicrotask(() => {
           page?.navigatedToDocument();
           drop();
@@ -148,16 +232,16 @@ describe('pressKey', () => {
   });
 
   it('fails at once when the browser connection drops after the key\'s session detached, not at its deadline', async () => {
-    let receive: (message: string) => void = () => undefined;
+    let receive: (message: unknown) => void = () => undefined;
     let drop: () => void = () => undefined;
     let page: PageTarget | undefined;
     const connection = new Connection({
       send: (message) => {
-        const { id, method }: { readonly id: number; readonly method: string } = JSON.parse(message);
-        if (method === 'Runtime.evaluate') queueMicrotask(() => receive(JSON.stringify({ id, result: { result: { value: true } } })));
+        const { id, method }: { readonly id: number; readonly method: string } = message;
+        if (method === 'Runtime.evaluate') queueMicrotask(() => receive({ id, result: { result: { value: true } } }));
         if (method === 'Input.dispatchKeyEvent') queueMicrotask(() => {
           page?.navigatedToDocument();
-          receive(JSON.stringify({ method: 'Target.detachedFromTarget', params: { sessionId: 'S1' } }));
+          receive({ method: 'Target.detachedFromTarget', params: { sessionId: 'S1' } });
           setImmediate(drop);
         });
       },

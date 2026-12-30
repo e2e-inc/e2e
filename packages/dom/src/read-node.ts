@@ -1,12 +1,6 @@
 /**
- * The one definition of a secure field.
- *
- * It is a selector rather than a predicate because it has to be applied from
- * two sides that cannot share code: the in-page reader matches elements
- * against it to mark nodes `secure`, and the engine hands the same string to
- * the screenshot masker. One string means the tree's redaction and the image's
- * redaction cannot describe different sets of elements, which is what the
- * runner's pixel-clearance check relies on.
+ * The one definition of a secure field: the in-page reader marks the nodes it
+ * matches `secure` and leaves their values out of the tree.
  */
 export const SECURE_FIELD_SELECTOR = 'input[type="password" i]';
 
@@ -74,6 +68,8 @@ export interface RawObservedNode extends RawNodeData {
   frameInset?: FrameInset;
   /** Out of the accessibility tree a role query reads: under `aria-hidden`, which may still paint, or hidden for ARIA as Playwright's role selector reads it; set only in an `all` read. */
   ariaHidden?: true;
+  /** This iframe renders nothing (not displayed, or `visibility` hides it), so its whole document is out of the accessibility tree; set only for iframes of an `all` read. */
+  frameHidden?: true;
   /** Overrides for role queries only. Locator reads can follow a label or button to another control. */
   ariaRead?: {
     role: string | null;
@@ -120,8 +116,7 @@ export interface RegistryObservation extends ObservedDocument {
 
 export type RawObservation = HandleObservation | RegistryObservation;
 
-/** Pattern used by a page-side `text` candidate filter. */
-export type TextFilterPattern =
+type TextFilterPattern =
   | { readonly kind: 'string'; readonly value: string; readonly exact: boolean }
   | { readonly kind: 'regexp'; readonly source: string; readonly flags: string };
 
@@ -136,7 +131,6 @@ export type AllCandidateFilter =
   | { readonly kind: 'testId'; readonly pattern?: TextFilterPattern }
   | { readonly kind: 'placeholder' }
   | { readonly kind: 'displayValue' }
-  | { readonly kind: 'text'; readonly pattern: TextFilterPattern }
   | { readonly kind: 'keep' }
   | { readonly kind: 'any'; readonly filters: readonly AllCandidateFilter[] };
 

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'vitest';
 import { expect } from 'e2e';
@@ -62,6 +62,54 @@ describe('context.waitForDownload', () => {
     await expect(context.waitForDownload(async () => undefined, { timeout: 1000 })).rejects.toThrow('context.waitForDownload cancelled');
     expect(Date.now() - started).toBeLessThan(1000);
   });
+
+  it('fails a download wait at once when the app cancels the download inside its will-download listener', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => {
+      require('electron').session.defaultSession.on('will-download', (_event, item) => item.cancel());
+      const server = require('node:http').createServer((request, response) => {
+        if (request.url === '/') return response.end('<title>Loaded</title>');
+        response.setHeader('Content-Disposition', 'attachment; filename="report.txt"');
+        response.end('report');
+      });
+      server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
+    });`);
+    await context.app.open();
+    const url = new URL('/report.txt', await context.screen.url()).href;
+
+    await expect(context.waitForDownload(async () => {
+      await context.app.evaluate(({ BrowserWindow }, address) => BrowserWindow.getAllWindows()[0]?.webContents.downloadURL(address), url);
+    }, { timeout: 20_000 })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: 'the download of report.txt was cancelled' });
+  });
+
+  it('fails a download wait at once when the app cancels the download from its own updated listener', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => {
+      require('electron').session.defaultSession.on('will-download', (_event, item) => item.once('updated', () => item.cancel()));
+      const server = require('node:http').createServer((request, response) => {
+        if (request.url === '/') return response.end('<title>Loaded</title><a href="/export" download="report.csv">Export</a>');
+        response.write(' '.repeat(2048));
+      });
+      server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
+    });`);
+    await context.app.open();
+
+    await expect(context.waitForDownload(() => context.screen.getByRole('link', { name: 'Export' }).tap(), { timeout: 20_000 }))
+      .rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: 'the download of report.csv was cancelled' });
+  });
+
+  it('fails a download wait at once when the server answers the download with an error status', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => {
+      const server = require('node:http').createServer((request, response) => {
+        if (request.url === '/') return response.end('<title>Loaded</title><a href="/export" download="report.csv">Export</a>');
+        response.statusCode = 500;
+        response.end('boom');
+      });
+      server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
+    });`);
+    await context.app.open();
+
+    await expect(context.waitForDownload(() => context.screen.getByRole('link', { name: 'Export' }).tap(), { timeout: 20_000 }))
+      .rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'download failed: Electron interrupted the download of report.csv before it finished' });
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('downloads', () => {
@@ -88,7 +136,7 @@ describe.skipIf(process.platform === 'win32')('downloads', () => {
     expect(filesIn(outside)).toEqual([]);
   });
 
-  it('numbers a download to avoid a filename that the app saved itself or a file written after launch', async () => {
+  it('numbers a download to avoid a filename that the app saved itself or a file written after launch, and shortens a name too long for the file system', async () => {
     await using context = await launchApp(savingFirstDownloadIn(`app.getPath('downloads')`));
     await context.app.open();
     const origin = new URL(await context.screen.url()).origin;
@@ -99,10 +147,12 @@ describe.skipIf(process.platform === 'win32')('downloads', () => {
       await expect.poll(() => filesIn(downloads)).toContain(expected);
     };
 
+    await context.app.evaluate(({ app }) => process.getBuiltinModule('node:fs').writeFileSync(`${app.getPath('downloads')}/notes.txt`, 'the app\'s own'));
     await download('report.txt', 'report.txt');
     await download('report.txt', 'report (1).txt');
-    writeFileSync(path.join(downloads, 'notes.txt'), 'the app\'s own');
     await download('notes.txt', 'notes (1).txt');
+    await download(`${'a'.repeat(300)}.txt`, `${'a'.repeat(251)}.txt`);
+    await download(`${'a'.repeat(300)}.txt`, `${'a'.repeat(247)} (1).txt`);
 
     expect(readFileSync(path.join(downloads, 'report.txt'), 'utf8')).toBe('/report.txt');
     expect(readFileSync(path.join(downloads, 'notes.txt'), 'utf8')).toBe('the app\'s own');

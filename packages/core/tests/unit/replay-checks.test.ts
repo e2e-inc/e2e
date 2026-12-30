@@ -6,7 +6,7 @@ import { bindRowChecks, checkFailure, checksHold, readChecks } from '../../src/c
 import type { SemanticNode } from '../../src/engine/contract.ts';
 
 function node(id: string, fields: Omit<SemanticNode, 'ref'>): RedactedNode {
-  return redactNode({ ref: { id, revision: 'r' }, ...fields }, { redact: (text) => text, redactCut: (text) => text });
+  return redactNode({ ref: { id, revision: 'r' }, ...fields }, (text) => text);
 }
 
 const saved = { testId: 'result', check: 'exact', expected: 'Saved' } as const;
@@ -16,10 +16,8 @@ describe('replay checks', () => {
   it('rejects the entire recording when a clause would lose a constraint', () => {
     const count = { role: 'row', check: 'count', expected: '2' };
     expect(readChecks([saved, count])).toEqual([saved, count]);
-    const invoice = { testId: 'order1Status', withinTestId: 'step2Summary', check: 'exact', expected: 'Invoice-1042' };
-    for (const expected of ['Invoice-1042', 'qa+1@example.com', 'Invoice-2024-Q1 paid', 'Plan: $1,299.00/year', 'Invoice-2024-001', 'Ticket-12-345 closed']) {
-      expect(readChecks([{ ...invoice, expected }])).toEqual([{ ...invoice, expected }]);
-    }
+    const invoice = { testId: 'order1Status', withinTestId: 'step2Summary', check: 'exact', expected: 'Sony-WH1000XM5' };
+    expect(readChecks([invoice])).toEqual([invoice]);
     expect(readChecks([{ ...invoice, check: 'value', expected: '' }])).toBeDefined();
     for (const clause of [
       { ...saved, role: 'status' },
@@ -27,23 +25,9 @@ describe('replay checks', () => {
       { ...saved, selector: '.success' },
       { ...saved, check: 'visible' },
       { ...saved, expected: '<secret:token>' },
-      { ...saved, expected: 'Temporary password aB3!kQ9#xZ2$mN7%' },
-      { text: 'Xk7q-R2p_Lm9Tz4w', check: 'visible' },
-      { ...saved, expected: `Key ${['sk', 'live', '4eC39HqLyjWDarjtT1zdp7dc'].join('_')}` },
-      { ...saved, expected: ['ghp', '16c7e42f292c6912e7710c838347ae178b4a'].join('_') },
-      { ...saved, expected: 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln' },
-      { ...saved, expected: 'P@ssw0rd1234' },
-      { ...saved, expected: 'aB3dE6gH9jK2' },
+      { ...saved, check: 'pattern', expected: 'Order #{integer}' },
       { ...count, expected: '2 rows' },
     ]) expect(readChecks([saved, clause])).toBeUndefined();
-  });
-
-  it('accepts a token-shaped unique() value as whole words only', () => {
-    const exempt = ['Acme-3f9a2b1c', 'a'];
-    const checks = [{ ...saved, expected: 'Created Acme-3f9a2b1c' }];
-    expect(readChecks(checks)).toBeUndefined();
-    expect(readChecks(checks, { exempt })).toEqual(checks);
-    expect(readChecks([{ ...saved, expected: 'Acme-3f9a2b1c aB3dE6gH9jK2' }], { exempt })).toBeUndefined();
   });
 
   it('follows a tapped row whose own button and sibling count both change', () => {
@@ -58,8 +42,7 @@ describe('replay checks', () => {
     const nodes = new Map(after.map((item) => [item.ref.id, item]));
     const checks = [{ ...resultLocator(after[2], 'visible', nodes, parentsOf(nodes)), check: 'visible' }] as const;
     const taps = new Map([['post', { row: before[0], id: 'act', path: '/' }]]);
-    const plain = { redact: (text: string) => text, redactCut: (text: string) => text };
-    const bound = bindRowChecks(checks, taps, plain, '/', after)!;
+    const bound = bindRowChecks(checks, taps, '/', after)!;
     expect(checkFailure(bound, before, after)).toBeUndefined();
     expect(checkFailure(bound, before, card('Restore', 'Like 13', 'Archived', 'Forecast'))).toBe('check 1 (visible) failed');
   });
@@ -113,17 +96,6 @@ describe('replay checks', () => {
     expect(checksHold(checks, [list(partial)])).toBe(false);
   });
 
-  it('checks a fresh positive reading without accepting zero or an unavailable reading', () => {
-    const checks = [{ testId: 'download', check: 'pattern', expected: 'Download {positive} Mbps' }] as const;
-    const reading = (text: string) => [node('reading', { testId: 'download', text })];
-    expect(checkFailure(checks, [], reading('Download 16.03 Mbps'))).toBeUndefined();
-    expect(checksHold(checks, reading('Download 1,234.56 Mbps'))).toBe(true);
-    expect(checksHold(checks, reading('Download 1,23.4 Mbps'))).toBe(false);
-    expect(checksHold(checks, reading('Download 0.00 Mbps'))).toBe(false);
-    expect(checksHold(checks, reading('Download unavailable, 0 Mbps'))).toBe(false);
-    expect(readChecks([{ ...checks[0], expected: 'Download {anything} Mbps' }])).toBeUndefined();
-  });
-
   it('resolves a named control inside one visible parent and requires an explicit unchecked state', () => {
     const checks = [{ withinTestId: 'cart', role: 'checkbox', name: 'Gift', check: 'unchecked' }] as const;
     const gift = { role: 'checkbox', name: 'Gift' };
@@ -144,6 +116,20 @@ describe('replay checks', () => {
       expect(checkFailure([{ role: 'status', name: 'Saved', check: 'visible' }], [], [message])).toBe('check 1 (visible) failed');
     }
     expect(checkFailure([{ testId: 'result', check: 'contains', expected: 'Saved' }], [], [denied])).toBe('missing-positive-result');
+  });
+
+  it('takes the name of a dialog or a control as what it is, whatever text it holds', () => {
+    const dialog = node('settings', { role: 'dialog', name: 'Settings', children: [node('theme', { text: 'Choose your theme' }), node('close', { role: 'button', name: 'Close' })] });
+    const remove = node('remove', { role: 'button', name: 'Remove item', text: 'x' });
+    expect(checkFailure([{ role: 'dialog', name: 'Settings', check: 'visible' }], [], [dialog])).toBeUndefined();
+    expect(checkFailure([{ role: 'button', name: 'Remove item', check: 'visible' }], [], [remove])).toBeUndefined();
+  });
+
+  it('checks a username field and never a secure one', () => {
+    const username = (value: string) => node('username', { role: 'textbox', name: 'Username', inputPurpose: 'username', value });
+    const password = node('password', { role: 'textbox', name: 'Password', inputPurpose: 'password', states: { secure: true } });
+    expect(checkFailure([saved, { role: 'textbox', name: 'Username', check: 'value', expected: 'ada' }], [username('')], [username('ada'), result])).toBeUndefined();
+    expect(checkFailure([saved, { role: 'textbox', name: 'Password', check: 'visible' }], [], [password, result])).toBe('check 2 (visible) failed');
   });
 
   it('does not credit typing when the saved message already showed', () => {
@@ -173,16 +159,8 @@ describe('replay checks', () => {
     expect(checkFailure([{ role: 'alert', name: 'Result', check: 'visible' }], [], [namedAlert])).toBe('unexpected-alert');
     expect(checkFailure([saved], [], [result, alert])).toBe('unexpected-alert');
     expect(checkFailure([saved], [alert], [result, alert])).toBeUndefined();
-    const ticking = (text: string) => node('clock', { role: 'alert', text });
-    for (const [then, now] of [
-      ['Offline since 11:59:58 AM', 'Offline since 12:00:03 PM'],
-      ['Synced 2026-10-01T09:00:00Z', 'Synced 2026-10-02T10:30:00Z'],
-      ['Backup due October 1st', 'Backup due October 2nd'],
-      ['Session ends in 4 minutes', 'Session ends in 3 minutes'],
-    ] as const) {
-      expect(checkFailure([saved], [ticking(then)], [result, ticking(now)]), now).toBeUndefined();
-    }
-    expect(checkFailure([saved], [ticking('Offline since 11:59')], [result, ticking('Write failed at 12:00')])).toBe('unexpected-alert');
+    const session = (left: string) => node('session', { role: 'alert', text: `Session ends in ${left} minutes` });
+    expect(checkFailure([saved], [session('4')], [result, session('3')])).toBe('unexpected-alert');
     expect(checkFailure([saved], [], [node('notice', { role: 'alert', testId: 'result', text: 'Saved' })])).toBeUndefined();
   });
 });

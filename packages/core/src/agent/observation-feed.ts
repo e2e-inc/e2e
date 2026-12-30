@@ -21,6 +21,7 @@ import {
   projectTree,
   settleObservation,
   type AgentObservation,
+  type ConfirmsChange,
   type PendingChange,
   type SettleClock,
   type RedactedNode,
@@ -64,7 +65,7 @@ export class ObservationFeed {
   private semanticHistory = true;
   private readonly shown = new Set<string>();
   private readonly recent: PastScreen[] = [];
-  private pendingChange: (PendingChange & { readonly targetTab: AgentObservation['tabs'] }) | undefined;
+  private pendingChange: PendingChange<AgentObservation> | undefined;
   private pixelsDecided: string | undefined;
   private visionDegraded: VisionDegradation | undefined;
   private pixelsSent = false;
@@ -154,16 +155,13 @@ export class ObservationFeed {
     };
   }
 
-  armChange(waitMs: number, targetTab?: number): void {
+  armChange(waitMs: number, confirmsChange?: ConfirmsChange<AgentObservation>): void {
     if (this.newest === undefined) return;
     const shape = changeShape(this.newest);
-    const { tabs } = this.newest;
     this.pendingChange = shape === undefined ? undefined : {
       shape,
       deadlineMs: Date.now() + waitMs,
-      targetTab: this.pendingChange === undefined && tabs !== undefined && targetTab !== undefined && targetTab !== tabs.active
-        ? { active: targetTab, count: tabs.count }
-        : undefined,
+      confirmsChange: this.pendingChange === undefined ? confirmsChange : undefined,
     };
   }
 
@@ -203,7 +201,7 @@ export class ObservationFeed {
     placement?: Placement,
     allowGlobalStrict = true,
   ): Promise<Resolved | undefined> {
-    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict, target instanceof ReplayTarget ? target : undefined);
+    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict);
     if (found === undefined || !(target instanceof ReplayTarget)) return found;
     return target.matches(found.node, found.observation.nodes) ? found : undefined;
   }
@@ -213,7 +211,6 @@ export class ObservationFeed {
     previous: SemanticAgentObservation,
     placement: Placement | undefined,
     allowGlobalStrict: boolean,
-    original?: ReplayTarget,
   ): Promise<Resolved | undefined> {
     const base = describeTarget(stale);
     if (base === undefined) return undefined;
@@ -239,12 +236,10 @@ export class ObservationFeed {
     if (this.accounting.replayingTrace) {
       const scope = placement?.idScope;
       if (!this.traceEligible || observation.path !== previous.path || scope === 'ambiguous') return undefined;
-      const target = recordingTarget(scopedBase, scope, this.runtime);
+      const target = recordingTarget(scopedBase, scope, this.runtime.redact);
       if (!target || (scope?.within !== undefined && !target.within)) return undefined;
-      const { actionLabel: _label, ...identity } = target;
-      const retry = original?.actionLabelPattern ? identity : target;
-      const match = relocateDescriptor(retry, observation.nodes);
-      if (match.kind !== 'found' || matchedTierRank(retry, observation.nodes) !== 0) return undefined;
+      const match = relocateDescriptor(target, observation.nodes);
+      if (match.kind !== 'found' || matchedTierRank(target, observation.nodes) !== 0) return undefined;
       const node = observation.nodes.get(match.id);
       return node && { node, observation };
     }
@@ -330,7 +325,6 @@ export class ObservationFeed {
   ): Promise<AgentObservation> {
     if (mode === 'raw') return this.capture(pixels, diagnostic, clock);
     const changedFrom = this.pendingChange;
-    const targetTab = changedFrom?.targetTab;
     this.pendingChange = undefined;
     return settleObservation(
       () => this.capture(pixels, diagnostic, clock),
@@ -344,9 +338,6 @@ export class ObservationFeed {
         stableWaitMs: mode === 'held-still' ? HELD_STILL_MS : 0,
         ...(mode === 'held-still' && settledWhen !== undefined ? { settledWhen } : {}),
         changeShapeOf: changeShape,
-        confirmsChange: targetTab === undefined ? undefined : (previous, current) =>
-          previous.tabs?.active === targetTab.active && previous.tabs.count === targetTab.count &&
-          current.tabs?.active === targetTab.active && current.tabs.count === targetTab.count,
         transitional: isTransitionalObservation,
       },
     );
@@ -386,7 +377,7 @@ export class ObservationFeed {
       capture: () => {
         const base = this.accounting.operation();
         const operation = clock ? { ...base, signal: AbortSignal.any([clock.signal, base.signal]), timeoutMs: Math.min(base.timeoutMs, clock.remainingMs()) } : base;
-        const observe = () => this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { automated: true, pixels, pixelFallback: this.options.pixelsAllowed });
+        const observe = () => this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { pixels, pixelFallback: this.options.pixelsAllowed });
         if (!clock) return observe();
         if (operation.timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', 'replay capture timed out', { retryable: false });
         return withAbort(observe, operation.signal, () => new Error('replay capture cancelled'));
@@ -402,7 +393,6 @@ export class ObservationFeed {
     }
     return prepareObservation(raw, {
       redact: this.runtime.redact,
-      redactCut: this.runtime.redactCut,
       maxBytes: this.byteBudget(pixels || raw.kind === 'pixels'),
       pixelsAllowed: this.options.pixelsAllowed,
       appOrigin: this.runtime.engine.session.baseUrl?.origin,

@@ -2,9 +2,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, openAsBlob, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { EngineError, withTimeout, type VideoSegment, type ViewportSize } from '@e2e-dev/core/engine';
+import type { Ffmpeg } from '@e2e-dev/dom';
+import type { Session } from '@e2e-dev/dom/cdp';
 import type { WebScreencastOptions } from '../options.ts';
-import type { Session } from './cdp/connection.ts';
-import type { Ffmpeg } from './ffmpeg.ts';
 
 const FPS = 25;
 const FRAME_GRACE_MS = 1000;
@@ -24,6 +24,15 @@ function bounded<T>(answer: Promise<T>): Promise<T> {
   return withTimeout(answer, CDP_TIMEOUT_MS, () => new Error('the browser did not answer a screencast command'));
 }
 
+async function viewportOf(session: Session): Promise<ViewportSize> {
+  const { frameTree } = await bounded(session.send('Page.getFrameTree'));
+  const { executionContextId } = await bounded(session.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'e2e-video' }));
+  const { result } = await bounded(session.send('Runtime.evaluate', { expression: '[innerWidth, innerHeight]', contextId: executionContextId, returnByValue: true }));
+  const [width, height] = Array.isArray(result.value) ? result.value as unknown[] : [];
+  if (typeof width !== 'number' || typeof height !== 'number' || !(width > 0 && height > 0)) throw new Error('the page did not report its viewport size');
+  return { width, height };
+}
+
 export class VideoRecorder {
   private ffmpeg: string | undefined;
   private current: Segment | undefined;
@@ -32,7 +41,7 @@ export class VideoRecorder {
   private count = 0;
   private failure: EngineError | undefined;
 
-  constructor(private readonly dir: string, private readonly binaries: Ffmpeg, private readonly options: WebScreencastOptions = {}) {}
+  constructor(private readonly dir: string, private readonly binaries: Ffmpeg, private readonly options: WebScreencastOptions = {}, private readonly snapshotScale: () => number = () => 1) {}
 
   private enqueue(work: () => Promise<void>): Promise<void> {
     const pending = this.switching.then(work);
@@ -65,18 +74,26 @@ export class VideoRecorder {
   }
 
   private async snap(segment: Segment): Promise<void> {
-    const screen = await bounded(segment.session.send('Page.captureScreenshot', { format: 'jpeg', quality: this.options.quality ?? 90 })).catch(() => undefined);
+    const { session } = segment;
+    const screen = await bounded((async () => {
+      const scale = this.snapshotScale();
+      let clip;
+      if (scale !== 1) {
+        const { cssVisualViewport: view } = await session.send('Page.getLayoutMetrics');
+        clip = { x: view.pageX, y: view.pageY, width: view.clientWidth, height: view.clientHeight, scale };
+      }
+      return session.send('Page.captureScreenshot', { format: 'jpeg', quality: this.options.quality ?? 90, ...(clip === undefined ? {} : { clip }) });
+    })()).catch(() => undefined);
     if (screen !== undefined) void segment.encoder.frame(Buffer.from(screen.data, 'base64'));
   }
 
   private async begin(session: Session): Promise<void> {
     if (this.ffmpeg === undefined || this.current?.session === session) return;
     await this.end(false);
-    let size = this.options.size;
-    if (size === undefined) {
+    const size = this.options.size ?? await viewportOf(session).catch(async () => {
       const { cssVisualViewport } = await bounded(session.send('Page.getLayoutMetrics'));
-      size = { width: cssVisualViewport.clientWidth, height: cssVisualViewport.clientHeight };
-    }
+      return { width: cssVisualViewport.clientWidth, height: cssVisualViewport.clientHeight };
+    });
     const width = Math.max(2, Math.floor(size.width / 2) * 2);
     const height = Math.max(2, Math.floor(size.height / 2) * 2);
     mkdirSync(this.dir, { recursive: true });
@@ -166,7 +183,7 @@ class FrameEncoder {
       '-vf', `scale=w='min(iw,${width})':h='min(ih,${height})':force_original_aspect_ratio=decrease,pad=${width}:${height}:0:0:gray,format=yuv420p`,
       output,
     ];
-    this.process = spawn(ffmpeg, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    this.process = spawn(ffmpeg, args, { stdio: ['pipe', 'ignore', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     this.process.stderr?.on('data', (chunk: Buffer) => {
       this.stderr = (this.stderr + chunk.toString()).slice(-STDERR_TAIL);
     });

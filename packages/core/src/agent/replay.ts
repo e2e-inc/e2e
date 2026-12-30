@@ -17,7 +17,7 @@ import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
 import { Deadline, isOperationTimeout, POLL_INTERVAL_MS, sleep, withScopedBudget } from '../internal/time.ts';
 import type { JsonValue, ScrollDirection } from '../types.ts';
-import { describeTarget } from './actions.ts';
+import { describeTarget, DISMISS_KEYBOARD_SUMMARY } from './actions.ts';
 import {
   isRuntimeHardStop,
   type ExecutorActions,
@@ -374,7 +374,8 @@ export async function replayTrace(
       }
       if (isReplayFatal(cause, host.signal)) throw cause;
       if (isUncertainCommit(cause)) {
-        return { ...stop('action-uncertain', partial()), uncertainAction: action.summary };
+        const uncertainAction = action.name === 'dismissKeyboard' ? DISMISS_KEYBOARD_SUMMARY : action.summary;
+        return { ...stop('action-uncertain', partial()), uncertainAction };
       }
       return stop('action-failed', partial(), firstLine(cause));
     }
@@ -593,10 +594,6 @@ export class ReplayTarget implements ExecutorTarget {
     this.#twinned = hasTwinsWithoutTestId(found.node, undefined, found.screen.nodes);
   }
 
-  get actionLabelPattern(): string | undefined {
-    return this.#descriptor.actionLabelPattern;
-  }
-
   matches(node: RedactedNode, nodes: ObservedNodes): boolean {
     if (nodes === this.#original) return node.ref.id === this.id;
     const rank = matchedTierRank(this.#descriptor, nodes);
@@ -607,7 +604,7 @@ export class ReplayTarget implements ExecutorTarget {
     const candidate = describeTarget(node);
     if (observed === undefined || candidate === undefined) return false;
     if (!fieldsEqual(observed, candidate, ['role', 'placeholder', 'inputPurpose'])) return false;
-    if (!this.actionLabelPattern && observed.name !== candidate.name) return false;
+    if (observed.name !== candidate.name) return false;
     if (observed.name === undefined && observed.testId === undefined && !fieldsEqual(observed, candidate, ['text'])) return false;
     if (observed.testId !== undefined && candidate.testId !== observed.testId) {
       const same = relocateDescriptor({ ...observed, ...(this.#twinned ? { twinsWithoutTestId: true } : {}) }, nodes);

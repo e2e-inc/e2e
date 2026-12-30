@@ -513,13 +513,13 @@ export function startFixtureApp(): Promise<FixtureApp> {
     }
     const redirect = redirects.get(url.pathname);
     if (redirect !== undefined) {
-      response.writeHead(302, { location: redirect });
+      response.writeHead(302, { location: redirect, 'access-control-allow-origin': '*' });
       response.end();
       return;
     }
     if (url.pathname === '/headers') {
-      const value = request.headers['x-fixture-header'];
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      const value = request.headers[url.searchParams.get('name') ?? 'x-fixture-header'];
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'access-control-allow-origin': '*' });
       response.end(headersPage(Array.isArray(value) ? value.join(',') : value));
       return;
     }
@@ -532,7 +532,7 @@ export function startFixtureApp(): Promise<FixtureApp> {
       response.writeHead(401, {
         'content-type': 'text/html; charset=utf-8',
         'www-authenticate': 'Basic realm="fixture"',
-        'set-cookie': 'affinity=blue; Path=/; HttpOnly',
+        'set-cookie': `affinity=${Buffer.from('niebieską').toString('latin1')}; Path=/; HttpOnly`,
       });
       response.end(UNAUTHORIZED);
       return;
