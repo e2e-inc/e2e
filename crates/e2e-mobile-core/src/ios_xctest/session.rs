@@ -146,6 +146,21 @@ impl Session {
         Self { client: Client::new(link, Some(restart)), host, app: None, web: false, scale, video: None }
     }
 
+    /// A session on a runner that may still record for a run that was killed. Nobody else ends that recording, and until
+    /// the runner ends it takes screenshots, which slows every read of this session.
+    pub fn open(link: Link, scale: f64, host: Arc<dyn Host>, start: impl FnMut(&Call) -> Outcome<Link> + Send + 'static, call: &Call) -> Outcome<Self> {
+        let mut session = Self::new(link, scale, host, start);
+        session.discard_video(call)?;
+        Ok(session)
+    }
+
+    /// Ends the recording on the device and drops its file. Nothing changes when this is asked twice, so it is sent again
+    /// when its answer is lost.
+    fn discard_video(&mut self, call: &Call) -> Outcome<()> {
+        self.video = None;
+        self.client.send(Effect::Read, json!({ "op": "video_discard" }), call).map(drop)
+    }
+
     /// Forgets an app that was ended or removed, which a failure may have done all the same.
     fn forget<T>(&mut self, bundle_id: &str, outcome: Outcome<T>) -> Outcome<T> {
         let kept = outcome.as_ref().is_err_and(|failure| !failure.delivered);
@@ -895,8 +910,12 @@ fn drag_start(screen: &RawSnapshot, keyboard: Rect) -> Option<Point> {
 }
 
 impl MobileSession for Session {
-    /// The runner stays, so the next session on the device starts in a millisecond; it ends itself when none comes.
-    fn close(&mut self, _call: &Call) -> Outcome<()> {
+    /// The runner stays, so the next session on the device starts in a millisecond; it ends itself when none comes. A
+    /// recording that nobody stopped would go on in it, and the next session ends one that is still there.
+    fn close(&mut self, call: &Call) -> Outcome<()> {
+        if self.video.is_some() {
+            let _ = self.discard_video(&call.cleanup(DROPPED));
+        }
         Ok(())
     }
 
@@ -1218,8 +1237,7 @@ impl MobileSession for Session {
             // Its file can take longer than the call, and then the next one asks for it again.
             Err(failure) if matches!(failure.code, DriverErrorCode::Timeout | DriverErrorCode::Cancelled) => Err(failure),
             fetched => {
-                self.video = None;
-                let _ = self.act(json!({ "op": "video_discard" }), &call.cleanup(DROPPED));
+                let _ = self.discard_video(&call.cleanup(DROPPED));
                 fetched.map_err(DriverFailure::delivered)
             }
         }

@@ -909,6 +909,21 @@ fn a_recording_that_the_runner_lost_is_over_and_says_so() {
 }
 
 #[test]
+fn a_recording_that_nobody_stopped_ends_when_its_session_closes_and_when_the_next_one_opens() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    session.close(&call(5000)).unwrap();
+    assert!(runner.ops().is_empty(), "a session that records nothing closes without a word");
+    session.start_video(&video_at("left"), &call(5000)).unwrap();
+    session.close(&call(0)).unwrap();
+    assert_eq!(runner.ops(), ["video_start", "video_discard"], "a call that is over closes the session all the same");
+    drop(session);
+    let gone = |_: &Call| Err(DriverFailure::engine("it stays gone").retryable());
+    Session::open(runner.link(), 3.0, Arc::new(Mac::default()), gone, &call(5000)).unwrap();
+    assert_eq!(runner.ops(), ["video_discard"], "a run that was killed closed nothing");
+}
+
+#[test]
 fn an_app_that_was_ended_is_closed_once_the_device_no_longer_names_it_in_front() {
     let runner = Runner::start(|request, count| match request["op"].as_str() {
         Some("foreground_app") if count < 2 => Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 41 })),

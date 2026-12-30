@@ -21,7 +21,6 @@ final class Runner: XCTestCase {
       return print("E2E_REFUSED \((error as? Failure)?.message ?? error.localizedDescription)")
     }
     let done = expectation(description: "nobody asks any more")
-    server.abandoned = { DispatchQueue.main.async { device.abandon() } }
     Thread.detachNewThread {
       server.serve { request in DispatchQueue.main.sync { self.answer(request, device) } }
       done.fulfill()

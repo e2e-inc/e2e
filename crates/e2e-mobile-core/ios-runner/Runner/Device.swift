@@ -308,12 +308,6 @@ final class Device {
     recorder = try Recorder(first: pixels, turned: first.imageOrientation, fingers: showTouches ? fingers : nil) { Self.frame(privately)?.cgImage }
   }
 
-  /// Ends what a client that is gone left running, which nobody would stop.
-  func abandon() {
-    recorder?.discard()
-    recorder = nil
-  }
-
   /// What a frame of a recording is worth: its text stays sharp, and it is a fraction of a PNG to take and to decode.
   private static let frameQuality = 0.6
 
