@@ -1,7 +1,9 @@
 import { CallBudget, EngineError, raceAbort, TestError, withTimeout, type EngineCall, type EngineScreenshotOptions, type ObservationPixels, type ScreenshotScale } from '@e2e-dev/core/engine';
 import { placeMasks, removeMasks } from '@e2e-dev/dom';
+import { ProtocolError } from '@e2e-dev/dom/cdp';
 import type { Protocol } from 'devtools-protocol';
-import { stale, translateCdpError } from './errors.ts';
+import { BROWSER_TITLES } from '../browser-connection.ts';
+import { isDisconnectedError, stale, translateCdpError } from './errors.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import type { CdpPage } from './page.ts';
 
@@ -10,6 +12,10 @@ const PIXEL_CAPTURE_TIMEOUT_MS = 10_000;
 const FRAME_TIMEOUT_MS = 2_000;
 
 const FONTS_TIMEOUT_MS = 5_000;
+
+const MAX_PAINTED_PIXELS = 16_777_216;
+
+const MAX_PAINTED_SIDE = 32_768;
 
 interface Viewport {
   readonly width: number;
@@ -187,7 +193,11 @@ async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', 
     ({ data } = await session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, clip, captureBeyondViewport: true }));
   } catch (cause) {
     await page.restoreTouchEmulation().catch(() => undefined);
-    throw cause;
+    const width = Math.ceil(clip.width * clip.scale * ratio);
+    const height = Math.ceil(clip.height * clip.scale * ratio);
+    const pastLimit = width * height > MAX_PAINTED_PIXELS || Math.max(width, height) > MAX_PAINTED_SIDE;
+    if (page.browser === 'chromium' || !pastLimit || !(cause instanceof ProtocolError) || isDisconnectedError(cause)) throw cause;
+    throw new EngineError('UNSUPPORTED_CAPABILITY', `${BROWSER_TITLES[page.browser]} refused a ${width}x${height} capture: it paints at most ${MAX_PAINTED_PIXELS} pixels, and ${MAX_PAINTED_SIDE} on a side, in one screenshot; capture a clip of the page`, { retryable: false, cause });
   }
   await page.restoreTouchEmulation();
   return { image: Buffer.from(data, 'base64'), logicalWidth: kept.width, ratio, scroll: scrolled };
