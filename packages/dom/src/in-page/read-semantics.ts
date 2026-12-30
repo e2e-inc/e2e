@@ -1398,7 +1398,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const altOf = (el: Element): string | null => {
     const named = isA(el, HTMLImageElement) || isA(el, HTMLAreaElement) || (isA(el, HTMLInputElement) && el.type === 'image');
     const alt = named ? getAttr(el, 'alt') : null;
-    return alt !== null && alt.trim() !== '' ? alt.trim() : null;
+    return alt !== null && alt.trim() !== '' ? alt : null;
+  };
+
+  const tooltipOf = (el: Element): string => {
+    const title = getAttr(el, 'title');
+    return title !== null && title.trim() !== '' ? title : '';
   };
 
   const optionLabelOf = (el: Element): string | null => {
@@ -1418,8 +1423,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         accessible: true,
         fromContent: false,
       });
-    const text = name.replace(/\s+/g, ' ').trim();
-    return text === '' ? null : text;
+    const text = name.replace(/\s+/g, ' ');
+    return text.trim() === '' ? null : text;
   };
 
   const isPresentational = (el: Element): boolean => {
@@ -1571,7 +1576,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const embedded = walk.accessible ? embeddedControlNameOf(el, walk) : null;
     if (embedded !== null) return embedded;
     const ariaLabel = getAttr(el, 'aria-label');
-    if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
+    if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel;
     const presentational = isPresentational(el);
     const labelledImage = walk.accessible && !walk.inReference && isA(el, HTMLInputElement) && el.type === 'image' && associatedLabels(el).length > 0;
     if (labelledImage) {
@@ -1586,8 +1591,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (valueOf(el).trim() !== '') return valueOf(el).trim();
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
-      const title = getAttr(el, 'title');
-      return title === null ? '' : title.trim();
+      return tooltipOf(el);
     }
     const native = walk.accessible ? nativeControlNameOf(el, walk) : null;
     if (native !== null) return native;
@@ -1608,8 +1612,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (walk.fromContent && !addsContentToName(el)) return excludedDescendantNameOf(el, walk);
     const content = childrenNameOf(el, walk);
     if (content !== '' || presentational) return content;
-    const title = getAttr(el, 'title');
-    return title === null ? '' : title.trim();
+    return tooltipOf(el);
   };
 
   const NATIVE_CONTROL_TAGS = ['INPUT', 'TEXTAREA', 'SELECT', 'METER', 'PROGRESS'];
@@ -1661,7 +1664,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const excludedDescendantNameOf = (el: Element, walk: NameWalk): string => {
     const caption = namingChildOf(el);
-    if (caption === undefined) return getAttr(el, 'title')?.trim() ?? '';
+    if (caption === undefined) return tooltipOf(el);
     const hiddenAllowed = walk.hiddenAllowed || isReferenceHidden(caption);
     return contentNameOf(caption, styleOf(caption), { ...walk, fromContent: false, hiddenAllowed });
   };
@@ -1961,7 +1964,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
     if (accnameInput && isA(el, HTMLInputElement) && el.type === 'file') return 'Choose File';
     const alternative = altOf(el) ?? (isPresentational(el) ? null : svgTitleOf(el)) ?? optionLabelOf(el);
-    if (alternative !== null) return alternative;
+    if (alternative !== null) return alternative.trim();
     const caption = localOf(el) === 'table' || labelledByTargetsOf(el) === null ? namingChildOf(el) : undefined;
     if (caption !== undefined) {
       const captionText = readsAccname(caption) ? accnameOf(caption) : nameTextOf(caption, true);
@@ -3207,7 +3210,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (hasAttribute.call(el, options.testIdAttribute)) return true;
     if (implicitRole(el) !== null && !isPresentational(el)) return true;
     const name = accessibleName(el);
-    if (name !== null && name !== svgTitleOf(el)) return true;
+    if (name !== null && name !== svgTitleOf(el)?.trim()) return true;
     if (lowerTagOf(el) === 'math') return formulaTextOf(el) !== '';
     if (isReadInLine(el) && offersAction(el)) return lineTextOf(el) !== '';
     return directTextOf(el) !== '' && !isReadInLine(el);
