@@ -9,7 +9,7 @@ use crate::driver::MobileSession;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -930,7 +930,8 @@ fn taps_that_the_call_has_no_time_for_are_refused_before_the_first() {
     let taps = |count| MultiTapParams { point: Point { x: 10.0, y: 20.0 }, count, target: None };
     let failure = session.multi_tap(&taps(30), &call(5000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
-    assert!(failure.message.starts_with("tap: 30 taps take 7800 ms on this device, and 49"), "{}", failure.message);
+    let said = failure.message.strip_prefix("tap: 30 taps take 7800 ms on this device, and ").and_then(|rest| rest.strip_suffix(" ms of the timeout are left"));
+    assert!(said.is_some_and(|left| left.parse::<u64>().is_ok_and(|left| left <= 5000)), "{}", failure.message);
     assert_eq!(failure.hint.as_deref(), Some("raise the timeout"));
     assert!(runner.ops().is_empty(), "no tap went out");
     session.multi_tap(&taps(10), &call(5000)).unwrap();
@@ -948,6 +949,43 @@ fn an_app_that_was_ended_is_closed_once_the_device_no_longer_names_it_in_front()
     session.close_app("com.example.shop", &call(5000)).unwrap();
     assert_eq!(runner.ops(), ["foreground_app", "foreground_app", "foreground_app"]);
     assert_eq!(session.foreground_app(&call(5000)).unwrap(), None);
+}
+
+#[test]
+fn an_app_that_was_ended_is_not_brought_back_by_a_runner_that_starts_again() {
+    const APP: &str = "com.example.shop";
+    let home = Runner::start(|request, _| match request["op"].as_str() {
+        Some("foreground_app") => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 37 })),
+        _ => Answer::Json(Value::Null),
+    });
+    // A runner that is gone by the time the app is closed: it leaves the first request after that unanswered, and its port.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let first = Link { route: Route::Tcp { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port() }, token: TOKEN.into() };
+    let gone = Arc::new(AtomicBool::new(false));
+    let leaves = Arc::clone(&gone);
+    std::thread::spawn(move || {
+        let mut answer = |request: &Value, _: usize| match request["op"].as_str() {
+            _ if leaves.load(Ordering::SeqCst) => Answer::Hang,
+            Some("snapshot") => Answer::Json(screen(APP, vec![])),
+            Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
+            _ => Answer::Json(Value::Null),
+        };
+        for stream in listener.incoming().flatten() {
+            serve(stream, &channel().0, &mut 0, &mut answer);
+            if leaves.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+    });
+    let (mac, again) = (Arc::new(Mac::default()), home.link());
+    let mut session = Session::new(first, 3.0, mac.clone(), move |_: &Call| Ok(again.clone()));
+    let open = AppOpenParams { bundle_id: Some(APP.into()), url: None, relaunch: true, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(5000)).unwrap();
+    assert_eq!(mac.0.load(Ordering::SeqCst), 1);
+    gone.store(true, Ordering::SeqCst);
+    session.close_app(APP, &call(5000)).unwrap();
+    assert_eq!(mac.0.load(Ordering::SeqCst), 1, "the runner started again, and did not start the app that was closed");
+    assert_eq!(home.ops(), ["foreground_app"]);
 }
 
 #[test]

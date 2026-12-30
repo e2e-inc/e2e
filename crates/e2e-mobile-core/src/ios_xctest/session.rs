@@ -950,8 +950,10 @@ impl MobileSession for Session {
     }
 
     fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        let closed = self.host.terminate(bundle_id, call).and_then(|()| self.wait_until_left(bundle_id, call));
-        self.forget(bundle_id, closed)
+        let ended = self.host.terminate(bundle_id, call);
+        // A runner that has to start again for the wait would bring back the app it still has to restore.
+        self.forget(bundle_id, ended)?;
+        self.wait_until_left(bundle_id, call)
     }
 
     fn install_app(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
