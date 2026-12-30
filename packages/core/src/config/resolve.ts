@@ -4,7 +4,7 @@ import { envValue } from '../internal/env.ts';
 import { ConfigurationError } from '../internal/errors.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { isStepExecutor } from '../agent/executor.ts';
-import { isRecord } from '../internal/objects.ts';
+import { describeType, isRecord } from '../internal/objects.ts';
 import { describeValue } from './validate.ts';
 import type { CacheMode, SecretProvider, SecretPurpose, CacheStore, AgentsConfig, CacheConfig, CredentialConfig, SecretsConfig } from '../types.ts';
 import { resolveAgentConfig, type ResolvedAgentConfig, type ResolvedLimits } from './agent.ts';
@@ -288,7 +288,7 @@ function checkCredentialShape(name: string, credential: unknown): void {
   if (!isRecord(credential)) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `credential "${name}" must be an object of { username, password }, got ${describeValue(credential)}`,
+      `credential "${name}" must be an object of { username, password }, got ${describeType(credential)}`,
     );
   }
   for (const key of Object.keys(credential)) {

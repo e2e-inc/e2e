@@ -9,7 +9,7 @@ import {
 } from '../internal/errors.ts';
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
-import { normalizeBaseUrl, type NormalizedBaseUrl } from '../internal/urls.ts';
+import { normalizeBaseUrl, redactUrlsInText, type NormalizedBaseUrl } from '../internal/urls.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
 import { screenPixels } from './screen-pixels.ts';
 import type {
@@ -531,9 +531,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         return;
       }
       case 'navigation': {
-        const safe = redacted(event);
-        appLog.navigated(safe.line);
-        tellRedacted(safe);
+        if (typeof event.line === 'string') appLog.navigated(redacted({ ...event, line: redactUrlsInText(event.line) }).line);
+        hear(event);
         return;
       }
       case 'download':

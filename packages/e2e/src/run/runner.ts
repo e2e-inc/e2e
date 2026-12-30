@@ -27,6 +27,7 @@ import {
   errorMessage,
   exitCodeForCategory,
   InfrastructureError,
+  recordedText,
   serializeError,
   type ErrorPhase,
 } from '@e2e-dev/core/lib/internal/errors';
@@ -471,7 +472,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const engines = new EngineResources();
   const allocations = new Map<string, TargetAllocation>();
   const notice = ({ source, level, message }: RunNotice): void =>
-    emit({ type: 'notice', target: 'target' in source ? source.target : source.kind, message: processSecrets.redact(message), level, source });
+    emit({ type: 'notice', target: 'target' in source ? source.target : source.kind, message: recordedText(message, processSecrets.redact), level, source });
 
   const cli: CliOverrides = {};
   if (options.retries !== undefined) cli.retries = options.retries;

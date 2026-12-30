@@ -211,7 +211,7 @@ describe('the session app log route', () => {
     const fake = createFakeEngine();
     const session = await openEngineSession(fake.engine, { targetName: 'web', traced: true });
     fake.emit(0, { type: 'console', level: 'error', text: 'boom' });
-    fake.emit(0, { type: 'navigation', line: 'navigated to /login' });
+    fake.emit(0, { type: 'navigation', line: 'navigated to https://user:pass@app.test/callback?code=minted&state=1#access_token=minted' });
     fake.emit(0, { type: 'stdout', text: 'not an event' } as unknown as EngineEvent);
     fake.emit(0, { type: 'network', url: '/no-method' } as unknown as EngineEvent);
     fake.emit(0, { type: 'console', level: 'error', text: '   ' });
@@ -223,7 +223,7 @@ describe('the session app log route', () => {
       else heard.push(`net: ${event.network.method} ${event.network.url} ${event.network.status ?? event.network.error ?? ''}`.trim());
     });
     fake.emit(0, { type: 'network', method: 'GET', url: '/late', status: 404 });
-    expect(heard).toEqual(['boom', 'to: navigated to /login', 'net: GET /late 404']);
+    expect(heard).toEqual(['boom', 'to: navigated to https://app.test/callback', 'net: GET /late 404']);
   });
 
   it('keeps network events on the legacy app-log path when untraced and structured when traced', async () => {

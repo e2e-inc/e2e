@@ -208,7 +208,7 @@ export function describeAction(action: RecordableAction, redact: (text: string) 
     return place?.within !== undefined && redact(place.within) !== place.within;
   }) || [recorded, drop].some((end) => end?.within !== undefined && end.within.length > MAX_TRACE_DESCRIPTOR_CHARS);
   const where = describeForSummary(target);
-  const safe = (value: string) => quote(redact(sanitizeText(value)));
+  const safe = (value: string) => quote(redact(sanitizeText(redact(value))));
   const prose = (() => {
     if (isNodeAction(action)) {
       const said = NODE_ACTION_PROSE[action.name](where);

@@ -632,6 +632,9 @@ describe('resolveConfig', () => {
       expect(() => resolve({ credentials: { admin: { username: 'admin', password: 'admin-pass', usename: 'admin' } as never } })).toThrow(
         /unknown key "usename" in credential "admin"; a credential has username and password; did you mean "username"\?/,
       );
+      expect(() => resolve({ credentials: { admin: 'admin-pass' as never } })).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'credential "admin" must be an object of { username, password }, got string' }),
+      );
       expect(() => resolve({ credentials: { admin: null as never } })).toThrow(/credential "admin" must be an object of \{ username, password \}, got null/);
       expect(() => resolve({ credentials: { admin: { username: 'admin', password: '' } } })).toThrow(/password must be a non-empty string/);
       expect(() => resolve({ credentials: { admin: { username: 'admin', password: 'configured' } } }, { E2E_USER_ADMIN_PASSWORD: '' })).toThrow(

@@ -639,9 +639,11 @@ describe('soft failure then skip', () => {
         'tests/invalid.e2e.ts': `import { test } from 'e2e';\n\ntest('no body', 'not a function' as never);\n`,
         'tests/duplicate.e2e.ts': `import { test } from 'e2e';\n\ntest('twice', async () => {});\ntest('twice', async () => {});\n`,
         'tests/unknown-target.e2e.ts': `import { test } from 'e2e';\n\ntest('pays', { targets: ['ios'] }, async () => {});\n`,
+        'tests/vault.e2e.ts': `throw new Error('vault refused import-key\\u001b[31m-7Qz41');\n`,
       };
       const notices: string[] = [];
       const narrowed = await runProject(files, {
+        config: { secrets: { key: 'import-key-7Qz41' } },
         runOptions: { files: ['tests/good.e2e.ts'], onEvent: (event) => { if (event.type === 'notice' && event.source.kind === 'collect') notices.push(`${event.level}: ${event.message}`); } },
       });
       expect(narrowed.outcome.exitCode).toBe(0);
@@ -651,6 +653,7 @@ describe('soft failure then skip', () => {
         expect.stringMatching(/^warning: skipped tests\/duplicate\.e2e\.ts, which no positional selected and which failed to collect: duplicate title path twice/),
         expect.stringMatching(/^warning: skipped tests\/invalid\.e2e\.ts, which no positional selected and which failed to collect: test body function is required$/),
         expect.stringMatching(/^warning: skipped tests\/unknown-target\.e2e\.ts, which no positional selected and which failed to collect: test "pays" in tests\/unknown-target\.e2e\.ts names target "ios", which targets does not define/),
+        expect.stringMatching(/^warning: skipped tests\/vault\.e2e\.ts, which no positional selected and which failed to collect: vault refused <secret:key>/),
       ]);
       narrowed.project.cleanup();
 

@@ -16,7 +16,9 @@ it('reports link targets as origin and whole path, marking a dropped query, frag
       <a href="javascript:void(document.body.dataset.clicked = 'yes')">Script</a>
       <a href="blob:http://app.test/0b7c4c1e-8d9a-4f2e-9c1b-2a3d4e5f6a7b">Download</a>
       <a href="blob:https://user:pass@files.example.test/0b7c4c1e?token=abc">Signed</a>
-      <a href="blob:null/0b7c4c1e">Opaque</a>`);
+      <a href="blob:null/0b7c4c1e">Opaque</a>
+      <a href="https://user:p/ss@docs.example.test/guides">Malformed</a>
+      <a href="//user:pass@docs.example.test:99999/guides">Schemeless</a>`);
     const { root } = await page.observe();
 
     const hrefs = Object.fromEntries((root.children ?? []).map((node) => [node.name, node.attributes?.['href']]));
@@ -32,6 +34,8 @@ it('reports link targets as origin and whole path, marking a dropped query, frag
       Download: 'blob:http://app.test/0b7c4c1e-8d9a-4f2e-9c1b-2a3d4e5f6a7b',
       Signed: 'blob:https://files.example.test/0b7c4c1e?…',
       Opaque: 'blob:…',
+      Malformed: 'https:…',
+      Schemeless: '//…',
     });
   } finally {
     await page.close();

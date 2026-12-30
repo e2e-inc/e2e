@@ -213,7 +213,7 @@ describe('browser connection', () => {
     const seen: unknown[] = [];
     const server = createServer((req, res) => {
       seen.push([req.url, req.headers.authorization]);
-      res.end(JSON.stringify({ webSocketDebuggerUrl: `ws://${req.headers.host}/browser` }));
+      res.end(req.url?.startsWith('/text/') === true ? 'query-secret-42' : JSON.stringify({ webSocketDebuggerUrl: `ws://${req.headers.host}/browser` }));
     });
     const sockets = new WebSocketServer({ server });
     sockets.on('connection', (socket, req) => {
@@ -221,7 +221,8 @@ describe('browser connection', () => {
       socket.on('message', (raw) => {
         const message: Command = JSON.parse(raw.toString());
         seen.push(message.method);
-        const response = req.url === '/error' ? { error: { message: req.headers.authorization } } : { result: { product: 'Chrome/159.1' } };
+        const refusal = req.headers.authorization ?? `query-secret-42 refused at ws://${req.headers.host}${req.url}`;
+        const response = req.url?.startsWith('/error') === true ? { error: { message: refusal } } : { result: { product: 'Chrome/159.1' } };
         socket.send(JSON.stringify({ id: message.id, ...response }));
       });
     });
@@ -251,6 +252,13 @@ describe('browser connection', () => {
       await expect(refused).rejects.toThrow(/^CDP connection failed/);
       await expect(refused).rejects.not.toHaveProperty('cause');
       await expect(refused).rejects.toMatchObject({ stack: expect.not.stringContaining('private-credential') });
+      const tokened = connectChromium({ endpoint: `ws://127.0.0.1:${address.port}/error/path-secret-42?token=query-secret-42` }, { timeoutMs: 3000 });
+      await expect(tokened).rejects.toThrow(`<redacted> refused at ws://127.0.0.1:${address.port}`);
+      await expect(tokened).rejects.not.toHaveProperty('cause');
+      await expect(tokened).rejects.toMatchObject({ stack: expect.not.stringMatching(/(?:path|query)-secret-42/) });
+      const text = connectChromium({ endpoint: `http://127.0.0.1:${address.port}/text` }, { timeoutMs: 3000 });
+      await expect(text).rejects.toThrow('CDP discovery returned invalid JSON');
+      await expect(text).rejects.toMatchObject({ stack: expect.not.stringContaining('query-secret-42') });
     } finally {
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();

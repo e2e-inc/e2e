@@ -2446,6 +2446,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (url.protocol === 'mailto:' || url.protocol === 'tel:') return `${url.protocol}${rest}`;
       return `${url.protocol}…`;
     } catch {
+      const absolute = /^\s*(?:([a-z][a-z0-9+.-]*:)|[\\/]{2})/i.exec(value);
+      if (absolute !== null) return `${absolute[1]?.toLowerCase() ?? '//'}…`;
       const [beforeFragment = '', ...fragment] = value.split('#');
       const [path = '', ...query] = beforeFragment.split('?');
       return `${path}${elided(query.join('?') !== '', fragment.join('#') !== '')}`;

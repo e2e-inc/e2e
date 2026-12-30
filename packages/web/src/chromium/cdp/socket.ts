@@ -2,6 +2,7 @@ import { unescape } from 'node:querystring';
 import { WebSocket } from 'ws';
 import { Connection, type Transport } from '@e2e-dev/dom/cdp';
 import type { CdpTarget } from '../../browser-connection.ts';
+import { isClassified, message as causeMessage } from '../../support.ts';
 
 export interface ConnectOptions {
   readonly timeoutMs: number;
@@ -24,9 +25,26 @@ function credentialsAsHeader(target: CdpTarget): CdpTarget {
   return { endpoint: url.href, headers: { authorization: `Basic ${Buffer.from(credentials).toString('base64')}`, ...headers } };
 }
 
+const URL_IN_TEXT = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+const MIN_ENDPOINT_PART_CHARS = 8;
+
+function withoutEndpoint(text: string, endpoint: string): string {
+  const url = URL.parse(endpoint);
+  const parts = url === null ? [] : [...url.searchParams.values(), ...`${url.pathname}${url.search}${url.hash}`.split(/[/?#&=]/)];
+  const hidden = parts.filter((part) => part.length >= MIN_ENDPOINT_PART_CHARS).toSorted((a, b) => b.length - a.length);
+  const origins = text.replaceAll(endpoint, url === null ? '<endpoint>' : `${url.protocol}//${url.host}`).replace(URL_IN_TEXT, (found) => {
+    const parsed = URL.parse(found);
+    return parsed === null ? '<url>' : `${parsed.protocol}//${parsed.host}`;
+  });
+  return hidden.reduce((shown, part) => shown.replaceAll(part, '<redacted>'), origins);
+}
+
 export function connectionFailure(target: CdpTarget, cause: unknown): unknown {
-  if (target.headers === undefined && endpointCredentials(target.endpoint) === undefined) return cause;
-  const error = new Error('CDP connection failed; check the endpoint, handshake headers, and connection timeout');
+  const authenticated = target.headers !== undefined || endpointCredentials(target.endpoint) !== undefined;
+  if (!authenticated && isClassified(cause)) return cause;
+  const error = new Error(
+    authenticated ? 'CDP connection failed; check the endpoint, handshake headers, and connection timeout' : withoutEndpoint(causeMessage(cause), target.endpoint),
+  );
   if (cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError')) error.name = cause.name;
   return error;
 }
@@ -68,7 +86,9 @@ async function debuggerUrl({ endpoint, headers }: CdpTarget, signal: AbortSignal
     await response.body?.cancel();
     throw new Error(`CDP discovery failed with HTTP ${response.status}`);
   }
-  const body: unknown = await response.json();
+  const body: unknown = await response.json().catch((cause: unknown) => {
+    throw cause instanceof SyntaxError ? new Error('CDP discovery returned invalid JSON') : cause;
+  });
   const address: unknown = typeof body === 'object' && body !== null ? Reflect.get(body, 'webSocketDebuggerUrl') : undefined;
   if (typeof address !== 'string' || !/^wss?:\/\//i.test(address)) throw new Error('CDP discovery returned no webSocketDebuggerUrl');
   const socket = new URL(address);
