@@ -1596,7 +1596,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const optionLabel = optionLabelOf(el);
     if (optionLabel !== null) return optionLabel;
     if (isButtonInput(el) && !elMatches(el, options.secureFieldSelector)) {
-      if (valueOf(el).trim() !== '') return shownValueOf(el, valueOf(el).trim());
+      if (valueOf(el).trim() !== '') return shownValueOf(el, valueOf(el)).trim();
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
       return tooltipOf(el);
@@ -1942,7 +1942,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
     const accnameInput = accnameOnly || projection.accnameInputs;
     if (isButtonInput(el)) {
-      if (valueOf(el).trim() !== '') return shownValueOf(el, valueOf(el).trim());
+      if (valueOf(el).trim() !== '') return shownValueOf(el, valueOf(el)).trim();
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
       const btnTitle = getAttr(el, 'title');

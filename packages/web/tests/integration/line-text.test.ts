@@ -203,17 +203,17 @@ it('reads the masks that -webkit-text-security paints in text and names, not the
     <input class="m" aria-label="pin" value="PIN22">
     <textarea class="m" aria-label="code">CODE3</textarea>
     <select class="m" aria-label="account"><option>ACCT4</option></select>
-    <input class="m" type="button" value="KEY55">
+    <input class="m" type="button" value=" KEY5 ">
   `);
   expect(fields.map((node) => [node.role, node.name, node.value])).toEqual([
     ['textbox', 'pin', '•••••'],
     ['textbox', 'code', '•••••'],
     ['combobox', 'account', '•••••'],
     ['option', '•••••', undefined],
-    ['button', '•••••', '•••••'],
+    ['button', '••••••', '••••••'],
   ]);
   expect((await page.readNode('input[aria-label="pin"]')).value).toBe('PIN22');
-  expect(await page.locate(roleNode('button', 'KEY55'))).toHaveLength(1);
+  expect(await page.locate(roleNode('button', 'KEY5'))).toHaveLength(1);
   const cells = await observe(`
     <style>.m { -webkit-text-security: disc }</style>
     <table><tr>
