@@ -597,6 +597,8 @@ export class TargetExecutor implements SerialHost {
     let lastVerifiedAtFailure: number | undefined;
     let verifiedAtAppError: number | undefined;
     let implicatesUnconfirmed = false;
+    let matcherRefusal: SerializedError | undefined;
+    const refusedModel = (): SerializedError | undefined => (this.config.noModel ? modelRefusal(steps) ?? matcherRefusal : undefined);
     const recordFailure = (cause: unknown, atPhase: AttemptPhase): void => {
       const classified = classifyError(cause);
       const stepSource = steps.sourceOf(cause);
@@ -651,7 +653,7 @@ export class TargetExecutor implements SerialHost {
         record.status = classifyAttemptStatus(failure, timedOut, this.interruptSignal.aborted);
         record.error = serializeError(failure, { phase: failurePhase ?? phase, projectRoot: this.config.projectRoot, redact, stepSource: failureSource });
       }
-      const refusal = this.config.noModel ? modelRefusal(steps) : undefined;
+      const refusal = refusedModel();
       if (refusal !== undefined) retainModelRefusal(record, refusal);
       if (failure !== undefined || refusal !== undefined) await captureEvidence(failure ?? refusal);
       settleExpectedFailure(record, expectedFailure, {
@@ -867,6 +869,9 @@ export class TargetExecutor implements SerialHost {
           recordSecondaryError: (error) => {
             secondaryErrors.push(serializeError(error, { phase, projectRoot: this.config.projectRoot, redact, stepSource: steps.sourceOf(error) }));
           },
+          refuseModel: this.config.noModel
+            ? (error) => { matcherRefusal ??= serializeError(error, { phase, projectRoot: this.config.projectRoot, redact }); }
+            : undefined,
           budget,
           soft,
           ...(context.kind === 'ordinary'
@@ -987,8 +992,8 @@ export class TargetExecutor implements SerialHost {
         }
       }
 
-      if (this.config.noModel && !evidenceTried) {
-        const refusal = modelRefusal(steps);
+      if (!evidenceTried) {
+        const refusal = refusedModel();
         if (refusal !== undefined) await captureEvidence(refusal);
       }
       enter('afterEach');

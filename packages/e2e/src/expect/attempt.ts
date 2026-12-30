@@ -13,6 +13,7 @@ export interface PublishedAttempt {
   readonly toPass: Readonly<Required<PassOptions>>;
   readonly pollIntervals: readonly number[];
   readonly recordSecondaryError: (error: E2EError) => void;
+  readonly refuseModel?: ((error: E2EError) => void) | undefined;
   readonly budget: AttemptBudget;
   readonly soft: SoftFailures;
   readonly expectFailure?: (reason: string) => void;

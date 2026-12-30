@@ -17,6 +17,8 @@ export function unsetKeyVariable(failure: unknown, env: Environment = process.en
   return 'AI_GATEWAY_API_KEY';
 }
 
+const unsent = new WeakSet<AgentError>();
+
 class NoCredentialConfigured extends Error {
   constructor(variable: string, cause: unknown) {
     super(`the model has no credential: ${variable} is not set, so no request was sent. Set ${variable}, or pass the key where the model is constructed`, { cause });
@@ -26,7 +28,13 @@ class NoCredentialConfigured extends Error {
 
 export function missingCredentialError(failure: unknown): AgentError | undefined {
   if (!(failure instanceof NoCredentialConfigured)) return undefined;
-  return new AgentError('MODEL_UNAVAILABLE', failure.message);
+  const error = new AgentError('MODEL_UNAVAILABLE', failure.message);
+  unsent.add(error);
+  return error;
+}
+
+export function wasNeverSent(error: unknown): boolean {
+  return error instanceof AgentError && unsent.has(error);
 }
 
 export function withMissingCredentialNamed(ai: AiSdk, model: SdkLanguageModel): SdkLanguageModel {

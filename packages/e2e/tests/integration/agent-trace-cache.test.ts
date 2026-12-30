@@ -1299,6 +1299,7 @@ describe('trace cache: --strict-cache never writes the cache', () => {
       expect(record.calls).toBe(0);
       expect(actStep(denied).error?.code).toBe('MODEL_DISALLOWED');
       expect(actStep(denied).error?.message).toContain('--no-model');
+      expect(actStep(denied).error?.message).toContain(`executor "two-tap-executor" declares cache: 'off'`);
     } finally {
       project.cleanup();
     }

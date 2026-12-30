@@ -232,8 +232,10 @@ Strict mode applies only to `agent.act`. Under `--strict-cache`, an
 `agent.waitFor` and `agent.extract` always call the model. With `--no-model`,
 all three fail with `MODEL_DISALLOWED`, even when a
 [recorded assertion](#assertion-checks) or a [custom executor](/executors)
-could answer them. Under `--no-model`, catching this
-error or a missing or stale replay still fails the test. Put tests that need live judgments
+could answer them. So does
+[`toPassVideoReview`](/reference/expect#video-assertions-experimental). Under
+`--no-model`, catching this error or a missing or stale replay still fails the
+test. Put tests that need live judgments
 in a separate run, for example with `--tag live` after running
 `e2e run --no-model --exclude-tag live`.
 

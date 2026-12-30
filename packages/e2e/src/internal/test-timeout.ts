@@ -21,6 +21,7 @@ export interface RunningSuiteHook {
   readonly toPass: Readonly<Required<PassOptions>>;
   readonly pollIntervals: readonly number[];
   readonly recordSecondaryError: (error: E2EError) => void;
+  readonly refuseModel?: (() => void) | undefined;
   readonly setTimeout?: (update: TimeoutUpdate) => TimeoutChange;
 }
 

@@ -62,6 +62,20 @@ function foldGroup(current: ReportSerialGroup, before: readonly ReportSerialGrou
   return { ...current, attempts };
 }
 
+function hasUnpricedStep(run: ReportRun): boolean {
+  const steps = [
+    ...run.results.flatMap((result) => result.attempts.flatMap((attempt) => attempt.steps)),
+    ...run.serialGroups.flatMap((group) => group.attempts.flatMap((attempt) => attempt.members.flatMap((member) => member.steps))),
+  ];
+  return steps.some(({ model }) => model !== undefined && model.calls > 0 && model.estimatedCostUsd === undefined);
+}
+
+export function usageWithKnownGaps(run: ReportRun): ReportRun['usage'] {
+  const { usage } = run;
+  if (usage.modelCostStatus !== undefined || (usage.modelCalls !== undefined && usage.pricedModelCalls !== undefined)) return usage;
+  return hasUnpricedStep(run) ? { ...usage, modelCostStatus: 'partial' } : usage;
+}
+
 export function combineReportUsage(a: ReportRun['usage'], b: ReportRun['usage'], discoveredResults: number): ReportRun['usage'] {
   const optional = (x: number | undefined, y: number | undefined): number | undefined => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
   const cachedTokens = optional(a.modelCachedTokens, b.modelCachedTokens);
@@ -244,7 +258,7 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
       results,
       errors,
       summary,
-      usage: combineReportUsage(lastRun.run.usage, current.run.usage, results.length),
+      usage: combineReportUsage(usageWithKnownGaps(lastRun.run), usageWithKnownGaps(current.run), results.length),
       filters: lastRun.run.filters,
       changes: lastRun.run.changes,
       ...(lastRun.run.merge === undefined ? {} : { merge: lastRun.run.merge }),

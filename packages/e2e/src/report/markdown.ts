@@ -167,7 +167,7 @@ function agentTotals(steps: readonly ReportStep[]): { steps: number; replayed: n
   };
 }
 
-function modelUsage(run: ReportRun): { input: number; cached: number; calls: number } {
+function modelUsage(run: ReportRun): { input: number; cached: number; calls: number | undefined } {
   const steps = [
     ...run.results.flatMap((result) => result.attempts.flatMap((attempt) => attempt.steps)),
     ...run.serialGroups.flatMap((group) => group.attempts.flatMap((attempt) => attempt.members.flatMap((member) => member.steps))),
@@ -175,20 +175,24 @@ function modelUsage(run: ReportRun): { input: number; cached: number; calls: num
   let input = 0;
   let cached = 0;
   let calls = 0;
+  let tokens = 0;
   for (const step of steps) {
     calls += modelCalls(step);
+    tokens += (step.model?.inputTokens ?? 0) + (step.model?.outputTokens ?? 0);
     input += step.model?.inputTokens ?? 0;
     cached += step.model?.cacheReadTokens ?? 0;
   }
-  const covered = run.usage.modelCalls === undefined ? run.usage.modelCostStatus === undefined : run.usage.modelCalls === calls;
-  return { input, cached: covered ? cached : 0, calls };
+  const covered = run.usage.modelCalls === undefined
+    ? run.usage.modelCostStatus === undefined && run.usage.modelTokens <= tokens
+    : run.usage.modelCalls === calls;
+  return { input, cached: covered ? cached : 0, calls: run.usage.modelCalls ?? (covered ? calls : undefined) };
 }
 
 function spendLine(run: ReportRun, entries: readonly Entry[]): string | undefined {
   const totals = agentTotals(entries.flatMap((entry) => entry.final.final.steps));
   const { modelCalls: reportedCalls, pricedModelCalls, modelCostStatus, estimatedCostUsd } = run.usage;
   const usage = modelUsage(run);
-  const calls = reportedCalls ?? (modelCostStatus === undefined ? usage.calls : undefined);
+  const { calls } = usage;
   const hasActivity = totals.steps > 0 || run.usage.modelTokens > 0 || (calls ?? 0) > 0;
   if (!hasActivity && !run.usage.noModel && estimatedCostUsd === undefined && modelCostStatus === undefined) return undefined;
   const parts = [plural(totals.steps, 'agent step')];

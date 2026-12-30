@@ -2183,6 +2183,11 @@ if the test passes. In a serial group, e2e waits for the shared session to
 close before replacing recordings. If cleanup succeeds, a later test
 failure does not block a confirmed replacement from a passing test.
 
+When [`open_session {test}`](/reference/mcp#running-a-test) runs a test, e2e
+saves recordings as soon as the test body ends. `afterEach` hooks and fixture
+teardown run later, when the session closes, so a failure there does not stop
+the replacement.
+
 A retry usually skips replay, and a failed retry cannot save a new
 recording. Calling `test.skip` or `test.fixme` after a check passes still
 allows the confirmed step to replace a stale recording.

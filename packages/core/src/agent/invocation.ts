@@ -21,6 +21,7 @@ import type {
 } from '../run/steps.ts';
 import type { AgentTool, JsonValue, VisionMode } from '../types.ts';
 import { AgentError } from './error.ts';
+import { wasNeverSent } from './model/missing-credential.ts';
 import { ModelUsage, reasoningField, tokenFields } from './usage.ts';
 import type { ExecutorAttempt, StepExecutor } from './executor.ts';
 import {
@@ -263,6 +264,9 @@ export class Invocation {
             onDispatch: () => {
               this.metrics.modelCalls += 1;
             },
+          }).catch((cause: unknown) => {
+            if (wasNeverSent(cause)) this.metrics.modelCalls -= 1;
+            throw cause;
           }),
         (generated) => ({
           count: this.usage.record(generated.usage),
