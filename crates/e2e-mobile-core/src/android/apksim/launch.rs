@@ -124,6 +124,8 @@ impl ApksimSession {
         let server = apps.iter().find(|app| app.info.bundle_id == artifacts::PACKAGE);
         let is_current = |server: &&cli::App| server.version_code == u64::from(artifacts::version_code());
         if !server.is_some_and(|server| is_current(&server) && server.target.as_deref() == Some(package)) {
+            // An install that is cut short may have gone through, and the server is then no longer for the app it was for.
+            self.hosted = None;
             // Another version may be newer, which nothing replaces in place.
             if server.is_some_and(|server| !is_current(&server)) {
                 cli.uninstall(artifacts::PACKAGE, &self.instance, call)?;
@@ -308,9 +310,10 @@ mod tests {
     #[test]
     fn the_server_is_installed_for_the_app_that_starts_and_only_when_it_is_not_there() {
         let directory = std::env::temp_dir().join(format!("e2e-apksim-host-{}", std::process::id()));
-        let (list, log) = (directory.join("list.json"), directory.join("log"));
-        let script = "echo \"$4\" >> '{log}'\ncase \"$4\" in\nlist) cat '{list}';;\ninstall) echo 'Success: dev.e2e.android';;\nesac";
-        let cli = scripted(&directory, &script.replace("{log}", &log.display().to_string()).replace("{list}", &list.display().to_string()));
+        let (list, log, cut) = (directory.join("list.json"), directory.join("log"), directory.join("cut"));
+        let script = "echo \"$4\" >> '{log}'\ncase \"$4\" in\nlist) cat '{list}';;\ninstall) [ -e '{cut}' ] && exit 1; echo 'Success: dev.e2e.android';;\nesac";
+        let script = script.replace("{log}", &log.display().to_string()).replace("{list}", &list.display().to_string());
+        let cli = scripted(&directory, &script.replace("{cut}", &cut.display().to_string()));
         let instance = instance::Instance { name: "demo".into(), directory: directory.clone() };
         let mut session = ApksimSession::open(instance, AndroidCoordinates::Px, &call(5000)).unwrap();
         // What the CLI is asked for an app, with the server there in a version and for an app, or not at all. A session that
@@ -336,6 +339,12 @@ mod tests {
         assert_eq!(asked("dev.app", Some((current, "dev.app")), true), (main(), "list".into()));
         assert_eq!(asked("dev.app", Some((current, "dev.other")), true), (main(), "list install".into()), "a server runs in the one app it names");
         assert_eq!(asked("dev.app", Some((current + 1, "dev.app")), true), (main(), "list uninstall install".into()), "no install replaces a newer one");
+
+        // An install that says nothing of how it ended may have gone through, and the server then names the other app.
+        std::fs::write(&cut, "").unwrap();
+        assert_eq!(asked("dev.bare", Some((current, "dev.app")), false), (Err(DriverErrorCode::EngineFailure), "list install".into()));
+        std::fs::remove_file(&cut).unwrap();
+        assert_eq!(asked("dev.app", Some((current, "dev.bare")), false), (main(), "list install".into()), "the app it was for is looked at anew");
         std::fs::remove_dir_all(directory).unwrap();
     }
 
