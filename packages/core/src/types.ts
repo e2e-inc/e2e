@@ -106,7 +106,7 @@ export type AgentParams = Readonly<Record<string, AgentParam>>;
 
 /**
  * What evidence a judgment (`assert`, `waitFor`, `extract`) is given: the
- * semantic tree, a masked screenshot of the current observation, or both.
+ * semantic tree, a screenshot of the current observation, or both.
  *
  * - `false`: the tree.
  * - `true`: the tree and a screenshot, on every call.
@@ -120,7 +120,7 @@ export type AgentParams = Readonly<Record<string, AgentParam>>;
  * removes it. It also costs fewer input tokens than `true`, not more.
  *
  * In every mode that sends pixels but also the tree, pixel evidence degrades
- * away rather than failing the call when it cannot be proven redacted. `'only'`
+ * away rather than failing the call when the engine captures none. `'only'`
  * has nothing to degrade to, so it fails with `POLICY_DENIED` instead of
  * answering the wrong question from the tree.
  *
@@ -133,7 +133,7 @@ export type VisionMode = boolean | 'only';
 export interface VisionOption {
   /**
    * What the judge is shown; `false` by default. The tree, the tree with a
-   * masked screenshot, or the screenshot alone. A custom `StepExecutor`
+   * screenshot, or the screenshot alone. A custom `StepExecutor`
    * receives it as `step.vision` only when it declares `vision: true`;
    * otherwise the call fails with `UNSUPPORTED_CAPABILITY`, since the
    * executor decides what its model sees.
@@ -161,7 +161,7 @@ export interface AssertOptions extends VisionOption, AgentOption {
   params?: AgentParams;
   /** Deadline in milliseconds; defaults to the agent's `judgmentTimeout`, 30000. */
   timeout?: number;
-  /** Attach a redacted screenshot to the step; on by default. */
+  /** Attach a screenshot to the step; on by default. */
   screenshot?: boolean;
 }
 
@@ -316,6 +316,7 @@ export type AgentErrorCode =
   | 'ACTION_FAILED'
   | 'AUTOMATION_UNSUPPORTED'
   | 'POLICY_DENIED'
+  | 'INVALID_CONFIG'
   | 'STEP_BUDGET_EXHAUSTED'
   | 'STEP_TIMEOUT'
   | 'STEP_NO_CONCLUSION'
@@ -633,7 +634,7 @@ export interface Screen extends ScreenQueries {
   /** Keys sent to this screen, to whatever holds focus on it. */
   readonly keyboard: Keyboard;
   /**
-   * Captures a redacted evidence screenshot and returns its absolute path:
+   * Captures an evidence screenshot and returns its absolute path:
    * the viewport, the whole page with `fullPage`, or the part `clip` keeps.
    */
   screenshot(label?: string, options?: ScreenScreenshotOptions): Promise<string>;
@@ -823,7 +824,7 @@ export interface Locator extends ScreenQueries {
   /** Reads the current viewport-relative rectangle. */
   boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null>;
   /**
-   * Captures a redacted screenshot of the one match and returns its absolute
+   * Captures a screenshot of the one match and returns its absolute
    * path. The match is scrolled into view first; one larger than the viewport
    * keeps the part inside it.
    */
@@ -896,7 +897,7 @@ export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
   readonly errors: LogStream<AppError>;
 }
 
-/** A rectangle of a screenshot to keep, in CSS pixels from its top-left corner. */
+/** A rectangle of a screenshot, in CSS pixels from its top-left corner: the part `clip` keeps, or one of `maskRegions`. */
 export interface ScreenshotClip {
   x: number;
   y: number;
@@ -1104,7 +1105,15 @@ export interface ScreenshotOptions {
   scale?: ScreenshotScale;
   /** Locators painted over before comparing, for content that changes from run to run. */
   mask?: readonly Locator[];
-  /** Color of the `mask` boxes, `#rrggbb`. Default `#ff00ff`. */
+  /**
+   * Rectangles painted over before comparing, for content no locator reaches,
+   * such as a part of a canvas. Measured as `clip` is: in CSS pixels from the
+   * viewport's top-left corner, or the page's with `fullPage`, never from the
+   * clip's or the locator's box. Painted beside `mask`'s boxes; the part
+   * outside the screenshot is left out.
+   */
+  maskRegions?: readonly ScreenshotClip[];
+  /** Color of the `mask` boxes and `maskRegions`, `#rrggbb`. Default `#ff00ff`. */
   maskColor?: string;
   /** Assertion budget in milliseconds. */
   timeout?: number;
@@ -1178,8 +1187,9 @@ export interface CacheConfig {
    * cache does not cover (never recorded, a `gap` or `truncated`
    * recording, an unreadable store) fails with `REPLAY_MISSING`. Retries
    * replay too, and the run never writes or deletes an entry, whatever
-   * the mode. `agent.assert`, `waitFor`, and `extract` still call their
-   * model. `--strict-cache` sets it for one run. Default `false`.
+   * the mode. `agent.assert` reuses a matching recording and calls its
+   * judge on a miss; `waitFor` and `extract` always call their model.
+   * `--strict-cache` sets it for one run. Default `false`.
    */
   strict?: boolean;
 }

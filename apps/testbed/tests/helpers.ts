@@ -3,6 +3,14 @@ import type { Locator, Point } from 'e2e';
 
 type Box = { x: number; y: number; width: number; height: number };
 
+export function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 export async function failure(act: () => unknown): Promise<unknown> {
   try {
     await act();
@@ -20,6 +28,11 @@ export async function boxOf(locator: Locator): Promise<Box> {
 
 export function centerOf(box: Box): Point {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+export function mouseOffset(box: Box, x: number, y: number): string {
+  const along = (edge: number, offset: number) => Math.round(Math.floor(edge + offset) - edge);
+  return `${along(box.x, x)},${along(box.y, y)}`;
 }
 
 export const PREFIX = 'http://127.0.0.1:4271';

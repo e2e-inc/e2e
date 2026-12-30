@@ -23,7 +23,7 @@ describe('serial session secrecy', () => {
     let pixelCaptures = 0;
     const engine = defineEngine({
       platform: 'custom',
-      name: 'fake', version: '1',
+      name: 'fake', version: '1', appIdentity: () => 'fake',
       start: async () => ({
         launch: async () => {
           echo = '';
@@ -33,7 +33,7 @@ describe('serial session secrecy', () => {
               if (options?.pixels) pixelCaptures += 1;
               return snapshot(
                 [{ ref: { id: 'echo', revision: '' }, role: 'status', text: echo }],
-                options?.pixels ? { pixels: TINY_PIXELS, maskedRegionCount: 0 } : {},
+                options?.pixels ? { pixels: TINY_PIXELS } : {},
               );
             },
             locate: async () => [{ ref: { id: 'field', revision: '' }, role: 'textbox' }],

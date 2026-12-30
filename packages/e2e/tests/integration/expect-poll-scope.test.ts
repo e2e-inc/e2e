@@ -125,6 +125,11 @@ const TIMED_OUT_SUITE = `import { test, expect } from 'e2e';
 
 test('times out, then polls from its leftover body', { timeout: 300 }, async () => {
   await new Promise((resolve) => setTimeout(resolve, 500));
+  setTimeout(() => expect.soft(1).toBe(2));
+  void (async () => test.setTimeout(100))();
+  void (async () => test.slow())();
+  void (async () => test.fail())();
+  expect.soft(1).toBe(2);
   await expect.poll(() => false, { timeout: 500 }).toBe(true);
 });
 
@@ -329,7 +334,7 @@ test.setup('a cut save leaves the declared session missing', { sessions: ['cut']
 });
 `;
 
-const NOT_AWAITED = /returned before expect\.poll\(\.\.\.\)\.toBe\(\.\.\.\) finished; put `await` in front of every expect\.poll, resolves, rejects, and toPass matcher$/;
+const NOT_AWAITED = /returned before expect\.poll\(\.\.\.\)\.toBe\(\.\.\.\) finished; put `await` in front of every expect\.poll, resolves, rejects, toPass, and toPassVideoReview matcher$/;
 
 const CONFIG = (() => {
   const plain = workerFakeConfigSource(1);
@@ -427,6 +432,12 @@ describe('expect.poll not awaited, in a run', () => {
     const attempt = resultByTitle(outcome, 'times out, then polls from its leftover body').attempts[0]!;
     expect(attempt.error?.code).toBe('TEST_TIMEOUT');
     expect(attempt.secondaryErrors).toEqual([]);
+  });
+
+  it('keeps what a timed-out body asserts or marks after its timeout off the test that runs now', () => {
+    const attempt = resultByTitle(outcome, 'runs while the leftover body polls, and is never charged').attempts[0]!;
+    expect(attempt.error).toBeUndefined();
+    expect(attempt.expectedFailure).toBeUndefined();
   });
 
   it('fails the test whose afterEach, beforeEach, or fixture teardown left a poll running', () => {
@@ -563,6 +574,55 @@ describe('expect.poll not awaited, in a run', () => {
     const attempt = resultByTitle(outcome, 'a cut save leaves the declared session missing').attempts[0];
     expect(attempt?.steps).toMatchObject([{ api: 'session.save', status: 'cancelled' }]);
     expect(attempt?.error).toMatchObject({ code: 'SESSION_CONTRACT', message: expect.stringContaining('missing: [cut]') });
+  });
+});
+
+const READS_LOG = 'reads.log';
+const POLL_INTERVALS_SUITE = `import { appendFileSync } from 'node:fs';
+import { test, expect } from 'e2e';
+
+async function logReads(phase: string, options?: { intervals: number[] } | { interval: number }): Promise<void> {
+  let reads = 0;
+  await expect.poll(() => { reads += 1; return reads; }, options).toBe(2).catch(() => undefined);
+  appendFileSync(new URL('../${READS_LOG}', import.meta.url), phase + ' ' + reads + '\\n');
+}
+
+test.beforeAll(() => logReads('beforeAll'));
+test.beforeEach(() => logReads('beforeEach'));
+test.afterEach(() => logReads('afterEach'));
+test.afterAll(() => logReads('afterAll'));
+
+test('polls', async () => {
+  await logReads('body');
+  await logReads('call intervals', { intervals: [10] });
+  await logReads('call interval', { interval: 10 });
+});
+`;
+
+describe('expect.poll defaults in a project', () => {
+  it.each([
+    { title: 'uses the configured intervals', poll: ', poll: { intervals: [5000] }', reads: 1 },
+    { title: 'uses the default intervals without them', poll: '', reads: 2 },
+  ])('$title in the body and every hook, under the intervals of a call', async ({ poll, reads }) => {
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'tests/poll-intervals.e2e.ts': POLL_INTERVALS_SUITE },
+      { configSource: workerFakeConfigSource(1, `\n  expect: { timeout: 1_000${poll} },`) },
+    );
+    try {
+      expect(outcome.report.run.errors).toEqual([]);
+      expect(resultByTitle(outcome, 'polls').status).toBe('passed');
+      expect(readFileSync(path.join(project.dir, READS_LOG), 'utf8').trim().split('\n')).toEqual([
+        `beforeAll ${reads}`,
+        `beforeEach ${reads}`,
+        `body ${reads}`,
+        'call intervals 2',
+        'call interval 2',
+        `afterEach ${reads}`,
+        `afterAll ${reads}`,
+      ]);
+    } finally {
+      project.cleanup();
+    }
   });
 });
 

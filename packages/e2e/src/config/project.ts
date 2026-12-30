@@ -7,7 +7,7 @@ import { isStrictlyInside, onDiskPath } from '@e2e-dev/core/lib/internal/paths';
 import type { ScreenshotDefaults } from '@e2e-dev/core/lib/config/screenshot-tolerance';
 import { didYouMean } from '@e2e-dev/core/lib/internal/suggest';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES, type RecordingKind, type ResolvedRecording } from '../run/recording-modes.ts';
-import { compileGlob, compileGlobList, discoverFiles, literalPrefix } from '@e2e-dev/core/lib/internal/globs';
+import { compileGlob, discoverFiles, literalPrefix } from '@e2e-dev/core/lib/internal/globs';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { boundedInt, describeValue, optionalBoolean, timerMs } from '@e2e-dev/core/lib/config/validate';
 import type { ArtifactStore, ArtifactsConfig } from '../types/artifacts.ts';
@@ -18,6 +18,7 @@ import { isModelInstance, runLimits } from '@e2e-dev/core/lib/config/agent';
 import { isCiMode, resolveAgents, resolveAvailableSecrets, resolveCacheConfig, resolveSecrets, withProjectSecrets, type CacheDirSource, type ResolvedConfig as AutomationConfig } from '@e2e-dev/core/lib/config/resolve';
 import { resolveExpectConfig } from './expect-group.ts';
 import { digestTargets, resolveTargets, type ResolvedTarget } from './targets.ts';
+import { normalizeTests, titlePatterns } from './test-globs.ts';
 import { registerEngineRedactions, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 
 export { isCiMode, type ResolvedCredential, type ResolvedLimits } from '@e2e-dev/core/lib/config/resolve';
@@ -33,6 +34,8 @@ export interface ResolvedConfig extends AutomationConfig {
   readonly targets: readonly ResolvedTarget[];
   readonly tests: readonly string[];
   readonly toPass: Readonly<Required<PassOptions>>;
+  /** The pauses an `expect.poll` call starts from: the config's `expect.poll.intervals` over the defaults. */
+  readonly pollIntervals: readonly number[];
   /** The tolerance and scale a `toHaveScreenshot` call starts from: the config's `expect.toHaveScreenshot` over the defaults. */
   readonly toHaveScreenshot: ScreenshotDefaults;
   readonly retries: number;
@@ -113,6 +116,8 @@ const REMOVED_TOP_LEVEL_KEYS: ReadonlyMap<string, string> = new Map([
 const FOREIGN_TOP_LEVEL_KEYS: Readonly<Record<string, string>> = {
   testDir: 'test files are selected by tests, a glob such as "tests/**/*.e2e.ts"',
   testMatch: 'test files are selected by tests, a glob such as "tests/**/*.e2e.ts"',
+  testIgnore: 'exclude files with a "!" entry in tests, e.g. tests: ["tests/**/*.e2e.ts", "!tests/wip/**"]',
+  outputDir: 'use output (default ".e2e") to set the results directory',
   app: APP_BELONGS_TO_ENGINE,
   url: APP_BELONGS_TO_ENGINE,
   baseURL: APP_BELONGS_TO_ENGINE,
@@ -121,6 +126,13 @@ const FOREIGN_TOP_LEVEL_KEYS: Readonly<Record<string, string>> = {
   use: 'browser options are engine options, and so is the app under test: engine: web({ app: { url }, ... })',
   projects: 'one target per browser or device: targets: [{ engine }]',
   agent: 'agents are named: agents: { default: <what agent held> }; e2e run --agent <name> runs with another',
+  model: "models belong on an agent: agents: { default: { model: gateway('...') } }",
+  browser: "browser is an engine option: targets: [{ engine: web({ browser: 'chromium', app: { url } }) }]",
+  headless: 'runs are headless by default; pass --headed on the CLI to show the browser',
+  viewport: 'viewport is an engine option: targets: [{ engine: web({ viewport: { width: 1280, height: 720 }, app: { url } }) }]',
+  env: 'pass environment variables to an app via server({ env }) in services, or declare secrets / credentials',
+  globalSetup: 'declare shared setup as a service in services with defineService(); use test.setup() only to prepare named sessions',
+  globalTeardown: 'run shared teardown after yield in a defineService() service',
   screen: 'the test-id attribute is an engine option: engine: web({ testIdAttribute })',
 };
 
@@ -158,7 +170,10 @@ export function resolveProjectConfig(input: ProjectConfig, options: ConfigOption
   const ci = isCiMode(env);
 
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    throw new ConfigurationError('INVALID_CONFIG', 'config must be an object');
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      "config must be an object, e.g. export default { targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }] }",
+    );
   }
   for (const key of Object.keys(raw)) {
     const removed = REMOVED_TOP_LEVEL_KEYS.get(key);
@@ -175,22 +190,28 @@ export function resolveProjectConfig(input: ProjectConfig, options: ConfigOption
 
   const recordings = runRecordings(raw, cli);
   const fullyParallel = optionalBoolean(raw.fullyParallel, 'fullyParallel');
+  const tests = normalizeTests(raw.tests, options.projectRoot);
   const failOnAppError = optionalBoolean(raw.failOnAppError, 'failOnAppError');
-  const targets = resolveTargets(raw.targets, (target, where) => {
+  const { credentials, secrets, allSecrets } = resolveSecrets(raw, env);
+  registerEngineRedactions(configEngines(raw), allSecrets);
+  registerStaticSecrets(allSecrets);
+  const targets = resolveTargets(raw.targets, options.projectRoot, (target, where) => {
     const own = optionalBoolean(target.fullyParallel, `${where} fullyParallel`);
     return {
       trace: targetRecording(recordings.trace, target.trace, `${where} trace`, 'trace'),
       video: targetRecording(recordings.video, target.video, `${where} video`, 'video'),
       fullyParallel: cli.fullyParallel ?? own ?? fullyParallel ?? false,
       failOnAppError: optionalBoolean(target.failOnAppError, `${where} failOnAppError`) ?? failOnAppError ?? false,
+      tests: target.tests === undefined ? tests : normalizeTests(target.tests, options.projectRoot, `${where} tests`),
+      grep: titlePatterns(target.grep, `${where} grep`),
+      grepInvert: titlePatterns(target.grepInvert, `${where} grepInvert`),
     };
   });
-  const tests = normalizeTests(raw.tests, options.projectRoot);
 
   const timeout = timerMs(raw.timeout, 'timeout') ?? 120_000;
   const launchTimeout = timerMs(raw.launchTimeout, 'launchTimeout') ?? 60_000;
   const configActionTimeout = timerMs(raw.actionTimeout, 'actionTimeout');
-  const { timeout: configAssertionTimeout, toPass, toHaveScreenshot } = resolveExpectConfig(raw);
+  const { timeout: configAssertionTimeout, toPass, pollIntervals, toHaveScreenshot } = resolveExpectConfig(raw);
   const cleanupTimeout = timerMs(raw.cleanupTimeout, 'cleanupTimeout') ?? 30_000;
   const maxDuration = timerMs(raw.maxDuration, 'maxDuration');
 
@@ -214,13 +235,11 @@ export function resolveProjectConfig(input: ProjectConfig, options: ConfigOption
   const artifactStore = resolveArtifactStore(raw);
 
   const projectId = resolveProjectId(raw.projectId, options.projectRoot);
-  const { credentials, secrets, allSecrets } = resolveSecrets(raw, env);
   const { agents, agentNames, agent } = resolveAgents(raw.agents, cli.agents);
   const limits = runLimits(agents.values());
   const { cache, source: cacheSource } = resolveCacheConfig(raw.cache, ci, options.projectRoot, cli, env);
   const output = options.runnerOutput ?? resolveOutputDir(raw.output, cli.output, options.projectRoot);
 
-  registerEngineRedactions(targets.map((target) => target.engine), allSecrets);
   const resolved: ResolvedConfig = {
     projectId,
     projectRoot: options.projectRoot,
@@ -233,6 +252,7 @@ export function resolveProjectConfig(input: ProjectConfig, options: ConfigOption
     actionTimeout,
     assertionTimeout,
     toPass,
+    pollIntervals,
     toHaveScreenshot,
     cleanupTimeout,
     retries,
@@ -252,7 +272,7 @@ export function resolveProjectConfig(input: ProjectConfig, options: ConfigOption
     credentials,
     secrets,
     allSecrets,
-    configDigest: computeConfigDigest(raw, projectId, targets),
+    configDigest: computeConfigDigest(raw, projectId, targets, tests),
   };
   const where = cli.output === undefined ? 'output' : '--output';
   const value = cli.output ?? raw.output;
@@ -291,7 +311,7 @@ export function resolveOutputDir(
 }
 
 export function validateOutput(
-  { projectRoot, output, cache: { dir: cacheDir }, tests }: ResolvedConfig,
+  { projectRoot, output, cache: { dir: cacheDir }, tests, targets }: ResolvedConfig,
   mode: 'run' | 'inspect' | 'session' | 'bootstrap' | 'cleanup',
   named = `output ${JSON.stringify(output)}`,
   cacheSource: CacheDirSource | 'the cache' = 'the cache',
@@ -314,7 +334,7 @@ export function validateOutput(
   }
   if (isWithin(real, cache)) refuse(`is the cache directory ${path.relative(root, cache)} or inside it; keep results and the replay cache apart`);
   const ownedDirs = mode === 'session' ? ['results/mcp', 'videos'] : OUTPUT_OWNED_DIRS;
-  const testLists = [tests];
+  const testLists = guardedTestLists(tests, targets);
   for (const owned of ownedDirs) {
     const directory = onDiskPath(path.join(output, owned));
     if (isWithin(cache, directory)) {
@@ -341,6 +361,10 @@ export function validateOutput(
       refuse(`holds ${path.relative(projectRoot, scanned) || '.'}, where the tests glob ${JSON.stringify(pattern)} finds test files; name a directory outside it`);
     }
   }
+}
+
+function guardedTestLists(tests: readonly string[], targets: readonly ResolvedTarget[]): (readonly string[])[] {
+  return [...new Map([tests, ...targets.map((target) => target.tests)].map((list) => [JSON.stringify(list), list])).values()];
 }
 
 const ARTIFACTS_KEYS = new Set(['store']);
@@ -441,53 +465,6 @@ function isArtifactStore(value: unknown): value is ArtifactStore {
   );
 }
 
-function normalizeTests(tests: unknown, projectRoot: string): readonly string[] {
-  const patterns = tests === undefined ? ['tests/**/*.e2e.ts'] : tests;
-  const list = typeof patterns === 'string' ? [patterns] : patterns;
-  if (!Array.isArray(list)) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `tests must be a glob or a list of globs relative to the project root, got ${describeValue(list)}`,
-    );
-  }
-  if (list.length === 0) {
-    throw new ConfigurationError('INVALID_CONFIG', 'tests must not be empty');
-  }
-  const globs: string[] = [];
-  for (const glob of list) {
-    if (typeof glob !== 'string' || glob === '') {
-      throw new ConfigurationError(
-        'INVALID_CONFIG',
-        `tests must be a glob or a list of globs relative to the project root, got ${describeValue(glob)} in the list`,
-      );
-    }
-    globs.push(glob);
-  }
-  if (compileGlobList(globs).include.length === 0) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `tests has only "!" exclusions, which select nothing; add a glob that selects files, such as ["tests/**/*.e2e.ts", ${globs.map((glob) => JSON.stringify(glob)).join(', ')}]`,
-    );
-  }
-  for (const entry of globs) rejectDirectoryEntry(entry, projectRoot);
-  return [...new Set(globs)];
-}
-
-function rejectDirectoryEntry(entry: string, projectRoot: string): void {
-  const excluding = entry.startsWith('!');
-  const glob = compileGlob(excluding ? entry.slice(1) : entry);
-  const names = literalPrefix(glob);
-  if (names.length !== glob.segments.length) return;
-  if (statSync(path.join(projectRoot, ...names), { throwIfNoEntry: false })?.isDirectory() !== true) return;
-  const dir = names.join('/');
-  throw new ConfigurationError(
-    'INVALID_GLOB',
-    excluding
-      ? `tests entry ${JSON.stringify(entry)} names a directory, and a glob names files, so it excludes nothing; write "!${dir}/**" to exclude everything under it`
-      : `tests entry ${JSON.stringify(entry)} names a directory, and a glob names files, so it selects nothing; write "${dir}/**/*.e2e.ts" to select the test files under it`,
-  );
-}
-
 function resolveProjectId(explicit: string | undefined, projectRoot: string): string {
   if (explicit !== undefined) {
     if (explicit.length === 0 || explicit.length > 256) {
@@ -519,6 +496,7 @@ function computeConfigDigest(
   raw: ProjectConfig & { readonly reporters?: unknown; readonly filters?: unknown; readonly services?: unknown; readonly telemetry?: unknown },
   projectId: string,
   targets: readonly ResolvedTarget[],
+  tests: readonly string[],
 ): string {
   const {
     expect: matchers,
@@ -552,6 +530,7 @@ function computeConfigDigest(
     ...(cache === undefined ? {} : { cache: digestCache(cache) }),
     ...(matchers?.timeout === undefined ? {} : { assertionTimeout: matchers.timeout }),
     ...(matchers?.toPass === undefined ? {} : { toPass: structuredCloneJsonSafe(matchers.toPass) }),
+    ...(matchers?.poll === undefined ? {} : { poll: structuredCloneJsonSafe(matchers.poll) }),
     projectId,
   };
   if (raw.credentials !== undefined) {
@@ -567,7 +546,7 @@ function computeConfigDigest(
       Object.keys(raw.secrets).map((name) => [name, { secretName: name }]),
     );
   }
-  sanitized['targets'] = digestTargets(targets);
+  sanitized['targets'] = digestTargets(targets, tests);
   const services = digestServices(raw.services);
   if (services !== undefined) sanitized['services'] = services;
   return canonicalDigest(sanitized);

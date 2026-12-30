@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { defineEngine, type EngineProvisionOptions, type LocatorExpression } from '@e2e-dev/core/lib/engine/index';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
+import type { RunEventOf } from '../../src/run/events.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, runProjectWithConfigFile } from '../helpers/run-project.ts';
 import { snapshot } from '../helpers/snapshot.ts';
@@ -54,6 +55,7 @@ export default {
     name: 'hosted-fake',
     version: '1.0.0',
     platform: 'ios',
+    appIdentity: () => 'hosted-fake',
     async start(options) {
       options.onEvent({ type: 'notice', message: 'watch live at https://example.test/sessions/abc' });
       return {
@@ -83,6 +85,7 @@ export default {
     name: 'pool-fake',
     version: '1.0.0',
     platform: 'ios',
+    appIdentity: () => 'pool-fake',
     async provision({ demand, onEvent }) {
       onEvent({ type: 'notice', message: 'prepared for ' + demand + ' workers' });
       return { resources: Array.from({ length: demand }, (_, slot) => ({ device: 'sim-' + slot })) };
@@ -135,6 +138,7 @@ function toyEngine(
     name: 'toy-device',
     version: '1.0.0',
     platform: 'ios',
+    appIdentity: () => 'toy-device',
     ...(options.withPrepare === undefined
       ? {}
       : {
@@ -235,6 +239,7 @@ describe('engine targets', () => {
       name: 'facts',
       version: '1.0.0',
       platform: 'web',
+      appIdentity: () => 'facts',
       start: async () => ({
         launch: async () => ({
           async info() { calls.push('info'); return { device: flushed ? 'after-flush' : 'before-flush' }; },
@@ -329,7 +334,7 @@ describe('engine targets', () => {
   it('provisions an engine once in the runner as a setup step before the plan, narrating through notice events', async () => {
     const toy = toyEngine({ withLocate: true, withPrepare: 'ok' });
     const project = createProject({ 'tests/screen.e2e.ts': DETERMINISTIC_SUITE });
-    const notices: { target: string; message: string }[] = [];
+    const notices: Omit<RunEventOf<'notice'>, 'type'>[] = [];
     const setup: { kind: string; state: string; engine?: string; durationMs?: number }[] = [];
     const order: string[] = [];
     const sequence: string[] = [];
@@ -348,7 +353,7 @@ describe('engine targets', () => {
           if (!order.includes(event.type)) order.push(event.type);
           sequence.push(event.type === 'notice' ? `notice:${event.message}` : event.type);
           if (event.type === 'notice') {
-            notices.push({ target: event.target, message: event.message });
+            notices.push({ target: event.target, source: event.source, level: event.level, message: event.message });
             if (noticeAt === 0) noticeAt = Date.parse(event.at);
           }
           if (event.type === 'setup') {
@@ -364,9 +369,9 @@ describe('engine targets', () => {
       expect(outcome.exitCode).toBe(0);
       expect(toy.lifecycle).toEqual(['prepare', 'start', 'open', 'restart', 'close', 'dispose', 'prepare.dispose']);
       expect(notices).toEqual([
-        { target: 'toy-sim', message: 'provisioning toy devices for toy-sim' },
-        { target: 'toy-sim', message: 'engine toy-device provisioned 2 resources for a demand of 1. Using the first 1' },
-        { target: 'toy-sim', message: 'worker 0: booted sim-a' },
+        { target: 'toy-sim', source: { kind: 'prepare', target: 'toy-sim' }, level: 'info', message: 'provisioning toy devices for toy-sim' },
+        { target: 'toy-sim', source: { kind: 'prepare', target: 'toy-sim' }, level: 'warning', message: 'engine toy-device provisioned 2 resources for a demand of 1. Using the first 1' },
+        { target: 'toy-sim', source: { kind: 'worker', target: 'toy-sim' }, level: 'info', message: 'worker 0: booted sim-a' },
       ]);
       expect(sequence.indexOf('notice:worker 0: booted sim-a')).toBeGreaterThan(sequence.indexOf('collected'));
       expect(toy.booted()).toBe('sim-a');
@@ -387,7 +392,7 @@ describe('engine targets', () => {
   });
 
   it('streams a start notice from a worker process as a notice naming the target', async () => {
-    const notices: { target: string; message: string }[] = [];
+    const notices: Omit<RunEventOf<'notice'>, 'type'>[] = [];
     const { outcome, project } = await runProjectWithConfigFile(
       { 'tests/go.e2e.ts': WORKER_LOG_SUITE },
       {
@@ -395,14 +400,14 @@ describe('engine targets', () => {
         configSource: WORKER_LOG_CONFIG,
         runOptions: {
           onEvent: (event) => {
-            if (event.type === 'notice') notices.push({ target: event.target, message: event.message });
+            if (event.type === 'notice') notices.push({ target: event.target, source: event.source, level: event.level, message: event.message });
           },
         },
       },
     );
     try {
       expect(outcome.exitCode).toBe(0);
-      expect(notices).toEqual([{ target: 'hosted', message: 'worker 0: watch live at https://example.test/sessions/abc' }]);
+      expect(notices).toEqual([{ target: 'hosted', source: { kind: 'worker', target: 'hosted' }, level: 'info', message: 'worker 0: watch live at https://example.test/sessions/abc' }]);
     } finally {
       project.cleanup();
     }
@@ -432,7 +437,7 @@ describe('engine targets', () => {
   });
 
   it('says once per target that a run-wide video skips an engine that cannot record one, however many workers open on it', async () => {
-    const notices: { target: string; message: string }[] = [];
+    const notices: Omit<RunEventOf<'notice'>, 'type'>[] = [];
     const { outcome, project } = await runProjectWithConfigFile(
       { 'tests/one.e2e.ts': SLOW_SUITE('first'), 'tests/two.e2e.ts': SLOW_SUITE('second') },
       {
@@ -441,7 +446,7 @@ describe('engine targets', () => {
         runOptions: {
           video: 'on',
           onEvent: (event) => {
-            if (event.type === 'notice') notices.push({ target: event.target, message: event.message });
+            if (event.type === 'notice') notices.push({ target: event.target, source: event.source, level: event.level, message: event.message });
           },
         },
       },
@@ -450,7 +455,7 @@ describe('engine targets', () => {
       expect(outcome.exitCode).toBe(0);
       expect(notices.filter(({ message }) => message.includes(': booted '))).toHaveLength(2);
       expect(notices.filter(({ message }) => message.includes('video'))).toEqual([
-        { target: 'pool', message: 'video records only on targets whose engine can record it; target "pool" (engine pool-fake) records no video' },
+        { target: 'pool', source: { kind: 'worker', target: 'pool' }, level: 'info', message: 'video records only on targets whose engine can record it; target "pool" (engine pool-fake) records no video' },
       ]);
     } finally {
       project.cleanup();

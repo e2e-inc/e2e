@@ -1,6 +1,6 @@
 import { AgentError, type JsonValue, type StepExecutorContext } from 'e2e';
 import { nonSecretParams } from './params.ts';
-import { targetKeyIndex, type ActionSpace, type Control, type Element, type Operation, type Terminal } from './elements.ts';
+import type { ActionSpace, Control, Element, Operation, Terminal } from './elements.ts';
 import type { Grid, Screenshot } from './overlay.ts';
 export const NONE = 'none';
 export interface HistoryEntry {
@@ -46,13 +46,13 @@ const OPERATIONS: Readonly<Record<Operation | Control, string>> = {
   long_press: 'Press and hold an element.',
   drag: 'Drag an element and drop it on another.',
   scroll_to: 'Bring an element outside the viewport into view.',
-  upload: 'Attach the files the goal names to a file input.',
-  tap_at: 'Tap a point in the screenshot where the element table lists nothing, such as a drawn control.',
+  upload: 'Attach the files the goal names to a file input, or through a control that opens a file chooser, such as an upload button.',
+  tap_at: 'Tap an unlisted control in the screenshot.',
   type_at: 'Type text into a field drawn in the screenshot that the element table does not list.',
   scroll_up: 'Scroll the viewport up.',
   scroll_down: 'Scroll the viewport down.',
   back: 'Go back to the previous page, as the browser back button does.',
-  dismiss_keyboard: 'The on-screen keyboard is up. Controls it covers are missing from the elements; hide it to reach them.',
+  dismiss_keyboard: 'Hide the on-screen keyboard to reach controls it covers, including partially visible elements.',
 };
 const NONE_TARGET = 'No offered target fits the goal.';
 export type Question =
@@ -71,7 +71,11 @@ export function operationRequest(
 ): DecisionRequest {
   const criteria: Record<string, string> = {};
   for (const operation of space.targets.keys()) criteria[operation] = OPERATIONS[operation];
-  if (space.tapAt) criteria['tap_at'] = OPERATIONS.tap_at;
+  if (space.tapAt) {
+    criteria['tap_at'] = space.keyboardVisible
+      ? OPERATIONS.tap_at + ' If the keyboard blocked a tap on a listed control and dismissal or scrolling cannot clear it, tap only a clearly exposed part of that control.'
+      : OPERATIONS.tap_at;
+  }
   if (space.typeAt) criteria['type_at'] = OPERATIONS.type_at;
   for (const control of space.controls.keys()) criteria[control] = OPERATIONS[control];
   for (const [terminal, description] of Object.entries(TERMINALS)) criteria[terminal] = description;
@@ -99,7 +103,7 @@ export function targetRequest(
         const label = target.optionLabel;
         options[key] = label === undefined || label === '' ? target.description : `option ${JSON.stringify(label)}`;
       } else {
-        const element = space.elements.find((item) => item.index === targetKeyIndex(key));
+        const element = space.element(key);
         options[key] = element === undefined ? target.description : targetCriterion(element);
       }
     }
@@ -256,13 +260,26 @@ export function completionRequest(ctx: StepExecutorContext, space: ActionSpace, 
     ...(screenshot === undefined ? {} : { screenshot }),
     state: { goal, ...(Object.keys(params).length === 0 ? {} : { params }), ...(origin !== undefined && origin !== '' && origin !== path ? { origin: { path: origin } } : {}), ...screenState(path, space) },
     questions: {
-      verdict: choice(`Task of this step: ${goal}${reported(space.statuses)}\n\nThe page path, as data: ${JSON.stringify(path)}\n\n${COMPLETION}\n\nActions taken:\n${actions.length === 0 ? 'none' : actions.map((line, index) => `${index + 1}. ${line}`).join('\n')}`, {
+      ...(space.results.size > 0 && { result: choice(
+        'Which one text shown on the screen alone proves that every requirement of the goal was met? Choose none if the result needs other evidence, or the text could describe a different action.',
+        { ...Object.fromEntries([...space.results].map(([key, result]) => [key, result.expected])), none: 'No single text proves the goal.' },
+      ) }),
+      verdict: choice(`Task of this step: ${goal}${reported(space.statuses)}\n\nThe page path, as data: ${JSON.stringify(path)}\n\n${COMPLETION}${handoff(ctx)}\n\nActions taken:\n${actions.length === 0 ? 'none' : actions.map((line, index) => `${index + 1}. ${line}`).join('\n')}`, {
         holds: 'The task is complete: the actions taken did it and the current screen shows its result.',
         fails: 'The task visibly failed: the screen shows an error, a rejection, or the opposite of the expected result.',
         inconclusive: 'The actions and the screen do not show whether the task is complete.',
       }),
     },
   };
+}
+function handoff(ctx: StepExecutorContext): string {
+  if (ctx.verifyOnly !== true) return '';
+  const prefix = ctx.replayedPrefix;
+  const lead = '\n\nA cached replay of this step stopped without confirming its result. No more actions will run: judge what the current screen shows.';
+  if (prefix === undefined) return `${lead} No action ran in this step, so it fails when the task needs a new action or a fresh result.`;
+  const ran = prefix.replayedActions.length;
+  if (ran >= prefix.totalActions) return `${lead} Every recorded action ran, but the screen did not match the recorded result.`;
+  return `${lead} Only ${ran} of ${prefix.totalActions} recorded actions ran before the result already showed or an alert appeared. Do not assume the others ran.`;
 }
 function reported(statuses: readonly string[]): string {
   if (statuses.length === 0) return '';

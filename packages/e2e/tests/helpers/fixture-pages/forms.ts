@@ -122,6 +122,23 @@ ${rows}
 }
 
 export const FORM_PAGES: Record<string, PageRenderer> = {
+  '/profile': constant(`<!doctype html>
+<html>
+<head><title>Profile</title></head>
+<body>
+  <label>Display name <input id="profile-name" value="Ada" /></label>
+  <button onclick="save()">Save</button>
+  <p id="profile-status" role="status" aria-label="Profile status"></p>
+  <script>
+    async function save() {
+      console.info('saving the profile');
+      const response = await fetch('/api/profile', { method: 'POST', body: document.getElementById('profile-name').value });
+      if (!response.ok) console.error('profile save failed with status ' + response.status);
+      document.getElementById('profile-status').textContent = 'Saved';
+    }
+  </script>
+</body>
+</html>`),
   '/test-lines': constant(`<!doctype html>
 <html>
 <head><title>Test lines</title></head>
@@ -132,6 +149,8 @@ export const FORM_PAGES: Record<string, PageRenderer> = {
     <input id="tl-user" autocomplete="username" />
     <label for="tl-password">Password</label>
     <input id="tl-password" type="password" autocomplete="current-password" />
+    <label for="tl-note">Note</label>
+    <input id="tl-note" value="abc" />
     <label for="tl-plan">Plan</label>
     <select id="tl-plan"><option>Free</option><option>Pro</option></select>
     <label><input id="tl-terms" type="checkbox" /> Accept terms</label>
@@ -161,6 +180,7 @@ export const FORM_PAGES: Record<string, PageRenderer> = {
       field('tl-summary').textContent = [
         'user=' + field('tl-user').value,
         'password=' + (field('tl-password').value === '' ? 'empty' : 'set'),
+        'note=' + field('tl-note').value,
         'plan=' + field('tl-plan').value,
         'terms=' + field('tl-terms').checked,
         'offer=' + state.offer,

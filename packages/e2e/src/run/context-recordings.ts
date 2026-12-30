@@ -1,7 +1,7 @@
+import type { AttemptStatus } from './records.ts';
 import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
 import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
-import type { NormalizedBaseUrl } from '@e2e-dev/core/lib/internal/urls';
 import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext, type AttemptSettlement, type CacheWrite } from '@e2e-dev/core/lib/cache/context';
 
 type AttemptCacheIdentity = Omit<Parameters<typeof createAgentCacheContext>[0], 'actor'>;
@@ -11,9 +11,9 @@ export class ContextRecordings {
 
   constructor(private readonly identity: AttemptCacheIdentity) {}
 
-  cache(key?: string, destination?: ResolvedTarget, overrides?: object, baseUrl?: NormalizedBaseUrl): AgentCacheContext | undefined {
+  cache(key?: string, destination?: ResolvedTarget, overrides?: object): AgentCacheContext | undefined {
     const parent = this.identity.target;
-    const resolved = destination ? replayIdentity(destination, overrides, baseUrl) : parent;
+    const resolved = destination ? replayIdentity(destination, overrides) : parent;
     const target = resolved.targetId === parent.targetId ? resolved : {
       ...resolved,
       appIdentity: canonicalDigest({
@@ -26,7 +26,20 @@ export class ContextRecordings {
     return cache;
   }
 
-  async settle(settlement: AttemptSettlement | undefined): Promise<ReadonlyMap<number, CacheWrite>> {
+  async settle(attempt: {
+    status: AttemptStatus;
+    failed: boolean;
+    lastVerifiedStepIndex: number;
+    lastVerifiedAtFailure: number;
+    implicatesUnconfirmed: boolean;
+    survived?: AttemptSettlement['survived'];
+  }): Promise<ReadonlyMap<number, CacheWrite>> {
+    const settlement: AttemptSettlement | undefined = attempt.status === 'interrupted' ? undefined : {
+      passed: attempt.status === 'passed' && !attempt.failed,
+      lastVerifiedStepIndex: attempt.failed ? attempt.lastVerifiedAtFailure : attempt.lastVerifiedStepIndex,
+      implicatesUnconfirmed: !attempt.failed || attempt.implicatesUnconfirmed,
+      ...(attempt.survived === undefined ? {} : { survived: attempt.survived }),
+    };
     const writes = new Map<number, CacheWrite>();
     for (const cache of this.held) {
       for (const [index, write] of await settleStagedTraces(cache, settlement)) writes.set(index, write);

@@ -47,6 +47,7 @@ export async function screenOver(options: ScreenOverOptions): Promise<{ screen: 
     name: 'fake',
     version: '1',
     platform: 'fake',
+    appIdentity: () => 'fake',
     start: startWith({
       observe: async () => options.observe(),
       locate: async (expression, call) => options.locate(expression, call),
@@ -92,7 +93,7 @@ export async function screenOver(options: ScreenOverOptions): Promise<{ screen: 
         return relativePath;
       }, link: (url) => url },
     renderTree: (observation) =>
-      prepareObservation(observation, { redact: (text) => text, redactCut: (text) => text, maxBytes: 64_000 }).text,
+      prepareObservation(observation, { redact: (text) => text, maxBytes: 64_000 }).text,
   });
   return { screen, steps, engine: locatorEngine };
 }

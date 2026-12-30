@@ -21,6 +21,7 @@ export const AGENT_CODE_TABLE: Readonly<
   TEST_SETUP_FAILED: { category: 'configuration', blockedCategory: 'test_setup' },
   APP_NOT_OPEN: { category: 'test', blockedCategory: 'test_setup' },
   POLICY_DENIED: { category: 'configuration', blockedCategory: 'test_setup' },
+  INVALID_CONFIG: { category: 'configuration' },
   MODEL_UNAVAILABLE: { category: 'configuration', blockedCategory: 'automation', modelUnreachable: true },
   AUTOMATION_UNSUPPORTED: { category: 'test', blockedCategory: 'automation' },
   STEP_BUDGET_EXHAUSTED: { category: 'test', blockedCategory: 'automation' },
@@ -40,11 +41,6 @@ export const AGENT_CODE_TABLE: Readonly<
   REPLAY_STALE: { category: 'configuration' },
   REPLAY_MISSING: { category: 'configuration' },
 };
-
-export const CATEGORY_BY_CODE: Readonly<Record<AgentErrorCode, ErrorCategory>> =
-  Object.fromEntries(
-    Object.entries(AGENT_CODE_TABLE).map(([code, entry]) => [code, entry.category]),
-  ) as Record<AgentErrorCode, ErrorCategory>;
 
 export const MODEL_UNREACHABLE_CODES: ReadonlySet<string> = new Set(
   Object.entries(AGENT_CODE_TABLE)
@@ -79,7 +75,7 @@ export class AgentError extends E2EError {
     explanation: string,
     options: { screenshot?: string; cause?: unknown; blocked?: boolean } = {},
   ) {
-    super(CATEGORY_BY_CODE[code], code, explanation, options);
+    super(AGENT_CODE_TABLE[code].category, code, explanation, options);
     this.name = new.target.name;
     Object.defineProperty(this, AGENT_ERROR_MARKER, { value: true });
     this.code = code;
@@ -91,7 +87,7 @@ export class AgentError extends E2EError {
 
 export class ActionHookError extends AgentError {}
 
-const AGENT_CODES: ReadonlySet<string> = new Set(Object.keys(CATEGORY_BY_CODE));
+const AGENT_CODES: ReadonlySet<string> = new Set(Object.keys(AGENT_CODE_TABLE));
 
 export function isAgentErrorCode(value: unknown): value is AgentErrorCode {
   return typeof value === 'string' && AGENT_CODES.has(value);
@@ -103,7 +99,7 @@ export function toAgentError(cause: unknown): AgentError {
   if (isAgentErrorCode(classified.code)) {
     return new AgentError(classified.code, classified.message, { cause });
   }
-  if (classified.code === 'UNSUPPORTED_CAPABILITY' || classified.code === 'INVALID_CONFIG') {
+  if (classified.code === 'UNSUPPORTED_CAPABILITY') {
     return new AgentError('POLICY_DENIED', classified.message, { cause });
   }
   if (classified.category === 'infrastructure') {

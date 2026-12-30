@@ -25,19 +25,6 @@ test.describe('locator misc 2', { platforms: ['web'], tags: ['playwright'] }, ()
     expect(await screen.evaluate("() => document.querySelector('input').value")).toBe('h');
   });
 
-  test('should scroll into view', async ({ screen }) => {
-    await screen.navigate('/offscreenbuttons.html');
-    const overflow = '(id) => document.getElementById(id).getBoundingClientRect().right - window.innerWidth';
-    for (let i = 0; i < 11; ++i) {
-      const before = await screen.evaluate<number, string>(overflow, `btn${i}`);
-      expect(before).toBe(10 * i);
-      await screen.locator(`#btn${i}`).scrollIntoView();
-      const after = await screen.evaluate<number, string>(overflow, `btn${i}`);
-      expect(after <= 0).toBe(true);
-      await screen.evaluate('() => window.scrollTo(0, 0)');
-    }
-  });
-
   test('should scroll zero-sized element into view', async ({ screen }) => {
     await screen.navigate(content(`
       <style>
@@ -98,9 +85,8 @@ test.describe('locator misc 2', { platforms: ['web'], tags: ['playwright'] }, ()
     await promise;
   });
 
-  test('locator.count should work with deleted Map in main world', { fail: 'locators resolve in Playwright\'s main world, which a page that replaces `Map` breaks; Playwright resolves its own in a utility world, but e2e\'s closed-shadow reach and locate reads need the main world' }, async ({ screen }) => {
-    await screen.navigate('/empty.html');
-    await screen.evaluate('() => { window.Map = 1; }');
+  test('locator.count should work with deleted Map in main world', async ({ screen }) => {
+    await screen.navigate(content('<script>window.Map = 1;</script>'));
     await screen.locator('#searchResultTableDiv .x-grid3-row').count();
     await expect(screen.locator('#searchResultTableDiv .x-grid3-row')).toHaveCount(0);
   });

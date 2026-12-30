@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { secrets } from '@e2e-dev/core';
 import { describe, expect, it } from 'vitest';
 import { web, type WebAppOptions } from '../../src/index.ts';
@@ -16,29 +18,25 @@ describe('web() and the target app', () => {
         expect.objectContaining({ message: `app.${key} is declared, which describes an installed device app; a web() target opens app.url` }),
       );
     }
-    expect(() => web({ app: { url: 'http://localhost:3000', identity: 'shop' } as never })).toThrowError(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'app.identity belongs on the target: { engine: web({ app }), identity }' }),
-    );
+    for (const key of ['identity', 'appIdentity']) {
+      expect(() => web({ app: { url: 'http://localhost:3000', [key]: 'shop' } as never })).toThrowError(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: `app.${key} belongs on the target: { engine: web({ app }), appIdentity }` }),
+      );
+    }
   });
 
-  it('identifies a fixed app by its normalized URL and a service by name', () => {
-    expect(web({ app: { url: 'https://SHOP.test:443/a/../store', service: undefined } }).appIdentity).toBe('https://shop.test/store');
-    expect(web({ app: { url: 'file:///tmp/site/index.html' } }).appIdentity).toBeUndefined();
-    expect(web({ app: { service: 'frontend', url: undefined } })).toMatchObject({ service: 'frontend', appIdentity: 'service:frontend' });
+  it('identifies an app by its normalized URL, its file relative to the project, or its service', () => {
+    const projectRoot = path.resolve('/runner/repo');
+    const identity = (app: WebAppOptions) => web({ app }).appIdentity({ projectRoot });
+    expect(identity({ url: 'https://SHOP.test:443/a/../store', service: undefined })).toBe('https://shop.test/store');
+    expect(identity({ url: pathToFileURL(path.join(projectRoot, 'my site', 'index.html')).href })).toBe('my site/index.html');
+    const outside = pathToFileURL(path.resolve('/runner/my site/index.html')).href;
+    expect(identity({ url: outside })).toBe(outside);
+    expect(identity({ service: 'frontend', url: undefined })).toBe('service:frontend');
   });
 
   it.each([{}, { service: '' }, { service: '  ' }, { service: 7 }, { url: 'https://shop.test', service: 'frontend' }])('refuses an invalid destination %j', (app) => {
     expect(() => web({ app: app as WebAppOptions })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-  });
-
-  it('ignores only loopback ports when identifying a service for reports', () => {
-    const engine = web({ app: { service: 'frontend' } });
-    const fingerprint = (url: string) => engine.reportAppFingerprint!({ projectRoot: process.cwd(), services: { frontend: { url } } });
-    for (const host of ['localhost', '127.0.0.1', '[::1]']) {
-      expect(fingerprint(`http://${host}:3000/shop/`)).toBe(fingerprint(`http://${host}:4000/shop/`));
-    }
-    expect(fingerprint('https://preview.test:3000/')).not.toBe(fingerprint('https://preview.test:4000/'));
-    expect(fingerprint('http://localhost:3000/shop/')).not.toBe(fingerprint('http://127.0.0.1:3000/shop/'));
   });
 
   it('resolves each service URL at startup and scopes credentials to its origin', async () => {
@@ -69,8 +67,6 @@ describe('web() and the target app', () => {
     const password = '😀😀😀😀😀😀';
     const encoded = Buffer.from(`ada:${password}`).toString('base64');
     const engine = auth(password);
-    expect(engine.appFingerprint).toBe(auth('another-password').appFingerprint);
-    expect(engine.appFingerprint).not.toBe(web({ app: { service: 'frontend', basicAuth: { username: 'bea', password } } }).appFingerprint);
     expect(JSON.stringify(engine)).not.toContain('redactions');
     expect(JSON.stringify(engine)).not.toContain(password);
     expect(engine.redactions?.()).toEqual([{ name: 'basicAuth.password', values: [password, encoded, encoded.replace(/=+$/, '')] }]);
@@ -107,8 +103,11 @@ describe('web() and the target app', () => {
   it('opens a file app in a browser it launches itself and with no credentials to scope', () => {
     const url = 'file:///tmp/site/index.html';
     const refused = (message: string) => expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) });
-    for (const browser of ['chromium', 'firefox', 'webkit'] as const) {
-      expect(() => web({ app: { url }, browser })).not.toThrow();
+    expect(() => web({ app: { url }, browser: 'chromium' })).not.toThrow();
+    for (const [browser, title] of [['firefox', 'Firefox'], ['webkit', 'WebKit']] as const) {
+      expect(() => web({ app: { url }, browser })).toThrowError(
+        expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', category: 'configuration', message: expect.stringContaining(`${title} opens http(s) URLs only`) }),
+      );
     }
     expect(() => web({ app: { url, basicAuth: { username: 'name', password: 'password' } } })).toThrow(/HTTP origin/);
     const hosted = { name: 'hosted', acquire: async () => ({ id: 's', cdpEndpoint: 'ws://localhost:9222' }), release: async () => undefined };
@@ -129,8 +128,8 @@ describe('web() and the target app', () => {
     const refused = (message: string) => expect.objectContaining({ code: 'INVALID_CONFIG', message });
     expect(() => web({ app: { url, permissions: { 'clipboard-read': 'grant', 'clipboard-write': 'grant' } } })).not.toThrow();
     expect(() => web({ app: { url, permissions: { 'clipboard-read': 'grant' } }, browser: 'webkit' })).not.toThrow();
-    expect(() => web({ app: { url, permissions: { 'clipboard-read': 'grant' } }, browser: 'firefox' })).toThrowError(
-      refused(expect.stringContaining('app.permissions on firefox has unknown key "clipboard-read"')),
+    expect(() => web({ app: { url, permissions: { midi: 'grant' } }, browser: 'firefox' })).toThrowError(
+      refused(expect.stringContaining('app.permissions on firefox has unknown key "midi"')),
     );
     expect(() => web({ app: { url, permissions: { 'clipboard-wirte': 'grant' } } })).toThrowError(
       refused(expect.stringContaining('did you mean "clipboard-write"')),
@@ -152,14 +151,11 @@ describe('web() and the target app', () => {
     }
   });
 
-  it('takes \'all\' on every browser, granting each permission that browser grants', () => {
-    for (const browser of ['chromium', 'firefox', 'webkit'] as const) {
-      expect(() => web({ app: { url: 'http://localhost:3000', permissions: 'all' }, browser })).not.toThrow();
-    }
-    expect(grantedPermissions('firefox', 'all')).toEqual(['geolocation', 'local-network-access', 'notifications', 'persistent-storage', 'push', 'screen-wake-lock']);
-    expect(grantedPermissions('chromium', 'all')).toContain('clipboard-read');
-    expect(grantedPermissions('webkit', { camera: 'grant' })).toEqual(['camera']);
-    expect(grantedPermissions('webkit', undefined)).toEqual([]);
+  it('grants every permission its browser takes for \'all\', and none when the app declares none', () => {
+    expect(() => web({ app: { url: 'http://localhost:3000', permissions: 'all' } })).not.toThrow();
+    expect(grantedPermissions('firefox', 'all')).toEqual(['camera', 'clipboard-read', 'clipboard-write', 'geolocation', 'microphone', 'notifications', 'persistent-storage']);
+    expect(grantedPermissions('chromium', 'all')).toEqual(expect.arrayContaining(['camera', 'clipboard-read', 'local-network-access']));
+    expect(grantedPermissions('chromium', undefined)).toEqual([]);
   });
 
   it("leaves out, for 'all' only, a permission an older browser refuses as unknown, and grants the rest", async () => {
@@ -170,7 +166,7 @@ describe('web() and the target app', () => {
         sent,
         async grantPermissions(names: string[]) {
           held = [...new Set([...held, ...names])];
-          if (held.includes('local-network-access')) throw new Error('browserContext.grantPermissions: Unknown permission type: localNetworkAccess');
+          if (held.includes('local-network-access')) throw new Error('Browser.grantPermissions: Unknown permission type: localNetworkAccess');
           sent.push(held);
         },
         async clearPermissions() {
@@ -180,10 +176,27 @@ describe('web() and the target app', () => {
     };
     const all = grantedPermissions('chromium', 'all');
     const context = olderChrome();
-    await grantPermissions(context, all, true);
+    await grantPermissions(context, all, true, {});
     expect(context.sent).toEqual([all.filter((name) => name !== 'local-network-access')]);
-    await expect(grantPermissions(olderChrome(), ['geolocation', 'local-network-access'], false)).rejects.toThrow('Unknown permission type: localNetworkAccess');
-    const broken = { grantPermissions: async () => { throw new Error('Target page, context or browser has been closed'); }, clearPermissions: async () => {} };
-    await expect(grantPermissions(broken, all, true)).rejects.toThrow('has been closed');
+    await expect(grantPermissions(olderChrome(), ['geolocation', 'local-network-access'], false, {})).rejects.toThrow('Unknown permission type: localNetworkAccess');
+    const broken = { grantPermissions: async () => { throw new Error('connection closed'); }, clearPermissions: async () => {} };
+    await expect(grantPermissions(broken, all, true, {})).rejects.toThrow('connection closed');
+  });
+
+  it.each([
+    ['firefox', 'persistent-storage', 'durableStorage'],
+    ['chromium', 'camera', 'videoCapture'],
+    ['webkit', 'screen-wake-lock', 'wakeLockScreen'],
+  ] as const)("leaves out for 'all' on %s the %s permission a browser refuses under its CDP name", async (browser, name, type) => {
+    const all = grantedPermissions(browser, 'all');
+    const sent: string[][] = [];
+    await grantPermissions({
+      async grantPermissions(names) {
+        if (names.includes(name)) throw new Error(`Browser.grantPermissions: Unknown permission type: ${type}`);
+        sent.push(names);
+      },
+      async clearPermissions() {},
+    }, all, true, { [name]: type });
+    expect(sent).toEqual([all.filter((granted) => granted !== name)]);
   });
 });

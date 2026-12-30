@@ -1,10 +1,15 @@
 import { holdsSecret } from './fixture-arguments.ts';
-import type { LaunchExtra } from './app-process.ts';
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { ConfigurationError, rejectUnknownKeys, TestError } from '@e2e-dev/core/engine';
 
 export const REFUSED_ENV: ReadonlySet<string> = new Set(['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS']);
+
+export interface LaunchExtra {
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly cwd?: string;
+}
 
 /**
  * Options of the Electron engine. Every optional value also accepts
@@ -154,10 +159,15 @@ function checkCwdShape(label: string, cwd: unknown, code: RefusalCode): asserts 
   if (cwd !== undefined && (typeof cwd !== 'string' || cwd === '')) throw refusal(code, `${label} must be a path to a directory`);
 }
 
-export function checkCwd(label: string, projectRoot: string, cwd: string | undefined, code: RefusalCode): void {
-  if (cwd === undefined) return;
+export function cwdProblem(label: string, projectRoot: string, cwd: string | undefined): string | undefined {
+  if (cwd === undefined) return undefined;
   const resolved = path.resolve(projectRoot, cwd);
-  if (statSync(resolved, { throwIfNoEntry: false })?.isDirectory() !== true) throw refusal(code, `${label} names ${resolved}, which is not a directory`);
+  return statSync(resolved, { throwIfNoEntry: false })?.isDirectory() === true ? undefined : `${label} names ${resolved}, which is not a directory`;
+}
+
+export function checkCwd(label: string, projectRoot: string, cwd: string | undefined, code: RefusalCode): void {
+  const problem = cwdProblem(label, projectRoot, cwd);
+  if (problem !== undefined) throw refusal(code, problem);
 }
 
 const LAUNCH_KEYS = ['launchArguments', 'env', 'cwd', 'restart'];

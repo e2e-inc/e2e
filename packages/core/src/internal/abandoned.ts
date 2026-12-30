@@ -6,12 +6,7 @@ let workLeftBehind = false;
 const abandonedSlot = realmSlot<WeakSet<object>>(abandonedRejectionsBrand);
 
 function abandonedRejections(): WeakSet<object> {
-  let known = abandonedSlot.get(globalThis);
-  if (known === undefined) {
-    known = new WeakSet();
-    abandonedSlot.set(globalThis, known);
-  }
-  return known;
+  return abandonedSlot.getOrCreate(globalThis, () => new WeakSet());
 }
 
 export function markAbandonedRejection(cause: unknown): void {

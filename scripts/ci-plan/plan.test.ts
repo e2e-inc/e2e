@@ -12,7 +12,8 @@ const WORKSPACE = readWorkspace(ROOT);
 const plan = (...files: string[]): Plan => planPullRequest(files, WORKSPACE);
 
 const RUNNER = ['runner 1/4', 'runner 2/4', 'runner 3/4', 'runner 4/4'];
-const NOTHING = { testbed: false, bun: false, install: false, crates: false, native: false, nativeWindows: false, electron: false };
+const WEB = ['web 1/2', 'web 2/2'];
+const NOTHING = { testbed: false, testbedBrowsers: false, bun: false, install: false, crates: false, video: false, native: false, nativeLinux: false, nativeWindows: false, electron: false };
 
 function jobs(planned: Plan): Omit<Plan, 'affected'> {
   const { affected: _affected, ...rest } = planned;
@@ -55,8 +56,12 @@ void test('runs nothing but check for an empty diff', () => {
   assert.deepEqual(jobs(plan()), { suites: [], packages: [], ...NOTHING });
 });
 
-void test("runs e2e's unit tests alone for the docs, a translation, a skill but e2e's, and an example, which only they read", () => {
-  for (const file of ['docs/guides/ci.mdx', 'docs/ja/guides/ci.mdx', 'docs/zh/index.mdx', 'skills/migrate-to-e2e/SKILL.md', 'examples/with-expo/e2e/e2e.config.ts']) {
+void test('runs only check for a docs page and a translation, which no test group reads', () => {
+  assert.deepEqual(jobs(plan('docs/guides/ci.mdx', 'docs/ja/guides/ci.mdx', 'docs/zh/index.mdx')), { suites: [], packages: [], ...NOTHING });
+});
+
+void test("runs e2e's unit tests alone for a skill but e2e's and an example, which only they read", () => {
+  for (const file of ['skills/migrate-to-e2e/SKILL.md', 'examples/with-expo/e2e/e2e.config.ts']) {
     assert.deepEqual(jobs(plan(file)), { suites: [RUNNER_UNIT], packages: [], ...NOTHING }, file);
   }
 });
@@ -67,15 +72,15 @@ void test("runs e2e's whole suite for the e2e skill and the README, which its in
   }
 });
 
-void test("adds core's tests for the provider snippet and mobile's for the docs examples", () => {
-  assert.deepEqual(jobs(plan('docs/snippets/model-provider.jsx')), { suites: [RUNNER_UNIT, 'packages'], packages: ['@e2e-dev/core'], ...NOTHING });
-  assert.deepEqual(jobs(plan('docs/examples/mobile/device-cloud-provider.ts')), { suites: [RUNNER_UNIT, 'desktop and mobile'], packages: [], ...NOTHING });
+void test("runs core's tests alone for the provider snippet and mobile's for the docs examples", () => {
+  assert.deepEqual(jobs(plan('docs/snippets/model-provider.jsx')), { suites: ['packages'], packages: ['@e2e-dev/core'], ...NOTHING });
+  assert.deepEqual(jobs(plan('docs/examples/mobile/device-cloud-provider.ts')), { suites: ['desktop and mobile'], packages: [], ...NOTHING });
 });
 
 void test("never plans e2e's unit leg beside its shards, which run the unit tests too", () => {
-  assert.deepEqual(jobs(plan('docs/guides/ci.mdx', 'README.md')), { suites: RUNNER, packages: [], ...NOTHING });
+  assert.deepEqual(jobs(plan('examples/with-expo/e2e/e2e.config.ts', 'README.md')), { suites: RUNNER, packages: [], ...NOTHING });
   assert.deepEqual(jobs(plan('packages/kernel/package.json', 'packages/mobile/src/engine.ts')).suites, [...RUNNER, 'desktop and mobile', 'packages']);
-  assert.deepEqual(plan('docs/guides/ci.mdx', 'packages/e2e/src/run/runner.ts').suites, SUITES);
+  assert.deepEqual(plan('examples/with-expo/e2e/e2e.config.ts', 'packages/e2e/src/run/runner.ts').suites, SUITES);
 });
 
 void test('runs one leaf package in the packages leg', () => {
@@ -117,10 +122,11 @@ void test("runs e2e's unit tests for any package manifest, whose engines field t
 
 void test("runs the web engine's legs, the testbed, and the packages built on it for the web engine", () => {
   assert.deepEqual(jobs(plan('packages/web/src/locator.ts')), {
-    suites: [...RUNNER, 'web', 'packages'],
+    suites: [...RUNNER, ...WEB, 'dom-conformance', 'packages'],
     packages: ['@e2e-dev/acp', '@e2e-dev/browser-run', '@e2e-dev/decision', '@e2e-dev/e2b', '@e2e-dev/kernel', '@e2e-dev/lightpanda', '@e2e-dev/moli', '@e2e-dev/notte', '@e2e-dev/revyl', '@e2e-dev/smol', '@e2e-dev/testmu'],
     ...NOTHING,
     testbed: true,
+    testbedBrowsers: true,
     install: true,
   });
 });
@@ -147,9 +153,21 @@ void test('runs the desktop legs and the native jobs for the desktop engine, and
 
 void test("runs the desktop engine and Electron for a platform package of the desktop driver", () => {
   const planned = plan('packages/desktop/npm/darwin-arm64/THIRD_PARTY_NOTICES.md');
-  assert.deepEqual(planned.suites, ['web', 'desktop and mobile', 'packages']);
+  assert.deepEqual(planned.suites, ['dom-conformance', 'desktop and mobile', 'packages']);
   assert.deepEqual(planned.packages, ['@e2e-dev/electron']);
   assert.deepEqual({ ...jobs(planned), suites: [], packages: [] }, { suites: [], packages: [], ...NOTHING, install: true, native: true, nativeWindows: true, electron: true });
+});
+
+void test('runs the native jobs for the experimental mobile engine only when its addon, its generated types, or what it packages changes', () => {
+  const engine = { suites: ['packages'], packages: ['@e2e-dev/mobile-experimental'], ...NOTHING, install: true };
+  const native = { native: true, nativeLinux: true, nativeWindows: true };
+  for (const file of ['packages/mobile-experimental/src/surface.ts', 'packages/mobile-experimental/tests/unit/driver.test.ts']) {
+    assert.deepEqual(jobs(plan(file)), engine, file);
+  }
+  for (const file of ['packages/mobile-experimental/src/addon.ts', 'packages/mobile-experimental/src/native.ts', 'packages/mobile-experimental/npm/linux-x64-gnu/THIRD_PARTY_LICENSES.md']) {
+    assert.deepEqual(jobs(plan(file)), { ...engine, ...native }, file);
+  }
+  assert.deepEqual(jobs(plan('packages/mobile-experimental/package.json')), { ...engine, ...native, suites: [RUNNER_UNIT, 'packages'] });
 });
 
 void test('runs the mobile leg, its providers, and the runner tests that read its source for the mobile engine', () => {
@@ -162,13 +180,13 @@ void test('runs the mobile leg, its providers, and the runner tests that read it
 });
 
 void test('runs the Electron jobs and the DOM conformance for the Electron engine and its testbed', () => {
-  assert.deepEqual(jobs(plan('packages/electron/src/page.ts')), { suites: ['web', 'packages'], packages: ['@e2e-dev/electron'], ...NOTHING, electron: true });
+  assert.deepEqual(jobs(plan('packages/electron/src/page.ts')), { suites: ['dom-conformance', 'packages'], packages: ['@e2e-dev/electron'], ...NOTHING, install: true, electron: true });
   assert.deepEqual(jobs(plan('apps/electron-testbed/tests/window.e2e.ts')), { suites: [], packages: [], ...NOTHING, electron: true });
 });
 
-void test('runs the web leg alone for the DOM conformance app and the testbed job alone for the testbed', () => {
-  assert.deepEqual(jobs(plan('apps/dom-conformance/src/compare.ts')), { suites: ['web'], packages: [], ...NOTHING });
-  assert.deepEqual(jobs(plan('apps/testbed/tests/login.e2e.ts')), { suites: [], packages: [], ...NOTHING, testbed: true });
+void test('runs the DOM conformance leg alone for the DOM conformance app and the testbed jobs for the testbed', () => {
+  assert.deepEqual(jobs(plan('apps/dom-conformance/src/compare.ts')), { suites: ['dom-conformance'], packages: [], ...NOTHING });
+  assert.deepEqual(jobs(plan('apps/testbed/tests/login.e2e.ts')), { suites: [], packages: [], ...NOTHING, testbed: true, testbedBrowsers: true });
 });
 
 void test('runs no spec job for the apps only other workflows run', () => {
@@ -191,10 +209,13 @@ void test('runs everything but the Rust and native jobs for the runner', () => {
     suites: [],
     packages: [],
     testbed: true,
+    testbedBrowsers: true,
     bun: true,
     install: true,
     crates: false,
+    video: false,
     native: false,
+    nativeLinux: false,
     nativeWindows: true,
     electron: true,
   });
@@ -209,23 +230,32 @@ void test('runs every package except the standalone recorder for core', () => {
     suites: SUITES,
     packages: packages.toSorted(),
     testbed: true,
+    testbedBrowsers: true,
     bun: true,
     install: true,
     crates: false,
+    video: false,
     native: true,
+    nativeLinux: false,
     nativeWindows: true,
     electron: true,
   });
 });
 
+void test('runs the media tools for video changes and preserves the existing runner jobs', () => {
+  for (const file of ['packages/e2e/src/expect/video-media.ts', 'packages/e2e/tests/unit/video-encoding.test.ts']) {
+    assert.deepEqual(jobs(plan(file)), { ...jobs(plan('packages/e2e/src/run/runner.ts')), video: true }, file);
+  }
+});
+
 void test('runs the Rust and native jobs for the crates and the toolchain', () => {
   for (const file of ['crates/e2e-desktop-napi/src/lib.rs', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml']) {
-    assert.deepEqual(jobs(plan(file)), { suites: [], packages: [], ...NOTHING, crates: true, native: true, nativeWindows: true }, file);
+    assert.deepEqual(jobs(plan(file)), { suites: [], packages: [], ...NOTHING, crates: true, native: true, nativeLinux: true, nativeWindows: true }, file);
   }
 });
 
 void test('runs the native jobs for the native build scripts, and the install job for the install check', () => {
-  assert.deepEqual(jobs(plan('scripts/native/build-native.ts')), { suites: [], packages: [], ...NOTHING, native: true, nativeWindows: true });
+  assert.deepEqual(jobs(plan('scripts/native/build-native.ts')), { suites: [], packages: [], ...NOTHING, native: true, nativeLinux: true, nativeWindows: true });
   assert.deepEqual(jobs(plan('scripts/install-smoke.ts')), { suites: [], packages: [], ...NOTHING, install: true });
   assert.deepEqual(jobs(plan('scripts/public-packages.ts')), { suites: [], packages: [], ...NOTHING, install: true });
 });
@@ -262,7 +292,7 @@ void test('runs every job on every other event', () => {
 });
 
 void test('trims merge queue plans to check, testbed, and affected Node 26 suites', () => {
-  assert.deepEqual(jobs(planMergeQueue(plan('docs/guides/ci.mdx'))), {
+  assert.deepEqual(jobs(planMergeQueue(plan('examples/with-expo/e2e/e2e.config.ts'))), {
     suites: [RUNNER_UNIT],
     packages: [],
     ...NOTHING,
@@ -275,7 +305,7 @@ void test('trims merge queue plans to check, testbed, and affected Node 26 suite
     full: 'fallback',
   });
   assert.deepEqual(jobs(planMergeQueue(plan('packages/electron/src/page.ts', 'crates/e2e-desktop-napi/src/lib.rs'))), {
-    suites: ['web', 'packages'],
+    suites: ['dom-conformance', 'packages'],
     packages: ['@e2e-dev/electron'],
     ...NOTHING,
   });
@@ -288,8 +318,11 @@ void test('reads the workspace globs pnpm reads', () => {
 
 void test('leaves to legs of their own the packages test:packages leaves out', () => {
   const { scripts } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
-  const excluded = [...(scripts['test:packages'] ?? '').matchAll(/--filter "!([^"]+)"/gu)].map((match) => match[1]);
-  assert.deepEqual(excluded.toSorted((a, b) => (a ?? '').localeCompare(b ?? '')), [...OWN_LEGS].toSorted());
+  const workflow = readFileSync(join(ROOT, '.github/workflows/spec.yml'), 'utf8');
+  for (const filters of [(scripts['test:packages'] ?? '').matchAll(/--filter "!([^"]+)"/gu), workflow.matchAll(/--filter='!([^']+)'/gu)]) {
+    const excluded = [...filters].map((match) => match[1]);
+    assert.deepEqual(excluded.toSorted((a, b) => (a ?? '').localeCompare(b ?? '')), [...OWN_LEGS].toSorted());
+  }
 });
 
 void test('names the packages install-smoke.ts packs', () => {

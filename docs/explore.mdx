@@ -69,6 +69,18 @@ reproduce it and, when possible, a screenshot. Compare each finding with
 its evidence before you act on it. For the other exit codes, the JSON
 report, and artifact paths, see the [CLI reference](/reference/cli#e2e-explore).
 
+## Errors the screen hides
+
+While exploring, the agent calls `read_app_log` after submits, saves, and
+data loads so failures behind a calm UI (like a "Saved" toast over an HTTP
+500 or an uncaught exception) become findings with the log line as evidence.
+It reads console errors and warnings, uncaught exceptions, failed requests,
+and HTTP error responses since its last read, skipping `console.log` output
+(which stays in the report). Engines without an app log report that to the
+agent on the first read. See
+[`report.json`](/reference/reporters#report-json) for what each engine
+captures.
+
 ## Check other screen sizes
 
 When the target's engine can resize the viewport (the web engine can), a
@@ -110,8 +122,8 @@ bunx e2e explore --session admin 'Explore the admin settings and find bugs'
 Explore runs only that setup test and restores the session. The explorer
 knows the app starts signed in and plans no sign-in step.
 
-Screenshots mask the password field. A value the app shows anywhere else
-reaches the model. See
+Screenshots aren't masked. A value the app shows, such as behind a
+show-password toggle, reaches the model. See
 [screenshots after a secret fill](/reference/security#screenshots-after-a-secret-fill).
 
 ## Explore a pull request's change

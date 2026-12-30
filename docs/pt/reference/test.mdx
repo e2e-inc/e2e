@@ -339,11 +339,20 @@ Para marcar todos os testes de um grupo, use [`describe.fail`](#describe-fail).
   assim.
 - Uma falha esperada não é tentada novamente. Um sucesso inesperado é.
 - Um pulo prevalece sobre a marca.
+- Quando o teste falha como esperado, uma execução em modo read-write não mantém
+  a gravação de nenhum passo `agent.act` posterior à última verificação que
+  passou. A execução [não salva nenhuma e remove a que
+  existia](/cache#when-a-recording-is-written), então, com
+  [`--strict-cache`](/cache#fail-on-a-stale-recording), esse passo faz o teste
+  falhar com `REPLAY_MISSING`. Coloque uma verificação que passa entre o passo e
+  a falha esperada. Se o próprio passo é a falha esperada, deixe o teste fora da
+  execução estrita.
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | Uma condição que é uma Promise ou uma função dentro de um teste em execução, dos hooks dele ou das fixtures dele. |
 | `INVALID_ARGUMENT` | Uma condição truthy em um teste de preparação, em um membro de grupo serial, em um hook `afterEach` ou na desmontagem de uma fixture. |
+| `INVALID_ARGUMENT` | Uma chamada feita por código que um teste deixou rodando depois de terminar. |
 | `COLLECTION_ERROR` | A forma condicional, fora do corpo de um teste, ou a opção `fail` dentro de um grupo serial. |
 
 #### `test.setTimeout`
@@ -458,11 +467,11 @@ test.only('pays', async ({ screen }) => {
 });
 ```
 
-Os outros testes são informados como `filtered`. Os argumentos de arquivo e
-`--selection` limitam quais testes podem ser focados. Na CI, um teste focado
-dentro desse conjunto faz a execução falhar com `ONLY_IN_CI`. Para focar todos
-os testes de um grupo, use
-[`describe.only`](#describe-only).
+Os outros testes são informados como `filtered`. Os argumentos de arquivo,
+`--selection` e o `tests`, o `grep` e o `grepInvert` dos alvos selecionados
+limitam quais testes podem ser focados. Na CI, um teste focado dentro desse
+conjunto faz a execução falhar com `ONLY_IN_CI`. Para focar todos os testes de
+um grupo, use [`describe.only`](#describe-only).
 
 #### `test.setup`
 
@@ -839,7 +848,9 @@ quais falhas são tentadas novamente.
 
 #### `tags`
 
-As tags pelas quais `--tag` seleciona. As tags de todas as camadas são unidas.
+`--tag` e `--exclude-tag` correspondem às tags originais no teste e nos grupos
+que o envolvem. Listagens de testes e relatórios mascaram segredos registrados
+nas tags.
 
 ```ts
 describe('checkout', { tags: ['billing', 'smoke'] }, () => {});
@@ -874,7 +885,9 @@ describe('legacy checkout', { fail: 'old payment form' }, () => {});
 #### `only`
 
 Foca o teste localmente, ou todos os testes de um grupo; veja
-[`describe.only`](#describe-only). A CI rejeita essa opção com `ONLY_IN_CI`.
+[`describe.only`](#describe-only). A CI rejeita essa opção com `ONLY_IN_CI`
+em um teste que o `tests` e o `grep` de um alvo selecionado incluem; veja
+[`targets`](/reference/config#targets).
 
 ```ts
 test('pays', { only: true }, async ({ screen }) => {});
@@ -1037,6 +1050,8 @@ describe('checkout', { serial: true }, () => {
   pulados em vez disso.
 - Se uma nova tentativa é interrompida ou nunca chega aos membros, eles mantêm
   os vereditos e as durações da última tentativa que os rodou.
+- Se um membro falha e `afterAll` também falha, o grupo para sem tentar
+  novamente. O relatório mantém a falha do membro e o erro do hook.
 
 | Lança | Quando |
 | --- | --- |
@@ -1192,16 +1207,17 @@ primeiro `beforeEach`.
 #### `services`
 
 Os valores produzidos pelos [`services`](/reference/config#services) da
-configuração, indexados por nome. Cada worker ou sessão de `e2e mcp` recebe
-uma cópia dos dados. Cada função produzida vira uma função assíncrona que chama
-a original no processo que iniciou os serviços (o runner ou o servidor
-`e2e mcp`) e resolve para uma cópia do resultado.
+configuração, indexados por nome. Cada worker ou sessão ao vivo (`e2e mcp` ou
+`e2e session`) recebe uma cópia dos dados. Cada função produzida vira uma função
+assíncrona que chama a original no processo que iniciou os serviços (o runner, o
+servidor `e2e mcp` ou o daemon do `e2e session`) e resolve para uma cópia do
+resultado.
 
 ```ts
-import { expect, test as base } from 'e2e';
-import type config from '../e2e.config.ts';
+import { createTest, expect } from 'e2e';
+import config from '../e2e.config.ts';
 
-const test = base.extend<{}, {}, typeof config>();
+const test = createTest(config);
 
 test('signing up sends one welcome email', async ({ screen, services }) => {
   const inbox = await services.email.createInbox();
@@ -1220,9 +1236,11 @@ test('signing up sends one welcome email', async ({ screen, services }) => {
 Todos os workers compartilham uma única instância de cada serviço, então um
 teste pode observar estado criado por outros testes.
 
-Um serviço com [`autoStart: false`](/reference/config#services) só está
-disponível nos alvos que o listam em [`needs`](/reference/config#needs), e é
-lido como `undefined` em todos os outros alvos.
+Um serviço com [`autoStart: false`](/reference/config#autostart) só está
+disponível nos alvos que o abrem com
+[`app: { service }`](/reference/config#a-served-app) ou que o listam em
+[`needs`](/reference/config#needs), e é lido como `undefined` em todos os outros
+alvos.
 
 ```ts
 test('charges a card', { targets: ['shop'] }, async ({ services }) => {

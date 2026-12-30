@@ -1,9 +1,9 @@
 import { rejectUnknownOptions, TestError } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol';
+import type { Session } from '@e2e-dev/dom/cdp';
 import type { Cookie, CookieFilter } from '../browser.ts';
 import { resolveCookieUrl, validateCookies } from '../cookies.ts';
 import type { StorageSnapshot } from '../storage-state.ts';
-import type { Session } from './cdp/connection.ts';
 
 function matches(cookie: Protocol.Network.Cookie, url: URL): boolean {
   const { hostname, pathname, protocol } = url;
@@ -20,7 +20,7 @@ export async function getCookies(root: Session, browserContextId: string | undef
   const { cookies } = await root.send('Storage.getCookies', browserContextId === undefined ? {} : { browserContextId });
   return cookies.filter((cookie) => targets === undefined || targets.some((url) => matches(cookie, url)))
     .map(({ name, value, domain, path, expires, httpOnly, secure, sameSite }) => ({
-      name, value, domain, path, httpOnly, secure, sameSite: sameSite ?? 'Lax',
+      name, value, domain, path, httpOnly, secure, ...(sameSite === undefined ? {} : { sameSite }),
       ...(expires >= 0 ? { expires: Math.floor(expires) } : {}),
     }));
 }
@@ -69,7 +69,7 @@ export function savedCookieParams(cookie: StorageSnapshot['cookies'][number]): P
   };
 }
 
-export async function clearCookies(root: Session, browserContextId: string | undefined, filter?: CookieFilter): Promise<void> {
+export async function clearCookies(root: Session, page: Session | undefined, browserContextId: string | undefined, filter?: CookieFilter): Promise<void> {
   const fields = ['name', 'domain', 'path'] as const;
   rejectUnknownOptions('context.clearCookies', filter, fields);
   const tests = fields.map((key) => {
@@ -86,6 +86,15 @@ export async function clearCookies(root: Session, browserContextId: string | und
     value === undefined || (typeof value === 'string' ? cookie[key] === value : new RegExp(value).test(cookie[key])),
   ));
   if (selected.length === 0) return;
+  if (page !== undefined) {
+    try {
+      await Promise.all(selected.map(({ name, domain, path, partitionKey }) =>
+        page.send('Network.deleteCookies', { name, domain, path, ...(partitionKey === undefined ? {} : { partitionKey }) })));
+      return;
+    } catch (cause) {
+      if (!page.isDetached()) throw cause;
+    }
+  }
   await root.send('Storage.setCookies', {
     ...context,
     cookies: selected.map(({ name, value, domain, path, secure, httpOnly, partitionKey }) => ({

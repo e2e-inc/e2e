@@ -1,5 +1,5 @@
 import type { ViewportIntersection } from '@e2e-dev/core/engine';
-import type { ClockHost } from './clock.ts';
+import type { ClockHost } from '@e2e-dev/dom';
 
 export function measureViewportIntersection(element: Element): Promise<ViewportIntersection | 'detached' | 'unsupported'> {
   if (!element.isConnected) return Promise.resolve('detached');
@@ -23,7 +23,7 @@ export function measureViewportIntersection(element: Element): Promise<ViewportI
       resolve({ intersects: ratio > 0, ratio });
     });
     observer.observe(element);
-    // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
+    // oxlint-disable-next-line no-underscore-dangle -- the page clock's own global, which keeps the native timers
     ((view as ClockHost).__pwClock?.builtins ?? view).requestAnimationFrame(() => {});
   });
 }
