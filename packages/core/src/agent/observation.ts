@@ -151,6 +151,7 @@ const NODE_FIELDS: { readonly [Field in NodeField]-?: FieldRedaction<Field> } = 
     Object.fromEntries(Object.entries(attributes).map(([key, value]) => [redactText(key, redact), redactText(value, redact)])),
   rect: keep,
   origin: keep,
+  unclippedRect: keep,
   selector: redactText,
   framePath: (framePath, redact) => framePath.map((selector) => redactText(selector, redact)),
   childrenOutOfView: keep,

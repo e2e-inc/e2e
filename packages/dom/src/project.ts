@@ -39,7 +39,7 @@ function contentBox(border: Rect, inset: Rect): Rect {
 }
 
 function unplaced(node: SemanticNode): SemanticNode {
-  const { rect: _rect, origin: _origin, ...rest } = node;
+  const { rect: _rect, origin: _origin, unclippedRect: _unclippedRect, ...rest } = node;
   return { ...rest, ...(node.children === undefined ? {} : { children: node.children.map(unplaced) }) };
 }
 
@@ -48,10 +48,14 @@ function hideTree(node: SemanticNode): SemanticNode {
 }
 
 function placeInFrame(node: SemanticNode, frame: Rect): SemanticNode {
-  const { rect, origin, ...rest } = node;
+  const { rect, origin, unclippedRect, ...rest } = node;
+  const placed = rect === undefined ? {} : placeBoxInFrame(rect, origin, frame);
+  const whole = unclippedRect ?? rect;
+  const shifted = whole === undefined ? undefined : offsetRect(whole, frame);
   return {
     ...rest,
-    ...(rect === undefined ? {} : placeBoxInFrame(rect, origin, frame)),
+    ...placed,
+    ...(shifted === undefined || sameRect(shifted, placed.rect) ? {} : { unclippedRect: shifted }),
     ...(node.children === undefined ? {} : { children: node.children.map((child) => placeInFrame(child, frame)) }),
   };
 }
@@ -66,6 +70,10 @@ export function placeBoxInFrame(rect: Rect, origin: ViewportPoint | undefined, f
 
 function offsetRect(rect: Rect, by: Rect): Rect {
   return { x: rect.x + by.x, y: rect.y + by.y, width: rect.width, height: rect.height };
+}
+
+function sameRect(a: Rect, b: Rect | undefined): boolean {
+  return b !== undefined && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
 function clipRect(rect: Rect, bounds: Rect): Rect | undefined {

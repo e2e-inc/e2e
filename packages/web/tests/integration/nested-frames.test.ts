@@ -592,3 +592,23 @@ it('taps a button inside nested cross-site iframes at deviceScaleFactor 2 when o
   await session.screen.frameLocator('iframe').frameLocator('iframe').getByRole('button', 'Go').tap({ timeout: 10_000 });
   await expect.poll(() => session.screen.evaluate<string[]>('window.clicked')).toEqual(['Go']);
 });
+
+it('reports the whole box of an element the frame cuts or scrolls out of view, as for one below the page fold', async () => {
+  const frame = '<button style="position:absolute;left:10px;top:130px;width:100px;height:40px">Straddle</button><button style="position:absolute;left:10px;top:300px;width:100px;height:40px">Below</button>';
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(`<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:400px;height:150px" srcdoc="${attribute(`<body style="margin:0;height:600px">${frame}`)}"></iframe>`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('test server has no port');
+
+  await using prepared = prepare(web({ app: { url: `http://127.0.0.1:${address.port}` } }));
+  await using session = await launch(prepared);
+  await session.screen.navigate('/');
+  const inFrame = session.screen.frameLocator('iframe');
+  await inFrame.getByRole('button', 'Below').waitFor({ state: 'attached' });
+  expect(await inFrame.getByRole('button', 'Straddle').boundingBox()).toEqual({ x: 10, y: 130, width: 100, height: 40 });
+  expect(await inFrame.getByRole('button', 'Below').boundingBox()).toEqual({ x: 10, y: 300, width: 100, height: 40 });
+});
