@@ -296,7 +296,7 @@ describe('engine extension members', () => {
       gadget: {
         lost: step({ name: 'gadget.lost' }, async () => { throw new EngineError('INVALID_STATE', 'appstate requires an active session', { retryable: false }); }),
         slow: step({ name: 'gadget.slow' }, async () => { throw new EngineError('OPERATION_TIMEOUT', 'appstate timed out', { retryable: false }); }),
-        wait: step({ name: 'gadget.wait', label: (pattern: string) => JSON.stringify(pattern) }, async (_call, _pattern: string) => {
+        wait: step({ name: 'gadget.wait', label: (pattern: string) => pattern, errorLabel: (pattern: string) => JSON.stringify(pattern) }, async (_call, _pattern: string) => {
           throw new EngineError('OPERATION_TIMEOUT', 'wait timed out', { retryable: false });
         }),
         denied: step({ name: 'gadget.denied' }, async () => { throw new TestError('POLICY_DENIED', 'no'); }),
