@@ -48,6 +48,7 @@ interface Scoped {
   readonly within: string;
   readonly heading: string;
   readonly renumbered?: boolean;
+  readonly retagged?: boolean;
 }
 
 async function scrollTo(text: string, turning: Turning, withClock = false, textOf: RowText = numbered, withCounter = false, scoped?: Scoped): Promise<Paged> {
@@ -55,7 +56,7 @@ async function scrollTo(text: string, turning: Turning, withClock = false, textO
   let page = 0;
   const atSwipe: number[] = [];
   const gestures: { distance: number; durationMs: number }[] = [];
-  const list: ScriptedNode = { id: 'list', role: 'list', name: 'Ledger', rect: { x: 0, y: 20, width: 100, height: 120 }, children: rowsOf(0, PER_PAGE, textOf) };
+  const list: ScriptedNode = { id: 'list', role: 'list', name: 'Ledger', ...(scoped?.retagged === true ? { testId: 'ledger-0' } : {}), rect: { x: 0, y: 20, width: 100, height: 120 }, children: rowsOf(0, PER_PAGE, textOf) };
   const clock: ScriptedNode = { id: 'clock', role: 'status', name: 'Clock', text: clockText(0), rect: { x: 0, y: 0, width: 100, height: 20 } };
   const counter: ScriptedNode = { id: 'counter', role: 'status', name: 'Inbox', text: '0 unread', rect: { x: 0, y: 0, width: 100, height: 20 } };
   const heading: ScriptedNode = { id: 'heading', role: 'heading', name: scoped?.heading ?? '', text: scoped?.heading ?? '', rect: { x: 0, y: 0, width: 100, height: 20 } };
@@ -65,6 +66,11 @@ async function scrollTo(text: string, turning: Turning, withClock = false, textO
     if (scoped?.renumbered === true) {
       list.id = `list-${String(to)}`;
       list.name = list.children[0]?.text ?? '';
+    }
+    if (scoped?.retagged === true) {
+      list.id = `list-${String(to)}`;
+      list.testId = `ledger-${String(to)}`;
+      list.rect = { x: 0, y: 20 + to * 200, width: 100, height: 120 };
     }
   };
   const fake = createFakeEngine({
@@ -175,6 +181,13 @@ describe('scroll_to a text, reads per page', () => {
 
   it('keeps reading only that list when a device renumbers and renames it on every page', async () => {
     const result = await scrollTo('Row 7', 'now', false, numbered, false, { within: '#list', heading: 'Row 7', renumbered: true });
+    expect(result.error).toBeUndefined();
+    expect(result.found).toContain('Row 7');
+    expect(result.swipes).toBe(2);
+  });
+
+  it('keeps reading only that list when a device gives it a new id, test id, and place on every page', async () => {
+    const result = await scrollTo('Row 7', 'now', false, numbered, false, { within: '#list', heading: 'Row 7', retagged: true });
     expect(result.error).toBeUndefined();
     expect(result.found).toContain('Row 7');
     expect(result.swipes).toBe(2);

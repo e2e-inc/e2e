@@ -1,5 +1,6 @@
-import { MAIN_LIST_SHARE } from '../cache/relocate.ts';
+import { MAIN_LIST_SHARE, relocateDescriptor } from '../cache/relocate.ts';
 import { overlapShare, viewportShare, type Box } from '../internal/geometry.ts';
+import { describeTarget } from './actions.ts';
 import { ReplayTarget } from './replay.ts';
 import type { ExecutorTarget } from './executor.ts';
 import { nodeGone, type ObservationFeed, type Resolved } from './observation-feed.ts';
@@ -13,6 +14,10 @@ export function resolveScrollTarget(feed: ObservationFeed, target: ExecutorTarge
   if (node !== undefined) return { node, observation };
   const seen = feed.lastSeen(id);
   const box = seen?.node.rect;
+  const descriptor = seen === undefined ? undefined : describeTarget(seen.node);
+  const relocated = descriptor === undefined ? undefined : relocateDescriptor(descriptor, observation.nodes);
+  const listed = relocated?.kind === 'found' ? observation.nodes.get(relocated.id) : undefined;
+  if (listed !== undefined) return { node: listed, observation };
   if (seen === undefined || box === undefined) throw nodeGone(id, observation);
   const again = samePlace(observation, seen.node.role, box);
   if (again !== undefined) return { node: again, observation };
