@@ -4,7 +4,7 @@
 
 use super::socket::{connected, dial, ended, read_some, write_all};
 use crate::android::protocol::{self, Arguments, Operation, Reader, Refusal, Reply, Tree};
-use crate::android::tree::{fold_roles, hide_faded_drawings};
+use crate::android::tree::interpret;
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use std::os::unix::net::UnixStream;
@@ -79,6 +79,6 @@ impl Server {
         /// The server can stop at a depth, or after some children of a node.
         const NO_LIMIT: i32 = -1;
         let answer = self.request(Operation::Tree, &Arguments::default().int(NO_LIMIT).int(NO_LIMIT).flag(false), call)?;
-        Reader::new(&answer).tree().map(fold_roles).map(hide_faded_drawings)
+        Reader::new(&answer).tree().map(interpret)
     }
 }
