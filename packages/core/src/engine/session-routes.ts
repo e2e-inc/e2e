@@ -1,4 +1,4 @@
-import { navigationLabel } from '../internal/urls.ts';
+import { navigationLabel, redactUrlsInText } from '../internal/urls.ts';
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
 import { bound } from '../internal/text.ts';
@@ -296,6 +296,13 @@ export function networkUrlLabel(url: unknown): string {
     }
   }
   return withoutQuery;
+}
+
+const REDACTED_USERINFO = /:\/\/(?:<secret:[^<>]*>|[^\s"<>/?#])*@/g;
+const REDACTED_QUERY = /[?#](?:<secret:[^<>]*>|[^\s"<>])*/g;
+
+export function navigationLine(redacted: string): string {
+  return redactUrlsInText(redacted.replace(REDACTED_USERINFO, '://').replace(REDACTED_QUERY, ''));
 }
 
 export function normalizeNetworkEvent(event: Extract<EngineEvent, { type: 'network' }>): AppNetworkEvent | undefined {

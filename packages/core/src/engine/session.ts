@@ -9,7 +9,7 @@ import {
 } from '../internal/errors.ts';
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
-import { normalizeBaseUrl, redactUrlsInText, type NormalizedBaseUrl } from '../internal/urls.ts';
+import { normalizeBaseUrl, type NormalizedBaseUrl } from '../internal/urls.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
 import { screenPixels } from './screen-pixels.ts';
 import type {
@@ -30,7 +30,7 @@ import type {
 import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
-import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
+import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, navigationLine, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
 import { callAborted, engineCall, raceAbort } from './timing.ts';
 import {
   EngineError,
@@ -531,8 +531,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         return;
       }
       case 'navigation': {
-        if (typeof event.line === 'string') appLog.navigated(redacted({ ...event, line: redactUrlsInText(event.line) }).line);
-        hear(event);
+        const safe = redacted(event);
+        if (typeof safe.line === 'string') appLog.navigated(redacted({ ...safe, line: navigationLine(safe.line) }).line);
+        tellRedacted(safe);
         return;
       }
       case 'download':

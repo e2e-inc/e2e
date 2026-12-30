@@ -30,20 +30,26 @@ const MIN_ENDPOINT_PART_CHARS = 8;
 
 function withoutEndpoint(text: string, endpoint: string): string {
   const url = URL.parse(endpoint);
-  const parts = url === null ? [] : [...url.searchParams.values(), ...`${url.pathname}${url.search}${url.hash}`.split(/[/?#&=]/)];
+  if (url === null) return text.replaceAll(endpoint, '<endpoint>');
+  const parts = [...url.searchParams.values(), ...`${url.pathname}${url.search}${url.hash}`.split(/[/?#&=]/)];
   const hidden = parts.filter((part) => part.length >= MIN_ENDPOINT_PART_CHARS).toSorted((a, b) => b.length - a.length);
-  const origins = text.replaceAll(endpoint, url === null ? '<endpoint>' : `${url.protocol}//${url.host}`).replace(URL_IN_TEXT, (found) => {
+  return hidden.reduce((shown, part) => shown.replaceAll(part, '<redacted>'), text);
+}
+
+function withoutEndpoints(text: string, endpoints: readonly string[]): string {
+  const origins = text.replace(URL_IN_TEXT, (found) => {
     const parsed = URL.parse(found);
     return parsed === null ? '<url>' : `${parsed.protocol}//${parsed.host}`;
   });
-  return hidden.reduce((shown, part) => shown.replaceAll(part, '<redacted>'), origins);
+  return endpoints.reduce(withoutEndpoint, origins);
 }
 
-export function connectionFailure(target: CdpTarget, cause: unknown): unknown {
+function connectionFailure(target: CdpTarget, discovered: URL | undefined, cause: unknown): unknown {
   const authenticated = target.headers !== undefined || endpointCredentials(target.endpoint) !== undefined;
   if (!authenticated && isClassified(cause)) return cause;
+  const endpoints = [target.endpoint, ...(discovered === undefined ? [] : [discovered.href])];
   const error = new Error(
-    authenticated ? 'CDP connection failed; check the endpoint, handshake headers, and connection timeout' : withoutEndpoint(causeMessage(cause), target.endpoint),
+    authenticated ? 'CDP connection failed; check the endpoint, handshake headers, and connection timeout' : withoutEndpoints(causeMessage(cause), endpoints),
   );
   if (cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError')) error.name = cause.name;
   return error;
@@ -148,16 +154,24 @@ function unwrapFetchFailure(cause: unknown): unknown {
   return cause;
 }
 
-export async function openCdpSocket(target: CdpTarget, options: ConnectOptions): Promise<{ connection: Connection; close(): void }> {
+export interface CdpSocket {
+  readonly connection: Connection;
+  readonly failure: (cause: unknown) => unknown;
+  close(): void;
+}
+
+export async function openCdpSocket(target: CdpTarget, options: ConnectOptions): Promise<CdpSocket> {
   const timeout = AbortSignal.timeout(options.timeoutMs);
   const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
+  let discovered: URL | undefined;
+  const failure = (cause: unknown): unknown => connectionFailure(target, discovered, cause);
   try {
     signal.throwIfAborted();
     const resolved = credentialsAsHeader(target);
-    const url = await debuggerUrl(resolved, signal);
-    const connection = await handshake(url, resolved.headers, signal);
-    return { connection, close: () => connection.close() };
+    discovered = await debuggerUrl(resolved, signal);
+    const connection = await handshake(discovered, resolved.headers, signal);
+    return { connection, failure, close: () => connection.close() };
   } catch (cause) {
-    throw connectionFailure(target, unwrapFetchFailure(cause));
+    throw failure(unwrapFetchFailure(cause));
   }
 }
