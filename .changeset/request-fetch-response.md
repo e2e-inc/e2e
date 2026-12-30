@@ -1,6 +1,5 @@
 ---
 'e2e': minor
-'@e2e-dev/core': minor
 ---
 
 **Breaking:** Return a standard Fetch `Response` from `request`, as soon as the headers arrive.

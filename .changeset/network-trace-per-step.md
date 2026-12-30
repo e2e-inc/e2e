@@ -1,6 +1,5 @@
 ---
 'e2e': minor
-'@e2e-dev/core': minor
 ---
 
 **Breaking:** Record network requests per step in `report.json` and `trace.md`, as a new step event with `kind: 'network'`.
