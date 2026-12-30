@@ -77,17 +77,20 @@ export function resolveExpression(
   }
 }
 
-export function readsKeyboard(expression: LocatorExpression, platform: MobilePlatform): boolean {
-  let read = false;
-  try {
-    resolveExpression(expression, [], platform, () => {
-      read = true;
-      return 0;
-    });
-  } catch {
-    return read;
+export function readsKeyboard(expression: LocatorExpression | undefined): boolean {
+  switch (expression?.kind) {
+    case undefined:
+      return false;
+    case 'union':
+      return readsKeyboard(expression.left) || readsKeyboard(expression.right);
+    case 'query':
+      return readsKeyboard(expression.scope);
+    case 'filter':
+    case 'index':
+      return readsKeyboard(expression.source);
+    case 'custom':
+      return expression.type === 'aboveKeyboard' || readsKeyboard(expression.scope) || readsKeyboard(expression.source);
   }
-  return read;
 }
 
 const ANDROID_RESOURCE_ID = /^([A-Za-z][\w.]*):id\/(.+)$/;

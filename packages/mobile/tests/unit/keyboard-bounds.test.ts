@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError, formatPinnedRef } from 'agent-device';
 import { launch } from '@e2e-dev/core';
+import type { LocatorExpression } from '@e2e-dev/core/engine';
 import { expect as check } from 'e2e';
 import { ORIGIN_WARNING } from '../../src/errors.ts';
 import { autoAdvanceTimers, sleep } from '../helpers/engine.ts';
 import { ANDROID_APP_PACKAGE, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
-import { harness, keyboardOn, openHandle } from '../helpers/harness.ts';
+import { harness, keyboardOn, openHandle, operation } from '../helpers/harness.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -769,6 +770,16 @@ describe('screen.aboveKeyboard', () => {
     const invalid = expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('screen.aboveKeyboard') });
     expect(() => Reflect.apply(first.screen.aboveKeyboard, first.screen, [])).toThrowError(invalid);
     expect(() => first.screen.aboveKeyboard(other.screen.getByText('About'))).toThrowError(invalid);
+  });
+
+  it('reads again before it judges an invalid target selector while the screen is unreadable', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    const invalid: LocatorExpression = { kind: 'custom', type: 'aboveKeyboard', value: null, scope: { kind: 'custom', type: 'selector', value: '@e3' } };
+    h.fake.respond('capture.snapshot', () => {
+      throw new AppError('COMMAND_FAILED', 'content-poor window', { androidSnapshotHelperFailureReason: 'content-poor-app-window' });
+    });
+    await expect(h.handle.locate!(invalid, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
   });
 
   it('keeps the target selector valid and scoped even while the keyboard is hidden', async () => {

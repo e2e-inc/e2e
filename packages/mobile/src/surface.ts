@@ -1777,7 +1777,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const startedAt = Date.now();
     const raw = await this.locateSnapshot(operation, budget);
     if (raw === undefined) {
-      if (readsKeyboard(expression, this.options.platform)) {
+      if (readsKeyboard(expression)) {
         throw new EngineError('NODE_STALE', 'cannot tell whether the soft keyboard is shown until the screen can be read', { retryable: true });
       }
       return [];

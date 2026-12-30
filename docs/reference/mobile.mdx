@@ -379,8 +379,8 @@ not turn off the 2-second checks after Android launch or gestures below.
   percentage (it reads the viewport), `tap({ position })`, `click({ position })`,
   and a replayed `tap_at` or `swipe_at`. Point actions wait out `transition`
   unless a screen read started after the last action.
-  `screen.keyboard.isShown()` doesn't count as a read, and point actions don't
-  compare layouts.
+  `screen.keyboard.isShown()` and `screen.keyboard.bounds()` don't count as
+  reads, and point actions don't compare layouts.
 - The wait counts against the action's timeout. A timeout too short for the
   rest of the budget, or for a swipe's `duration` after it, fails with
   `ACTION_FAILED` and sends nothing.
