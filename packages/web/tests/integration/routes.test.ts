@@ -31,6 +31,7 @@ function startCountingServer(hits: Map<string, number>): Promise<{ server: Serve
       response.writeHead(200, {
         'set-cookie': Buffer.from('name=José').toString('latin1'),
         'x-received': request.headers.cookie ?? '',
+        'x-disposition-bytes': Buffer.from(request.headers['content-disposition'] ?? '', 'latin1').toString('hex'),
         'x-latin1': 'caf\u00e9',
       });
       response.end();
@@ -210,19 +211,26 @@ describe('browser route and waitForResponse decisions', () => {
     const fetch = globalThis.fetch;
     const spy = transport === 'a patched' ? vi.spyOn(globalThis, 'fetch').mockImplementation((...args) => fetch(...args)) : undefined;
     try {
+      const cookies = async () => (await browser.cookies()).map(({ name, value }) => `${name}=${value}`).toSorted();
+      const disposition = Buffer.from('attachment; filename="東京.txt"');
       let headers: Readonly<Record<string, string>> = {};
+      let stored: string[] = [];
       await browser.route('**/unicode', async (route) => {
         ({ headers } = await route.fetch());
+        stored = await cookies();
         await route.fulfill({ headers, body: '' });
       });
       await page.evaluate(() => { document.cookie = 'city=東京'; });
-      const received = await page.evaluate(async (url) => {
-        const reply = await window.fetch(url);
+      const received = await page.evaluate(async ([url, value]) => {
+        const reply = await window.fetch(url!, { method: 'POST', headers: { 'Content-Disposition': value! }, body: 'file' });
         return [...reply.headers.get('x-received')!].map((byte) => byte.charCodeAt(0));
-      }, `${origin}/unicode`);
-      expect(headers).toMatchObject({ 'x-received': 'city=東京', 'x-latin1': 'café', 'set-cookie': 'name=José' });
+      }, [`${origin}/unicode`, disposition.toString('latin1')] as const);
+      expect(headers).toMatchObject({
+        'x-received': 'city=東京', 'x-disposition-bytes': disposition.toString('hex'), 'x-latin1': 'café', 'set-cookie': 'name=José',
+      });
+      expect(stored).toEqual(['city=東京', 'name=José']);
       expect(received).toEqual([...Buffer.from('city=東京')]);
-      expect((await browser.cookies()).map(({ name, value }) => `${name}=${value}`).toSorted()).toEqual(['city=東京', 'name=José']);
+      expect(await cookies()).toEqual(stored);
     } finally {
       spy?.mockRestore();
     }

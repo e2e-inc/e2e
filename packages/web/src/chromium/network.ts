@@ -211,10 +211,9 @@ function rawHttpRequest(
     const parsed = new URL(url);
     const transport = parsed.protocol === 'https:' ? https : http;
     const bodyBuf = typeof payload === 'string' ? Buffer.from(payload) : payload;
-    const outHeaders = toWireHeaders(headers);
-    if (bodyBuf !== undefined && outHeaders['content-length'] === undefined && outHeaders['transfer-encoding'] === undefined) {
-      outHeaders['content-length'] = String(bodyBuf.byteLength);
-    }
+    const { 'content-length': givenLength, ...outHeaders } = toWireHeaders(headers);
+    if (givenLength !== undefined) outHeaders['content-length'] = givenLength;
+    else if (bodyBuf !== undefined && outHeaders['transfer-encoding'] === undefined) outHeaders['content-length'] = String(bodyBuf.byteLength);
     const req = transport.request(parsed, { method, headers: outHeaders, signal }, (res) => {
       const chunks: Buffer[] = [];
       let completed = false;
@@ -260,8 +259,8 @@ function rawHttpRequest(
       });
     });
     req.on('error', (err) => reject(err));
-    if (bodyBuf !== undefined) req.end(bodyBuf);
-    else req.end();
+    if (bodyBuf !== undefined) req.write(bodyBuf);
+    req.end();
   });
 }
 
