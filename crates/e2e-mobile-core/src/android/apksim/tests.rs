@@ -291,6 +291,30 @@ fn a_session_ends_its_own_app_and_none_that_took_its_place() {
 }
 
 #[test]
+fn an_app_that_crashed_is_told_with_its_reason_though_its_engine_ends_a_moment_later() {
+    // The app is gone: nothing answers but the engine, which hangs up.
+    let engine = FakeEngine::new(|command, stream| {
+        if command == "ping" {
+            let _ = stream.write_all(b"ERR no\n");
+        }
+    });
+    let mut session = engine.session();
+    let (own, pid) = started(&engine.home.0.join("cli"));
+    session.engine = Some(own);
+    let unexplained = session.snapshot(&WHOLE, &call(5000)).unwrap_err();
+    assert!(unexplained.code == DriverErrorCode::AppNotOpen && !unexplained.message.contains("crashed"), "{unexplained:?}");
+
+    std::fs::write(engine.home.create("demo").crash_report(), "reason: fatal signal 11 (SIGSEGV)\n----- log -----\n").unwrap();
+    let ending = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        kill(pid);
+    });
+    let failure = session.snapshot(&WHOLE, &call(5000)).unwrap_err();
+    ending.join().unwrap();
+    assert!(failure.code == DriverErrorCode::AppNotOpen && failure.message.ends_with("; it crashed: fatal signal 11 (SIGSEGV)"), "{failure:?}");
+}
+
+#[test]
 fn a_call_that_is_over_ends_no_app() {
     let engine = FakeEngine::replying(|_| ok("ok\n"));
     let mut session = engine.session();

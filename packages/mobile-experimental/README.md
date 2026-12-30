@@ -224,8 +224,9 @@ What to expect:
   that starts with a helper.
 - An activity that extends `AppCompatActivity`, as a React Native one does,
   crashes as it starts now and then: up to one start in fifteen on a busy
-  machine. Open the app again, or use an Android emulator. An activity that
-  extends `ComponentActivity` starts every time.
+  machine. The error names the signal and the crash report. Open the app again,
+  or use an Android emulator. An activity that extends `ComponentActivity`
+  starts every time.
 - `fill()` sets the text inside the app. It takes `sensitive` text and fills
   password fields, and neither is written to a log.
 - Typed text (`type()`, `pressSequentially()`) goes through apksim, which writes

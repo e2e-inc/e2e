@@ -22,6 +22,9 @@ const DISPLAY: Display = Display { width: 1080, height: 2400, density_dpi: 420, 
 
 const POLL: Duration = Duration::from_millis(8);
 
+/// How long an engine may take to end once its app is gone. It writes the crash report in that time.
+const ENDS: Duration = Duration::from_secs(1);
+
 /// How long an app may take to follow a turn of the display, which starts its activity anew.
 const TURNS: Duration = Duration::from_secs(1);
 const TURNED: Duration = Duration::from_secs(5);
@@ -81,6 +84,17 @@ impl ApksimSession {
             session.look(call)?;
         }
         Ok(session)
+    }
+
+    /// Whether the app this session started is gone and left a crash report. The server and the socket lose a crashed app at
+    /// once, and its engine writes the report after that, so this waits a moment for the engine to end.
+    pub(super) fn has_crashed(&self) -> bool {
+        let Some(engine) = &self.engine else { return false };
+        let asked = Instant::now();
+        while !engine.has_ended() && asked.elapsed() < ENDS {
+            std::thread::sleep(POLL);
+        }
+        engine.has_ended() && self.instance.last_report() != self.last_report
     }
 
     pub fn measures(&self) -> (CoordinateUnit, f64) {
@@ -272,15 +286,13 @@ impl Screen for ApksimSession {
         &mut self.changed_at
     }
 
-    /// Says where to read on when the app is gone because it crashed.
+    /// Says why the app is gone when it crashed, and where to read on.
     fn explained(&self, failure: DriverFailure) -> DriverFailure {
-        let crashed = failure.code == DriverErrorCode::AppNotOpen
-            && self.engine.as_ref().is_some_and(Engine::has_ended)
-            && self.instance.last_report() != self.last_report;
-        if !crashed {
+        if failure.code != DriverErrorCode::AppNotOpen || !self.has_crashed() {
             return failure;
         }
-        let message = format!("{}; it crashed", failure.message);
+        let reason = self.instance.crash_reason().map(|reason| format!(": {reason}")).unwrap_or_default();
+        let message = format!("{}; it crashed{reason}", failure.message);
         DriverFailure { message, ..failure }.with_hint(format!("the report is {}, and can have what was typed in it", self.instance.crash_report().display()))
     }
 }
