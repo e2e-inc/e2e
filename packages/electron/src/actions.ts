@@ -628,10 +628,12 @@ async function touchDragTo(step: Step, target: number): Promise<void> {
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   if (step.context.touchscreen) return touchSwipeNode(step, action);
-  const point = await actionablePoint(step, false);
+  const centre = await actionablePoint(step, false);
   const box = await contentBox(step);
   if (box === undefined) throw notActionable('the element has no box on screen to swipe');
-  await swipe(step.budget, step.window, point, action.direction === 'up' || action.direction === 'down' ? box.height : box.width, action);
+  const vertical = action.direction === 'up' || action.direction === 'down';
+  const aimed = await step.devtools.callOn(step.window.page, step.backendNodeId, 'swipeBox', vertical);
+  await swipe(step.budget, step.window, aimed.ok ? whole(aimed.point) : centre, vertical ? box.height : box.width, action);
 }
 
 async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
