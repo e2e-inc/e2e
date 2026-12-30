@@ -83,7 +83,8 @@ signed-in element before you save.
   `screen.navigate()` on web or `app.open()` on mobile.
 - On web, sessions capture cookies, `localStorage`, and `IndexedDB`. On local
   simulators and emulators, they capture persisted app data (use dedicated iOS
-  simulators since the snapshot includes the simulator keychain; see
+  simulators since the snapshot includes the simulator keychain and, on iOS
+  26, every app's WebView cookies; see
   [mobile session storage](/reference/mobile#session-storage)).
 - Sessions last one run, are encrypted on disk with an in-memory key, and are
   deleted at cleanup ([Sessions](/reference/security#sessions)). Engines

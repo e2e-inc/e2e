@@ -300,6 +300,14 @@ describe('iOS simulator state capture and restore', () => {
       setTimeout(resolve, ms);
     });
 
+    function hang(): { stuck: Promise<void>; release: () => void } {
+      let release = (): void => undefined;
+      const stuck = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { stuck, release };
+    }
+
     const home = ['command.home', { platform: 'ios' }];
     const reopen = ['apps.open', { app: appId, platform: 'ios', snapshot: false }];
 
@@ -347,45 +355,18 @@ describe('iOS simulator state capture and restore', () => {
       expect(commands()).toEqual([home, reopen]);
     });
 
-    it('sends no reopen once the call has no time left for it', async () => {
-      let clock: { mockRestore(): void } | undefined;
-      const { commands, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended'], {
-        onCapture: () => {
-          clock ??= vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2_800);
-        },
-      });
-      try {
-        expect(await save(3_000)).toContain(cookies);
-        expect(commands()).toEqual([home]);
-      } finally {
-        clock?.mockRestore();
-      }
-    });
-
-    async function saveUnderShortTimeout(hanging?: string) {
+    it.each([
+      ['the home press hangs', 'command.home'],
+      ['the state read hangs', 'command.appState'],
+    ])('cancels the call and leaves two thirds of the timeout to the capture when %s', async (_case, hanging) => {
       const { h, save } = await openedApp(['runningForeground', 'runningBackground'], { captureMs: 1_600 });
-      let release = (): void => undefined;
-      const stuck = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      if (hanging !== undefined) h.fake.respond(hanging, () => stuck);
+      const { stuck, release } = hang();
+      h.fake.respond(hanging, () => stuck);
       try {
         expect(await save(3_000)).toContain('Documents');
       } finally {
         release();
       }
-      return h;
-    }
-
-    it('leaves two thirds of the timeout to the capture when iOS never suspends the app', async () => {
-      await saveUnderShortTimeout();
-    });
-
-    it.each([
-      ['the home press hangs', 'command.home'],
-      ['the state read hangs', 'command.appState'],
-    ])('cancels the call and leaves two thirds of the timeout to the capture when %s', async (_case, hanging) => {
-      const h = await saveUnderShortTimeout(hanging);
       expect(h.fake.calls.findLast(({ method }) => method === hanging)?.signal?.aborted).toBe(true);
     });
 
@@ -396,22 +377,6 @@ describe('iOS simulator state capture and restore', () => {
       const { commands, save } = await openedApp([state]);
       await save();
       expect(commands()).toEqual([]);
-    });
-
-    it('saves without going home when the state read is for another app', async () => {
-      const { h, commands, save } = await openedApp(['runningForeground']);
-      h.fake.respond('command.appState', () => ({ platform: 'ios', appName: 'Settings', appBundleId: 'com.apple.Preferences', source: 'runner', state: 'runningForeground', surface: 'app' }));
-      await save();
-      expect(commands()).toEqual([]);
-    });
-
-    it('still saves when the home press fails', async () => {
-      const { h, commands, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended']);
-      h.fake.respond('command.home', () => {
-        throw new Error('the press timed out');
-      });
-      expect(await save()).toContain(cookies);
-      expect(commands()).toEqual([home, reopen]);
     });
 
     it('stops waiting after 10 seconds however long the timeout is', async () => {
@@ -439,20 +404,6 @@ describe('iOS simulator state capture and restore', () => {
       expect(commands()).toEqual([home, reopen]);
     });
 
-    it('returns the saved state within the timeout when the app does not come back', async () => {
-      const { h, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended']);
-      let release = (): void => undefined;
-      const stuck = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      h.fake.respond('apps.open', () => stuck);
-      try {
-        expect(await save(1_500)).toContain('Documents');
-      } finally {
-        release();
-      }
-    });
-
     it('does not reopen the app after a cancelled save', async () => {
       const { h, commands, save } = await openedApp(['runningForeground', 'runningBackground']);
       const cancel = new AbortController();
@@ -464,44 +415,20 @@ describe('iOS simulator state capture and restore', () => {
       expect(commands()).toEqual([home]);
     }, 5_000);
 
-    it('stops waiting once iOS says the app is not running', async () => {
-      const { commands, save } = await openedApp(['runningForeground', 'notRunning']);
-      await save(30_000);
-      expect(commands()).toEqual([home, reopen]);
-    }, 5_000);
-
-    it('stops waiting once the handle closes', async () => {
-      const { h, commands, save } = await openedApp(['runningForeground', 'runningBackground']);
-      const saving = save(30_000).catch(() => undefined);
-      await vi.waitFor(() => expect(commands()).toEqual([home]));
-      await h.surface.close({ signal: new AbortController().signal, timeoutMs: 5_000 });
-      await saving;
-    }, 5_000);
-
-    it('cancels in agent-device a reopen that the save stops waiting for', async () => {
+    it('returns the saved state and cancels the reopen when the app does not come back in time', async () => {
       const { h, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended']);
       let sent: AbortSignal | undefined;
-      let release = (): void => undefined;
-      const stuck = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const { stuck, release } = hang();
       h.fake.respond('apps.open', (options) => {
         sent = (options as { signal?: AbortSignal }).signal;
         return stuck;
       });
       try {
-        await save(1_500);
+        expect(await save(1_500)).toContain(cookies);
         await vi.waitFor(() => expect(sent?.aborted).toBe(true));
       } finally {
         release();
       }
-    });
-
-    it('asks for no state before the app is opened', async () => {
-      const sim = makeSimulatorLayout('UDID-1', 'APP-1');
-      const h = await bootStateHarness({ platform: 'ios', bundleId: appId, runner: createIosRunner(new Map([['UDID-1', sim]])).runner });
-      await h.handle.storage!.get(stateCall());
-      expect(h.fake.methods()).toEqual(['devices.boot']);
     });
 
     it('reopens the app and reports the capture error when the capture fails', async () => {

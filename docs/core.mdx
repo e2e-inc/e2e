@@ -156,7 +156,7 @@ await using next = await launch(web({ app: { url: 'https://shop.example.com' } }
 The storage blob holds credentials in the clear. Keep it out of logs and
 version control, and encrypt it before writing it to disk. On iOS, use a
 dedicated simulator because the snapshot includes the simulator's entire
-keychain.
+keychain and, on iOS 26, every app's WebView cookies.
 </Warning>
 
 See [`storage`](/reference/core#storage) for mobile behavior and
