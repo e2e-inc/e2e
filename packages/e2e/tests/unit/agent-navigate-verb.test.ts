@@ -109,10 +109,9 @@ describe('agent navigate tool', () => {
   });
 
   it('refuses scheme-relative and slashless credentials too, whatever base the app has', async () => {
-    const appUrl = 'https://127.0.0.1:9/app/';
     for (const navigateUrl of [' //user:hunter22@shop.example.com/a ', 'http:user:hunter22@shop.example.com/a']) {
       for (const options of [
-        { baseUrl: appUrl, resolve: browserResolver(appUrl) },
+        ...['https://127.0.0.1:9/app/', 'http://127.0.0.1:9/app/'].map((appUrl) => ({ baseUrl: appUrl, resolve: browserResolver(appUrl) })),
         { resolve: browserResolver(undefined) },
         { pinned: true },
       ]) {
