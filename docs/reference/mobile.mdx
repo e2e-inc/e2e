@@ -610,8 +610,10 @@ because cleanup would wipe data on a device you already have open.
   `code_cache`, and `lib`. Save last or call `app.open()` again. Restore and
   cleanup replace all top-level entries except `lib` without `pm clear`.
   Permissions and Keystore keys remain on the device. Use `workers: 1` for
-  Keystore encryption. External storage, `/data/user_de/0/<package>`, and
-  `AccountManager` accounts are neither captured nor cleared.
+  Keystore encryption (`expo-secure-store`, `EncryptedSharedPreferences`,
+  `react-native-keychain`), which only decrypts on the same emulator. External
+  storage, `/data/user_de/0/<package>`, and `AccountManager` accounts are
+  neither captured nor cleared.
 
 </Fold>
 

@@ -40,27 +40,21 @@ devices, and your app build. See [`e2e doctor`](/reference/cli#e2e-doctor).
 
 ## Point at your app
 
-Configure `mobile()` with your app's bundle id (iOS) or package name (Android),
-and optionally `appPath` for an `.app` bundle or `.apk` build:
+Update the mobile target in `e2e.config.ts` with your app's bundle id (iOS) or
+package name (Android), and optionally `appPath` for an `.app` bundle or `.apk`
+build:
 
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-
-export default {
-  targets: [
-    {
-      name: 'ios',
-      engine: mobile({
-        platform: 'ios',
-        app: {
-          bundleId: 'com.example.app',
-          appPath: './build/MyApp.app', // .app on iOS, .apk on Android
-        },
-      }),
+```ts
+{
+  name: 'ios',
+  engine: mobile({
+    platform: 'ios',
+    app: {
+      bundleId: 'com.example.app',
+      appPath: './build/MyApp.app', // .app on iOS, .apk on Android
     },
-  ],
-} satisfies E2EConfig;
+  }),
+}
 ```
 
 - Set `app.bundleId`, `app.appPath`, or both.
@@ -141,8 +135,9 @@ swipes on native controls; devices don't support `selectOption`,
 `context` changes device settings without a model call, and `app` and `screen`
 handle builds and deep links.
 
-**Reset app state** before launching (use `context.clearKeychain()` too on iOS
-simulators if your app stores tokens in the keychain):
+**Reset app state** before launching (on dedicated iOS simulators, you can also
+call `context.clearKeychain()`, which resets the simulator's entire keychain
+across all apps):
 
 ```ts
 await context.storage.clear();
