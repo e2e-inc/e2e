@@ -647,9 +647,10 @@ export class CdpNetworkManager {
         if (initiator.type === 'preflight' || /^data:/i.test(request.url)) return;
         const previous = state.requests.get(requestId);
         if (previous && redirectResponse) {
+          const listeners = [...this.responses];
           this.order.run(() => {
             announce(previous);
-            if (!state.serviceWorker) this.response(session, requestId, previous, redirectResponse);
+            if (!state.serviceWorker) this.response(session, requestId, previous, redirectResponse, listeners);
             previous.finish?.('Response body is unavailable for redirect responses');
           });
         }
@@ -670,9 +671,10 @@ export class CdpNetworkManager {
       session.on('Network.responseReceived', ({ requestId, response }) => {
         const sent = ownerOf(requestId).requests.get(requestId);
         if (sent) {
+          const listeners = [...this.responses];
           this.order.run(() => {
             announce(sent);
-            if (!state.serviceWorker) this.response(session, requestId, sent, response);
+            if (!state.serviceWorker) this.response(session, requestId, sent, response, listeners);
             if (this.sessions.get(session) !== state) sent.finish?.('session detached');
           });
         }
@@ -791,8 +793,8 @@ export class CdpNetworkManager {
     return waitFor('waitForResponse', this.responses, pattern, options, call, () => this.settings.resolveUrl(''), this.settings.onDisconnect);
   }
 
-  private response(session: Session, requestId: string, sent: InFlight, response: Protocol.Network.Response): void {
-    if (!this.responses.size) return;
+  private response(session: Session, requestId: string, sent: InFlight, response: Protocol.Network.Response, listeners: readonly Listener<PageResponse>[]): void {
+    if (!listeners.some((listener) => this.responses.has(listener))) return;
     const { continued, fulfilled } = sent.interception ?? {};
     const request = continued ? { ...sent.request, ...continued } : sent.request;
     if (continued?.url) response = { ...response, url: continued.url };
@@ -811,7 +813,8 @@ export class CdpNetworkManager {
     };
     let pending: Promise<Buffer> | undefined;
     const read = () => pending ??= bytes();
-    for (const listener of this.responses) {
+    for (const listener of listeners) {
+      if (!this.responses.has(listener)) continue;
       listener(request, (signal) => responseCandidate(request, response, read, signal, this.readBody));
     }
   }
