@@ -134,6 +134,11 @@ fn a_field_shows_its_value_unless_it_is_a_hint_or_a_secret() {
     });
     assert_eq!(values, [(Some("a@b.c".into()), false), (None, false), (None, true)]);
 
+    // The text of a field is its value and no name, so a description that reads the same is not dropped as a repeat of it.
+    let described = Node { description: Some("Name field".into()), ..field(0, "Name field") };
+    let named = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![described])]), false).nodes.remove(0);
+    assert_eq!((named.content_description.as_deref(), named.placeholder.as_deref()), (Some("Name field"), Some("Email")));
+
     // Android calls a field that is disabled or read-only not editable.
     let locked = |class: &str| Node { class: Some(class.into()), text: Some("Locked".into()), ..node(0, 0, [0, 0, 100, 100]) };
     let locked = ["android.widget.EditText", "android.widget.AutoCompleteTextView", "android.widget.TextView"].map(locked);

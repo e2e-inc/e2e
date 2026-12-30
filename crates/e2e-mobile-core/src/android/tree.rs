@@ -355,15 +355,18 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
     let hint_showing = node.has(bits::HINT_SHOWING);
     let (description, state) = spoken(node);
     let label = node.text.clone().or_else(|| description.clone());
+    let is_field = editable || node.class.as_deref().is_some_and(is_field);
     let value = match () {
         () if secure => None,
-        () if editable || node.class.as_deref().is_some_and(is_field) => node.text.clone().filter(|_| !hint_showing),
+        () if is_field => node.text.clone().filter(|_| !hint_showing),
         () => state,
     };
+    // The text of a field is its value and no name, so a description that reads the same still names it, and its hint does not.
+    let is_repeat = |description: &String| label.as_ref() == Some(description) && !(is_field && node.text.is_some());
     let checked = if node.has(bits::MIXED) { Checked::Mixed(Mixed::Mixed) } else { Checked::State(node.has(bits::CHECKED)) };
     RawNode {
         role_description: node.role_description.clone(),
-        content_description: description.filter(|description| label.as_ref() != Some(description)),
+        content_description: description.filter(|description| !is_repeat(description)),
         label,
         value,
         identifier: node.resource_id.clone(),
