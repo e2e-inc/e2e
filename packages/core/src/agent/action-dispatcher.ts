@@ -661,11 +661,9 @@ export class ActionDispatcher {
       throw new TestError('INVALID_ARGUMENT', 'navigate requires a URL');
     }
     const trimmed = url.trim();
-    if (URL.canParse(trimmed, CREDENTIAL_PROBE_BASE)) {
-      const parsed = new URL(trimmed, CREDENTIAL_PROBE_BASE);
-      if (parsed.username !== '' || parsed.password !== '') {
-        throw new ConfigurationError('POLICY_DENIED', 'navigate refuses a URL with credentials');
-      }
+    const parsed = URL.parse(trimmed) ?? URL.parse(trimmed, CREDENTIAL_PROBE_BASE);
+    if (parsed !== null && (parsed.username !== '' || parsed.password !== '')) {
+      throw new ConfigurationError('POLICY_DENIED', 'navigate refuses a URL with credentials');
     }
     await this.runAction('navigate', async () => {
       await this.session.app.navigate(trimmed, this.accounting.operation());

@@ -108,17 +108,19 @@ describe('agent navigate tool', () => {
     expect(web.toolResult).toContain('POLICY_DENIED');
   });
 
-  it('refuses scheme-relative credentials too, whatever base the app has', async () => {
-    const appUrl = 'http://127.0.0.1:9/app/';
-    for (const options of [
-      { baseUrl: appUrl, resolve: browserResolver(appUrl) },
-      { resolve: browserResolver(undefined) },
-      { pinned: true },
-    ]) {
-      const denied = await runNavigate({ ...options, navigateUrl: ' //user:hunter22@shop.example.com/a ' });
-      expect(denied.navigated).toEqual([]);
-      expect(denied.toolResult).toContain('POLICY_DENIED');
-      expect(JSON.stringify(denied.action ?? {})).not.toContain('hunter22');
+  it('refuses scheme-relative and slashless credentials too, whatever base the app has', async () => {
+    const appUrl = 'https://127.0.0.1:9/app/';
+    for (const navigateUrl of [' //user:hunter22@shop.example.com/a ', 'http:user:hunter22@shop.example.com/a']) {
+      for (const options of [
+        { baseUrl: appUrl, resolve: browserResolver(appUrl) },
+        { resolve: browserResolver(undefined) },
+        { pinned: true },
+      ]) {
+        const denied = await runNavigate({ ...options, navigateUrl });
+        expect(denied.navigated, navigateUrl).toEqual([]);
+        expect(denied.toolResult, navigateUrl).toContain('POLICY_DENIED');
+        expect(JSON.stringify(denied.action ?? {}), navigateUrl).not.toContain('hunter22');
+      }
     }
   });
 });
