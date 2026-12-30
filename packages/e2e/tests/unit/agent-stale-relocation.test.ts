@@ -371,7 +371,7 @@ describe('agent action on a stale node', () => {
 });
 
 describe('agent action on an id only an earlier look listed', () => {
-  async function tapEarlierId(looks: readonly (readonly SemanticNode[])[], id: string) {
+  async function tapEarlierId(looks: readonly (readonly SemanticNode[])[], id: string, verb: 'tap' | 'scroll' = 'tap') {
     const performedIds: string[] = [];
     let observed = 0;
     const engine = defineEngine({
@@ -392,7 +392,7 @@ describe('agent action on an id only an earlier look listed', () => {
       name: 'test',
       async runStep(context) {
         for (observed = 0; observed < looks.length; observed += 1) await context.observe();
-        await context.actions.tap({ id }).catch((cause: unknown) => {
+        await (verb === 'tap' ? context.actions.tap({ id }) : context.actions.scroll('down', { id })).catch((cause: unknown) => {
           failure = cause;
         });
         return { status: 'passed', summary: 'tapped' };
@@ -426,6 +426,11 @@ describe('agent action on an id only an earlier look listed', () => {
     const keyedRow = (gen: number, key: string) => listRow(gen, key, 'Invoice', { name: 'Delete', testId: `delete-${key}` });
     const keyedBack = await tapEarlierId([[keyedRow(1, 'A')], [keyedRow(2, 'B'), keyedRow(2, 'C')], [keyedRow(3, 'A')]], 'btn-A-1');
     expect(keyedBack).toEqual({ failure: undefined, performedIds: ['btn-A-3'] });
+
+    const pane = (id: string): SemanticNode => ({ ref: { id, revision: '' }, role: 'list', name: 'Feed' });
+    const scrolled = await tapEarlierId([[pane('feed-1'), pane('feed-2')], [pane('feed-2')]], 'feed-1', 'scroll');
+    expect(scrolled.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(scrolled.performedIds).toEqual([]);
 
     const button = (id: string, name: string): SemanticNode => ({ ref: { id, revision: '' }, role: 'button', name });
     const relabelled = await tapEarlierId([[button('save', 'Save'), button('edit', 'Edit')], [button('edit', 'Save')]], 'save');

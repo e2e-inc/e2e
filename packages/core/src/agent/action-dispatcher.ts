@@ -649,7 +649,7 @@ export class ActionDispatcher {
 
   private scrollTargetOrLost(list: ExecutorTarget): Resolved | undefined {
     try {
-      return resolveScrollTarget(this.feed, list);
+      return resolveScrollTarget(this.feed, list, true);
     } catch (cause) {
       if (cause instanceof AgentError && cause.code === 'LOCATOR_NOT_FOUND') return undefined;
       throw cause;

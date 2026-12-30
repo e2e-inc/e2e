@@ -8,13 +8,13 @@ import type { RedactedNode, SemanticAgentObservation } from './observation.ts';
 
 const SAME_PLACE_OVERLAP = 0.5;
 
-export function resolveScrollTarget(feed: ObservationFeed, target: ExecutorTarget): Resolved | undefined {
+export function resolveScrollTarget(feed: ObservationFeed, target: ExecutorTarget, paging = false): Resolved | undefined {
   if (target instanceof ReplayTarget) return feed.resolve(target);
   const { id, node, observation } = feed.lookup(target);
   if (node !== undefined) return { node, observation };
   const seen = feed.lastSeen(id);
   const box = seen?.node.rect;
-  const descriptor = seen === undefined ? undefined : describeTarget(seen.node);
+  const descriptor = seen === undefined || !paging ? undefined : describeTarget(seen.node);
   const relocated = descriptor === undefined ? undefined : relocateDescriptor(descriptor, observation.nodes);
   const listed = relocated?.kind === 'found' ? observation.nodes.get(relocated.id) : undefined;
   if (listed !== undefined) return { node: listed, observation };
