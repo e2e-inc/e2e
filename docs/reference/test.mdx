@@ -621,7 +621,7 @@ test('lists invoices', async ({ screen }) => {});
 
 | Throws | When |
 | --- | --- |
-| `COLLECTION_ERROR` | `parallel` is already set for the scope, by the `describe` option or an earlier call. |
+| `COLLECTION_ERROR` | The call sets `parallel` for a scope that already has it, from the `describe` option or an earlier call. |
 | `COLLECTION_ERROR` | A key other than `parallel` or `lock`. |
 | `COLLECTION_ERROR` | Any case [`parallel`](#parallel) or [`lock`](#lock) lists. |
 
