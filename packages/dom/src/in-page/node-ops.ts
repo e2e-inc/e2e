@@ -88,7 +88,7 @@ export interface NodeOps {
   checkEnabled(enabled: boolean): Readiness;
   hitTest(x: number, y: number): Readiness;
   scrollIntoView(block?: ScrollAlign): void;
-  focus(resetSelection?: boolean): 'held' | 'moved' | 'none' | 'custom' | 'customReset';
+  focus(resetSelection?: boolean): 'held' | 'moved' | 'none' | 'closed' | 'custom' | 'customReset';
   blur(): void;
   checkEditable(): Readiness;
   selectContents(allowUnfocusable: boolean): 'held' | 'lostFocus' | 'replaced';
@@ -1143,6 +1143,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         target.focus();
       }
       prevRoot.removeEventListener('focus', onFocus, true);
+      if (window.closed) return 'closed';
       if (holdsFocus(target)) {
         focusFrameOf(target);
         if (resetSelection && !wasFocused && isInput(target)) {

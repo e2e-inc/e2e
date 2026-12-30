@@ -218,6 +218,26 @@ describe('controls', () => {
     await expect(screen.locator('#handing')).toHaveText('Old');
     await expect(screen.getByRole('textbox', { name: 'Other' })).toHaveValue('');
   });
+
+  it('appends pressSequentially text to a prefilled field it focuses, and presses a key at the start of one', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <input aria-label="City" value="War">
+      <textarea aria-label="Note">Hello</textarea>
+      <div contenteditable role="textbox" aria-label="Rich">Hello <b>big</b></div>
+      <input aria-label="Code" value="23">`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByRole('textbox', { name: 'City' }).pressSequentially('saw');
+    await screen.getByRole('textbox', { name: 'Note' }).pressSequentially('saw');
+    await screen.getByRole('textbox', { name: 'Rich' }).pressSequentially('saw');
+    await screen.getByRole('textbox', { name: 'Code' }).press('1');
+
+    await expect(screen.getByRole('textbox', { name: 'City' })).toHaveValue('Warsaw');
+    await expect(screen.getByRole('textbox', { name: 'Note' })).toHaveValue('Hellosaw');
+    await expect(screen.getByRole('textbox', { name: 'Rich' })).toHaveText('Hello bigsaw');
+    await expect(screen.getByRole('textbox', { name: 'Code' })).toHaveValue('123');
+  });
 });
 
 describe('a modal dialog', () => {
