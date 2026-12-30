@@ -544,6 +544,9 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/password-swap');
     await expect(context.screen.locator('#password').fill(secrets.get('PIN'))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     expect(await fields()).toEqual([['text', '']]);
+    await context.screen.navigate('/password-swap');
+    await context.screen.locator('#password').fill('plain');
+    expect(await fields()).toEqual([['text', 'plain']]);
     await context.screen.navigate('/password-swap?microtask');
     await expect(context.screen.locator('#password').fill(secrets.get('PIN'))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     expect(await fields()).toEqual([['text', ''], ['password', '']]);
