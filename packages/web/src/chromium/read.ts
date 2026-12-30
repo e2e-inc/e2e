@@ -14,6 +14,7 @@ import {
   type NodeRef,
   type SemanticNode,
   type ViewportIntersection,
+  type ViewportPoint,
 } from '@e2e-dev/core/engine';
 import {
   assembleTree,
@@ -646,6 +647,29 @@ async function resolveRef(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef,
   if (page.frame(home.frameId) === undefined) throw stale(`node ${ref.id} was in a frame that is no longer in the page`);
   const objectId = await page.resolveRegistryId(home.frameId, home.registryId, objectGroup);
   return { home, objectId };
+}
+
+export async function isCdpHitAt(page: CdpPage, ref: NodeRef, registry: CdpRefRegistry, point: ViewportPoint): Promise<boolean> {
+  const objectGroup = newObjectGroup();
+  const { home, objectId } = await resolveRef(page, registry, ref, objectGroup);
+  try {
+    let local = point;
+    if (home.frameId !== page.mainFrame) {
+      const offset = await page.frameOffset(home.frameId);
+      if (offset === undefined) throw stale(`node ${ref.id} was in a frame that is no longer in the page`);
+      if (offset.scaled) return true;
+      local = { x: point.x - offset.x, y: point.y - offset.y };
+      const framed = await page.frameOffset(home.frameId, local);
+      if (framed === undefined) throw stale(`node ${ref.id} was in a frame that is no longer in the page`);
+      if (!framed.hit) return false;
+    }
+    return (await page.callNodeOp(home.frameId, objectId, 'hitTest', [local.x, local.y])).ok;
+  } catch (cause) {
+    if (isNavigationRaceError(cause)) throw stale('the page loaded another document while the node was hit-tested', cause);
+    throw cause;
+  } finally {
+    page.releaseGroup(home.frameId, objectGroup);
+  }
 }
 
 export async function measureCdpViewportIntersection(page: CdpPage, ref: NodeRef, registry: CdpRefRegistry, call: EngineCall): Promise<ViewportIntersection> {

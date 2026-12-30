@@ -18,6 +18,7 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
     logs: true,
     errors: true,
     measureViewportIntersection: (ref, call) => surface.measureViewportIntersection(ref, call),
+    isHitAt: (ref, point, call) => surface.isHitAt(ref, point, call),
     info: () => Promise.resolve(surface.info()),
     back: (call) => surface.back(call),
     openApp: (options, call) => surface.openApp(options, call),

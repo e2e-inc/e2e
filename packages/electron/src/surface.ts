@@ -20,6 +20,7 @@ import type {
   ViewportPoint,
   VideoSegment,
 } from '@e2e-dev/core/engine';
+import { hitTest, whole } from './actionability.ts';
 import { closedAlone, performAtPoint, performOnNode, pressKey, swipeWindow, typeText, type ActionContext } from './actions.ts';
 import { AppProcess, DISCARD_CLOSE_MS, RESTART_CLOSE_MS, type AppDownload, type AppEvents } from './app-process.ts';
 import { answerWithin, Budget, withBudget } from './budget.ts';
@@ -598,6 +599,14 @@ export class ElectronSurface {
     if (window.page.touchEmulationError !== undefined) throw window.page.touchEmulationError;
     return await withBudget(operation, 'measure viewport intersection', async () =>
       this.devtools.viewportIntersection(window.page, await this.devtools.backendNodeOf(window.page, node), this.chromiumMajor()),
+    );
+  }
+
+  async isHitAt(ref: NodeRef, point: ViewportPoint, operation: EngineCall): Promise<boolean> {
+    const { window, node } = this.windowList.bind(ref, operation.screenId);
+    const at = whole(point);
+    return await withBudget(operation, 'hit test', async () =>
+      (await hitTest({ devtools: this.devtools, window, backendNodeId: await this.devtools.backendNodeOf(window.page, node) }, at.x, at.y)).ok,
     );
   }
 

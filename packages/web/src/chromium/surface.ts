@@ -75,7 +75,7 @@ import { locate } from './locate.ts';
 import { CdpNetworkManager, NetworkWaiters } from './network.ts';
 import { CdpPage, clockScript, NavigationError, userAgentOverride, type ChildSessionInfo } from './page.ts';
 import { chromiumScreenHooks } from './page-members.ts';
-import { CdpRefRegistry, measureCdpViewportIntersection, observePage, type ReadSettings } from './read.ts';
+import { CdpRefRegistry, isCdpHitAt, measureCdpViewportIntersection, observePage, type ReadSettings } from './read.ts';
 import { attachPersistentChromium, recoveryFailed, verifyRecoveredPage, type CdpPersistentIdentity } from './recovery.ts';
 import { chromiumScreensOf } from './screens.ts';
 import { exportStorageState, importStorageState } from './storage.ts';
@@ -1790,6 +1790,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   measureViewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection> {
     return this.guard(operation, 'measure viewport intersection', (current) =>
       this.readingTab(current, (tab) => measureCdpViewportIntersection(tab.page, ref, tab.refs, current)), translateCdpError, 'full');
+  }
+
+  isHitAt(ref: NodeRef, point: ViewportPoint, operation: EngineCall): Promise<boolean> {
+    return this.guard(operation, 'hit test', (current) =>
+      this.readingTab(current, (tab) => isCdpHitAt(tab.page, ref, tab.refs, point)), translateCdpError, 'full');
   }
 
   locate(expression: LocatorExpression, operation: EngineCall): Promise<readonly SemanticNode[]> {

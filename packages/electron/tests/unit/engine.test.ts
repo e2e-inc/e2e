@@ -86,6 +86,7 @@ describe('electron()', () => {
       'extend',
       'flush',
       'info',
+      'isHitAt',
       'keyboard',
       'locate',
       'logs',
