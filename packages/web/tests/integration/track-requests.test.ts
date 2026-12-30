@@ -439,6 +439,15 @@ describe('context.trackRequests and route times', () => {
     await expect(prefetched.response!.json()).resolves.toEqual({ sku: 'B' });
 
     await browser.shown.navigate('/');
+    await browser.shown.evaluate(() => {
+      void fetch('/api/orders?seq=leave').then((r) => r.text()).then(() => { location.href = '/other'; });
+      return null;
+    });
+    const leftEntry = await orders.waitFor((entry) => entry.url.endsWith('seq=leave'));
+    await expect.poll(() => browser.shown.url()).toBe(`${origin}/other`);
+    await expect(leftEntry.response!.json()).resolves.toMatchObject({ seq: 'leave' });
+
+    await browser.shown.navigate('/');
     const unbuffered = await browser.trackRequests('**/api/orders*', { captureBodies: false });
     await browser.shown.evaluate(async () => {
       await (await fetch('/api/orders?seq=live')).text();
