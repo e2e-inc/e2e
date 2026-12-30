@@ -260,10 +260,10 @@ fn numbers(text: &str) -> Vec<f64> {
 }
 
 impl Range {
-    /// How far along the range the control stands, as a system that writes it out rounds it.
+    /// How far along the range the control stands, in hundredths.
     fn percent(self) -> Option<f64> {
         let span = f64::from(self.max) - f64::from(self.min);
-        (span > 0.0).then(|| ((f64::from(self.current) - f64::from(self.min)) / span * 100.0).round())
+        (span > 0.0).then(|| (f64::from(self.current) - f64::from(self.min)) / span * 100.0)
     }
 
     /// Whether `number` is where the control stands, give or take what float arithmetic adds.
@@ -284,11 +284,15 @@ impl Range {
 
     /// Whether a state says no more than the range does, as the ones do that a toolkit writes when the app wrote none:
     /// "30%" of a `SeekBar`, "30 percent." of Compose, "30.0" of a Material 3 `Slider`. Words an app wrote stay its value:
-    /// "4 of 5", "Loud", "3 stars".
+    /// "4 of 5", "Loud", "3 stars", "$120".
+    ///
+    /// A percentage is told by its number alone, since Compose writes the word in the language of the device. It is less than
+    /// one off the share: a `SeekBar` rounds it, and Compose keeps it from 1 to 99 anywhere between the two ends. So "1 star"
+    /// at the start of a range of 1 to 5 is no percentage, and "30 dB" on a range of 0 to 100 cannot be told from one.
     fn is_restated_by(self, state: &str) -> bool {
         let [number] = numbers(state)[..] else { return false };
-        let in_words = state.chars().any(char::is_alphabetic);
-        self.percent().is_some_and(|percent| (number - percent).abs() <= 1.0) || !in_words && self.is_at(number)
+        let is_bare = state.trim().chars().all(|letter| letter.is_ascii_digit() || ['.', ',', '-', '\u{2212}'].contains(&letter));
+        self.percent().is_some_and(|percent| (number - percent).abs() < 1.0) || is_bare && self.is_at(number)
     }
 
     /// Whether a text names where the control stands.
