@@ -39,7 +39,7 @@ describe('locators', () => {
     expect(await screen.tree()).toContain('button "Save"');
   });
 
-  it('fails a role query in a window with more than 50,000 elements, counting ones the accessibility tree leaves out, and a CSS query that matches 150,000 of them', async () => {
+  it('fails a role query in a window with more than 50,000 elements, counting ones the accessibility tree leaves out', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title><button>First</button><div aria-hidden="true"></div><button>Last</button>`));
     await context.app.open();
     const { screen } = context;
@@ -49,16 +49,22 @@ describe('locators', () => {
     const failure = await screen.getByRole('button', { name: 'First' }).tap(REFUSAL_WAIT).then(() => undefined, (error: unknown) => error);
 
     expect(inspect(failure)).toContain('the window was read only in part (more than 50000 elements)');
+  });
+
+  it('fails a CSS query that matches 150,000 elements with the large-window error', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title><ul></ul>`));
+    await context.app.open();
+    const { screen } = context;
 
     await screen.evaluate(() => {
       const items = document.createDocumentFragment();
       for (let index = 0; index < 150_000; index += 1) items.append(document.createElement('li'));
-      document.body.append(items);
+      document.querySelector('ul')?.append(items);
     });
 
-    const cssFailure = await screen.locator('li').first().tap(REFUSAL_WAIT).then(() => undefined, (error: unknown) => error);
+    const failure = await screen.locator('li').first().tap(REFUSAL_WAIT).then(() => undefined, (error: unknown) => error);
 
-    expect(inspect(cssFailure)).toContain('the window was read only in part (more than 50000 elements)');
+    expect(inspect(failure)).toContain('the window was read only in part (more than 50000 elements)');
   });
 
   it('leaves a control under aria-hidden out of role queries, while text and CSS locators still find it', async () => {
