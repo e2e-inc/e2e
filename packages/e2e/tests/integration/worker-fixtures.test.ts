@@ -567,27 +567,31 @@ test('reads the generated theme', () => { expect(theme).toBe('generated'); });
     }
   }, 30_000);
 
-  it('passes the resolved URL to load after a file resolves the bare module without loading it', () => {
+  it.each([
+    ['fragment import after a bare lookup', '#primary', "import.meta.resolve('../shared.ts');"],
+    ['bare import after a fragment lookup', '', "import.meta.resolve('../shared.ts');\nimport.meta.resolve('../shared.ts#primary');"],
+  ])('passes load the URL that resolve returned last for a %s', (_case, suffix, lookups) => {
     const project = createProject({
       'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
       'instrument.mjs': `
 import { registerHooks } from 'node:module';
-const expected = new URL('./shared.ts?instrumented=1#primary', import.meta.url).href;
+let last;
 registerHooks({ resolve(specifier, context, next) {
   const result = next(specifier, context);
   if (!specifier.includes('/shared.ts')) return result;
   const url = new URL(result.url);
   url.hash = '#primary';
   url.searchParams.set('instrumented', '1');
-  return { ...result, url: url.href };
+  last = url.href;
+  return { ...result, url: last };
 }, load(url, context, next) {
-  if (url.includes('/shared.ts') && url !== expected) throw new Error('unexpected load URL: ' + url);
+  if (url.includes('/shared.ts') && url !== last) throw new Error('unexpected load URL: ' + url);
   return next(url, context);
 } });
 `,
       'shared.ts': "import { test } from 'e2e'; test('shared', () => {});",
-      'tests/a.e2e.ts': "import '../shared.ts#primary';",
-      'tests/b.e2e.ts': "import.meta.resolve('../shared.ts');\nawait import('../shared.ts#primary');",
+      'tests/a.e2e.ts': `import '../shared.ts${suffix}';`,
+      'tests/b.e2e.ts': `${lookups}\nawait import('../shared.ts${suffix}');`,
     });
     try {
       expect(runFixtureCLI(project.dir).run.results).toHaveLength(2);

@@ -364,12 +364,11 @@ const finishFragment: ResolveHookSync = (specifier, context, next) => {
   try {
     const { parentURL } = context;
     const result = next(specifier, context);
-    if (!current.inFreshLoad || writtenIn(result.url)) return oneUrlPerReload(result);
-    const key = writtenIn(parentURL)?.key ?? atWork.getStore();
-    const fresh = current.inFreshLoad(parentURL, result, key);
-    if (fresh === result) return result;
+    const fresh = !current.inFreshLoad || writtenIn(result.url)
+      ? result
+      : current.inFreshLoad(parentURL, result, writtenIn(parentURL)?.key ?? atWork.getStore());
     const reload = oneUrlPerReload(fresh);
-    fragmentLoads.set(reload.url, result.url);
+    if (reload.url !== result.url || fragmentLoads.has(reload.url)) fragmentLoads.set(reload.url, result.url);
     return reload;
   } finally {
     freshness.resolvingFragment = previous;
