@@ -71,6 +71,9 @@ const MOTION_QUALITY: f64 = 0.4;
 const VIDEO_PART: usize = 4 << 20;
 /// How long the runner may take to drop a recording that was read.
 const DROPPED: Duration = Duration::from_secs(5);
+/// How far apart the taps of several land: each is an event of its own, which testmanagerd answers some 230 ms after its
+/// lift.
+const TAP_EVERY: Duration = Duration::from_millis(260);
 
 /// What Xcode's tools do on the Mac that holds the device, and the runner cannot.
 pub trait Host: Send + Sync {
@@ -1010,8 +1013,16 @@ impl MobileSession for Session {
     }
 
     fn multi_tap(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
+        let count = params.count.max(1);
         let point = self.aim(params.point, params.target.as_ref(), call)?;
-        self.act(json!({ "op": "multi_tap", "x": point.x, "y": point.y, "count": params.count.max(1) }), call).map(drop)
+        // The runner taps on after the call is over, under whatever the test does next, and answers nothing until it is done.
+        let (needs, left) = (TAP_EVERY * count, call.remaining());
+        if needs > left {
+            let short =
+                format!("{}: {count} taps take {} ms on this device, and {} ms of the timeout are left", call.label(), needs.as_millis(), left.as_millis());
+            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, short).with_hint("raise the timeout"));
+        }
+        self.act(json!({ "op": "multi_tap", "x": point.x, "y": point.y, "count": count }), call).map(drop)
     }
 
     fn long_press(&mut self, params: &LongPressParams, call: &Call) -> Outcome<()> {

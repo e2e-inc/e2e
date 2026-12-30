@@ -72,8 +72,9 @@ A recording of a physical device is made from screenshots, so it has fewer
 frames a second than a simulator's: about 7 on an iPhone 16.
 
 The taps of `doubleTap()` and `tap({ count })` land about 260 ms apart on a
-physical device, so 100 of them take 26 seconds. Raise the call's `timeout` for
-a count that needs more than `actionTimeout`.
+physical device, so 100 of them take 26 seconds. A count that takes longer than
+the call's timeout fails before the first tap and says how long it takes: raise
+`timeout` for it.
 
 ### iOS locators
 

@@ -924,6 +924,20 @@ fn a_recording_that_nobody_stopped_ends_when_its_session_closes_and_when_the_nex
 }
 
 #[test]
+fn taps_that_the_call_has_no_time_for_are_refused_before_the_first() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    let taps = |count| MultiTapParams { point: Point { x: 10.0, y: 20.0 }, count, target: None };
+    let failure = session.multi_tap(&taps(30), &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(failure.message.starts_with("tap: 30 taps take 7800 ms on this device, and 49"), "{}", failure.message);
+    assert_eq!(failure.hint.as_deref(), Some("raise the timeout"));
+    assert!(runner.ops().is_empty(), "no tap went out");
+    session.multi_tap(&taps(10), &call(5000)).unwrap();
+    assert_eq!(runner.requests(), [json!({ "op": "multi_tap", "x": 10.0, "y": 20.0, "count": 10 })]);
+}
+
+#[test]
 fn an_app_that_was_ended_is_closed_once_the_device_no_longer_names_it_in_front() {
     let runner = Runner::start(|request, count| match request["op"].as_str() {
         Some("foreground_app") if count < 2 => Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 41 })),
