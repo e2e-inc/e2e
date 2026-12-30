@@ -198,7 +198,7 @@ test.describe('device fixture', QUICK, () => {
     expect(platform).toBe(context.unstable_raw.platform);
     if (experimentalEngine()) {
       const raw = context.unstable_raw as unknown as DeviceSession;
-      expect(raw.deviceId).toBe(context.metadata.deviceId);
+      expect(raw.driver.session.device).toMatchObject({ id: raw.deviceId, name: raw.deviceName });
       const read = await raw.driver.snapshot({ interactiveOnly: false }, { timeoutMs: 10_000, signal: AbortSignal.timeout(10_000) });
       if (!read.ok) throw new Error(read.error.message);
       expect(read.value.nodes.some((node) => node.identifier === 'inventory-header')).toBe(true);
