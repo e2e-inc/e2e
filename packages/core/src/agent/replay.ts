@@ -781,19 +781,22 @@ function lookBeforeAction(previous: RecordedAction | undefined, initial: Semanti
 }
 
 async function checkBeforeDispatch(host: ReplayHost, look: Look, tabs = 1): Promise<SemanticScreen> {
-  if (tabs > 1) await waitForTabs(host, tabs);
-  const screen = await pollSettled(host, (current) => current, look);
+  const waited = tabs > 1 && await waitForTabs(host, tabs);
+  const fresh: Look = waited && look.kind === 'in-hand' ? { ...HELD_STILL, onPath: look.onPath } : look;
+  const screen = await pollSettled(host, (current) => current, fresh);
   if (!screen) throw new ReplayGuardError('incomplete screen before the next action', 'action-failed');
   return screen;
 }
 
-async function waitForTabs(host: ReplayHost, tabs: number): Promise<void> {
+async function waitForTabs(host: ReplayHost, tabs: number): Promise<boolean> {
   const deadline = new Deadline(RETRY_TIMEOUT_MS);
-  for (let attempt = 0; (await host.openTabs()) < tabs; attempt += 1) {
+  let attempt = 0;
+  for (; (await host.openTabs()) < tabs; attempt += 1) {
     const delay = Math.min(deadline.remaining(), RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!);
-    if (delay <= 0 || host.remainingMs() <= delay) return;
+    if (delay <= 0 || host.remainingMs() <= delay) return true;
     await sleep(delay, host.signal);
   }
+  return attempt > 0;
 }
 
 async function captureBefore(host: ScreenHost, mode: SettleMode, deadline: Deadline, target?: TraceTargetDescriptor) {

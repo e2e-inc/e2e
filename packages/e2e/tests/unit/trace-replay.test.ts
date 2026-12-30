@@ -296,6 +296,20 @@ describe('replayTrace', () => {
     expect(host.calls).toEqual(['tap', tabAction.name]);
   });
 
+  it('looks at the screen again after waiting for a tab before the first action', async () => {
+    const opensAt = Date.now() + 500;
+    const host = makeHost({});
+    host.openTabs = async () => (Date.now() >= opensAt ? 2 : 1);
+    const lookedAt: number[] = [];
+    host.capture = async () => {
+      lookedAt.push(Date.now());
+      return screen([upgrade]);
+    };
+    const outcome = await replayTrace(host, trace([{ name: 'closeTab', summary: 'close tab 1', tab: 0 }]), { initial: screen([upgrade]) });
+    expect(outcome).toMatchObject({ completed: true, executed: 1 });
+    expect(lookedAt.some((at) => at >= opensAt)).toBe(true);
+  });
+
   it('re-finds both ends of a drag on one screen before dragging, and hands off when either end is missing', async () => {
     const dragAction: RecordedAction = { name: 'drag', summary: 'drag', target: { role: 'button', name: 'Upgrade' }, destination: { role: 'textbox', name: 'Email' } };
     const details: unknown[] = [];
