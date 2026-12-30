@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { ManagedProcess, stopsSettled } from '../../src/run/managed-process.ts';
-import { shareLaunchSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { processSecrets, shareLaunchSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { SpawnedCommand } from '../../src/config/command.ts';
 import { freePort } from '../helpers/free-port.ts';
 
@@ -339,7 +339,7 @@ describe('ManagedProcess stall diagnostics', () => {
     expect((await failureOf(single, 'z'.repeat(5_000))).message.split('\n').slice(2)).toEqual([`  ${'z'.repeat(4_095)}…`]);
   });
 
-  it('redacts a secret the run registered, and leaves other environment values and the raw log as printed', async () => {
+  it('masks registered secrets and explicit env values in the excerpt alone', async () => {
     const key = ['-----BEGIN PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC', '-----END PRIVATE KEY-----'].join('\n');
     const withdraw = shareLaunchSecrets(new Map([
       ['TOKEN', { name: 'TOKEN', purpose: 'generic-secret', value: 'token-value-0001' }],
@@ -349,11 +349,26 @@ describe('ManagedProcess stall diagnostics', () => {
       const lines = [...key.split('\n'), 'token=\u001b[1mtoken-\u001b[0mvalue-0001 region=eu-west-1'];
       const app = new ManagedProcess('service "compose"', stalled(printThen(lines), { log, env: { REGION: 'eu-west-1' } }), dir, unreachable);
       const failure = await failureOf(app, 'eu-west-1');
-      expect(failure.message.split('\n').slice(2)).toEqual(['  <secret:KEY>', '  token=<secret:TOKEN> region=eu-west-1']);
+      expect(failure.message.split('\n').slice(2)).toEqual(['  <secret:KEY>', '  token=<secret:TOKEN> region=<secret:REGION>']);
+      expect(processSecrets.redact('eu-west-1')).toBe('eu-west-1');
       expect(fs.readFileSync(path.join(dir, log), 'utf8')).toContain(key);
     } finally {
       withdraw();
     }
+  });
+
+  it('masks inherited values and their encoded forms without hiding unrelated diagnostics', async () => {
+    const env = { DB_URL: 'db://test@localhost', APP_TOKEN: 'quoted "value"', UNRELATED: 'keep-this-detail' };
+    const script = [
+      'console.error(encodeURIComponent(process.env.DB_URL), JSON.stringify(process.env.APP_TOKEN));',
+      'console.error("keep-this-detail");',
+      'setInterval(() => {}, 1000);',
+    ].join('\n');
+    const command = stalled(script, { log, inheritEnv: ['DB_URL', 'APP_*'] });
+    const app = new ManagedProcess('the server', command, dir, unreachable, { env });
+    const failure = await failureOf(app, 'keep-this-detail');
+    expect(failure.message.split('\n').slice(2)).toEqual(['  <secret:DB_URL> "<secret:APP_TOKEN>"', '  keep-this-detail']);
+    expect(processSecrets.redact(env.APP_TOKEN)).toBe(env.APP_TOKEN);
   });
 
   it('points at log when the command has none', async () => {

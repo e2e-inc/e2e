@@ -22,7 +22,7 @@ e2e runs locally or in CI with your normal OS user permissions, like Node or Pla
 ## What e2e enforces
 
 1. **Tool-only built-in agents.** In built-in `agent.act()`, `agent.assert()`, `agent.extract()`, and `e2e explore` steps, the model can only call declared, schema-checked tools. Your own custom tools run with whatever authority you give them. Under `acp()`, the connected coding agent's own settings limit what page content can reach.
-2. **Opaque secret handles.** The runner resolves registered `Secret` values on fill and never passes them to the model. An agent step can only fill secrets passed to that step, and password secrets only go into password fields.
+2. **Opaque secret handles.** The runner resolves registered `Secret` values for authorized fills and for `secrets.get()` references in a new `server()` process's environment. It never passes the resolved values directly to the model. An agent step can only fill secrets passed to that step, and password secrets only go into password fields.
 3. **Local files stay local.** Built-in agent navigation opens only `http:`/`https:` and `about:blank` (plus files inside the app's own directory for `file:` apps, and the configured app link scheme on mobile). Model-driven uploads accept only built-in samples and non-hidden regular files inside the project directory.
 4. **Scoped transport credentials.** `app.basicAuth` and `app.headers` are sent only to `app.url`'s exact origin and `app.credentialOrigins`, and are dropped when a redirect leaves those origins.
 5. **Verified downloads.** Firefox, WebKit, and `ffmpeg` archives downloaded by e2e are checked against pinned SHA-256 hashes before install. Chrome for Testing is version-pinned.
@@ -32,7 +32,7 @@ e2e runs locally or in CI with your normal OS user permissions, like Node or Pla
 
 These help prevent accidental secret leaks, though they are not hard boundaries:
 
-- Framework text output, app logs, and reports replace registered secret values (and their JSON- or URL-encoded forms) known at capture time with `<secret:name>`. Transformed, partial, or truncated values can still slip through, and `server()` process logs are written raw.
+- Framework text output, app logs, and reports replace registered secret values (and their JSON- or URL-encoded forms) known at capture time with `<secret:name>`. Transformed, partial, or truncated values can still slip through, and `server()` process logs are written raw. Error excerpts also mask whole `env` and `inheritEnv` values of four or more characters.
 - Traced network logs strip URL userinfo, query strings, and fragments, and keep bounded 4xx/5xx response bodies only on retained traces. Unregistered tokens or PII in URL paths and error bodies are not scrubbed.
 
 ## Your responsibility

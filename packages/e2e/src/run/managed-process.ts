@@ -4,14 +4,17 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { DEFAULT_SHUTDOWN_TIMEOUT_MS, DEFAULT_STARTUP_TIMEOUT_MS, type SpawnedCommand } from '../config/command.ts';
 import type { NoticeLevel } from './events.ts';
-import { errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { bound } from '@e2e-dev/core/lib/internal/text';
 import { sleep } from '@e2e-dev/core/lib/internal/time';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
-import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { SecretLedger, type SecretList } from '@e2e-dev/core/lib/internal/redact';
+import { processSecrets, processSecretsBeside } from '@e2e-dev/core/lib/run/secrecy';
+import type { Secret } from '@e2e-dev/core/lib/types';
 
 const INHERITED_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot', 'COMSPEC'] as const;
 
+const REDACTED_ENV_MIN_LENGTH = 4;
 const READY_POLL_MIN_MS = 25;
 const READY_POLL_MAX_MS = 250;
 const READY_PROBE_TIMEOUT_MS = 2_000;
@@ -20,7 +23,7 @@ const OUTPUT_TAIL_LINES = 20;
 const OUTPUT_TAIL_CHARS = 4_096;
 const OUTPUT_READ_BYTES = 65_536;
 
-function childEnv(command: SpawnedCommand, source: NodeJS.ProcessEnv): Record<string, string> {
+async function childEnv(command: SpawnedCommand, { env: source = process.env, resolveSecret }: ManagedProcessHooks) {
   const fold = process.platform === 'win32' ? (name: string) => name.toUpperCase() : (name: string) => name;
   const patterns = (command.inheritEnv ?? []).map(fold);
   const names = new Set(patterns.filter((pattern) => !pattern.endsWith('*')));
@@ -33,9 +36,19 @@ function childEnv(command: SpawnedCommand, source: NodeJS.ProcessEnv): Record<st
     const value = process.env[key];
     return value === undefined ? [] : [[key, value] as const];
   });
-  const byName = new Map<string, readonly [string, string]>();
-  for (const entry of [...defaults, ...inherited, ...Object.entries(command.env ?? {})]) byName.set(fold(entry[0]), entry);
-  return Object.fromEntries(byName.values());
+  const byName = new Map<string, readonly [string, string | Secret]>();
+  for (const entry of [...inherited, ...Object.entries(command.env ?? {})]) byName.set(fold(entry[0]), entry);
+  const forwarded: [string, string][] = [];
+  for (const [name, value] of byName.values()) {
+    if (typeof value === 'string') {
+      forwarded.push([name, value]);
+    } else {
+      if (resolveSecret === undefined) throw new ConfigurationError('SECRET_UNAVAILABLE', 'server() needs a secret resolver');
+      forwarded.push([name, await resolveSecret(value)]);
+    }
+  }
+  const automatic = defaults.filter(([name]) => !byName.has(fold(name)));
+  return { env: Object.fromEntries([...automatic, ...forwarded]), forwarded };
 }
 
 const live = new Set<ChildProcess>();
@@ -99,6 +112,7 @@ async function answers(url: string, timeoutMs: number, signal?: AbortSignal): Pr
 
 interface ManagedProcessHooks {
   readonly ci?: boolean;
+  readonly resolveSecret?: (secret: Secret) => Promise<string>;
   readonly env?: NodeJS.ProcessEnv;
   readonly notice?: ((message: string, level?: NoticeLevel) => void) | undefined;
   readonly unexpectedExit?: (cause: InfrastructureError) => void;
@@ -108,6 +122,7 @@ export class ManagedProcess {
   private child: ChildProcess | null = null;
   private stopping: Promise<void> | undefined;
   private watching = false;
+  private envSecrets: SecretList = [];
 
   constructor(
     private readonly label: string,
@@ -143,7 +158,11 @@ export class ManagedProcess {
       );
     }
     if (aborted()) return;
-    const env = childEnv(this.command, this.hooks.env ?? process.env);
+    const { env, forwarded } = await childEnv(this.command, this.hooks);
+    if (aborted()) return;
+    if (this.command.log !== undefined) {
+      this.envSecrets = forwarded.filter(([, value]) => value.length >= REDACTED_ENV_MIN_LENGTH);
+    }
     const logFd = this.openLog();
     const logOffset = logFd === undefined ? undefined : fs.fstatSync(logFd).size;
     let child: ChildProcess;
@@ -246,7 +265,8 @@ export class ManagedProcess {
       const from = Math.max(offset, size - OUTPUT_READ_BYTES);
       const buffer = Buffer.alloc(Math.max(size - from, 0));
       const read = fs.readSync(fd, buffer, 0, buffer.length, from);
-      return outputTail(buffer.toString('utf8', 0, read), from > offset);
+      const ledger = new SecretLedger([...processSecrets.entries(), ...this.envSecrets], processSecretsBeside);
+      return outputTail(ledger.redact(stripVTControlCharacters(buffer.toString('utf8', 0, read))), from > offset);
     } catch {
       return [];
     } finally {
@@ -333,7 +353,7 @@ export class ManagedProcess {
 }
 
 function outputTail(output: string, startsMidLine: boolean): string[] {
-  const lines = processSecrets.redact(stripVTControlCharacters(output)).replace(/\r\n?/g, '\n').split('\n');
+  const lines = output.replace(/\r\n?/g, '\n').split('\n');
   if (startsMidLine && lines.length > 1) lines.shift();
   const tail: string[] = [];
   let chars = 0;

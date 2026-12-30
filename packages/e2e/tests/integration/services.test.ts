@@ -732,8 +732,8 @@ test('reads each type', async ({ services }) => {
 
   it.each([
     { returned: () => ({ PORT: 4000 }), message: 'service "app": server() env.PORT must be a string, got' },
-    { returned: () => 'PORT=4000', message: 'service "app": server() env must return an object of variable names to strings, like { PORT: \'3000\' }, got a string' },
-    { returned: () => new Map([['PORT', '4000']]), message: 'service "app": server() env must return an object of variable names to strings, like { PORT: \'3000\' }, got an object' },
+    { returned: () => 'PORT=4000', message: 'service "app": server() env must return an object of strings or secrets.get(name) references, like { PORT: \'3000\' }, got a string' },
+    { returned: () => new Map([['PORT', '4000']]), message: 'service "app": server() env must return an object of strings or secrets.get(name) references, like { PORT: \'3000\' }, got an object' },
     {
       returned: () => {
         throw new Error('no port today');
@@ -1000,7 +1000,7 @@ test('reads both servers', async ({ services }) => {
           services: {
             app: appServer(() => {
               calls += 1;
-              return { PORT: String(port) };
+              return { PORT: String(port), TOKEN: secrets.get('notNeededForReuse') };
             }, { reuseExisting: true }, port),
           },
           targets: [appTarget()],
@@ -1018,6 +1018,51 @@ test('reads both servers', async ({ services }) => {
     } finally {
       listening.close();
     }
+  });
+
+  it.each(['static', 'callback'])('resolves a server secret only for the child process (%s env)', async (kind) => {
+    const port = await freePort();
+    const value = 'sample-token-{port}';
+    const supplied = `(process.env.ALPHA_URL === '${value}' ? 'matched' : 'missing')`;
+    const provider = vi.fn(async () => value);
+    const project = createProject({
+      'server.cjs': SERVER.replace('process.env.ALPHA_URL', supplied),
+      'tests/a.e2e.ts': PASSING_TEST,
+    });
+    projects.push(project);
+    const env = { PORT: String(port), ALPHA_URL: secrets.get('apiKey') };
+    const app = appServer(kind === 'static' ? env : async () => env, {}, port);
+    const config = { secrets: { apiKey: provider }, services: { app }, targets: [appTarget()] };
+    expect(provider).not.toHaveBeenCalled();
+    const outcome = await runExisting(project, { config });
+    expect(runErrors(outcome)).toEqual([]);
+    expect(outcome.results.map((result) => result.status)).toEqual(['passed']);
+    expect(eventLines(project)).toEqual([`app start ${port} matched`, 'app stop']);
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(outcome.report)).not.toContain(value);
+  });
+
+  it('keeps a failed secret provider message out of the startup error', async () => {
+    const app = appServer({ TOKEN: secrets.get('apiKey') }, {}, await freePort());
+    const outcome = await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, {
+      secrets: { apiKey: () => { throw new Error('private provider detail'); } },
+      services: { app },
+    });
+    expect(runErrors(outcome)).toEqual([{ code: 'SECRET_UNAVAILABLE', message: expect.stringContaining('apiKey') }]);
+    expect(JSON.stringify(outcome.report)).not.toContain('private provider detail');
+  });
+
+  it('names a missing server secret before spawning the process', async () => {
+    const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
+    projects.push(project);
+    const outcome = await runExisting(project, {
+      config: {
+        services: { app: appServer(() => ({ ALPHA_URL: secrets.get('missingKey') }), {}, await freePort()) },
+        targets: [appTarget()],
+      },
+    });
+    expect(runErrors(outcome)).toEqual([{ code: 'SECRET_UNAVAILABLE', message: expect.stringContaining('missingKey') }]);
+    expect(existsSync(path.join(project.dir, 'events.log'))).toBe(false);
   });
 
   it('drops an undefined value an env function returns, so the app keeps the variable it inherits', async () => {

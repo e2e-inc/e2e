@@ -289,7 +289,12 @@ export async function resolveSecretValue(
 ): Promise<string> {
   const registered = requireSecret(secret, store);
   const value = registered.value;
-  const plaintext = typeof value === 'function' ? await value() : value;
+  let plaintext: string;
+  try {
+    plaintext = typeof value === 'function' ? await value() : value;
+  } catch {
+    throw new ConfigurationError(unavailableCode(secret), `secret "${secret.name}" provider failed`);
+  }
   if (typeof plaintext !== 'string' || secretLength(plaintext) < MIN_SECRET_LENGTH) {
     throw new ConfigurationError(
       unavailableCode(secret),

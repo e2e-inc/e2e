@@ -10,12 +10,11 @@ Redaction no longer matches parts of a value, base64, other letter cases, HTML e
 - Text is redacted once, as it's captured. A value a secret provider returns later isn't masked in steps already recorded.
 - Provider keys are read from the environment when the run starts and after the config loads.
 - Output a config prints while it loads shows right away, and also when the load fails.
-- A `server()` startup error quotes the last 20 lines of its `log` and masks only registered secrets, not every `env` and `inheritEnv` value.
 - Text downloads over 16 MiB are kept as served and labeled `redaction: 'incomplete'`.
 
 #### Migration
 
-Name a sensitive `server()` `env` value, or a part of a value your app prints alone, under `secrets`:
+Declare a value your app prints separately, such as the password inside a database URL, under `secrets`.
 
 ```diff
   export default {

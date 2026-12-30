@@ -1,3 +1,5 @@
+import type { Secrets } from '@e2e-dev/core/lib/types';
+
 /** Context passed to a service's `start` function. `Needs` is the service's `needs`. */
 export type ServiceStartContext<Needs = {}> = {
   /**
@@ -244,7 +246,7 @@ export type ServerValue = {
 };
 
 /** Variables a `server()` process gets, an `undefined` value dropped. */
-type ServerEnv = Readonly<Record<string, string | undefined>>;
+type ServerEnv = Readonly<Record<string, string | ReturnType<Secrets['get']> | undefined>>;
 
 /**
  * What a `server()` `args` or `env` function receives: the port the server
@@ -282,7 +284,8 @@ interface ServerFields<AutoStart extends boolean, Needs extends ServiceNeeds> {
    * Added to the inherited set. A function is called once per run, after the
    * services in `needs` started, with the port and their values. An
    * `undefined` value is dropped. The child otherwise inherits only `PATH`,
-   * `HOME`, the temp-directory variables, and `inheritEnv`.
+   * `HOME`, the temp-directory variables, and `inheritEnv`. Pass a
+   * `secrets.get(name)` reference directly to resolve it at spawn time.
    */
   env?: ServerEnv | ((context: ServerContext<Needs>) => ServerEnv | Promise<ServerEnv>);
   /**

@@ -113,6 +113,13 @@ Without a fixed `port`, e2e picks a free port on every run and opens
 `web({ app: { service: 'app' } })` there. Independent services start in
 parallel and stop in reverse dependency order.
 
+For a sensitive variable, declare `secrets: { apiToken: process.env.API_TOKEN }`
+in the config. Import `secrets` from `e2e` and add
+`API_TOKEN: secrets.get('apiToken')` to the `env` object above. The runner
+resolves the reference only when it starts a child. Keep secrets out of
+`args` and avoid printing them. The [server log](/reference/config#server)
+keeps raw output even when the error excerpt masks a value.
+
 ## Use the service in tests
 
 Pass your config to [`createTest`](/reference/test#createtest) to type the
