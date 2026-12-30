@@ -439,7 +439,8 @@ purpose. Use the workaround, or keep the test in Playwright.
 
 A retry runs the whole test again. In CI, a test that places an order or sends
 an email can do so twice. Clean up created data in a [fixture](/fixtures). If
-you can't undo the effect, set `retries: 0` on the test or its serial group.
+you can't undo the effect, set `retries: 0` on the test. In a serial group, set
+it on the group, not on a test inside it.
 
 ## Electron apps
 
