@@ -223,10 +223,10 @@ What to expect:
 - A screen with a WebView crashes the app. apksim has no WebView for an app
   that starts with a helper.
 - An activity that extends `AppCompatActivity`, as a React Native one does,
-  crashes as it starts now and then: up to one start in fifteen on a busy
-  machine. The error names the signal and the crash report. Open the app again,
-  or use an Android emulator. An activity that extends `ComponentActivity`
-  starts every time.
+  crashes as it starts now and then. That is rare on a quiet machine. With
+  three instances running at once, up to one start in five crashed. The error
+  names the signal and the crash report. Open the app again, or use an Android
+  emulator. An activity that extends `ComponentActivity` starts every time.
 - `fill()` sets the text inside the app. It takes `sensitive` text and fills
   password fields, and neither is written to a log.
 - Typed text (`type()`, `pressSequentially()`) goes through apksim, which writes
