@@ -374,7 +374,8 @@ asking, e2e fails the step with `POLICY_DENIED` and closes the session.
 - `codex()` runs read-only with shell, user MCP servers, web search, browser,
   and computer use disabled (Codex can still spawn a subagent).
 - Devin and Antigravity run with your OS permissions and can load their own
-  read-only tools and settings; restrict them in their CLI permission configs.
+  tools, MCP servers, and settings; restrict them in their CLI permission
+  configs.
 
 Secrets passed in `params` reach the agent by name only (`type_secret`), and
 e2e strips `E2E_SECRET_*`, `E2E_USER_*`, and `E2E_OAUTH_CREDENTIALS` from the
