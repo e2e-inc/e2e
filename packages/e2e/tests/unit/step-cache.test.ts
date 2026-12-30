@@ -1591,6 +1591,26 @@ describe('cache.strict', () => {
     expect(endReads()).toBe(readsMs.length);
   });
 
+  it('blames the unread end screen, not the recording, when no end read finishes in time', async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const STEP_TIMEOUT_MS = 10_000;
+    const STALLED_READ_MS = 20_000;
+    const UNREAD = 'no complete screen could be read to check the result';
+    const failureOf = async (readsMs: readonly number[]) => {
+      const session = makeSession(strict(savedEntry()), endHost(STEP_TIMEOUT_MS, () => [], readsMs).host, { hasExplicitTimeout: true });
+      const cause = await session.begin().then(() => undefined, (error: unknown) => error as { code?: string; message: string });
+      return { code: cause?.code, message: cause?.message, detail: session.cacheInfo?.detail };
+    };
+
+    const unread = await failureOf([STALLED_READ_MS]);
+    expect(unread).toMatchObject({ code: 'REPLAY_STALE', message: expect.stringContaining(UNREAD), detail: expect.stringContaining(UNREAD) });
+    expect(unread.message).not.toContain('re-record');
+
+    const readOnce = await failureOf([0, STALLED_READ_MS]);
+    expect(readOnce).toMatchObject({ code: 'REPLAY_STALE', message: expect.stringContaining('re-record'), detail: expect.stringContaining('did not show') });
+  });
+
   it('reads the end screen even with less than the reserve left, and stops at an alert that would disappear', async () => {
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');
