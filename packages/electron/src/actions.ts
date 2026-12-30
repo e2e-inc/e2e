@@ -1,6 +1,7 @@
 import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
+import { checkedInAxTree } from '@e2e-dev/dom/cdp';
 import {
   EngineError,
   parseKey,
@@ -48,6 +49,8 @@ const MAX_DRAG_SHARE = 0.65;
 const NEW_DOCUMENT_MS = 1_000;
 
 const TOUCH_TIMES_CHROMIUM = 151;
+const FILE_CANCEL_CHROMIUM = 113;
+const UNCHANGED_UPLOAD_MS = 1_000;
 
 export interface ActionContext {
   readonly devtools: DevTools;
@@ -63,7 +66,7 @@ interface Step extends WaitTarget {
   readonly budget: Budget;
 }
 
-type CheckedWatch = { readonly reported: () => boolean; readonly stop: () => void };
+type CheckedWatch = { readonly reported: () => boolean | undefined; readonly stop: () => void };
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
@@ -234,10 +237,17 @@ async function fill(step: Step, value: string): Promise<void> {
 async function readChecked(step: Step): Promise<boolean | null> {
   const { devtools, window, backendNodeId } = step;
   const own = await devtools.callOn(window.page, backendNodeId, 'readChecked');
-  if (own !== null) return own;
-  const { nodes } = await window.page.session.send('Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: false });
-  const checked: unknown = nodes[0]?.properties?.find((property) => property.name === 'checked')?.value.value;
-  return checked === undefined ? null : checked === true || checked === 'true';
+  if (typeof own === 'boolean') return own;
+  return (await checkedInAxTree(window.page.session, { backendNodeId })) ?? (own === 'unstated' ? false : null);
+}
+
+async function toggleOf(control: Step, want: boolean, kind: string): Promise<{ readonly native: boolean } | undefined> {
+  const state = await control.devtools.callOn(control.window.page, control.backendNodeId, 'checkState', want);
+  if (state.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  if (state.kind === 'already' || state.kind === 'toggle') return state.kind === 'already' ? undefined : state;
+  const checked = (await checkedInAxTree(control.window.page.session, { backendNodeId: control.backendNodeId })) ?? (state.kind === 'unstated' ? false : null);
+  if (checked === null) throw notActionable(`the element has no checked state to ${kind}: it is no checkbox, radio, or switch`);
+  return checked === want ? undefined : { native: false };
 }
 
 async function leftChecked(control: Step): Promise<boolean | null> {
@@ -267,22 +277,24 @@ const CHECKED_WATCHES = 'e2e.checkedWatches';
 
 let watches = 0;
 
-async function watchChecked(control: Step, want: boolean): Promise<CheckedWatch> {
+async function watchChecked(control: Step): Promise<CheckedWatch> {
   const { page } = control.window;
   const generation = page.generation;
   const id = String(++watches);
-  let reported = false;
+  let reported: boolean | undefined;
   let installed = false;
   const off = page.session.on('Runtime.bindingCalled', (event) => {
-    if (event.name === CHECKED_BINDING && event.payload === id) reported = true;
+    if (event.name !== CHECKED_BINDING) return;
+    if (event.payload === `${id}:1`) reported = true;
+    else if (event.payload === `${id}:0`) reported = false;
   });
   const stop = (): void => {
     off();
-    if (installed && !reported) control.devtools.unwatchChecked(page, CHECKED_WATCHES, id, generation);
+    if (installed) control.devtools.unwatchChecked(page, CHECKED_WATCHES, id, generation);
   };
   try {
     await page.ensureBinding(CHECKED_BINDING);
-    installed = await control.devtools.callOn(page, control.backendNodeId, 'watchChecked', CHECKED_BINDING, CHECKED_WATCHES, id, want, control.deadline.remaining());
+    installed = await control.devtools.watchChecked(page, control.backendNodeId, CHECKED_BINDING, CHECKED_WATCHES, id, control.deadline.remaining());
   } catch (cause) {
     stop();
     throw cause;
@@ -294,12 +306,10 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   const { devtools, window } = step;
   const kind = want ? 'check' : 'uncheck';
   const control: Step = { ...step, backendNodeId: await devtools.followLabel(window.page, step.backendNodeId) };
-  const now = await readChecked(control);
-  if (now === null) throw notActionable(`the element has no checked state to ${kind}: it is no checkbox, radio, or switch`);
-  if (now === want) return;
-  if (!want && (await devtools.callOn(window.page, control.backendNodeId, 'isNativeRadio'))) throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  const toggle = await toggleOf(control, want, kind);
+  if (toggle === undefined) return;
   if (control.backendNodeId !== step.backendNodeId) await waitReady(control, 'checkControlEnabled');
-  const watch = await watchChecked(control, want);
+  const watch = toggle.native ? await watchChecked(control) : undefined;
   const navigations = window.page.documentNavigations;
   let read = false;
   const closedAfter = async (cause: unknown): Promise<boolean | undefined> => {
@@ -307,7 +317,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
     const mayHaveClosed = window.page.isClosed() || closedWindow(cause) || tornDown(cause);
     if (!mayHaveClosed) return undefined;
     if (await closedAlone(window.page, step.budget, navigations)) {
-      if (watch.reported() && !read) return true;
+      if (watch?.reported() === want && !read) return true;
       throw notActionable(`clicking the element did not ${kind} it before its window closed`);
     }
     if (window.page.isClosed() || closedWindow(cause)) throw cause;
@@ -363,14 +373,14 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       onTimeout: () => notActionable(`clicking the element did not ${kind} it`),
     });
   } finally {
-    watch.stop();
+    watch?.stop();
   }
 }
 
 async function press(step: Step, action: ActionOf<'press'>): Promise<void> {
   const chord = keyChord(action.key);
   await waitReady(step, 'checkConnected');
-  if ((await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'focus'))) === 'closed') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'focusing the element closed its window before the key was sent', { retryable: false });
+  if ((await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'focus', true))) === 'closed') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'focusing the element closed its window before the key was sent', { retryable: false });
   await closingOwnWindow(step.budget, step.window, () => withModifiers(step.budget, step.window, chord.modifiers, () => step.budget.send(() => step.window.page.keyboard.press(chord.key))));
 }
 
@@ -420,7 +430,32 @@ async function attachFiles(step: Step, count: number, attach: (backendNodeId: nu
   if (takes.kind === 'invalid') throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${takes.reason}`);
   await checkFolderUpload(step, step.backendNodeId, count, directory);
   if (count === 0) await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'clearFiles', true));
-  else await step.budget.send(() => attach(step.backendNodeId, true));
+  else await sendFiles(step, step.backendNodeId, true, attach, directory);
+}
+
+async function sendFiles(step: Step, backendNodeId: number, inDocument: boolean, attach: (backendNodeId: number, inDocument: boolean) => Promise<unknown>, directory: boolean): Promise<void> {
+  const { devtools, window, budget } = step;
+  if (!directory) {
+    await budget.send(() => attach(backendNodeId, inDocument));
+    return;
+  }
+  await devtools.callOn(window.page, backendNodeId, 'watchUpload');
+  try {
+    await budget.send(() => attach(backendNodeId, inDocument));
+    const settled = () => devtools.callOn(window.page, backendNodeId, 'uploadSettled');
+    const { chromiumMajor } = step.context;
+    if (chromiumMajor !== undefined && chromiumMajor < FILE_CANCEL_CHROMIUM && step.deadline.remaining() > UNCHANGED_UPLOAD_MS) {
+      const unchanged = new Error('the selection changed nothing');
+      await budget.send(() => withTimeout(settled(), UNCHANGED_UPLOAD_MS, () => unchanged)).catch((cause: unknown) => {
+        if (cause !== unchanged) throw cause;
+      });
+      return;
+    }
+    const late = (): EngineError => new EngineError('OPERATION_TIMEOUT', "the input did not take the folder's files before the step's timeout ran out", { retryable: false });
+    await budget.send(() => withTimeout(settled(), Math.max(1, step.deadline.remaining()), late));
+  } finally {
+    await devtools.callOn(window.page, backendNodeId, 'unwatchUpload').catch(() => undefined);
+  }
 }
 
 async function checkFolderUpload(step: Step, backendNodeId: number, count: number, directory: boolean): Promise<void> {
@@ -445,7 +480,7 @@ async function chooseFiles(step: Step, count: number, attach: (backendNodeId: nu
     if (count > 1 && mode !== 'selectMultiple') throw new TestError('INVALID_ARGUMENT', `setInputFiles: the file chooser takes one file, not ${count}`);
     await checkFolderUpload(step, backendNodeId, count, directory);
     if (count === 0) await step.budget.send(() => step.devtools.callOn(step.window.page, backendNodeId, 'clearFiles', false));
-    else await step.budget.send(() => attach(backendNodeId, false));
+    else await sendFiles(step, backendNodeId, false, attach, directory);
   } finally {
     stopListening();
     await session.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined);
