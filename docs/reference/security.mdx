@@ -186,7 +186,7 @@ test('connect Stripe', async ({ app, screen, agent }) => {
 | Fill | Checks before the value resolves |
 | --- | --- |
 | Model-directed (`type_secret`) | The step declared the secret. The secret is configured. The target is an enabled, editable input on the newest observation. A password goes into a password field. Replay repeats these checks. |
-| Deterministic `fill(secret)` | None on the field: test code chose it. The value is still registered for redaction. |
+| Deterministic `fill(secret)` | None on the field: test code chose it. One exception on web: a fill that starts on a password field fails with `ACTION_FAILED` if focus turns or swaps it into a field that is not one. The value is still registered for redaction. |
 
 The model never sees or picks the value.
 
