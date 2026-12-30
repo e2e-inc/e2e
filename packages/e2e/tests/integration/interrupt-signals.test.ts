@@ -291,6 +291,30 @@ test.afterAll(() => log('afterAll.end'));
     });
   }, 60_000);
 
+  it('one Ctrl-C reaches a signal listener the config added only after the teardown and the report', async () => {
+    const exiting = `${config()}
+process.once('SIGINT', () => {
+  log(process.send === undefined ? 'runner listener' : 'worker listener');
+  process.exit(130);
+});
+`;
+    const file = `${SLEEPING_TEST}
+test.afterEach(async () => {
+  await new Promise((resolve) => setImmediate(resolve));
+  log('afterEach.end');
+});
+`;
+    await withRunningCli({ files: { 'e2e.config.ts': exiting, 'tests/sleep.e2e.ts': file }, until: 'test.start' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      expect(run.events().slice(run.events().indexOf('test.start') + 1), run.output()).toEqual([
+        'afterEach.end', 'close', 'dispose', 'dispose.final', 'dispose.end', 'worker listener', 'finish', 'runner listener',
+      ]);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.errors).toEqual([]);
+    });
+  }, 60_000);
+
   it('one Ctrl-C while the worker imports a setup file reports the setup test unstarted, not failed', () =>
     withRunningCli({
       files: {
