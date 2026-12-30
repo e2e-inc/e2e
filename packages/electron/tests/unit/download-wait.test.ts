@@ -65,6 +65,16 @@ describe('context.waitForDownload with a finished download', () => {
     expect(event?.type === 'download' ? await event.data.text() : undefined).toBe('a,b');
   });
 
+  it('returns a finished download with no step timeout when a window never draws a frame', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'e2e-electron-download-'));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const saved = path.join(dir, 'report.csv');
+    writeFileSync(saved, 'a,b');
+    const surface = finishing({ filename: 'report.csv', path: saved, state: 'completed' }, []);
+    Object.assign(Reflect.get(surface, 'windowList') as object, { open: () => [{ page: { evaluate: () => new Promise(() => undefined) } }] });
+    expect(await surface.waitForDownload(() => Promise.resolve(), call(Number.POSITIVE_INFINITY))).toEqual({ path: saved, suggestedFilename: 'report.csv' });
+  });
+
   it('reports nothing once its step is cancelled while the copy is being made', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'e2e-electron-download-'));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));

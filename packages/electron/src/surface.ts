@@ -50,6 +50,7 @@ const CRASH_RELOAD_WAIT_MS = 2_000;
 const WINDOW_POLL_MS = 50;
 
 const TRACE_READ_MS = 1_000;
+const DOWNLOAD_FRAMES_MS = 1_000;
 
 const TITLE_MS = 1_000;
 const TITLE_FLOOR_MS = 100;
@@ -674,8 +675,8 @@ export class ElectronSurface {
     }
     if (operation.signal.aborted) throw callAborted(operation.signal, 'context.waitForDownload');
     if (deadline.expired()) throw timedOut();
-    const window = this.windowList.current();
-    if (window !== undefined) for (let frame = 0; frame < 2; frame += 1) await raceAbort(() => answerWithin(window.page.evaluate(nextFrame), deadline.remaining()), operation.signal, 'context.waitForDownload');
+    const twoFrames = (window: AppWindow): Promise<unknown> => answerWithin(window.page.evaluate(nextFrame).then(() => window.page.evaluate(nextFrame)), Math.min(DOWNLOAD_FRAMES_MS, deadline.remaining()));
+    await raceAbort(() => Promise.all(this.windowList.open().map(twoFrames)), operation.signal, 'context.waitForDownload');
     if (data !== undefined) this.emit({ type: 'download', data, suggestedFilename: finished.filename });
     return { path: finished.path, suggestedFilename: finished.filename };
   }
