@@ -598,6 +598,51 @@ fn an_answer_that_comes_after_its_call_gave_up_is_not_taken_for_the_next() {
     assert_eq!(server.tree(&call(5000)).unwrap().windows[0].title.as_deref(), Some("next"));
 }
 
+#[test]
+fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_the_engines_log() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => SECURE_IME.to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = sent.clone();
+    serve(&socket, move |operation, arguments| {
+        if operation == Operation::Tree as u8 {
+            return accessible_screen("dev.app/dev.app.Main");
+        }
+        log.lock().unwrap().push((operation, arguments.to_vec()));
+        Vec::new()
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+
+    let password = Point { x: 540.0, y: 150.0 };
+    session.fill(&FillParams { point: password, target: None, text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap();
+    let operations: Vec<(u8, Vec<u8>)> = std::mem::take(&mut *sent.lock().unwrap());
+    let [(focus, at), (set, secret)] = &operations[..] else { panic!("two requests, not {operations:?}") };
+    assert_eq!([*focus, *set], [Operation::Focus as u8, Operation::SetText as u8]);
+    assert_eq!(
+        (&at[..8], at[12], &at[13..]),
+        (&[540f32.to_be_bytes(), 150f32.to_be_bytes()].concat()[..], 1, &b""[..]),
+        "the secret is for the field at the point"
+    );
+    assert_eq!(secret.as_slice(), b"\x01hunter2");
+    assert!(engine.changes().is_empty(), "the engine writes each of its commands to its log: {:?}", engine.changes());
+
+    // The keyboard says that a password has the focus.
+    session.type_text(&TypeParams { text: "hunter2".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    let keys: Vec<u8> = std::mem::take(&mut *sent.lock().unwrap()).into_iter().map(|(operation, _)| operation).collect();
+    assert_eq!((keys, engine.changes().len()), (vec![Operation::Type as u8], 0), "a password that is typed gets its keys from the server");
+
+    let typed = session.type_text(&TypeParams { text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();
+    assert_eq!((typed.code, sent.lock().unwrap().len()), (DriverErrorCode::UnsupportedCapability, 0), "a secret is for a field that is named");
+    assert!(engine.changes().is_empty());
+}
+
 /// A field of the app that `form` runs.
 #[derive(Clone)]
 struct FormField {

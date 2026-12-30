@@ -226,17 +226,19 @@ What to expect:
   crashes as it starts now and then: up to one start in fifteen on a busy
   machine. Open the app again, or use an Android emulator. An activity that
   extends `ComponentActivity` starts every time.
-- `sensitive` input is refused with `UNSUPPORTED_CAPABILITY`, and so is a fill
-  into a password field. If an app crashes, apksim writes the text that was
-  typed to `~/.apksim/run/<instance>/last_crash.txt`, and
-  [SECURITY.md](https://github.com/e2e-inc/e2e/blob/main/SECURITY.md) keeps
-  secrets out of logs. Use an Android emulator for passwords and other secrets.
+- `fill()` sets the text inside the app. It takes `sensitive` text and fills
+  password fields, and neither is written to a log.
+- Typed text (`type()`, `pressSequentially()`) goes through apksim, which writes
+  it to `~/.apksim/run/<instance>/last_crash.txt` if the app crashes. Text typed
+  into a password field goes through the helper instead and is not written.
+  `sensitive` text is never typed: fill the field with it.
 - An app that something else started in the instance has no helper. apksim then
   says less of its screen: no React Native `testID`, headings, hints, or slider
   values, and for classic views no `tab` role and nothing about what is checked
   or selected, so `toBeChecked({ checked: false })` passes there even when the
-  box is checked. A field that is no password can count as one there until it
-  had the focus. `app.open({ restart: true })` starts it with the helper.
+  box is checked. `sensitive` input is refused there with
+  `UNSUPPORTED_CAPABILITY`. `app.open({ restart: true })` starts it with the
+  helper.
 - An instance directory that other users can write in is refused. Run
   `chmod go-w` on it.
 - The session ends the app it started when it closes.
