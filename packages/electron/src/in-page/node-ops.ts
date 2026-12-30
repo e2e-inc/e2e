@@ -117,7 +117,7 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
       const refused: Readiness = { ok: false, reason: `the ${type} input does not take ${JSON.stringify(value)}` };
       if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) return refused;
       const isPasswordField = (): boolean => readSemanticsFunction(element, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).inputPurpose === 'password';
-      if (sensitive && isPasswordField()) {
+      if (sensitive && !SET_VALUE_TYPES.has(type) && isPasswordField()) {
         HTMLElement.prototype.focus.call(element);
         stillThere(element);
         if (!holdsFocus(element)) return { ok: false, reason: 'the password field did not keep focus (the app moved it), so the secret was not filled' };
