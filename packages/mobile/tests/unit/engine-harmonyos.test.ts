@@ -108,6 +108,8 @@ describe('local HarmonyOS target', () => {
       await expect(context.screen.keyboard.dismiss()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
       await expect(context.screen.keyboard.isShown()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
       await expect(context.screen.keyboard.press('Backspace')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      await expect(context.screen.keyboard.press('Enter')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(h.fake.methods()).not.toContain('command.keyboard');
       expect(h.fake.methods()).not.toContain('interactions.type');
     } finally {
       await context.dispose();

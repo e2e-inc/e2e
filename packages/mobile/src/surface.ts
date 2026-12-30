@@ -2514,10 +2514,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private softKey(key: string): SoftKey {
-    const sent = softKey(key);
-    if (sent.kind === 'delete' && this.options.platform === 'harmonyos') {
-      throw unsupported('HarmonyOS does not support Backspace through the text input command.');
-    }
+    const sent = softKey(key, this.options.platform);
     const provider = this.device?.client?.leaseProvider;
     if (sent.kind === 'delete' && this.options.platform === 'android' && provider !== undefined && PROVIDER_TEXT_BACKENDS.has(provider)) {
       throw unsupported(

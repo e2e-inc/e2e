@@ -101,6 +101,7 @@ spread.
   focus on editable fields, `Enter`, single-character keys, and `Backspace` on an
   enabled, editable text field (not on an Android device from BrowserStack,
   TestMu AI, or Revyl, or on Revyl iOS), swipe within a node, drag.
+  On HarmonyOS, `screen.keyboard.press()` accepts only `Space` and single characters.
   `selectOption`, `setInputFiles`, `secondaryTap`,
   `modifiers` on `tap` or `doubleTap`, focus on a control, and other keys fail with
   `UNSUPPORTED_CAPABILITY`.

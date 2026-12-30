@@ -287,8 +287,8 @@ and for `mobile({ platform: 'harmonyos', app: { bundleId: 'com.example.app' }, s
 The local HarmonyOS target supports taps, `app.open()`, `app.close()`,
 `screen.back()`, swipes, scrolling to an edge and screenshots. Use `fill()`
 on an ArkUI `TextInput`, `TextArea`, `Search` or `RichEditor`, or `screen.keyboard.type()`
-after focusing a field. `screen.keyboard.press()` accepts Enter, Space and
-single characters. Backspace, keyboard dismissal and visibility checks,
+after focusing a field. `screen.keyboard.press()` accepts `Space` and single
+characters. `Enter`, `Backspace`, keyboard dismissal and visibility checks,
 deep links, HAP installation, launch arguments,
 permission presets, video recording, emulators, and hosted devices return
 `UNSUPPORTED_CAPABILITY` or fail config validation. The driver cannot
@@ -939,7 +939,9 @@ agent-device action skips an ambiguous `||` alternative.
 
 #### `keyboard`
 
-Input to whatever field holds focus, with no locator.
+Input to whatever field holds focus, with no locator. On HarmonyOS,
+`screen.keyboard.press()` accepts only `Space` and single characters.
+For `Enter` or `Backspace` it returns `UNSUPPORTED_CAPABILITY` without sending a key.
 
 ```ts
 /**

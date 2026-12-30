@@ -140,7 +140,7 @@ export function keyboardShownIn(capture: KeyboardCapture, truncated: boolean): b
 
 export type SoftKey = { readonly kind: 'enter' } | { readonly kind: 'delete' } | { readonly kind: 'text'; readonly text: string };
 
-export function softKey(key: string): SoftKey {
+export function softKey(key: string, platform: MobilePlatform): SoftKey {
   const parsed = parseKey(key);
   if (parsed === undefined) {
     throw unsupported(`"${key}" is not a key: press takes one key in the form [Modifier+]...Key, a named key (${KEY_NAMES.join(', ')}) or one character`);
@@ -149,6 +149,9 @@ export function softKey(key: string): SoftKey {
     throw unsupported(`agent-device cannot hold ${parsed.modifiers.join('+')} on a device surface; press the key alone`);
   }
   if (parsed.key.kind === 'char') return { kind: 'text', text: parsed.key.char };
+  if (platform === 'harmonyos' && parsed.key.name !== 'Space') {
+    throw unsupported(`HarmonyOS cannot send ${parsed.key.name} through agent-device. Use Space or a single character.`);
+  }
   switch (parsed.key.name) {
     case 'Enter':
       return { kind: 'enter' };
