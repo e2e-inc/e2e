@@ -10,6 +10,8 @@ use serde::de::{Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
 use std::ops::Range;
 
 pub const SPRINGBOARD: &str = "com.apple.springboard";
+/// The identifier UIKit gives to what is around a sheet or a popover, where a tap dismisses it.
+const AROUND_PRESENTED: &str = "PopoverDismissRegion";
 
 /// What the runner answers to `snapshot`.
 #[derive(Debug, Deserialize)]
@@ -203,6 +205,11 @@ impl Capture {
             let frames = self.nodes.iter_mut().map(|row| (row.depth, &mut row.rect));
             crate::facing::face_user(frames, orientation, ViewportSize { width: short, height: long });
         }
+        // UIKit makes the view that dims what is behind a sheet three times as wide and as tall as the screen. All of it that
+        // is there to see or to tap is on the screen.
+        let screen = viewport.rect();
+        let around = self.nodes.iter_mut().filter(|row| row.texts[0].as_deref() == Some(AROUND_PRESENTED));
+        around.for_each(|row| row.rect = row.rect.clip(&screen));
         leave_parts(&mut self.nodes);
         let mut nodes: Vec<RawNode> = self.nodes.into_iter().enumerate().map(|(index, row)| node(index, row)).collect();
         let ends = subtree_ends(&nodes);
@@ -540,6 +547,22 @@ mod tests {
         let roles: Vec<_> = read.nodes.iter().skip(1).map(|node| (node.role.as_str(), node.heading)).collect();
         let (text, link) = (("StaticText", false), ("Link", false));
         assert_eq!(roles, [("StaticText", true), text, link, text, text, link, ("Other", true), ("StaticText", true), ("Button", false)]);
+    }
+
+    /// As an iPhone 16 with iOS 27.3 reports the dimmed part around a UIKit page sheet: one screen further out on every side.
+    #[test]
+    fn the_view_that_dims_what_is_behind_a_sheet_reaches_no_further_than_the_screen() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800, "", "Shop"],
+                [1, 1, 0, -400, -800, 1200, 2400, "PopoverDismissRegion"],
+                [1, 1, 0, 0, 400, 400, 400, "", "sheet"],
+                [2, 9, 0, 20, 500, 300, 40, "", "Close"]
+            ]),
+        );
+        assert_eq!(read.nodes[1].rect, Rect { x: 0.0, y: 0.0, width: 400.0, height: 800.0 });
+        assert_eq!(read.nodes[3].rect, Rect { x: 20.0, y: 500.0, width: 300.0, height: 40.0 });
     }
 
     #[test]
