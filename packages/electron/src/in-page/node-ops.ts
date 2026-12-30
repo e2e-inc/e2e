@@ -1,7 +1,8 @@
 import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
 
 export interface OwnNodeOps {
-  coveringLabelPoint(): { readonly x: number; readonly y: number } | null;
+  ownTreePoint(): { readonly x: number; readonly y: number } | null;
+  ownTreeHit(x: number, y: number): boolean;
   checkEditable(): Readiness;
   setValue(value: string): Readiness | null;
   selectContents(): 'selected' | 'empty' | 'moved';
@@ -65,22 +66,34 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
     target.dispatchEvent(new Event('change', { bubbles: true }));
   };
 
+  const ownTreeHit = (x: number, y: number): boolean => {
+    const element = live();
+    const root = Node.prototype.getRootNode.call(element);
+    const hit = (root instanceof ShadowRoot ? root : document).elementFromPoint(x, y);
+    if (hit === null) return false;
+    for (let at: Node | null = hit; at !== null; ) {
+      if (at === element) return true;
+      const slot: HTMLSlotElement | null = at instanceof Element ? Reflect.get(Element.prototype, 'assignedSlot', at) : null;
+      at = slot ?? Reflect.get(Node.prototype, 'parentNode', at) ?? (at instanceof ShadowRoot ? at.host : null);
+    }
+    const label = Element.prototype.closest.call(hit, 'label');
+    return label instanceof HTMLLabelElement && label.control === element && !label.contains(Element.prototype.closest.call(hit, INTERACTIVE));
+  };
+
   const ops: OwnNodeOps = {
-    coveringLabelPoint() {
-      const element = live();
+    ownTreePoint() {
       const view = document.scrollingElement;
-      const rect = Element.prototype.getBoundingClientRect.call(element);
+      const rect = Element.prototype.getBoundingClientRect.call(live());
       const left = Math.max(0, rect.left);
       const top = Math.max(0, rect.top);
       const right = Math.min(view?.clientWidth ?? innerWidth, rect.right);
       const bottom = Math.min(view?.clientHeight ?? innerHeight, rect.bottom);
       if (right <= left || bottom <= top) return null;
       const point = { x: left + (right - left) / 2, y: top + (bottom - top) / 2 };
-      const root = Node.prototype.getRootNode.call(element);
-      const hit = (root instanceof ShadowRoot ? root : document).elementFromPoint(point.x, point.y);
-      const label = hit === null ? null : Element.prototype.closest.call(hit, 'label');
-      if (hit === null || !(label instanceof HTMLLabelElement) || label.control !== element || label.contains(Element.prototype.closest.call(hit, INTERACTIVE))) return null;
-      return point;
+      return ownTreeHit(point.x, point.y) ? point : null;
+    },
+    ownTreeHit(x, y) {
+      return ownTreeHit(x, y);
     },
     checkEditable() {
       const element = live();

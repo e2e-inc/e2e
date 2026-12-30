@@ -59,6 +59,12 @@ export async function waitReady<K extends ReadinessCheck>(target: WaitTarget, ch
   });
 }
 
+export async function hitTest(target: Pick<WaitTarget, 'devtools' | 'window' | 'backendNodeId'>, x: number, y: number): Promise<Readiness> {
+  const { devtools, window, backendNodeId } = target;
+  const hit = await devtools.callOn(window.page, backendNodeId, 'hitTest', x, y);
+  return hit.ok || (await devtools.callOn(window.page, backendNodeId, 'ownTreeHit', x, y)) ? { ok: true } : hit;
+}
+
 export async function actionablePoint(
   target: WaitTarget,
   enabled: boolean,
@@ -87,8 +93,8 @@ export async function actionablePoint(
     if (probed.ok) return hundredths(probed.point);
     if (probed.final === true) throw notActionable(`the element cannot take the action: ${probed.reason}`);
     if (probed.covered === true) {
-      const label = await devtools.callOn(window.page, backendNodeId, 'coveringLabelPoint');
-      if (label !== null) return hundredths(label);
+      const own = await devtools.callOn(window.page, backendNodeId, 'ownTreePoint');
+      if (own !== null) return hundredths(own);
     }
     covered = probed.covered === true || probed.outside === true;
     return probed.reason;

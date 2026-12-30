@@ -36,8 +36,8 @@ describe('a checkbox drawn by its label', () => {
 });
 
 describe('values and states read from the DOM', () => {
-  it('finds controls in a closed shadow root that the first script of a new window attached', async () => {
-    const page = (title: string) => dataUrl(`<head><script>document.documentElement.appendChild(document.createElement('div')).attachShadow({ mode: 'closed' }).innerHTML = '<button>Early</button>';</script><title>${title}</title></head><body><button>Late</button></body>`);
+  it('finds and taps controls in a closed shadow root that the first script of a new window attached', async () => {
+    const page = (title: string) => dataUrl(`<head><script>document.documentElement.appendChild(document.createElement('div')).attachShadow({ mode: 'closed' }).innerHTML = '<button onclick="document.title += \\' tapped\\'">Early</button>';</script><title>${title}</title></head><body><button>Late</button></body>`);
     await using context = await launchApp(oneWindow('<title>First</title>'));
     await context.app.open();
 
@@ -51,6 +51,8 @@ describe('values and states read from the DOM', () => {
       const screen = await context.waitForScreen({ title });
 
       await expect.poll(async () => (await screen.getByRole('button').allTextContents()).toSorted()).toEqual(['Early', 'Late']);
+      await screen.getByRole('button', 'Early').tap();
+      await expect(screen).toHaveTitle(`${title} tapped`);
     }
   });
 
