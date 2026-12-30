@@ -4603,6 +4603,23 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('puts the caret at the end of a prefilled field with its own focus()', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `{
+        document.body.innerHTML = '<input value="War">';
+        const field = document.querySelector('input');
+        const nativeFocus = HTMLElement.prototype.focus;
+        field.focus = function () { nativeFocus.call(this); };
+        field.setSelectionRange(0, 0);
+      }`);
+      await performOnNode(own, registry, (await onlyNode(own, 'input')).ref, { kind: 'focus' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `[document.activeElement.localName, document.activeElement.selectionStart, document.activeElement.selectionEnd]`)).toEqual(['input', 3, 3]);
+    } finally {
+      await own.close();
+    }
+  });
+
   it('focuses a form that has a control named focus', async () => {
     const own = await tab('/plain');
     try {

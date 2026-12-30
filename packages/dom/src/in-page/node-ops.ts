@@ -1176,14 +1176,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const prevActive = isDocument(prevRoot) || isShadowRoot(prevRoot) ? prevRoot.activeElement : ownerDocOf(target).activeElement;
       const focusLeavesEditor = prevActive !== null && isHtmlSvgOrMathEl(prevActive) && !(isEditableEl(prevActive) && editingHost(prevActive) === editingHost(target));
       if (isEditableEl(target) && !wasFocused && focusLeavesEditor) callFocusMethod(prevActive, 'blur');
-      const hasCustomFocus = (globalThis as Record<symbol, ((el: Element) => boolean) | undefined>)[Symbol.for('e2e.hasCustomFocus')];
-      if (isHtmlEl(target) && hasCustomFocus?.(target) === true) {
-        return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
-      }
       const caretToEnd = !resetSelection && !wasFocused;
       if (caretToEnd && (isInput(target) || isTextArea(target)) && target.selectionStart !== null) {
         const end = target.value.length;
         if (target.selectionStart !== end || target.selectionEnd !== end) target.setSelectionRange(end, end);
+      }
+      const hasCustomFocus = (globalThis as Record<symbol, ((el: Element) => boolean) | undefined>)[Symbol.for('e2e.hasCustomFocus')];
+      if (isHtmlEl(target) && hasCustomFocus?.(target) === true) {
+        return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
       }
       let took = false;
       const onFocus = (event: Event): void => {
