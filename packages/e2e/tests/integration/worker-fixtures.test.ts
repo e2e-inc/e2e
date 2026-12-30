@@ -536,12 +536,16 @@ registerHooks({ resolve(specifier, context, next) {
     }
   }, 30_000);
 
-  it('loads a fragment import that a resolver redirects to a URL with an encoded slash', () => {
+  it.each([
+    'file:///virtual/tenant%2Ftheme.mjs#primary',
+    'file:///virtual/100%/theme.mjs#primary',
+    'file://assets.example/theme.mjs#primary',
+  ])('loads a fragment import that a resolver redirects to %s', (generated) => {
     const project = createProject({
       'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
       'instrument.mjs': `
 import { registerHooks } from 'node:module';
-const generated = 'file:///virtual/tenant%2Ftheme.mjs#primary';
+const generated = ${JSON.stringify(generated)};
 registerHooks({ resolve(specifier, context, next) {
   const result = next(specifier, context);
   return specifier.endsWith('#primary') ? { ...result, url: generated } : result;
@@ -558,6 +562,35 @@ test('reads the generated theme', () => { expect(theme).toBe('generated'); });
     });
     try {
       expect(runFixtureCLI(project.dir).run.results).toHaveLength(1);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it('passes the resolved URL to load after a file resolves the bare module without loading it', () => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+const expected = new URL('./shared.ts?instrumented=1#primary', import.meta.url).href;
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  if (!specifier.includes('/shared.ts')) return result;
+  const url = new URL(result.url);
+  url.hash = '#primary';
+  url.searchParams.set('instrumented', '1');
+  return { ...result, url: url.href };
+}, load(url, context, next) {
+  if (url.includes('/shared.ts') && url !== expected) throw new Error('unexpected load URL: ' + url);
+  return next(url, context);
+} });
+`,
+      'shared.ts': "import { test } from 'e2e'; test('shared', () => {});",
+      'tests/a.e2e.ts': "import '../shared.ts#primary';",
+      'tests/b.e2e.ts': "import.meta.resolve('../shared.ts');\nawait import('../shared.ts#primary');",
+    });
+    try {
+      expect(runFixtureCLI(project.dir).run.results).toHaveLength(2);
     } finally {
       project.cleanup();
     }

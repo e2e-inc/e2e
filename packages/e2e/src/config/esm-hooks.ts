@@ -16,7 +16,6 @@ type Resolution = ReturnType<ResolveHookSync>;
 type NextResolve = Parameters<ResolveHookSync>[2];
 
 const URL_SCHEME = /^[a-z][\d+.a-z-]*:/i;
-const ENCODED_SLASH = /%2f/i;
 const GRAPH_PARAM = 'e2e-graph';
 const FRESH_PARAM = 'e2e';
 const importers = new Map<string, Set<string>>();
@@ -86,12 +85,21 @@ function addRegistrar(file: string): void {
   for (const importer of importers.get(file) ?? []) addRegistrar(importer);
 }
 
+function filePathOf(url: URL): string | undefined {
+  try {
+    return fileURLToPath(url);
+  } catch {
+    return undefined;
+  }
+}
+
 function inFreshLoad(parentURL: string | undefined, resolution: Resolution, key: string | undefined): Resolution {
   if (parentURL?.startsWith('file:') !== true || !resolution.url.startsWith('file:')) return resolution;
   const parent = new URL(parentURL);
   const child = new URL(resolution.url);
-  if (!isProjectFile(parent) || !isProjectFile(child) || ENCODED_SLASH.test(child.pathname)) return resolution;
-  const [parentFile, childFile] = [fileURLToPath(parent), fileURLToPath(child)];
+  if (!isProjectFile(parent) || !isProjectFile(child)) return resolution;
+  const [parentFile, childFile] = [fileURLToPath(parent), filePathOf(child)];
+  if (childFile === undefined) return resolution;
   let known = importers.get(childFile);
   if (known === undefined) importers.set(childFile, (known = new Set()));
   known.add(parentFile);
@@ -361,7 +369,7 @@ const finishFragment: ResolveHookSync = (specifier, context, next) => {
     const fresh = current.inFreshLoad(parentURL, result, key);
     if (fresh === result) return result;
     const reload = oneUrlPerReload(fresh);
-    if (reload === fresh) fragmentLoads.set(fresh.url, result.url);
+    fragmentLoads.set(reload.url, result.url);
     return reload;
   } finally {
     freshness.resolvingFragment = previous;
