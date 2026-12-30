@@ -42,8 +42,8 @@ pub struct ApksimSession {
     pub(super) engine: Option<Engine>,
     /// This driver's server in that app, which reads the screen for it. An app that somebody else started has none.
     pub(super) server: Option<Server>,
-    /// The app the server is installed for, and the activity that app starts with.
-    pub(super) hosted: Option<(String, String)>,
+    /// The app the server is installed for, and the activity that app starts with, if it has one.
+    pub(super) hosted: Option<(String, Option<String>)>,
     /// The crash report there was before it started.
     pub(super) last_report: Report,
     coordinates: AndroidCoordinates,

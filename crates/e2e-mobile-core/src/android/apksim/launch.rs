@@ -34,6 +34,13 @@ fn is_idle(activities: &str) -> bool {
     activities.lines().any(|line| line.contains("idle=true") && line.contains("topResumed=true"))
 }
 
+/// What an app is asked to show once it is up.
+enum First<'a> {
+    /// The activity a launcher would start.
+    Entry(String),
+    Link(&'a str),
+}
+
 impl ApksimSession {
     /// The app in front, or `None` when none runs.
     pub(super) fn front(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
@@ -84,12 +91,20 @@ impl ApksimSession {
     /// Starts the app in an engine of this session's own. One that does not come up is ended again.
     fn start(&mut self, cli: &Cli, package: &str, params: &AppOpenParams, call: &Call) -> Outcome<()> {
         self.last_report = self.instance.last_report();
-        let entry = self.host(cli, package, call)?;
+        // A link names the screen it opens, so only a start without one needs the activity a launcher would start.
+        let first = match (&params.url, self.host(cli, package, call)?) {
+            (Some(url), _) => First::Link(url),
+            (None, Some(entry)) => First::Entry(entry),
+            (None, None) => {
+                return Err(DriverFailure::unsupported(format!("{}: {package} has no activity that starts it", call.label()))
+                    .with_hint("apksim starts the activity a launcher would: give the app one with the action MAIN, or open a link it takes"));
+            }
+        };
         let socket = self.instance.server_socket();
         // An engine that was killed leaves its socket behind, and the next one cannot listen there.
         let _ = std::fs::remove_file(&socket);
         self.engine = Some(cli.start(&socket, &self.instance, call)?);
-        self.wait_until_up(package, &entry, params, call).map_err(|failure| {
+        self.wait_until_up(package, &first, &params.arguments, call).map_err(|failure| {
             // An app that crashes on its way up is gone for the command that asked for its screen before the engine has ended.
             let failure = if failure.code == DriverErrorCode::AppNotOpen && self.has_crashed() { self.crashed(package, call) } else { failure };
             self.server = None;
@@ -99,16 +114,13 @@ impl ApksimSession {
     }
 
     /// Makes this driver's server an instrumentation of the app, which is how it gets to run inside it, and answers with the
-    /// activity the app starts with. The server's APK names one app, so it is installed anew for another.
-    fn host(&mut self, cli: &Cli, package: &str, call: &Call) -> Outcome<String> {
+    /// activity the app starts with, if it has one. The server's APK names one app, so it is installed anew for another.
+    fn host(&mut self, cli: &Cli, package: &str, call: &Call) -> Outcome<Option<String>> {
         if let Some((_, entry)) = self.hosted.as_ref().filter(|(hosted, _)| hosted == package) {
             return Ok(entry.clone());
         }
         let apps = cli.list(&self.instance, call)?;
-        let entry = apps.iter().find(|app| app.info.bundle_id == package).and_then(|app| app.entry.clone()).ok_or_else(|| {
-            DriverFailure::unsupported(format!("{}: {package} has no activity that starts it", call.label()))
-                .with_hint("apksim starts the activity a launcher would: give the app one with the action MAIN")
-        })?;
+        let entry = apps.iter().find(|app| app.info.bundle_id == package).and_then(|app| app.entry.clone());
         let server = apps.iter().find(|app| app.info.bundle_id == artifacts::PACKAGE);
         let is_current = |server: &&cli::App| server.version_code == u64::from(artifacts::version_code());
         if !server.is_some_and(|server| is_current(&server) && server.target.as_deref() == Some(package)) {
@@ -133,7 +145,7 @@ impl ApksimSession {
         installed.map(drop)
     }
 
-    fn wait_until_up(&mut self, package: &str, entry: &str, params: &AppOpenParams, call: &Call) -> Outcome<()> {
+    fn wait_until_up(&mut self, package: &str, first: &First, extras: &[String], call: &Call) -> Outcome<()> {
         let (mut has_settings, mut is_asked) = (false, false);
         loop {
             if self.engine.as_ref().is_none_or(|engine| engine.has_ended()) {
@@ -157,9 +169,9 @@ impl ApksimSession {
             }
             if has_settings && !is_asked {
                 // The app opens on a link alone, not on its first screen and then on the link.
-                match &params.url {
-                    Some(url) => self.send_link(package, url, &params.arguments, call)?,
-                    None => self.send_start(package, entry, &params.arguments, call)?,
+                match first {
+                    First::Link(url) => self.send_link(package, url, extras, call)?,
+                    First::Entry(entry) => self.send_start(package, entry, extras, call)?,
                 }
                 is_asked = true;
             }
@@ -317,13 +329,35 @@ mod tests {
             let entry = session.host(&cli, package, &call(30_000)).map_err(|failure| failure.code);
             (entry, std::fs::read_to_string(&log).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "))
         };
-        let (current, main) = (u64::from(artifacts::version_code()), || Ok("dev.app.Main".to_owned()));
+        let (current, main) = (u64::from(artifacts::version_code()), || Ok(Some("dev.app.Main".to_owned())));
         assert_eq!(asked("dev.app", None, false), (main(), "list install".into()));
         assert_eq!(asked("dev.app", None, false), (main(), String::new()), "the same app again needs no look");
-        assert_eq!(asked("dev.bare", Some((current, "dev.app")), false), (Err(DriverErrorCode::UnsupportedCapability), "list".into()), "no activity starts it");
+        assert_eq!(asked("dev.bare", Some((current, "dev.app")), false), (Ok(None), "list install".into()), "a launcher starts no activity of it");
         assert_eq!(asked("dev.app", Some((current, "dev.app")), true), (main(), "list".into()));
         assert_eq!(asked("dev.app", Some((current, "dev.other")), true), (main(), "list install".into()), "a server runs in the one app it names");
         assert_eq!(asked("dev.app", Some((current + 1, "dev.app")), true), (main(), "list uninstall install".into()), "no install replaces a newer one");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn an_app_that_no_launcher_starts_is_started_by_a_link_and_by_nothing_else() {
+        let directory = std::env::temp_dir().join(format!("e2e-apksim-bare-{}", std::process::id()));
+        let log = directory.join("log");
+        let server = serde_json::json!({ "packageName": artifacts::PACKAGE, "versionCode": artifacts::version_code(), "instrumentations": [{ "targetPackage": "dev.bare" }] });
+        let apps = serde_json::json!([{ "packageName": "dev.bare" }, server]);
+        // An engine that ends as it starts, which is as far as an app gets here.
+        let cli = scripted(&directory, &format!("echo \"$4\" >> '{}'\n[ \"$4\" = list ] && echo '{apps}'", log.display()));
+        let instance = instance::Instance { name: "demo".into(), directory: directory.clone() };
+        let mut session = ApksimSession::open(instance, AndroidCoordinates::Px, &call(5000)).unwrap();
+        let mut started = |url: Option<&str>| {
+            let url = url.map(str::to_owned);
+            let params = AppOpenParams { bundle_id: Some("dev.bare".into()), url, relaunch: true, arguments: Vec::new(), environment: Default::default() };
+            let _ = std::fs::remove_file(&log);
+            let failure = session.start(&cli, "dev.bare", &params, &call(30_000)).unwrap_err();
+            (failure.code, std::fs::read_to_string(&log).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "))
+        };
+        assert_eq!(started(None), (DriverErrorCode::UnsupportedCapability, "list".into()), "no engine starts for no screen");
+        assert_eq!(started(Some("bare://item")), (DriverErrorCode::EngineFailure, "run".into()), "a link names its own screen");
         std::fs::remove_dir_all(directory).unwrap();
     }
 
