@@ -350,7 +350,8 @@ test('unscrollable match', async ({ screen }) => {
   await expect(screen.getByTestId('clock')).toHaveScreenshot('clock', { timeout: 1000 });
 });
 `;
-      const { outcome, project } = await runProject({ 'tests/moving.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
+      const options = { appUrl: FAKE_APP_URL, config: fakeConfig(fake) };
+      const { outcome, project } = await runProject({ 'tests/moving.e2e.ts': test }, options);
       try {
         expect(attemptOf(outcome, 'moving mask').error).toMatchObject({
           code: 'ASSERTION_FAILED',
@@ -362,7 +363,13 @@ test('unscrollable match', async ({ screen }) => {
           code: 'ASSERTION_FAILED',
           message: expect.stringContaining('getByTestId("clock") cannot be cropped: the element cannot be scrolled into view: it is still moving'),
         });
-        expect(existsSync(path.join(project.dir, 'tests', 'moving.e2e.ts-snapshots'))).toBe(false);
+        const stored = path.join(project.dir, 'tests', 'moving.e2e.ts-snapshots');
+        expect(existsSync(stored)).toBe(false);
+
+        mkdirSync(stored);
+        writeFileSync(path.join(stored, `masked${SUFFIX}.png`), screenPng(WHITE, BLUE).data);
+        const compared = attemptOf(await runExisting(project, options), 'moving mask');
+        expect(compared.error?.message).toContain(`differ from tests/moving.e2e.ts-snapshots/masked${SUFFIX}.png; the mask getByTestId("clock") moved between the last two screenshots`);
       } finally {
         project.cleanup();
       }
