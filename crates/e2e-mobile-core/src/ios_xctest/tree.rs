@@ -3,7 +3,7 @@
 //! The runner reports what accessibility says and decides nothing. What a tap reaches, what the keyboard covers, and
 //! what React Native means by a value are worked out here.
 
-use crate::ios_tree::{ElementType, Spoken, spoken, subtree_ends, toggled};
+use crate::ios_tree::{ElementType, Spoken, name_held_alone, spoken, subtree_ends, toggled};
 use crate::types::{CoordinateUnit, KeyboardInfo, Orientation, Point, RawNode, RawSnapshot, Rect, ViewportSize};
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
@@ -279,6 +279,7 @@ impl Capture {
         let mut nodes: Vec<RawNode> = self.nodes.into_iter().enumerate().map(|(index, row)| node(index, row)).collect();
         let ends = subtree_ends(&nodes);
         type_menu_buttons(&mut nodes, &ends);
+        name_held_alone(&mut nodes, &ends);
         leave_page_fields(&mut nodes, &ends);
         let keyboard = mark_keyboard(&mut nodes, &ends, viewport, self.keyboard_truncated.unwrap_or(self.truncated));
         mark_hidden(&mut nodes, &ends);
@@ -701,6 +702,35 @@ mod tests {
         );
         let roles: Vec<_> = read.nodes.iter().skip(1).map(|node| node.role.as_str()).collect();
         assert_eq!(roles, ["PopUpButton", "Button", "StaticText", "Button", "StaticText", "Button", "Button", "Button"]);
+    }
+
+    /// As iOS 26.2 lists the Done button of a SwiftUI toolbar on a simulator, and a React Native view around a button of its
+    /// own. No iPhone with iOS 26 was there to read one from.
+    #[test]
+    fn a_view_named_after_the_button_it_holds_gives_its_name_to_the_button_alone() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800, "", "Shop"],
+                [1, 1, 0, 316, 66, 66, 36, "native-done", "Done"],
+                [2, 1, 0, 316, 66, 66, 36],
+                [3, 9, 0, 316, 66, 66, 36, "native-done", "Done"],
+                [1, 1, 0, 0, 200, 390, 60, "row", "Row"],
+                [2, 9, 0, 300, 210, 80, 40, "row", "Open"]
+            ]),
+        );
+        let found: Vec<_> = read.nodes.iter().skip(1).map(|node| (node.role.as_str(), node.identifier.as_deref(), node.label.as_deref())).collect();
+        let done = (Some("native-done"), Some("Done"));
+        assert_eq!(
+            found,
+            [
+                ("Other", None, None),
+                ("Other", None, None),
+                ("Button", done.0, done.1),
+                ("Other", Some("row"), Some("Row")),
+                ("Button", Some("row"), Some("Open"))
+            ]
+        );
     }
 
     #[test]

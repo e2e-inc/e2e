@@ -1,7 +1,7 @@
 //! What a snapshot says, from the elements the accessibility reader delivers.
 
 use super::device::{LinkPrompt, is_running};
-use crate::ios_tree::{self, ElementType, Nested, Spoken, spoken, subtree_ends, toggled};
+use crate::ios_tree::{self, ElementType, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled};
 use crate::types::*;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -482,15 +482,12 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
         };
         // WebKit gives the fields of a page the trait of one that takes text whether they are read-only or not.
         let in_page = open.iter().rev().skip(1).any(|(holder, ..)| elements[*holder].kind == WEB_VIEW);
-        // On iOS 26 SwiftUI names the view that holds a button of its toolbar after that button: one identifier would find two.
-        let held = Some(element).filter(|holder| holder.kind == OTHER && !holder.identifier.is_empty());
-        let held = held.and_then(|holder| elements[at + 1..ends[at]].iter().find(|part| part.identifier == holder.identifier && part.frame == holder.frame));
         nodes.push(RawNode {
             subrole: text(&element.class),
             role_description: role.map(str::to_owned),
-            label: text(&element.label).filter(|label| held.is_none_or(|held| held.label != *label)),
+            label: text(&element.label),
             value: if secure { None } else { text(&element.value) },
-            identifier: text(&element.identifier).filter(|_| held.is_none()),
+            identifier: text(&element.identifier),
             placeholder: text(&element.placeholder),
             // UIKit makes the view that dims a screen three times as wide and as tall as the screen. All of it that is there
             // to see or to tap is on the screen.
@@ -517,6 +514,8 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
         });
         taps.push(tap.unwrap_or(element.frame.center()));
     }
+    let kept_ends = subtree_ends(&nodes);
+    name_held_alone(&mut nodes, &kept_ends);
     Tree { nodes, taps, keyboard }
 }
 
