@@ -263,7 +263,8 @@ impl ApksimSession {
         })
     }
 
-    /// Types with keys, and pastes what no key types. A paste goes over the clipboard, which a secret must not.
+    /// Types with keys. What no key types would have to go over the clipboard, and all that comes here is a secret, or for a
+    /// field that is a password or may be one.
     fn keys_in_app(&mut self, text: &str, goal: KeyGoal, delay_ms: Option<u32>, call: &Call) -> Outcome<()> {
         let size = match delay_ms {
             Some(_) => 1,
@@ -278,12 +279,11 @@ impl ApksimSession {
             let arguments = Arguments::default().int(goal as i32).text(run);
             let sent = ready.and_then(|()| match self.ask(Operation::Type, &arguments, call)? {
                 Ok(_) => Ok(()),
-                Err((Refusal::Unspellable, _)) if goal == KeyGoal::SecretField => Err(DriverFailure::invalid_argument(format!(
-                    "{}: no key types some characters of this secret, and a secret is never put on the clipboard",
+                Err((Refusal::Unspellable, _)) => Err(DriverFailure::invalid_argument(format!(
+                    "{}: no key types some characters of this text, and what is for a password is never put on the clipboard",
                     call.label()
                 ))
                 .with_hint("fill the field instead of typing into it")),
-                Err((Refusal::Unspellable, _)) => self.ask(Operation::Paste, &arguments, call)?.map(drop).map_err(|(_, failure)| failure),
                 Err((_, failure)) => Err(failure),
             });
             sent.map_err(|failure| if at > 0 { failure.delivered() } else { failure })?;

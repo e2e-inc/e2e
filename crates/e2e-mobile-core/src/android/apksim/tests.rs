@@ -706,6 +706,41 @@ fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_th
     assert!(engine.changes().is_empty());
 }
 
+#[test]
+fn a_password_gets_nothing_over_the_clipboard() {
+    const TEXT_REFUSED: u8 = 4;
+    const UNSPELLABLE: u8 = 5;
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => SECURE_IME.to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    // A password with the focus that takes keys alone, and a text with a character that no key types.
+    serve_or_refuse(&socket, move |operation, _| {
+        if operation == Operation::Tree as u8 {
+            let names = [Some("android.widget.EditText"), None, None, None];
+            return (0, wire_node(one_window("dev.app/dev.app.Main", 1), FIELD | bits::PASSWORD | bits::FOCUSED, 2, [0, 0, 1080, 100], names, 0).0);
+        }
+        log.lock().unwrap().push(operation);
+        let refusals = [(Operation::SetText as u8, TEXT_REFUSED), (Operation::Type as u8, UNSPELLABLE)];
+        (refusals.iter().find(|(refused, _)| *refused == operation).map_or(0, |(_, status)| *status), Vec::new())
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    let pasted = |asked: &Mutex<Vec<u8>>| std::mem::take(&mut *asked.lock().unwrap()).iter().filter(|operation| **operation == Operation::Paste as u8).count();
+
+    let typed = session.type_text(&TypeParams { text: "hunter2\u{e9}".into(), sensitive: false, key_delay_ms: None }, &call(5000));
+    assert_eq!((pasted(&asked), typed.map_err(|failure| failure.code)), (0, Err(DriverErrorCode::InvalidArgument)), "typed");
+    let filled = session.fill(&fill(0, "hunter2\u{e9}", false), &call(5000));
+    assert_eq!((pasted(&asked), filled.map_err(|failure| failure.code)), (0, Err(DriverErrorCode::InvalidArgument)), "filled");
+    assert!(engine.changes().is_empty());
+}
+
 /// How the first of two fields behaves, which refuses a text that is set and takes keys alone.
 #[derive(Clone, Copy, Default)]
 struct KeysOnly {
