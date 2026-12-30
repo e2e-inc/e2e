@@ -88,9 +88,9 @@ field is editable unless it is disabled, and a text view that cannot be edited
 is read-only. A field of a web view has no read-only state, and neither has a
 text view whose app sets its accessibility traits itself.
 
-While a popover is open on a simulator, such as the calendar of a compact date
-picker, locators also find what it leaves in view of the screen behind it. Those
-nodes take no tap until the popover closes.
+While a popover is open, such as the calendar of a compact date picker, locators
+also find what it leaves in view of the screen behind it. Those nodes take no
+tap until the popover closes.
 
 ### Typing on a simulator during a run
 

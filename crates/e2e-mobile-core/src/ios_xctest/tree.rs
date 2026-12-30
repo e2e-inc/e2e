@@ -26,6 +26,9 @@ pub struct Capture {
     #[serde(rename = "keyboardTruncated")]
     keyboard_truncated: Option<bool>,
     nodes: Vec<Row>,
+    /// The rows of the screen that a popover in front of it leaves in view. The popover takes their touches.
+    #[serde(skip)]
+    behind_popover: Range<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -99,6 +102,42 @@ fn leave_parts(rows: &mut [Row]) {
     for (row, parts) in rows.iter_mut().zip(parts) {
         row.flags &= !parts;
     }
+}
+
+/// A popover that hides the screen it opened on from VoiceOver, as the calendar of a compact date picker does. UIKit lists
+/// it alone then, with a button around it that dismisses it. A sheet has a view there that dims, and is larger than the
+/// screen.
+struct Popover {
+    /// Where the child of its window that holds it starts.
+    held: usize,
+    /// What it covers of the screen.
+    panel: Rect,
+}
+
+impl Popover {
+    fn of(rows: &[Row]) -> Option<Self> {
+        let kind = |row: &Row| ElementType::from_raw(row.kind);
+        let around = rows.iter().position(|row| row.texts[0].as_deref() == Some(AROUND_PRESENTED) && kind(row) == ElementType::Button)?;
+        let window = rows[..around].iter().rposition(|row| kind(row) == ElementType::Window)?;
+        let held = rows[..around].iter().rposition(|row| row.depth == rows[window].depth + 1).filter(|held| *held > window)?;
+        // The views that hold the panel fill the screen, as the button around it does.
+        let panel = rows[held..around].iter().map(|row| row.rect).find(|rect| !rect.is_empty() && *rect != rows[held].rect)?;
+        Some(Self { held, panel })
+    }
+}
+
+/// Which rows of a screen a panel in front of it leaves in view: those it does not reach, and the ones they are in.
+fn in_view(rows: &[Row], panel: Rect) -> Vec<bool> {
+    let mut kept = vec![false; rows.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (at, row) in rows.iter().enumerate() {
+        while open.pop_if(|last| rows[*last].depth >= row.depth).is_some() {}
+        if !panel.overlaps(&row.rect) {
+            open.iter().chain([&at]).for_each(|at| kept[*at] = true);
+        }
+        open.push(at);
+    }
+    kept
 }
 
 pub fn takes_text(role: &str) -> bool {
@@ -181,6 +220,27 @@ impl Capture {
         Some(value.as_ref().filter(|value| Some(*value) != placeholder.as_ref()).map_or(0, |value| value.chars().count()))
     }
 
+    /// Whether this read has a popover alone, which hides the screen it opened on from VoiceOver.
+    pub fn has_popover(&self) -> bool {
+        Popover::of(&self.nodes).is_some()
+    }
+
+    /// Puts behind a popover what it leaves in view of the screen it opened on, out of a read of `everything`. That is what
+    /// its window holds right before it: what is further back was behind that screen already.
+    pub fn with_screen_behind_popover(mut self, everything: Capture) -> Self {
+        let (Some(here), Some(there)) = (Popover::of(&self.nodes), Popover::of(&everything.nodes)) else { return self };
+        let mut rows = everything.nodes;
+        let top = rows[there.held].depth;
+        let behind = rows[..there.held].iter().rposition(|row| row.depth <= top).filter(|behind| rows[*behind].depth == top);
+        let Some(behind) = behind.filter(|_| self.nodes[here.held].depth == top) else { return self };
+        let mut kept = in_view(&rows[behind..there.held], there.panel).into_iter();
+        let shown: Vec<Row> = rows.drain(behind..there.held).filter(|_| kept.next() == Some(true)).collect();
+        self.behind_popover = here.held..here.held + shown.len();
+        self.nodes.splice(here.held..here.held, shown);
+        self.truncated |= everything.truncated;
+        self
+    }
+
     pub fn into_snapshot(mut self, capture_ms: f64) -> RawSnapshot {
         let root = self.nodes.first().map(|row| row.rect).unwrap_or_default();
         let orientation = match self.orientation {
@@ -216,7 +276,7 @@ impl Capture {
         leave_page_fields(&mut nodes, &ends);
         let keyboard = mark_keyboard(&mut nodes, &ends, viewport, self.keyboard_truncated.unwrap_or(self.truncated));
         mark_hidden(&mut nodes, &ends);
-        mark_hittable(&mut nodes, &ends, viewport, keyboard);
+        mark_hittable(&mut nodes, &ends, viewport, keyboard, &self.behind_popover);
         mark_invisible(&mut nodes, viewport);
         RawSnapshot {
             app_name: nodes.first().and_then(|root| root.label.clone()),
@@ -339,7 +399,7 @@ fn scroll_bar(node: &RawNode) -> Option<ScrollBar> {
 }
 
 /// Marks what a tap at its own center reaches.
-fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, keyboard: KeyboardInfo) {
+fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, keyboard: KeyboardInfo, behind_popover: &Range<usize>) {
     let alert = alert(nodes).map(|at| at..ends[at]);
     let bars: Vec<Bar> = (0..nodes.len()).filter_map(|at| Bar::at(nodes, ends, at, viewport)).collect();
     // The scrollers around the current node, with their depth, frame, and whether they clip to their bounds.
@@ -353,7 +413,7 @@ fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, 
         let behind_alert = alert.as_ref().is_some_and(|alert| !alert.contains(&at));
         let under_bar = !around.is_empty() && bars.iter().any(|bar| bar.covers(at, center));
         let shown = !node.rect.is_empty() && viewport.contains(center) && around.iter().all(|(_, frame, clips)| !*clips || frame.contains(center));
-        node.hittable = node.enabled && shown && !under_keyboard && !behind_alert && !under_bar;
+        node.hittable = node.enabled && shown && !under_keyboard && !behind_alert && !under_bar && !behind_popover.contains(&at);
         if node.scrollable && !node.rect.is_empty() {
             around.push((node.depth, node.rect, !node.overflows));
         }
@@ -563,6 +623,41 @@ mod tests {
         );
         assert_eq!(read.nodes[1].rect, Rect { x: 0.0, y: 0.0, width: 400.0, height: 800.0 });
         assert_eq!(read.nodes[3].rect, Rect { x: 20.0, y: 500.0, width: 300.0, height: 40.0 });
+    }
+
+    /// As an iPhone 16 with iOS 27.3 lists the calendar of a compact date picker: alone, and in a read of everything after
+    /// the screen it opened on, which comes after a view of the window that holds none of the app.
+    #[test]
+    fn a_popover_leaves_the_rest_of_the_screen_to_read_and_takes_its_touches() {
+        let capture = |rows: &[&[Value]]| {
+            let nodes = [&[json!([0, 2, 0, 0, 0, 400, 800, "", "Shop"]), json!([1, 4, 0, 0, 0, 400, 800])], rows.concat().as_slice()].concat();
+            let read = json!({ "app": "com.example.shop", "orientation": 1, "scale": 3.0, "screen": [400.0, 800.0], "truncated": false, "nodes": nodes });
+            serde_json::from_value::<Capture>(read).unwrap()
+        };
+        let screen = [
+            json!([2, 1, 0, 0, 0, 400, 800]),
+            json!([3, 9, 0, 20, 40, 100, 40, "", "Back"]),
+            json!([2, 1, 0, 0, 0, 400, 800]),
+            json!([3, 1, 0, 0, 0, 400, 800]),
+            json!([4, 48, 0, 20, 100, 300, 20, "", "date: 2026-01-01"]),
+            json!([4, 9, 0, 40, 320, 100, 40, "", "Under"]),
+            json!([3, 9, 0, 20, 700, 300, 40, "", "Save"]),
+        ];
+        let popover = [
+            json!([2, 1, 0, 0, 0, 400, 800]),
+            json!([3, 1, 0, 0, 0, 400, 800]),
+            json!([4, 1, 0, 20, 300, 350, 330]),
+            json!([5, 9, 0, 100, 400, 40, 40, "", "15"]),
+            json!([3, 9, 0, 0, 0, 400, 800, "PopoverDismissRegion", "dismiss popup"]),
+        ];
+        let alone = capture(&[&popover]);
+        assert!(alone.has_popover() && !capture(&[&screen]).has_popover());
+        let read = alone.with_screen_behind_popover(capture(&[&screen, &popover])).into_snapshot(1.0);
+        let taps: Vec<_> = read.nodes.iter().skip(1).filter_map(|node| Some((node.label.as_deref()?, node.hittable))).collect();
+        assert_eq!(taps, [("date: 2026-01-01", false), ("Save", false), ("15", true), ("dismiss popup", true)]);
+        // A sheet has no button around it, and is all there is to read.
+        let sheet = [json!([2, 1, 0, 0, 0, 400, 800]), json!([3, 1, 0, -400, -800, 1200, 2400, "PopoverDismissRegion"]), json!([3, 1, 0, 0, 400, 400, 400])];
+        assert!(!capture(&[&sheet]).has_popover());
     }
 
     #[test]

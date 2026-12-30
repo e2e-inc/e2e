@@ -159,13 +159,25 @@ impl Session {
     fn read_tree(&mut self, request: Value, call: &Call) -> Outcome<RawSnapshot> {
         let started = Instant::now();
         loop {
-            match self.read::<Capture>(request.clone(), call) {
+            let read = self.read::<Capture>(request.clone(), call);
+            match read.and_then(|capture| self.around_popover(capture, &request, call)) {
                 Ok(capture) => return Ok(capture.into_snapshot(started.elapsed().as_secs_f64() * 1000.0)),
                 // An app that just started, or is busy, does not answer accessibility yet.
                 Err(failure) if failure.message.contains("kAXError") && started.elapsed() < ACCESSIBLE => call.wait(BOUNDS_GAP)?,
                 Err(failure) => return Err(failure),
             }
         }
+    }
+
+    /// A popover hides the screen it opened on from VoiceOver, and the user still sees that screen around it. A second read
+    /// has all of it.
+    fn around_popover(&mut self, capture: Capture, request: &Value, call: &Call) -> Outcome<Capture> {
+        if !capture.has_popover() {
+            return Ok(capture);
+        }
+        let mut everything = request.clone();
+        everything["behind"] = true.into();
+        Ok(capture.with_screen_behind_popover(self.read(everything, call)?))
     }
 
     /// The screen as the user sees it. While a system alert is up, SpringBoard is the app in front, and its tree holds the

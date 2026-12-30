@@ -1065,6 +1065,25 @@ fn an_alert_that_took_the_place_of_the_one_that_was_read_is_not_answered() {
 }
 
 #[test]
+fn the_screen_behind_a_popover_is_read_a_second_time_with_all_that_voiceover_does_not_get() {
+    let runner = Runner::start(|request, _| {
+        let behind = [json!([2, 1, 0, 0, 0, 400, 800]), json!([3, 48, 0, 20, 100, 300, 20, "date", "date: 2026-01-20"])];
+        let popover = [
+            json!([2, 1, 0, 0, 0, 400, 800]),
+            json!([3, 1, 0, 20, 300, 350, 330]),
+            json!([4, 9, 0, 100, 400, 40, 40, "", "20"]),
+            json!([3, 9, 0, 0, 0, 400, 800, "PopoverDismissRegion", "dismiss popup"]),
+        ];
+        let rows = if request["behind"] == true { [behind.as_slice(), &popover].concat() } else { popover.to_vec() };
+        Answer::Json(screen("com.example.shop", rows))
+    });
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let date = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("date")).expect("the text beside the popover");
+    assert!(!date.hittable && !date.invisible);
+    assert_eq!(runner.requests(), [json!({ "op": "snapshot", "app": null }), json!({ "op": "snapshot", "app": null, "behind": true })]);
+}
+
+#[test]
 fn a_system_alert_whose_underlying_app_was_not_read_is_marked_truncated() {
     let runner = Runner::start(|request, _| match request["op"].as_str().unwrap() {
         "foreground_app" => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 1 })),
