@@ -799,6 +799,7 @@ async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, targ
   const { mouse } = window.page;
   await budget.send(() => mouse.move(from.x, from.y, budget));
   await budget.send(() => mouse.down('left', 1, { local: true }));
+  let reached = false;
   try {
     const to = await target();
     const steps = durationMs === undefined ? 2 : Math.max(2, Math.round(durationMs / FRAME_MS));
@@ -807,8 +808,9 @@ async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, targ
       if (durationMs !== undefined) await sleep(durationMs / steps, budget.call.signal);
     }
     await budget.send(() => mouse.move(to.x, to.y, budget));
+    reached = true;
   } finally {
-    await mouse.up('left', 1, { local: true });
+    await mouse.up('left', 1, { local: true, cancel: !reached });
   }
 }
 

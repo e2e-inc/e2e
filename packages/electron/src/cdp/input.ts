@@ -293,7 +293,7 @@ export class Mouse {
     }
   }
 
-  async up(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean }): Promise<void> {
+  async up(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean; readonly cancel?: boolean }): Promise<void> {
     if (options?.local === true) {
       this.localButtons.delete(button);
       this.localLastButton = 'none';
@@ -306,7 +306,7 @@ export class Mouse {
       this.shared.dragOwner = undefined;
       if (owner !== undefined && owner !== this) void owner.cancelDrag().catch(() => undefined);
       if (this.drag.active()) {
-        await this.drag.end({ x: this.x, y: this.y, modifiers }, false);
+        await this.drag.end({ x: this.x, y: this.y, modifiers }, options?.cancel === true);
         return;
       }
     }
