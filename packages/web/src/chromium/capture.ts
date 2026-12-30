@@ -261,10 +261,13 @@ export function captureScreenshot(page: CdpPage, options: EngineScreenshotOption
     const region: Region = { fullPage: options.fullPage === true || options.clip !== undefined, ...(options.clip === undefined ? {} : { clip: options.clip }) };
     const image = await inTurn(page, budget, async () => {
       const showingFallback = !region.fullPage;
+      const generation = page.generation;
       try {
         return (await captureStill(page, region, 'device', budget, true, showingFallback)).image;
       } catch (cause) {
-        if (!showingFallback || !page.navigating || !(cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT')) throw cause;
+        if (!showingFallback || !(cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT')) throw cause;
+        if (page.generation !== generation) throw stale('the page loaded another document while the screenshot was taken', cause);
+        if (!page.navigating) throw cause;
         return await captureShowing(page, budget);
       }
     });
