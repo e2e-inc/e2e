@@ -197,6 +197,21 @@ it('reads the masks that -webkit-text-security paints in text and names, not the
   expect(lines(await observe(`<p ${mask}>a<!-- --> <!-- -->b</p><p ${mask}>straße</p>`))).toEqual(['•••', '•••••••']);
   const named = await observe('<table><tr><td style="-webkit-text-security: disc">AB1234</td></tr></table><button>Reveal <span style="-webkit-text-security: disc">EF9012</span></button>');
   expect(lines(named).filter((line) => line.includes('"'))).toEqual(['row "••••••"', 'cell "••••••" ••••••', 'button "Reveal ••••••" Reveal ••••••']);
+  const fields = await observe(`
+    <style>.m { -webkit-text-security: disc }</style>
+    <input class="m" aria-label="pin" value="PIN22">
+    <textarea class="m" aria-label="code">CODE3</textarea>
+    <select class="m" aria-label="account"><option>ACCT4</option></select>
+    <input class="m" type="button" value="KEY55">
+  `);
+  expect(fields.map((node) => [node.role, node.name, node.value])).toEqual([
+    ['textbox', 'pin', '•••••'],
+    ['textbox', 'code', '•••••'],
+    ['combobox', 'account', '•••••'],
+    ['option', '•••••', undefined],
+    ['button', '•••••', '•••••'],
+  ]);
+  expect((await page.readNode('input[aria-label="pin"]')).value).toBe('PIN22');
 });
 
 it('lists each MathML formula as one node with its text, including the clipped copy a KaTeX formula reads', async () => {
