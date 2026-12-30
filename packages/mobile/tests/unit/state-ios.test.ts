@@ -311,10 +311,11 @@ describe('iOS simulator state capture and restore', () => {
     const home = ['command.home', { platform: 'ios' }];
     const reopen = ['apps.open', { app: appId, platform: 'ios', snapshot: false }];
 
-    it('sends an app in front home and reopens it without a relaunch', async () => {
-      const { commands, save } = await openedApp(['runningForeground', 'runningForeground', 'runningBackground', 'runningBackgroundSuspended']);
+    it('sends an app in front home, reopens it without a relaunch, and waits until its screen can be read', async () => {
+      const { h, commands, save } = await openedApp(['runningForeground', 'runningForeground', 'runningBackground', 'runningBackgroundSuspended']);
       expect(await save()).toContain(cookies);
       expect(commands()).toEqual([home, reopen]);
+      expect(h.fake.methods().slice(-2)).toEqual(['apps.open', 'capture.snapshot']);
     });
 
     it('rejects a node read before a save that failed after sending the app home', async () => {
@@ -344,7 +345,7 @@ describe('iOS simulator state capture and restore', () => {
         back = true;
         return {};
       });
-      expect(await save(1_500)).not.toContain(cookies);
+      expect(await save(4_500)).not.toContain(cookies);
       expect(commands()).toEqual([home, reopen]);
       expect(back).toBe(true);
     });
@@ -359,11 +360,11 @@ describe('iOS simulator state capture and restore', () => {
       ['the home press hangs', 'command.home'],
       ['the state read hangs', 'command.appState'],
     ])('cancels the call and leaves two thirds of the timeout to the capture when %s', async (_case, hanging) => {
-      const { h, save } = await openedApp(['runningForeground', 'runningBackground'], { captureMs: 1_600 });
+      const { h, save } = await openedApp(['runningForeground', 'runningBackground'], { captureMs: 2_500 });
       const { stuck, release } = hang();
       h.fake.respond(hanging, () => stuck);
       try {
-        expect(await save(3_000)).toContain('Documents');
+        expect(await save(6_000)).toContain('Documents');
       } finally {
         release();
       }
@@ -424,7 +425,7 @@ describe('iOS simulator state capture and restore', () => {
         return stuck;
       });
       try {
-        expect(await save(1_500)).toContain(cookies);
+        expect(await save(5_000)).toContain(cookies);
         await vi.waitFor(() => expect(sent?.aborted).toBe(true));
       } finally {
         release();

@@ -2750,11 +2750,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private async whileSuspended<T>({ appId, signal, timeoutMs }: StateBackendCall, capture: () => Promise<T>): Promise<T> {
     const budget = waitDeadline(timeoutMs);
     const wait = new Deadline(Math.min(SUSPEND_WAIT_CAP_MS, timeoutMs / 3));
-    const attempt = <R>(label: string, until: Deadline, run: (client: AgentDeviceClient, cutoff: AbortSignal) => Promise<R>): Promise<R | undefined> => {
-      if (until.expired()) return Promise.resolve(undefined);
+    const within = async <R>(label: string, until: Deadline, run: (cutoff: AbortSignal) => Promise<R>): Promise<R | undefined> => {
+      if (until.expired()) return undefined;
       const cutoff = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(until.remaining()))]);
-      return raceAbort(() => this.appCommand(label, (client) => run(client, cutoff), cutoff), cutoff, label).catch(() => undefined);
+      return raceAbort(() => run(cutoff), cutoff, label).catch(() => undefined);
     };
+    const attempt = <R>(label: string, until: Deadline, run: (client: AgentDeviceClient, cutoff: AbortSignal) => Promise<R>): Promise<R | undefined> =>
+      within(label, until, (cutoff) => this.appCommand(label, (client) => run(client, cutoff), cutoff));
     const runningState = async (): Promise<string | undefined> => {
       if (this.handle?.launched.has(appId) !== true) return 'notRunning';
       const read = await attempt('app state', wait, (client, cutoff) => client.command.appState({ signal: cutoff }));
@@ -2772,7 +2774,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       return await capture();
     } finally {
-      await attempt(`open ${appId}`, budget, (client, cutoff) => client.apps.open({ app: appId, ...this.selection(), snapshot: false, signal: cutoff }));
+      const label = `open ${appId}`;
+      const reopened = await attempt(label, budget, (client, cutoff) => client.apps.open({ app: appId, ...this.selection(), snapshot: false, signal: cutoff }));
+      if (reopened !== undefined) await within(label, budget, (cutoff) => this.ensureReadable(appId, cutoff));
     }
   }
 
