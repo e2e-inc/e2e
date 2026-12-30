@@ -9,7 +9,7 @@ use super::*;
 use crate::android::adb::tests::call;
 use crate::android::input::keycode;
 use crate::android::protocol::tests::Wire;
-use crate::android::protocol::{Node, Operation, bits};
+use crate::android::protocol::{self, Arguments, Node, Operation, bits};
 use crate::call::CancelToken;
 use crate::driver::MobileSession;
 use serde_json::{Value, json};
@@ -638,6 +638,27 @@ fn an_answer_that_comes_after_its_call_gave_up_is_not_taken_for_the_next() {
     let mut server = Server::connect(&socket, &call(5000)).unwrap().unwrap();
     assert_eq!(server.tree(&call(50)).unwrap_err().code, DriverErrorCode::Timeout);
     assert_eq!(server.tree(&call(5000)).unwrap().windows[0].title.as_deref(), Some("next"));
+}
+
+#[test]
+fn a_request_that_went_out_only_in_part_is_the_last_one_on_its_connection() {
+    let home = Home::new();
+    let socket = home.create("demo").server_socket();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut server = Server::connect(&socket, &call(5000)).unwrap().unwrap();
+    // An app that reads nothing, as one that hangs does: a socket holds far less than this text.
+    let (mut app, _) = listener.accept().unwrap();
+    let text = Arguments::default().text(&"a".repeat(4 << 20));
+    let cut = server.attempt(Operation::SetText, &text, &call(100)).unwrap_err();
+    assert_eq!((cut.code, cut.delivered), (DriverErrorCode::Timeout, false));
+    let read = std::thread::spawn(move || {
+        let mut got = Vec::new();
+        app.read_to_end(&mut got).map(|_| got)
+    });
+    assert_eq!(server.tree(&call(500)).unwrap_err().code, DriverErrorCode::AppNotOpen);
+    drop(server);
+    let (got, whole) = (read.join().unwrap().unwrap(), protocol::request(1, Operation::SetText, &text));
+    assert!(!got.is_empty() && got.len() < whole.len() && whole.starts_with(&got), "the app got {} bytes of {}", got.len(), whole.len());
 }
 
 #[test]

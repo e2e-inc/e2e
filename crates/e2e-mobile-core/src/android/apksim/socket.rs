@@ -88,7 +88,7 @@ impl Control {
         }
         let mut stream = self.connect(call).map_err(Lost::Unsent)?;
         // The engine runs a line once its end is there.
-        write_all(&mut stream, format!("{command}\n").as_bytes(), call).map_err(Lost::Unsent)?;
+        write_all(&mut stream, &mut format!("{command}\n").as_bytes(), call).map_err(Lost::Unsent)?;
         let lost = Lost::Unanswered;
         let strange = || lost(DriverFailure::engine(format!("{}: the apksim engine sent no answer this driver knows", call.label())));
         let mut bytes = Vec::with_capacity(4096);
@@ -248,12 +248,13 @@ fn failed(answer: &str) -> bool {
     answer.split_whitespace().next_back() == Some("FAILED")
 }
 
-pub(super) fn write_all(stream: &mut UnixStream, mut bytes: &[u8], call: &Call) -> Outcome<()> {
+/// Leaves in `bytes` what did not go out.
+pub(super) fn write_all(stream: &mut UnixStream, bytes: &mut &[u8], call: &Call) -> Outcome<()> {
     while !bytes.is_empty() {
         call.check()?;
         match stream.write(bytes) {
             Ok(0) => return Err(ended(call)),
-            Ok(count) => bytes = &bytes[count..],
+            Ok(count) => *bytes = &bytes[count..],
             Err(error) if is_slice_over(&error) => {}
             Err(error) if matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => return Err(ended(call)),
             Err(error) => return Err(DriverFailure::engine(format!("{}: writing to the apksim engine failed: {error}", call.label()))),

@@ -7,6 +7,7 @@ use crate::android::protocol::{self, Arguments, Operation, Reader, Refusal, Repl
 use crate::android::tree::interpret;
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
@@ -41,7 +42,16 @@ impl Server {
         self.requests = self.requests.wrapping_add(1);
         let id = self.requests;
         let reads = matches!(operation, Operation::Hello | Operation::Tree | Operation::Keyboard);
-        write_all(&mut self.stream, &protocol::request(id, operation, arguments), call)?;
+        let request = protocol::request(id, operation, arguments);
+        let mut unsent = request.as_slice();
+        if let Err(failure) = write_all(&mut self.stream, &mut unsent, call) {
+            if unsent.len() == request.len() {
+                return Err(failure);
+            }
+            // The server would read the next request as the rest of this one. It ends the app when its connection closes.
+            let _ = self.stream.shutdown(Shutdown::Both);
+            return Err(failure.with_hint("the app got only a part of the request, so it was ended: open it again"));
+        }
         let reply = self.receive(id, call).map_err(|failure| {
             if failure.code != DriverErrorCode::AppNotOpen {
                 self.unanswered = Some(id);
