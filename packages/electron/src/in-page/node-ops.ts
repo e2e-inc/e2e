@@ -15,7 +15,6 @@ export interface OwnNodeOps {
   checkControlEnabled(): Readiness;
   readCheckedAsLeft(): boolean | null;
   checkFileInput(): Readiness;
-  isNativeRadio(): boolean;
 }
 
 export type NodeOps = Omit<SharedNodeOps, keyof OwnNodeOps> & OwnNodeOps;
@@ -244,10 +243,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
       if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
       if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
       return { ok: true };
-    },
-    isNativeRadio() {
-      const target = live();
-      return target instanceof HTMLInputElement && target.type === 'radio';
     },
   };
   const run = ops[name] as (...values: Parameters<OwnNodeOps[K]>) => ReturnType<OwnNodeOps[K]>;

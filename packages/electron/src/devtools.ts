@@ -40,7 +40,6 @@ const OWN_OPS: Record<keyof OwnNodeOps, true> = {
   checkControlEnabled: true,
   readCheckedAsLeft: true,
   checkFileInput: true,
-  isNativeRadio: true,
 };
 const NODE_OP = `(() => {
   const readSemanticsFunction = ${readSemanticsFunction.toString()};
