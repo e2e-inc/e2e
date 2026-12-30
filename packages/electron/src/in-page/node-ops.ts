@@ -113,10 +113,14 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
     setValue(value, sensitive) {
       const element = live();
       if (!(element instanceof HTMLInputElement)) return null;
-      if (sensitive && readSemanticsFunction(element, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).inputPurpose === 'password') {
+      const isPasswordField = (): boolean => readSemanticsFunction(element, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).inputPurpose === 'password';
+      if (sensitive && isPasswordField()) {
         HTMLElement.prototype.focus.call(element);
         stillThere(element);
         if (!holdsFocus(element)) return { ok: false, reason: 'the password field did not keep focus (the app moved it), so the secret was not filled' };
+        if (!isPasswordField()) return { ok: false, reason: 'the app turned the password field into a field that is not one as it took focus, so the secret was not filled' };
+        const editable = ops.checkEditable();
+        if (!editable.ok) return editable;
         Reflect.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(element, element.maxLength >= 0 ? value.slice(0, element.maxLength) : value);
         fire(element);
         return { ok: true };

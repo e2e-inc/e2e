@@ -291,7 +291,7 @@ describe('fill()', () => {
   });
 
   it('sets a password secret in one step, so a page that moves focus as the field is selected gets none of it in a plain field', async () => {
-    const page = '<body><input id="search"><input id="password" type="password" value="old" maxlength="13" onselect="search.focus()" oninput="this.dataset.events += \' input\'" onchange="this.dataset.events += \' change\'" data-events=""></body>';
+    const page = '<body><input id="search"><input id="password" type="password" value="old" maxlength="13" onselect="search.focus()" oninput="this.dataset.events += \' input\'" onchange="this.dataset.events += \' change\'" data-events=""><input id="retyped" type="password" onfocus="this.type = \'text\'"><input id="locked" type="password" value="old" onfocus="this.readOnly = true"></body>';
     await using context = await launchApp(oneWindow(page), { secrets: { PIN: 'select-secret-4821' } });
     await context.app.open();
 
@@ -301,6 +301,10 @@ describe('fill()', () => {
       const [search, password] = document.querySelectorAll('input');
       return [search?.value ?? null, password?.value ?? null, password?.dataset['events'] ?? null];
     })).toEqual(['', 'select-secret', ' input change']);
+    for (const field of ['retyped', 'locked']) {
+      await expect(context.screen.locator(`#${field}`).fill(secrets.get('PIN'), REFUSAL_WAIT), field).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    }
+    expect(await context.screen.evaluate(() => [...document.querySelectorAll('input')].slice(2).map((input) => input.value))).toEqual(['', 'old']);
   });
 
   it('refuses to fill a field behind a modal through a label inside the modal', async () => {
