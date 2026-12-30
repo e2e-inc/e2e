@@ -32,6 +32,34 @@ describe('a tap', () => {
     await expect(context.screen.getByRole('status')).toHaveText('Tapped');
   });
 
+  it('taps a button that a fixed drawer covers at the centred scroll position, and a button that shows slotted text', async () => {
+    await using context = await launchApp(oneWindow(`<body style="margin: 0">
+      <ui-button>Save changes</ui-button>
+      <div style="height: 900px"></div>
+      <button onclick="document.querySelector('output').textContent = 'Deleted'">Delete row</button>
+      <div style="height: 900px"></div>
+      <div style="position: fixed; bottom: 0; left: 0; right: 0; height: 340px; background: #ccc">Drawer</div>
+      <output></output>
+      <script>
+        customElements.define('ui-button', class extends HTMLElement {
+          constructor() {
+            super();
+            this.attachShadow({ mode: 'open' }).innerHTML = '<button style="padding: 8px 24px"><slot></slot></button>';
+            this.shadowRoot.querySelector('button').onclick = () => (document.querySelector('output').textContent = 'Saved');
+          }
+        });
+      </script>
+    </body>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByRole('button', 'Delete row').tap();
+    await expect(screen.getByRole('status')).toHaveText('Deleted');
+
+    await screen.getByRole('button', 'Save changes').tap();
+    await expect(screen.getByRole('status')).toHaveText('Saved');
+  });
+
   it('reads and acts on the document a javascript: link puts in place', async () => {
     const replacement = '<title>Replacement</title><label><input type=checkbox>After</label>';
     await using context = await launchApp(oneWindow(`<a href="javascript:'${replacement}'">Replace</a>`));
@@ -49,12 +77,58 @@ describe('a tap', () => {
   });
 });
 
+describe('swipe()', () => {
+  it('scrolls a zoomed window by the share of its viewport that the swipe asks for', async () => {
+    const page = '<body style="margin:0"><div style="height:20000px"></div></body>';
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, width: 800, height: 600, autoHideMenuBar: true, webPreferences: { zoomFactor: 2 } }).loadURL(${JSON.stringify(dataUrl(page))}));`);
+    await context.app.open();
+
+    await context.screen.swipe({ direction: 'down', distance: 1 });
+
+    await expect.poll(() => context.screen.evaluate(() => Math.round((scrollY / innerHeight) * 10) / 10)).toBe(1);
+  });
+
+  it('scrolls the list under the window centre by the share of the list, not of the window', async () => {
+    await using context = await launchApp(oneWindow('<body style="margin:0;height:100vh;display:grid;place-items:center"><div id="list" style="width:200px;height:100px;overflow:auto"><div style="height:2000px"></div></div></body>'));
+    await context.app.open();
+
+    await context.screen.swipe({ direction: 'down', distance: 0.5 });
+
+    await expect.poll(() => context.screen.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(50);
+  });
+
+  it('scrolls the window by its own share past a reversed list under the centre that already sits at its end', async () => {
+    await using context = await launchApp(oneWindow('<body style="margin:0"><div style="height:250px"></div><div style="height:100px;overflow:auto;display:flex;flex-direction:column-reverse"><div style="flex:none;height:2000px"></div></div><div style="height:5000px"></div></body>'));
+    await context.app.open();
+
+    await context.screen.swipe({ direction: 'down', distance: 0.5 });
+
+    await expect.poll(() => context.screen.evaluate(() => Math.round((scrollY / innerHeight) * 10) / 10)).toBe(0.5);
+  });
+
+  it('scrolls the swiped list itself when a nested pane covers its centre', async () => {
+    const page = `<body style="margin:0"><div id="feed" role="region" aria-label="Feed" style="width:320px;height:400px;overflow:auto">
+      <div style="height:80px">first post</div>
+      <div id="code" style="height:240px;overflow:auto"><div style="height:60000px">a long build log</div></div>
+      <div style="height:800px"></div>
+    </div></body>`;
+    await using context = await launchApp(oneWindow(page));
+    await context.app.open();
+
+    await context.screen.getByRole('region', 'Feed').swipe({ direction: 'down', distance: 0.5 });
+
+    await expect.poll(() => context.screen.evaluate(() => ({ feed: document.getElementById('feed')!.scrollTop, code: document.getElementById('code')!.scrollTop }))).toEqual({ feed: 200, code: 0 });
+  });
+});
+
 describe('check()', () => {
-  it('checks a switch defined by ElementInternals, a role list, or an upper-case aria-checked, and leaves a checked one alone', async () => {
+  it('checks a switch defined by ElementInternals, a role list, or an upper-case aria-checked, unchecks one whose role attribute comes without aria-checked, checks an option with no aria-checked yet, and leaves a checked one alone', async () => {
     const page = `<body>
       <x-switch tabindex="0" style="display:block;width:40px;height:20px">Internal</x-switch>
       <div role="switch checkbox" aria-checked="false" tabindex="0" style="width:40px;height:20px" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true')); log('Listed ' + this.getAttribute('aria-checked'))">Listed</div>
       <div role="checkbox" aria-checked="TRUE" tabindex="0" style="width:40px;height:20px" onclick="log('Upper clicked')">Upper</div>
+      <x-switch role="switch" data-on tabindex="0" style="display:block;width:40px;height:20px">Held</x-switch>
+      <div role="listbox" aria-label="Colors"><div role="option" tabindex="0" onclick="this.setAttribute('aria-checked', 'true')">Blue</div></div>
       <output></output>
       <script>
         const log = (line) => { document.querySelector('output').textContent += line + '; '; };
@@ -63,10 +137,10 @@ describe('check()', () => {
             super();
             const internals = this.attachInternals();
             internals.role = 'switch';
-            internals.ariaChecked = 'false';
+            internals.ariaChecked = String(this.hasAttribute('data-on'));
             this.addEventListener('click', () => {
               internals.ariaChecked = String(internals.ariaChecked !== 'true');
-              log('Internal ' + internals.ariaChecked);
+              log(this.textContent + ' ' + internals.ariaChecked);
             });
           }
         });
@@ -77,9 +151,37 @@ describe('check()', () => {
     await context.screen.getByText('Internal').check();
     await context.screen.getByRole('switch', 'Listed').check();
     await context.screen.getByRole('checkbox', 'Upper').check();
+    await context.screen.getByRole('switch', 'Held').uncheck();
+    await context.screen.getByRole('option', 'Blue').check();
 
     await expect(context.screen.getByRole('switch', 'Listed')).toBeChecked();
-    await expect(context.screen.getByRole('status')).toHaveText('Internal true; Listed true;');
+    await expect(context.screen.getByRole('option', 'Blue')).toBeChecked();
+    await expect(context.screen.getByRole('status')).toHaveText('Internal true; Listed true; Held false;');
+  });
+
+  it('reads the ARIA checkbox that replaces the clicked one, and counts the click done when what the locator finds now has no checked state or is another item of a positional locator', async () => {
+    const page = `<body>
+      <div role="checkbox" aria-checked="false" tabindex="0" onclick="const next = this.cloneNode(true); next.setAttribute('aria-checked', 'true'); this.replaceWith(next)">Saved copy</div>
+      <div role="checkbox" aria-checked="false" tabindex="0" onclick="this.replaceWith(this.cloneNode(true))">Stale copy</div>
+      <div role="checkbox" aria-checked="false" tabindex="0" data-testid="terms" onclick="this.outerHTML = '<p data-testid=terms>Accepted</p>'">Terms</div>
+      <ul id="list"><li><div role="checkbox" aria-checked="false" tabindex="0" onclick="this.parentElement.remove()">Alpha</div></li>
+      <li><div role="checkbox" aria-checked="false" tabindex="0" onclick="this.parentElement.remove()">Beta</div></li></ul></body>`;
+    await using context = await launchApp(oneWindow(page));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByRole('checkbox', 'Saved copy').check();
+    await expect(screen.getByRole('checkbox', 'Saved copy')).toBeChecked();
+
+    await expect(screen.getByRole('checkbox', 'Stale copy').check(REFUSAL_WAIT)).rejects.toThrow(/did not check it/);
+    await expect(screen.getByRole('checkbox', 'Stale copy')).not.toBeChecked();
+
+    await screen.getByTestId('terms').check(REFUSAL_WAIT);
+    await expect(screen.getByText('Accepted')).toHaveCount(1);
+
+    await screen.locator('#list [role=checkbox]').first().check();
+    await expect(screen.getByRole('checkbox', 'Alpha')).toHaveCount(0);
+    await expect(screen.getByRole('checkbox', 'Beta')).not.toBeChecked();
   });
 
   it('checks the control that a label\'s text names, and reports why when the page undoes the click', async () => {
@@ -235,6 +337,15 @@ describe('setInputFiles', () => {
     await expect(screen.getByRole('button', 'Pick folder').setInputFiles(path.join(folder, 'a.txt'))).rejects.toThrow(/takes a directory/);
 
     await expect(screen.getByRole('status')).toHaveText(uploaded);
+
+    const large = tempFolder();
+    for (let i = 0; i < 500; i += 1) writeFileSync(path.join(large, `${i}.txt`), '');
+    const listedCount = () => screen.evaluate(() => document.querySelector('output')?.textContent.split(',').length);
+    await screen.getByTestId('folder').setInputFiles(large);
+    expect(await listedCount()).toBe(500);
+    await screen.evaluate(() => document.querySelector('output')?.replaceChildren());
+    await screen.getByRole('button', 'Pick folder').setInputFiles(large);
+    expect(await listedCount()).toBe(500);
   });
 
   it('gives files to a chooser input that the app never added to the document', async () => {

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
+import { querySelectorAllDeep, queryXPath } from '@e2e-dev/dom';
 import { call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
-import { querySelectorAllDeep, queryXPath } from '../../src/chromium/in-page/node-ops.ts';
 
 const op = call({ timeoutMs: 15_000 });
 
@@ -212,6 +212,16 @@ describe('Chromium CDP selector and role-query parity', () => {
     expect((await handle.locate(byRole('table', 'Projects'), op)).map((node) => [node.testId, node.name])).toEqual([['projects', 'Projects']]);
     await expectIds('role=table[name="Projects"s]', ['projects']);
     await expectIds('role=table[name="Invoices"s]', ['captioned']);
+  });
+
+  it('names an element by its aria-label or content when its aria-labelledby targets hold only whitespace', async () => {
+    await setPage(`
+      <span id="blank"> </span><span id="empty"></span>
+      <button aria-labelledby="blank" aria-label="Close" data-testid="close">x</button>
+      <button aria-labelledby="empty blank" data-testid="save">Save</button>
+    `);
+    expect((await handle.locate(byRole('button'), op)).map((node) => [node.testId, node.name])).toEqual([['close', 'Close'], ['save', 'Save']]);
+    await expectIds('role=button[name="Close"s]', ['close']);
   });
 
   it('names a figure whose aria-labelledby target is empty with the empty name, not its figcaption', async () => {

@@ -70,6 +70,10 @@ them.
 
 ### iOS locators
 
+The tabs at the top of an iPad are `tab`s in locators, as the ones at the bottom
+of an iPhone are. UIKit gives them no test id, so find them by name:
+`screen.getByRole('tab', 'Library')`.
+
 A SwiftUI `Menu` is a `button` in locators. Tapping a menu in a `List` presses
 its trigger inside the row.
 
@@ -109,10 +113,25 @@ keyboard or its dock covers the point, or if the engine cannot place the
 keyboard. Call `screen.keyboard.dismiss()`, then read the screen again before
 tapping the underlying control.
 
+### Names of Android controls
+
+A button, tab, checkbox, or another control with no label of its own is named
+by the text and descriptions inside it, joined with `, ` as on iOS. Controls and
+fields nested in it are left out. So `getByRole('button', 'Save')` finds a
+Jetpack Compose `Button` that holds `Text("Save")`.
+
+Android describes a Compose tab or switch, and some React Native roles, in the
+language of the device. The engine knows the English descriptions only. In
+another language a Compose tab or switch is a `group` that takes no name from
+its content, so find it by test ID or text there.
+
 ### Android app launch
 
 Unlock the Android device before opening an app or deep link. The engine
 reports a locked screen before launching or restarting the app.
+
+An emulator that the engine boots leaves its lock screen by itself, unless the
+lock has a PIN, pattern, or password.
 
 ### Swipes on a simulator and on Android
 
@@ -155,9 +174,9 @@ What to expect:
 - An app whose activity extends `AppCompatActivity`, as a React Native one does,
   often crashes as it starts. Start it again, or use an Android emulator. An
   activity that extends `ComponentActivity` starts every time.
-- apksim says less of a screen than Android does. It leaves out headings, the
-  `tab` role, hints, and the value of a slider. For classic views it also leaves
-  out what is checked or selected, so `check()` is refused and `toBeChecked()`
+- apksim says less of a screen than Android does. It leaves out headings, hints,
+  and the value of a slider. For classic views it also leaves out the `tab` role
+  and what is checked or selected, so `check()` is refused and `toBeChecked()`
   fails. **`isChecked()` is `false` and `toBeChecked({ checked: false })` passes
   even when the box is checked.** Tap the control, and assert on what the app
   shows after it.
@@ -200,16 +219,29 @@ covers them. These parts differ:
   `driver` in place of `client`. Its operations answer `{ ok: true, value }` or
   `{ ok: false, error }`. There is no `selection`, and the driver has no command
   for the system text size or animations.
+- **Links into a closed app:** `screen.navigate()` starts the app with the link
+  itself, so the app builds the screens behind the linked one. An iOS simulator
+  does this for a custom scheme the app declares, when the target has no launch
+  arguments. Otherwise, and on a physical iPhone, the app starts first and then
+  gets the link.
+- **Crashed apps on Android:** `app.open()` and `screen.navigate()` restart an app
+  that shows its crash dialog, with the target's launch arguments and
+  permissions.
 - **Keyboard on Android:** the device's own keyboard stays in use and covers the
   lower part of the screen after a fill. `@e2e-dev/mobile` types with one that
   shows nothing. Call `screen.keyboard.dismiss()` before you tap something under
   the keyboard.
-- **Off-screen elements on Android:** the tree also lists elements that are
-  scrolled out of view, as hidden ones. An action on a locator that matches one
-  of them and one on the screen fails with `LOCATOR_AMBIGUOUS`. Add
-  `{ visible: true }` to the locator to take the one on the screen.
+- **Names on Android:** a control with no label [takes its name from its
+  content](#names-of-android-controls), and the tabs and switches of Jetpack
+  Compose have the `tab` and `switch` roles on a device set to English.
 - **Replay cache:** recordings carry over. Re-record an Android step that taps
   something the keyboard now covers.
+- **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to
+  stop moving, for up to `transition`, also when a step read the screen since the
+  last action. When a step read a sheet that just came in on an iOS simulator, it
+  and `screen.tapAt()` wait until 650 ms after that read, because iOS drops
+  touches on a sheet that is moving in. Without such a read they wait only for
+  `transition`.
 - **`context.foregroundApp()` on iOS** reads the device, so after
   `context.home()` it fails with `APP_NOT_OPEN` instead of naming the app the
   test opened.
@@ -249,5 +281,4 @@ pnpm --filter @e2e-dev/mobile-experimental run build:native
 Apache-2.0
 
 The driver has code of others, whose licenses are in the platform packages'
-`THIRD_PARTY_LICENSES.md`. This software is based in part on the work of the
-Independent JPEG Group.
+`THIRD_PARTY_LICENSES.md`.

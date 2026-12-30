@@ -2,15 +2,16 @@
 
 use super::adb::{Device, Shell, Socket};
 use super::artifacts;
-use super::protocol::{self, Arguments, Hello, Operation, Reader, Refusal, Reply, Tree};
-use super::tree::fold_roles;
+use super::protocol::{self, Arguments, Hello, KeyGoal, Operation, Reader, Refusal, Reply, Tree};
+use super::tree::{fold_roles, hide_faded_drawings};
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-/// How long one way of starting the server may take before the other is tried.
-const START: Duration = Duration::from_secs(10);
+/// How long the server may take to start. It is up in about a second, but a device that just booted on a busy machine needs
+/// more than ten. It is less than the minute a run gives an engine to start, so that the reason is what the run shows.
+const START: Duration = Duration::from_secs(45);
 
 /// Android has one place for a UiAutomation client, and frees it a moment after the last one is gone.
 const PLACE_FREES: Duration = Duration::from_secs(2);
@@ -50,9 +51,8 @@ impl Operation {
     fn changes(self) -> bool {
         use Operation::*;
         match self {
-            Hello | Tree | Shot | Settle | ReadClipboard | LockState | ReadLocale | Foreground | App | Apps | Permissions | Keyboard | NewestApp | Bind => {
-                false
-            }
+            Hello | Tree | Shot | Settle | ReadClipboard | LockState | ReadLocale | Foreground | App | Apps | Permissions | Keyboard | NewestApp | Bind
+            | HasCrashed => false,
             Touch | Drag | Hover | Key | Type | Focus | SetText | Paste | WriteClipboard | WriteLocale => true,
         }
     }
@@ -231,15 +231,16 @@ impl Agent {
     }
 
     /// `for_snapshot` asks as well whether a window forbids captures, which takes a capture to tell.
-    pub fn tree(&mut self, max_depth: Option<u32>, max_children: Option<u32>, for_snapshot: bool, call: &Call) -> Outcome<Tree> {
-        let limit = |limit: Option<u32>| limit.map_or(-1, |limit| i32::try_from(limit).unwrap_or(i32::MAX));
-        let arguments = Arguments::default().int(limit(max_depth)).int(limit(max_children)).flag(for_snapshot);
+    pub fn tree(&mut self, for_snapshot: bool, call: &Call) -> Outcome<Tree> {
+        /// The server can stop at a depth, or after some children of a node.
+        const NO_LIMIT: i32 = -1;
+        let arguments = Arguments::default().int(NO_LIMIT).int(NO_LIMIT).flag(for_snapshot);
         let answer = self.request(Operation::Tree, &arguments, call)?;
-        Reader::new(&answer).tree().map(fold_roles)
+        Reader::new(&answer).tree().map(fold_roles).map(hide_faded_drawings)
     }
 
-    pub fn key(&mut self, code: i32, meta: i32, call: &Call) -> Outcome<()> {
-        self.request(Operation::Key, &Arguments::default().int(code).int(meta), call).map(drop)
+    pub fn key(&mut self, code: i32, meta: i32, goal: KeyGoal, call: &Call) -> Outcome<()> {
+        self.request(Operation::Key, &Arguments::default().int(code).int(meta).int(goal as i32), call).map(drop)
     }
 }
 

@@ -13,7 +13,7 @@ import type { AllCandidateFilter } from '@e2e-dev/dom';
 import { REGISTRY_KEY } from '@e2e-dev/dom';
 import { frameProbe } from '../frame-probe.ts';
 import { stale, unsupported } from './errors.ts';
-import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
+import { candidateScopedQuery, scopedQuery } from './in-page/page-read.ts';
 import type { CdpPage } from './page.ts';
 import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type ScopedKeep, type SelectorNarrowStep, type WalkStep } from './read.ts';
 
@@ -191,39 +191,19 @@ function relativeTo(branch: LocatorExpression, path: readonly string[]): Locator
   return hasFrame(branch) ? insideFrames(branch, path) : branch;
 }
 
-const SCOPED_QUERY = `function (ids, selector) {
-  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
-  const queryXPath = ${queryXPath.toString()};
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
-  const scopes = [];
-  for (const id of ids) {
-    const element = registry?.get(id)?.deref();
-    if (element !== undefined && element.isConnected) scopes.push(element);
-  }
-  if (scopes.length === 0) return [];
-  return querySelectorAllDeep(scopes, selector, queryXPath).map((element) => (typeof element[REF_KEY] === 'string' ? element[REF_KEY] : null));
-}`;
+const SCOPED_QUERY = `(() => {
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  return ${scopedQuery.toString()};
+})()`;
 
-const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
-  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
-  const queryXPath = ${queryXPath.toString()};
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
-  const out = Object.create(null);
-  for (const id of ids) {
-    const element = registry?.get(id)?.deref();
-    if (element === undefined || !element.isConnected) continue;
-    const per = Object.create(null);
-    for (const selector of selectors) {
-      per[selector] = querySelectorAllDeep(element, selector, queryXPath)
-        .map((matched) => matched[REF_KEY])
-        .filter((matchedId) => typeof matchedId === 'string');
-    }
-    out[id] = per;
-  }
-  return out;
-}`;
+const CANDIDATE_SCOPED_QUERY = `(() => {
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  return ${candidateScopedQuery.toString()};
+})()`;
+
+function detachedScope(): EngineError {
+  return stale('the page changed while it was read: an element the locator searches within left the document');
+}
 
 function readsLightTree(selector: string): boolean {
   return /^\s*\*?css:light=/i.test(selector) || /:light\(/i.test(selector);
@@ -586,6 +566,8 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
   const attempt = async (keepWithin: readonly ScopedKeep[]): Promise<Located> => {
     const main = page.mainFrame;
     const missed: ScopedKeep[] = [];
+    const keeps = (scopes: readonly string[], selector: string): boolean =>
+      keepWithin.some((each) => each.selector === selector && each.scopes.length === scopes.length && each.scopes.every((id, at) => id === scopes[at]));
     const read = await walkFrames(
       {
         page,
@@ -689,10 +671,11 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       }
       if (ids.length === 0) return [];
       const rootRegistryId = registry.lookup(read.tree.ref).registryId;
-      const answer = await page.callFunction(document, SCOPED_QUERY, [{ value: ids }, { value: selector }]);
+      const answer = await page.callFunction(document, SCOPED_QUERY, [{ value: ids }, { value: selector }], { helpers: ['queryAll'] });
+      if (answer.value === null) throw detachedScope();
       const found = Array.isArray(answer.value) ? (answer.value as unknown[]) : [];
       const nodes = found.map((id) => (typeof id === 'string' ? byId.get(id === rootRegistryId ? ROOT_NODE_ID : id) : undefined));
-      if (!framed && keepWithin.length === 0 && document === main && nodes.includes(undefined)) missed.push({ scopes: ids, selector });
+      if (!framed && document === main && nodes.includes(undefined) && !keeps(ids, selector)) missed.push({ scopes: ids, selector });
       return nodes.flatMap((node) => (node === undefined || read.documentOf.get(node.ref.id) !== document ? [] : [node]));
     };
     const documentIn = (part: LocatorExpression): string | undefined => {
@@ -907,8 +890,18 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       }
       const answer: unknown = registryIds.length === 0
         ? {}
-        : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }])).value;
+        : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }], { helpers: ['queryAll'] })).value;
+      if (answer === null) throw detachedScope();
       const table = (typeof answer === 'object' && answer !== null ? answer : {}) as Record<string, Record<string, unknown>>;
+      if (!framed && inside === main) {
+        for (const id of registryIds) {
+          for (const selector of candidateSelectors) {
+            const raw = table[id]?.[selector];
+            const unread = Array.isArray(raw) && raw.some((item) => item !== rootRegistryId && (typeof item !== 'string' || !byId.has(item)));
+            if (unread && !keeps([id], selector)) missed.push({ scopes: [id], selector });
+          }
+        }
+      }
       const selectorMatches = (root: SemanticNode, ids: ReadonlySet<string>): SemanticNode[] => {
         const out: SemanticNode[] = [];
         const visit = (node: SemanticNode): void => {
@@ -1124,7 +1117,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       if (steps !== undefined && cause instanceof EngineError && (cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) await validateSelectors(page, settings, registry, steps);
       throw cause;
     }
-    if (missed.length > 0) return attempt(missed);
+    if (missed.length > 0) return attempt([...keepWithin, ...missed]);
     const rawMatched = resolveExpression(resolved, [read.tree], resolveOptions(documentIn(resolved) ?? main));
     const matched = rewrote || narrowPlan !== undefined ? rawMatched : locatorOrder(rawMatched);
     if (read.truncatedByLimit) {

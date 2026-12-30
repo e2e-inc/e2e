@@ -201,7 +201,7 @@ export class ObservationFeed {
     placement?: Placement,
     allowGlobalStrict = true,
   ): Promise<Resolved | undefined> {
-    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict, target instanceof ReplayTarget ? target : undefined);
+    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict);
     if (found === undefined || !(target instanceof ReplayTarget)) return found;
     return target.matches(found.node, found.observation.nodes) ? found : undefined;
   }
@@ -211,7 +211,6 @@ export class ObservationFeed {
     previous: SemanticAgentObservation,
     placement: Placement | undefined,
     allowGlobalStrict: boolean,
-    original?: ReplayTarget,
   ): Promise<Resolved | undefined> {
     const base = describeTarget(stale);
     if (base === undefined) return undefined;
@@ -237,12 +236,10 @@ export class ObservationFeed {
     if (this.accounting.replayingTrace) {
       const scope = placement?.idScope;
       if (!this.traceEligible || observation.path !== previous.path || scope === 'ambiguous') return undefined;
-      const target = recordingTarget(scopedBase, scope, this.runtime);
+      const target = recordingTarget(scopedBase, scope, this.runtime.redact);
       if (!target || (scope?.within !== undefined && !target.within)) return undefined;
-      const { actionLabel: _label, ...identity } = target;
-      const retry = original?.actionLabelPattern ? identity : target;
-      const match = relocateDescriptor(retry, observation.nodes);
-      if (match.kind !== 'found' || matchedTierRank(retry, observation.nodes) !== 0) return undefined;
+      const match = relocateDescriptor(target, observation.nodes);
+      if (match.kind !== 'found' || matchedTierRank(target, observation.nodes) !== 0) return undefined;
       const node = observation.nodes.get(match.id);
       return node && { node, observation };
     }
@@ -380,7 +377,7 @@ export class ObservationFeed {
       capture: () => {
         const base = this.accounting.operation();
         const operation = clock ? { ...base, signal: AbortSignal.any([clock.signal, base.signal]), timeoutMs: Math.min(base.timeoutMs, clock.remainingMs()) } : base;
-        const observe = () => this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { automated: true, pixels, pixelFallback: this.options.pixelsAllowed });
+        const observe = () => this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { pixels, pixelFallback: this.options.pixelsAllowed });
         if (!clock) return observe();
         if (operation.timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', 'replay capture timed out', { retryable: false });
         return withAbort(observe, operation.signal, () => new Error('replay capture cancelled'));
@@ -396,7 +393,6 @@ export class ObservationFeed {
     }
     return prepareObservation(raw, {
       redact: this.runtime.redact,
-      redactCut: this.runtime.redactCut,
       maxBytes: this.byteBudget(pixels || raw.kind === 'pixels'),
       pixelsAllowed: this.options.pixelsAllowed,
       appOrigin: this.runtime.engine.session.baseUrl?.origin,

@@ -11,7 +11,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { appPathProblem, describeExecutable, ensureElectronBinary, installedVersion, resolveExecutable } from './executable.ts';
 import type { ElectronExtension } from './fixtures.ts';
-import { checkCwd, checkLaunchArguments, resolveOptions, type ElectronAppOptions, type ElectronOptions, type ResolvedElectronOptions } from './options.ts';
+import { checkCwd, checkLaunchArguments, cwdProblem, resolveOptions, type ElectronAppOptions, type ElectronOptions, type ResolvedElectronOptions } from './options.ts';
 import { electronHandle } from './session-handle.ts';
 import { ElectronSurface } from './surface.ts';
 
@@ -50,6 +50,8 @@ export function electron(options: ElectronOptions): ElectronEngine {
       const { appPath } = app;
       const problem = appPath === undefined ? undefined : appPathProblem(projectRoot, appPath);
       if (problem !== undefined) checks.push({ id: 'electron-app', status: 'fail', message: problem });
+      const cwd = cwdProblem('electron({ cwd })', projectRoot, resolved.cwd);
+      if (cwd !== undefined) checks.push({ id: 'electron-cwd', status: 'fail', message: cwd });
       return Promise.resolve(checks);
     },
     async provision({ projectRoot, signal, onEvent }) {
@@ -115,13 +117,13 @@ function validateApp(app: ElectronAppOptions = {}): ElectronAppOptions {
   if (Object.hasOwn(app, 'command')) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      'app.command belongs in services: add services: { frontend: server({ executable, args, host, port }) } to the config, with server imported from e2e and the host and port from app.readyUrl.',
+      'app.command belongs in services: define const frontend = server({ executable, args, host, port, autoStart: false }), with server imported from e2e and the host and port from app.readyUrl. Then add services: { frontend } to the config and needs: { frontend } to the target.',
     );
   }
   if (Object.hasOwn(app, 'readyUrl')) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath }). If the runner does not start the app's server, remove app.readyUrl.",
+      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath, autoStart: false }). If the runner does not start the app's server, remove app.readyUrl.",
     );
   }
   rejectUnknownKeys('app', app, ['appPath', 'launchArguments']);
