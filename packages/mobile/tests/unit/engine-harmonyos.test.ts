@@ -292,20 +292,20 @@ describe('local HarmonyOS target', () => {
   });
 
   it('keeps unrelated captions and button text when an input holds a short value', async () => {
-    const h = harness({ platform: 'harmonyos', device: phone.id });
+    const h = harness({ platform: 'harmonyos', device: phone.id, bundleId: 'com.example.counter' });
     h.fake.respond('devices.list', () => [phone]);
     h.fake.respond('capture.snapshot', () => ({ nodes: [
       { index: 0, type: 'Application' },
       { index: 1, parentIndex: 0, type: 'TextInput', value: 'a', label: 'Account', placeholder: 'Name' },
-      { index: 2, parentIndex: 0, type: 'Text', value: 'Account' },
-      { index: 3, parentIndex: 0, type: 'Button', value: 'Save Name' },
+      { index: 2, parentIndex: 0, type: 'Text', value: 'Account', label: 'Account' },
+      { index: 3, parentIndex: 0, type: 'Button', value: 'Save Name', label: 'Save Name' },
+      { index: 4, parentIndex: 0, type: 'Button', hittable: true, value: 'a', label: 'a' },
     ] }));
-    await h.start();
-    await h.open();
-    await h.handle.openApp!(undefined, operation());
-    const tree = JSON.stringify((await h.handle.observe!({}, operation())).root);
-    expect(tree).toContain('Account');
-    expect(tree).toContain('Save Name');
+    await using context = await launch(h.engine);
+    await context.app.open();
+    expect(await context.screen.getByRole('button', { name: 'a', exact: true }).count()).toBe(1);
+    expect(await context.screen.getByRole('button', { name: 'Save Name' }).count()).toBe(1);
+    expect(await context.screen.getByText('Account').count()).toBe(1);
   });
 
   it('reports a refused close for an engine-owned HarmonyOS session', async () => {

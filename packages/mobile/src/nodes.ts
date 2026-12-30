@@ -613,7 +613,9 @@ function redactArkInputText(raw: readonly RawNode[], parents: readonly (number |
       for (const key of ARK_TEXT_KEYS) delete copy[key];
     } else {
       if (aggregateValues.has(position)) delete copy.value;
-      const borrowedLabel = privateText.has(source.label?.trim() ?? '') || ambiguousLabels.has(position) || (source.hittable === true && unknownInputRows.has(position));
+      const label = source.label?.trim();
+      const matchesPrivateText = label !== undefined && label !== copy.value?.trim() && privateText.has(label);
+      const borrowedLabel = matchesPrivateText || ambiguousLabels.has(position) || (source.hittable === true && unknownInputRows.has(position));
       if (source.label && source.hittable !== false && borrowedLabel) delete copy.label;
     }
     return copy;
