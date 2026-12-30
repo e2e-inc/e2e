@@ -316,6 +316,61 @@ test('looser pixels', async ({ screen }) => {
   );
 
   it(
+    'names a match or mask that moved between screenshots, and fails a match that never held still in view without a scroll error',
+    async () => {
+      let shift = 0;
+      const fake = createFakeEngine({
+        tree: TREE,
+        locate: (expression) => {
+          const node = TREE.children![expression.kind === 'query' && expression.query.kind === 'role' ? 0 : 1]!;
+          return [{ ...node, rect: { ...node.rect!, x: node.rect!.x + shift } }];
+        },
+        observe: () => {
+          shift = 4 - shift;
+        },
+        perform: (ref, action) => {
+          if (ref.id === 'clock' && action.kind === 'scrollIntoView') throw engineFailure('NOT_ACTIONABLE', 'the element cannot be scrolled into view: it is still moving');
+        },
+        pixels: () => ({ pixels: screenPng(WHITE, BLUE) }),
+      });
+      const test = `import { test, expect } from 'e2e';
+
+test('moving mask', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen).toHaveScreenshot('masked', { mask: [screen.getByTestId('clock')], timeout: 1000 });
+});
+
+test('moving match', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen.getByRole('button')).toHaveScreenshot('button', { timeout: 1000 });
+});
+
+test('unscrollable match', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen.getByTestId('clock')).toHaveScreenshot('clock', { timeout: 1000 });
+});
+`;
+      const { outcome, project } = await runProject({ 'tests/moving.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
+      try {
+        expect(attemptOf(outcome, 'moving mask').error).toMatchObject({
+          code: 'ASSERTION_FAILED',
+          message: expect.stringContaining('never held still: no two of'),
+        });
+        expect(attemptOf(outcome, 'moving mask').error?.message).toContain('the mask getByTestId("clock") moved between the last two screenshots');
+        expect(attemptOf(outcome, 'moving match').error?.message).toContain('getByRole("button") moved between the last two screenshots');
+        expect(attemptOf(outcome, 'unscrollable match').error).toMatchObject({
+          code: 'ASSERTION_FAILED',
+          message: expect.stringContaining('getByTestId("clock") cannot be cropped: the element cannot be scrolled into view: it is still moving'),
+        });
+        expect(existsSync(path.join(project.dir, 'tests', 'moving.e2e.ts-snapshots'))).toBe(false);
+      } finally {
+        project.cleanup();
+      }
+    },
+    60_000,
+  );
+
+  it(
     'stores a screenshot of a screen with a secure field after a secret fill',
     async () => {
       const { fake } = screenEngine(() => screenPng(WHITE, BLUE), { tree: SECURE_TREE });

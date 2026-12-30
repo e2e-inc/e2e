@@ -101,6 +101,7 @@ async function matchOrSettle(run: Run, expected: CapturedImage | undefined, dead
   let missing: string | undefined;
   let previous: CapturedImage | undefined;
   let unsettled: readonly [CapturedImage, CapturedImage] | undefined;
+  let moved: string | undefined;
   let settled: CapturedImage | undefined;
   let captures = 0;
   await pollReads({
@@ -131,6 +132,7 @@ async function matchOrSettle(run: Run, expected: CapturedImage | undefined, dead
         return true;
       }
       unsettled = [before, current];
+      moved = capture.moved;
       return false;
     },
     onTimeout: async (cause) => {
@@ -148,7 +150,7 @@ async function matchOrSettle(run: Run, expected: CapturedImage | undefined, dead
       }
       const message = captures < 2
         ? `took ${captures} screenshot${captures === 1 ? '' : 's'} before the timeout and needs two the same; give it a longer timeout`
-        : `the screen never held still: no two of ${captures} screenshots in a row were the same`;
+        : `the screen never held still: no two of ${captures} screenshots in a row were the same${moved === undefined ? '' : `; ${moved}`}`;
       return failure(run.heading, [message, ...images].join('\n'), run.stored, 'no stable screenshot', cause);
     },
   });
