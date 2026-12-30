@@ -270,8 +270,8 @@ covers them. These parts differ:
 - **Links into a closed app:** `screen.navigate()` starts the app with the link
   itself, so the app builds the screens behind the linked one. An iOS simulator
   does this for a custom scheme the app declares, when the target has no launch
-  arguments. Otherwise, and on a physical iPhone, the app starts first and then
-  gets the link.
+  arguments. A physical iPhone does it with or without launch arguments.
+  Otherwise the app starts first and then gets the link.
 - **Crashed apps on Android:** `app.open()` and `screen.navigate()` restart an app
   that shows its crash dialog, with the target's launch arguments and
   permissions.

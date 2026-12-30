@@ -807,14 +807,14 @@ fn a_text_for_an_app_never_goes_to_a_field_of_the_alert_over_it() {
     assert_eq!(inputs, ["tap"]);
 }
 
-/// Counts how often an app was started.
+/// Counts how often an app was started. With `true` its tools hand an app that they start anew its link, as a phone's do.
 #[derive(Default)]
-struct Mac(AtomicUsize);
+struct Mac(AtomicUsize, bool);
 
 impl Host for Mac {
-    fn launch(&self, _: &AppOpenParams, _: &str, _: &Call) -> Outcome<()> {
+    fn launch(&self, params: &AppOpenParams, _: &str, _: &Call) -> Outcome<bool> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(self.1 && params.relaunch && params.url.is_some())
     }
 
     fn terminate(&self, _: &str, _: &Call) -> Outcome<()> {
@@ -832,6 +832,28 @@ impl Host for Mac {
     fn list_apps(&self, _: &Call) -> Outcome<Vec<InstalledAppInfo>> {
         Ok(Vec::new())
     }
+}
+
+#[test]
+fn a_link_that_an_app_was_started_with_is_not_opened_again_in_it() {
+    const APP: &str = "com.example.shop";
+    let opened = |starts_with_link: bool, relaunch: bool| {
+        let runner = Runner::start(|request, _| match request["op"].as_str() {
+            Some("snapshot") => Answer::Json(screen(APP, vec![])),
+            Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
+            _ => Answer::Json(Value::Null),
+        });
+        let mac = Arc::new(Mac(AtomicUsize::new(0), starts_with_link));
+        let mut session = Session::new(runner.link(), 3.0, mac.clone(), |_: &Call| Err(DriverFailure::engine("it stays gone").retryable()));
+        let url = Some("shop://orders/42?ref=cold".into());
+        let open = AppOpenParams { bundle_id: Some(APP.into()), url, relaunch, arguments: vec![], environment: Default::default() };
+        session.open_app(&open, &call(5000)).unwrap();
+        (mac.0.load(Ordering::SeqCst), runner.ops().iter().filter(|op| *op == "open_url").count())
+    };
+    // How often the app was started, and how often the runner opened the link in it.
+    assert_eq!(opened(true, true), (1, 0), "the app started with the link, which is then its first");
+    assert_eq!(opened(false, true), (1, 1), "a simulator's tools start an app with no link");
+    assert_eq!(opened(true, false), (0, 1), "an app that may run is not started");
 }
 
 #[test]

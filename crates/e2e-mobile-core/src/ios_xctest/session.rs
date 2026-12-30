@@ -68,8 +68,9 @@ const MOTION_QUALITY: f64 = 0.4;
 
 /// What Xcode's tools do on the Mac that holds the device, and the runner cannot.
 pub trait Host: Send + Sync {
-    /// Starts an app or brings it to the front.
-    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<()>;
+    /// Starts an app or brings it to the front. `true` when the app got the link of `params` to start with, so it is not
+    /// opened once more.
+    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<bool>;
     /// Ends an app; one that does not run is left at that.
     fn terminate(&self, bundle_id: &str, call: &Call) -> Outcome<()>;
     fn install(&self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo>;
@@ -837,11 +838,12 @@ impl MobileSession for Session {
         };
         let fresh = params.relaunch || !params.arguments.is_empty() || !params.environment.is_empty();
         let mut acted = false;
+        let mut linked = false;
         if fresh || params.url.is_none() {
-            self.host.launch(params, bundle_id, call)?;
+            linked = self.host.launch(params, bundle_id, call)?;
             acted = true;
         }
-        if let Some(url) = params.url.as_deref() {
+        if let Some(url) = params.url.as_deref().filter(|_| !linked) {
             let opened = self.act(json!({ "op": "open_url", "url": url, "app": bundle_id }), call);
             after(acted, opened)?;
         }
