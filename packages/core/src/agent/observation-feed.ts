@@ -441,7 +441,7 @@ export class ObservationFeed {
     if (before.kind !== 'found' || before.id !== id) return undefined;
     const twinned = (seen: PastScreen) => {
       const found = relocateDescriptor(descriptor, seen.nodes);
-      return found.kind === 'failed' && found.failure === 'target-ambiguous';
+      return found.kind === 'failed' && found.failure === 'target-ambiguous' && matchedTierRank(descriptor, seen.nodes) === 0;
     };
     if (this.recent.slice(this.recent.indexOf(earlier.observation) + 1).some(twinned)) return undefined;
     const relocated = relocateDescriptor(descriptor, latest.nodes);

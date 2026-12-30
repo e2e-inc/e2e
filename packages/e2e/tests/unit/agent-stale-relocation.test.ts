@@ -423,6 +423,10 @@ describe('agent action on an id only an earlier look listed', () => {
     expect(twinLater.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
     expect(twinLater.performedIds).toEqual([]);
 
+    const keyedRow = (gen: number, key: string) => listRow(gen, key, 'Invoice', { name: 'Delete', testId: `delete-${key}` });
+    const keyedBack = await tapEarlierId([[keyedRow(1, 'A')], [keyedRow(2, 'B'), keyedRow(2, 'C')], [keyedRow(3, 'A')]], 'btn-A-1');
+    expect(keyedBack).toEqual({ failure: undefined, performedIds: ['btn-A-3'] });
+
     const button = (id: string, name: string): SemanticNode => ({ ref: { id, revision: '' }, role: 'button', name });
     const relabelled = await tapEarlierId([[button('save', 'Save'), button('edit', 'Edit')], [button('edit', 'Save')]], 'save');
     expect(relabelled.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
