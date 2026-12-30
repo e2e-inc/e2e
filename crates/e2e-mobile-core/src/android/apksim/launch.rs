@@ -204,7 +204,7 @@ impl ApksimSession {
     fn crashed(&self, package: &str, call: &Call) -> DriverFailure {
         if self.instance.last_report() == self.last_report {
             return DriverFailure::engine(format!("{}: apksim ended before {package} came up, and left no crash report", call.label()))
-                .with_hint(format!("see what it says with `ANDROID_CLI_APKSIM=1 android apksim -- run {package} --instance {}`", self.instance.name));
+                .with_hint(format!("see what it says with `{}`", cli::start_line(&self.instance.server_socket(), &self.instance)));
         }
         let reason = self.instance.crash_reason().unwrap_or_else(|| "the report gives no reason".to_owned());
         DriverFailure::engine(format!("{}: {package} crashed as it started: {reason}", call.label()))
@@ -351,11 +351,13 @@ mod tests {
     #[test]
     fn an_app_that_no_launcher_starts_is_started_by_a_link_and_by_nothing_else() {
         let directory = std::env::temp_dir().join(format!("e2e-apksim-bare-{}", std::process::id()));
-        let log = directory.join("log");
+        let (log, ran) = (directory.join("log"), directory.join("ran"));
         let server = serde_json::json!({ "packageName": artifacts::PACKAGE, "versionCode": artifacts::version_code(), "instrumentations": [{ "targetPackage": "dev.bare" }] });
         let apps = serde_json::json!([{ "packageName": "dev.bare" }, server]);
-        // An engine that ends as it starts, which is as far as an app gets here.
-        let cli = scripted(&directory, &format!("echo \"$4\" >> '{}'\n[ \"$4\" = list ] && echo '{apps}'", log.display()));
+        // An engine that ends as it starts, which is as far as an app gets here. It writes down what it was started with.
+        let script = "echo \"$4\" >> '{log}'\n[ \"$4\" = list ] && echo '{apps}'\n[ \"$4\" = run ] && shift 3 && printf '%s\\n' \"$@\" > '{ran}'";
+        let script = script.replace("{log}", &log.display().to_string()).replace("{apps}", &apps.to_string());
+        let cli = scripted(&directory, &script.replace("{ran}", &ran.display().to_string()));
         let instance = instance::Instance { name: "demo".into(), directory: directory.clone() };
         let mut session = ApksimSession::open(instance, AndroidCoordinates::Px, &call(5000)).unwrap();
         let mut started = |url: Option<&str>| {
@@ -363,10 +365,13 @@ mod tests {
             let params = AppOpenParams { bundle_id: Some("dev.bare".into()), url, relaunch: true, arguments: Vec::new(), environment: Default::default() };
             let _ = std::fs::remove_file(&log);
             let failure = session.start(&cli, "dev.bare", &params, &call(30_000)).unwrap_err();
-            (failure.code, std::fs::read_to_string(&log).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "))
+            ((failure.code, std::fs::read_to_string(&log).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")), failure.hint)
         };
-        assert_eq!(started(None), (DriverErrorCode::UnsupportedCapability, "list".into()), "no engine starts for no screen");
-        assert_eq!(started(Some("bare://item")), (DriverErrorCode::EngineFailure, "run".into()), "a link names its own screen");
+        assert_eq!(started(None).0, (DriverErrorCode::UnsupportedCapability, "list".into()), "no engine starts for no screen");
+        let (ended, hint) = started(Some("bare://item"));
+        assert_eq!(ended, (DriverErrorCode::EngineFailure, "run".into()), "a link names its own screen");
+        let (ran, hint) = (std::fs::read_to_string(&ran).unwrap(), hint.unwrap_or_default());
+        assert!(ran.lines().all(|word| hint.contains(word)), "the engine that ended was started with {ran:?}, and the hint is: {hint}");
         std::fs::remove_dir_all(directory).unwrap();
     }
 

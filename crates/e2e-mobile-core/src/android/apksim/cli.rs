@@ -311,12 +311,11 @@ impl Cli {
         let mut command = apart("/bin/sh");
         command.args(["-c", WARDEN, "e2e-apksim"]).arg(&self.program).args(ARGUMENTS).stdin(Stdio::piped());
         // Settings of the user's own could open a window or keep a log.
-        command.env("DROIDSIM_CONFIG", "none").args(["run", "--instance", &instance.name]);
+        command.env("DROIDSIM_CONFIG", "none");
         // Java keeps UTC in an engine whatever the host's zone is, and native code follows the host's. Left alone, a time that
         // the app's JavaScript made reads hours off in a dialog of Android's, so both get the one zone that Java has.
         command.env("TZ", ZONE);
-        command.args(SETTINGS.iter().flat_map(|setting| ["--set", setting]));
-        command.args(["--", &format!("--instrument={}", artifacts::INSTRUMENTATION), "-w", "--headless", "-e", "socket"]).arg(socket);
+        command.args(start_words(instance)).arg(socket);
         // SAFETY: between fork and exec it only calls `setsid`, which is async-signal-safe.
         unsafe {
             command.pre_exec(|| {
@@ -326,6 +325,22 @@ impl Cli {
         }
         command.spawn().map(Engine).map_err(|error| self.not_run(&error, call))
     }
+}
+
+/// What `Cli::start` asks the CLI for, but for the socket at its end.
+fn start_words(instance: &Instance) -> Vec<String> {
+    let mut words = vec!["run".to_owned(), "--instance".to_owned(), instance.name.clone()];
+    words.extend(SETTINGS.iter().flat_map(|setting| ["--set", setting]).map(str::to_owned));
+    words.extend(["--".to_owned(), format!("--instrument={}", artifacts::INSTRUMENTATION)]);
+    words.extend(["-w", "--headless", "-e", "socket"].map(str::to_owned));
+    words
+}
+
+/// The command that `Cli::start` runs, for somebody to run by hand and read what the engine says, which no session keeps.
+pub fn start_line(socket: &Path, instance: &Instance) -> String {
+    let quoted = |word: String| if word.contains(' ') { format!("'{word}'") } else { word };
+    let words: Vec<String> = start_words(instance).into_iter().map(quoted).collect();
+    format!("DROIDSIM_CONFIG=none {FEATURE}=1 android apksim -- {} '{}'", words.join(" "), socket.display())
 }
 
 fn kill_group(child: &mut Child) {
