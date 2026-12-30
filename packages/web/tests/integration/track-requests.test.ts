@@ -271,6 +271,19 @@ describe('context.trackRequests and route times', () => {
       seq: '1',
       received: '{"sku":"A-1","qty":2}',
     });
+
+    const [blobRequest] = await Promise.all([
+      browser.waitForRequest('**/api/orders*'),
+      browser.shown.evaluate(async () => {
+        const blob = fetch('/api/orders?seq=blob', { method: 'POST', body: new Blob(['{"sku":"B-2"}']) });
+        await fetch('/api/orders?seq=text', { method: 'POST', body: 'text' });
+        await blob;
+        return null;
+      }),
+    ]);
+    expect([blobRequest.url, blobRequest.postData]).toEqual([`${origin}/api/orders?seq=blob`, '{"sku":"B-2"}']);
+    const [blobEntry, textEntry] = [await orders.waitFor(), await orders.waitFor()];
+    expect([blobEntry.postData, textEntry.postData]).toEqual(['{"sku":"B-2"}', 'text']);
   });
 
   it('advances a cursor across sequential and concurrent waitFor calls and resets on clear()', async () => {
