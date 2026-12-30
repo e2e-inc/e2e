@@ -105,9 +105,9 @@ describe('Mouse', () => {
     await keyboard.down('Shift');
     await mouse.click(10, 20, 'left', 2);
     expect(events.slice(1)).toMatchObject([
-      { type: 'mouseMoved', x: 10, y: 20, modifiers: 8, buttons: 0 },
-      { type: 'mousePressed', button: 'left', clickCount: 1, buttons: 1, x: 10, y: 20, modifiers: 8 },
-      { type: 'mouseReleased', button: 'left', clickCount: 1, buttons: 0 },
+      { type: 'mouseMoved', x: 10, y: 20, modifiers: 8, buttons: 0, force: 0 },
+      { type: 'mousePressed', button: 'left', clickCount: 1, buttons: 1, force: 0.5, x: 10, y: 20, modifiers: 8 },
+      { type: 'mouseReleased', button: 'left', clickCount: 1, buttons: 0, force: 0 },
       { type: 'mousePressed', clickCount: 2 },
       { type: 'mouseReleased', clickCount: 2 },
     ]);
@@ -123,8 +123,8 @@ describe('Mouse', () => {
     await mouse.up();
     const mouseEvents = events.filter((event) => event['method'] === 'Input.dispatchMouseEvent');
     expect(mouseEvents.map((event) => event['type'])).toEqual(['mouseMoved', 'mousePressed', 'mouseMoved', 'mouseReleased']);
-    expect(mouseEvents[2]).toMatchObject({ x: 50, y: 60, button: 'left', buttons: 1 });
-    expect(mouseEvents[3]).toMatchObject({ x: 50, y: 60, buttons: 0 });
+    expect(mouseEvents[2]).toMatchObject({ x: 50, y: 60, button: 'left', buttons: 1, force: 0.5 });
+    expect(mouseEvents[3]).toMatchObject({ x: 50, y: 60, buttons: 0, force: 0 });
   });
 
   it('sends held buttons and modifiers on wheel events', async () => {

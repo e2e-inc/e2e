@@ -10,6 +10,10 @@ function buttonsMask(buttons: ReadonlySet<MouseButton>): number {
   return (buttons.has('left') ? 1 : 0) | (buttons.has('right') ? 2 : 0) | (buttons.has('middle') ? 4 : 0);
 }
 
+function pressure(buttons: number): number {
+  return buttons === 0 ? 0 : 0.5;
+}
+
 export function hasKey(key: string): boolean {
   return KEY_LAYOUT.has(platformKey(key));
 }
@@ -217,7 +221,7 @@ export class Mouse {
     const button = this.localLastButton !== 'none' ? this.localLastButton : this.shared.lastButton;
     const buttons = buttonsMask(this.heldButtons());
     const send = async (): Promise<DragPoint> => {
-      await this.target.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, buttons, ...point });
+      await this.target.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, buttons, force: pressure(buttons), ...point });
       return point;
     };
     if (this.holdsLeft()) await this.drag.move(send, { held: () => this.holdsLeft() });
@@ -238,11 +242,13 @@ export class Mouse {
       addOwner(this.shared.buttons, button, this.target);
       write = this.shared.setLastButton(button);
     }
+    const buttons = buttonsMask(this.heldButtons());
     try {
       await this.target.session.send('Input.dispatchMouseEvent', {
         type: 'mousePressed',
         button,
-        buttons: buttonsMask(this.heldButtons()),
+        buttons,
+        force: pressure(buttons),
         x: this.x,
         y: this.y,
         modifiers: modifiersMask(this.keyboard.modifiers()),
@@ -274,10 +280,12 @@ export class Mouse {
       await this.drag.end({ x: this.x, y: this.y, modifiers }, false);
       return;
     }
+    const buttons = buttonsMask(this.heldButtons());
     await this.target.session.send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       button,
-      buttons: buttonsMask(this.heldButtons()),
+      buttons,
+      force: pressure(buttons),
       x: this.x,
       y: this.y,
       modifiers,
@@ -294,11 +302,13 @@ export class Mouse {
   }
 
   async wheel(deltaX: number, deltaY: number): Promise<void> {
+    const buttons = buttonsMask(this.heldButtons());
     await this.target.session.send('Input.dispatchMouseEvent', {
       type: 'mouseWheel',
       x: this.x,
       y: this.y,
-      buttons: buttonsMask(this.heldButtons()),
+      buttons,
+      force: pressure(buttons),
       modifiers: modifiersMask(this.keyboard.modifiers()),
       deltaX,
       deltaY,
