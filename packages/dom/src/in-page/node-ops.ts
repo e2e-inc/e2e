@@ -1244,7 +1244,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const role = explicitRole(target) || (isHtmlEl(target) && tagOf(target).toLowerCase() === 'option' ? 'option' : '');
       if (!CHECKED_ROLES.has(role)) return null;
       const aria = elGetAttr(target, 'aria-checked')?.toLowerCase();
-      return aria === 'true';
+      if (aria === 'true') return true;
+      return aria === 'false' || aria === 'mixed' ? false : null;
     },
     checkSelect(wanted) {
       const matched = live();
