@@ -31,6 +31,17 @@ describe('local HarmonyOS target', () => {
     expect(() => mobile({ app: { bundleId: 'com.example.counter' }, platform: 'harmonyos', device: provider })).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG' }));
   });
 
+  it('only attaches to a HarmonyOS session on a physical phone', async () => {
+    vi.stubEnv('AGENT_DEVICE_SESSION', 'mine');
+    const h = harness({ platform: 'harmonyos' });
+    for (const device of [{ ...phone, kind: 'emulator' }, { ...phone, target: 'tv' }]) {
+      h.fake.respond('sessions.list', () => [{ name: 'mine', device }]);
+      await expect(h.prepare()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    }
+    h.fake.respond('sessions.list', () => [{ name: 'mine', device: phone }]);
+    expect((await h.prepare()).resources?.[0]?.binding).toMatchObject({ attached: true, deviceId: phone.id });
+  });
+
   it('exposes only supported local phone operations', async () => {
     const h = harness({ platform: 'harmonyos', device: phone.id });
     h.fake.respond('devices.list', () => [phone]);

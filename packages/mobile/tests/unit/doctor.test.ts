@@ -510,7 +510,7 @@ describe('doctor', () => {
 
   describe('with an attached session', () => {
     const PHONE_UDID = '00008030-001A2B3C0E12802E';
-    const listed = (name: string, device: { id: string; name: string; platform?: string; kind?: string }) => ({ name, address: name, createdAt: 0, device: { platform: 'ios', ...device }, identifiers: {} });
+    const listed = (name: string, device: { id: string; name: string; platform?: string; kind?: string }) => ({ name, address: name, createdAt: 0, device: { platform: 'ios', target: 'mobile', ...device }, identifiers: {} });
     const attachedDoctor = (options: HarnessOptions, device: { id: string; name: string; platform?: string; kind?: string }): Harness => {
       vi.stubEnv('AGENT_DEVICE_SESSION', 'mine');
       const h = doctorHarness(options);
