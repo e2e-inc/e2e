@@ -266,10 +266,10 @@ impl Range {
         (span > 0.0).then(|| (f64::from(self.current) - f64::from(self.min)) / span * 100.0)
     }
 
-    /// Whether `number` is where the control stands, give or take what float arithmetic adds.
+    /// Whether `number` is where the control stands, give or take what float arithmetic adds on a range of this size.
     fn is_at(self, number: f64) -> bool {
-        let current = f64::from(self.current);
-        (number - current).abs() <= 1e-5 * current.abs().max(1.0)
+        let size = f64::from(self.min.abs().max(self.max.abs()).max(self.current.abs()));
+        (number - f64::from(self.current)).abs() <= 1e-5 * size
     }
 
     /// Where the control stands, as its app would write the number. A slider that snaps to steps computes it, and is at
@@ -286,13 +286,16 @@ impl Range {
     /// "30%" of a `SeekBar`, "30 percent." of Compose, "30.0" of a Material 3 `Slider`. Words an app wrote stay its value:
     /// "4 of 5", "Loud", "3 stars", "$120".
     ///
-    /// A percentage is told by its number alone, since Compose writes the word in the language of the device. It is less than
-    /// one off the share: a `SeekBar` rounds it, and Compose keeps it from 1 to 99 anywhere between the two ends. So "1 star"
-    /// at the start of a range of 1 to 5 is no percentage, and "30 dB" on a range of 0 to 100 cannot be told from one.
+    /// A percentage is told by its number, since Compose writes the word in the language of the device. It is less than one
+    /// off the share: a `SeekBar` rounds it, and Compose keeps it from 1 to 99 anywhere between the two ends. Beside the
+    /// number it holds words, a percent sign, and the marks of a right-to-left script, and no other sign. So "1 star" at the
+    /// start of a range of 1 to 5 and "$50" are no percentage, and "30 dB" on a range of 0 to 100 cannot be told from one.
     fn is_restated_by(self, state: &str) -> bool {
         let [number] = numbers(state)[..] else { return false };
         let is_bare = state.trim().chars().all(|letter| letter.is_ascii_digit() || ['.', ',', '-', '\u{2212}'].contains(&letter));
-        self.percent().is_some_and(|percent| (number - percent).abs() < 1.0) || is_bare && self.is_at(number)
+        let writes_percent = |letter: char| letter.is_alphanumeric() || letter.is_whitespace() || "%\u{66a}.,\u{200e}\u{200f}\u{61c}".contains(letter);
+        let is_percentage = state.chars().all(writes_percent) && self.percent().is_some_and(|percent| (number - percent).abs() < 1.0);
+        is_percentage || is_bare && self.is_at(number)
     }
 
     /// Whether a text names where the control stands.

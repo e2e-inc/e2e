@@ -300,8 +300,10 @@ function foldedPlaceholder(
   return { label: label.slice(0, -(placeholder.length + 2)), placeholder, child };
 }
 
-function hintName(android: boolean, editable: boolean, placeholder: string | undefined): string | undefined {
-  return android && editable ? placeholder : undefined;
+function hintName(source: RawNode, android: boolean, editable: boolean, placeholder: string | undefined): string | undefined {
+  if (!android || !editable) return undefined;
+  const labelIsOwnText = source.hintShowing === true || nonEmpty(source.label) === nonEmpty(source.value);
+  return labelIsOwnText ? placeholder : undefined;
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -449,7 +451,7 @@ export function projectSnapshot(
     const label = folded === undefined ? nonEmpty(source.label) : folded.label;
     const placeholder = folded?.placeholder ?? nonEmpty(source.placeholder);
     const attributes = nodeAttributes(source, android, { identifier, placeholder });
-    const ownName = nonEmpty(source.contentDescription) ?? hintName(android, editable, placeholder) ?? label;
+    const ownName = nonEmpty(source.contentDescription) ?? hintName(source, android, editable, placeholder) ?? label;
     const namedByContent = android && ownName === undefined && NAMED_BY_CONTENT.has(role);
     const projected: { node: SemanticNode | undefined; behindKeyboard: boolean } = { node: undefined, behindKeyboard: false };
     const entry: ProjectedNode = {

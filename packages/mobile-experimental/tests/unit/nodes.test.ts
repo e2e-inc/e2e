@@ -253,8 +253,9 @@ describe('snapshot projection', () => {
       { depth: 1, role: 'android.widget.EditText', label: 'Ada', value: 'Ada', contentDescription: 'Full name', placeholder: 'Name', editable: true },
       { depth: 1, role: 'android.widget.EditText', label: 'Ada', value: 'Ada', editable: true },
       { depth: 1, role: 'android.widget.TextView', label: 'Ada', placeholder: 'Name' },
+      { depth: 1, role: 'android.widget.EditText', label: 'Account password', placeholder: 'Enter password', editable: true, secure: true },
     ]);
-    const [, empty, filled, password, described, unhinted, text] = projected.index.map((entry) => entry.node);
+    const [, empty, filled, password, described, unhinted, text, describedPassword] = projected.index.map((entry) => entry.node);
     expect(empty).toMatchObject({ role: 'textbox', name: 'Name' });
     expect(empty?.value).toBeUndefined();
     expect(filled).toMatchObject({ role: 'textbox', name: 'Name', text: 'Ada', value: 'Ada' });
@@ -262,6 +263,7 @@ describe('snapshot projection', () => {
     expect(described?.name).toBe('Full name');
     expect(unhinted?.name).toBe('Ada');
     expect(text).toMatchObject({ role: 'text', name: 'Ada' });
+    expect(describedPassword?.name).toBe('Account password');
   });
 
   it('names an Android control that has no label by what it holds, without nested controls, fields, and hidden parts', () => {
