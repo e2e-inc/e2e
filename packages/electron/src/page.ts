@@ -97,6 +97,10 @@ export class PageTarget implements InputTarget {
     this.address = url;
   }
 
+  targetNavigated(url: string): void {
+    if (url !== this.failedUrl) this.address = url;
+  }
+
   focusKeyboardWith(focus: ((check: () => void) => Promise<void>) | undefined): void {
     this.keyboardFocus = focus;
   }

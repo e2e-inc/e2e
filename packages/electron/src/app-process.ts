@@ -321,7 +321,7 @@ export class AppProcess {
     root.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => void adopt(targetInfo, sessionId).catch(() => undefined));
     root.on('Target.targetInfoChanged', ({ targetInfo }) => {
       const changed = app.pages.get(targetInfo.targetId);
-      changed?.navigated(targetInfo.url);
+      changed?.targetNavigated(targetInfo.url);
       changed?.typed(targetInfo.type);
       changed?.focusKeyboardWith(targetInfo.type === 'webview' ? webviewFocus(app, changed, targetInfo.parentId) : undefined);
       if (targetInfo.url !== '') app.wakeLaunch?.();
