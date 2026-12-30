@@ -53,6 +53,35 @@ describe('pointer input in a hidden window', () => {
   });
 });
 
+describe('HTML drag through screen.mouse', () => {
+  it('drops on a zone that one move after the drag start reaches', async () => {
+    await using context = await launchApp(oneWindow(`<title>Drag</title><body style="margin:0">
+  <div id="source" draggable="true" style="width:100px;height:100px">Source</div>
+  <div id="zone" style="width:100px;height:100px;margin-top:100px">Zone</div>
+  <output></output>
+  <script>
+    const source = document.getElementById('source');
+    const zone = document.getElementById('zone');
+    source.addEventListener('dragstart', (event) => event.dataTransfer.setData('text/plain', 'payload'));
+    zone.addEventListener('dragover', (event) => event.preventDefault());
+    zone.addEventListener('drop', (event) => {
+      event.preventDefault();
+      document.querySelector('output').textContent = 'dropped ' + event.dataTransfer.getData('text/plain');
+    });
+  </script></body>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.mouse.move(50, 50);
+    await screen.mouse.down();
+    await screen.mouse.move(70, 50);
+    await screen.mouse.move(50, 250);
+    await screen.mouse.up();
+
+    await expect(screen.getByRole('status')).toHaveText('dropped payload');
+  });
+});
+
 describe('keyboard input to a new window', () => {
   it('types into the autofocused field right after open', async () => {
     await using context = await launchApp(oneWindow('<title>Login</title><input autofocus aria-label="Login">'));

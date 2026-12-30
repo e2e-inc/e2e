@@ -1,4 +1,4 @@
-import { describeKey, isModifier, KEY_LAYOUT, keyDownParams, keyUpParams, modifiersMask, platformKey, type KeyDescription, type Modifier, type Session } from '@e2e-dev/dom/cdp';
+import { describeKey, type DragPoint, type DragProbe, HtmlDrag, isModifier, KEY_LAYOUT, keyDownParams, keyUpParams, modifiersMask, platformKey, type KeyDescription, type Modifier, type Session } from '@e2e-dev/dom/cdp';
 
 export type MouseButton = 'left' | 'right' | 'middle';
 
@@ -179,14 +179,19 @@ export class Mouse {
   private y = 0;
   private localLastButton: MouseButton | 'none' = 'none';
   private readonly localButtons = new Set<MouseButton>();
+  private readonly drag: HtmlDrag;
 
   constructor(
     private readonly target: InputTarget,
     private readonly keyboard: Keyboard,
     private readonly shared: HeldInput,
-  ) {}
+    dragProbe?: DragProbe,
+  ) {
+    this.drag = new HtmlDrag(target.session, dragProbe);
+  }
 
   reset(): void {
+    this.drag.reset();
     this.localButtons.clear();
     this.localLastButton = 'none';
     for (const button of this.shared.buttons.keys()) removeOwner(this.shared.buttons, button, this.target);
@@ -197,18 +202,26 @@ export class Mouse {
     return new Set([...this.shared.buttons.keys(), ...this.localButtons]);
   }
 
+  private holdsLeft(): boolean {
+    return this.heldButtons().has('left');
+  }
+
   async move(x: number, y: number): Promise<void> {
     this.x = x;
     this.y = y;
+    const point: DragPoint = { x, y, modifiers: modifiersMask(this.keyboard.modifiers()) };
+    if (this.drag.active()) {
+      await this.drag.over(point);
+      return;
+    }
     const button = this.localLastButton !== 'none' ? this.localLastButton : this.shared.lastButton;
-    await this.target.session.send('Input.dispatchMouseEvent', {
-      type: 'mouseMoved',
-      button,
-      buttons: buttonsMask(this.heldButtons()),
-      x,
-      y,
-      modifiers: modifiersMask(this.keyboard.modifiers()),
-    });
+    const buttons = buttonsMask(this.heldButtons());
+    const send = async (): Promise<DragPoint> => {
+      await this.target.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, buttons, ...point });
+      return point;
+    };
+    if (this.holdsLeft()) await this.drag.move(send, { held: () => this.holdsLeft() });
+    else await send();
   }
 
   async down(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean }): Promise<void> {
@@ -256,19 +269,26 @@ export class Mouse {
     }
     this.shared.buttons.delete(button);
     this.shared.setLastButton('none');
+    const modifiers = modifiersMask(this.keyboard.modifiers());
+    if (button === 'left' && this.drag.active()) {
+      await this.drag.end({ x: this.x, y: this.y, modifiers }, false);
+      return;
+    }
     await this.target.session.send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       button,
       buttons: buttonsMask(this.heldButtons()),
       x: this.x,
       y: this.y,
-      modifiers: modifiersMask(this.keyboard.modifiers()),
+      modifiers,
       clickCount,
     });
   }
 
   async click(x: number, y: number, button: MouseButton = 'left', clickCount = 1): Promise<void> {
-    const events: Promise<void>[] = [this.move(x, y)];
+    const moved = this.move(x, y);
+    if (this.holdsLeft()) await moved.catch(() => undefined);
+    const events: Promise<void>[] = [moved];
     for (let count = 1; count <= clickCount; count += 1) events.push(this.down(button, count), this.up(button, count));
     await Promise.all(events);
   }

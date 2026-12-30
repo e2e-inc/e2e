@@ -5,6 +5,10 @@ import { PageTarget } from '../../src/page.ts';
 
 const IS_MAC = process.platform === 'darwin';
 
+function dispatched(events: readonly Record<string, unknown>[]): Record<string, unknown>[] {
+  return events.filter((event) => event['type'] !== undefined);
+}
+
 function recorder(): { readonly target: InputTarget; readonly events: Record<string, unknown>[] } {
   const events: Record<string, unknown>[] = [];
   const session = {
@@ -12,6 +16,7 @@ function recorder(): { readonly target: InputTarget; readonly events: Record<str
       events.push({ method, ...params });
       return Promise.resolve({});
     },
+    on: () => () => undefined,
   } as unknown as Session;
   return { target: { session }, events };
 }
@@ -116,9 +121,10 @@ describe('Mouse', () => {
     await mouse.down();
     await mouse.move(50, 60);
     await mouse.up();
-    expect(events.map((event) => event['type'])).toEqual(['mouseMoved', 'mousePressed', 'mouseMoved', 'mouseReleased']);
-    expect(events[2]).toMatchObject({ x: 50, y: 60, button: 'left', buttons: 1 });
-    expect(events[3]).toMatchObject({ x: 50, y: 60, buttons: 0 });
+    const mouseEvents = events.filter((event) => event['method'] === 'Input.dispatchMouseEvent');
+    expect(mouseEvents.map((event) => event['type'])).toEqual(['mouseMoved', 'mousePressed', 'mouseMoved', 'mouseReleased']);
+    expect(mouseEvents[2]).toMatchObject({ x: 50, y: 60, button: 'left', buttons: 1 });
+    expect(mouseEvents[3]).toMatchObject({ x: 50, y: 60, buttons: 0 });
   });
 
   it('sends held buttons and modifiers on wheel events', async () => {
@@ -165,7 +171,7 @@ describe('HeldInput across windows', () => {
     two.emit('close');
     first.events.length = 0;
     await one.mouse.move(12, 12);
-    expect(first.events[0]).toMatchObject({ type: 'mouseMoved', button: 'none', buttons: 1, modifiers: 8 });
+    expect(dispatched(first.events)[0]).toMatchObject({ type: 'mouseMoved', button: 'none', buttons: 1, modifiers: 8 });
     await one.keyboard.up('Shift');
     await one.mouse.up('left');
 
@@ -230,7 +236,7 @@ describe('held input shared across windows', () => {
     await expect(doomed.mouse.down('left')).rejects.toThrow('Target closed');
     first.events.length = 0;
     await one.mouse.move(5, 5);
-    expect(first.events[0]).toMatchObject({ type: 'mouseMoved', button: 'right', buttons: 3 });
+    expect(dispatched(first.events)[0]).toMatchObject({ type: 'mouseMoved', button: 'right', buttons: 3 });
   });
 
   it('keeps a newer press, and a newer release, when an older press on a closing window rejects', async () => {
@@ -286,11 +292,11 @@ describe('held input shared across windows', () => {
     await expect(two.mouse.down('left')).rejects.toThrow('timed out');
     first.events.length = 0;
     await one.mouse.move(5, 5);
-    expect(first.events[0]).toMatchObject({ type: 'mouseMoved', button: 'left', buttons: 1 });
+    expect(dispatched(first.events)[0]).toMatchObject({ type: 'mouseMoved', button: 'left', buttons: 1 });
   });
 
   it('releases a held button for a failed double click in a closing window', async () => {
-    const closed = { send: () => Promise.reject(new Error('Target closed')) } as unknown as Session;
+    const closed = { send: () => Promise.reject(new Error('Target closed')), on: () => () => undefined } as unknown as Session;
     const first = recorder();
     const one = new PageTarget('1', first.target.session, 'file:///1.html');
     const doomed = new PageTarget('doomed', closed, 'file:///doomed.html', one);
@@ -364,7 +370,7 @@ describe('held input shared across windows', () => {
     await two.mouse.click(5, 5, 'right');
     first.events.length = 0;
     await one.mouse.move(6, 6);
-    expect(first.events[0]).toMatchObject({ type: 'mouseMoved', button: 'none', buttons: 1 });
+    expect(dispatched(first.events)[0]).toMatchObject({ type: 'mouseMoved', button: 'none', buttons: 1 });
     await two.mouse.click(5, 5);
     first.events.length = 0;
     await one.mouse.move(7, 7);
@@ -397,6 +403,6 @@ describe('held input shared across windows', () => {
     await page.mouse.down('right');
     await page.mouse.down('left', 1, { local: true });
     await page.mouse.move(5, 5);
-    expect(events.at(-1)).toMatchObject({ type: 'mouseMoved', button: 'left', buttons: 3 });
+    expect(dispatched(events).at(-1)).toMatchObject({ type: 'mouseMoved', button: 'left', buttons: 3 });
   });
 });
