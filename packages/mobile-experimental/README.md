@@ -92,6 +92,16 @@ While a popover is open, such as the calendar of a compact date picker, locators
 also find what it leaves in view of the screen behind it. Those nodes take no
 tap until the popover closes.
 
+A read takes longer while a popover is open, because the screen is read twice:
+once for the popover and once for what is behind it. With the calendar of a
+compact date picker open (about 210 nodes), a read took 67 ms on a simulator
+(iOS 26.2) and 224 ms on an iPhone 16 (iOS 27.3). The same calendar shown
+inline, read once, took 48 ms and 131 ms. A modal screen costs a simulator one
+small request more: a read took 13 ms with a full screen modal open (11 nodes)
+and 22 ms on the screen behind it (47 nodes). These are medians of 15 to 21
+reads on an M4 Pro Mac that was busy with other runs, at a load average of 13
+to 24.
+
 ### Typing on a simulator during a run
 
 A session disconnects the simulator's hardware keyboard. To type in that
