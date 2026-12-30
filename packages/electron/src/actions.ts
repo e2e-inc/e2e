@@ -433,8 +433,12 @@ async function sendFiles(step: Step, backendNodeId: number, inDocument: boolean,
   try {
     await budget.send(() => attach(backendNodeId, inDocument));
     const settled = () => devtools.callOn(window.page, backendNodeId, 'uploadSettled');
-    if ((step.context.chromiumMajor ?? 0) < FILE_CANCEL_CHROMIUM) {
-      await budget.send(() => answerWithin(settled(), Math.min(UNCHANGED_UPLOAD_MS, step.deadline.remaining())));
+    const { chromiumMajor } = step.context;
+    if (chromiumMajor !== undefined && chromiumMajor < FILE_CANCEL_CHROMIUM && step.deadline.remaining() > UNCHANGED_UPLOAD_MS) {
+      const unchanged = new Error('the selection changed nothing');
+      await budget.send(() => withTimeout(settled(), UNCHANGED_UPLOAD_MS, () => unchanged)).catch((cause: unknown) => {
+        if (cause !== unchanged) throw cause;
+      });
       return;
     }
     const late = (): EngineError => new EngineError('OPERATION_TIMEOUT', "the input did not take the folder's files before the step's timeout ran out", { retryable: false });
