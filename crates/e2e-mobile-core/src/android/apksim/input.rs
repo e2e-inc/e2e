@@ -243,10 +243,13 @@ impl ApksimSession {
             }
             if is_secret(self.ime(call)?.kind) {
                 // The keyboard knows a password that accessibility does not, and the engine logs what it types.
-                return self.keys_in_app(&params.text, KeyGoal::FilledApp, params.key_delay_ms, call);
+                self.keys_in_app(&params.text, KeyGoal::FilledApp, params.key_delay_ms, call)?;
+            } else {
+                let field = focused(&views).map(|now| now.field);
+                self.send_text(&params.text, params.key_delay_ms, Goal { field, is_fill: true }, call)?;
             }
-            let field = focused(&views).map(|now| now.field);
-            return self.send_text(&params.text, params.key_delay_ms, Goal { field, is_fill: true }, call).map(drop);
+            // A field can take what a keyboard hands it and drop it all the same.
+            return self.confirm_in_app(view, call, |shown| took(shown, "", &params.text));
         }
         let goal = if params.sensitive { KeyGoal::SecretField } else { KeyGoal::FilledApp };
         self.keys_in_app(&params.text, goal, params.key_delay_ms, call)

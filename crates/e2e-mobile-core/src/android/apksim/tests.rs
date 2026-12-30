@@ -827,6 +827,12 @@ fn keys_that_empty_a_field_in_part_end_a_clear_and_a_fill() {
     }
 }
 
+#[test]
+fn keys_that_a_field_drops_are_no_fill() {
+    let (dropped, _, shows) = fill_by_keys("new", KeysOnly { drops_text: true, ..KeysOnly::default() });
+    assert!(matches!(&dropped, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("did not keep")), "ended as {dropped:?}, and shows {shows:?}");
+}
+
 /// A field of the app that `form` runs.
 #[derive(Clone)]
 struct FormField {
