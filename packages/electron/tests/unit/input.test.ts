@@ -127,6 +127,17 @@ describe('Mouse', () => {
     expect(mouseEvents[3]).toMatchObject({ x: 50, y: 60, buttons: 0, force: 0 });
   });
 
+  it('sends no move or click with the button held once the call ended during the drag setup', async () => {
+    const { target, events } = recorder();
+    const held = new HeldInput();
+    const mouse = new Mouse(target, new Keyboard(target, held), held);
+    await mouse.down();
+    const ended = { call: { signal: new AbortController().signal }, check: () => { throw new Error('timed out'); } };
+    await expect(mouse.move(50, 60, ended)).rejects.toThrow('timed out');
+    await expect(mouse.click(70, 80, 'right', 1, ended)).rejects.toThrow('timed out');
+    expect(events.filter((event) => event['method'] === 'Input.dispatchMouseEvent').map((event) => event['type'])).toEqual(['mousePressed']);
+  });
+
   it('sends held buttons and modifiers on wheel events', async () => {
     const { target, events } = recorder();
     const page = new PageTarget('1', target.session, 'file:///1.html');

@@ -6,6 +6,11 @@ export interface InputTarget {
   readonly session: Session;
 }
 
+export interface InputBudget {
+  readonly call: { readonly signal: AbortSignal };
+  check(): void;
+}
+
 function buttonsMask(buttons: ReadonlySet<MouseButton>): number {
   return (buttons.has('left') ? 1 : 0) | (buttons.has('right') ? 2 : 0) | (buttons.has('middle') ? 4 : 0);
 }
@@ -210,7 +215,7 @@ export class Mouse {
     return this.heldButtons().has('left');
   }
 
-  async move(x: number, y: number): Promise<void> {
+  async move(x: number, y: number, budget?: InputBudget): Promise<void> {
     this.x = x;
     this.y = y;
     const point: DragPoint = { x, y, modifiers: modifiersMask(this.keyboard.modifiers()) };
@@ -224,8 +229,14 @@ export class Mouse {
       await this.target.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, buttons, force: pressure(buttons), ...point });
       return point;
     };
-    if (this.holdsLeft()) await this.drag.move(send, { held: () => this.holdsLeft() });
-    else await send();
+    if (!this.holdsLeft()) {
+      await send();
+      return;
+    }
+    await this.drag.move(send, {
+      held: () => this.holdsLeft(),
+      ...(budget === undefined ? {} : { signal: budget.call.signal, check: () => budget.check() }),
+    });
   }
 
   async down(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean }): Promise<void> {
@@ -293,9 +304,12 @@ export class Mouse {
     });
   }
 
-  async click(x: number, y: number, button: MouseButton = 'left', clickCount = 1): Promise<void> {
-    const moved = this.move(x, y);
-    if (this.holdsLeft()) await moved.catch(() => undefined);
+  async click(x: number, y: number, button: MouseButton = 'left', clickCount = 1, budget?: InputBudget): Promise<void> {
+    const moved = this.move(x, y, budget);
+    if (this.holdsLeft()) {
+      await moved.catch(() => undefined);
+      budget?.check();
+    }
     const events: Promise<void>[] = [moved];
     for (let count = 1; count <= clickCount; count += 1) events.push(this.down(button, count), this.up(button, count));
     await Promise.all(events);

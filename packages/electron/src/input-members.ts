@@ -73,7 +73,7 @@ export function createMouse(surface: ElectronSurface, step: EngineStepFactory): 
   return {
     move: step({ name: 'screen.mouse.move' }, async (call, x: number, y: number, ...rest: unknown[]) => {
       numbers('move(x, y)', x, y, rest);
-      await surface.input('mouse.move', (window, budget) => budget.send(() => window.page.mouse.move(x, y)), call);
+      await surface.input('mouse.move', (window, budget) => budget.send(() => window.page.mouse.move(x, y, budget)), call);
     }),
     down: step({ name: 'screen.mouse.down' }, async (call, options?: { readonly button?: MouseButton }, ...rest: unknown[]) => {
       const pressed = mouseButton('down', options, rest);
