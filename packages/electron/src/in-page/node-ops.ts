@@ -1,10 +1,14 @@
+import type * as Dom from '@e2e-dev/dom';
 import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
+
+declare const readSemanticsFunction: typeof Dom.readSemanticsFunction;
+declare const SECURE_FIELD_SELECTOR: typeof Dom.SECURE_FIELD_SELECTOR;
 
 export interface OwnNodeOps {
   ownTreePoint(box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): { readonly x: number; readonly y: number } | null;
   ownTreeHit(x: number, y: number): boolean;
   checkEditable(): Readiness;
-  setValue(value: string): Readiness | null;
+  setValue(value: string, sensitive: boolean): Readiness | null;
   selectContents(): 'selected' | 'empty' | 'moved';
 }
 
@@ -106,9 +110,17 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
       if (!Element.prototype.checkVisibility.call(element, { visibilityProperty: true })) return { ok: false, reason: 'it is not visible' };
       return { ok: true };
     },
-    setValue(value) {
+    setValue(value, sensitive) {
       const element = live();
       if (!(element instanceof HTMLInputElement)) return null;
+      if (sensitive && readSemanticsFunction(element, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).inputPurpose === 'password') {
+        HTMLElement.prototype.focus.call(element);
+        stillThere(element);
+        if (!holdsFocus(element)) return { ok: false, reason: 'the password field did not keep focus (the app moved it), so the secret was not filled' };
+        Reflect.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(element, element.maxLength >= 0 ? value.slice(0, element.maxLength) : value);
+        fire(element);
+        return { ok: true };
+      }
       const type = typeOf(element);
       const refused: Readiness = { ok: false, reason: `the ${type} input does not take ${JSON.stringify(value)}` };
       if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) return refused;

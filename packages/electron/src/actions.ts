@@ -117,7 +117,7 @@ export function performOnNode(context: ActionContext, window: AppWindow, backend
       return scrollIntoView(step);
     case 'fill':
     case 'clear':
-      return fill(step, action.kind === 'fill' ? action.value : '');
+      return action.kind === 'fill' ? fill(step, action.value, action.sensitive) : fill(step, '', false);
     case 'check':
     case 'uncheck':
       return setChecked(step, action.kind === 'check');
@@ -236,12 +236,12 @@ async function scrollIntoView(step: Step): Promise<void> {
   });
 }
 
-async function fill(step: Step, value: string): Promise<void> {
+async function fill(step: Step, value: string, sensitive: boolean): Promise<void> {
   const { devtools, window, budget } = step;
   const control: Step = { ...step, backendNodeId: await devtools.followLabel(window.page, step.backendNodeId) };
   const { backendNodeId } = control;
   await waitReady(control, 'checkEditable');
-  const set = await budget.send(() => devtools.callOn(window.page, backendNodeId, 'setValue', value));
+  const set = await budget.send(() => devtools.callOn(window.page, backendNodeId, 'setValue', value, sensitive));
   if (set !== null) {
     if (!set.ok) throw notActionable(set.reason);
     return;

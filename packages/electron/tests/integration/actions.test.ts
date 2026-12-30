@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'vitest';
+import { secrets } from '@e2e-dev/core';
 import { expect } from 'e2e';
 import { dataUrl, launchApp, oneWindow, REFUSAL_WAIT, tempFolder } from './app.ts';
 
@@ -287,6 +288,19 @@ describe('fill()', () => {
     await context.screen.getByTestId('part').clear();
 
     expect(await editorText()).toBe('Before  after');
+  });
+
+  it('sets a password secret in one step, so a page that moves focus as the field is selected gets none of it in a plain field', async () => {
+    const page = '<body><input id="search"><input id="password" type="password" value="old" maxlength="13" onselect="search.focus()" oninput="this.dataset.events += \' input\'" onchange="this.dataset.events += \' change\'" data-events=""></body>';
+    await using context = await launchApp(oneWindow(page), { secrets: { PIN: 'select-secret-4821' } });
+    await context.app.open();
+
+    await context.screen.locator('#password').fill(secrets.get('PIN'));
+
+    expect(await context.screen.evaluate(() => {
+      const [search, password] = document.querySelectorAll('input');
+      return [search?.value ?? null, password?.value ?? null, password?.dataset['events'] ?? null];
+    })).toEqual(['', 'select-secret', ' input change']);
   });
 
   it('refuses to fill a field behind a modal through a label inside the modal', async () => {
