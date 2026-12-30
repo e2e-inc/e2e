@@ -337,9 +337,11 @@ describe('closing the app', () => {
   });
 
   it.each([
-    ['its main process is busy before it quits', `app.on('window-all-closed', () => { const end = Date.now() + 300; while (Date.now() < end); app.quit(); });`, 'window.close()'],
-    ['the page is busy before its close reaches the main process', `app.on('window-all-closed', () => app.quit());`, 'setTimeout(() => { const end = Date.now() + 300; while (Date.now() < end); }); window.close()'],
-  ])('opens the app again when a tap closes its last window and the app quits, while %s', async (_case, quit, onclick) => {
+    ['quits while its main process is busy', `app.on('window-all-closed', () => { const end = Date.now() + 300; while (Date.now() < end); app.quit(); });`, 'window.close()'],
+    ['quits while the page is busy before its close reaches the main process', `app.on('window-all-closed', () => app.quit());`, 'setTimeout(() => { const end = Date.now() + 300; while (Date.now() < end); }); window.close()'],
+    ['ends with app.exit()', `app.on('window-all-closed', () => app.exit(0));`, 'window.close()'],
+    ['ends with process.exit()', `app.on('window-all-closed', () => process.exit(0));`, 'window.close()'],
+  ])('opens the app again when a tap closes its last window and the app %s', async (_case, quit, onclick) => {
     await using context = await launchApp(`${quit} ${oneWindow(`<title>Loaded</title><button onclick="${onclick}">Quit</button>`)}`);
     await context.app.open();
     const pid = await context.app.evaluate(() => process.pid);

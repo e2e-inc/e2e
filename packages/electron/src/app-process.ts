@@ -823,6 +823,7 @@ async function watchQuit(app: RunningApp, main: MainProcess, withinMs: number): 
           veto(event);
         });
         electronApp.on('will-quit', veto);
+        electronApp.on('quit', () => set(true));
         const watch = (window: Electron.BrowserWindow): void => {
           window.on('close', veto);
           window.webContents.on('will-prevent-unload', (event) => {
