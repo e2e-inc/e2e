@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
@@ -44,6 +44,22 @@ describe('setInputFiles', () => {
     const budget = new Budget({ timeoutMs: 5000, signal: new AbortController().signal, origin: 'test' }, 'setInputFiles');
 
     await expect(performOnNode({ devtools, projectRoot: '/', chromiumMajor: 108 } as unknown as ActionContext, window, 1, { kind: 'setInputFiles', paths: [folder] }, budget)).rejects.toThrow(/Target closed/);
+  });
+
+  it('fails a folder upload that a file chooser cancels, unless the input keeps that folder or the folder holds no file', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'e2e-electron-folder-'));
+    made.push(folder);
+    const answers: Record<string, unknown> = { fileInputState: { kind: 'ready' }, checkFileInput: { ok: true }, fileInputKind: { directory: true, multiple: false }, uploadSettled: { cancelled: true } };
+    const devtools = { callOn: async (_page: unknown, _id: number, op: string) => answers[op] } as unknown as DevTools;
+    const window = { page: { session: { send: async () => ({ nodes: [] }) } } } as unknown as AppWindow;
+    const uploadFolder = () => performOnNode({ devtools, projectRoot: '/', chromiumMajor: 140 } as unknown as ActionContext, window, 1, { kind: 'setInputFiles', paths: [folder] }, new Budget({ timeoutMs: 5000, signal: new AbortController().signal, origin: 'test' }, 'setInputFiles'));
+
+    await expect(uploadFolder()).resolves.toBeUndefined();
+    mkdirSync(path.join(folder, 'nested'));
+    writeFileSync(path.join(folder, 'nested', 'a.txt'), 'a');
+    await expect(uploadFolder()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/did not take the folder's files/) });
+    answers['uploadSettled'] = { cancelled: true, folder: path.basename(folder) };
+    await expect(uploadFolder()).resolves.toBeUndefined();
   });
 });
 
