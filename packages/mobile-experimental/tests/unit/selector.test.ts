@@ -54,6 +54,12 @@ describe('term rules', () => {
     expect(ids('android', 'hittable', ANDROID_FORM)).toEqual(['Submit']);
   });
 
+  it('matches appname on the nodes of the app in front, not on those of the system or the keyboard', () => {
+    const nodes = rawNodes([{ role: 'android.widget.Button', identifier: 'buy', rect }, { role: 'android.widget.TextView', identifier: 'clock', bundleId: 'com.android.systemui', rect }, { role: 'android.widget.Button', identifier: 'done', onKeyboard: true, rect }]);
+    const { index } = projectSnapshot(nodes, { mintId: () => 'n', viewport: PHONE, appName: 'Shop' });
+    expect(ids('android', 'appname=shop', index)).toEqual(['buy']);
+  });
+
   it('matches every term of an alternative, and enabled by the node flag', () => {
     expect(ids('android', 'enabled=false', ANDROID_FORM)).toEqual(['locked']);
     expect(ids('android', 'role=text-field enabled=true', ANDROID_FORM)).toEqual(['email']);
@@ -175,8 +181,9 @@ describe('the selector grammar', () => {
   });
 
   it('calls a button in a tab bar a tab, and still a button', () => {
-    const nodes = [node('TabBar'), node('Other', undefined, { depth: 1 }), node('Button', 'Home', { depth: 2 }), node('Cell', undefined, { depth: 1 }), node('Button', 'Badge', { depth: 2 }), node('Button', 'Compose'), node('Button', 'Search', { subrole: '_UITabButton' })];
-    expect(found('role=tab', nodes)).toEqual([2, 6]);
+    const nodes = [node('TabBar'), node('Other', undefined, { depth: 1 }), node('Button', 'Home', { depth: 2 }), node('Cell', undefined, { depth: 1 }), node('Button', 'Badge', { depth: 2 }), node('Button', 'Compose'), node('Button', 'Search', { subrole: '_UITabButton' }), node('Other', undefined, { subrole: '_UIFloatingTabBar' }), node('Cell', 'Library', { depth: 1, subrole: '_UIFloatingTabBarItemCell' }), node('Image', undefined, { subrole: '_UITabButton' })];
+    expect(found('role=tab', nodes)).toEqual([2, 6, 8]);
+    expect(found('role=tab-bar', nodes)).toEqual([0, 7]);
     expect(found('role=button', nodes)).toEqual([2, 4, 5, 6]);
   });
 });

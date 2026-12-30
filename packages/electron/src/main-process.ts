@@ -1,10 +1,11 @@
 import type { LogLocation } from '@e2e-dev/core/engine';
-import { Connection, consoleText, locationOf } from '@e2e-dev/dom/cdp';
+import { Connection, consoleText, locationOf, releaseArguments } from '@e2e-dev/dom/cdp';
 import { answerWithin } from './budget.ts';
 import { webSocketTransport } from './cdp/websocket.ts';
-import { releaseArguments } from './console-text.ts';
 import { callForPlainData, checkJsonArgument, describeException, functionSource } from './evaluate.ts';
 import type { ElectronMainModule } from './fixtures.ts';
+
+const NODE_CONSOLE = 'node:internal/console/';
 
 export type MainConsole = (type: string, text: string, location: LogLocation | undefined) => void;
 
@@ -18,7 +19,7 @@ export class MainProcess {
     const { root } = connection;
     root.on('Runtime.consoleAPICalled', (event) => {
       releaseArguments(root, event.args);
-      if (event.executionContextId !== 0) onConsole(event.type, consoleText(event.args), locationOf(event.stackTrace));
+      if (event.executionContextId !== 0 && !event.stackTrace?.callFrames[0]?.url.startsWith(NODE_CONSOLE)) onConsole(event.type, consoleText(event.args), locationOf(event.stackTrace));
     });
     await root.send('Runtime.enable');
     return new MainProcess(connection);
@@ -43,7 +44,7 @@ export class MainProcess {
     checkJsonArgument(arg, 'app.evaluate');
     const source = functionSource(fn, 'app.evaluate');
     const objectId = await this.electronModule();
-    return (await callForPlainData(this.connection.root, { objectId, source, leading: [{ objectId }], arg })) as R;
+    return (await callForPlainData(this.connection.root, { api: 'app.evaluate', objectId, source, leading: [{ objectId }], arg })) as R;
   }
 
   async bind(name: string, handler: (payload: string) => void): Promise<void> {

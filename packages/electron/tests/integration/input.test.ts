@@ -53,6 +53,17 @@ describe('pointer input in a hidden window', () => {
   });
 });
 
+describe('keyboard input to a new window', () => {
+  it('types into the autofocused field right after open', async () => {
+    await using context = await launchApp(oneWindow('<title>Login</title><input autofocus aria-label="Login">'));
+    await context.app.open();
+
+    await context.screen.keyboard.type('abc');
+
+    await expect(context.screen.getByRole('textbox')).toHaveValue('abc');
+  });
+});
+
 describe('held input across windows', () => {
   it('leaves no modifier held in other windows after a key press times out on a busy window', async () => {
     const page = (title: string) => JSON.stringify(dataUrl(`<title>${title}</title><input aria-label="Field" value="abc">`));
@@ -81,5 +92,28 @@ describe('held input across windows', () => {
     await first.keyboard.type('x');
 
     await expect(first.getByRole('textbox')).toHaveValue('abcx');
+  });
+});
+
+describe('input to a crashed window', () => {
+  it('fails keyboard and mouse input once the renderer crashes, and back() still recovers the window', async () => {
+    const page = (title: string) => JSON.stringify(dataUrl(`<title>${title}</title><input aria-label="Name">`));
+    await using context = await launchApp(`app.whenReady().then(async () => {
+  const window = new BrowserWindow({ show: false });
+  await window.loadURL(${page('First')});
+  await window.loadURL(${page('Second')});
+});`);
+    await context.app.open();
+    const { screen } = context;
+    await expect(screen).toHaveTitle('Second');
+
+    await context.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer());
+    await expect.poll(async () => (await context.app.errors.snapshot()).map(({ name }) => name)).toEqual(['Crash']);
+
+    await expect(screen.keyboard.press('Enter')).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+    await expect(screen.mouse.move(10, 10)).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+
+    await screen.back();
+    await expect(screen).toHaveTitle('First');
   });
 });

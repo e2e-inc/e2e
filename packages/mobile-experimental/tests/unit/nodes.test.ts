@@ -142,7 +142,7 @@ describe('snapshot projection', () => {
     expect(screenTitle(projected)).toBe('Settings');
   });
 
-  it('maps tab bar and segmented control buttons (including inside Other wrappers) to tabs, and keeps other buttons as buttons', () => {
+  it('maps tab bar and segmented control buttons (including inside Other wrappers) and the cells of a floating tab bar to tabs, and keeps other buttons and cells as they are', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Rechka' },
       { depth: 1, role: 'TabBar', label: 'Tab Bar' },
@@ -155,6 +155,9 @@ describe('snapshot projection', () => {
       { depth: 2, role: 'Button', label: 'Share' },
       { depth: 1, role: 'Other' },
       { depth: 2, role: 'Button', label: 'Save' },
+      { depth: 1, role: 'Other', subrole: '_UIFloatingTabBar' },
+      { depth: 2, role: 'Cell', subrole: '_UIFloatingTabBarItemCell', label: 'Library' },
+      { depth: 1, role: 'Cell', label: 'Row' },
     ]);
     expect(projected.index.map((entry) => entry.node.role)).toEqual([
       'application',
@@ -168,6 +171,9 @@ describe('snapshot projection', () => {
       'button',
       'other',
       'button',
+      'tablist',
+      'tab',
+      'listitem',
     ]);
     expect(projected.index[3]?.node.states).toEqual({ selected: true });
   });
@@ -221,6 +227,32 @@ describe('snapshot projection', () => {
     expect(plain).toMatchObject({ role: 'group', name: 'Plain' });
     expect(total).toMatchObject({ role: 'text', name: 'Total', text: 'Total' });
     expect(total?.attributes).not.toHaveProperty('placeholder');
+  });
+
+  it('names an Android control that has no label by what it holds, without nested controls, fields, and hidden parts', () => {
+    const projected = project([
+      { depth: 0, role: 'android.view.View' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'Tab', selected: true },
+      { depth: 2, role: 'android.view.View' },
+      { depth: 3, role: 'android.widget.TextView', label: 'Inbox' },
+      { depth: 2, role: 'android.view.View', contentDescription: '3 unread' },
+      { depth: 1, role: 'android.widget.Button' },
+      { depth: 2, role: 'android.widget.TextView', label: 'Reply' },
+      { depth: 2, role: 'android.widget.CheckBox', label: 'To all' },
+      { depth: 2, role: 'android.widget.EditText', label: 'draft', value: 'draft', editable: true },
+      { depth: 2, role: 'android.widget.TextView', label: 'Sending', invisible: true },
+      { depth: 1, role: 'android.widget.Button', contentDescription: 'Close' },
+      { depth: 2, role: 'android.widget.TextView', label: 'X' },
+    ]);
+    const named = projected.index.flatMap(({ node: { role, name } }) => (role === 'group' || role === 'tab' || role === 'button' ? [[role, name]] : []));
+    expect(named).toEqual([
+      ['group', undefined],
+      ['tab', 'Inbox, 3 unread'],
+      ['group', undefined],
+      ['group', '3 unread'],
+      ['button', 'Reply'],
+      ['button', 'Close'],
+    ]);
   });
 
   it('reads an Android node described as a Link as a link, once per name', () => {

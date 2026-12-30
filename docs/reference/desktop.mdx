@@ -302,7 +302,7 @@ flag also get `-E2EDesktopLaunch=<token>` as their last launch argument.
 | `screens` | Each window is a [screen of the test's `context`](/reference/context): `context.screens()` and `context.waitForScreen()`, and on each screen `title`, `isClosed`, `isActive`, `activate`, and `close`. Desktop has no `newScreen` and runs one app per test. To [launch another client](/reference/context#launch), specify a different target. |
 | `locate` | Every `screen` query except `getByPlaceholder`. |
 | `openApp`, `closeApp` | `app.open()` launches or foregrounds the app. `app.open({ restart: true })` relaunches it. `app.close()` quits it. `screen.navigate()` and `screen.back()` reject with `UNSUPPORTED_CAPABILITY`. |
-| `artifacts` | Screenshots, with password fields painted black. No video: a `video` mode set on the target or a test fails the attempt with `UNSUPPORTED_CAPABILITY`. |
+| `artifacts` | Screenshots. No video: a `video` mode set on the target or a test fails the attempt with `UNSUPPORTED_CAPABILITY`. |
 | `storage` | Not declared. A `test.setup` session is refused when tests are collected, since the engine saves no state. |
 | Workers | One worker per desktop target. |
 
@@ -666,21 +666,30 @@ for other controls, whether the shortcut copies is up to the app: see
   it, then fails with `ACTION_FAILED` naming the option, and the menu closes.
 - Of two options with one title, the select chooses an enabled one from the
   menu. A pop-up that already shows the title is left as it is.
-- Choosing a missing option in a pop-up button closes its menu again. If the
-  menu stays open, the error says so.
-- For an editable combo box, use `fill()` instead. A combo box that takes no
-  typed value is refused, so tap it and then the option.
+- Choosing a missing option in a pop-up button, combo box, or list closes any
+  menu or dropdown it opened (and on macOS, any open pop-up menu or combo
+  dropdown, reporting if it stays open) and includes up to 20 available option
+  names when the control exposes them.
+- On a combo box (editable or not) on macOS and Windows, `selectOption`
+  selects a matching preset option without writing free text. When no preset
+  matches or no dropdown list exists, it fails with `ACTION_FAILED` (and on
+  macOS suggests `fill()` for editable combo boxes).
 
 ## Reading a window
 
 A read is one snapshot of one window: the first for `screen`, its own for
 another screen, the active one for the agent. Sheets and open context or
-pop-up menus are included, so `getByRole('menuitem', 'Copy')` finds a menu's
-items. Window chrome (Close, Minimize, Zoom) is left out.
+pop-up menus (including toolbar menu buttons opened with `tap()`) are
+included, so `getByRole('menuitem', 'Copy')` finds a menu's items. Window
+chrome (Close, Minimize, Zoom) is left out.
 
 - Only an app with no open windows, and on macOS no
   [status item](#status-items), reads as empty. A window that can't be
   read never reads as empty, so `not.toBeVisible()` can't pass on it.
+- The text of a row, cell, table, list, group, pane, or window, which
+  `toHaveText()`, `toContainText()`, and `textContent()` read, is the text
+  shown inside it: static text, headings, and text field values, not
+  password fields or hidden nodes.
 - After [`app.close()`](#close), a locator
   fails at once with `APP_NOT_OPEN`, so a negative assertion can't pass on an
   app that is not running.
@@ -845,11 +854,8 @@ fail with a message that says so.
 
 ## Security and cleanup
 
-- Password fields never expose their value and are painted black in
-  screenshots.
-- If a screenshot can't cover a password field, or the window is deeper than
-  `maxDepth` or larger than a read takes, it fails with `POLICY_DENIED`
-  instead of saving.
+- Password fields never expose their value in the tree. Screenshots show them
+  as the app draws them.
 - Temporary state is cleaned up when the run exits. If an app or worker gets
   killed mid-run, the next desktop run cleans up the leftover app process
   automatically.

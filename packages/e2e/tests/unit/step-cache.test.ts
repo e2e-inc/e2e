@@ -78,7 +78,7 @@ function makeHost(
   screens: (readonly SemanticNode[])[] = [[]],
 ): StepCacheHost {
   const nextScreen = async () => {
-    const path = paths.shift();
+    const path = paths.length > 1 ? paths.shift() : paths[0];
     return {
       kind: 'semantic' as const,
       nodes: nodeMap((screens.length > 1 ? screens.shift() : screens[0]) ?? []),
@@ -107,7 +107,6 @@ function makeSession(cache: AgentCacheContext, host: StepCacheHost, overrides: P
     executor: { name: 'test' },
     agent: { name: 'default', context: undefined },
     redact: (text) => text,
-    redactCut: (text) => text,
     maxActions: 25,
     hasExplicitTimeout: false,
     step: { index: 1, firstCheck: 2, completionOrder: 1 },
@@ -319,50 +318,6 @@ describe('StepTraceSession', () => {
     expect(stagedTrace(anchored).startPath).toBeUndefined();
   });
 
-  it('recognizes an unchanged alert when a newly registered secret masks its content', async () => {
-    const context = fakeContext(noEntry.store.read);
-    const ledger = new SecretLedger();
-    const status: SemanticNode = { ref: { id: 's', revision: 'r1' }, role: 'alert', name: 'Code token-2718-value' };
-    const button: SemanticNode = { ref: { id: 'b', revision: 'r1' }, role: 'button', name: 'Save marker' };
-    const screens = [[status, button], [status, button, savedMarker]];
-    const host: StepCacheHost = {
-      ...makeHost(['/storage', '/storage']),
-      observe: async () => ({
-        kind: 'semantic' as const,
-        nodes: redactedNodes((screens.length > 1 ? screens.shift() : screens[0]) ?? [], ledger),
-        viewport: { width: 1280, height: 720 },
-        path: '/storage',
-      }),
-    };
-    const session = makeSession(context, host, { redact: ledger.redact, redactCut: ledger.redactCut });
-    await session.begin();
-    ledger.register('token', 'token-2718-value');
-    session.record({ name: 'tap', node: redacted(button, ledger) });
-    await session.conclude('passed', 'saved the marker', undefined, [savedCheck]);
-    expect(stagedTrace(context).verify).toEqual([savedCheck]);
-  });
-
-  it('compares intermediate replay alerts after a tool registers a secret', async () => {
-    const ledger = new SecretLedger();
-    const alert: SemanticNode = { ref: { id: 'a', revision: '1' }, role: 'alert', name: 'Code token-2718-value' };
-    const paths = ['/home', '/cart', '/done'];
-    const host = makeHost(paths);
-    const context = entryContext({ actions: [
-      { name: 'navigate', url: '/cart', summary: 'open cart', alertDigest: alertDigest([redacted(alert)])! },
-      { name: 'navigate', url: '/done', summary: 'confirm' },
-    ] });
-    const session = makeSession(context, {
-      ...host,
-      actions: { ...host.actions, navigate: async () => { ledger.register('token', 'token-2718-value'); } },
-      observe: async () => {
-        const path = paths.shift() ?? '/done';
-        const nodes = redactedNodes(path === '/done' ? [savedMarker] : [alert], ledger);
-        return { kind: 'semantic', nodes, path, viewport: { width: 1280, height: 720 } };
-      },
-    }, { redact: ledger.redact, redactCut: ledger.redactCut });
-    expect(await session.begin()).toMatchObject({ status: 'passed' });
-  });
-
   it('stages validated checks on the same route, across navigation and after removal', async () => {
     const heading: SemanticNode = { ref: { id: 'h', revision: 'r1' }, role: 'heading', name: 'Storage' };
     const button: SemanticNode = { ref: { id: 'b', revision: 'r1' }, role: 'button', name: 'Save marker' };
@@ -561,12 +516,11 @@ describe('StepTraceSession', () => {
     const cell: SemanticNode = { ref: ref('cell'), role: 'cell', text: 'Paid' };
     const screen: SemanticNode[] = [
       savedMarker,
-      { ref: ref('password'), role: 'textbox', name: 'Password', inputPurpose: 'password' },
+      { ref: ref('password'), role: 'textbox', name: 'Password', inputPurpose: 'password', states: { secure: true } },
       twin('t1'),
       twin('t2'),
       { ref: ref('row'), role: 'row', children: [cell] },
       cell,
-      { ref: ref('order'), text: 'Order #15086 confirmed' },
     ];
     const host = makeHost(['/settings', '/settings'], [[], screen]);
     let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
@@ -582,7 +536,6 @@ describe('StepTraceSession', () => {
       { node: 'password', check: 'visible' },
       { node: 't1', check: 'visible' },
       { node: 'cell', check: 'exact', expected: 'Paid' },
-      { node: 'order', check: 'pattern', expected: 'Order #{integer} confirmed' },
       { role: 'status', name: 'Marker', check: 'exact' },
     ].map((bad) => session.recordChecks([saved, bad]));
     for (const rejection of rejections.slice(0, -1)) expect(rejection).toMatch(/^verify\[1\] /u);
@@ -605,21 +558,16 @@ describe('StepTraceSession', () => {
     expect(session.cacheInfo?.detail).toContain('already-showing');
   });
 
-  it.each([
-    { role: 'heading', name: 'Payment', check: 'visible' },
-    { role: 'heading', check: 'exact', expected: 'Payment' },
-    { testId: 'title', check: 'exact', expected: 'Payment' },
-  ] as const)('does not accept a payment page heading as proof of payment (%j)', async (check) => {
-    const cache = fakeContext(noEntry.store.read);
-    const heading: SemanticNode = { ref: { id: 'h', revision: 'r1' }, role: 'heading', testId: 'title', name: 'Payment' };
-    const session = makeSession(cache, makeHost(['/cart', '/receipt'], [[], [heading, savedMarker]]), { instruction: 'Pay the invoice' });
+  it('records a value check picked on a username field', async () => {
+    const username = (value: string): SemanticNode => ({ ref: { id: 'username', revision: 'r1' }, role: 'textbox', name: 'Username', inputPurpose: 'username', value });
+    const host = makeHost(['/login', '/login'], [[username('')], [username('ada')]]);
+    let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
+    const session = makeSession(fakeContext(noEntry.store.read), { ...host, latest: () => latest });
     await session.begin();
-    session.record({ name: 'tap', node: redacted({ ref: { id: 'p', revision: 'r1' }, role: 'button', name: 'Pay' }) });
-    await session.conclude('passed', 'paid', undefined, [check]);
-    expect(cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
-    expect(session.cacheInfo?.detail).toContain('heading');
+    session.record({ name: 'typeText', value: 'ada', replace: false });
+    latest = await host.observe('raw');
+    expect(session.recordChecks([{ node: 'username', check: 'value', expected: 'ada' }])).toEqual([{ role: 'textbox', name: 'Username', check: 'value', expected: 'ada' }]);
   });
-
   it('does not record a submit that the agent verified only by the value it typed', async () => {
     const email: SemanticNode = { ref: { id: 'email', revision: 'r1' }, role: 'textbox', name: 'Email', value: 'a@b.c' };
     const cache = fakeContext(noEntry.store.read);
@@ -952,14 +900,9 @@ describe('StepTraceSession', () => {
       ['/receipt', [added, savedMarker], `${missed}unexpected-alert`],
       ['/cart', [savedMarker], `${missed}destination unavailable`],
     ] as const) {
-      const paths = ['/cart', '/cart', '/receipt'];
-      const observed = makeHost(paths, [[], [added], [added, savedMarker], [...last]]);
+      const observed = makeHost(['/cart', '/cart', '/receipt', path], [[], [added], [added, savedMarker], [...last]]);
       const fading = makeSession(entryContext(trace), {
         ...observed,
-        observe: (...look) => {
-          if (paths.length === 0) paths.push(path);
-          return observed.observe(...look);
-        },
         remainingMs: () => 30_000,
         actions: { pressKey: vi.fn() } as unknown as ExecutorActions,
       });
@@ -1034,8 +977,8 @@ describe('StepTraceSession', () => {
     }
   });
 
-  it.each(['unchanged', 'new message', 'already saved', 'new count', 'different operation'])('rechecks the recorded constraints after a stale tap (%s)', async (state) => {
-    const counter = state === 'new count' || state === 'different operation';
+  it.each(['unchanged', 'new message', 'already saved', 'different operation'])('rechecks the recorded constraints after a stale tap (%s)', async (state) => {
+    const relabelled = state === 'different operation';
     const taps: string[] = [];
     const location = 'https://fixture.test/settings';
     const engine = defineEngine({
@@ -1044,9 +987,8 @@ describe('StepTraceSession', () => {
         actions: { kinds: LOCATOR_ACTION_KINDS },
         observe: async () => {
           if (taps.length === 2) return engineSnapshot([savedMarker], { location });
-          if (counter) {
-            const label = state === 'new count' ? 'Checkout (5)' : 'Refund (5)';
-            return engineSnapshot([{ ref: { id: taps.length ? 'new' : 'old', revision: '' }, role: 'button', name: taps.length ? label : 'Checkout (3)', testId: 'checkout' }], { location });
+          if (relabelled) {
+            return engineSnapshot([{ ref: { id: taps.length ? 'new' : 'old', revision: '' }, role: 'button', name: taps.length ? 'Refund' : 'Checkout', testId: 'checkout' }], { location });
           }
           const text = taps.length && state === 'new message' ? 'Share location' : 'Record voice notes';
           return engineSnapshot([{ ref: { id: 'dialog', revision: '' }, role: 'alert', name: 'Permission', children: [
@@ -1060,16 +1002,16 @@ describe('StepTraceSession', () => {
         },
       }),
     });
-    const target = counter
-      ? { role: 'button', testId: 'checkout', actionLabelPattern: 'Checkout ({integer})' }
+    const target = relabelled
+      ? { role: 'button', testId: 'checkout', actionLabel: 'Checkout' }
       : { role: 'button', testId: 'allow', alertText: 'Record voice notes' };
     const context = entryContext({ startPath: location, actions: [{ name: 'tap', summary: 'tap', target }] });
     const { fixtures } = await attemptFixtures(engine, {
       cache: { ...context, mode: 'read-only', strict: { advice: 're-record', recordAdvice: 'record' } },
       config: { agents: { default: { executor: { name: 'test', async runStep() { throw new Error('unexpected hand-off'); } } } } },
     });
-    const succeeds = state === 'unchanged' || state === 'new count';
-    const [step] = await Promise.allSettled([fixtures.agent.act(counter ? 'check out' : 'allow voice notes')]);
+    const succeeds = state === 'unchanged';
+    const [step] = await Promise.allSettled([fixtures.agent.act(relabelled ? 'check out' : 'allow voice notes')]);
     expect(step).toMatchObject(succeeds ? { status: 'fulfilled' } : { status: 'rejected', reason: { code: 'REPLAY_STALE' } });
     expect(taps).toEqual(succeeds ? ['old', 'new'] : ['old']);
   });
@@ -1458,23 +1400,6 @@ function entryContext(overrides: Partial<ActionTrace>): AgentCacheContext {
 }
 
 describe('destination path settling', () => {
-  it('allows an issued number in a verified mobile title only on the recorded app', async () => {
-    const endPath = 'com.example / Order #4821';
-    const replay = (path: string, text: string, startPath = 'com.example / Cart') => makeSession(
-      entryContext({
-        startPath,
-        endPath,
-        verify: [{ role: 'heading', check: 'pattern', expected: 'Order #{integer}' }],
-      }),
-      makeHost([startPath, path], [[], [{ ...savedMarker, role: 'heading', text }]]),
-    ).begin();
-    expect(await replay('com.example / Order #4822', 'Order #4822')).toMatchObject({ status: 'passed' });
-    expect(await replay('com.other / Order #4822', 'Order #4822')).toBeUndefined();
-    expect(await replay('com.example / Order #4822', 'Order #4822', endPath)).toBeUndefined();
-    expect(await replay('com.example / Order #4822', 'Order #4823')).toBeUndefined();
-    expect(await replay('com.example / Order #4822', 'Order cancelled')).toBeUndefined();
-  });
-
   it('polls for a late destination up to the assertion timeout and respects a tighter step budget', async () => {
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');
