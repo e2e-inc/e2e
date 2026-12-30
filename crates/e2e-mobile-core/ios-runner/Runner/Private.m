@@ -198,7 +198,10 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
   id object = node;
   NSInteger flags = 0;
   if ([object respondsToSelector:@selector(hasKeyboardFocus)] && [object hasKeyboardFocus]) flags |= 1;
-  if ([object respondsToSelector:@selector(traits)] && ([object traits] & UIAccessibilityTraitHeader)) flags |= 2;
+  uint64_t traits = [object respondsToSelector:@selector(traits)] ? [object traits] : 0;
+  if (traits & UIAccessibilityTraitHeader) flags |= 2;
+  // 4 is taken: the snapshot marks a scroller that overflows with it.
+  if (traits & UIAccessibilityTraitLink) flags |= 8;
   return flags;
 }
 

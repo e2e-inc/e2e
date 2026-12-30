@@ -68,6 +68,33 @@ impl<'de> Deserialize<'de> for Row {
     }
 }
 
+/// What the runner says of a node beside its type, as bits of a row's flags.
+mod flag {
+    pub const DISABLED: u32 = 1;
+    pub const SELECTED: u32 = 2;
+    pub const FOCUSED: u32 = 4;
+    pub const HEADING: u32 = 8;
+    pub const OVERFLOWS: u32 = 16;
+    pub const LINK: u32 = 32;
+}
+
+/// Takes the trait of a heading or a link from what is part of one that says the same: React Native lists the words of a
+/// text again under it, and all that is in a link or a heading of a web page has its trait too.
+fn leave_parts(rows: &mut [Row]) {
+    let label = |row: &Row| row.texts[1].clone().unwrap_or_default();
+    let mut open: Vec<usize> = Vec::new();
+    let mut parts: Vec<u32> = Vec::with_capacity(rows.len());
+    for (at, row) in rows.iter().enumerate() {
+        while open.pop_if(|last| rows[*last].depth >= row.depth).is_some() {}
+        let is_part_of = |flag: &u32| open.iter().any(|holder| rows[*holder].flags & flag != 0 && label(&rows[*holder]).contains(&label(row)));
+        parts.push([flag::HEADING, flag::LINK].into_iter().filter(|flag| row.flags & flag != 0).filter(is_part_of).sum());
+        open.push(at);
+    }
+    for (row, parts) in rows.iter_mut().zip(parts) {
+        row.flags &= !parts;
+    }
+}
+
 pub fn takes_text(role: &str) -> bool {
     matches!(role, "TextField" | "SecureTextField" | "SearchField" | "TextView")
 }
@@ -77,16 +104,22 @@ fn scrolls(role: &str) -> bool {
 }
 
 fn node(index: usize, row: Row) -> RawNode {
-    let role = ElementType::from_raw(row.kind).name();
+    let has = |flag: u32| row.flags & flag != 0;
+    // A text that its app says is a link, as React Native does for a `Text` with that role. UIKit types it by what it draws.
+    let kind = match ElementType::from_raw(row.kind) {
+        ElementType::StaticText if has(flag::LINK) => ElementType::Link,
+        kind => kind,
+    };
+    let role = kind.name();
     let [identifier, label, value, placeholder] = row.texts;
     let mut node = RawNode::new(index as u32, row.depth, role);
     node.rect = row.rect;
-    node.enabled = row.flags & 1 == 0;
-    node.selected = row.flags & 2 != 0;
-    node.focused = row.flags & 4 != 0;
-    node.heading = row.flags & 8 != 0;
+    node.enabled = !has(flag::DISABLED);
+    node.selected = has(flag::SELECTED);
+    node.focused = has(flag::FOCUSED);
+    node.heading = has(flag::HEADING);
     node.scrollable = scrolls(role);
-    node.overflows = node.scrollable && row.flags & 16 != 0;
+    node.overflows = node.scrollable && has(flag::OVERFLOWS);
     node.secure = role == "SecureTextField";
     match role {
         "Switch" | "Toggle" | "CheckBox" | "RadioButton" => node.checked = value.as_deref().and_then(toggled),
@@ -159,6 +192,7 @@ impl Capture {
             let frames = self.nodes.iter_mut().map(|row| (row.depth, &mut row.rect));
             crate::facing::face_user(frames, orientation, ViewportSize { width: short, height: long });
         }
+        leave_parts(&mut self.nodes);
         let mut nodes: Vec<RawNode> = self.nodes.into_iter().enumerate().map(|(index, row)| node(index, row)).collect();
         let ends = subtree_ends(&nodes);
         let keyboard = mark_keyboard(&mut nodes, &ends, viewport, self.keyboard_truncated.unwrap_or(self.truncated));
@@ -462,6 +496,28 @@ mod tests {
         assert!(read.nodes[2].heading);
         assert_eq!(read.nodes[3].role, "Other");
         assert!(serde_json::from_value::<Row>(json!([1, 9, 0, 10])).is_err());
+    }
+
+    /// Rows of a React Native `Text` with a role on an iPhone 16 with iOS 27.3: the words are listed again under it.
+    #[test]
+    fn a_text_that_is_a_heading_or_a_link_is_one_and_the_words_under_it_are_not_another() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800, "", "Shop"],
+                [1, 48, 8, 12, 262, 378, 18, "heading-main", "Invoices"],
+                [2, 48, 8, 12, 262, 378, 18, "", "Invoices"],
+                [1, 48, 32, 129, 301, 75, 18, "link-out", "Billing help"],
+                [2, 48, 32, 129, 301, 75, 18, "", "Billing help"],
+                [1, 48, 0, 12, 400, 300, 48, "terms", "Read the Terms of Service."],
+                [2, 42, 32, 100, 400, 75, 24, "", "Terms of Service"],
+                [1, 1, 8, 12, 500, 300, 48, "", "Plans"],
+                [2, 48, 8, 12, 500, 300, 20, "", "Monthly"]
+            ]),
+        );
+        let roles: Vec<_> = read.nodes.iter().skip(1).map(|node| (node.role.as_str(), node.heading)).collect();
+        let (text, link) = (("StaticText", false), ("Link", false));
+        assert_eq!(roles, [("StaticText", true), text, link, text, text, link, ("Other", true), ("StaticText", true)]);
     }
 
     /// SpringBoard turns with the device, and the window of its alert does not.

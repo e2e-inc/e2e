@@ -51,7 +51,7 @@ typedef struct {
 /// One accessibility snapshot. The nodes conform to XCUIElementSnapshot.
 + (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth error:(NSError **)error;
 
-/// What XCUIElementSnapshot leaves out: 1 has the keyboard focus, 2 is a heading.
+/// What XCUIElementSnapshot leaves out: 1 has the keyboard focus, 2 is a heading, 8 is a link.
 + (NSInteger)flagsOf:(id<XCUIElementSnapshot>)node;
 
 /// The point UIKit's hit test finds the element visible at before `deadline`, when accessibility reports one.

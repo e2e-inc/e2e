@@ -275,7 +275,8 @@ final class Device {
 
   /// The tree of the app in front, or of `app`, as preorder rows `[depth, type, flags, x, y, width, height, identifier,
   /// label, value, placeholder]` with trailing empty texts left out. Flags: 1 disabled, 2 selected, 4 keyboard focus,
-  /// 8 heading, 16 scroller overflows its bounds. A very deep tree makes accessibility fail, so the depth steps down until it answers.
+  /// 8 heading, 16 scroller overflows its bounds, 32 link. A very deep tree makes accessibility fail, so the depth steps
+  /// down until it answers.
   private func snapshot(app named: String?, levels: Int) throws -> Response {
     let front = named.map(app) ?? foreground()
     let deepest = levels > 0 ? levels : 56
