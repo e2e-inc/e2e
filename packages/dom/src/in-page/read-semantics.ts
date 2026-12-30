@@ -2471,15 +2471,14 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const isDrawnByLabelOrOwned = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
     isDrawnByLabel(el, style) || (style?.visibility === 'visible' && ownedTargetsOf(el).some((target) => !isHidden(target)));
 
-  const isDrawnByChildren = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
-    style !== undefined
-    && style.display !== 'none'
-    && style.visibility === 'visible'
-    && style.overflowX === 'visible'
-    && style.overflowY === 'visible'
-    && !isSkippedContent(el)
-    && !isInClosedDetails(el)
-    && showsAny(renderedChildrenOf(el), style);
+  const isDrawnByChildren = memoized((el: Element): boolean => {
+    const style = styleOf(el);
+    if (style === undefined || style.display === 'none' || style.visibility !== 'visible') return false;
+    if (style.overflowX !== 'visible' || style.overflowY !== 'visible') return false;
+    if (isSkippedContent(el) || isInClosedDetails(el)) return false;
+    const children = renderedChildrenOf(el);
+    return showsAny(children, style) || children.some((child) => isA(child, Element) && isHidden(child) && isDrawnByChildren(child));
+  });
 
   const isInsideButtonOrLink = (el: Element): boolean => {
     for (let at = flatParentOf(el); at !== null; at = flatParentOf(at)) {
@@ -3300,7 +3299,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
     let nextParent = parent;
     const owned = ownedTargetsOf(el);
-    const drawnAnyway = hidden && (isDrawnByLabelOrOwned(el, style) || (isInteresting(el) && isDrawnByChildren(el, style)));
+    const drawnAnyway = hidden && (isDrawnByLabelOrOwned(el, style) || (isInteresting(el) && isDrawnByChildren(el)));
     const isVisible = !hidden || drawnAnyway;
     if (place !== 'ancestor' && isVisible) {
       if (isInteresting(el) || isVisibleEmptyBox(el)) {
