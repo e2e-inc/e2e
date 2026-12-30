@@ -720,9 +720,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return mask.repeat(glyphs.length);
   };
 
-  const shownValueOf = (el: Element & { readonly value: string }): string => {
-    const style = styleOf(el);
-    return style === undefined ? valueOf(el) : securedText(valueOf(el), style);
+  const shownValueOf = (el: Element, value: string): string => {
+    const style = projection.maskedValues ? styleOf(el) : undefined;
+    return style === undefined ? value : securedText(value, style);
   };
 
   const maskedTextOf = (node: Text, parent: Element, before: string): string => {
@@ -1513,7 +1513,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if ((labelledByTargetsOf(el) ?? []).indexOf(el) !== -1) return null;
     if (elMatches(el, options.secureFieldSelector)) return '';
     if (role === 'textbox' || role === 'searchbox') {
-      return isA(el, HTMLInputElement) || isA(el, HTMLTextAreaElement) ? shownValueOf(el) : textContentOf(el);
+      return isA(el, HTMLInputElement) || isA(el, HTMLTextAreaElement) ? shownValueOf(el, valueOf(el)) : textContentOf(el);
     }
     if (role === 'combobox' || role === 'listbox') {
       let selected: Element[];
@@ -1526,7 +1526,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           ? []
           : ariaOwnedOf(listbox).filter((owned) => ariaBoolean(owned, 'aria-selected') === true && implicitRole(owned) === 'option');
       }
-      if (selected.length === 0 && isA(el, HTMLInputElement)) return valueOf(el);
+      if (selected.length === 0 && isA(el, HTMLInputElement)) return shownValueOf(el, valueOf(el));
       return selected
         .filter((option) => walk.hiddenAllowed || !isHiddenForAria(option))
         .map((option) => contentNameOf(option, styleOf(option), walk))
@@ -1535,7 +1535,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (RANGE_ROLES.has(role ?? '')) {
       if (hasAttribute.call(el, 'aria-valuetext')) return getAttr(el, 'aria-valuetext') ?? '';
       if (hasAttribute.call(el, 'aria-valuenow')) return getAttr(el, 'aria-valuenow') ?? '';
-      return getAttr(el, 'value') ?? '';
+      return shownValueOf(el, getAttr(el, 'value') ?? '');
     }
     return role === 'menu' ? '' : null;
   };
@@ -1596,7 +1596,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const optionLabel = optionLabelOf(el);
     if (optionLabel !== null) return optionLabel;
     if (isButtonInput(el) && !elMatches(el, options.secureFieldSelector)) {
-      if (valueOf(el).trim() !== '') return shownValueOf(el).trim();
+      if (valueOf(el).trim() !== '') return shownValueOf(el, valueOf(el).trim());
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
       return tooltipOf(el);
@@ -1942,7 +1942,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
     const accnameInput = accnameOnly || projection.accnameInputs;
     if (isButtonInput(el)) {
-      if (valueOf(el).trim() !== '') return shownValueOf(el).trim();
+      if (valueOf(el).trim() !== '') return shownValueOf(el, valueOf(el).trim());
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
       const btnTitle = getAttr(el, 'title');
@@ -2702,10 +2702,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const input = el as HTMLInputElement;
       const checkable = input.type === 'checkbox' || input.type === 'radio';
       if (checkable) checked = checkedOf(input);
-      if (!checkable || projection.checkableValue) value = projection.maskedValues ? shownValueOf(input) : valueOf(input);
+      if (!checkable || projection.checkableValue) value = shownValueOf(input, valueOf(input));
     } else if (control === 'textarea' || control === 'select') {
-      const field = el as HTMLTextAreaElement | HTMLSelectElement;
-      value = projection.maskedValues ? shownValueOf(field) : valueOf(field);
+      value = shownValueOf(el, valueOf(el as HTMLTextAreaElement | HTMLSelectElement));
     } else if (control === 'option') {
       selectedState = selectedOf(el as HTMLOptionElement);
       if (projection.optionValue) value = valueOf(el as HTMLOptionElement);
@@ -2758,7 +2757,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let selection: string | null = null;
     if (focusedElement === el && !secure) {
       selection = selectedTextOf(el);
-      if (selection !== null && projection.maskedValues && style !== undefined) selection = securedText(selection, style);
+      if (selection !== null) selection = shownValueOf(el, selection);
       if (selection !== null && projection.textLimit !== null) selection = selection.slice(0, projection.textLimit);
     }
 

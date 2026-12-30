@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
 import { openDomPage, type DomPage } from '../helpers/dom-page.ts';
+import { roleNode } from '../helpers/locators.ts';
 
 let page: DomPage;
 
@@ -212,6 +213,15 @@ it('reads the masks that -webkit-text-security paints in text and names, not the
     ['button', '•••••', '•••••'],
   ]);
   expect((await page.readNode('input[aria-label="pin"]')).value).toBe('PIN22');
+  expect(await page.locate(roleNode('button', 'KEY55'))).toHaveLength(1);
+  const cells = await observe(`
+    <style>.m { -webkit-text-security: disc }</style>
+    <table><tr>
+      <td><input class="m" type="number" aria-label="qty" value="12345"></td>
+      <td><input class="m" list="cities" aria-label="city" value="CITY7"><datalist id="cities"><option>Other</option></datalist></td>
+    </tr></table>
+  `);
+  expect(JSON.stringify(cells)).not.toMatch(/12345|CITY7/);
 });
 
 it('lists each MathML formula as one node with its text, including the clipped copy a KaTeX formula reads', async () => {
