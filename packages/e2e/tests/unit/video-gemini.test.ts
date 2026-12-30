@@ -1,4 +1,5 @@
 import { createGoogle } from '@ai-sdk/google';
+import { registerTelemetry } from 'ai';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { registerProviderKey } from '@e2e-dev/core/lib/run/secrecy';
 import { preparePair } from '../../src/expect/video-media.ts';
@@ -140,6 +141,17 @@ it('hides a known key in the prompt and in the evidence', async () => {
   const { review, requests } = fixture({ prompt: `Watch ${key}`, answer: { ...defect, evidence: `Shows ${key}` } });
   await expect(review()).resolves.toMatchObject({ evidence: 'Shows <secret:video>' });
   expect(JSON.stringify(requests)).not.toContain(key);
+});
+
+it('keeps the review out of AI traces, which would store every unmasked frame', async () => {
+  const seen = vi.fn();
+  registerTelemetry({ onStart: seen, onEnd: seen, onLanguageModelCallEnd: seen });
+  try {
+    await fixture().review();
+    expect(seen).not.toHaveBeenCalled();
+  } finally {
+    globalThis.AI_SDK_TELEMETRY_INTEGRATIONS = undefined;
+  }
 });
 
 it('accepts a copy of the provider that cannot be called', async () => {
