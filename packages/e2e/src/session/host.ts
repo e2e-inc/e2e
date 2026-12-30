@@ -696,7 +696,7 @@ export class SessionHost {
       lines.push(`- ${toolSignature('run_code', runCode)}: JavaScript with loops, variables, and return values. Use it for most of the work: one call that reads, computes, acts, and asserts, in place of many single actions. A read's value shows in the result unless the code returns or logs. Its API:`, ...runCodeApi({ attempt: () => live.owner.automation }, this.hints.gateway).map((line) => `  ${line}`));
     }
     lines.push(
-      `Node ids ("n42") come from the newest observation; an older id works only when exactly one node on the newest screen reads like its node. Every action prints the test line that repeats it. ${this.hints.closeWhenDone}`,
+      `Node ids ("n42") come from the newest observation; an older id works only when exactly one node on the newest screen matches its node under a new id, and no screen since listed two such nodes. Every action prints the test line that repeats it. ${this.hints.closeWhenDone}`,
       this.hints.writingGuide,
     );
     return `${lines.join('\n')}\n\n${screen}`;
