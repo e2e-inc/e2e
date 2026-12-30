@@ -594,6 +594,11 @@ describe('CdpPage on real Chromium', () => {
     expect(await evaluate<string>('document.querySelector("#size").value')).toBe('Large');
     await performOnNode(page, registry, (await one(selectorNode('#size'))).ref, { kind: 'selectOption', value: 'Next day' }, call());
     expect(await evaluate<string>('document.querySelector("#size").value')).toBe('air');
+    await expect(performOnNode(page, registry, (await one(selectorNode('#size'))).ref, { kind: 'fill', value: 'Large', sensitive: false }, call(300))).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringContaining('Element is a <select> element: select one of its options instead'),
+    });
+    expect(await evaluate<string>('document.querySelector("#size").value')).toBe('air');
   });
 
   it('types into the focused field and refuses when nothing takes keys', async () => {
