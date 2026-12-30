@@ -661,7 +661,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const casedText = (data: string, transform: string, parent: Element, before: string): string => {
     if (transform !== 'uppercase' && transform !== 'lowercase' && transform !== 'capitalize') return data;
     let lang: string | undefined;
-    for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = at.getAttribute('lang') ?? undefined;
+    for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = getAttr(at, 'lang') ?? undefined;
     const upper = (text: string): string => {
       try {
         return text.toLocaleUpperCase(lang);
@@ -1406,7 +1406,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }),
       );
     }
-    if (contributions.join(' ') === '') return null;
+    if (contributions.join(' ').trim() === '') return null;
     return contributions.map((text) => text.replace(/\s+/g, ' ').trim()).filter((name) => name !== '');
   };
 
@@ -2831,6 +2831,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const markFrame = (node: RawObservedNode, el: Element, style: CSSStyleDeclaration | undefined): void => {
     node.frameSelector = frameSelectorOf(el);
     node.frameInset = frameInsetOf(el, style);
+    if (options.mode.kind === 'all' && (style?.visibility !== 'visible' || (rawCheckVisibility === undefined ? isHidden(el) : !rawCheckVisibility.call(el)))) node.frameHidden = true;
     if (registry === undefined) return;
     node.frame = frames.length;
     frames.push((el as HTMLIFrameElement).contentWindow);
