@@ -455,7 +455,9 @@ impl ApksimSession {
             since = Some((ime, Goal { field, is_fill: false }, at));
             // A field with no name of its own, or one that hides, is never known, and there the keyboard alone tells.
             let is_nameless = now.as_ref().is_none_or(|now| now.field.key.is_none());
-            if (at.elapsed() >= LASTS && (is_nameless || ime.kind == 0)) || started.elapsed() >= FOCUS {
+            // A field that the keyboard keeps for a password gets its keys from the server in the app, whatever else is known of it.
+            let stays_secret = self.server.is_some() && is_secret(ime.kind);
+            if (at.elapsed() >= LASTS && (is_nameless || ime.kind == 0 || stays_secret)) || started.elapsed() >= FOCUS {
                 return Ok((now, ime.kind, is_nameless && !is_secret(ime.kind)));
             }
             call.wait(POLL)?;

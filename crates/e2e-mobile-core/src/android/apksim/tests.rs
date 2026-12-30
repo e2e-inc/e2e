@@ -7,7 +7,7 @@ use super::socket::Control;
 use super::tree::{FieldId, Frames, Views, cover, listed, read};
 use super::*;
 use crate::android::adb::tests::call;
-use crate::android::input::keycode;
+use crate::android::input::{FOCUS, keycode};
 use crate::android::protocol::tests::Wire;
 use crate::android::protocol::{self, Arguments, Node, Operation, bits};
 use crate::call::CancelToken;
@@ -696,10 +696,13 @@ fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_th
     assert_eq!(secret.as_slice(), b"\x01hunter2");
     assert!(engine.changes().is_empty(), "the engine writes each of its commands to its log: {:?}", engine.changes());
 
-    // The keyboard says that a password has the focus.
+    // The keyboard says that a password has the focus, and accessibility that the field is none.
+    let asked = Instant::now();
     session.type_text(&TypeParams { text: "hunter2".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    let waited = asked.elapsed();
     let keys: Vec<u8> = std::mem::take(&mut *sent.lock().unwrap()).into_iter().map(|(operation, _)| operation).collect();
     assert_eq!((keys, engine.changes().len()), (vec![Operation::Type as u8], 0), "a password that is typed gets its keys from the server");
+    assert!(waited < FOCUS / 2, "the keys went out after {waited:?}, and the two say the same for as long as they are asked");
 
     let typed = session.type_text(&TypeParams { text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();
     assert_eq!((typed.code, sent.lock().unwrap().len()), (DriverErrorCode::UnsupportedCapability, 0), "a secret is for a field that is named");
