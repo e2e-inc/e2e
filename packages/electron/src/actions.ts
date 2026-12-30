@@ -1,7 +1,7 @@
 import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
-import { dragStartPoint, insideToward, withoutIndexes } from '@e2e-dev/dom';
+import { dragStartPoint, insideToward, withoutIndexes, type PressVerdict } from '@e2e-dev/dom';
 import { checkedInAxTree } from '@e2e-dev/dom/cdp';
 import {
   EngineError,
@@ -210,7 +210,44 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
     await touchTap(step.budget, step.window, () => actionablePoint(step, true, { stable: true }), count, modifiers);
     return;
   }
-  await click(step.budget, step.window, await actionablePoint(step, true), { clickCount: count, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
+  await clickNode(step, { clickCount: count, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
+}
+
+async function clickNode(step: Step, options: { readonly clickCount: number; readonly button: MouseButton; readonly modifiers: readonly string[] }): Promise<void> {
+  const { devtools, window, backendNodeId, budget } = step;
+  const { page } = window;
+  const { modifiers, ...pointer } = options;
+  const sentBefore = budget.sent;
+  await closingOwnWindow(budget, window, () =>
+    withModifiers(budget, window, modifiers, async () => {
+      if (!sentBefore) budget.withdraw();
+      for (;;) {
+        const at = await actionablePoint(step, true);
+        if (!(await devtools.callOn(page, backendNodeId, 'hitTest', at.x, at.y)).ok) {
+          if (await devtools.callOn(page, backendNodeId, 'ownTreeHit', at.x, at.y)) return click(budget, window, at, pointer);
+          continue;
+        }
+        const first = !budget.sent;
+        await devtools.callOn(page, backendNodeId, 'guardPress');
+        let stopDialog: () => void = () => undefined;
+        const dialog = new Promise<PressVerdict>((resolve) => {
+          stopDialog = page.session.on('Page.javascriptDialogOpening', () => resolve({ ok: true, blocked: 0 }));
+        });
+        let verdict: PressVerdict = { ok: true, blocked: 0 };
+        try {
+          await Promise.race([click(budget, window, at, pointer), dialog]);
+        } finally {
+          const read = devtools.callOn(page, backendNodeId, 'pressGuarded').catch((): PressVerdict => ({ ok: true, blocked: 0 }));
+          verdict = await Promise.race([read, dialog]).finally(stopDialog);
+        }
+        if (verdict.ok) return;
+        const missed = `the element moved, was covered, or stopped taking the action as the pointer pressed it: ${verdict.reason}`;
+        if (!first || verdict.blocked < 2 * pointer.clickCount) throw stale(missed);
+        budget.withdraw();
+        if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${missed}`);
+      }
+    }),
+  );
 }
 
 function primaryTap(step: Step, at: ViewportPoint): Promise<void> {

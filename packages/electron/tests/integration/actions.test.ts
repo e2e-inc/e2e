@@ -60,6 +60,30 @@ describe('a tap', () => {
     await expect(screen.getByRole('status')).toHaveText('Saved');
   });
 
+  it('taps the button a pointer move or a held modifier shifts, not the one the shift slides under the pointer', async () => {
+    await using context = await launchApp(oneWindow(`<style>body { margin: 0 } #panel { display: none; height: 60px } #bar:hover #panel { display: block } #row { display: flex; flex-direction: column } button { width: 200px; height: 40px } body.shift #save { order: 1 }</style>
+      <div id="bar" style="width: 200px"><span>More options</span><div id="panel">Panel</div></div>
+      <div id="row">
+        <button id="save" onclick="document.querySelector('output').textContent = 'Saved'">Save</button>
+        <button style="height: 80px" onclick="document.querySelector('output').textContent = 'Deleted'">Delete</button>
+      </div>
+      <output></output>
+      <script>
+        addEventListener('keydown', (event) => event.key === 'Shift' && document.body.classList.add('shift'));
+        addEventListener('keyup', (event) => event.key === 'Shift' && document.body.classList.remove('shift'));
+      </script>`));
+    await context.app.open();
+    const output = context.screen.getByRole('status');
+
+    await context.screen.getByText('More options').hover();
+    await context.screen.getByRole('button', 'Save').tap();
+    await expect(output).toHaveText('Saved');
+
+    await context.screen.evaluate(() => (document.querySelector('output')!.textContent = ''));
+    await context.screen.getByRole('button', 'Save').tap({ modifiers: ['Shift'], timeout: 5_000 });
+    await expect(output).toHaveText('Saved');
+  });
+
   it('reads and acts on the document a javascript: link puts in place', async () => {
     const replacement = '<title>Replacement</title><label><input type=checkbox>After</label>';
     await using context = await launchApp(oneWindow(`<a href="javascript:'${replacement}'">Replace</a>`));
