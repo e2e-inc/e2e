@@ -232,7 +232,7 @@ changed on screen.
 
 | Input | Does |
 | --- | --- |
-| A node id | From the newest observation. An id only an earlier observation listed is found again on the newest one when it was the only node that read that way then, exactly one node reads the same now, and the earlier observation did not list that node under its own id; otherwise the action fails with `LOCATOR_NOT_FOUND`. |
+| A node id | From the newest observation. An id only an earlier observation listed is found again on the newest one when exactly one node there matches it, that node has an id the earlier observation did not list, and neither that observation nor a later one listed two nodes that match it; otherwise the action fails with `LOCATOR_NOT_FOUND`. |
 | The value, key, `checked` state, direction, drop target, project-relative or `sample:` `files`, URL, `width` and `height`, or secret name | What the verb needs. |
 | `modifiers` (optional) | On `tap`, `double_tap`, and `right_click`, when the engine's `actions` declare `modifiers`: a list of `Shift`, `Control`, `Alt`, `Meta`, `ControlOrMeta`, held for the click. |
 
