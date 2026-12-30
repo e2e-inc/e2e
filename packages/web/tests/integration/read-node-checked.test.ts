@@ -40,6 +40,23 @@ describe('checked and selected', () => {
     expect((await page.locate(roleNode('option'))).map((node) => node.name)).toEqual(['Visible', 'Disabled', 'Compact layout', 'No visibility', 'Restored']);
   });
 
+  it('lists each optgroup of a select as a group named by its label over its own choices', async () => {
+    await page.setContent(`
+      <select aria-label="Office">
+        <optgroup label="United Kingdom" data-testid="uk"><option>London</option></optgroup>
+        <optgroup label="Canada" data-testid="canada"><option selected>London</option></optgroup>
+      </select>
+    `);
+    const nodes = await page.nodesByTestId();
+    for (const [id, name, selected] of [['uk', 'United Kingdom', false], ['canada', 'Canada', true]] as const) {
+      const group = nodes.get(id);
+      expect(group).toMatchObject({ role: 'group', name });
+      expect(group?.text).toBeUndefined();
+      expect(group?.states?.hidden).toBeUndefined();
+      expect(group?.children?.map((node) => [node.name, node.states?.selected])).toEqual([['London', selected]]);
+    }
+  });
+
   it('marks a mixed checkbox or toggle button mixed, apart from one that is off', async () => {
     await page.setContent(`
       <label><input type="checkbox" data-testid="native-off">Off</label>

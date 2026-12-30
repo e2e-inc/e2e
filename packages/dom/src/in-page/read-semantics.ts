@@ -3213,6 +3213,35 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return false;
   };
 
+  const includeOptions = (select: Element, parent: number): void => {
+    let offered = 0;
+    const groups = new Map<Element, number>();
+    for (const option of Array.from((select as HTMLSelectElement).options)) {
+      if (offered >= MAX_SELECT_OPTIONS && !selectedOf(option)) continue;
+      if (!isOfferedOption(option) || emittedOptions.has(option)) continue;
+      offered += 1;
+      const group = parentElOf(option);
+      const grouped = group !== null && localOf(group) === 'optgroup' && parentElOf(group) === select && styleOf(group)?.visibility === 'visible';
+      const opensGroup = grouped && !groups.has(group);
+      if (nodes.length + (opensGroup ? 2 : 1) > maxNodes) {
+        truncated = true;
+        return;
+      }
+      if (opensGroup) {
+        const at = include(group, parent, styleOf(group));
+        walked.add(group);
+        nodes[at]!.states.hidden = false;
+        nodes[at]!.text = null;
+        groups.set(group, at);
+      }
+      const index = include(option, (grouped ? groups.get(group) : undefined) ?? parent, styleOf(option));
+      walked.add(option);
+      const node = nodes[index]!;
+      node.states.hidden = false;
+      node.value = null;
+    }
+  };
+
   const walk = (el: Element, parent: number): void => {
     if (truncated || walked.has(el)) return;
     walked.add(el);
@@ -3264,21 +3293,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       }
     }
     if (tag === 'select') {
-      let offered = 0;
-      for (const option of Array.from((el as HTMLSelectElement).options)) {
-        if (offered >= MAX_SELECT_OPTIONS && !selectedOf(option)) continue;
-        if (!isOfferedOption(option) || emittedOptions.has(option)) continue;
-        offered += 1;
-        if (nodes.length >= maxNodes) {
-          truncated = true;
-          return;
-        }
-        const index = include(option, nextParent, styleOf(option));
-        walked.add(option);
-        const node = nodes[index]!;
-        node.states.hidden = false;
-        node.value = null;
-      }
+      includeOptions(el, nextParent);
       return;
     }
     if (OPAQUE_TAGS.has(tag) && (tag !== 'svg' || el.querySelector(SVG_LISTED) === null)) return;
