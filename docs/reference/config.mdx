@@ -1750,8 +1750,8 @@ fails while this one is still starting, when the service doesn't yield within
 `fail(cause)` fails unfinished dependent targets with `APP_UNREACHABLE` (or the
 cause's non-test e2e error code) and skips their queued tests. In `e2e mcp` and
 `e2e session`, it logs a warning and the next session starts the service again.
-An uncaught exception or unhandled rejection in a service fails with
-`UNCAUGHT_ERROR`, stops every test and service, and exits 3.
+In `e2e run`, an uncaught exception or unhandled rejection in a service fails
+with `UNCAUGHT_ERROR`, stops every test and service, and exits 3.
 
 On a service, `startupTimeout` and `shutdownTimeout` are the time limits in
 milliseconds for starting (default 60000) and stopping (default 10000).

@@ -212,8 +212,8 @@ CI=1 bunx e2e run --strict-cache
 | The step's recording | Result |
 | --- | --- |
 | Replays whole | Passes, no model call. |
-| Stopped matching the app, or its cache key changed | Fails with `REPLAY_STALE`. |
-| Missing, unreadable, `truncated`, has a `gap`, or stopped at a read-only tool | Fails with `REPLAY_MISSING`. |
+| Stopped matching the app, cache key changed, malformed/unreadable recording, or renamed tool | Fails with `REPLAY_STALE`. |
+| Missing, store can't be read, `truncated`, has a `gap`, or a read-only tool threw, changed output, or returned uncacheable output | Fails with `REPLAY_MISSING`. |
 
 Both failures exit 2 without a retry, and strict mode never writes or deletes
 cache files. Actions that ran before the failure still affect the app. To
