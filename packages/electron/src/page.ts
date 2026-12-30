@@ -1,5 +1,5 @@
-import { EngineError, sleep, type Deadline } from '@e2e-dev/core/engine';
-import { ProtocolError, type Session } from './cdp/connection.ts';
+import { EngineError, sleep, TestError, type Deadline } from '@e2e-dev/core/engine';
+import { ProtocolError, type Session } from '@e2e-dev/dom/cdp';
 import { HeldInput, Keyboard, Mouse, Touchscreen, type InputTarget } from './cdp/input.ts';
 import { callForPlainData } from './evaluate.ts';
 
@@ -55,6 +55,7 @@ export class PageTarget implements InputTarget {
   readonly touchscreen: Touchscreen;
   readonly held: HeldInput;
   private address: string;
+  private guest = false;
   private closed = false;
   private staysOpen: (() => Promise<boolean>) | undefined;
   private rendererCrashed = false;
@@ -68,7 +69,9 @@ export class PageTarget implements InputTarget {
   private withinDocument = 0;
   private inChildFrames = 0;
   private loaded = false;
+  private failedUrl: string | undefined;
   private gestures: Promise<unknown> = Promise.resolve();
+  private keyboardFocus: ((check: () => void) => Promise<void>) | undefined;
   private readonly handlers = new Map<PageEvent, Set<() => void>>();
 
   constructor(
@@ -92,6 +95,26 @@ export class PageTarget implements InputTarget {
 
   navigated(url: string): void {
     this.address = url;
+  }
+
+  targetNavigated(url: string): void {
+    if (url !== this.failedUrl) this.address = url;
+  }
+
+  focusKeyboardWith(focus: ((check: () => void) => Promise<void>) | undefined): void {
+    this.keyboardFocus = focus;
+  }
+
+  async takeKeyboard(check: () => void): Promise<void> {
+    await this.keyboardFocus?.(check);
+  }
+
+  typed(type: string): void {
+    this.guest = type === 'webview';
+  }
+
+  isGuest(): boolean {
+    return this.guest;
   }
 
   isClosed(): boolean {
@@ -175,7 +198,16 @@ export class PageTarget implements InputTarget {
     return this.toDocument;
   }
 
-  navigatedToDocument(): void {
+  loadFailure(): TestError | undefined {
+    return this.failedUrl === undefined ? undefined : new TestError('ACTION_FAILED', `navigation failed: the window could not load ${this.failedUrl}`);
+  }
+
+  get unreachableUrl(): string | undefined {
+    return this.failedUrl;
+  }
+
+  navigatedToDocument(unreachableUrl?: string): void {
+    this.failedUrl = unreachableUrl;
     this.toDocument += 1;
     this.emit('navigate');
   }
@@ -330,7 +362,7 @@ export class PageTarget implements InputTarget {
     const { result: scope } = await session.send('Runtime.evaluate', { expression: 'globalThis' });
     if (scope.objectId === undefined) throw new Error('the page has no global object to run code on');
     try {
-      return await callForPlainData(session, { objectId: scope.objectId, source, arg, userGesture: true });
+      return await callForPlainData(session, { api: 'screen.evaluate', objectId: scope.objectId, source, arg, userGesture: true });
     } finally {
       void session.send('Runtime.releaseObject', { objectId: scope.objectId }).catch(() => undefined);
     }
@@ -339,8 +371,13 @@ export class PageTarget implements InputTarget {
   async reload(
     budget: { readonly send: <T>(input: () => Promise<T>) => Promise<T>; readonly withdraw: () => void; readonly waits: Deadline },
     signal?: AbortSignal,
+    send: () => Promise<unknown> = () => this.session.send('Page.reload'),
   ): Promise<void> {
     let before = this.documents;
+    let navigations = this.toDocument;
+    let sent = false;
+    let resent = false;
+    let lose: () => void = () => undefined;
     const stopRetry = new AbortController();
     const onSignalAbort = (): void => stopRetry.abort(signal?.reason);
     if (signal?.aborted) stopRetry.abort(signal.reason);
@@ -351,20 +388,46 @@ export class PageTarget implements InputTarget {
         stopRetry.abort();
         reject(new Error('the window closed or its renderer crashed while it reloaded (Target closed)'));
       };
-      const stops = [this.on('close', gone), this.on('crash', gone)];
+      const crashed = (): void => {
+        const committed = this.toDocument !== navigations;
+        queueMicrotask(() => {
+          if (resent || committed) gone();
+          else if (sent) lose();
+        });
+      };
+      const stops = [this.on('close', gone), this.on('crash', crashed)];
       stop = () => stops.forEach((off) => off());
     });
     ended.catch(() => undefined);
     try {
       const sendReload = (): Promise<unknown> => {
         before = this.documents;
-        return this.session.send('Page.reload');
+        navigations = this.toDocument;
+        return send().then((value) => {
+          sent = true;
+          return value;
+        });
       };
-      const reload = retryWhileCommitting(() => budget.send(sendReload), budget.waits, stopRetry.signal, () => budget.withdraw());
-      reload.catch(() => undefined);
-      await Promise.race([reload, ended]);
-      while (this.documents === before) await Promise.race([this.next('document'), ended]);
-      if (!this.loaded) await Promise.race([this.next('load'), ended]);
+      for (;;) {
+        sent = false;
+        const lost = new Promise<'lost'>((resolve) => {
+          lose = () => resolve('lost');
+        });
+        const reload = retryWhileCommitting(() => budget.send(sendReload), budget.waits, stopRetry.signal, () => {
+          if (!resent) budget.withdraw();
+        });
+        reload.catch(() => undefined);
+        await Promise.race([reload, ended]);
+        const loaded = (async (): Promise<void> => {
+          while (this.documents === before) await Promise.race([this.next('document'), ended]);
+          if (!this.loaded) await Promise.race([this.next('load'), ended]);
+        })();
+        loaded.catch(() => undefined);
+        if ((await Promise.race([loaded, lost, ended])) !== 'lost') break;
+        resent = true;
+      }
+      const failure = this.loadFailure();
+      if (failure !== undefined) throw failure;
     } finally {
       stop();
       stopRetry.abort();

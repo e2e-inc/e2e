@@ -15,6 +15,7 @@ import {
   type PackageManager,
 } from '../internal/package-manager.ts';
 import { CONFIG_NAMES, JS_CONFIG_NAMES } from '../config/names.ts';
+import { shellArgument } from '../internal/shell.ts';
 import { DOCS_URL } from './docs-url.ts';
 import { initStarStrip } from './star.ts';
 import {
@@ -49,6 +50,7 @@ import {
   hasJob,
   withoutJobNotices,
   gatewaysInConfig,
+  observabilityInConfig,
   getCiService,
   GITLAB_PIPELINE,
   posixRelative,
@@ -61,7 +63,7 @@ import {
 import { MCP_LOCATIONS, type CiChoice } from './init/choices.ts';
 import { incompatiblePinnedRunner, missingConfigDependencies } from './init/config-dependencies.ts';
 import { loadConfigModule } from '../config/load.ts';
-import { getEnginePreset, getEnginePresets, DEFAULT_ENGINE_IDS, type EngineId } from './init/engines.ts';
+import { getEnginePackages, getEnginePreset, getEnginePresets, DEFAULT_ENGINE_IDS, type EngineId } from './init/engines.ts';
 import { detectFramework, productionScripts, type FrameworkApp, type FrameworkManifest } from './init/frameworks.ts';
 import {
   copyExample,
@@ -73,7 +75,9 @@ import {
   type ExampleCopy,
   type ExamplePreset,
 } from './init/examples.ts';
-import { chooseModel, DEFAULT_GATEWAY } from './init/model-choice.ts';
+import { GATEWAYS, importedName } from './init/gateways.ts';
+import { chooseModel, DEFAULT_GATEWAY, offeredCatalog } from './init/model-choice.ts';
+import type { ObservabilityPreset } from './init/observability.ts';
 import { isCancelled } from './init/prompts.ts';
 import { isCiMode } from '@e2e-dev/core/lib/config/ci';
 import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
@@ -197,7 +201,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   const setup = await chooseSetup(cwd, options, facts, existingConfig, pkg, bundledSkill);
   if (setup === 'cancelled') return cancel();
   if (setup === 'invalid-project') return done(setup, 2);
-  const { engines, model, manager, given, skillDirs, skillInstalls, mcpFiles, mcpRegistrations } = setup;
+  const { engines, model, observability, manager, given, skillDirs, skillInstalls, mcpFiles, mcpRegistrations } = setup;
   const project = planProjectFiles(cwd, pkg, existingConfig, example, setup);
   if (project === undefined) return done('invalid-project', 2);
   const { files, manifest, app, scaffold, existingConfigText } = project;
@@ -238,6 +242,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
       repositoryRoot,
       cwd,
       model,
+      observability,
       existingConfig,
       existingConfigText,
       newTargets: engines.map((id) => getEnginePreset(id).platform).map((platform) => ({ name: platform, platform })),
@@ -255,7 +260,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   if (!javascript && !existsSync(path.join(cwd, 'tsconfig.json'))) {
     clack.log.info('No tsconfig.json; add one for editor completions on e2e.config.ts and tests/');
   }
-  const { outro, ready } = nextSteps({ options, install, manager, engines, model, app, example, manifest, existingConfig, needsAppUrl: scaffold?.needsAppUrl === true });
+  const { outro, ready } = nextSteps({ options, install, manager, engines, model, observability, app, example, manifest, existingConfig, needsAppUrl: scaffold?.needsAppUrl === true });
   clack.outro(outro);
   if (!ready && process.stdout.isTTY === true && !isCiMode(process.env)) process.stdout.write(initStarStrip(process.stdout.columns));
   return done('scaffolded', 0, ready);
@@ -308,6 +313,7 @@ async function chooseSetup(
 
   let newEngines: NonEmpty<EngineId> | undefined;
   let model: ScaffoldModel | undefined;
+  let observability: ObservabilityPreset | undefined;
   const configFlags = ([['engines', 'engine'], ['gateway', 'gateway'], ['endpoint', 'endpoint'], ['model', 'model']] as const)
     .filter(([option]) => options[option] !== undefined)
     .map(([, flag]) => `--${flag}`);
@@ -332,11 +338,16 @@ async function chooseSetup(
       if (host !== undefined && host !== os.platform()) clack.log.warn(`${label} does not run on this operating system: pick the other targets here with --target`);
     }
 
-    const chosen = await chooseModel({ gateway: given.gateway, endpoint: options.endpoint, model: options.model, yes: options.yes === true });
+    const catalog = options.yes ? undefined : await offeredCatalog();
+    if (isCancelled(catalog)) return 'cancelled' as const;
+    const chosen = await chooseModel({ gateway: given.gateway, endpoint: options.endpoint, model: options.model, yes: options.yes === true }, catalog?.gateways ?? GATEWAYS);
     if (isCancelled(chosen)) return 'cancelled' as const;
     model = chosen;
     facts.engine = newEngines.join(',');
     facts.gateway = model?.gateway.id ?? 'none';
+    const reporter = await chooseObservability(catalog?.observability ?? [], model);
+    if (isCancelled(reporter)) return 'cancelled' as const;
+    observability = reporter;
   }
   const engines: readonly EngineId[] = newEngines ?? [];
 
@@ -396,7 +407,27 @@ async function chooseSetup(
     clack.log.error(cause instanceof Error ? cause.message : String(cause));
     return 'invalid-project' as const;
   }
-  return { given, engines, newEngines, model, manager, skillDirs, skillInstalls, mcpFiles, mcpRegistrations };
+  return { given, engines, newEngines, model, observability, manager, skillDirs, skillInstalls, mcpFiles, mcpRegistrations };
+}
+
+async function chooseObservability(presets: readonly ObservabilityPreset[], model: ScaffoldModel | undefined): Promise<ObservabilityPreset | undefined | symbol> {
+  const taken = model === undefined ? undefined : importedName(model.gateway.import);
+  const pinned = model?.gateway.dependencies ?? {};
+  const repins = (preset: ObservabilityPreset): boolean =>
+    Object.entries(preset.dependencies).some(([name, range]) => Object.hasOwn(pinned, name) && pinned[name] !== range);
+  const offered = presets.filter((preset) => importedName(preset.import) !== taken && !repins(preset));
+  const [first] = offered;
+  if (first === undefined) return undefined;
+  const id = await clack.select<string>({
+    message: 'Set up test observability? No API key needed during setup.',
+    initialValue: first.id,
+    options: [
+      ...offered.map((preset) => ({ value: preset.id, label: preset.label, hint: preset.hint })),
+      { value: 'none', label: 'Skip for now', hint: 'local reports only; add observability later' },
+    ],
+  });
+  if (isCancelled(id)) return id;
+  return offered.find((preset) => preset.id === id);
 }
 
 function planProjectFiles(
@@ -404,9 +435,9 @@ function planProjectFiles(
   pkg: ProjectPackage,
   existingConfig: string | undefined,
   example: ExamplePreset | undefined,
-  setup: { engines: readonly EngineId[]; newEngines: NonEmpty<EngineId> | undefined; manager: PackageManager; model: ScaffoldModel | undefined },
+  setup: { engines: readonly EngineId[]; newEngines: NonEmpty<EngineId> | undefined; manager: PackageManager; model: ScaffoldModel | undefined; observability: ObservabilityPreset | undefined },
 ) {
-  const { engines, newEngines, manager, model } = setup;
+  const { engines, newEngines, manager, model, observability } = setup;
   const framework = existingConfig === undefined && engines.includes('web')
     ? detectFramework({ manifest: pkg.manifest, readFile: (name) => readProjectFile(cwd, name) })
     : undefined;
@@ -425,7 +456,7 @@ function planProjectFiles(
       return undefined;
     }
   }
-  const scaffold = newEngines === undefined ? undefined : createScaffold(newEngines, model, app === undefined ? undefined : { app, manager });
+  const scaffold = newEngines === undefined ? undefined : createScaffold(newEngines, model, app === undefined ? undefined : { app, manager }, observability);
   const plannedFixture: PlannedFile | undefined = scaffold === undefined
     ? undefined
     : { relative: fixtureRelative, content: scaffold.fixture, existing: false };
@@ -476,7 +507,7 @@ async function choosePipeline(input: {
   const { cwd, repositoryRoot, existingConfig, manifest, engines, given, options, facts } = input;
   const engineInstalled = existingConfig === undefined
     ? engines.some((id) => hasJob(getEnginePreset(id).platform))
-    : declaresDependency(manifest, '@e2e-dev/web') || declaresDependency(manifest, '@e2e-dev/mobile');
+    : Object.keys(getEnginePackages(({ platform }) => hasJob(platform))).some((name) => declaresDependency(manifest, name));
   const setUp = CI_SERVICES.some((service) => service.locate(repositoryRoot).existing);
   let ci: CiChoice = 'none';
   if (engineInstalled && (given.ci !== undefined || !setUp)) {
@@ -527,13 +558,14 @@ function nextSteps(input: {
   manager: PackageManager;
   engines: readonly EngineId[];
   model: ScaffoldModel | undefined;
+  observability: ObservabilityPreset | undefined;
   app: FrameworkApp | undefined;
   example: ExamplePreset | undefined;
   manifest: PackageManifest;
   existingConfig: string | undefined;
   needsAppUrl: boolean;
 }): { outro: string; ready: boolean } {
-  const { options, install, manager, engines, model, app, example, manifest, existingConfig, needsAppUrl } = input;
+  const { options, install, manager, engines, model, observability, app, example, manifest, existingConfig, needsAppUrl } = input;
   const runCommand = /^e2e run(?:\s|$)/u.test(manifest.scripts?.[RUN_SCRIPT] ?? '')
     ? runScriptCommand(manager, RUN_SCRIPT)
     : execCommand(manager, 'e2e run');
@@ -548,9 +580,10 @@ function nextSteps(input: {
     install ? undefined : `${manager} install`,
     subscription === undefined ? undefined : execCommand(manager, `e2e login ${subscription}`),
   ].filter((step) => step !== undefined);
+  const configSteps = options.continueWith === undefined ? missingKeySteps(observability?.keys ?? []) : continueSteps(engines, model, observability);
   const appSteps = [
     example?.build === true ? `build and install the app as ${example.project === '.' ? '' : '../'}README.md describes` : undefined,
-    ...(options.continueWith === undefined || existingConfig !== undefined ? [] : continueSteps(engines, model)),
+    ...(existingConfig === undefined ? configSteps : []),
   ].filter((step) => step !== undefined);
   const before = [...setup, ...(signInStep === undefined ? [] : [signInStep]), ...appSteps];
   if (options.continueWith !== undefined) {
@@ -609,6 +642,7 @@ function planWorkflow(input: {
   readonly cwd: string;
   readonly repositoryRoot: string;
   readonly model: ScaffoldModel | undefined;
+  readonly observability: ObservabilityPreset | undefined;
   readonly existingConfigText: string | undefined;
   readonly jobs: CiJobs;
   readonly jobSuffix: string | undefined;
@@ -621,7 +655,9 @@ function planWorkflow(input: {
   const packageManager = typeof packageManagerField === 'string' ? packageManagerField : '';
   const chosenGateways = input.model === undefined ? [] : [input.model.gateway];
   const gateways = input.existingConfigText === undefined ? chosenGateways : gatewaysInConfig(input.existingConfigText);
-  const secrets = gateways.flatMap((gateway) => gateway.keys?.slice(0, 1) ?? []);
+  const chosenReporters = input.observability === undefined ? [] : [input.observability];
+  const reporters = input.existingConfigText === undefined ? chosenReporters : observabilityInConfig(input.existingConfigText);
+  const secrets = [...new Set([...gateways, ...reporters].flatMap((preset) => preset.keys?.slice(0, 1) ?? []))];
   const nodeVersionFile = findNodeVersionFile(cwd, repositoryRoot);
   const nodeMajor = nodeVersionFile === undefined ? undefined : readNodeMajor(nodeVersionFile);
   const content = input.service.render({
@@ -665,6 +701,7 @@ async function writePipeline(input: {
   readonly repositoryRoot: string;
   readonly cwd: string;
   readonly model: ScaffoldModel | undefined;
+  readonly observability: ObservabilityPreset | undefined;
   readonly existingConfig: string | undefined;
   readonly existingConfigText: string | undefined;
   readonly newTargets: readonly CiTarget[];
@@ -677,7 +714,7 @@ async function writePipeline(input: {
   let jobs: CiJobs;
   if (targets !== undefined) {
     jobs = ciJobs(targets, detectMobileBuilds(cwd, input.dependsOn));
-  } else if (input.dependsOn('@e2e-dev/web') && !input.dependsOn('@e2e-dev/mobile') && !noJobEngines().some(input.dependsOn)) {
+  } else if (input.dependsOn('@e2e-dev/web') && !Object.keys(getEnginePackages(({ id }) => id !== 'web')).some(input.dependsOn)) {
     clack.log.warn(`The pipeline runs every target in one web job; run e2e init again once ${input.existingConfig} loads to split them`);
     jobs = { web: 'all' };
   } else {
@@ -696,6 +733,7 @@ async function writePipeline(input: {
     cwd,
     repositoryRoot: input.repositoryRoot,
     model: input.model,
+    observability: input.observability,
     existingConfigText,
     jobs,
     jobSuffix: file.jobSuffix,
@@ -794,22 +832,18 @@ function localPnpmMajor(): string {
   return major ?? 'latest';
 }
 
-function noJobEngines(): string[] {
-  return getEnginePresets().filter((preset) => !hasJob(preset.platform)).flatMap((preset) => Object.keys(preset.dependencies));
-}
-
-function continueSteps(engines: readonly EngineId[], model: ScaffoldModel | undefined): string[] {
+function continueSteps(engines: readonly EngineId[], model: ScaffoldModel | undefined, observability: ObservabilityPreset | undefined): string[] {
   const keys = model === undefined || model.gateway.signIn !== undefined ? [] : model.gateway.keys ?? [];
   return [
     ...(model === undefined ? ['add a model to agents in e2e.config.ts'] : []),
-    ...(keys.length > 0 && !keys.some((key) => process.env[key] !== undefined) ? [`set ${keys[0]}`] : []),
+    ...missingKeySteps(keys, observability?.keys ?? []),
     ...engines.flatMap((id) => getEnginePreset(id).pointAtApp ?? []),
   ];
 }
 
-function shellArgument(value: string): string {
-  if (/^[A-Za-z0-9_./@%+=:,-]+$/.test(value)) return value;
-  return os.platform() === 'win32' ? `"${value.replaceAll('"', '""')}"` : `'${value.replaceAll("'", "'\\''")}'`;
+function missingKeySteps(...credentials: readonly (readonly string[])[]): string[] {
+  const unset = credentials.filter((keys) => !keys.some((key) => process.env[key] !== undefined));
+  return [...new Set(unset.flatMap((keys) => keys.slice(0, 1).map((key) => `set ${key}`)))];
 }
 
 async function confirmSkillInstall(planned: SkillInstall, yes: boolean | undefined): Promise<boolean | symbol> {

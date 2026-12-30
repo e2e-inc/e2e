@@ -1,12 +1,18 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
-import { Connection, pipeTransport } from './cdp/connection.ts';
+import { Connection, pipeTransport } from '@e2e-dev/dom/cdp';
 
 const STDERR_LINES = 50;
 
 const TASKKILL_MS = 5_000;
 
 const STDERR_DRAIN_MS = 500;
+
+const PS_MS = 5_000;
+
+const PS_BYTES = 64 * 1024 * 1024;
+
+const USER_DATA_DIR = '--user-data-dir=';
 
 const INSPECTOR_LISTENING = /^Debugger listening on (ws:\/\/\S+)/;
 const INSPECTOR_NOISE = /^(Debugger listening on |For help, see: https:\/\/nodejs\.org\/|Debugger attached\.|Waiting for the debugger to disconnect)/;
@@ -66,6 +72,7 @@ export class ElectronProcess {
   private exit: ProcessExit | undefined;
   private readonly stderr: { readonly lines: string[]; unfinished: string } = { lines: [], unfinished: '' };
   private readonly child: ChildProcess;
+  private readonly userDataSwitch: string | undefined;
   private readonly waitingHandlers: (() => void)[] = [];
 
   get pid(): number | undefined {
@@ -74,6 +81,7 @@ export class ElectronProcess {
 
   constructor(command: LaunchCommand) {
     killAtExit();
+    this.userDataSwitch = command.args.find((argument) => argument.startsWith(USER_DATA_DIR));
     this.child = spawn(command.executable, processArguments(command.args), {
       cwd: command.cwd,
       env: command.env,
@@ -81,13 +89,14 @@ export class ElectronProcess {
       detached: process.platform !== 'win32',
     });
     running.add(this);
-    this.browser = new Connection(pipeTransport(this.child.stdio[3] as Writable, this.child.stdio[4] as Readable));
+    this.browser = new Connection(pipeTransport(this.child.stdio[4] as Readable, this.child.stdio[3] as Writable, 'json'));
     this.exited = new Promise((resolve) => {
       const done = (exit: ProcessExit): void => {
         if (this.exit !== undefined) return;
         if (process.platform !== 'win32') this.killGroup();
         this.exit = exit;
         running.delete(this);
+        if (process.platform !== 'win32' && this.userDataSwitch !== undefined) killRelaunched(this.userDataSwitch);
         this.browser.close();
         const { stderr } = this.child;
         const finish = (): void => {
@@ -132,7 +141,7 @@ export class ElectronProcess {
 
   stderrTail(count: number): string[] {
     const { lines, unfinished } = this.stderr;
-    const tail = [...new Set(lines)].slice(-count);
+    const tail = lines.filter((line, index) => line !== lines[index - 1]).slice(-count);
     return unfinished.trim() === '' ? tail : [...tail, `(unfinished last line of ${unfinished.length} characters not shown)`];
   }
 
@@ -157,5 +166,17 @@ export class ElectronProcess {
     } catch {
       if (this.exit === undefined) this.child.kill('SIGKILL');
     }
+  }
+}
+
+function killRelaunched(userDataSwitch: string): void {
+  const tracked = new Set([...running].map((launched) => launched.pid));
+  const { stdout } = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,pgid=,command='], { encoding: 'utf8', timeout: PS_MS, maxBuffer: PS_BYTES });
+  for (const line of (stdout ?? '').split('\n')) {
+    const [, pid, group, command] = /^\s*(\d+)\s+(\d+)\s(.*)$/.exec(line) ?? [];
+    if (pid === undefined || tracked.has(Number(group)) || !` ${command} `.includes(` ${userDataSwitch} `)) continue;
+    try {
+      process.kill(Number(pid), 'SIGKILL');
+    } catch {}
   }
 }

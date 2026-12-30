@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Session } from '../../src/cdp/connection.ts';
+import type { Session } from '@e2e-dev/dom/cdp';
 import { hasKey, HeldInput, Keyboard, Mouse, type InputTarget } from '../../src/cdp/input.ts';
 import { PageTarget } from '../../src/page.ts';
 
@@ -63,7 +63,7 @@ describe('Keyboard', () => {
 
   it('refuses a key the layout does not have', async () => {
     const { target, events } = recorder();
-    await expect(new Keyboard(target, new HeldInput()).press('é')).rejects.toThrow(/no key "é"/);
+    await expect(new Keyboard(target, new HeldInput()).press('é')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(events).toEqual([]);
   });
 

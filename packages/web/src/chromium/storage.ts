@@ -1,14 +1,16 @@
 import { callAborted, ConfigurationError, raceAbort, withTimeout } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol';
+import type { Connection, Session } from '@e2e-dev/dom/cdp';
 import { isOrigin, type StorageSnapshot, type StoredOrigin as Origin } from '../storage-state.ts';
-import type { Connection, Session } from './cdp/connection.ts';
 import { savedCookieParams } from './cookies.ts';
-import { isDisconnectedError, isNavigationRaceError } from './errors.ts';
+import { isDisconnectedError, isNavigationRaceError, unsupported } from './errors.ts';
 import type { TargetRouter } from './targets.ts';
 
 type Database = NonNullable<Origin['indexedDB']>[number];
 type Store = Database['stores'][number];
 type KeyPath = Pick<Store, 'keyPath' | 'keyPathArray'>;
+
+declare function XPCNativeWrapper<T extends object>(value: T): T;
 
 interface Encoded {
   id?: number;
@@ -42,6 +44,25 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
     for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
     return btoa(text);
   };
+  const brand = (item: object) => Object.prototype.toString.call(item).slice(8, -1);
+  const fields = (item: object): [string, unknown][] => {
+    const waived = Object.getOwnPropertyDescriptor(item, 'wrappedJSObject')?.get?.call(item) as object | undefined;
+    if (!waived) return Object.entries(item);
+    return Object.entries(waived).map(([k, v]) => [k, typeof v === 'object' && v !== null ? XPCNativeWrapper(v) : v]);
+  };
+  const encodeBytes = (source: ArrayBufferLike, offset?: number, length?: number) => {
+    const view = new Uint8Array(source, offset, length);
+    const copy = new Uint8Array(view.byteLength);
+    copy.set(view);
+    return base64(copy);
+  };
+  const members = (item: object): [unknown, unknown][] => {
+    const out: [unknown, unknown][] = [];
+    const add = (value: unknown, key: unknown) => { out.push([key, value]); };
+    if (brand(item) === 'Map') Map.prototype.forEach.call(item, add);
+    else Set.prototype.forEach.call(item, add);
+    return out;
+  };
   const buffer = (encoded: string) => Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0)).buffer;
   const readBlobs: (() => Promise<void>)[] = [];
   const pack = (name: 'key' | 'value', data: unknown) => {
@@ -49,7 +70,8 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
     const walked = new Set<object>();
     const countUses = (item: unknown): void => {
       if (typeof item !== 'object' || item === null) return;
-      if (item instanceof ArrayBuffer || item instanceof Date) {
+      const kind = brand(item);
+      if (kind === 'ArrayBuffer' || kind === 'Date') {
         uses.set(item, (uses.get(item) ?? 0) + 1);
         return;
       }
@@ -61,12 +83,12 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       walked.add(item);
       if (Array.isArray(item)) {
         for (let i = 0; i < item.length; i += 1) if (i in item) countUses(item[i]);
-      } else if (item instanceof Map) {
-        for (const [k, v] of item) { countUses(k); countUses(v); }
-      } else if (item instanceof Set) {
-        for (const v of item) countUses(v);
-      } else if (Object.getPrototypeOf(item) === Object.prototype) {
-        for (const v of Object.values(item)) countUses(v);
+      } else if (kind === 'Map') {
+        for (const [k, v] of members(item)) { countUses(k); countUses(v); }
+      } else if (kind === 'Set') {
+        for (const [v] of members(item)) countUses(v);
+      } else if (kind === 'Object') {
+        for (const [, v] of fields(item)) countUses(v);
       }
     };
     countUses(data);
@@ -77,34 +99,41 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       if (typeof item === 'string' || typeof item === 'boolean') return item;
       if (typeof item === 'number' && Number.isFinite(item) && !Object.is(item, -0)) return item;
       if (typeof item === 'object') {
-        const object = Object.getPrototypeOf(item) === Object.prototype;
-        if (!object && !Array.isArray(item)) plain = false;
-        if (item instanceof Date) {
+        if (Object.getPrototypeOf(item) !== Object.prototype && !Array.isArray(item)) plain = false;
+        const kind = brand(item);
+        if (kind === 'Date') {
           const ref = refs.get(item);
           if (ref !== undefined) return { ref };
-          if ((uses.get(item) ?? 0) <= 1) return { d: item.toJSON() };
+          const d = new Date(Date.prototype.getTime.call(item)).toJSON();
+          if ((uses.get(item) ?? 0) <= 1) return { d };
           const id = refs.size + 1;
           refs.set(item, id);
-          return { id, d: item.toJSON() };
+          return { id, d };
         }
-        if (item instanceof RegExp) return { r: { p: item.source, f: item.flags } };
-        if (item instanceof Error) return { e: { n: item.name, m: item.message, s: item.stack ?? '' } };
-        if (item instanceof ArrayBuffer) {
+        if (kind === 'RegExp') {
+          const regexp = new RegExp(item as RegExp);
+          return { r: { p: regexp.source, f: regexp.flags } };
+        }
+        if (kind === 'Error' || kind === 'DOMException') {
+          const error = item as Error;
+          return { e: { n: error.name, m: error.message, s: error.stack ?? '' } };
+        }
+        if (kind === 'ArrayBuffer') {
           const ref = refs.get(item);
           if (ref !== undefined) return { ref };
-          const b = base64(new Uint8Array(item));
+          const b = encodeBytes(item as ArrayBuffer);
           if ((uses.get(item) ?? 0) <= 1) return { ab: { b } };
           const id = refs.size + 1;
           refs.set(item, id);
           return { id, ab: { b } };
         }
         for (const [k, ArrayType] of arrays) {
-          if (item instanceof ArrayType) {
+          if (kind === ArrayType.name && ArrayBuffer.isView(item)) {
             const ref = refs.get(item);
             if (ref !== undefined) return { ref };
             const shared = (uses.get(item.buffer) ?? 0) > 1;
             if (!shared && item.byteOffset === 0 && item.byteLength === item.buffer.byteLength) {
-              return { ta: { k, b: base64(new Uint8Array(item.buffer, item.byteOffset, item.byteLength)) } };
+              return { ta: { k, b: encodeBytes(item.buffer, item.byteOffset, item.byteLength) } };
             }
             const id = refs.size + 1;
             refs.set(item, id);
@@ -118,12 +147,13 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         }
         const id = refs.size + 1;
         refs.set(item, id);
-        if (item instanceof Blob) {
+        if (kind === 'Blob' || kind === 'File') {
+          const file = item as File;
           const blob = {
-            b: '', type: item.type,
-            ...(item instanceof File ? { file: { name: item.name, lastModified: item.lastModified } } : {}),
+            b: '', type: file.type,
+            ...(kind === 'File' ? { file: { name: file.name, lastModified: file.lastModified } } : {}),
           };
-          readBlobs.push(async () => { blob.b = base64(new Uint8Array(await item.arrayBuffer())); });
+          readBlobs.push(async () => { blob.b = encodeBytes(await file.arrayBuffer()); });
           return { id, blob };
         }
         if (Array.isArray(item)) {
@@ -138,17 +168,12 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
           }
           return { id, a: out };
         }
-        if (object) {
-          return { id, o: Object.entries(item).map(([k, value]) => ({ k, v: encode(value) })) };
+        if (kind === 'Object') {
+          return { id, o: fields(item).map(([k, value]) => ({ k, v: encode(value) })) };
         }
-        if (item instanceof Map) return { id, m: [...item].map(([key, value]) => ({ k: encode(key), v: encode(value) })) };
-        if (item instanceof Set) return { id, s: [...item].map(encode) };
-        const entries: { k: string; v: unknown }[] = [];
-        for (const key in item as Record<string, unknown>) {
-          const val = (item as Record<string, unknown>)[key];
-          if (typeof val !== 'function') entries.push({ k: key, v: encode(val) });
-        }
-        return { id, o: entries };
+        if (kind === 'Map') return { id, m: members(item).map(([key, value]) => ({ k: encode(key), v: encode(value) })) };
+        if (kind === 'Set') return { id, s: members(item).map(([value]) => encode(value)) };
+        throw new Error(`unsupported IndexedDB value: ${kind}`);
       }
       plain = false;
       if (typeof item === 'bigint') return { bi: String(item) };
@@ -288,6 +313,16 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
               const id = 'key' in record ? record.key : unpack(record.keyEncoded);
               target.add(value, id as IDBValidKey | undefined);
             }
+            if (store.autoIncrement && store.nextKey !== undefined) {
+              const last = store.nextKey - 1;
+              const taken = target.count(last);
+              taken.addEventListener('success', () => {
+                if (taken.result) return;
+                if (store.keyPath === undefined) target.add(null, last);
+                else target.add(store.keyPath.split('.').reduceRight<unknown>((value, part) => ({ [part]: value }), last));
+                target.delete(last);
+              });
+            }
           }
         });
       } finally {
@@ -312,7 +347,19 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         const records = values.map((value, i) => ({
           ...(store.keyPath === null ? pack('key', keys[i]) : {}), ...pack('value', value),
         }));
-        return { name, ...key(store.keyPath), autoIncrement: store.autoIncrement, indexes, records };
+        const nextKey = store.autoIncrement ? await new Promise<number | undefined>((resolve) => {
+          const transaction = db.transaction(name, 'readwrite');
+          const add = transaction.objectStore(name).add({});
+          let generated: number | undefined;
+          add.addEventListener('success', () => {
+            generated = add.result as number;
+            transaction.abort();
+          });
+          add.addEventListener('error', (event) => event.preventDefault());
+          transaction.addEventListener('abort', () => resolve(generated));
+          transaction.addEventListener('complete', () => resolve(undefined));
+        }) : undefined;
+        return { name, ...key(store.keyPath), autoIncrement: store.autoIncrement, ...(nextKey === undefined ? {} : { nextKey }), indexes, records };
       }));
       databases.push({ name: db.name, version: db.version, stores });
     } finally {
@@ -320,8 +367,10 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
     }
   }
   await Promise.all(readBlobs.map((read) => read()));
-  const entries = Object.keys(localStorage).filter((name) => !name.startsWith('__pwCoverage.'))
-    .map((name) => ({ name, value: localStorage.getItem(name)! }));
+  const entries = Array.from({ length: localStorage.length }, (_, i) => {
+    const name = localStorage.key(i)!;
+    return { name, value: localStorage.getItem(name)! };
+  });
   return { origin, localStorage: entries, indexedDB: databases };
 }
 
@@ -363,9 +412,12 @@ async function storageForFrame(session: Session, frameId: string, origin: string
     awaitPromise: true, returnByValue: true,
   });
   if (exceptionDetails) {
-    if ((exceptionDetails.exception?.description ?? exceptionDetails.text).includes('storage origin changed')) {
+    const description = exceptionDetails.exception?.description ?? exceptionDetails.text;
+    if (description.includes('storage origin changed')) {
       throw new StorageOriginChanged('the frame left the origin before its storage was read');
     }
+    const kind = /unsupported IndexedDB value: (\w+)/.exec(description)?.[1];
+    if (kind !== undefined) throw unsupported(`IndexedDB of ${origin} holds a ${kind}, which browser storage cannot save`);
     throw new Error('the browser could not access origin storage');
   }
   return result.value;
@@ -404,7 +456,7 @@ export async function exportStorageState(
   }
   return {
     cookies: cookies.map(({ name, value, domain, path, expires, secure, httpOnly, sameSite, partitionKey }) => ({
-      name, value, domain, path, expires, secure, httpOnly, sameSite: sameSite ?? 'Lax',
+      name, value, domain, path, expires, secure, httpOnly, ...(sameSite === undefined ? {} : { sameSite }),
       ...(partitionKey === undefined ? {} : { partitionKey: partitionKey.topLevelSite, _crHasCrossSiteAncestor: partitionKey.hasCrossSiteAncestor }),
     })),
     origins,
@@ -439,7 +491,7 @@ async function backgroundStorage(
     const session = connection.session(sessionId);
     await wait(Promise.all([
       session.send('Page.enable'),
-      session.send('Network.setBypassServiceWorker', { bypass: true }),
+      session.send('Network.setBypassServiceWorker', { bypass: true }).catch(() => undefined),
       session.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }),
       session.send('Runtime.runIfWaitingForDebugger'),
     ]));
@@ -460,7 +512,7 @@ async function backgroundStorage(
     off();
     release?.();
     const closed = created.then(({ targetId }) => withTimeout(root.send('Target.closeTarget', { targetId }), 5_000,
-      () => new Error('Chromium did not close the storage target in time')));
+      () => new Error('the browser did not close the storage target in time')));
     if (active.aborted) void closed.catch(() => undefined);
     else await wait(closed);
   }

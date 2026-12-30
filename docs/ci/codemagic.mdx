@@ -25,6 +25,8 @@ app.
 
 </SetupPrompt>
 
+<ExampleBanner slug="codemagic" />
+
 ## What you can do
 
 Codemagic builds the app on the machine that runs the simulator or emulator,
@@ -119,7 +121,7 @@ definitions:
         FILES="tests/sign-in.e2e.ts tests/order.e2e.ts"
         # Sample only: the agent test runs with AI_GATEWAY_API_KEY or a committed recording for this
         # platform. For another model provider, check its key variable here instead.
-        if [ -n "${AI_GATEWAY_API_KEY:-}" ] || grep -qs '"targetId": "ios"' .e2e/cache/*.json; then
+        if [ -n "${AI_GATEWAY_API_KEY:-}" ] || grep -qs '^target: ios$' .e2e/cache/*.replay.yaml; then
           FILES="$FILES tests/agent.e2e.ts"
         fi
         npx e2e run --target ios --reporter list,junit $FILES 2>&1 | tee .e2e/run.log
@@ -166,7 +168,7 @@ definitions:
         FILES="tests/sign-in.e2e.ts tests/order.e2e.ts"
         # Sample only: the agent test runs with AI_GATEWAY_API_KEY or a committed recording for this
         # platform. For another model provider, check its key variable here instead.
-        if [ -n "${AI_GATEWAY_API_KEY:-}" ] || grep -qs '"targetId": "android"' .e2e/cache/*.json; then
+        if [ -n "${AI_GATEWAY_API_KEY:-}" ] || grep -qs '^target: android$' .e2e/cache/*.replay.yaml; then
           FILES="$FILES tests/agent.e2e.ts"
         fi
         npx e2e run --target android --reporter list,junit $FILES 2>&1 | tee .e2e/run.log
@@ -246,12 +248,12 @@ group only in workflows that run on branches and tags you trust, and run
 pull requests without it. See [Model credentials](/ci#model-credentials).
 </Warning>
 
-Agent steps don't need the key on every run. Once a later check confirms the
+Agent steps don't need the key on every run. Once its checks confirm the
 outcome, e2e records what an `agent.act` step did, and later runs replay it
 from the cache, by default `.e2e/cache`, without a model call. Commit the
 recording and Codemagic replays it on every build. CI only reads the cache.
 If the app changes and a recording goes stale, or a step has no recording,
-the live agent takes over and calls the model. Add `--strict-cache` to fail
+the agent takes over and calls the model. Add `--strict-cache` to fail
 instead. See
 [Cache](/cache#fail-on-a-stale-recording).
 

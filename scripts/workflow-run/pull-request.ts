@@ -4,7 +4,6 @@ import { rest } from '../github/client.ts';
 export interface PullRequest {
   number: number;
   state: string;
-  draft: boolean;
   created_at: string;
   author_association: string;
   user: { login: string; type: string };
@@ -55,7 +54,6 @@ if (import.meta.main) {
   const snapshot: PullRequest | undefined = pr && {
     number: pr.number,
     state: pr.state,
-    draft: pr.draft,
     created_at: pr.created_at,
     author_association: pr.author_association,
     user: { login: pr.user.login, type: pr.user.type },

@@ -54,6 +54,10 @@ export function attributeOf(node: SemanticNode, name: string): string | null {
   return Object.hasOwn(attributes, key) ? (attributes[key] ?? null) : null;
 }
 
+export function readsFieldValue(attribute: string): boolean {
+  return attribute.toLowerCase() === 'value';
+}
+
 export function denySecureRead(nodes: readonly SemanticNode[], label: string): void {
   if (nodes.some((node) => node.states?.secure === true)) {
     throw new ConfigurationError('POLICY_DENIED', `reading values from a secure field is denied: ${label}`);
@@ -436,19 +440,6 @@ export class LocatorEngine {
     return this.session.actions.has(kind);
   }
 
-  async fillSecret(
-    expression: LocatorExpression,
-    authorize: (node: SemanticNode) => Promise<string>,
-    timeoutMs?: number,
-  ): Promise<void> {
-    this.checkAction({ kind: 'fill', value: '', sensitive: true });
-    await this.performUntil(
-      expression,
-      async (_deadline, node) => ({ kind: 'fill', value: await authorize(node), sensitive: true }),
-      this.deadline(timeoutMs),
-    );
-  }
-
   async scrollTo(expression: LocatorExpression | undefined, edge: ScrollEdge, timeoutMs?: number): Promise<void> {
     const action = { kind: 'scrollTo', edge } as const;
     this.checkAction(action);
@@ -632,12 +623,7 @@ export class LocatorEngine {
     timeoutMs?: number,
   ): Promise<void> {
     this.checkAction({ kind: 'focus' });
-    if (!this.session.verbs.has('typeText')) {
-      throw new ConfigurationError(
-        'UNSUPPORTED_CAPABILITY',
-        'pressSequentially is not available on this target: its engine declares no keyboard',
-      );
-    }
+    this.requireKeyboard('pressSequentially');
     const deadline = this.deadline(timeoutMs);
     await this.performUntil(expression, { kind: 'focus' }, deadline);
     const timedOut = (typed: number): TestError =>

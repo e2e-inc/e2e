@@ -201,6 +201,7 @@ export default defineConfig({
       shutdownTimeout: 1000,
     }),
   },
+  secrets: { appSecret: '${SECRET}' },
   targets: [{ name: 'managed-app', engine: createFakeEngine({ storage: true, app: { service: 'managed-app' } }).engine }],
 });
 `,
@@ -219,9 +220,8 @@ export default defineConfig({
         ]);
         const message = outcome.report.run.errors[0]?.message ?? '';
         expect.soft(message).toContain('app output 29');
-        expect.soft(message).toContain('app exiting intentionally: <secret:APP_SECRET>');
-        expect.soft(message).toContain('app output 0\n');
-        expect.soft(message).not.toContain('[startup output omitted]');
+        expect.soft(message).toContain('app exiting intentionally: <secret:appSecret>');
+        expect.soft(message).not.toContain('app output 0\n');
         expect.soft(JSON.stringify(outcome.report)).not.toContain(SECRET);
         expect.soft(existsSync(path.join(project.dir, 'queued-ran'))).toBe(false);
         expect.soft(outcome.results.find((result) => result.test.title === 'waits while the app exits')?.status).toBe('interrupted');
@@ -480,23 +480,36 @@ test('completes its target', async ({ context }) => {
 });
 
 describe('service failure after readiness', () => {
-  it('stops only the targets that need a service once it reports a failure', async () => {
+  it('stops only the targets that need a service, directly or through another one, once it reports a failure', async () => {
     const project = createProject({
       'e2e.config.ts': `import { defineConfig, defineService } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
+let used = () => {};
+const inUse = new Promise((resolve) => { used = () => resolve(undefined); });
 const queue = defineService({
   autoStart: false,
   async *start({ fail }) {
-    yield { crash: () => fail(new Error('the queue disconnected')) };
+    yield { crash: async () => {
+      await inUse;
+      fail(new Error('the queue disconnected'));
+    } };
+  },
+});
+const consumer = defineService({
+  autoStart: false,
+  needs: { queue },
+  async *start() {
+    yield { use: () => used() };
   },
 });
 export default defineConfig({
-  workers: 2,
+  workers: 3,
   timeout: 10000,
-  services: { queue },
+  services: { queue, consumer },
   targets: [
     { name: 'a', engine: createFakeEngine().engine, needs: { queue } },
     { name: 'b', engine: createFakeEngine().engine },
+    { name: 'c', engine: createFakeEngine().engine, needs: { consumer } },
   ],
 });
 `,
@@ -504,6 +517,10 @@ export default defineConfig({
 test('running test', async ({ context, services }) => {
   if (context.target === 'a') {
     await (services['queue'] as { crash(): Promise<void> }).crash();
+    await new Promise(() => {});
+  }
+  if (context.target === 'c') {
+    await (services['consumer'] as { use(): Promise<void> }).use();
     await new Promise(() => {});
   }
 });
@@ -518,6 +535,7 @@ test('queued test', async () => {});`,
       const status = (target: string) => outcome.results.filter((result) => result.target.name === target).map((result) => result.status);
       expect(status('a')).toEqual(['interrupted', 'skipped']);
       expect(status('b')).toEqual(['passed', 'passed']);
+      expect(status('c')).toEqual(['interrupted', 'skipped']);
       assertValidReport(outcome.report);
     } finally {
       project.cleanup();

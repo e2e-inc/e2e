@@ -7,17 +7,17 @@ import {
   validateRedactionValue,
   type Engine,
 } from '@e2e-dev/core/engine';
-import { browserApp, type BrowserApp } from '@e2e-dev/dom';
+import { browserApp, type BrowserApp } from '@e2e-dev/dom/browser-app';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BROWSER_TITLES } from './browser-connection.ts';
 import type { WebExtension } from './fixtures.ts';
 import { contextSettings, isPlainObject, persistentMode, type WebAppBaseOptions, type WebLaunchOptions, type WebOptions } from './options.ts';
 import type { WebResource } from './provider.ts';
 import { validatePermissions } from './permissions.ts';
 import { DEFAULT_VIEWPORT } from './support.ts';
-import { ChromiumWorker } from './chromium/worker.ts';
-import { doctorWeb, prepareWeb, WebWorker, type WebSettings } from './worker.ts';
+import { doctorWeb, prepareWeb, type WebSettings } from './worker.ts';
 
 export const MISSING_APP_MESSAGE =
   "web() needs app.url or app.service in its options, such as web({ app: { url: 'http://localhost:3000' } }). If app is set in the target, move it into web().";
@@ -25,6 +25,8 @@ export const MISSING_APP_MESSAGE =
 const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments', 'linkBase'] as const;
 
 const WEB_APP_KEYS = ['url', 'service', 'basicAuth', 'permissions', 'headers', 'credentialOrigins'] as const;
+
+const MISSING_PASSWORD_MESSAGE = 'app.basicAuth.password is undefined or empty; set the value it reads, such as an environment variable, before running this target';
 
 type WebBasicAuth = { readonly username: string; readonly password: string };
 
@@ -39,7 +41,7 @@ export type ResolvedWebApp = BrowserApp & Pick<WebAppBaseOptions, 'permissions'>
 
 export function defineWebEngine(settings: WebSettings, options: WebOptions): Engine<WebResource, 'web', WebExtension, WebLaunchOptions> {
   const { destination, username, basicAuth, permissions } = validateWebApp(options, settings);
-  const Worker = settings.browserName === 'chromium' ? ChromiumWorker : WebWorker;
+  const missingPassword = username !== undefined && basicAuth === undefined;
   return defineEngine({
     name: 'web',
     version: ownVersion(),
@@ -73,13 +75,15 @@ export function defineWebEngine(settings: WebSettings, options: WebOptions): Eng
       };
     },
     provision: (provisionOptions) => prepareWeb(settings, provisionOptions),
-    doctor: (doctorOptions) => doctorWeb(settings, doctorOptions),
+    doctor: async (doctorOptions) => {
+      const checks = await doctorWeb(settings, doctorOptions);
+      return missingPassword ? [{ id: 'basic-auth', status: 'fail', message: MISSING_PASSWORD_MESSAGE }, ...checks] : checks;
+    },
     start: async (startOptions) => {
-      if (username !== undefined && basicAuth === undefined) {
-        throw new ConfigurationError('INVALID_CONFIG', 'app.basicAuth.password is undefined or empty; set the value it reads, such as an environment variable, before running this target');
-      }
+      if (missingPassword) throw new ConfigurationError('INVALID_CONFIG', MISSING_PASSWORD_MESSAGE);
       const app = typeof destination === 'string' ? serviceApp(destination, startOptions.services) : destination;
-      return Worker.start(settings, startOptions, { ...app, basicAuth, permissions });
+      const { ChromiumWorker } = await import('./chromium/worker.ts');
+      return ChromiumWorker.start(settings, startOptions, { ...app, basicAuth, permissions });
     },
   });
 }
@@ -100,13 +104,13 @@ function validateWebApp(options: WebOptions, settings: WebSettings): ValidatedWe
   if (Object.hasOwn(app, 'command')) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "app.command belongs in services: add services: { frontend: server({ executable, args, host, port }) } to the config, with server imported from e2e and the host and port from app.url. Then use web({ app: { service: 'frontend' } }) in place of app.url. If app.url has a path, keep app.url and use its path as readyPath in server().",
+      "app.command belongs in services: define const frontend = server({ executable, args, host, port, autoStart: false }), with server imported from e2e and the host and port from app.url. Then add services: { frontend } to the config and use web({ app: { service: 'frontend' } }) in place of app.url. If app.url has a path, keep app.url, use its path as readyPath in server(), and add needs: { frontend } to the target.",
     );
   }
   if (Object.hasOwn(app, 'readyUrl')) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath }). If the runner does not start the app's server, remove app.readyUrl.",
+      "app.readyUrl belongs in services: use its path as readyPath in server({ executable, args, host, port, readyPath, autoStart: false }). If the runner does not start the app's server, remove app.readyUrl.",
     );
   }
   rejectUnknownKeys('app', app, WEB_APP_KEYS);
@@ -180,6 +184,12 @@ function validateFileApp(settings: WebSettings): void {
     throw new ConfigurationError(
       'INVALID_CONFIG',
       `${where}, and web({ connect }) attaches to a browser that may run on another machine, with another disk; serve the app over http(s), or let the engine launch the browser`,
+    );
+  }
+  if (settings.browserName !== 'chromium') {
+    throw new ConfigurationError(
+      'UNSUPPORTED_CAPABILITY',
+      `${where}, which only Chromium can: ${BROWSER_TITLES[settings.browserName]} opens http(s) URLs only. Serve the app over http(s), or use browser: 'chromium'`,
     );
   }
   if (settings.headers !== undefined) {

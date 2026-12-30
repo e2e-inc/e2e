@@ -351,7 +351,7 @@
         "observationTruncated": { "type": "boolean" },
         "explanation": { "type": "string", "maxLength": 8192 },
         "visionInput": { "type": "boolean" },
-        "visionDegraded": { "enum": ["PIXEL_TAINTED", "MASKING_UNPROVEN", "UNSUPPORTED_CAPABILITY"], "description": "PIXEL_TAINTED appears only on results an earlier version wrote." },
+        "visionDegraded": { "enum": ["PIXEL_TAINTED", "MASKING_UNPROVEN", "UNSUPPORTED_CAPABILITY"], "description": "PIXEL_TAINTED and MASKING_UNPROVEN appear only on results an earlier version wrote." },
         "visionOnly": { "type": "boolean" },
         "viewport": {
           "type": "object",
@@ -920,7 +920,7 @@
       ]
     },
     "carried": {
-      "description": "What earlier runs left unresolved that a --last-failed rerun did not run again: their results as they reported them, the serial groups those results' attempts live on, and the suite hook failures whose scope still holds one of them. The next --last-failed selects these tests too. Not part of the run's status, exit code, or summary.",
+      "description": "What earlier runs left unresolved that a --last-failed rerun did not run again: their results as they reported them, the serial groups those results' attempts live on, the suite hook failures whose scope still holds one of them, and the rejections no test carries. The next --last-failed selects these tests too. Not part of the run's status, exit code, or summary.",
       "type": "object",
       "additionalProperties": false,
       "required": ["results", "serialGroups", "errors"],

@@ -10,7 +10,7 @@ import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
 import { installLeasedApp } from '@e2e-dev/mobile/lease';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { type Adb, connect, disconnect, findAdb, reversePort, startServer, touch } from './android.ts';
-import { acquire, acquireEmulator, argentCloud, boot, type CloudSession, installShims, login, logout, pickSimulator, reverse, simulators, stopSession } from './cloud.ts';
+import { acquire, acquireEmulator, argentCloud, type CloudSession, logout, pickSimulator, reverse, simulators, stopSession } from './cloud.ts';
 import { agentDevice, startDaemon, stopDaemon } from './daemon.ts';
 import { holdLock } from './lock.ts';
 import { identify, shimRunning, UNRELEASED } from './teardown.ts';
@@ -179,7 +179,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       try {
         const ownerStart = (await identify(process.pid))?.start;
         await startWatchdog({ ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), ARGENT_LEASE_OWNER_START: ownerStart, ARGENT_SHIM_LOG: path.join(logs, `${name}.watchdog.log`) });
-        await login(session, request.signal);
+        await argentCloud(session, ['login'], request.signal);
         resource.loggedIn = true;
         const stayAwake = (beat: (signal: AbortSignal) => Promise<unknown>) => {
           resource.keepalive = setInterval(() => {
@@ -215,7 +215,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         const simulator = pickSimulator(await simulators(session, request.signal), options.device);
         if (!simulator) throw new ConfigurationError('INVALID_CONFIG', options.device === undefined ? `Argent Cloud machine ${machine} has no iPhone simulator` : `Argent Cloud machine ${machine} has no simulator named "${options.device}"`);
         if (simulator.state !== 'Booted') request.log(`${name}: booting ${simulator.name}`);
-        await boot(session, simulator.udid, request.signal);
+        await argentCloud(session, ['simctl', 'bootstatus', simulator.udid, '-b'], request.signal, 300_000);
 
         await mkdir(binDir, { recursive: true });
         for (const shim of ['xcodebuild', 'xcrun', 'plutil']) {
@@ -224,7 +224,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         }
         await copyFile(path.join(SHIMS, 'xctestconfiguration.plist'), path.join(binDir, 'xctestconfiguration.plist'));
         await symlink(process.execPath, path.join(binDir, 'node'));
-        await installShims(session, clientShims, request.signal);
+        await argentCloud(session, ['install-shims', '--dir', clientShims, '--shell', 'posix'], request.signal);
         resource.daemonEnv['ARGENT_RUNNER_APP'] = runnerApp!;
         if (standIn) resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode(cache);
         for (const port of options.reversePorts ?? []) await reverse(session, simulator.udid, port, request.signal);
@@ -320,7 +320,7 @@ async function xcodeReadable(developerDir: string | undefined): Promise<boolean>
 
 export const RUNNER_SHA256: Record<string, string> = {
   '0.21.45': '39336d4f824b6b49dc6ab0923bc74be780917e448ab55c89c9de5fdb1350e407',
-  '0.22.9': '3790ddd504e5fd73be10dce293649171ee7da591d8560741b78ce5c11ceda91f',
+  '0.22.21': '871e92cf34a681ca23a68652f3dadc4ce0462f61ff353328a9eb9f8493eb4007',
 };
 
 const runnerDownloads = new Map<string, Promise<string>>();

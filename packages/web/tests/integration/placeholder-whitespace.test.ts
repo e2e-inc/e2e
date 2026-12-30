@@ -1,12 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EngineCall, LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
-import type { WebEngine } from '../../src/index.ts';
+import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
-
-function operation(): EngineCall {
-  return call({ timeoutMs: 30_000 });
-}
+import { bootWorker, call, shutdownWorker, type AnySurface, type BootedWorker } from '../helpers/harness.ts';
 
 function byPlaceholder(value: TextPattern): LocatorExpression {
   return { kind: 'query', query: { kind: 'placeholder', value } };
@@ -15,38 +10,22 @@ function byPlaceholder(value: TextPattern): LocatorExpression {
 const exact = (value: string): TextPattern => ({ kind: 'string', value, exact: true });
 const substring = (value: string): TextPattern => ({ kind: 'string', value, exact: false });
 
-interface Booted {
-  readonly engine: WebEngine;
-  readonly worker: AnyWorker;
-  readonly opened: OpenedHandle;
-}
-
-async function boot(app: FixtureApp): Promise<Booted> {
-  const { engine, worker } = await startWorker({ app: { url: app.url } });
-  return { engine, worker, opened: await openHandle(worker) };
-}
-
-async function shutdown(booted: Booted | undefined): Promise<void> {
-  await booted?.opened.close();
-  await booted?.worker.dispose({ signal: AbortSignal.timeout(30_000) });
-}
-
 describe('a string placeholder query', () => {
   let app: FixtureApp;
-  let booted: Booted | undefined;
+  let booted: BootedWorker | undefined;
   let handle: AnySurface;
-  const op = operation();
+  const op = call({ timeoutMs: 30_000 });
   const testIds = (value: TextPattern) => handle.locate(byPlaceholder(value), op).then((nodes) => nodes.map((node) => node.testId));
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    booted = await boot(app);
+    booted = await bootWorker(app.url);
     ({ opened: { handle } } = booted);
     await handle.navigate({ url: `${app.url}/placeholders` }, op);
   });
 
   afterAll(async () => {
-    await shutdown(booted);
+    await shutdownWorker(booted);
     await app.close();
   });
 

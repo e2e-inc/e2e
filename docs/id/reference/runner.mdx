@@ -24,7 +24,7 @@ import { run } from 'e2e/runner';
 import { web } from '@e2e-dev/web';
 
 const config: E2EConfig = {
-  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) }],
 };
 const controller = new AbortController();
 const result = await run({
@@ -42,6 +42,8 @@ console.log(result.status, result.report.run.summary);
 ## Referensi
 
 ### Fungsi
+
+<Fold>
 
 | Fungsi | Nilai kembalian |
 | --- | --- |
@@ -68,6 +70,7 @@ process.exitCode = result.exitCode;
 | `cwd` | `'apps/web'` | `string` | direktori kerja saat ini |
 | `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | discovered `e2e.config.ts` |
 | `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | suite yang dikonfigurasi |
+| `selection` | `{ include: ['tests/signup.e2e.ts'] }` | `{ include: readonly string[] } \| string` | - |
 | `targets`, `tags`, `grep`, dan [opsi `list`](#list) lainnya | `{ grep: [/checkout/] }` | seperti pada `list` | - |
 | `interruptSignal` | `controller.signal` | `AbortSignal` | - |
 | `onEvent` | `(event) => {}` | `RunEventSink` | - |
@@ -101,7 +104,7 @@ beserta error di laporan.
 
 | Error | Kondisi |
 | --- | --- |
-| `RUNNER_BUSY` | Suite lain sedang berjalan atau ada host yang terbuka. Tutup semua host sebelum menjalankan suite, dan tunggu hingga suite selesai sebelum membuka host. |
+| `RUNNER_BUSY` | Suite atau percobaan lain sedang berjalan. Tunggu sampai selesai dengan `await` sebelum memulai yang lain. |
 
 - Modul helper yang diimpor file tes tetap tersimpan di cache di antara
   pemanggilan `run` dalam satu proses. Perubahan pada modul tersebut
@@ -126,7 +129,7 @@ import { gateway } from 'ai';
 
 const config: E2EConfig = {
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) }],
 };
 const controller = new AbortController();
 const result = await explore({
@@ -199,7 +202,7 @@ error tersebut dengan [`isE2EError`](#ise2eerror). Error disamarkan dan tidak me
 | `UNKNOWN_TARGET` | `target` menyebut target yang tidak dikonfigurasi. |
 | `MODEL_UNAVAILABLE` | Agent tidak memiliki model. |
 | `INVALID_CHANGED_SINCE` | `changedSince` kosong, diawali `-`, atau menyebut ref yang tidak dapat digunakan git untuk mengukur perubahan. |
-| `RUNNER_BUSY` | Suite atau eksplorasi lain sedang berjalan, atau ada host yang terbuka. |
+| `RUNNER_BUSY` | Suite atau eksplorasi sedang berjalan. |
 | Kode yang dicatat `run` | Konfigurasi tidak ditemukan atau ditolak loader. |
 
 Setiap eksplorasi yang mengembalikan laporan mengirim satu peristiwa anonim
@@ -208,7 +211,7 @@ Setiap eksplorasi yang mengembalikan laporan mengirim satu peristiwa anonim
 #### `list`
 
 `list(options?: ListOptions)` mengumpulkan dan memilih tes seperti
-[`e2e list`](/reference/cli#e2e-list), lalu berhenti. Proses aplikasi, engine,
+[`e2e list`](/reference/cli#e2e-list), lalu berhenti. Service, engine,
 atau worker tidak dimulai dan tidak ada yang ditulis, kecuali objek git yang
 direkam `sinceLastRun`.
 
@@ -236,6 +239,7 @@ berikutnya dalam proses yang sama melihat perubahan.
 | `targets` | `['web']` | `readonly string[]` | - |
 | `cwd` | `'apps/web'` | `string` | direktori kerja saat ini |
 | `files` | `['tests/', 'signup.e2e.ts:12']` | `readonly string[]` | suite yang dikonfigurasi |
+| `selection` | `'selection.json'` | `{ include: readonly string[] } \| string` | - |
 | `tags`, `tagMode`, `excludeTags` | `{ tags: ['smoke'], tagMode: 'all' }` | `readonly string[]`, `'any' \| 'all'` | - |
 | `grep`, `grepInvert` | `[/checkout/]` | `readonly RegExp[]` | - |
 | `lastFailed` | `true` | `boolean` | - |
@@ -251,6 +255,11 @@ berikutnya dalam proses yang sama melihat perubahan.
   `--shard index/total`.
 - `files` adalah pilihan file posisi: path, glob, nama tanpa path, dan
   `file:line`.
+- `selection` menerima [pilihan JSON](/filters#use-a-selection-from-ci) atau
+  jalurnya relatif terhadap root proyek. `list({ selection })` maupun
+  `run({ selection })` mengambil irisan antara jalur `include` (dicocokkan
+  persis) dan `files`. File yang tidak dikenal menghasilkan `INVALID_CONFIG`, sekalipun
+  dengan `passWithNoTests`.
 - `grep` dan `grepInvert`: judul `describe` dan judul tes yang digabung dengan
   spasi harus cocok dengan salah satu pola `grep` dan tidak cocok dengan pola
   `grepInvert` mana pun.
@@ -280,7 +289,7 @@ berikutnya dalam proses yang sama melihat perubahan.
 | Kolom | Arti |
 | --- | --- |
 | `id` | ID hasil yang disimpan `report.json` untuk pengulangan 0. |
-| `file`, `title`, `titlePath`, `kind`, `tags` | Tes yang dikumpulkan. `kind` bernilai `test` atau `setup`. `tags` bernilai `[]` jika tes tidak mendeklarasikan tag. |
+| `file`, `title`, `titlePath`, `kind`, `tags` | Tes yang dikumpulkan. `kind` bernilai `test` atau `setup`. `tags` berisi nilai tampilan dengan secret statis terdaftar yang disamarkan dan bernilai `[]` jika tes tidak memiliki tag. Teruskan tag asli ke `tags` dan `excludeTags` untuk pemilihan. |
 | `source` | Deklarasi relatif terhadap proyek: `{ file, line, column }`. Bernilai `undefined` jika tidak ada deklarasi yang direkam. |
 | `session` | Sesi yang digunakan tes, dari tes itu sendiri atau rangkaian `describe`-nya. Bernilai `undefined` jika tes tidak menggunakan sesi. |
 | `sessions` | Nama sesi yang dihasilkan penyiapan. Bernilai `[]` pada tes biasa. |
@@ -321,3 +330,5 @@ if (isE2EError(error) && error.code === 'NO_TESTS') process.exitCode = 0;
 `instanceof` mungkin tidak mengenali error e2e dari salinan paket lain, jadi
 gunakan `isE2EError`. `ConfigurationError` dan `isE2EError` sama-sama diekspor
 dari `e2e/runner`.
+
+</Fold>

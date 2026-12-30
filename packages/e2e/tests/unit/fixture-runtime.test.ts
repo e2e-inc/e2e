@@ -12,7 +12,7 @@ import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { createFixtures } from '../../src/run/fixtures.ts';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { ModelAdapters } from '@e2e-dev/core/lib/run/model-adapters';
-import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { defineTool, getToolContext } from '@e2e-dev/core/lib/agent/tool';
 import type { E2EConfig } from '../../src/run-types.ts';
 import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
@@ -987,6 +987,23 @@ describe('assert evidence under a custom executor', () => {
     expect(screenshot).toHaveBeenCalledExactlyOnceWith({}, expect.objectContaining({ origin: 'agent' }));
     expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', path.join('screenshots', '001-assert.png'));
     expect(steps.all().at(-1)).toMatchObject({ api: 'agent.assert', status: 'passed', artifacts: ['artifact'] });
+  });
+
+  it('passes explicit vision:false to a vision-capable executor but omits the default', async () => {
+    const seen: (StepExecutorContext['step']['vision'])[] = [];
+    const executor: StepExecutor = {
+      name: 'vision',
+      vision: true,
+      async runStep(context) {
+        seen.push(context.step.vision);
+        return { status: 'passed', summary: 'holds' };
+      },
+    };
+    const { fixtures } = await runtime(engineWith(async () => PNG), { agents: { default: { executor } } });
+    await fixtures.agent.assert('the screen holds');
+    await fixtures.agent.assert('the screen is tree-only', { vision: false });
+    await fixtures.agent.assert('the screen is pixels only', { vision: 'only' });
+    expect(seen).toEqual([undefined, false, 'only']);
   });
 
   it('abandons a screenshot the engine never delivers at the operation budget, not the step timeout, and keeps the verdict', async () => {

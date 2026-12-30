@@ -141,6 +141,11 @@ describe('readLastRun and lastFailedIds', () => {
     expect([...(await readLastFailed(reportFile(report(results, [unscoped]))))]).toEqual(['a', 'b', 'legacy'].map(idOf));
   });
 
+  it('names every selected test after a rejection no test carries, but no setup, which would bring in consumers the run left out', async () => {
+    const results = [{ id: 'sign in', kind: 'setup', status: 'passed' }, { id: 'a', status: 'passed' }, { id: 'b', file: 'tests/b.e2e.ts', status: 'failed' }, leftOut('unselected')];
+    expect([...(await readLastFailed(reportFile(report(results, [{ code: 'UNHANDLED_REJECTION' }]))))]).toEqual(['a', 'b'].map(idOf));
+  });
+
   it('is NO_LAST_RUN when no report exists, with the path and the way out', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-last-run-'));
     tempRoots.push(dir);
@@ -240,6 +245,25 @@ describe('carryForward', () => {
     expect(carry(before, document([limited, leftOut('sibling')]))?.errors).toEqual([afterAll]);
   });
 
+  it('carries a rejection no test carries until every test of its run ran again, and owes none of them twice', () => {
+    const stray = { code: 'UNHANDLED_REJECTION', message: 'order was not saved' };
+    const first = document([passed('a'), passed('b'), failed('c')], [stray]);
+    expect(carry(first, document([passed('a'), passed('b'), passed('c')]))).toBeUndefined();
+
+    const narrowed = carry(first, document([leftOut('a'), leftOut('b'), passed('c')]));
+    expect(carriedIds(narrowed)).toEqual(['a', 'b']);
+    expect(narrowed?.errors).toEqual([stray]);
+
+    const second = document([leftOut('a'), leftOut('b'), passed('c')], [], { carried: narrowed });
+    expect([...lastFailedIds(second)]).toEqual(['a', 'b'].map(idOf));
+    const cameBack = document([leftOut('a'), leftOut('b'), passed('c')], [stray], { carried: narrowed });
+    expect(carry(cameBack, document([passed('a'), leftOut('b'), leftOut('c')]))?.errors).toEqual([stray]);
+    const third = carry(second, document([passed('a'), leftOut('b'), leftOut('c')]));
+    expect(carriedIds(third)).toEqual(['b']);
+    expect(third?.errors).toEqual([stray]);
+    expect(carry(second, document([passed('a'), passed('b'), leftOut('c')]))).toBeUndefined();
+  });
+
   it('carries a test on a target or agent the rerun did not select, while the test and the target are still there', () => {
     const before = document([failed('a'), failed('a', { targetId: 'mobile', id: 'a-mobile', testId: 'a' }), failed('a', { agent: 'other', id: 'a-other', testId: 'a' })]);
     const onWeb = carry(before, document([passed('a')]));
@@ -297,7 +321,7 @@ describe('carryForward', () => {
 describe('retainCollectedHistory', () => {
   const member = (testId: string, status: string, extra: Row = {}): Row => ({ id: `attempt:member:${testId}`, testId, status, steps: [], secondaryErrors: [], ...extra });
   const artifact = (id: string): Row => ({ id, kind: 'screenshot', mediaType: 'image/png', producer: { kind: 'attempt' } });
-  const blocked = { skip: { cause: 'serial-predecessor-failed', reason: 'member 1 failed in this group attempt' } };
+  const blocked = { skip: { cause: 'serial-predecessor-failed', reason: '"signs in" failed in this group attempt' } };
   const retained = (...attempts: Row[]): Report1Document['run']['serialGroups'][number] | undefined => {
     const last = attempts.at(-1)!;
     const rows = (last['members'] as Row[]).map((entry) => ({ id: entry['testId'], status: entry['status'], serialGroupId: 'group', attempts: [] }));
@@ -316,6 +340,20 @@ describe('retainCollectedHistory', () => {
     });
     expect(group).toMatchObject({ status: 'passed', memberTestIds: ['a'], attempts: [{ status: 'passed', artifacts: [{ id: 'attempt:artifact:0' }] }] });
     expect(group?.attempts[0]).not.toHaveProperty('error');
+  });
+
+  it('keeps the suite failure when the member that failed before it retires', () => {
+    const hook = { code: 'HOOK_FAILED', phase: 'afterAll', message: 'reset failed' };
+    const cleanup = { code: 'ERROR', phase: 'cleanup', message: 'close failed' };
+    const group = retained({
+      id: 'attempt',
+      status: 'failed',
+      error: { code: 'ERROR', message: 'failed b' },
+      secondaryErrors: [hook, cleanup],
+      members: [member('a', 'passed'), member('b', 'failed')],
+      artifacts: [],
+    });
+    expect(group).toMatchObject({ status: 'failed', memberTestIds: ['a'], attempts: [{ status: 'failed', error: hook, secondaryErrors: [cleanup] }] });
   });
 
   it('keeps the group failed when a retry failed on a remaining member after the retired one failed first', () => {
