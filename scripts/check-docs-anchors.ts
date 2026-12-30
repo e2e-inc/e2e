@@ -12,7 +12,7 @@ const EXAMPLES_REGISTRY = join(ROOT, 'examples', 'examples.json');
 const HEADING = /^ {0,3}(#{1,4})\s+(.+?)\s*#*\s*$/;
 const CUSTOM_ID = /\s*\{#([^}]+)\}$/;
 const COMPONENT = /<(Tab|Accordion|[a-z][\w-]*|ShowMore)\b([^>]*)>/g;
-const EXAMPLE_BANNER = /<ExampleBanner\b([^>]*?)\/?>/g;
+const EXAMPLE_BANNER = /<ExampleBanner\b((?:"[^"]*"|'[^']*'|[^>])*?)\/?>/g;
 const ATTRIBUTE = (name: string) => new RegExp(`(?:^|\\s)${name}="([^"]*)"`);
 const LINK = /\]\(((?:\/[^)\s#?]*)?)(?:\?[^)\s#]*)?#([^)\s]+)\)|href="((?:\/[^"#?]*)?)(?:\?[^"#]*)?#([^"]+)"/g;
 const PAGE_LINK = /\]\((\/[^)\s#?]*)[^)\s]*\)|href="(\/[^"#?]*)[^"]*"/g;
