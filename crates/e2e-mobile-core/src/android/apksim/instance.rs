@@ -39,8 +39,9 @@ impl Instances {
             .ok_or_else(|| DriverFailure::engine("this user has no home directory, so there are no apksim instances").with_hint("set DROIDSIM_ROOT"))
     }
 
+    /// The server in the app takes a name that is no whole path for a socket that is no file, where this driver cannot dial.
     pub fn at(root: PathBuf) -> Self {
-        Self { root }
+        Self { root: std::path::absolute(&root).unwrap_or(root) }
     }
 
     fn runs(&self) -> PathBuf {

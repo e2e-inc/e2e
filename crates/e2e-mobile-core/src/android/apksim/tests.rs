@@ -352,6 +352,12 @@ fn a_device_id_leads_to_no_directory_but_an_instance() {
 }
 
 #[test]
+fn a_root_that_is_no_whole_path_still_gives_the_server_a_socket_file() {
+    let instance = Instances::at("e2e-apksim-no-such-root".into()).instance("demo", &call(5000)).unwrap();
+    assert!(instance.server_socket().is_absolute(), "the server listens at {}", instance.server_socket().display());
+}
+
+#[test]
 fn the_reason_of_a_crash_is_told_and_its_log_is_not() {
     let home = Home::new();
     let instance = home.create("demo");
