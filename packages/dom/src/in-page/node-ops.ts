@@ -2012,18 +2012,30 @@ export function reportChecked(input: Node, binding: string, id: string, ms: numb
   if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
   const root = input.getRootNode();
   const last = root instanceof ShadowRoot ? root : window;
+  let landedOpen = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cleanup = (): void => {
     clearTimeout(timer);
+    input.removeEventListener('click', clicked, true);
+    last.removeEventListener('change', arriving, true);
     last.removeEventListener('change', changed);
   };
+  const clicked = (event: Event): void => {
+    landedOpen = event.isTrusted && !window.closed;
+  };
   const changed = (event: Event): void => {
-    if (!event.isTrusted || event.target !== input) return;
+    if (!landedOpen || !event.isTrusted || event.target !== input) return;
     Reflect.apply(report, undefined, [`${id}:${input.checked ? '1' : '0'}`]);
     cleanup();
   };
-  last.addEventListener('change', changed);
-  timer = setTimeout(cleanup, ms);
+  const arriving = (event: Event): void => {
+    if (!event.isTrusted || event.target !== input) return;
+    last.removeEventListener('change', changed);
+    last.addEventListener('change', changed);
+  };
+  input.addEventListener('click', clicked, true);
+  last.addEventListener('change', arriving, true);
+  timer = setTimeout(cleanup, Math.min(Math.max(1, ms), 2 ** 31 - 1));
   return cleanup;
 }
 

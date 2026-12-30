@@ -32,6 +32,8 @@ const ROUTES: Readonly<Record<string, string>> = {
     <label><input type="checkbox" onchange="this.checked = false; window.close()">Revert</label>
     <label><input type="checkbox" class="window-revert">Revert on window</label>
     <label><input type="checkbox" onclick="this.dispatchEvent(new Event('change', { bubbles: true })); event.preventDefault(); window.close()">Send own change</label>
+    <label><input type="checkbox" onclick="window.addEventListener('change', () => { this.checked = false; window.close(); })">Revert later</label>
+    <input id="behind" type="checkbox"><label for="behind" onclick="event.preventDefault(); behind.click(); behind.checked = false; window.close()">Accept behind</label>
     <div id="host"></div>
     <script>
       window.addEventListener('change', (event) => {
@@ -93,10 +95,12 @@ describe('a popup tab a checkbox closes', () => {
   it('fails a check whose box refuses the click or is set back as its popup tab closes', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/opener');
-    for (const box of ['Refuse', 'Refuse now', 'Revert', 'Revert on window', 'Send own change']) {
+    for (const box of ['Refuse', 'Refuse now', 'Revert', 'Revert on window', 'Send own change', 'Revert later']) {
       const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
       await expect(popup.getByRole('checkbox', box).check(), box).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     }
+    const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
+    await expect(popup.getByText('Accept behind').check()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
   it('fails a check whose popup tab closes before its click goes out, while a cover blocks it or it stays disabled', async () => {
