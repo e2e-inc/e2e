@@ -303,6 +303,7 @@ export class AppProcess {
       }
       const page = new PageTarget(info.targetId, session, info.url, info.openerId === undefined ? undefined : app.pages.get(info.openerId), app.held, this.options.touchscreen);
       app.pages.set(info.targetId, page);
+      if (current()) this.windows.attach(page);
       let window: AppWindow | undefined;
       try {
         session.on('Page.domContentEventFired', () => app.wakeLaunch?.());
@@ -312,6 +313,7 @@ export class AppProcess {
           app.wakeLaunch?.();
         }
       } finally {
+        if (window === undefined) this.windows.discard(page);
         windowOf.set(page, window);
         release();
       }
