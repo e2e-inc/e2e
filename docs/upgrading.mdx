@@ -12,9 +12,9 @@ export const upgradePrompt = `Upgrade e2e in this project from 0.26 to 0.27. Doc
 1. Run \`git status\`. If there are uncommitted changes, stop and ask me what to do with them.
 2. Run \`npx e2e upgrade\` (or the pnpm or bun equivalent), then read \`node_modules/e2e/docs/upgrading.mdx\`. Look up every API you change in \`node_modules/e2e/docs/reference/\`. Don't guess.
 3. Update \`e2e.config.ts\`: move the target's \`app\` into the engine, turn \`command\` into a \`server()\` service, and remove \`platform\` from targets. Set \`appIdentity\` and \`environment\` as the guide describes.
-4. Run \`npx e2e list\` and fix config errors until it loads.
-5. Update the tests, fixtures, and page objects. Run \`npx tsc --noEmit\` if the project type-checks them, and fix every error.
-6. Type checks miss the changes under "Changes that still compile". Search for each one by hand: popups and second windows, repeated \`app.open()\` calls, and \`response.headers\`.
+4. Run \`npx e2e list\` and fix every \`INVALID_CONFIG\` error. A \`COLLECTION_ERROR\` that names a test file means the config loaded.
+5. Update the tests, fixtures, and page objects until \`npx e2e list\` prints every test. Run \`npx tsc --noEmit\` if the project type-checks them, and fix every error.
+6. Type checks miss the changes under "Changes that still compile". Search for each one by hand: popups and second windows, repeated \`app.open()\` calls, code that reads a page right after opening it, and \`response.headers\`.
 7. Update CI files, scripts, and custom reporters: browser cache paths, \`PLAYWRIGHT_*\` variables, removed flags, and renamed report fields.
 8. Recording the replay cache again calls the model and costs money. Ask me before you do it. Then run the suite once without \`--strict-cache\`.
 9. Fix failures until \`npx e2e run\` passes. Don't weaken or delete an assertion to get there. If a test fails because the app is broken, tell me.
@@ -22,7 +22,7 @@ export const upgradePrompt = `Upgrade e2e in this project from 0.26 to 0.27. Doc
 
 `e2e` 0.27.0 changes how you configure the app under test, how tests reach tabs
 and devices, and how agent steps are cached. Most old code fails with an error
-that names the fix. A few calls still run but do something else, so read
+that names the fix. Some calls still run but do something else, so read
 [Changes that still compile](#changes-that-still-compile) even if your suite
 passes.
 
@@ -107,12 +107,18 @@ The engine now takes the app, and the dev server is a [service](/services):
 
 If something else starts your app, skip the service and write
 `web({ app: { url } })`. `autoStart: false` starts the server only for targets
-that use it, as `command` did. For a free port on every run, see
-[`server()`](/reference/config#server).
+that use it, as `command` did.
+
+- **`{port}` in `args` or `env` is now a function.** Write
+  `args: ({ port }) => ['dev', '--port', String(port)]`. See
+  [`server()`](/reference/config#server).
+- **If your app's URL has a path**, such as `http://localhost:3000/store/`, keep
+  it in `web({ app: { url } })` and add `needs: { app }` to the target. A
+  service's URL has no path.
 
 | In 0.26 | In 0.27 |
 | --- | --- |
-| `app: { bundleId, appPath }` on a device or desktop target | `mobile({ platform, app: { bundleId, appPath } })`, `desktop({ app })`, `electron({ app })` |
+| `app` on a device, desktop, or Electron target | `mobile({ platform, app: { bundleId, appPath } })`, `desktop({ app: { bundleId } })`, `electron({ app: { appPath } })` |
 | `web({ basicAuth, headers, credentialOrigins })` | `web({ app: { url, basicAuth, headers, credentialOrigins } })`. The `basicAuth` password is a plain string, such as `process.env.STAGING_PASSWORD`, not `secrets.get()`. |
 | `app.identity`, `app.environment` | [`appIdentity`](/reference/config#appidentity) and [`environment`](/reference/config#environment) on the target |
 | `platform` on a target | Remove it. The engine sets the platform. |
@@ -155,14 +161,16 @@ For `app.restart()`, `app.clearState()`, `app.back()`, and the other removed
 | `browser.goto(path)`, `app.open(path)` | `screen.navigate(path)` |
 | `browser.locator()`, `evaluate()`, `url()`, `title()`, `reload()`, `keyboard`, `mouse` | The same name on `screen` |
 | `browser.route()`, `cookies()`, `onDialog()`, `waitForResponse()`, `clock` | The same name on `context` |
-| `expect(browser)`, `expect(electron)` | `expect(screen)` |
+| `expect(browser)`, `expect(electron)` | `expect(screen)`, but `toHaveClass(locator, value)` is now `expect(locator).toHaveClass(value)` |
 | `browser.waitForPopup()`, `waitForWindow()` on Electron and desktop | `context.waitForScreen()` |
 | `browser.tabs()`, `browser.newTab()` | `await context.screens()`, `context.newScreen()` |
 | `device.openLink(url)`, `device.dismissKeyboard()`, `device.viewport()` | `screen.navigate(url)`, `screen.keyboard.dismiss()`, `screen.viewport()` |
 | `device.openApp(id)`, `installApp()`, `closeApp()` | `app.open({ app: id })`, `app.install()`, `app.close()` |
 | Device settings, such as `device.setLocation()` | The same name on `context` |
-| `electron.launch(options)`, `electron.evaluate()` | `app.open(options)`, `app.evaluate()` |
+| `electron.launch(options)` | `app.open({ ...options, restart: true })`. The options apply to that launch only, so pass them again after a restart. |
+| `electron.evaluate()` | `app.evaluate()` |
 | `absolutePath` on a download | `path`, which is now absolute |
+| `Browser`, `Device`, `Electron`, `Desktop` types | `WebScreen`, `MobileScreen`, `ElectronScreen`, `DesktopScreen` for one tab or window, or `WebContext` and so on for the context |
 
 [What each engine has](/reference/context#what-each-engine-has) lists the
 members per platform. The changes below also need an edit:
@@ -208,12 +216,24 @@ relaunch a mobile or desktop app. Now it leaves the app where it is:
 
 ```diff
 - await app.open();
-+ await screen.navigate('/'); // on the web, to go back to the start page
++ await screen.navigate(''); // on the web, to go back to the app's URL
 ```
 
 ```diff
 - await app.open();
 + await app.open({ restart: true }); // on any engine, to start fresh with data kept
+```
+
+### Opening a page doesn't wait for `load`
+
+`app.open()` and `screen.navigate()` return at `DOMContentLoaded`, so images and
+late scripts may still be loading. Locators wait on their own. Before
+`evaluate()` or a tap at coordinates, wait for the element you need, or ask for
+the old behavior:
+
+```diff
+- await browser.goto('/chart');
++ await screen.navigate('/chart', { waitUntil: 'load' });
 ```
 
 ### `request` returns a Fetch `Response`
@@ -230,7 +250,8 @@ relaunch a mobile or desktop app. Now it leaves the app where it is:
 ```
 
 You can read the body only once. Save the result, or call `response.clone()`
-before the first read. Responses from `context.waitForResponse()` still have
+before the first read. `body()` is now `bytes()`, and `timeout` ends when the
+headers arrive, so it no longer covers a slow body. Responses from `context.waitForResponse()` still have
 plain-object headers. See [`Response`](/reference/request#response).
 
 ## Record the replay cache again
@@ -247,17 +268,19 @@ run calls the model for every `agent.act()`.
    sets `cache.strict`, turn it off for this run.
 4. Delete the old `.json` files from `.e2e/cache/`. Don't use `e2e cache clear`,
    which deletes the new recordings too.
-5. If you commit recordings, update `.gitignore` and commit the new files:
+5. If you commit recordings, remove `.e2e/cache/` from `.gitignore` if it's
+   there, add these lines, and commit the new files:
 
-```diff title=".gitignore"
-- .e2e/cache/
-+ .e2e/cache/*
-+ !.e2e/cache/*.replay.yaml
+```text title=".gitignore"
+.e2e/cache/*
+!.e2e/cache/*.replay.yaml
 ```
 
-Two habits keep steps replaying. Wrap a value that changes on every run in
-[`unique()`](/reference/agent#unique), and work out dates in the test instead of
-asking for "tomorrow", which would replay the old date:
+Wrap text that changes on every run in [`unique()`](/reference/agent#unique).
+Those steps now replay only if they fill fields, pick fixed options, and end with
+at most one button tap. Split longer ones, or they call the model every time and
+fail under `--strict-cache`. Work out dates in the test, because "tomorrow" would
+replay the old date:
 
 ```ts
 await agent.act('Schedule the delivery for {date}', { params: { date: tomorrow } });
@@ -283,14 +306,15 @@ aren't used. Update the cache step in CI:
 
 - **Environment variables.** Rename `PLAYWRIGHT_BROWSERS_PATH` to
   `E2E_BROWSERS_PATH` and `PLAYWRIGHT_DOWNLOAD_HOST` to `E2E_DOWNLOAD_HOST`.
+  Your mirror has to serve [different archives](/reference/web#installing-browsers).
   Behind a proxy, set `NODE_USE_ENV_PROXY=1` beside `HTTPS_PROXY`.
 - **Firefox and WebKit run headless only**, on macOS arm64, Linux, and Windows.
   On Linux, Firefox needs glibc 2.39 or newer (Ubuntu 24.04), and WebKit needs a
   non-root user with user namespaces. Neither opens a `file:` URL, and WebKit
   doesn't support `timezoneId`. See
   [Installing browsers](/reference/web#installing-browsers).
-- **`surfaceOf()` takes the test's `context`** and returns a CDP session in
-  place of a Playwright page. Use `screen` and `context` where you can. See
+- **`surfaceOf()` takes the test's `context`**, and its `page()` returns a CDP
+  session in place of a Playwright page. Use `screen` and `context` where you can. See
   [`surfaceOf`](/reference/web#surfaceof).
 
 ## Mobile, desktop, and Electron
@@ -300,8 +324,8 @@ aren't used. Update the cache step in CI:
   baselines. To keep pixels for now, set
   [`coordinates: 'px'`](/reference/mobile#coordinates).
 - **Videos don't draw touches** unless you set `videoTouches: true`.
-- **CI jobs with several booted devices must pick one.** Set `device` or pass
-  `--device`, or the run fails with `INVALID_CONFIG`.
+- **CI fails with `INVALID_CONFIG` when more booted devices match than the run
+  needs.** Set `device` or pass `--device` to choose.
 - **The `swipe` tool is gone from `mobileTools()`.** The agent has a built-in
   swipe that replays.
 - **Hosted devices need `@e2e-dev/mobile` 0.14.0.** Upgrade
@@ -319,7 +343,6 @@ aren't used. Update the cache step in CI:
 
 | In 0.26 | In 0.27 |
 | --- | --- |
-| `e2e run --artifacts <dir>` | `--output <dir>` |
 | `e2e mcp --headless` | Remove it. It does nothing now and prints a warning. |
 | `e2e run --ai-trace` | Install `@e2e-dev/otel` and `ai@^7.1.4` first. The file is now [OpenTelemetry JSON](/reference/cli#output), not the AI SDK devtools format. |
 | `e2e guide` | Read `node_modules/e2e/skills/e2e/SKILL.md` and `node_modules/e2e/docs/`. |
@@ -355,9 +378,9 @@ image. Use test credentials.
   `mask` covers that stored screenshot only, not what the model sees. Review the
   baselines that changed, then run `e2e run --update-snapshots`.
 - **Only whole secret values are redacted.** Part of a value, its base64 form, or
-  different letter case stays readable. If your app or server prints part of a
-  secret, add that part to [`secrets`](/reference/config#secrets) too (at least 6
-  characters). See
+  different letter case stays readable. If your app shows part of a secret, add
+  that part to [`secrets`](/reference/config#secrets) too (at least 6 characters).
+  A `server()` `log` file is never redacted. See
   [Redaction](/reference/security#redaction).
 - **`app.headers` stay on the app's origin.** A redirect to another origin, even
   from `http:` to `https:` or to `www`, drops them. Use the final URL as
@@ -387,7 +410,9 @@ Skip this section if you only write tests.
   `https://` URL. See [Write a provider](/reference/mobile#write-a-provider).
 
 The [changelog](https://github.com/e2e-inc/e2e/blob/main/packages/e2e/CHANGELOG.md)
-lists every removed export. It also ships in `node_modules/e2e/CHANGELOG.md`.
+lists the exports removed from `e2e`, and ships in
+`node_modules/e2e/CHANGELOG.md`. For an engine or `@e2e-dev/core`, read the
+`CHANGELOG.md` in that package's folder on GitHub.
 </Accordion>
 
 ## Next
