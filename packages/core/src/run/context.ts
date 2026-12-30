@@ -13,6 +13,7 @@ import type { ActionOptions, Agent, App, Keyboard, Screen, ScreenMatcher, Window
 import type { Context, ContextStorage, WindowScreens } from '../types/context.ts';
 import type { AppLifecycle } from './app.ts';
 import { currentTrigger, letGo, readSignal, runCleanup, runWithin, type TriggerWait } from './operation-scope.ts';
+import { recordedPageEnding } from './recordings.ts';
 import { pinnedEngine, screenLifecycle } from './screen-lifecycle.ts';
 import { redactOpening } from './redact-opening.ts';
 
@@ -85,7 +86,9 @@ function windowMembers(context: ScreenContext, id: string): Omit<WindowScreen, k
     activate: (): Promise<void> => steps.run('screen', 'screen.activate', '', () => windows.focus(id, engine.operation())),
     close: (): Promise<void> =>
       steps.run('screen', 'screen.close', '', async () => {
-        if ((await status()) === 'closed') return;
+        const shown = await status();
+        if (shown === 'closed') return;
+        if (shown === 'active') recordedPageEnding(engine.session);
         try {
           await windows.close(id, engine.operation());
         } catch (error) {

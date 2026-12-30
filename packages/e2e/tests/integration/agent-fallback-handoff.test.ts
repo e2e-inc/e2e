@@ -30,7 +30,6 @@ function pixelSnapshot(value = 1): EngineSnapshot {
     viewport: VIEWPORT,
     treeUnavailable: true,
     pixels: { data: markedPng(value), mediaType: 'image/png', scale: 1 },
-    maskedRegionCount: 0,
   };
 }
 
@@ -55,7 +54,7 @@ describe('semantic fallback handoff', () => {
         expect(observation.text).toContain('Save');
         expect(observation.treeUnavailable).toBeUndefined();
         expect(captures).toEqual(pixels === true ? [false, false, true, true] : [false, false]);
-        expect(observation.pixels).toEqual(pixels === true ? { ...pixelSnapshot().pixels, ...VIEWPORT, maskedRegionCount: 0 } : undefined);
+        expect(observation.pixels).toEqual(pixels === true ? { ...pixelSnapshot().pixels, ...VIEWPORT } : undefined);
         return { status: 'passed', summary: 'read the requested evidence' };
       },
     };
@@ -254,7 +253,7 @@ describe('semantic fallback handoff', () => {
         return pixelSnapshot(captures);
       } }),
     });
-    const entry = buildTraceEntry({ actions: [...expected.recorded], startPath: 'https://fixture.test/start', summary: 'saved', executor: { name: 'fixture' } });
+    const entry = buildTraceEntry({ verify: [{ role: 'status', name: 'Saved', check: 'visible' }], actions: [...expected.recorded], startPath: 'https://fixture.test/start', summary: 'saved', executor: { name: 'fixture' } });
     const executor: StepExecutor = {
       name: 'replay-executor',
       async runStep(context) {
@@ -375,7 +374,6 @@ describe('agent semantic fallback through the engine contract', () => {
                 viewport: { width: 2, height: 2 },
                 treeUnavailable: true,
                 pixels: { data: markedPng(1), mediaType: 'image/png', scale: 1 },
-                maskedRegionCount: 0,
               };
             },
             dispose: async () => undefined,

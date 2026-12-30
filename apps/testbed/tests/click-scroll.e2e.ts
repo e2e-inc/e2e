@@ -28,13 +28,14 @@ test.describe('page click scroll', { platforms: ['web'], tags: ['playwright'] },
         <button>One</button>
         <button>Two</button>
         <button>Three</button>
-        <button>Story</button>
+        <button onclick="window._clicked=true;">Story</button>
         <button>More</button>
         <button>Items</button>
         <button>Here</button>
       </div>
     `));
     await screen.getByText('Story', { exact: false }).tap({ timeout: 2000 });
+    expect(await screen.evaluate('window._clicked')).toBe(true);
   });
 
   test('should scroll into view display:contents', async ({ screen }) => {

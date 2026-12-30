@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolveExpression, type SemanticNode } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import { projectSnapshot, withStatusItems, type RawSnapshot } from '../../src/nodes.ts';
+import { projectSnapshot, withStatusItems, type RawNode, type RawSnapshot } from '../../src/nodes.ts';
 
 function load(name: string): RawSnapshot {
   return JSON.parse(readFileSync(new URL(`../fixtures/snapshots/${name}.json`, import.meta.url), 'utf8')) as RawSnapshot;
@@ -307,6 +307,35 @@ describe('projectSnapshot', () => {
     expect(screen.scrollTargets).toEqual({ vertical: list?.ref.id, horizontal: carousel?.ref.id });
   });
 
+  it("swipes the innermost pane under the window's center, past a sidebar first in the tree and a wide pane its scrolled parent clips", () => {
+    const pane = (name: string, ref: string, x: number, width: number, children: readonly RawNode[] = []): RawNode => ({
+      role: 'scrollarea',
+      name,
+      ref_id: ref,
+      available_actions: ['Scroll'],
+      scroll_axes: ['vertical'],
+      bounds: { x, y: 100, width, height: 600 },
+      children,
+    });
+    const screen = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'Mail',
+          bounds: { x: 100, y: 100, width: 800, height: 600 },
+          children: [
+            pane('Folders', '@s:e1', 100, 150),
+            pane('Messages', '@s:e2', 250, 650, [pane('Preview', '@s:e3', 400, 300)]),
+            pane('Tags', '@s:e4', 750, 150, [pane('Tag strip', '@s:e5', 100, 650)]),
+          ],
+        },
+      },
+      minter(),
+    );
+    expect(screen.bindings.get(screen.scrollTargets!.vertical!)).toMatchObject({ ref: '@s:e3', name: 'Preview' });
+  });
+
   it("swipes a status item's popover on an axis the window has nothing to scroll on, and the window's node on the other", () => {
     const mint = minter();
     const window = projectSnapshot(
@@ -412,14 +441,6 @@ describe('projectSnapshot', () => {
     };
     const ids = projectSnapshot(raw, minter()).root.children!.map((node) => node.ref.id);
     expect(new Set(ids).size).toBe(3);
-  });
-
-  it('keeps a secure field a wrapper would hide, so its bounds are masked', () => {
-    const screen = projectSnapshot(
-      { snapshot_id: 's', tree: { role: 'window', name: 'W', bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [{ role: 'group', states: ['secure'], bounds: { x: 10, y: 10, width: 50, height: 20 } }] } },
-      minter(),
-    );
-    expect(screen.secureRects).toEqual([{ x: 10, y: 10, width: 50, height: 20 }]);
   });
 
   it('gives a control its title as its text, and an input none', () => {
@@ -558,16 +579,9 @@ describe('projectSnapshot', () => {
     expect(find('Settings Badge Billing New')).toEqual(['row Settings Badge Billing New']);
   });
 
-  it('withholds masking for a secure field with no bounds, or whose box has no area', () => {
-    expect(project('macos/appkit-form').secureRects).toBeUndefined();
-    const screen = projectSnapshot({ snapshot_id: 's', tree: { role: 'window', name: 'W', bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [{ role: 'textfield', states: ['secure'], ref_id: '@s:e1', bounds: { x: 10, y: 10, width: 0, height: 0 } }] } }, minter());
-    expect(screen.secureRects).toBeUndefined();
-  });
-
   it('measures every rect from the window on a real capture', () => {
     const screen = project('macos/sign-in-form');
     expect(screen.viewport).toEqual({ width: 420, height: 352 });
-    expect(screen.secureRects).toEqual([{ x: 19, y: 110, width: 262, height: 26 }]);
     expect(byTestId(screen.root, 'status')).toMatchObject({ role: 'text', name: 'Not signed in', text: 'Not signed in', rect: { x: 19, y: 230 } });
   });
 
@@ -1248,5 +1262,44 @@ describe('projectSnapshot', () => {
     expect(layoutItemIds(second).some((id) => layoutItemIds(first).includes(id))).toBe(false);
     const scrollbarIds = (screen: typeof first) => main(screen).filter((node) => node.role === 'scrollbar').map((node) => node.ref.id);
     expect(scrollbarIds(second)).toEqual(scrollbarIds(first));
+  });
+
+  it('projects toolbar menu buttons as expandable buttons with their open menu items', () => {
+    const screen = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'Calculator',
+          children: [
+            {
+              role: 'toolbar',
+              children: [
+                {
+                  role: 'menubutton',
+                  name: 'Mode',
+                  ref_id: '@s:e1',
+                  states: ['expanded'],
+                  available_actions: ['Click', 'Expand', 'Collapse'],
+                  children: [
+                    {
+                      role: 'menu',
+                      children: [
+                        { role: 'menuitem', name: 'Basic', ref_id: '@s:e2', available_actions: ['Click'] },
+                        { role: 'menuitem', name: 'Scientific', ref_id: '@s:e3', available_actions: ['Click'] },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      minter(),
+    );
+    const mode = all(screen.root).find((node) => node.name === 'Mode');
+    expect(mode).toMatchObject({ role: 'button', states: { expanded: true } });
+    expect(all(screen.root).filter((node) => node.role === 'menuitem').map((node) => node.name)).toEqual(['Basic', 'Scientific']);
   });
 });

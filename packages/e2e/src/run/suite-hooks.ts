@@ -56,17 +56,18 @@ export class SuiteHooks implements SuiteHookRunner {
       budget,
       assertionTimeout: config.assertionTimeout,
       toPass: config.toPass,
+      pollIntervals: config.pollIntervals,
       recordSecondaryError: (error) => { retryMessages.push(error.message); },
       ...(running.settable ? { setTimeout: (update) => (timeout.set(update(timeout.timeoutMs)) ? 'set' : 'ended') } : {}),
     };
     try {
       await inSuiteHook(hook, () => runHook(label, () => body(builtIns, timeout), timeout, () => hookAbort.abort()));
     } catch (cause) {
-      if (cause instanceof TestTimeoutError && hookAbort.signal.aborted) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        if (retryMessages.length > 0) cause.message += `\n${retryMessages.join('\n')}`;
-      }
-      throw cause;
+      if (cause instanceof TestTimeoutError && hookAbort.signal.aborted) await new Promise<void>((resolve) => setImmediate(resolve));
+      if (retryMessages.length === 0) throw cause;
+      const error = classifyError(cause);
+      error.message += `\n${retryMessages.join('\n')}`;
+      throw error;
     }
   }
 

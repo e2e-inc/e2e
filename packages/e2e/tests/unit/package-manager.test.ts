@@ -13,19 +13,9 @@ import {
   runScriptCommand,
   type PackageManager,
 } from '../../src/internal/package-manager.ts';
+import { supportsFileSymlinks } from '../helpers/symlinks.ts';
 
-const symlinks = ((): boolean => {
-  const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-pm-symlink-'));
-  try {
-    writeFileSync(path.join(probe, 'file'), '');
-    symlinkSync(path.join(probe, 'file'), path.join(probe, 'link'));
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(probe, { recursive: true, force: true });
-  }
-})();
+const symlinks = supportsFileSymlinks('e2e-pm-symlink-');
 
 let dir: string;
 
@@ -238,7 +228,7 @@ describe('manager commands', () => {
       ['npm run test:e2e', 'npm exec -- e2e guide', 'npm install --save-dev ai'],
       ['pnpm test:e2e', 'pnpm exec e2e guide', 'pnpm add -D ai'],
       ['yarn test:e2e', 'yarn exec -- e2e guide', 'yarn add -D ai'],
-      ['bun run test:e2e', 'bun run e2e guide', 'bun add -d ai'],
+      ['bun run test:e2e', 'bunx e2e guide', 'bun add -d ai'],
     ]);
   });
 

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AppError, createAgentDeviceClient } from 'agent-device';
 import { describe, expect, it, vi } from 'vitest';
-import { centringDrags, InputBudget, sanitizeFilename, screenLocation, swipeDrags } from '../../src/support.ts';
+import { centringDrags, InputBudget, screenLocation, swipeDrags } from '../../src/support.ts';
 
 describe('support helpers', () => {
   it('sends an input with what is left of its budget, and reports one cut off as possibly committed', async () => {
@@ -164,13 +164,6 @@ describe('support helpers', () => {
       expect(centringDrags({ x: 0, y: 131, width: 200, height: 420 }, list, 'px')).toEqual([]);
       expect(centringDrags({ x: 0, y: 132, width: 200, height: 420 }, list, 'px')).toEqual([{ x: 100, y: 400, dx: 0, dy: -32 }]);
     });
-  });
-
-  it('constrains labels to safe filenames', () => {
-    expect(sanitizeFilename('after checkout/1')).toBe('after_checkout_1');
-    expect(sanitizeFilename('')).toBe('artifact');
-    expect(sanitizeFilename('..')).toBe('artifact');
-    expect(sanitizeFilename('x'.repeat(100))).toHaveLength(64);
   });
 
   it.each(['press', 'type'] as const)('preserves the acknowledgement allowance for %s at the SDK boundary', async (command) => {

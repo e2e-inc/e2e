@@ -1,8 +1,9 @@
+import type { Protocol } from 'devtools-protocol';
 import type { EngineEvent } from '@e2e-dev/core/engine';
+import { consoleText, exceptionEvent, levelOf, locationOf, releaseArguments, type Session } from '@e2e-dev/dom/cdp';
 import { pageLogSize } from '../app-log.ts';
-import type { Session } from './cdp/connection.ts';
+import type { BrowserName } from '../browser-connection.ts';
 import type { CdpNetworkTrace } from './network-trace.ts';
-import { consoleText, exceptionEvent, levelOf, locationOf } from './console-text.ts';
 import type { CdpPage } from './page.ts';
 
 interface Screen {
@@ -89,11 +90,16 @@ export class CdpPageLogTracker {
   }
 }
 
-interface Navigation {
+interface LoggedPage {
+  readonly browser: BrowserName;
   readonly ownNavigation: (targetId: string) => boolean;
   readonly testPage: () => string | undefined;
   readonly page?: () => CdpPage | undefined;
   readonly popupUrl?: string;
+}
+
+function isFailedRequest({ source, text }: Protocol.Log.LogEntry, browser: BrowserName): boolean {
+  return source === 'network' && (browser !== 'chromium' || text.startsWith('Failed to load resource:'));
 }
 
 export function installCdpAppLog(
@@ -101,7 +107,7 @@ export function installCdpAppLog(
   targetId: string,
   emit: (event: EngineEvent) => void,
   tracker: CdpPageLogTracker,
-  navigation: Navigation,
+  logged: LoggedPage,
   network?: CdpNetworkTrace,
 ): () => void {
   const frames = new Map<string, string>();
@@ -122,11 +128,11 @@ export function installCdpAppLog(
   const went = (line: string): void => report({ type: 'navigation', line });
   const noPlace = (url: string) => url === 'about:blank' || url === 'about:srcdoc';
   const opened = (url: string) => went(`the app opened a new tab${noPlace(url) ? '' : ` at ${url}`}`);
-  let popup = navigation.popupUrl;
+  let popup = logged.popupUrl;
   if (popup) opened(popup);
   const navigated = (frameId: string, url: string): void => {
     if (url === '') return;
-    const page = navigation.page?.();
+    const page = logged.page?.();
     const main = frameId === (page?.mainFrame ?? targetId);
     if (main && popup !== undefined) {
       const initial = popup;
@@ -138,18 +144,13 @@ export function installCdpAppLog(
     if (!main) {
       const name = page?.frame(frameId)?.name ?? frames.get(frameId);
       went(`frame${name ? ` "${name}"` : ''} loaded ${url}`);
-    } else if (!navigation.ownNavigation(targetId)) {
-      went(`${navigation.testPage() === targetId ? '' : 'a background tab '}navigated to ${url}`);
-    }
-  };
-  const release = (args: readonly { objectId?: string }[] | undefined): void => {
-    for (const arg of args ?? []) {
-      if (arg.objectId !== undefined) void session.send('Runtime.releaseObject', { objectId: arg.objectId }).catch(() => undefined);
+    } else if (!logged.ownNavigation(targetId)) {
+      went(`${logged.testPage() === targetId ? '' : 'a background tab '}navigated to ${url}`);
     }
   };
   const off = [
     session.on('Runtime.consoleAPICalled', ({ args, type, stackTrace, timestamp }) => {
-      release(args);
+      releaseArguments(session, args);
       if (!live(timestamp)) return;
       const text = consoleText(args);
       if (!text.trim()) return;
@@ -157,8 +158,8 @@ export function installCdpAppLog(
       reportFrom({ type: 'console', text, level: levelOf(type), ...(location === undefined ? {} : { location }) });
     }),
     session.on('Log.entryAdded', ({ entry }) => {
-      release(entry.args);
-      if (entry.source === 'worker' || (entry.source === 'network' && entry.text.startsWith('Failed to load resource:')) || !live(entry.timestamp)) return;
+      releaseArguments(session, entry.args);
+      if (entry.source === 'worker' || isFailedRequest(entry, logged.browser) || !live(entry.timestamp)) return;
       const { text, url, lineNumber } = entry;
       if (!text.trim()) return;
       reportFrom({

@@ -3,19 +3,6 @@ import type { RawNodeData, RawObservedNode } from './read-node.ts';
 
 export type Rect = NonNullable<SemanticNode['rect']>;
 
-/** A frame element's border box in the top-level viewport, and where its content box sits inside it. */
-interface FrameBox {
-  readonly border: Rect;
-  readonly inset: Rect;
-}
-
-/**
- * Where the frame a node was located in sits: its element's border box and
- * the content box inside it, with the same for every frame around it. Null
- * for a frame with no box, undefined for a node of the top-level document.
- */
-export type LocatedFrame = (FrameBox & { readonly ancestors: readonly FrameBox[] }) | null | undefined;
-
 /** A child document's tree, and where its viewport sits inside the frame element's border box. */
 export interface FrameChild {
   readonly tree: SemanticNode;
@@ -36,7 +23,7 @@ export function assembleTree(nodes: readonly RawObservedNode[], ids: readonly st
     const children = childLists[index]!.toReversed();
     const tree = embedded !== undefined && raw.states.hidden ? hideTree(embedded.tree) : embedded?.tree;
     if (tree !== undefined && embedded !== undefined && raw.rect !== null) {
-      children.unshift(placeInFrame(tree, contentBox({ border: raw.rect, inset: embedded.inset })));
+      children.unshift(placeInFrame(tree, contentBox(raw.rect, embedded.inset)));
     } else if (embedded !== undefined) {
       children.unshift(hideTree(unplaced(embedded.tree)));
     }
@@ -47,22 +34,7 @@ export function assembleTree(nodes: readonly RawObservedNode[], ids: readonly st
   return built[0]!;
 }
 
-/**
- * One located node, outside any tree, as the observation tree would report
- * it: its box in the top-level viewport's space, and no box when its frame
- * has none or the node lies outside it or outside a frame around it.
- */
-export function locatedNode(ref: NodeRef, raw: RawNodeData, frame: LocatedFrame): SemanticNode {
-  const node = toSemanticNode(ref, raw);
-  if (frame === undefined || node.rect === undefined) return node;
-  const { rect, origin, ...rest } = node;
-  if (frame === null) return rest;
-  const box = contentBox(frame);
-  const shown = frame.ancestors.reduce<Rect | undefined>((bounds, ancestor) => bounds && clipRect(bounds, contentBox(ancestor)), box);
-  return shown === undefined ? rest : { ...rest, ...placeBoxInFrame(rect, origin, box, shown) };
-}
-
-function contentBox({ border, inset }: FrameBox): Rect {
+function contentBox(border: Rect, inset: Rect): Rect {
   return { x: border.x + inset.x, y: border.y + inset.y, width: inset.width, height: inset.height };
 }
 
@@ -84,8 +56,8 @@ function placeInFrame(node: SemanticNode, frame: Rect): SemanticNode {
   };
 }
 
-export function placeBoxInFrame(rect: Rect, origin: ViewportPoint | undefined, frame: Rect, bounds: Rect = frame): Pick<SemanticNode, 'rect' | 'origin'> {
-  const placed = clipRect(offsetRect(rect, frame), bounds);
+export function placeBoxInFrame(rect: Rect, origin: ViewportPoint | undefined, frame: Rect): Pick<SemanticNode, 'rect' | 'origin'> {
+  const placed = clipRect(offsetRect(rect, frame), frame);
   if (placed === undefined) return {};
   const corner = origin ?? rect;
   const shifted = { x: corner.x + frame.x, y: corner.y + frame.y };
@@ -104,7 +76,7 @@ function clipRect(rect: Rect, bounds: Rect): Rect | undefined {
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
-function toSemanticNode(ref: NodeRef, raw: RawNodeData, children: readonly SemanticNode[] = [], framePath: readonly string[] = []): SemanticNode {
+function toSemanticNode(ref: NodeRef, raw: RawNodeData, children: readonly SemanticNode[], framePath: readonly string[]): SemanticNode {
   const states: Record<string, boolean> = {};
   if (raw.states.checked !== null) states['checked'] = raw.states.checked;
   if (raw.states.disabled) states['disabled'] = true;
