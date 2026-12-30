@@ -2578,8 +2578,9 @@ overwrites or evicts it, and falls back to the model (or fails under
   text.
 - **Rows and list items:** a control without a unique test ID replays only in
   a row with all of the recorded text. If some of it changes on every run (a
-  date, a counter), give the control a unique test ID. Then only the row's
-  first text and other button labels must match.
+  date) or while the step acts on the row (a quantity), give the control a
+  unique test ID. Then only the row's first text and other button labels must
+  match.
 - **Intermediate paths (`onPath`):** replay waits for recorded intermediate
   paths before acting. If your app generates a new URL every run (like a fresh
   order ID), split creation and the next action into separate `agent.act` steps.
