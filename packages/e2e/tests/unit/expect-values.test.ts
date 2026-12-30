@@ -46,7 +46,7 @@ describe('value matchers', () => {
   it('toBe uses Object.is, and a message opens the failure text, negated too', () => {
     e2eExpect(Number.NaN).toBe(Number.NaN);
     failsWith(() => e2eExpect<unknown>({}).toBe({}), /to be/);
-    failsWith(() => e2eExpect(0).toBe(-0 as never), /to be/);
+    failsWith(() => e2eExpect(0).toBe(-0 as never), /^expected 0 to be -0$/);
     failsWith(() => e2eExpect(false, 'the user exists through the API').toBe(true), /^the user exists through the API: expected false to be true$/);
     failsWith(() => e2eExpect(1, 'count').not.toBe(1), /^count: expected 1 not to be 1$/);
   });
@@ -54,6 +54,8 @@ describe('value matchers', () => {
   it('toEqual compares Map and Set entries, not only own keys', () => {
     e2eExpect({ a: [1, { b: 2 }] }).toEqual({ a: [1, { b: 2 }] });
     failsWith(() => e2eExpect({ a: 1 }).toEqual({ a: 2 }), /to equal/);
+    failsWith(() => e2eExpect({ box: [-0, Number.NaN] }).toEqual({ box: [0, 'NaN'] }), /^expected \{"box":\[-0,"\[NaN\]"\]\} to equal \{"box":\[0,"NaN"\]\}$/);
+    failsWith(() => e2eExpect({ id: undefined, ids: [undefined] }).toEqual({ id: null, ids: [null] }), /^expected \{"id":"\[undefined\]","ids":\["\[undefined\]"\]\} to equal \{"id":null,"ids":\[null\]\}$/);
     failsWith(() => e2eExpect(new Map([['k', 1]])).toEqual(new Map([['k', 2]])), /'k' => 1.*to equal.*'k' => 2/);
     failsWith(() => e2eExpect(new Set([1])).toEqual(new Set([2])), /Set\(1\) \{ 1 \}.*to equal.*Set\(1\) \{ 2 \}/);
   });
@@ -115,7 +117,7 @@ describe('value matchers', () => {
     e2eExpect('done').toMatch(sticky);
   });
 
-  it('numeric comparisons include the bound only when inclusive, and keep a bigint bound', () => {
+  it('numeric comparisons include the bound only when inclusive, and keep a bigint value or bound', () => {
     e2eExpect(5).toBeGreaterThan(4);
     e2eExpect(4).toBeGreaterThanOrEqual(4);
     e2eExpect(4).toBeLessThanOrEqual(4);
@@ -123,8 +125,11 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect(4).toBeLessThan(4), /less than 4/);
     failsWith(() => e2eExpect(4).not.toBeLessThanOrEqual(4), /not to be less than or equal/);
     failsWith(() => e2eExpect('x' as unknown as number).toBeGreaterThan(2), /requires a number/);
-    e2eExpect(5).toBeGreaterThan(3n as unknown as number);
-    failsWith(() => e2eExpect(5).not.toBeGreaterThan(3n as unknown as number), /not to be greater than 3/);
+    e2eExpect(5).toBeGreaterThan(3n);
+    failsWith(() => e2eExpect(5).not.toBeGreaterThan(3n), /not to be greater than 3/);
+    e2eExpect(10n).toBeGreaterThan(5);
+    e2eExpect(10n).toBeGreaterThanOrEqual(10n);
+    failsWith(() => e2eExpect(1n).toBeLessThan(1n), /expected 1 to be less than 1/);
   });
 
   it('keeps the custom message when a value matcher precondition fails, negated and resolved too', async () => {
@@ -238,6 +243,20 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect({}).toMatchObject(null as unknown as object), /takes an object/);
   });
 
+  it('toMatchObject matches symbol-keyed properties as a subset too', () => {
+    const or = Symbol.for('op.or');
+    const where = { status: 'paid', [or]: [{ id: 1, total: 5 }, { id: 2 }] };
+    e2eExpect({ where }).toMatchObject({ where: { [or]: [{ id: 1 }, { id: 2 }] } });
+    e2eExpect(where).not.toMatchObject({ [or]: [{ id: 3 }, { id: 2 }] });
+    e2eExpect({}).not.toMatchObject({ [or]: [] });
+    e2eExpect({ where: {} }).not.toMatchObject({ where: { [or]: [] } });
+    const tree = (extra = {}): Record<PropertyKey, unknown> => { const node: Record<PropertyKey, unknown> = { ...extra }; node[or] = [node]; return node; };
+    e2eExpect(tree({ label: 'root' })).toMatchObject(tree());
+    e2eExpect({ wrap: { [or]: [{ [or]: [1] }] } }).not.toMatchObject({ wrap: tree() });
+    const parented = (extra = {}): Record<PropertyKey, unknown> => { const node: Record<PropertyKey, unknown> = { ...extra }; node.child = { [or]: node }; return node; };
+    e2eExpect(parented({ label: 'root' })).toMatchObject(parented());
+  });
+
   it('toMatchObject prints differing Map and Set entries', () => {
     failsWith(() => e2eExpect(new Map([['sku', 1]])).toMatchObject(new Map([['sku', 2]])), /'sku' => 1.*to match object.*'sku' => 2/);
     failsWith(
@@ -300,6 +319,7 @@ describe('value matchers', () => {
     e2eExpect(user).toHaveProperty('address.city', 'London');
     e2eExpect(user).toHaveProperty(['address', 'zip.code'], 'N1');
     e2eExpect(user).toHaveProperty(['tags', 1], 'b');
+    e2eExpect({ packages: { '': { name: 'app' } } }).toHaveProperty(['packages', '', 'name'], 'app');
     e2eExpect(user).toHaveProperty('none');
     e2eExpect(user).toHaveProperty('none', undefined);
     e2eExpect(user).not.toHaveProperty('name', 'Bob');

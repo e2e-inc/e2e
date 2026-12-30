@@ -36,7 +36,7 @@ import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { resultId, timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { cancelledError, withAbort, withinCleanupBudget, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { ExploreProgress } from '../explore/progress.ts';
-import { statusOf, buildReport, projectSource, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter, type ReportSystemLoad } from '../report/build.ts';
+import { statusOf, buildReport, projectSource, reportResults, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter, type ReportSystemLoad } from '../report/build.ts';
 import { agentStepTable } from '../report/debug-steps.ts';
 import { writeTracePages, type TracePages } from '../report/traces.ts';
 import { builtinReporter, preloadBuiltinReportersIfNeeded } from '../report/builtin.ts';
@@ -64,7 +64,7 @@ import { nextRerunDir, pruneArtifacts } from './result-paths.ts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
 import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, rerunPairKey, retainCollectedHistory, type RerunCollection } from './last-run.ts';
 import { loadTimings, writeTimings } from './timings.ts';
-import { childProcessSpawner } from './worker/handle.ts';
+import { childProcessSpawner, StandbyWorker } from './worker/handle.ts';
 import { copyServiceValues, NO_SERVICES, servicesToStart, startServices, targetServiceViews, type RunServices } from './services.ts';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '../types/project.ts';
@@ -465,6 +465,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const runErrors: RunError[] = [];
   const results: ResultRecord[] = [];
   const serialGroups: SerialGroupRecord[] = [];
+  const unsettledGroups = new Map<string, { readonly group: SerialGroupRecord; readonly results: ResultRecord[] }>();
   let services: RunServices = NO_SERVICES;
   let sessionStore: SessionStore | undefined;
   const engines = new EngineResources();
@@ -545,6 +546,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
   const recordResult = (result: ResultRecord): void => {
     results.push(result);
+    writeEarlyTrace(result);
     pauses.testEnded({ testId: result.test.id, agent: result.agent, repeat: result.repeat, target: result.target.name });
     emit({ type: 'test-finished', result: toEventResult(result) });
   };
@@ -683,13 +685,52 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
   };
 
+  const tracePageOptions = (config: ResolvedRunConfig) => ({
+    projectRoot: config.projectRoot,
+    resultsRoot: outputLayout(config.output).results,
+    cacheDir: config.cache.store === undefined ? config.cache.dir : undefined,
+  });
+
+  let earlyTraces: Promise<void> = Promise.resolve();
+  let earlyTraceFailed = false;
+  const settledWith = (result: ResultRecord): { results: ResultRecord[]; serialGroups: SerialGroupRecord[] } | undefined => {
+    const unsettled = result.serialGroupId === undefined ? undefined : unsettledGroups.get(result.serialGroupId);
+    if (unsettled === undefined) return { results: [result], serialGroups: [] };
+    unsettled.results.push(result);
+    if (unsettled.results.length < unsettled.group.memberTestIds.length) return undefined;
+    unsettledGroups.delete(unsettled.group.id);
+    return { results: unsettled.results, serialGroups: [unsettled.group] };
+  };
+
+  const writeEarlyTrace = (result: ResultRecord): void => {
+    const config = testsStarted ? loaded.config : undefined;
+    if (config === undefined) return;
+    const finished = settledWith(result);
+    if (finished === undefined) return;
+    const traced = tracedResultIds(finished.results, finished.serialGroups);
+    if (traced.size === 0) return;
+    earlyTraces = earlyTraces
+      .then(() =>
+        writeTracePages(
+          { run: { id: runId, runner: runnerInfo(), explore: options.tests?.explore?.snapshot(), ...reportResults({ config, ...finished }) } },
+          traced,
+          { ...tracePageOptions(config), running: true },
+        ),
+      )
+      .then(
+        () => undefined,
+        (cause: unknown) => {
+          if (earlyTraceFailed) return;
+          earlyTraceFailed = true;
+          notice({ source: { kind: 'run' }, level: 'warning', message: `a trace page could not be written while the run was going: ${errorMessage(cause)}` });
+        },
+      );
+  };
+
   const writeTraces = async (config: ResolvedRunConfig, document: Report1Document): Promise<TracePages> => {
+    await earlyTraces;
     try {
-      return await writeTracePages(document, tracedResultIds(results, serialGroups), {
-        projectRoot: config.projectRoot,
-        resultsRoot: outputLayout(config.output).results,
-        cacheDir: config.cache.store === undefined ? config.cache.dir : undefined,
-      });
+      return await writeTracePages(document, tracedResultIds(results, serialGroups), tracePageOptions(config));
     } catch (cause) {
       process.stderr.write(`e2e: the trace pages could not be written: ${errorMessage(cause)}\n`);
       return new Map();
@@ -806,6 +847,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     ...(options.hold?.steps === true ? { stepping: true } : {}),
   });
 
+  let standby: StandbyWorker | undefined;
   const executeRun = async (): Promise<void> => {
     const interrupted = interruptController.signal;
     if (interrupted.aborted) return;
@@ -814,6 +856,9 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       recordFailure(selected.error, 'collection');
       return;
     }
+
+    const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
+    if (workerConfigPath !== undefined) standby = StandbyWorker.start(config.projectRoot, env);
 
     const setupStep = async <T>(step: SetupStep, work: () => Promise<T>, outcomeOf: (result: T) => SetupOutcome | undefined = () => undefined): Promise<T> => {
       emit({ type: 'setup', step, state: 'started' });
@@ -904,7 +949,6 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     for (const message of recordingNotices(selection.perTarget, { explore: options.tests?.explore !== undefined })) notice({ source: { kind: 'run' }, level: 'warning', message });
     for (const message of emptyTargetNotices(selection)) notice({ source: { kind: 'run' }, level: 'warning', message });
 
-    const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
     const inProcess = workerConfigPath === undefined;
     const runWorkers = inProcess ? 1 : config.workers;
     let plans = buildWorkPlans(selection, collection, config.projectRoot, runWorkers, options.tests?.file);
@@ -1066,6 +1110,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             debug: debug.enabled,
             aiTrace: aiTrace !== undefined,
             env,
+            standby,
           });
 
     const hold = options.hold;
@@ -1103,6 +1148,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           onResult: recordResult,
           onSerialGroup: (group) => {
             serialGroups.push(group);
+            unsettledGroups.set(group.id, { group, results: [] });
             emit({ type: 'serial-group', group });
           },
           onRunError: recordRunError,
@@ -1173,6 +1219,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       await executeRun();
     } catch (cause) {
       recordFailure(cause);
+    } finally {
+      await standby?.discard();
     }
     for (const result of pendingNonRun) recordResult(result);
     for (const teardown of [

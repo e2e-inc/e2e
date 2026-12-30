@@ -30,7 +30,7 @@ Not bugs: intended behavior, behavior that matches Playwright or the docs, docum
 
 ## Fixture projects
 
-The repository root has no `e2e` package to import. In each fixture project under your repro directory, symlink `node_modules` to the matching app's: `apps/testbed/node_modules` for web, `apps/electron-testbed/node_modules` for Electron, `apps/mobile-benchmark/node_modules` for mobile. Run the project with `node <relative path>/packages/e2e/dist/cli/bin.js run` from its directory, and call `await app.open()` before you use `screen`.
+The repository root has no `e2e` package to import. Each repro script writes its fixture projects at run time, in a new directory beside itself (`import.meta.dirname`). In each fixture project, symlink `node_modules` to the matching app's: `apps/testbed/node_modules` for web, `apps/electron-testbed/node_modules` for Electron, `apps/mobile-benchmark/node_modules` for mobile. Run the project with `node <absolute path>/packages/e2e/dist/cli/bin.js run` from its directory, and call `await app.open()` before you use `screen`. Build every repository path from `process.cwd()`, the repository root, at run time.
 
 ## Method (web areas)
 
@@ -52,17 +52,20 @@ Drive the engine through the built CLI against its testbed app (`apps/electron-t
 - When a path needs a model, build a fake (a fake AI SDK model with canned responses) that drives the same engine code. Skip a path only when no fake can reach it, and name it in your final reply.
 - Use random free ports, and kill every browser and server you start before you finish.
 - Do not spawn subagents. Do not file issues or post anything.
-- Make each repro a self-contained script under `<run>/repro/<area>/` that runs from the repository root, runs the scenario on every engine it names plus the Chromium control, prints what each engine did, exits with status 1 while the bug exists, and exits 0 when fixed. Run it yourself and confirm it fails for the stated reason.
+- Make each repro one `.mjs` file under `<run>/repro/<area>/` that runs from the repository root, runs the scenario on every engine it names plus the Chromium control, prints what each engine did, exits with status 1 while the bug exists, and exits 0 when fixed. The coordinator attaches this file to the issue, so it must need no other file: it writes every page, test, config, and fixture file it uses at run time, copies shared helpers into itself instead of importing them, never names the run directory or your home directory, and stays under 40,000 characters. Copy it alone into an empty directory under `<run>/repro/<area>/`, run the copy from the repository root, and confirm it fails for the stated reason.
+- Do not change a script after you report it: the coordinator copies it when it sees your candidate. To fix a reported repro, write a new script and append a new candidate.
 
 ## Output
 
 As soon as a candidate reproduces, append one JSON line to `<run>/workers/<area>.jsonl` in a single write that ends with a newline (for example with `appendFileSync` from a short `node -e` script). Never rewrite or reorder earlier lines: the coordinator tracks candidates by line number. Each line has all of these string fields (except `severity`, an integer 1 to 5):
 
 ```json
-{"area":"<area>","repo":"e2e-browser","engine":"web-webkit","title":"<verb phrase, lowercase, no area prefix>","severity":3,"proof":"Test","steps":"...","expected":"...","actual":"...","source":"engines/webkit/<file>:<line>","repro":"node <run>/repro/<area>/<name>.mjs","evidence":"chromium=<...> firefox=<...> webkit=<...>; <raw CDP or log excerpt, trimmed>"}
+{"area":"<area>","repo":"e2e-browser","engine":"web-webkit","title":"<verb phrase, lowercase, no area prefix>","severity":3,"reach":"uncommon","proof":"Test","steps":"...","expected":"...","actual":"...","source":"engines/webkit/<file>:<line>","repro":"node <run>/repro/<area>/<name>.mjs","evidence":"chromium=<...> firefox=<...> webkit=<...>; <raw CDP or log excerpt, trimmed>"}
 ```
 
 - `repo`: `e2e` with `source` relative to this repository, or `e2e-browser` with `source` relative to the e2e-browser checkout.
 - `engine`: the engines that show the bug, comma-separated: `web-chromium`, `web-firefox`, `web-webkit`, `electron`, `mobile-ios`, `mobile-android`, `desktop`, or a remote engine name.
+- `severity`: 5 data loss, a lost or leaked secret, or a broken boundary under "What e2e enforces" in `SECURITY.md`; 4 a false pass (a test passes or an action reports success when it should fail) or an action on the wrong element; 3 a valid test fails; 2 a hang until timeout, a leaked process or file, or a wrong or unclear error on a test that fails anyway; 1 cosmetic or report-only.
+- `reach`: how many users of the named engines hit it (judge an Electron-only bug among Electron users). `common`: default options in an ordinary app or test (forms, clicks, navigation, popups, normal CLI use). `uncommon`: a realistic but minority feature or setup (webview, cross-origin iframes, a zoomed or HiDPI window, RTL, a particular API option, Ctrl-C mid-run). `rare`: contrived state or timing, or an unusual setup (no document element, a very long temp path, `-0` or `__proto__` values, a race of a few ms).
 
 Use repository-relative paths only, never absolute paths. When you stop, reply with a list of the titles you appended and a short note on what parts of your area and which engines you did not reach.

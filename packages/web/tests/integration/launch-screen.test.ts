@@ -28,7 +28,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       }
     };
     server = createServer((request, response) => {
-      if (request.url === '/empty') return void response.writeHead(204).end();
+      if (request.url === '/empty' || request.url === '/empty?token=PRIVATE') return void response.writeHead(204).end();
       if (request.url === '/held') {
         held.push(response);
         return release();
@@ -86,6 +86,11 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         response.end(`<!doctype html><label>Card number <input></label><script>
           if (location.search === '?held') addEventListener('focusin', () => { const held = new XMLHttpRequest(); held.open('GET', '/held', false); held.send(); });
         </script>`);
+        return;
+      }
+      if (request.url === '/rebuilt-editor' || request.url === '/rebuilt-editor?microtask') {
+        const rebuild = "this.innerHTML = 'Before <b>New</b> after'";
+        response.end(`<!doctype html><div contenteditable onfocus="${request.url.endsWith('?microtask') ? `queueMicrotask(() => { ${rebuild} })` : rebuild}">Before <b>Old</b> after</div>`);
         return;
       }
       if (request.url === '/placeholder-field') {
@@ -336,6 +341,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await using context = await launch(web({ app: { url } }));
     await context.app.open();
     await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(context.screen.navigate('/empty?token=PRIVATE')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'navigation to /empty failed: net::ERR_ABORTED' });
     await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
@@ -437,7 +443,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     const context = await open(TIMEOUT_MS);
     try {
       const started = Date.now();
-      await expect(context.screen.navigate('/hangs')).rejects.toMatchObject({ category: 'test' });
+      await expect(context.screen.navigate('/hangs#PRIVATE')).rejects.toMatchObject({ category: 'test', message: 'navigation to /hangs failed: operation timed out' });
       expect(Date.now() - started).toBeGreaterThanOrEqual(AT_TIMEOUT_MS);
       expect(Date.now() - started).toBeLessThan(TIMEOUT_MS + 2_000);
       await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
@@ -480,7 +486,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.url()).toBe(`${url}/?step=pay`);
   });
 
-  it('reaches the field the app swaps in as it takes focus, for focus(), press() and fill()', async () => {
+  it('reaches the field the app swaps in as it takes focus, for focus(), press() and fill(), and fills the editor part it rebuilds', async () => {
     await using context = await open();
     const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
     const focusedSelection = () => context.screen.evaluate(() => {
@@ -505,6 +511,11 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/placeholder-field');
     await context.screen.locator('#temp').fill('Coffee');
     expect(await context.screen.locator('#sku').inputValue()).toBe('Coffee');
+    for (const rebuilt of ['/rebuilt-editor', '/rebuilt-editor?microtask']) {
+      await context.screen.navigate(rebuilt);
+      await context.screen.locator('b').fill('Typed');
+      expect(await context.screen.evaluate(() => document.querySelector('[contenteditable]')!.textContent), rebuilt).toBe('Before Typed after');
+    }
   });
 
   it('acts in the frame the page mounts again as focus moves into the old one, for fill() and press(), in and out of process', async () => {

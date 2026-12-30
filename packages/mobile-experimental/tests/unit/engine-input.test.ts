@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launch } from '@e2e-dev/core';
 import { EngineError, type EngineCall, type LocatorExpression, type SemanticNode } from '@e2e-dev/core/engine';
-import { ANDROID_APP_PACKAGE, ANDROID_ID_NODES, ANDROID_ID_SNAPSHOT, PHONE, SETTINGS_NODES, SETTINGS_SNAPSHOT, type NodeFixture, type ScreenFixture } from '../helpers/screens.ts';
+import { ANDROID_APP_PACKAGE, ANDROID_ID_NODES, ANDROID_ID_SNAPSHOT, PHONE, SETTINGS_ID, SETTINGS_NODES, SETTINGS_SNAPSHOT, type NodeFixture, type ScreenFixture } from '../helpers/screens.ts';
 import type { Rect } from '../../src/wire.ts';
 import { Refusal, unreadable } from '../helpers/fake-driver.ts';
 import { contextOn, harness, keyboardOn, openHandle, operation, type Harness } from '../helpers/harness.ts';
@@ -210,6 +210,8 @@ describe('input freshness', () => {
     ['no longer secure', () => form(237, { role: 'text-field' })],
     ['disabled', () => form(237, { enabled: false })],
     ['hidden', () => form(237, { invisible: true })],
+    ['same-looking, in another app', () => ({ ...form(), appBundleId: 'com.example.other' })],
+    ['same-looking, in a window of another app', () => form(237, { bundleId: 'com.example.other' })],
   ] as const)('rejects a %s target without dispatching or exposing the value', async (_name, snapshot) => {
     const h = harness({ transition: 0 });
     await openHandle(h);
@@ -522,11 +524,11 @@ describe('deterministic actions', () => {
     await h.handle.perform!(buttons[0]!.ref, { kind: 'tap' }, test());
     expect(h.fake.lastArgs('tap')).toMatchObject({
       point: { x: 75.5, y: 154 },
-      target: { role: 'Button', rect: trigger, parent: { role: 'PopUpButton', ...first } },
+      target: { role: 'Button', rect: trigger, parent: { role: 'PopUpButton', ...first }, bundleId: SETTINGS_ID },
     });
     const secondAim = {
       point: { x: 75.5, y: 214 },
-      target: { role: 'Button', rect: otherTrigger, parent: { role: 'PopUpButton', ...second } },
+      target: { role: 'Button', rect: otherTrigger, parent: { role: 'PopUpButton', ...second }, bundleId: SETTINGS_ID },
     };
     await h.handle.perform!(buttons[1]!.ref, { kind: 'tap' }, test());
     expect(h.fake.lastArgs('tap')).toMatchObject(secondAim);
@@ -558,7 +560,7 @@ describe('deterministic actions', () => {
     await h.handle.perform!(button!.ref, { kind: 'tap' }, test());
     expect(h.fake.lastArgs('tap')).toEqual({
       point: { x: 201, y: 154 },
-      target: { role: 'PopUpButton', identifier: 'actions', label: 'Actions', rect: menu },
+      target: { role: 'PopUpButton', identifier: 'actions', label: 'Actions', rect: menu, bundleId: SETTINGS_ID },
     });
   });
 
@@ -1022,11 +1024,14 @@ describe('deterministic actions', () => {
     }
   });
 
-  it('finds a control of the screen a push leaves only until the push ends, and one of the next screen at once', async () => {
+  it.each([
+    ['', []],
+    [' read while it still came in itself', ['earlier']],
+  ])('finds a control of the screen a push leaves%s only until the push ends, and one of the next screen at once', async (_name, leaving) => {
     const h = harness({ transition: 2_000 });
     const page = (identifier: string): NodeFixture => ({ depth: 5, role: 'Button', label: identifier, identifier, rect: { x: 0, y: 200, width: 390, height: 44 } });
     const view = (windowId: string): NodeFixture => ({ depth: 4, role: 'Other', windowId, rect: { x: 0, y: 0, width: 390, height: 844 } });
-    h.fake.respond('snapshot', () => staged([], 'none', view('a'), page('old')));
+    h.fake.respond('snapshot', () => staged([], 'none', ...leaving.map(view), view('a'), page('old')));
     await openHandle(h);
     await sleep(2_100);
     const [old] = await h.handle.locate!(testIdQuery('old'), operation());

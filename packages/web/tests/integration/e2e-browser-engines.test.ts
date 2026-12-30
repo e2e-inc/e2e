@@ -1,12 +1,12 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer, type Server } from 'node:http';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { launch, type SessionEvent } from '@e2e-dev/core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { surfaceOf, web } from '../../src/engine.ts';
 import { installedExecutable } from '../../src/install.ts';
 import { decodePng } from '../helpers/png.ts';
@@ -23,6 +23,30 @@ const PAGE = `<!doctype html><title>Orders</title>
 <button onclick="document.getElementById('folder').click()">Pick folder</button>
 <p id="greeting"></p><p id="sum"></p>`;
 
+const IDB_PAGE = `<!doctype html><title>IndexedDB</title><script>
+window.idb = (mode, act) => new Promise((resolve, reject) => {
+  const open = indexedDB.open('types', 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('items');
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const transaction = open.result.transaction('items', mode);
+    const requests = act(transaction.objectStore('items'));
+    transaction.oncomplete = () => { open.result.close(); resolve(requests?.map((request) => request.result)); };
+    transaction.onabort = () => reject(transaction.error);
+  };
+});
+</script>`;
+
+const POPUP = `<!doctype html><div id="host"></div><script>host.attachShadow({ mode: 'closed' }).innerHTML = '<button>Popup pay</button>'</script><p id="ready"></p>`;
+
+const PENDING = `<!doctype html><style>
+@font-face { font-family: Missing; src: url(/missing-font) }
+@font-face { font-family: Late; src: url(/late-font) }
+h1 { font-family: Missing, Late }
+</style><h1>Pending</h1><img src="/never">`;
+
+declare function idb(mode: IDBTransactionMode, act: (store: IDBObjectStore) => IDBRequest[] | void): Promise<unknown[] | undefined>;
+
 const PINNED = createRequire(import.meta.url)('../../browsers.json') as Readonly<Record<'firefox' | 'webkit', Readonly<Record<string, object>>>>;
 
 const REQUIRED = process.env['E2E_REQUIRE_E2E_BROWSERS'] ?? '';
@@ -37,6 +61,10 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
   let server: Server;
   let url = '';
   const gated: string[] = [];
+  let markHidden = (): void => undefined;
+  const hidden = new Promise<void>((resolve) => {
+    markHidden = resolve;
+  });
 
   beforeAll(async () => {
     if (!ready) return;
@@ -54,6 +82,25 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
       if (request.url === '/gate') return void response.end(String(request.headers['x-gate']));
       if (request.url?.startsWith('/leave')) return void response.writeHead(302, { location: request.url.slice('/leave?'.length) }).end();
       if (request.url === '/echo') return void response.end(request.headers.cookie ?? '');
+      if (request.url === '/idb') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(IDB_PAGE);
+      if (request.url === '/popup') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(POPUP);
+      if (request.url === '/pending') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PENDING);
+      if (request.url === '/never') return;
+      if (request.url === '/hiding') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><h1>Leaving</h1><script>addEventListener('pagehide', () => { navigator.sendBeacon('/hidden'); const end = Date.now() + 2000; while (Date.now() < end); });</script>`);
+      if (request.url === '/hidden') {
+        markHidden();
+        return void response.end();
+      }
+      if (request.url === '/moved') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><h1>Moved</h1>');
+      if (request.url === '/missing-font') {
+        const timer = setTimeout(() => response.writeHead(404).end(), 500);
+        return void request.on('close', () => clearTimeout(timer));
+      }
+      if (request.url === '/late-font') {
+        const timer = setTimeout(() => response.writeHead(200, { 'content-type': 'font/ttf' }).end(), 1_000);
+        return void request.on('close', () => clearTimeout(timer));
+      }
+      if (request.url === '/sw.js') return void response.writeHead(200, { 'content-type': 'text/javascript' }).end("addEventListener('activate', (event) => event.waitUntil(clients.claim()));");
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE);
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -108,14 +155,35 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     await screen.evaluate(`() => {
       document.body.innerHTML = '<select multiple><option>Open</option><optgroup hidden><option>Closed</option></optgroup></select>';
       const host = document.body.appendChild(document.createElement('div'));
-      host.attachShadow({ mode: 'closed' }).innerHTML = '<button>Inside</button>';
+      const root = host.attachShadow({ mode: 'closed' });
+      root.innerHTML = '<button>Inside</button><div contenteditable role="textbox" aria-label="Notes">old</div>';
+      window.notes = root.lastChild;
       window.Map = 1;
     }`);
     expect(await screen.getByRole('button', { name: 'Inside' }).count()).toBe(1);
+    const notes = screen.getByRole('textbox', { name: 'Notes' });
+    const readNotes = () => screen.evaluate(() => (window as unknown as { notes: Node }).notes.textContent);
+    await notes.fill('new text');
+    expect(await readNotes()).toBe('new text');
+    await notes.clear();
+    expect(await readNotes()).toBe('');
     const options = screen.locator('option');
     expect(await options.count()).toBe(2);
     expect(await options.first().isVisible()).toBe(true);
     expect(await options.last().isHidden()).toBe(true);
+
+    await screen.evaluate(() => {
+      document.open();
+      document.write('<div id="host"></div><button onclick="window.open(\'/popup\')">Open popup</button>');
+      document.close();
+      document.getElementById('host')!.attachShadow({ mode: 'closed' }).innerHTML = '<button>Rewritten</button>';
+      return null;
+    });
+    expect(await screen.getByRole('button', { name: 'Rewritten' }).count()).toBe(1);
+
+    const popup = await client.waitForScreen(() => screen.getByRole('button', { name: 'Open popup' }).tap());
+    await expect.poll(() => popup.locator('#ready').count()).toBe(1);
+    expect(await popup.getByRole('button', { name: 'Popup pay' }).count()).toBe(1);
   }, 60_000);
 
   it.skipIf(!ready)('presses editing keys that change nothing and the same keys where they edit', async () => {
@@ -137,6 +205,57 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     expect(await press('ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'Backspace')).toEqual(['abc', 0, 0]);
     expect(await press('Delete', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'Delete')).toEqual(['bc', 2, 2]);
     expect(await press('Backspace', 'Shift+ArrowLeft')).toEqual(['b', 0, 1]);
+  }, 60_000);
+
+  it.skipIf(!ready)('types into the body of a designMode frame, not into the field that had focus before', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/');
+    await screen.evaluate(() => {
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frame.contentDocument!.designMode = 'on';
+      return null;
+    });
+    await screen.getByRole('textbox', { name: 'Name' }).fill('Ada');
+    const body = screen.frameLocator('iframe').locator('body');
+    const state = () => screen.evaluate(() => [document.querySelector<HTMLInputElement>('#name')!.value, document.querySelector('iframe')!.contentDocument!.body.textContent]);
+    await body.fill('Hello');
+    expect(await state()).toEqual(['Ada', 'Hello']);
+    await body.clear();
+    expect(await state()).toEqual(['Ada', '']);
+    await screen.getByRole('textbox', { name: 'Name' }).focus();
+    await body.pressSequentially('Hi');
+    expect(await state()).toEqual(['Ada', 'Hi']);
+  }, 60_000);
+
+  it.skipIf(!ready)('taps buttons inside a CSS-zoomed iframe and a frame nested in it, and refuses them where an overlay in the zoomed frame covers them', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/');
+    const press = (name: string) => `onclick="top.document.title = '${name}'"`;
+    const nested = `<body style="margin:0"><button style="position:absolute;left:20px;top:20px;width:80px;height:30px" ${press('Inner')}>Inner</button>`;
+    await screen.evaluate((html) => {
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frame.style.cssText = 'zoom:1.5;width:400px;height:300px;border:0';
+      frame.srcdoc = html;
+      return null;
+    }, `<body style="margin:0"><button style="position:absolute;left:5px;top:5px;width:80px;height:30px" ${press('Go')}>Go</button>`
+      + `<div class="cover" hidden style="position:absolute;left:35px;top:5px;width:20px;height:30px" ${press('covered')}></div>`
+      + `<iframe srcdoc="${nested.replaceAll('"', '&quot;')}" style="position:absolute;left:60px;top:120px;width:200px;height:100px;border:0"></iframe>`
+      + `<div class="cover" hidden style="position:absolute;left:100px;top:140px;width:40px;height:30px" ${press('covered')}></div>`);
+    const zoomed = screen.frameLocator('iframe');
+    const buttons = [['Go', zoomed.getByRole('button', { name: 'Go' })], ['Inner', zoomed.frameLocator('iframe').getByRole('button', { name: 'Inner' })]] as const;
+    for (const [name, button] of buttons) {
+      await button.tap();
+      expect(await screen.evaluate(() => document.title)).toBe(name);
+    }
+    await screen.evaluate(() => {
+      document.title = '';
+      for (const cover of document.querySelector('iframe')!.contentDocument!.querySelectorAll<HTMLElement>('.cover')) cover.hidden = false;
+      return null;
+    });
+    for (const [, button] of buttons) await expect(button.tap({ timeout: 2_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await screen.evaluate(() => document.title)).toBe('');
   }, 60_000);
 
   it.skipIf(!ready)('uploads a folder with relative paths, through the input and its chooser', async () => {
@@ -173,6 +292,27 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
         ))))).toEqual([['site/assets/logo.bin', [0, 128, 255]], ['site/index.html', [104, 111, 109, 101]]]);
         expect(await screen.title()).toBe('input site/assets/logo.bin site/index.html');
       }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it.skipIf(!ready)('uploads a symlinked file under the name of the link', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'e2e-link-'));
+    try {
+      await writeFile(path.join(root, 'data.json'), '{}');
+      await symlink('data.json', path.join(root, 'link.json'));
+      await using client = await launch(web({ browser, app: { url } }));
+      const { screen } = client;
+      await screen.navigate('/');
+      await screen.evaluate(() => {
+        document.body.insertAdjacentHTML('beforeend', '<label>Data <input id="data" type="file"></label>');
+        return null;
+      });
+      await screen.getByLabel('Data').setInputFiles(path.join(root, 'link.json'));
+      expect(await screen.evaluate(() => Promise.all(Array.from(document.querySelector<HTMLInputElement>('#data')!.files!, async (file) => (
+        [file.name, await file.text()]
+      ))))).toEqual([['link.json', '{}']]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -239,6 +379,28 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     }
   }, 60_000);
 
+  it.skipIf(!ready)('reads the tree of the document a navigation commits while the old one unloads', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/hiding');
+    await screen.evaluate('() => { window.location.href = "/moved"; }');
+    await hidden;
+    expect(JSON.stringify(await screen.tree())).toContain('Moved');
+  }, 60_000);
+
+  it.skipIf(!ready || process.platform === 'win32')('opens the page when TMPDIR is a relative path', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'e2e-relative-tmp-'));
+    vi.stubEnv('TMPDIR', path.relative(process.cwd(), directory));
+    try {
+      await using client = await launch(web({ browser, app: { url } }));
+      await client.screen.navigate('/');
+      expect(JSON.stringify(await client.screen.tree())).toContain('Orders');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it.skipIf(!ready)('says why an app did not open: nothing listens there, or its certificate is not trusted', async () => {
     const secure = createSecureServer(SELF_SIGNED);
     const closed = createServer();
@@ -256,6 +418,80 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     }
   }, 60_000);
 
+  it.skipIf(!ready)('takes a screenshot while an image never loads, once the fallback web font arrives', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/pending');
+    expect(await screen.evaluate(() => document.readyState)).toBe('interactive');
+    await screen.screenshot();
+    expect(await screen.evaluate(() => [...document.fonts].map((face) => face.status))).not.toContain('loading');
+  }, 60_000);
+
+  it.skipIf(!ready)('saves the storage of an origin with no open tab while a service worker controls the page', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    const other = url.replace('127.0.0.1', 'localhost');
+    await screen.navigate(`${other}/`);
+    await screen.evaluate(() => { localStorage.setItem('other', 'kept'); return null; });
+    await screen.navigate('/');
+    expect(await screen.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) await new Promise((resolve) => { navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }); });
+      return navigator.serviceWorker.controller !== null;
+    })).toBe(true);
+    expect(await (await client.storage.get()).text()).toContain(other);
+  }, 60_000);
+
+  it.skipIf(!ready)('keeps IndexedDB dates, maps, sets, regexps, errors, buffers, blobs, and binary keys through a storage round trip', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/idb');
+    await screen.evaluate(async () => {
+      const buffer = new Uint8Array([1, 2, 3, 4]).buffer;
+      const named = { constructor: 'c', toString: 't', valueOf: 1, hasOwnProperty: 'h' };
+      const value = {
+        when: new Date(1), map: new Map([[new Date(2), 'two']]), set: new Set(['a']), re: /a/gi, error: new RangeError('bad'),
+        buffer, view: new Uint8Array(buffer, 1, 2), blob: new Blob(['hi'], { type: 'text/plain' }), file: new File(['f'], 'f.txt'),
+        named, picked: new Set([named]),
+      };
+      await idb('readwrite', (store) => { store.put(value, new Date(5)); store.put([named, { named }], 'pair'); store.put('binary', new Uint8Array([9]).buffer); });
+      return null;
+    });
+    const saved = await client.storage.get();
+    await client.storage.clear();
+    await client.storage.set(saved);
+    await screen.navigate('/idb');
+    const fields = [['constructor', 'c'], ['toString', 't'], ['valueOf', 1], ['hasOwnProperty', 'h']];
+    expect(await screen.evaluate(async () => {
+      const [keys, values] = await idb('readonly', (store) => [store.getAllKeys(), store.getAll()]) as [IDBValidKey[], [unknown, [object, { named: object }], string]];
+      const { when, map, set, re, error, buffer, view, blob, file, named, picked } = values[0] as { when: Date; map: Map<Date, string>; set: Set<string>; re: RegExp; error: Error; buffer: ArrayBuffer; view: Uint8Array; blob: Blob; file: File; named: object; picked: Set<object> };
+      const [first, second] = values[1];
+      return {
+        keys: keys.map((key) => Object.prototype.toString.call(key)), when: when.getTime(),
+        map: [...map].map(([key, entry]) => [key.getTime(), entry]), set: [...set], re: String(re),
+        error: [error.name, error.message], view: [...view], shared: [view.buffer === buffer, picked.has(named), first === second.named],
+        blob: [blob.type, await blob.text()], file: [file.name, await file.text()], named: [Object.entries(named), Object.entries(first)], binary: values[2],
+      };
+    })).toEqual({
+      keys: ['[object Date]', '[object String]', '[object ArrayBuffer]'], when: 1, map: [[2, 'two']], set: ['a'], re: '/a/gi', error: ['RangeError', 'bad'],
+      view: [2, 3], shared: [true, true, true], blob: ['text/plain', 'hi'], file: ['f.txt', 'f'],
+      named: [fields, fields], binary: 'binary',
+    });
+  }, 60_000);
+
+  it.skipIf(!ready)('fails the storage save on an IndexedDB value it cannot restore, such as a CryptoKey', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/idb');
+    await screen.evaluate(async () => {
+      const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      await idb('readwrite', (store) => { store.put(key, 'key'); });
+      return null;
+    });
+    await expect(client.storage.get()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('CryptoKey') });
+  }, 60_000);
+
   it.skipIf(!ready)('tells the page and the server the same user agent, the one its users know', async () => {
     const agents = async (options: { readonly userAgent?: string }) => {
       await using client = await launch(web({ browser, app: { url }, ...options }));
@@ -265,5 +501,100 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     const own = expect.stringMatching(browser === 'webkit' ? /Version\/[\d.]+ Safari\/[\d.]+$/ : /Gecko\/\d+ Firefox\/[\d.]+$/);
     expect(await agents({})).toEqual([own, own, false]);
     expect(await agents({ userAgent: 'Mozilla/5.0 e2e' })).toEqual(['Mozilla/5.0 e2e', 'Mozilla/5.0 e2e', false]);
+  }, 60_000);
+});
+
+describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that navigates itself during a navigation', (browser) => {
+  const ready = browser === 'chromium' || INSTALLED[browser];
+  const followsChromiumRules = browser === 'chromium';
+  let server: Server;
+  let url = '';
+  let own = '';
+  let gate: ServerResponse | undefined;
+  let asked: ServerResponse | undefined;
+  let answersAsked = false;
+
+  beforeAll(async () => {
+    if (!ready) return;
+    server = createServer((request, response) => {
+      if (request.url === '/gate') {
+        gate = response;
+        return;
+      }
+      if (request.url === '/tried') {
+        if (answersAsked) asked?.end('<h1>Asked</h1>');
+        return void response.end();
+      }
+      response.setHeader('content-type', 'text/html; charset=utf-8');
+      if (request.headers.referer !== undefined) return void response.end('<h1>Own</h1>');
+      if (gate !== undefined) {
+        asked = response;
+        return void gate.end();
+      }
+      response.end(`<button>Go</button><script>
+        fetch('/gate').catch(() => {}).then(() => {
+          location.href = ${JSON.stringify(own)};
+          return navigator.locks.request('navigation reached the browser', () => {});
+        }).then(() => fetch('/tried')).catch(() => {});
+      </script>`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  });
+
+  afterAll(async () => {
+    if (!ready) return;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const open = async (target: string, options: { readonly answersAsked: boolean }) => {
+    own = target;
+    answersAsked = options.answersAsked;
+    gate = undefined;
+    asked = undefined;
+    const client = await launch(web({ browser, app: { url } }));
+    await client.screen.navigate('/page');
+    await expect.poll(() => gate !== undefined).toBe(true);
+    return client;
+  };
+  const shown = ({ screen }: Awaited<ReturnType<typeof open>>) => screen.evaluate(() => `${location.pathname} ${document.body.textContent}`);
+
+  it.skipIf(!followsChromiumRules)('finishes reload() when the clicked page loads the same URL itself', async () => {
+    await using client = await open('/page', { answersAsked: false });
+    await client.screen.getByRole('button', { name: 'Go' }).click();
+    await client.screen.reload();
+    expect(await shown(client)).toBe('/page Own');
+  }, 60_000);
+
+  it.skipIf(!ready || browser === 'webkit').each([
+    ['/asked', (): string => `navigation failed: net::ERR_ABORTED at ${url}/asked: the page replaced it with its own navigation to ${url}/own`],
+    ['/asked?code=private', (): string => 'navigation to /asked failed: net::ERR_ABORTED: the page replaced it with its own navigation'],
+  ] as const)('says the clicked page replaced navigate(%j)', async (target, message) => {
+    await using client = await open('/own?token=secret', { answersAsked: false });
+    await client.screen.getByRole('button', { name: 'Go' }).click();
+    const failure = await client.screen.navigate(target).then(() => undefined, (cause: unknown) => cause);
+    expect(failure).toMatchObject({
+      code: 'ACTION_FAILED',
+      message: message(),
+    });
+  }, 60_000);
+
+  it.skipIf(!ready || browser !== 'firefox')('says where the clicked page went when it replaces reload()', async () => {
+    await using client = await open('/own?token=secret', { answersAsked: false });
+    await client.screen.getByRole('button', { name: 'Go' }).click();
+    await expect(client.screen.reload()).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: `navigation failed: net::ERR_ABORTED at ${url}/page: the page replaced it with its own navigation to ${url}/own`,
+    });
+  }, 60_000);
+
+  it.skipIf(!followsChromiumRules).each([
+    ['navigate()', '/asked'],
+    ['reload()', '/page'],
+  ] as const)('finishes %s when a page nobody clicked navigates elsewhere', async (_name, target) => {
+    await using client = await open('/own', { answersAsked: true });
+    await (target === '/page' ? client.screen.reload() : client.screen.navigate(target));
+    expect(await shown(client)).toBe(`${target} Asked`);
   }, 60_000);
 });
