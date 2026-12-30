@@ -415,7 +415,7 @@ async function setFocusedPassword(budget: CallBudget, page: CdpPage, value: stri
   const objectGroup = newObjectGroup();
   const focused = await requireEditableFocus(page, objectGroup, true);
   try {
-    if (!(await sendOp(budget, { page, frameId: focused.frameId, objectId: focused.objectId }, 'setPassword', value))) throw notActionable('the app replaced the password field with a field that is not one as it took focus, so the secret was not typed');
+    if (!(await sendOp(budget, { page, frameId: focused.frameId, objectId: focused.objectId }, 'setPassword', value))) throw notActionable('the app replaced the password field as it took focus, and the field that then had focus was not a password field, so the secret was not typed');
   } finally {
     page.releaseGroup(focused.frameId, objectGroup);
   }
