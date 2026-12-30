@@ -95,33 +95,38 @@ interface Resolved {
 
 type OverlayMode = 'handleOverlays' | 'capture';
 
-class OverlayLookup extends ReadWindow {
-  constructor(deadline: Deadline, cap: Deadline, readonly mode: OverlayMode | 'trigger') {
-    super(deadline, cap);
-  }
-
+class TriggerReads extends ReadWindow {
   override timeoutMs(): number {
-    if (this.mode === 'capture' || !this.deadline.expired()) return super.timeoutMs();
-    return this.confirming(this.mode === 'trigger' ? POLL_INTERVAL_MS : 0).timeoutMs();
+    return this.deadline.expired() ? this.confirming(POLL_INTERVAL_MS).timeoutMs() : super.timeoutMs();
   }
 }
 
-class OverlayReads extends OverlayLookup {
-  readonly triggers: ReadWindow;
+class OverlayReads extends ReadWindow {
+  private lookup?: TriggerReads;
 
-  constructor(deadline: Deadline, cap: Deadline, private readonly handlers: ScreenHandlers, mode: OverlayMode) {
-    super(deadline, cap, mode);
-    this.triggers = new OverlayLookup(deadline, cap, 'trigger');
+  constructor(deadline: Deadline, private readonly budget: Deadline, private readonly handlers: ScreenHandlers, readonly mode: OverlayMode) {
+    super(deadline, budget);
+  }
+
+  check(signal: AbortSignal): Promise<boolean> | undefined {
+    if (this.mode === 'handleOverlays' && this.handlers.empty) return undefined;
+    this.lookup ??= new TriggerReads(this.deadline, this.budget);
+    return this.handlers.check(this.lookup, signal);
+  }
+
+  override timeoutMs(): number {
+    if (this.mode === 'capture' || !this.lookup || !this.deadline.expired()) return super.timeoutMs();
+    return this.confirming(0).timeoutMs();
   }
 
   override cutOff(cause: unknown): boolean {
     if (this.handlers.failed(cause)) return false;
-    return super.cutOff(cause) || (this.deadline.expired() && this.triggers.cutOff(cause));
+    return super.cutOff(cause) || (this.deadline.expired() && this.lookup?.cutOff(cause) === true);
   }
 }
 
 export class LocatorEngine {
-  private overlays?: ScreenHandlers;
+  private readonly overlays = new ScreenHandlers();
 
   private constructor(
     private readonly shared: SharedOptions,
@@ -150,7 +155,6 @@ export class LocatorEngine {
   }
 
   addHandler(expression: LocatorExpression, run: () => void | Promise<void>): () => void {
-    this.overlays ??= new ScreenHandlers();
     return this.overlays.add({
       label: describeExpression(expression),
       visible: async (reads, signal) => isNodeVisible((await this.readOne(expression, reads, 'empty', signal)).node),
@@ -214,17 +218,15 @@ export class LocatorEngine {
 
   reads(deadline: Deadline, mode?: OverlayMode): ReadWindow {
     const cap = this.options.budget.deadline;
-    return mode && this.overlays && !this.overlays.empty
-      ? new OverlayReads(deadline, cap, this.overlays, mode)
-      : new ReadWindow(deadline, cap);
+    return mode ? new OverlayReads(deadline, cap, this.overlays, mode) : new ReadWindow(deadline, cap);
   }
 
   isHandlerFailure(cause: unknown): boolean {
-    return this.overlays?.failed(cause) === true;
+    return this.overlays.failed(cause);
   }
 
   checkOverlays(reads: ReadWindow, signal: AbortSignal = this.signal): Promise<boolean> | undefined {
-    return this.overlays?.check(reads instanceof OverlayReads ? reads.triggers : reads, signal);
+    return reads instanceof OverlayReads ? reads.check(signal) : this.overlays.check(reads, signal);
   }
 
   deadline(timeoutMs?: number): StepDeadline {
@@ -300,7 +302,10 @@ export class LocatorEngine {
     for (;;) {
       let resolving = false;
       try {
-        if (reads instanceof OverlayReads && reads.mode === 'handleOverlays') await this.checkOverlays(reads, signal);
+        if (reads instanceof OverlayReads && reads.mode === 'handleOverlays') {
+          const check = reads.check(signal);
+          if (check) await check;
+        }
         resolving = true;
         return await reads.read((timeoutMs) => {
           const operation = { ...this.readOperation(timeoutMs), signal };

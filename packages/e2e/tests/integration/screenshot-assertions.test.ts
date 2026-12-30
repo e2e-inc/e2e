@@ -1279,13 +1279,18 @@ test('checkout', async ({ screen }) => {
     }
   }, 30_000);
 
-  async function compareWithHandler(fake: FakeEngineHandle, baseline: Uint8Array, assertion: string) {
+  function compareWithHandler(fake: FakeEngineHandle, baseline: Uint8Array, assertion: string) {
+    return compareStored(fake, baseline, `
+      screen.addHandler(screen.getByRole('button', 'Accept'), button => button.tap());
+      ${assertion}`);
+  }
+
+  async function compareStored(fake: FakeEngineHandle, baseline: Uint8Array, steps: string) {
     const project = createProject({ 'tests/home.e2e.ts': `import { test, expect } from 'e2e';
 
 test('home', async ({ screen }) => {
   await screen.navigate('/');
-  screen.addHandler(screen.getByRole('button', 'Accept'), button => button.tap());
-  ${assertion}
+  ${steps}
 });
 ` });
     try {
@@ -1442,7 +1447,7 @@ test('checkout', async ({ screen }) => {
     expect(attempt.error?.message).toContain(position === 'returns' ? '--update-snapshots' : 'the mask getByTestId("clock") moved');
   }, 30_000);
 
-  it('discards pixels when a parallel tap dismisses the overlay before the last check', async () => {
+  it.each(['before', 'during'])('discards pixels when a parallel tap uses a handler registered %s capture', async (when) => {
     const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
     const submitted = gate();
     let showing = false;
@@ -1466,13 +1471,44 @@ test('checkout', async ({ screen }) => {
         return { pixels: screenPng(WHITE, showing ? RED : BLUE) };
       },
     });
-    const attempt = await compareWithHandler(fake, screenPng(WHITE, BLUE).data, `
+    const attempt = await compareStored(fake, screenPng(WHITE, BLUE).data, `
+      const accept = screen.getByRole('button', 'Accept');
+      async function submit() {
+        ${when === 'during' ? 'await accept.waitFor();' : ''}
+        screen.addHandler(accept, button => button.tap());
+        await screen.getByRole('button', 'Submit').tap();
+      }
       await Promise.all([
+        submit(),
         expect(screen).not.toHaveScreenshot('home', { mask: [screen.getByTestId('tooltip')], timeout: 1_000 }),
-        screen.getByRole('button', 'Submit').tap(),
       ]);`);
     expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('screen still matches') });
     expect(dismissed).toBe(true);
+  }, 30_000);
+
+  it('preserves a timed-out handler tap registered after the first screenshot sample', async () => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    let captured = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression) => resolveExpression(expression, captured ? [accept] : []),
+      pixels: () => {
+        if (!captured) vi.setSystemTime(Date.now() + 2_000);
+        captured = true;
+        return { pixels: screenPng(WHITE, BLUE) };
+      },
+      perform: (_ref, _action, call) => {
+        vi.setSystemTime(Date.now() + call.timeoutMs);
+        throw engineFailure('OPERATION_TIMEOUT', 'Accept tap timed out');
+      },
+    });
+    const attempt = await compareStored(fake, screenPng(WHITE, BLUE).data, `
+      const accept = screen.getByRole('button', 'Accept');
+      await Promise.all([
+        expect(screen).not.toHaveScreenshot('home', { timeout: 3_000 }),
+        accept.waitFor().then(() => screen.addHandler(accept, button => button.tap({ timeout: 100 }))),
+      ]);`);
+    expect(attempt.error).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('Accept') });
   }, 30_000);
 
   it(

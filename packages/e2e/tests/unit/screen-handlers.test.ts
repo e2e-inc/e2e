@@ -169,6 +169,25 @@ describe('screen.addHandler', () => {
     expect(await order.isVisible()).toBe(operation === 'waitFor' || operation === 'expect');
   });
 
+  it('uses a handler registered while waiting for the target', async () => {
+    const missed = gate();
+    let nodes = [consent];
+    const { screen } = await screenOver({
+      locate: (expression) => {
+        const matches = resolveExpression(expression, nodes);
+        if (matches.length === 0) missed.open();
+        return matches;
+      },
+      observe: () => snapshot(nodes),
+      perform: (ref) => { if (ref.id === consent.ref.id) nodes = [submit]; },
+      timeoutMs: 1_000,
+    });
+    const waiting = screen.getByRole('button', 'Submit').waitFor();
+    await Promise.race([missed.promise, waiting]);
+    screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
+    await expect(waiting).resolves.toBeUndefined();
+  });
+
   it('keeps waiting for a closing overlay without dismissing it twice when the first caller times out', async () => {
     let visible = true;
     const nodes = () => [submit, { ...consent, states: { hidden: !visible } }];
