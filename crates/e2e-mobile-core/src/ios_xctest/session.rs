@@ -49,6 +49,9 @@ const MOST_SELECTIONS: usize = 3;
 const LAUNCH: Duration = Duration::from_secs(20);
 /// How long an app may take to answer accessibility.
 const ACCESSIBLE: Duration = Duration::from_secs(15);
+/// What a read of an app that does not answer accessibility yet fails with: an error of accessibility, or the runner's own
+/// words for a read that gave no tree and no error.
+const NOT_ACCESSIBLE: [&str; 2] = ["kAXError", "snapshot came back empty"];
 /// How long WebKit takes to place a page on the screen after it was first asked about.
 const WEB_PAGE: Duration = Duration::from_millis(150);
 /// When to look for an alert over an app that started and is not in front.
@@ -162,8 +165,10 @@ impl Session {
             let read = self.read::<Capture>(request.clone(), call);
             match read.and_then(|capture| self.around_popover(capture, &request, call)) {
                 Ok(capture) => return Ok(capture.into_snapshot(started.elapsed().as_secs_f64() * 1000.0)),
-                // An app that just started, or is busy, does not answer accessibility yet.
-                Err(failure) if failure.message.contains("kAXError") && started.elapsed() < ACCESSIBLE => call.wait(BOUNDS_GAP)?,
+                // An app that just started, or is busy, does not answer accessibility yet: with an error, or with no tree at all.
+                Err(failure) if NOT_ACCESSIBLE.iter().any(|said| failure.message.contains(said)) && started.elapsed() < ACCESSIBLE => {
+                    call.wait(BOUNDS_GAP)?;
+                }
                 Err(failure) => return Err(failure),
             }
         }
