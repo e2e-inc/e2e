@@ -74,6 +74,8 @@ interface Step extends WaitTarget {
   readonly budget: Budget;
 }
 
+type Replacement = { readonly control: Step; readonly checked?: boolean };
+
 type CheckedWatch = { readonly reported: () => boolean | undefined; readonly stop: () => void };
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
@@ -322,7 +324,7 @@ async function matchesBefore({ context: { located } }: Step): Promise<ReadonlySe
   }
 }
 
-async function replacementOf(step: Step, current: Step, earlier: ReadonlySet<string> | undefined): Promise<Step | undefined> {
+async function replacementOf(step: Step, current: Step, earlier: ReadonlySet<string> | undefined): Promise<Replacement | undefined> {
   const { located, windows, screen } = step.context;
   if (located === undefined) return undefined;
   let matches: readonly NodeRef[];
@@ -336,10 +338,11 @@ async function replacementOf(step: Step, current: Step, earlier: ReadonlySet<str
   if (match === undefined || (earlier?.has(match.id) === true && match.id !== located.ref.id)) return undefined;
   try {
     const found = await step.devtools.backendNodeOf(step.window.page, windows.bind(match, screen).node);
-    const replacement = { ...step, backendNodeId: await step.devtools.followLabel(step.window.page, found) };
-    return (await readChecked(replacement)) === null ? undefined : replacement;
+    const control = { ...step, backendNodeId: await step.devtools.followLabel(step.window.page, found) };
+    const checked = await readChecked(control);
+    return checked === null ? undefined : { control, checked };
   } catch (cause) {
-    if (isGone(cause) && !tornDown(cause)) return current;
+    if (isGone(cause) && !tornDown(cause)) return { control: current };
     throw cause;
   }
 }
@@ -407,7 +410,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
           }
           if (!read && left === null) {
             if (watch?.reported() === want) return true;
-            let replacement: Step | undefined;
+            let replacement: Replacement | undefined;
             try {
               replacement = await replacementOf(step, current, earlier);
             } catch (later) {
@@ -416,8 +419,8 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
               throw later;
             }
             if (replacement === undefined) return true;
-            current = replacement;
-            return false;
+            current = replacement.control;
+            return replacement.checked === want;
           }
           if (!read) {
             if (left === want) return true;
