@@ -128,13 +128,15 @@ impl Popover {
     }
 }
 
-/// Which rows of a screen a panel in front of it leaves in view: those it does not reach, and the ones they are in.
-fn in_view(rows: &[Row], panel: Rect) -> Vec<bool> {
+/// Which rows of a screen a panel in front of it leaves in view: those with a part on the screen that it does not reach,
+/// and the ones they are in. A row with nothing to see says nothing of the ones it is in.
+fn in_view(rows: &[Row], screen: Rect, panel: Rect) -> Vec<bool> {
     let mut kept = vec![false; rows.len()];
     let mut open: Vec<usize> = Vec::new();
     for (at, row) in rows.iter().enumerate() {
         while open.pop_if(|last| rows[*last].depth >= row.depth).is_some() {}
-        if !panel.overlaps(&row.rect) {
+        let seen = row.rect.clip(&screen);
+        if !seen.is_empty() && !panel.overlaps(&seen) {
             open.iter().chain([&at]).for_each(|at| kept[*at] = true);
         }
         open.push(at);
@@ -236,7 +238,7 @@ impl Capture {
         let top = rows[there.held].depth;
         let behind = rows[..there.held].iter().rposition(|row| row.depth <= top).filter(|behind| rows[*behind].depth == top);
         let Some(behind) = behind.filter(|_| self.nodes[here.held].depth == top) else { return self };
-        let mut kept = in_view(&rows[behind..there.held], there.panel).into_iter();
+        let mut kept = in_view(&rows[behind..there.held], rows[0].rect, there.panel).into_iter();
         let shown: Vec<Row> = rows.drain(behind..there.held).filter(|_| kept.next() == Some(true)).collect();
         self.behind_popover = here.held..here.held + shown.len();
         self.nodes.splice(here.held..here.held, shown);
@@ -657,6 +659,10 @@ mod tests {
             json!([3, 1, 0, 0, 0, 400, 800]),
             json!([4, 48, 0, 20, 100, 300, 20, "", "date: 2026-01-01"]),
             json!([4, 9, 0, 40, 320, 100, 40, "", "Under"]),
+            json!([4, 9, 0, 40, 380, 100, 40, "", "Under, with an empty image"]),
+            json!([5, 43, 0, 0, 0, 0, 0]),
+            json!([4, 46, 0, 40, 440, 300, 100, "", "Under, with a card past the screen"]),
+            json!([5, 9, 0, 430, 450, 100, 80, "", "Card past the screen"]),
             json!([3, 9, 0, 20, 700, 300, 40, "", "Save"]),
         ];
         let popover = [
