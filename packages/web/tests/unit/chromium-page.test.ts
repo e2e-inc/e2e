@@ -4603,6 +4603,20 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('focuses a form that has a control named focus', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `{
+        document.body.innerHTML = '<form tabindex="0"><input name="focus"></form><input id="other">';
+        document.querySelector('#other').focus();
+      }`);
+      await performOnNode(own, registry, (await onlyNode(own, 'form')).ref, { kind: 'focus' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.activeElement.localName`)).toBe('form');
+    } finally {
+      await own.close();
+    }
+  });
+
   it('focuses the field that the focus() of a customized built-in element focuses', async () => {
     const own = await tab('/plain');
     try {

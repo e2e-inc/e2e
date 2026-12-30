@@ -145,10 +145,11 @@ export interface IsolatedReaderScripts {
  * place never runs, so it is not handed an element from a closed root. A
  * `focus()` the page defines on an element or its class is hidden the same way,
  * so `receiver` publishes a second function that asks `hook` whether there is
- * one, and `hook` looks for the property without reading it. `hook` also wraps
- * `attachInternals` to keep each element's `ElementInternals`, which no other
- * world can reach, and a third function asks it whether their `ariaChecked` is
- * `"true"`.
+ * one, and `hook` looks for the property without reading it. A form control
+ * named `focus`, which the form exposes under that name, is not one. `hook`
+ * also wraps `attachInternals` to keep each element's `ElementInternals`, which
+ * no other world can reach, and a third function asks it whether their
+ * `ariaChecked` is `"true"`.
  *
  * An event is the one thing that carries a node between worlds: `hook`
  * dispatches a `FocusEvent` whose `relatedTarget` is that node.
@@ -258,7 +259,7 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     hook: `((channel) => {
   const { visualViewport, FocusEvent, Element, ShadowRoot, HTMLElement, HTMLDialogElement, ElementInternals, EventTarget, Event, Reflect, Object, WeakMap } = globalThis;
   const { apply, getPrototypeOf } = Reflect;
-  const { getOwnPropertyDescriptor } = Object;
+  const { getOwnPropertyDescriptor, hasOwn } = Object;
   const { addEventListener, dispatchEvent } = EventTarget.prototype;
   const { preventDefault } = Event.prototype;
   const relatedTargetOf = getOwnPropertyDescriptor(FocusEvent.prototype, 'relatedTarget').get;
@@ -299,10 +300,10 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     if (target === null) return;
     try {
       for (let obj = target; obj !== null && obj !== htmlProto; obj = getPrototypeOf(obj)) {
-        if (getOwnPropertyDescriptor(obj, 'focus') !== undefined) {
-          apply(preventDefault, event, []);
-          return;
-        }
+        const focus = getOwnPropertyDescriptor(obj, 'focus');
+        if (focus === undefined) continue;
+        if (hasOwn(focus, 'get') || typeof focus.value === 'function') apply(preventDefault, event, []);
+        return;
       }
     } catch {}
   }]);
