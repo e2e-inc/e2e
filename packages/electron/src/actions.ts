@@ -336,7 +336,8 @@ async function replacementOf(step: Step, current: Step, earlier: ReadonlySet<str
   if (match === undefined || (earlier?.has(match.id) === true && match.id !== located.ref.id)) return undefined;
   try {
     const found = await step.devtools.backendNodeOf(step.window.page, windows.bind(match, screen).node);
-    return { ...step, backendNodeId: await step.devtools.followLabel(step.window.page, found) };
+    const replacement = { ...step, backendNodeId: await step.devtools.followLabel(step.window.page, found) };
+    return (await readChecked(replacement)) === null ? undefined : replacement;
   } catch (cause) {
     if (isGone(cause) && !tornDown(cause)) return current;
     throw cause;
@@ -422,6 +423,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
             if (left === want) return true;
             throw notActionable(`clicking the element did not ${kind} it: ${control.backendNodeId === step.backendNodeId ? 'it' : 'the control its label names'} left the page ${want ? 'unchecked' : 'checked'}`);
           }
+          if (current !== control) throw notActionable(`clicking the element did not ${kind} it before the control was replaced`);
           throw cause;
         }
         read = true;
