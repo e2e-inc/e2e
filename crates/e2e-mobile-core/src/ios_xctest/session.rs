@@ -177,7 +177,7 @@ impl Session {
     /// A popover hides the screen it opened on from VoiceOver, and the user still sees that screen around it. A second read
     /// has all of it.
     fn around_popover(&mut self, capture: Capture, request: &Value, call: &Call) -> Outcome<Capture> {
-        if !capture.has_popover() {
+        if !capture.has_popover_alone() {
             return Ok(capture);
         }
         let mut everything = request.clone();

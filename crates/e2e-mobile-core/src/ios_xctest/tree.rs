@@ -112,6 +112,8 @@ struct Popover {
     held: usize,
     /// What it covers of the screen.
     panel: Rect,
+    /// Its window lists nothing before it.
+    alone: bool,
 }
 
 impl Popover {
@@ -122,7 +124,7 @@ impl Popover {
         let held = rows[..around].iter().rposition(|row| row.depth == rows[window].depth + 1).filter(|held| *held > window)?;
         // The views that hold the panel fill the screen, as the button around it does.
         let panel = rows[held..around].iter().map(|row| row.rect).find(|rect| !rect.is_empty() && *rect != rows[held].rect)?;
-        Some(Self { held, panel })
+        Some(Self { held, panel, alone: held == window + 1 })
     }
 }
 
@@ -220,9 +222,10 @@ impl Capture {
         Some(value.as_ref().filter(|value| Some(*value) != placeholder.as_ref()).map_or(0, |value| value.chars().count()))
     }
 
-    /// Whether this read has a popover alone, which hides the screen it opened on from VoiceOver.
-    pub fn has_popover(&self) -> bool {
-        Popover::of(&self.nodes).is_some()
+    /// Whether this read has a popover alone, which hides the screen it opened on from VoiceOver. One that comes with that
+    /// screen hides nothing.
+    pub fn has_popover_alone(&self) -> bool {
+        Popover::of(&self.nodes).is_some_and(|popover| popover.alone)
     }
 
     /// Puts behind a popover what it leaves in view of the screen it opened on, out of a read of `everything`. That is what
@@ -664,13 +667,13 @@ mod tests {
             json!([3, 9, 0, 0, 0, 400, 800, "PopoverDismissRegion", "dismiss popup"]),
         ];
         let alone = capture(&[&popover]);
-        assert!(alone.has_popover() && !capture(&[&screen]).has_popover());
+        assert!(alone.has_popover_alone() && !capture(&[&screen]).has_popover_alone() && !capture(&[&screen, &popover]).has_popover_alone());
         let read = alone.with_screen_behind_popover(capture(&[&screen, &popover])).into_snapshot(1.0);
         let taps: Vec<_> = read.nodes.iter().skip(1).filter_map(|node| Some((node.label.as_deref()?, node.hittable))).collect();
         assert_eq!(taps, [("date: 2026-01-01", false), ("Save", false), ("15", true), ("dismiss popup", true)]);
         // A sheet has no button around it, and is all there is to read.
         let sheet = [json!([2, 1, 0, 0, 0, 400, 800]), json!([3, 1, 0, -400, -800, 1200, 2400, "PopoverDismissRegion"]), json!([3, 1, 0, 0, 400, 400, 400])];
-        assert!(!capture(&[&sheet]).has_popover());
+        assert!(!capture(&[&sheet]).has_popover_alone());
     }
 
     /// As an iPhone 16 with iOS 27.3 lists a SwiftUI menu and a plain button in the rows of a list.
