@@ -45,9 +45,11 @@ describe('SecretLedger', () => {
   it('redacts a file value without its trailing newline, as a single-line field holds it', () => {
     const ledger = new SecretLedger([
       ['apiKey', 'faketoken-Zq7Lm2Xv9Rb4Kd\n'],
+      ['member', ' p&ss12\n'],
       ['short', 'abc\n\n\n\n'],
     ]);
     expect(ledger.redact('textbox value="faketoken-Zq7Lm2Xv9Rb4Kd"')).toBe('textbox value="<secret:apiKey>"');
+    expect(ledger.redact('pw p&ss12 /login?pw=p%26ss12')).toBe('pw <secret:member> /login?pw=<secret:member>');
     expect(ledger.redact('abc')).toBe('abc');
   });
 
