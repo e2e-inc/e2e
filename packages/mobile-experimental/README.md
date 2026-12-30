@@ -246,6 +246,7 @@ covers them. These parts differ:
 - **Values, images, and toasts on Android:** a `SeekBar` or a Compose `Slider`
   has its position as its value (`30`), an image that takes taps has the role
   `button`, and the message of a toast is on the screen for as long as it shows.
+  A toast takes no touches, so a tap on its message is refused as covered.
 - **Replay cache:** recordings carry over. Re-record an Android step that taps
   something the keyboard now covers.
 - **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to

@@ -442,7 +442,8 @@ fn keyboard(tree: &Tree, geometry: &Geometry) -> KeyboardInfo {
     }
 }
 
-/// Whether a tap at each node's center reaches it, in the order of `nodes`.
+/// Whether a tap at each node's center reaches it, in the order of `nodes`. A window takes a touch only where it says it
+/// does, and a toast does nowhere: a tap on its text goes through to the app under it.
 fn hittable(tree: &Tree) -> Vec<bool> {
     let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
     let mut answers = Vec::new();
@@ -451,7 +452,7 @@ fn hittable(tree: &Tree) -> Vec<bool> {
         for (at, node) in window.nodes.iter().enumerate() {
             let center = center(&node.bounds);
             let is_shown = node.has(bits::VISIBLE) && node.has(bits::ENABLED) && contains(&node.bounds, center) && contains(&screen, center);
-            answers.push(is_shown && !front.covers(at));
+            answers.push(is_shown && contains(&window.touchable, center) && !front.covers(at));
         }
     }
     answers
