@@ -80,6 +80,10 @@ export function patternLabel(pattern: unknown): string {
   return describe(pattern);
 }
 
+export function patternStepLabel(pattern: unknown): string {
+  return typeof pattern === 'string' ? pattern : patternLabel(pattern);
+}
+
 export function routeMethodMatches(pattern: NormalizedRoutePattern, method: string): boolean {
   return pattern.method === undefined || pattern.method === method.toUpperCase();
 }

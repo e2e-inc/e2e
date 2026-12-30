@@ -10,7 +10,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { urlPattern } from '@e2e-dev/dom';
 import type { WebScreen } from './fixtures.ts';
-import { patternLabel } from './route-pattern.ts';
+import { patternLabel, patternStepLabel } from './route-pattern.ts';
 
 type Options = { timeout?: number } | undefined;
 
@@ -47,7 +47,7 @@ export function waitForUrlStep(
 ): WebScreen['waitForURL'] {
   const name = 'screen.waitForURL';
   return step<[url: string | RegExp, options?: Options], void>(
-    { name, label: (pattern) => patternLabel(pattern), verifies: true, timeout: (_url, options) => timeoutOption(options) ?? 'test' },
+    { name, label: (pattern) => patternStepLabel(pattern), errorLabel: (pattern) => patternLabel(pattern), verifies: true, timeout: (_url, options) => timeoutOption(options) ?? 'test' },
     async (call, url, options) => {
       rejectUnknownOptions(name, options, ['timeout']);
       const { matches, label } = urlPattern(toTextPattern(url), () => resolveUrl(''));

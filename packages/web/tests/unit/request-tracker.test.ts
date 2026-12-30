@@ -44,10 +44,10 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     hub.addSource(() => bound.push('first'));
     expect(bound).toEqual([]);
 
-    const tracker = createRequestTracker(hub, step, { matches: () => true, label: '"**/*"' }, { captureBodies: false });
+    const tracker = createRequestTracker(hub, step, { matches: () => true, label: '"**/*"', stepLabel: '**/*' }, { captureBodies: false });
     expect(bound).toEqual(['first']);
 
-    const secondTracker = createRequestTracker(hub, step, { matches: () => true, label: '"**/*"' }, { captureBodies: false });
+    const secondTracker = createRequestTracker(hub, step, { matches: () => true, label: '"**/*"', stepLabel: '**/*' }, { captureBodies: false });
     expect(bound).toEqual(['first']);
 
     hub.addSource(() => bound.push('replacement'));
@@ -59,7 +59,7 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     const removed = hub.addSource(() => bound.push('closed'));
     removed();
     expect(bound).toEqual(['first', 'replacement']);
-    createRequestTracker(hub, step, { matches: () => true, label: '"**/*"' }, { captureBodies: false });
+    createRequestTracker(hub, step, { matches: () => true, label: '"**/*"', stepLabel: '**/*' }, { captureBodies: false });
     expect(bound).toEqual(['first', 'replacement', 'after stop']);
   });
 
@@ -71,7 +71,7 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     const tracker = createRequestTracker(
       hub,
       step,
-      { matches: (req) => req.url.includes('/api/'), label: '"**/api/*"' },
+      { matches: (req) => req.url.includes('/api/'), label: '"**/api/*"', stepLabel: '**/api/*' },
       { captureBodies: false },
     );
 
@@ -114,7 +114,7 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     const tracker = createRequestTracker(
       hub,
       step,
-      { matches: () => true, label: '"**/*"' },
+      { matches: () => true, label: '"**/*"', stepLabel: '**/*' },
       { captureBodies: false },
     );
 
@@ -142,7 +142,7 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     const tracker = createRequestTracker(
       hub,
       step,
-      { matches: () => true, label: '"**/*"' },
+      { matches: () => true, label: '"**/*"', stepLabel: '**/*' },
       { captureBodies: false },
     );
 
@@ -170,6 +170,7 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     const compiled = compileTrackPattern('**/api/auth?token=signed-secret', () => 'http://localhost/');
     expect(compiled.label).toBe('"**/api/auth?…"');
     expect(compiled.label).not.toContain('signed-secret');
+    expect(compiled.stepLabel).toBe('**/api/auth?…');
     expect(compiled.matches({ url: 'http://localhost/api/auth?token=signed-secret', method: 'GET', headers: {} })).toBe(true);
     expect(compiled.matches({ url: 'http://localhost/api/auth?token=other', method: 'GET', headers: {} })).toBe(false);
 
@@ -198,7 +199,7 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     const tracker = createRequestTracker(
       hub,
       step,
-      { matches: () => true, label: '"**/*"' },
+      { matches: () => true, label: '"**/*"', stepLabel: '**/*' },
       { captureBodies: false },
     );
 
@@ -240,7 +241,7 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     const tracker = createRequestTracker(
       hub,
       step,
-      { matches: () => true, label: '"**/*"' },
+      { matches: () => true, label: '"**/*"', stepLabel: '**/*' },
       { captureBodies: false },
     );
 
@@ -285,7 +286,7 @@ describe('RequestTrackerHub & createRequestTracker', () => {
 
   it('shares a lazy body read but keeps its bytes only within the per-body limit', async () => {
     const hub = new RequestTrackerHub(new BackgroundHandlers());
-    const tracker = createRequestTracker(hub, testStep(), { matches: () => true, label: '"**/*"' }, { captureBodies: false });
+    const tracker = createRequestTracker(hub, testStep(), { matches: () => true, label: '"**/*"', stepLabel: '**/*' }, { captureBodies: false });
     const reads = { small: 0, large: 0 };
     const text = { 'content-type': 'text/plain' };
     settled(hub, 'http://localhost/api/small', { headers: text, read: async () => { reads.small += 1; return Buffer.from('small'); } });
@@ -308,7 +309,7 @@ describe('RequestTrackerHub & createRequestTracker', () => {
 
   it('reads the body of a response that declares Content-Length: 0', async () => {
     const hub = new RequestTrackerHub(new BackgroundHandlers());
-    const tracker = createRequestTracker(hub, testStep(), { matches: () => true, label: '"**/*"' }, { captureBodies: true });
+    const tracker = createRequestTracker(hub, testStep(), { matches: () => true, label: '"**/*"', stepLabel: '**/*' }, { captureBodies: true });
     settled(hub, 'http://localhost/api/replaced', { headers: { 'content-length': '0' }, read: async () => Buffer.from('from the worker') });
 
     await expect(tracker.requests()[0]!.response!.text()).resolves.toBe('from the worker');
@@ -327,7 +328,7 @@ describe('RequestTrackerHub & createRequestTracker', () => {
       return run(stepCall, ...args);
     });
     let calls = 0;
-    const throwing = { matches: () => { calls += 1; throw new Error('filter boom'); }, label: 'predicate' };
+    const throwing = { matches: () => { calls += 1; throw new Error('filter boom'); }, label: 'predicate', stepLabel: 'predicate' };
 
     const stopped = createRequestTracker(hub, step, throwing, { captureBodies: false });
     sent(hub, 'http://localhost/api/first');
