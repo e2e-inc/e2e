@@ -1,6 +1,6 @@
 ---
 title: Introduction
-description: "e2e is an open source end-to-end testing framework for web, iOS, and Android. Agent steps adapt when the UI changes. Exact locators stay deterministic. e2e runs beside an existing Playwright suite."
+description: "e2e is an open source end-to-end testing framework for web, iOS, and Android. Mix exact locators with agent steps that adapt when the UI changes, on its own or beside an existing Playwright suite."
 ---
 
 import { VideoCard } from './snippets/video-card.jsx';
@@ -42,8 +42,9 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
 
 ## When to use e2e
 
-- **Flows that change often.** Write a checkout or a wizard as a goal. Check
-  the result with an exact assertion.
+Start with a flow whose UI changes often, such as a checkout or a wizard. e2e
+also fits:
+
 - **Beside an existing Playwright suite.** e2e and Playwright run in one
   project. Move the tests you keep fixing. Leave stable tests where they are.
   To keep Playwright Test as your only runner, call the agent from a spec with
@@ -54,7 +55,8 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
 
 e2e does not fix failures that start outside the UI, such as bad test data,
 expired logins, API changes, or a slow backend. Stay with Playwright if you
-need component tests, a trace viewer, or tests in Python, Java, or .NET.
+need component tests, an interactive trace viewer, or tests in Python, Java,
+or .NET.
 
 ## How it works
 

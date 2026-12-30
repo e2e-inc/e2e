@@ -21,7 +21,6 @@
     "android",
     "playwright",
     "self-healing",
-    "self-healing-tests",
     "test-maintenance",
     "qa"
   ],
