@@ -783,12 +783,14 @@ describe('a touchscreen', () => {
   it('refuses a drag whose source an overlay covers while the source comes to rest after its target was waited on', async () => {
     const box = { x: 10, y: 10, width: 100, height: 40 };
     const { window, sent } = windowOf({ box: () => box });
-    let rests = 0;
+    let targetWaited = false;
+    let restedAfterTarget = false;
     const callOn = (_page: unknown, backendNodeId: number, name: string) => {
-      if (name === 'stableBox' && backendNodeId === 7) rests += 1;
+      if (name === 'stableBox' && backendNodeId === 8) targetWaited = true;
+      if (name === 'stableBox' && backendNodeId === 7 && targetWaited) restedAfterTarget = true;
       if (name === 'checkEnabled') return Promise.resolve({ ok: true });
       if (name === 'stableBox') return Promise.resolve({ box, moving: false });
-      const hit = backendNodeId === 7 && rests > 1 ? { ok: false, reason: 'it is covered by an overlay' } : { ok: true };
+      const hit = backendNodeId === 7 && restedAfterTarget ? { ok: false, reason: 'it is covered by an overlay' } : { ok: true };
       if (name === 'probeActionable') return Promise.resolve(probed(hit, box));
       if (name === 'hitTest') return Promise.resolve(hit);
       return Promise.resolve(null);
