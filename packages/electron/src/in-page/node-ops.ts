@@ -1,9 +1,7 @@
 import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
 
 export interface OwnNodeOps {
-  hitTest(x: number, y: number): Readiness;
-  checkStable(): Promise<Readiness>;
-  scrollIntoView(): void;
+  coveringLabelPoint(): { readonly x: number; readonly y: number } | null;
   checkEditable(): Readiness;
   setValue(value: string): Readiness | null;
   selectContents(): 'selected' | 'empty' | 'moved';
@@ -19,23 +17,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
   const live = (): Element => {
     if (owner === null || !Reflect.get(Node.prototype, 'isConnected', owner)) throw new Error('Node is detached: it is no longer in the document');
     return owner;
-  };
-  const drawnBox = (element: Element): DOMRect => {
-    if (getComputedStyle(element).display !== 'contents') return Element.prototype.getBoundingClientRect.call(element);
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    return range.getBoundingClientRect();
-  };
-  const drawingLabel = (element: Element): HTMLLabelElement | null => {
-    if (!(element instanceof HTMLInputElement) || (element.type !== 'checkbox' && element.type !== 'radio')) return null;
-    const own = element.getBoundingClientRect();
-    if (own.width > 0 && own.height > 0) return null;
-    for (const label of element.labels ?? []) {
-      if (!label.checkVisibility({ visibilityProperty: true })) continue;
-      const box = label.getBoundingClientRect();
-      if (box.width > 0 && box.height > 0) return label;
-    }
-    return null;
   };
   const isContentEditable = (element: Element): boolean => element instanceof HTMLElement && Reflect.get(HTMLElement.prototype, 'isContentEditable', element);
   const editingHost = (target: Element): Element => {
@@ -85,46 +66,21 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
   };
 
   const ops: OwnNodeOps = {
-    hitTest(x, y) {
+    coveringLabelPoint() {
       const element = live();
+      const view = document.scrollingElement;
+      const rect = Element.prototype.getBoundingClientRect.call(element);
+      const left = Math.max(0, rect.left);
+      const top = Math.max(0, rect.top);
+      const right = Math.min(view?.clientWidth ?? innerWidth, rect.right);
+      const bottom = Math.min(view?.clientHeight ?? innerHeight, rect.bottom);
+      if (right <= left || bottom <= top) return null;
+      const point = { x: left + (right - left) / 2, y: top + (bottom - top) / 2 };
       const root = Node.prototype.getRootNode.call(element);
-      const hit = (root instanceof ShadowRoot ? root : document).elementFromPoint(x, y);
-      if (hit === null) return { ok: false, reason: 'its centre is outside the window' };
-      let at: Node | null = hit;
-      while (at !== null) {
-        if (at === element) return { ok: true };
-        const slot: HTMLSlotElement | null = at instanceof Element ? Reflect.get(Element.prototype, 'assignedSlot', at) : null;
-        at = slot ?? Reflect.get(Node.prototype, 'parentNode', at) ?? (at instanceof ShadowRoot ? at.host : null);
-      }
-      const label = Element.prototype.closest.call(hit, 'label');
-      if (label instanceof HTMLLabelElement && label.control === element && !label.contains(Element.prototype.closest.call(hit, INTERACTIVE))) return { ok: true };
-      const tag = Reflect.get(Element.prototype, 'tagName', hit).toLowerCase();
-      const id = Reflect.get(Element.prototype, 'id', hit);
-      return { ok: false, reason: `another element (${tag}${id === '' ? '' : `#${id}`}) would receive the click` };
-    },
-    async checkStable() {
-      const target = live();
-      const element = drawingLabel(target) ?? target;
-      const box = (): string => {
-        const { x, y, width, height } = drawnBox(element);
-        return `${x} ${y} ${width} ${height}`;
-      };
-      const frame = (): Promise<string> =>
-        new Promise((resolve) => (document.visibilityState === 'hidden' ? setTimeout(() => resolve(box()), 16) : requestAnimationFrame(() => resolve(box()))));
-      const starting = (): boolean => {
-        if (document.visibilityState === 'hidden') return false;
-        const { timeline } = Reflect.get(Element.prototype, 'ownerDocument', element);
-        for (let at: Element | null = element; at !== null; at = parentOf(at)) {
-          if (Element.prototype.getAnimations.call(at).some((animation) => animation.pending && animation.timeline === timeline)) return true;
-        }
-        return false;
-      };
-      const before = await frame();
-      if ((await frame()) !== before) return { ok: false, reason: 'it is not stable (it is still moving)' };
-      return starting() ? { ok: false, reason: 'it is not stable (an animation on it has yet to start)' } : { ok: true };
-    },
-    scrollIntoView() {
-      Element.prototype.scrollIntoView.call(live(), { block: 'center', inline: 'center', behavior: 'instant' });
+      const hit = (root instanceof ShadowRoot ? root : document).elementFromPoint(point.x, point.y);
+      const label = hit === null ? null : Element.prototype.closest.call(hit, 'label');
+      if (hit === null || !(label instanceof HTMLLabelElement) || label.control !== element || label.contains(Element.prototype.closest.call(hit, INTERACTIVE))) return null;
+      return point;
     },
     checkEditable() {
       const element = live();

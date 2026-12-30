@@ -1,5 +1,5 @@
 import { pollCondition, withTimeout, type Deadline, type EngineCall, type ViewportPoint } from '@e2e-dev/core/engine';
-import type { Readiness } from '@e2e-dev/dom';
+import { RETRY_ALIGNS, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
 import type { DevTools } from './devtools.ts';
 import { nodeGone, notActionable } from './errors.ts';
 import type { NodeOps } from './in-page/node-ops.ts';
@@ -24,6 +24,8 @@ type ReadinessCheck = { [K in keyof NodeOps]: ReturnType<NodeOps[K]> extends Rea
 
 const INERT_REASONS = new Set(['activeModalDialog', 'inertElement']);
 
+const COVERED_ALIGNS: readonly (ScrollAlign | undefined)[] = [undefined, ...RETRY_ALIGNS];
+
 async function blocked(target: WaitTarget): Promise<boolean> {
   const { nodes } = await target.window.page.session.send('Accessibility.getPartialAXTree', { backendNodeId: target.backendNodeId, fetchRelatives: false });
   return nodes[0]?.ignoredReasons?.some((reason) => INERT_REASONS.has(reason.name)) === true;
@@ -32,7 +34,8 @@ async function blocked(target: WaitTarget): Promise<boolean> {
 export async function checkStable(target: WaitTarget, last: string | undefined): Promise<Readiness> {
   const cut = new Error('the stability read outlasted the wait');
   try {
-    return await withTimeout(target.devtools.callOn(target.window.page, target.backendNodeId, 'checkStable'), Math.max(1, target.deadline.remaining()), () => cut);
+    const { moving } = await withTimeout(target.devtools.callOn(target.window.page, target.backendNodeId, 'stableBox'), Math.max(1, target.deadline.remaining()), () => cut);
+    return moving ? { ok: false, reason: 'it is not stable (it is still moving)' } : { ok: true };
   } catch (cause) {
     if (cause !== cut) throw cause;
     return { ok: false, reason: last ?? 'it is not stable (its window drew no two frames in time to show it holding still)' };
@@ -62,39 +65,33 @@ export async function actionablePoint(
   { scroll = true, stable = false, control }: { readonly scroll?: boolean; readonly stable?: boolean; readonly control?: number } = {},
 ): Promise<ViewportPoint> {
   const { devtools, window, backendNodeId } = target;
-  const { session } = window.page;
   let reason: string | undefined;
   let point: ViewportPoint | undefined;
   let covered = false;
+  let retries = 0;
   const probe = async (): Promise<ViewportPoint | string> => {
-    const state = await devtools.callOn(window.page, backendNodeId, 'checkEnabled', enabled);
-    if (!state.ok) return state.reason;
-    if (scroll && covered) await devtools.callOn(window.page, backendNodeId, 'scrollIntoView');
-    else if (scroll) await session.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => devtools.callOn(window.page, backendNodeId, 'scrollIntoView'));
-    let own = await contentBox(target);
-    let fallback = scroll && own === undefined ? await fallbackBox(target, true) : undefined;
-    if (stable) {
+    if (covered && scroll) retries += 1;
+    const align = covered && scroll ? COVERED_ALIGNS[retries % COVERED_ALIGNS.length] : undefined;
+    covered = false;
+    const alignment = align === undefined ? ([] as const) : ([align] as const);
+    let probed = await devtools.callOn(window.page, backendNodeId, 'probeActionable', enabled, scroll, ...alignment);
+    if (stable && (probed.ok || probed.covered === true)) {
       const still = await checkStable(target, reason);
       if (!still.ok) return still.reason;
-      const rested = await devtools.callOn(window.page, backendNodeId, 'checkEnabled', enabled);
-      if (!rested.ok) return rested.reason;
       if (control !== undefined) {
         const controlRested = await devtools.callOn(window.page, control, 'checkControlEnabled');
         if (!controlRested.ok) return controlRested.reason;
       }
-      own = await contentBox(target);
-      fallback = undefined;
+      probed = await devtools.callOn(window.page, backendNodeId, 'probeActionable', enabled, false);
     }
-    const box = own ?? (fallback !== undefined ? fallback : await fallbackBox(target, false)) ?? undefined;
-    if (box === undefined) return 'it has no box on screen (hidden, or empty)';
-    const { cssVisualViewport: viewport } = await session.send('Page.getLayoutMetrics');
-    const area = scroll || own === undefined ? { x: 0, y: 0, width: viewport.clientWidth, height: viewport.clientHeight } : await devtools.visibleBox(window.page, backendNodeId);
-    const shown = area === null ? undefined : clip(box, area);
-    if (shown === undefined) return 'it is outside the window';
-    const centre = whole({ x: shown.x + shown.width / 2, y: shown.y + shown.height / 2 });
-    const hit = await devtools.callOn(window.page, backendNodeId, 'hitTest', centre.x, centre.y);
-    covered = !hit.ok;
-    return hit.ok ? centre : hit.reason;
+    if (probed.ok) return hundredths(probed.point);
+    if (probed.final === true) throw notActionable(`the element cannot take the action: ${probed.reason}`);
+    if (probed.covered === true) {
+      const label = await devtools.callOn(window.page, backendNodeId, 'coveringLabelPoint');
+      if (label !== null) return hundredths(label);
+    }
+    covered = probed.covered === true || probed.outside === true;
+    return probed.reason;
   };
   await pollCondition({
     deadline: target.deadline,
@@ -124,14 +121,12 @@ export async function contentBox(target: Pick<WaitTarget, 'devtools' | 'window' 
   return quads.map(boxOf).find((box) => box.width * box.height > 0);
 }
 
-async function fallbackBox(target: Pick<WaitTarget, 'devtools' | 'window' | 'backendNodeId'>, scroll: boolean): Promise<Box | null> {
-  const { devtools, window, backendNodeId } = target;
-  if (scroll) await devtools.callOn(window.page, backendNodeId, 'scrollIntoViewIfNeeded', true);
-  return (await devtools.callOn(window.page, backendNodeId, 'stableBox', false)).box;
-}
-
 export function whole(point: ViewportPoint): ViewportPoint {
   return { x: Math.round(point.x), y: Math.round(point.y) };
+}
+
+function hundredths(point: ViewportPoint): ViewportPoint {
+  return { x: Math.trunc(point.x * 100) / 100, y: Math.trunc(point.y * 100) / 100 };
 }
 
 function boxOf(quad: readonly number[]): Box {
@@ -140,12 +135,4 @@ function boxOf(quad: readonly number[]): Box {
   const x = Math.min(...xs);
   const y = Math.min(...ys);
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
-}
-
-function clip(box: Box, area: Box): Box | undefined {
-  const left = Math.max(area.x, box.x);
-  const top = Math.max(area.y, box.y);
-  const right = Math.min(area.x + area.width, box.x + box.width);
-  const bottom = Math.min(area.y + area.height, box.y + box.height);
-  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : undefined;
 }
