@@ -1059,8 +1059,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     };
     const offCentre = (x: number, y: number): number =>
       Math.hypot((x - (left + right) / 2) / (right - left), (y - (top + bottom) / 2) / (bottom - top));
-    const candidates = along(left, right).flatMap((x) => along(top, bottom).map((y) => ({ x, y })))
-      .toSorted((a, b) => offCentre(a.x, a.y) - offCentre(b.x, b.y));
+    const candidates = along(left, right).flatMap((x) => along(top, bottom).map((y) => ({ x, y })));
+    candidates.sort((a, b) => offCentre(a.x, a.y) - offCentre(b.x, b.y));
     for (const point of candidates) {
       if (reaches(point.x, point.y)) return { ...aimed, point };
     }
