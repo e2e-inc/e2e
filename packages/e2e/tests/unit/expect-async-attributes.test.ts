@@ -61,7 +61,7 @@ describe('invisible characters in text and attributes', () => {
     }]);
     const link = screen.getByRole('link');
     await expectFixture(link).toHaveText('International');
-    await expectFixture(link).toContainText('national');
+    await expectFixture(link).toContainText('rnat');
     await expectFixture(link).toHaveAccessibleName('International');
     await expectFixture(link).not.toHaveAttribute('href', '/help');
   });
