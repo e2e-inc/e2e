@@ -74,11 +74,17 @@ export function plainData(value: unknown, refuse: (reason: string) => never = (r
 }): unknown {
   const holders = new Set<object>();
   const plain = (raw: unknown, depth: number, at: string | undefined): unknown => {
-    if (typeof raw !== 'object' || raw === null || typeof (raw as { toJSON?: unknown }).toJSON !== 'function') return shape(raw, depth, at);
+    if (typeof raw !== 'object' || raw === null) return shape(raw, depth, at);
+    let toJSON: unknown;
+    try {
+      toJSON = (raw as { toJSON?: unknown }).toJSON;
+    } catch {
+    }
+    if (typeof toJSON !== 'function') return shape(raw, depth, at);
     if (holders.has(raw) || depth > 32) return undefined;
     holders.add(raw);
     try {
-      return shape((raw as { toJSON(): unknown }).toJSON(), depth, at);
+      return shape((toJSON as () => unknown).call(raw), depth, at);
     } finally {
       holders.delete(raw);
     }
