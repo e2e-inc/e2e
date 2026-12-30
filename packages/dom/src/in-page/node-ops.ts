@@ -50,7 +50,7 @@ type FillOutcome =
   | { readonly kind: 'applySet'; readonly value: string }
   | { readonly kind: 'insert'; readonly text: string }
   | { readonly kind: 'lostFocus' }
-  | { readonly kind: 'replaced'; readonly fromPasswordField: boolean };
+  | { readonly kind: 'replaced'; readonly passwordOnly: boolean };
 
 type CheckState =
   | { readonly kind: 'none' }
@@ -124,7 +124,7 @@ export interface NodeOps {
   swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
   aimWithin(left: number, top: number, right: number, bottom: number, pageOnly: boolean): ActionableProbe;
   checkFrameOwner(inert: boolean): Readiness;
-  fillValue(value: string): Promise<FillOutcome>;
+  fillValue(value: string, sensitive: boolean): Promise<FillOutcome>;
   commitSetValue(value: string): Readiness | 'replaced';
   checkState(want: boolean): CheckState;
   fileInputState(count: number): FileInputState;
@@ -1912,7 +1912,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       fire(element);
       return { ok: true };
     },
-    async fillValue(value) {
+    async fillValue(value, sensitive) {
       const ready = ops.checkEditable();
       if (!ready.ok) return { kind: 'set', result: ready };
       const view = (owner?.ownerDocument ?? document).defaultView ?? window;
@@ -1929,6 +1929,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           (clock?.builtins ?? view).setTimeout(resolve, 0);
         });
       const initial = live();
+      const passwordOnly = sensitive && isInput(initial) && isPasswordField(initial);
       let text = value;
       if (isInput(initial)) {
         const type = typeOf(initial);
@@ -1944,18 +1945,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       const whole = editingHost(initial) === initial;
       const selected = ops.selectContents(text !== '');
-      if (selected === 'replaced') return { kind: 'replaced', fromPasswordField: isPasswordField(initial) };
+      if (selected === 'replaced') return { kind: 'replaced', passwordOnly };
       if (selected !== 'held') return { kind: selected };
       await drainMicrotasks();
       modalState = undefined;
       const doc = ownerDocOf(initial);
       if (!initial.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) {
-        if (whole) return { kind: 'replaced', fromPasswordField: isPasswordField(initial) };
+        if (whole) return { kind: 'replaced', passwordOnly };
         live();
       }
       const target = live(false);
       const host = editingHost(target);
       if (!(text === '' ? focusInHost(host) : keepsInput(host))) return { kind: 'lostFocus' };
+      if (passwordOnly && !isPasswordField(target)) return { kind: 'set', result: { ok: false, reason: 'the app turned the password field into a field that is not one as it took focus, so the secret was not typed' } };
       return { kind: 'insert', text };
     },
     checkState(want) {
