@@ -36,6 +36,7 @@ const SHOWN = Symbol('shown');
 const UNSPECIFIED_FAILURE = 'Navigation failed';
 const CONNECTION_PROBE_MS = 2_000;
 const REPLACEMENT_PROBE_MS = 500;
+const EVENT_FLUSH_MS = 200;
 
 const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
@@ -1799,6 +1800,15 @@ export class CdpPage {
         });
       }
     }
+    if (this.browser === 'webkit') await this.flushEvents(deadline, options.signal);
+  }
+
+  private async flushEvents(deadline: number, signal: AbortSignal | undefined): Promise<void> {
+    const allowance = Math.min(EVENT_FLUSH_MS, (deadline - Date.now()) / 2);
+    if (allowance <= 0) return;
+    await this.raceWait(this.session.send('Runtime.evaluate', { expression: '0', returnByValue: true }), allowance, signal, 'navigation').catch(() => {
+      if (signal?.aborted) throw callAborted(signal, 'navigation');
+    });
   }
 
   private async abortOnBeforeUnloadDismissed<T>(

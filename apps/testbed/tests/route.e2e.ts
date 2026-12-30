@@ -265,7 +265,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
     const chain = ['/one-style.css', '/two-style.css', '/three-style.css'];
     const stylesheet = chain.reduceRight((to, from) => `/redirect?from=${from}&to=${encodeURIComponent(to)}`, '/one-style.css');
     const page = content(`<link rel="stylesheet" href="${stylesheet}"><div>hello, world!</div>`);
-    const [response] = await Promise.all([context.waitForResponse('**/content?**'), screen.navigate(page)]);
+    const [response] = await Promise.all([context.waitForResponse('**/content?**'), screen.navigate(page, { waitUntil: 'load' })]);
     expect(response.status).toBe(200);
     expect(response.url).toContain('/content?');
 
