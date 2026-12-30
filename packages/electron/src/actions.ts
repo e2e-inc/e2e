@@ -239,7 +239,7 @@ async function clickNode(step: Step, options: { readonly clickCount: number; rea
         });
         let verdict: PressVerdict = { ok: true, blocked: 0 };
         try {
-          await Promise.race([click(budget, window, at, pointer), dialog]);
+          await click(budget, window, at, pointer);
         } finally {
           const guarded = devtools.callOn(page, backendNodeId, 'pressGuarded').catch((): PressVerdict => ({ ok: true, blocked: 0 }));
           verdict = await Promise.race([guarded, dialog]).finally(stopDialog);

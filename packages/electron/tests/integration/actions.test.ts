@@ -89,6 +89,28 @@ describe('a tap', () => {
     await expect(output).toHaveText('Saved');
   });
 
+  it('finishes the click of a tap before it returns when the press opens an alert', async () => {
+    await using context = await launchApp(oneWindow(`<button onmousedown="alert('Pressed')" onclick="document.querySelector('output').textContent = 'Saved'">Save</button><output></output>`));
+    await context.app.open();
+    const order: string[] = [];
+    let tapping: Promise<void> = Promise.resolve();
+    await context.onDialog(async (dialog) => {
+      await new Promise((resolve) => {
+        void tapping.then(resolve);
+        setTimeout(resolve, 500);
+      });
+      order.push('answered');
+      await dialog.accept();
+    });
+
+    tapping = context.screen.getByRole('button', 'Save').tap().then(() => {
+      order.push('tapped');
+    });
+    await tapping;
+    expect(order).toEqual(['answered', 'tapped']);
+    expect(await context.screen.evaluate(() => document.querySelector('output')!.textContent)).toBe('Saved');
+  });
+
   it('fails a tap without sending its held modifier again when the keydown replaces the target', async () => {
     await using context = await launchApp(oneWindow(`<button>Save</button>
       <script>
