@@ -1445,6 +1445,10 @@ Os sinais escalam.
    processos de todo `server()` que a execução iniciou. Um processo conectado
    por `reuseExisting` não é tocado.
 
+No Node.js, os listeners de sinal adicionados pela sua configuração, pelos seus
+testes ou pelos pacotes deles rodam depois dessa limpeza, então um listener que
+encerra o processo não consegue interrompê-la no meio.
+
 #### `e2e explore`
 
 Uma execução sem arquivo de teste. O agente recebe um objetivo, planeja um

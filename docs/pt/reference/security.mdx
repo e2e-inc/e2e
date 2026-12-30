@@ -167,6 +167,7 @@ extras que `app.credentialOrigins` lista.
 ### Verificação de site
 
 As observações deixam de fora frames filhos de outros sites e frames `data:`.
+Um frame `blob:` pertence ao site da página que o criou.
 A engine de navegador compara nomes de host sem uma lista de sufixos
 públicos, então um domínio de hospedagem compartilhado como `vercel.app`
 conta como um único site. Em um alvo cujo `app.url` é um arquivo, que não tem
@@ -278,7 +279,7 @@ objetivo de `e2e explore`.
 
 | Regra | Detalhe |
 | --- | --- |
-| Formas que correspondem | O valor inteiro: como escrito, com escape de JSON ou codificado em URL. A correspondência diferencia maiúsculas de minúsculas. |
+| Formas que correspondem | O valor inteiro: como escrito, com escape de JSON ou codificado em URL. Um valor com espaços em branco no início ou no fim, como a quebra de linha final de um arquivo, também corresponde sem eles, se restarem pelo menos 6 caracteres. A correspondência diferencia maiúsculas de minúsculas. |
 | Quando | O texto é ocultado uma vez, no momento da captura, com os valores conhecidos até então. Um valor que um provedor de segredos retorna depois não é mascarado em textos já registrados. |
 | Tela observada | Toda string (nomes, texto, valores, test ids, atributos, seletores, caminhos de frame) é ocultada uma vez, antes que o modelo, a árvore de um executor, um descritor do cache de replay ou uma verificação de replay a leia. |
 | Títulos | Ocultados quando o runner coleta o arquivo de teste. O id do teste, `--grep`, os reporters e os nomes de arquivo de artefatos e de páginas de falha veem `<secret:name>`. Dois títulos que diferem apenas pelo valor de um segredo são um caminho de título duplicado. |
