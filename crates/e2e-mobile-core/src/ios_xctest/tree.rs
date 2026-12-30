@@ -121,7 +121,9 @@ fn node(index: usize, row: Row) -> RawNode {
     node.enabled = !has(flag::DISABLED);
     node.selected = has(flag::SELECTED);
     node.focused = has(flag::FOCUSED);
-    node.heading = has(flag::HEADING);
+    // A button that is a heading as well stays a button, as the header of a SwiftUI group that opens is: the role says what
+    // a tap does.
+    node.heading = has(flag::HEADING) && kind != ElementType::Button;
     node.scrollable = scrolls(role);
     node.overflows = node.scrollable && has(flag::OVERFLOWS);
     node.secure = role == "SecureTextField";
@@ -531,12 +533,13 @@ mod tests {
                 [1, 48, 0, 12, 400, 300, 48, "terms", "Read the Terms of Service."],
                 [2, 42, 32, 100, 400, 75, 24, "", "Terms of Service"],
                 [1, 1, 8, 12, 500, 300, 48, "", "Plans"],
-                [2, 48, 8, 12, 500, 300, 20, "", "Monthly"]
+                [2, 48, 8, 12, 500, 300, 20, "", "Monthly"],
+                [1, 9, 8, 16, 600, 370, 52, "advanced-group", "Advanced"]
             ]),
         );
         let roles: Vec<_> = read.nodes.iter().skip(1).map(|node| (node.role.as_str(), node.heading)).collect();
         let (text, link) = (("StaticText", false), ("Link", false));
-        assert_eq!(roles, [("StaticText", true), text, link, text, text, link, ("Other", true), ("StaticText", true)]);
+        assert_eq!(roles, [("StaticText", true), text, link, text, text, link, ("Other", true), ("StaticText", true), ("Button", false)]);
     }
 
     #[test]
