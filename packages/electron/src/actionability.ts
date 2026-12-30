@@ -2,7 +2,7 @@ import { pollCondition, withTimeout, type Deadline, type EngineCall, type Viewpo
 import { RETRY_ALIGNS, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
 import type { DevTools } from './devtools.ts';
 import { nodeGone, notActionable } from './errors.ts';
-import type { NodeOps } from './in-page/node-ops.ts';
+import { nextFrame, type NodeOps } from './in-page/node-ops.ts';
 import type { AppWindow } from './windows.ts';
 
 export interface Box {
@@ -34,12 +34,22 @@ async function blocked(target: WaitTarget): Promise<boolean> {
 export async function checkStable(target: WaitTarget, last: string | undefined): Promise<Readiness> {
   const cut = new Error('the stability read outlasted the wait');
   try {
-    const { moving } = await withTimeout(target.devtools.callOn(target.window.page, target.backendNodeId, 'stableBox'), Math.max(1, target.deadline.remaining()), () => cut);
-    return moving ? { ok: false, reason: 'it is not stable (it is still moving)' } : { ok: true };
+    const still = await withTimeout(holdsStill(target), Math.max(1, target.deadline.remaining()), () => cut);
+    return still ? { ok: true } : { ok: false, reason: 'it is not stable (it is still moving)' };
   } catch (cause) {
     if (cause !== cut) throw cause;
     return { ok: false, reason: last ?? 'it is not stable (its window drew no two frames in time to show it holding still)' };
   }
+}
+
+async function holdsStill(target: WaitTarget): Promise<boolean> {
+  const { devtools, window, backendNodeId } = target;
+  const first = await devtools.callOn(window.page, backendNodeId, 'stableBox');
+  if (first.moving) return false;
+  await window.page.evaluate(nextFrame);
+  const second = await devtools.callOn(window.page, backendNodeId, 'stableBox');
+  const [a, b] = [first.box, second.box];
+  return !second.moving && (a === null || b === null ? a === b : a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
 }
 
 export async function waitReady<K extends ReadinessCheck>(target: WaitTarget, check: K, ...args: Parameters<NodeOps[K]>): Promise<void> {
@@ -91,7 +101,6 @@ export async function actionablePoint(
       probed = await devtools.callOn(window.page, backendNodeId, 'probeActionable', enabled, false);
     }
     if (probed.ok) return hundredths(probed.point);
-    if (probed.final === true) throw notActionable(`the element cannot take the action: ${probed.reason}`);
     if (probed.covered === true) {
       const own = await devtools.callOn(window.page, backendNodeId, 'ownTreePoint');
       if (own !== null) return hundredths(own);
