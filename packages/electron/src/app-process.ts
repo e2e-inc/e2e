@@ -52,6 +52,8 @@ const QUIT_POLL_MS = 100;
 
 const EXIT_WAIT_MS = 2_000;
 
+const FORCE_EXIT_MS = 1_000;
+
 const FAILURE_ANSWER_MS = 250;
 
 const FAILURE_REPORT_MS = 3 * FAILURE_ANSWER_MS;
@@ -541,8 +543,10 @@ async function stop(app: RunningApp, graceMs: number, exitWaitMs: number): Promi
   const { process } = app;
   if (process.ended !== undefined) return;
   if (graceMs > 0 && (await quitGracefully(app, graceMs))) return;
+  const exitDeadline = new Deadline(exitWaitMs);
+  if (graceMs > 0 && (await flushAndExit(app, Math.min(FORCE_EXIT_MS, exitWaitMs / 2)))) return;
   process.killNow();
-  await answerWithin(process.exited, exitWaitMs);
+  await answerWithin(process.exited, exitDeadline.remaining());
 }
 
 async function quitGracefully(app: RunningApp, graceMs: number): Promise<boolean> {
@@ -560,6 +564,25 @@ async function quitGracefully(app: RunningApp, graceMs: number): Promise<boolean
     void main.evaluate(({ app: electronApp }) => electronApp.quit(), undefined).catch(() => undefined);
   }
   return (await answerWithin(process.exited, graceMs)) !== undefined;
+}
+
+async function flushAndExit(app: RunningApp, withinMs: number): Promise<boolean> {
+  const deadline = new Deadline(withinMs);
+  const main = await answerWithin(app.main, deadline.remaining());
+  if (main === undefined) return false;
+  void answerWithin(
+    main.evaluate(async ({ app: electronApp, session, webContents }, flushMs) => {
+      const sessions = new Set([session.defaultSession, ...webContents.getAllWebContents().map((contents) => contents.session)]);
+      const flushed = Promise.all([...sessions].map(async (each) => {
+        each.flushStorageData();
+        await each.cookies.flushStore();
+      }));
+      await Promise.race([flushed, new Promise((resolve) => setTimeout(resolve, flushMs))]);
+      electronApp.exit(0);
+    }, deadline.remaining() / 2),
+    deadline.remaining(),
+  );
+  return (await answerWithin(app.process.exited, deadline.remaining())) !== undefined;
 }
 
 async function loaded(app: RunningApp, pages: () => PageTarget[], deadline: Deadline, signal: AbortSignal): Promise<PageTarget> {

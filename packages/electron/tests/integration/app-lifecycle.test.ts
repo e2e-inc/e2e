@@ -289,6 +289,19 @@ describe('closing the app', () => {
     await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
   });
 
+  it('keeps the cookies that an app saved when app.close() ends an app that hides its window instead of closing it', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => { const window = new BrowserWindow({ show: false }); window.on('close', (event) => { event.preventDefault(); window.hide(); }); window.loadURL(${JSON.stringify(dataUrl('<title>Loaded</title>'))}); });`);
+    await context.app.open();
+    await context.app.evaluate(async ({ session }) => {
+      await session.defaultSession.cookies.set({ url: 'https://app.invalid/', name: 'token', value: 'saved', expirationDate: Date.now() / 1000 + 3600 });
+    });
+
+    await context.app.close();
+    await context.app.open();
+
+    expect(await context.app.evaluate(async ({ session }) => (await session.defaultSession.cookies.get({ name: 'token' }))[0]?.value)).toBe('saved');
+  });
+
   it('keeps using the app when the app cancels a quit that it started, and app.open() does not relaunch it', async () => {
     await using context = await launchApp(`app.whenReady().then(() => { ${LOADED}; });`);
     await context.app.open();
