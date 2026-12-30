@@ -614,6 +614,8 @@ On Android it switches location services on first.
 | --- | --- |
 | `INVALID_ARGUMENT` | A latitude outside -90 to 90, a longitude outside -180 to 180, or either one not a finite number. Fails before any device command. |
 
+<ExampleBanner slug="location" />
+
 #### `clearLocation`
 
 ```ts
@@ -692,6 +694,8 @@ await device.setBiometrics('faceid', 'nonmatch');
 | Throws | When |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | `fingerprint` on iOS, `faceid` or `touchid` on Android or on a physical iOS device, or `fingerprint` on an Android phone without `cmd fingerprint`. |
+
+<ExampleBanner slug="biometrics" />
 
 #### `enrollBiometrics`
 
@@ -837,6 +841,8 @@ await expect(screen.getByText('Order #42')).toBeVisible();
 | `POLICY_DENIED` | A `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, or `filesystem:` link. |
 | `INVALID_ARGUMENT` | No app on iOS. |
 | `INVALID_ARGUMENT` | A string that does not parse as an absolute URL. The message names no part of the input, which may carry a magic-link token in its query, path, or userinfo. |
+
+<ExampleBanner slug="deep-links" />
 
 #### `closeApp`
 
