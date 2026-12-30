@@ -1,6 +1,7 @@
 import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
+import { withoutIndexes } from '@e2e-dev/dom';
 import { checkedInAxTree } from '@e2e-dev/dom/cdp';
 import {
   EngineError,
@@ -10,6 +11,8 @@ import {
   pollCondition,
   withTimeout,
   type LocatorAction,
+  type LocatorExpression,
+  type NodeRef,
   type PointerAction,
   type ScrollDirection,
   type SwipeAction,
@@ -57,6 +60,13 @@ export interface ActionContext {
   readonly screen: string | undefined;
   readonly touchscreen: boolean;
   readonly chromiumMajor: number | undefined;
+  readonly located?: Located;
+}
+
+export interface Located {
+  readonly ref: NodeRef;
+  readonly expression: LocatorExpression;
+  readonly locate: (expression: LocatorExpression) => Promise<readonly NodeRef[]>;
 }
 
 interface Step extends WaitTarget {
@@ -300,6 +310,39 @@ async function watchChecked(control: Step): Promise<CheckedWatch> {
   return { reported: () => reported, stop };
 }
 
+async function matchesBefore({ context: { located } }: Step): Promise<ReadonlySet<string> | undefined> {
+  if (located === undefined) return undefined;
+  const broad = withoutIndexes(located.expression);
+  if (broad === located.expression) return undefined;
+  try {
+    return new Set((await located.locate(broad)).map((ref) => ref.id));
+  } catch (cause) {
+    if (cause instanceof EngineError) return undefined;
+    throw cause;
+  }
+}
+
+async function replacementOf(step: Step, current: Step, earlier: ReadonlySet<string> | undefined): Promise<Step | undefined> {
+  const { located, windows, screen } = step.context;
+  if (located === undefined) return undefined;
+  let matches: readonly NodeRef[];
+  try {
+    matches = await located.locate(located.expression);
+  } catch (cause) {
+    if (cause instanceof EngineError && cause.code === 'NODE_STALE') return undefined;
+    throw cause;
+  }
+  const match = matches.length === 1 ? matches[0] : undefined;
+  if (match === undefined || (earlier?.has(match.id) === true && match.id !== located.ref.id)) return undefined;
+  try {
+    const found = await step.devtools.backendNodeOf(step.window.page, windows.bind(match, screen).node);
+    return { ...step, backendNodeId: await step.devtools.followLabel(step.window.page, found) };
+  } catch (cause) {
+    if (isGone(cause) && !tornDown(cause)) return current;
+    throw cause;
+  }
+}
+
 async function setChecked(step: Step, want: boolean): Promise<void> {
   const { devtools, window } = step;
   const kind = want ? 'check' : 'uncheck';
@@ -321,7 +364,9 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
     if (window.page.isClosed() || closedWindow(cause)) throw cause;
     return undefined;
   };
+  let current = control;
   try {
+    const earlier = await matchesBefore(step);
     const at = await actionablePoint(step, true, {
       stable: step.context.touchscreen,
       ...(step.context.touchscreen && control.backendNodeId !== step.backendNodeId ? { control: control.backendNodeId } : {}),
@@ -340,7 +385,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       evaluate: async () => {
         let state: boolean | null;
         try {
-          state = await readChecked(control);
+          state = await readChecked(current);
         } catch (cause) {
           const closed = await closedAfter(cause);
           if (closed !== undefined) return closed;
@@ -348,8 +393,8 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
           let renamed: boolean | null = null;
           let left: boolean | null = null;
           try {
-            renamed = await checkedNamedNow(step, control);
-            if (renamed === null && !read) left = await leftChecked(control);
+            renamed = await checkedNamedNow(step, current);
+            if (renamed === null && !read) left = await leftChecked(current);
           } catch (later) {
             const closedLater = await closedAfter(later);
             if (closedLater !== undefined) return closedLater;
@@ -359,8 +404,22 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
             if (renamed === want) return true;
             throw notActionable(`clicking the element did not ${kind} it: the control its label names now is ${want ? 'unchecked' : 'checked'}`);
           }
+          if (!read && left === null) {
+            if (watch?.reported() === want) return true;
+            let replacement: Step | undefined;
+            try {
+              replacement = await replacementOf(step, current, earlier);
+            } catch (later) {
+              const closedLater = await closedAfter(later);
+              if (closedLater !== undefined) return closedLater;
+              throw later;
+            }
+            if (replacement === undefined) return true;
+            current = replacement;
+            return false;
+          }
           if (!read) {
-            if (left !== !want) return true;
+            if (left === want) return true;
             throw notActionable(`clicking the element did not ${kind} it: ${control.backendNodeId === step.backendNodeId ? 'it' : 'the control its label names'} left the page ${want ? 'unchecked' : 'checked'}`);
           }
           throw cause;
