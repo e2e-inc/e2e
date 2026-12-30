@@ -743,8 +743,11 @@ fn a_field_that_takes_only_keys_gets_its_text_while_it_has_the_focus_and_is_clea
     assert!(matches!(&moved, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("lost the focus")), "{moved:?}");
     assert_eq!(typed, Vec::<String>::new(), "the next field gets nothing of a text that is not its own");
     assert_eq!(filled("", false, false), (Ok(()), Vec::new()));
-    let (kept, _) = filled("", false, true);
-    assert!(matches!(&kept, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("did not keep")), "{kept:?}");
+    for text in ["", "new"] {
+        let (kept, typed) = filled(text, false, true);
+        assert!(matches!(&kept, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("did not keep")), "{kept:?}");
+        assert_eq!(typed, Vec::<String>::new(), "nothing is typed after a text that is still there");
+    }
 }
 
 /// A field of the app that `form` runs.

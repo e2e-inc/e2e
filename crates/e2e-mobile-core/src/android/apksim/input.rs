@@ -224,9 +224,10 @@ impl ApksimSession {
         // A keyboard hands its text to the input connection of a field, which is where React Native hears each key, and the
         // engine's own `input text` does the same. So text goes that way to a field that is seen to be no password.
         if let Some((view, old)) = before {
+            // A field can ignore the keys that empty it, and what is typed next would follow what it still holds.
+            self.confirm_in_app(view, &old.unwrap_or_default(), "", call)?;
             if params.text.is_empty() {
-                // Nothing is left to type, and a field can ignore the keys that empty it.
-                return self.confirm_in_app(view, &old.unwrap_or_default(), "", call);
+                return Ok(());
             }
             let views = self.look(call)?;
             // An app can move the focus once a field is empty, and what follows is for this field alone.
