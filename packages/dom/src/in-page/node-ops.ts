@@ -2019,12 +2019,13 @@ export function reportChecked(input: Node, binding: string, id: string, ms: numb
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cleanup = (): void => {
     clearTimeout(timer);
+    window.removeEventListener('click', clicked, true);
     input.removeEventListener('click', clicked, true);
     last.removeEventListener('change', arriving, true);
     last.removeEventListener('change', changed);
   };
   const clicked = (event: Event): void => {
-    landedOpen = event.isTrusted && !window.closed;
+    if (event.composedPath().includes(input)) landedOpen = event.isTrusted && !window.closed;
   };
   const changed = (event: Event): void => {
     if (!landedOpen || !event.isTrusted || event.target !== input) return;
@@ -2036,6 +2037,7 @@ export function reportChecked(input: Node, binding: string, id: string, ms: numb
     last.removeEventListener('change', changed);
     last.addEventListener('change', changed);
   };
+  window.addEventListener('click', clicked, true);
   input.addEventListener('click', clicked, true);
   last.addEventListener('change', arriving, true);
   timer = setTimeout(cleanup, Math.min(Math.max(1, ms), 2 ** 31 - 1));
