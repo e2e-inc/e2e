@@ -1,6 +1,7 @@
-import { createGoogle } from '@ai-sdk/google';
+import { createGoogle, googleModelCapabilities } from '@ai-sdk/google';
 import { registerTelemetry } from 'ai';
 import { beforeEach, expect, it, vi } from 'vitest';
+import * as aiSdk from '@e2e-dev/core/lib/agent/ai-sdk';
 import { registerProviderKey } from '@e2e-dev/core/lib/run/secrecy';
 import { preparePair } from '../../src/expect/video-media.ts';
 import { reviewVideo } from '../../src/expect/video-review.ts';
@@ -125,6 +126,32 @@ it.each(['gemini-2.5-flash', 'gemini-nano-banana-3', 'gemini-4-unlisted'])('send
   await expect(review()).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE', message: expect.stringMatching(/gemini-4-neon/) });
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
+});
+
+it('sends the clip only with an @ai-sdk/google that can request static frame reading', async () => {
+  const { review, requests } = fixture();
+  try {
+    vi.doMock('@ai-sdk/google', () => ({ VERSION: '4.0.142', googleModelCapabilities }));
+    await expect(review()).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE', message: expect.stringMatching(/@ai-sdk\/google 4\.0\.143 or newer/) });
+    expect(preparePair).not.toHaveBeenCalled();
+    expect(requests).toEqual([]);
+    vi.doMock('@ai-sdk/google', () => ({ VERSION: '4.0.143', googleModelCapabilities }));
+    await expect(review()).resolves.toMatchObject({ outcome: 'defect' });
+  } finally {
+    vi.doUnmock('@ai-sdk/google');
+  }
+});
+
+it('sends nothing when the installed ai package is too old', async () => {
+  const { requests, review } = fixture();
+  const loaded = vi.spyOn(aiSdk, 'loadAiSdkIfInstalled').mockResolvedValue({ ...await import('ai'), uploadFile: undefined } as never);
+  try {
+    await expect(review()).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE', message: expect.stringMatching(/ai 7\.0\.89/) });
+    expect(preparePair).not.toHaveBeenCalled();
+    expect(requests).toEqual([]);
+  } finally {
+    loaded.mockRestore();
+  }
 });
 
 it('sends nothing when the provider selects another model', async () => {

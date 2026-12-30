@@ -3,6 +3,7 @@ import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import { z } from 'zod';
+import { parseVersion, satisfies } from '../internal/semver.ts';
 import type { GoogleVideoProvider, VideoAssertionOptions, VideoWindow } from '../types/video-review.ts';
 import { FRAME_MS, preparePair } from './video-media.ts';
 import { answer, outputInvalid, refused, reviewFailure, verdict, within, type VideoVerdict } from './video-verdict.ts';
@@ -10,6 +11,7 @@ import { answer, outputInvalid, refused, reviewFailure, verdict, within, type Vi
 type FrameSize = { readonly width: number; readonly height: number };
 type GeminiReview = VideoAssertionOptions & { readonly native: { readonly provider: GoogleVideoProvider } };
 
+const STATIC_VIDEO_SDK = '>=4.0.143';
 const MAX_FRAME_PATCHES = 280;
 const TIMESTAMP_TOKENS = 5;
 
@@ -32,8 +34,9 @@ async function loadGeminiSdk(model: string) {
   const adapter = await import('@ai-sdk/google').catch(() => undefined);
   const capabilities = adapter?.googleModelCapabilities?.(model)?.endpoints.generateContent?.capabilities;
   const readsVideo = model.startsWith('gemini-4-') && capabilities?.inputs?.image === true;
-  const sdk = readsVideo ? await loadAiSdkIfInstalled() : undefined;
-  if (!sdk) {
+  const version = parseVersion(adapter?.VERSION ?? '');
+  const sdk = readsVideo && version && satisfies(version, STATIC_VIDEO_SDK) ? await loadAiSdkIfInstalled() : undefined;
+  if (!sdk?.uploadFile) {
     throw new AgentError('MODEL_UNAVAILABLE', 'No native video support. Use a Gemini 4 model, such as gemini-4-neon, with ai 7.0.89 and @ai-sdk/google 4.0.143 or newer.');
   }
   return { generateText: sdk.generateText, Output: sdk.Output };
