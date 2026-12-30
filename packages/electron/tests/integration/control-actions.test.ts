@@ -222,6 +222,32 @@ describe('controls', () => {
     await expect(screen.getByRole('textbox', { name: 'Other' })).toHaveValue('');
   });
 
+  it('focuses and presses into the field that the page-defined focus() of a custom element focuses', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <my-field></my-field>
+      <input aria-label="Other">
+      <script>
+        customElements.define('my-field', class extends HTMLElement {
+          constructor() {
+            super();
+            this.attachShadow({ mode: 'open' }).innerHTML = '<input aria-label="Inner">';
+          }
+          focus() {
+            this.shadowRoot.querySelector('input').focus();
+          }
+        });
+      </script>`));
+    await context.app.open();
+    const { screen } = context;
+    const inner = screen.getByRole('textbox', { name: 'Inner' });
+
+    await screen.locator('my-field').focus();
+    await expect(inner).toBeFocused();
+    await screen.getByRole('textbox', { name: 'Other' }).focus();
+    await screen.locator('my-field').press('a');
+    await expect(inner).toHaveValue('a');
+  });
+
   it('appends pressSequentially text to a prefilled field it focuses, presses a key at the start of one, in a form with a control named focus, and in a part of a focused editor', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <input aria-label="City" value="War">

@@ -8,6 +8,7 @@ import {
   CLOSED_SHADOW_ROOTS_INIT_SCRIPT,
   decodeJsonTransfer,
   encodeJsonTransfer,
+  FOCUS_CUSTOM_ELEMENT,
   isolatedReaderScripts,
   mayAffectGeometry,
   nodeOp,
@@ -322,6 +323,26 @@ export class DevTools {
   async visibleBox(page: PageTarget, backendNodeId: number): Promise<ReturnType<typeof inView>['shown']> {
     const { shown } = await this.callScript<ReturnType<typeof inView>>(page, backendNodeId, IN_VIEW, [undefined, true]);
     return shown;
+  }
+
+  async focusCustom(page: PageTarget, backendNodeId: number, resetSelection: boolean): Promise<void> {
+    const { session } = page;
+    const objectGroup = newObjectGroup();
+    try {
+      const { object } = await session.send('DOM.resolveNode', { backendNodeId, objectGroup });
+      if (object.objectId === undefined) throw stale(`node ${backendNodeId} is no longer in the window`);
+      const { exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: FOCUS_CUSTOM_ELEMENT,
+        objectGroup,
+        arguments: [{ value: resetSelection }],
+        awaitPromise: true,
+        userGesture: true,
+      });
+      if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
+    } finally {
+      void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
+    }
   }
 
   followLabel(page: PageTarget, backendNodeId: number): Promise<number> {

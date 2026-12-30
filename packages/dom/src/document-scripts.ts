@@ -372,3 +372,21 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     replay: `visualViewport.dispatchEvent(new Event(${JSON.stringify(`${channel}:hooked`)}, { cancelable: true }));`,
   };
 }
+
+/**
+ * Function declaration that focuses `this` through the page's own `focus()`.
+ * Call it in the page's main world, with the reset flag as its one argument,
+ * on an element for which the `focus` node op answered `custom` (`false`) or
+ * `customReset` (`true`): the isolated world cannot see a `focus()` the page
+ * defined on the element or its class, so the node op leaves the focus to it.
+ * It returns whether the focus is then on the element or inside it.
+ */
+export const FOCUS_CUSTOM_ELEMENT = `function (resetSelection) {
+  if (typeof this.focus !== 'function') return;
+  this.focus();
+  if (this.focus === globalThis.HTMLElement?.prototype?.focus) this.focus();
+  if (resetSelection && typeof this.setSelectionRange === 'function') {
+    try { this.setSelectionRange(0, 0); } catch {}
+  }
+  return this.matches(':focus-within');
+}`;
