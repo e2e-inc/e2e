@@ -608,7 +608,7 @@ export class CdpNetworkManager {
       off: [], activeRoutes: 0, intercepting: false, bypassing: false, cacheDisabled: false,
     };
     this.sessions.set(session, state);
-    const announce = (sent: InFlight, paused?: Interception) => {
+    const announce = (sent: InFlight, paused?: Interception, waiting = sent.waiting) => {
       if (paused) {
         sent.interception = paused;
         const postData = sent.redirected ? paused.request.postData ?? sent.request.postData : sent.request.postData ?? paused.request.postData;
@@ -618,7 +618,6 @@ export class CdpNetworkManager {
         });
         paused.announced = sent.request;
       }
-      const waiting = sent.waiting;
       delete sent.waiting;
       for (const listener of waiting ?? []) {
         if (this.requests.has(listener)) listener(sent.request, () => ({ view: sent.request }));
@@ -632,15 +631,17 @@ export class CdpNetworkManager {
       }
       return state;
     };
-    const finish = (id: string, failure?: string) => this.order.run(() => {
-      const owner = ownerOf(id);
-      const sent = owner.requests.get(id);
-      if (sent) announce(sent);
-      sent?.finish?.(failure ?? session);
-      if (owner.worker) forgetRequest(ownerOf(id, 'fetchIds'), id);
-      forgetRequest(owner, id);
-      if (owner !== state) forgetRequest(state, id);
-    });
+    const finish = (id: string, failure?: string) => {
+      const sent = ownerOf(id).requests.get(id);
+      this.order.run(() => {
+        const owner = ownerOf(id);
+        if (sent) announce(sent);
+        sent?.finish?.(failure ?? session);
+        if (owner.worker) forgetRequest(ownerOf(id, 'fetchIds'), id);
+        forgetRequest(owner, id);
+        if (owner !== state) forgetRequest(state, id);
+      });
+    };
     state.off.push(
       session.on('Network.requestWillBeSent', ({ requestId, request, redirectResponse, initiator, type: resourceType, frameId }) => {
         if (initiator.type === 'preflight' || /^data:/i.test(request.url)) return;
@@ -672,6 +673,7 @@ export class CdpNetworkManager {
           this.order.run(() => {
             announce(sent);
             if (!state.serviceWorker) this.response(session, requestId, sent, response);
+            if (this.sessions.get(session) !== state) sent.finish?.('session detached');
           });
         }
       }),
@@ -696,8 +698,14 @@ export class CdpNetworkManager {
           ...(sentHeaders === undefined ? {} : { authoritative: true }),
         };
         if (event.networkId && !preflightMatched) {
-          if (sent?.waiting) announce(sent, paused);
-          else state.paused.set(event.networkId, paused);
+          if (sent?.waiting) {
+            const { waiting } = sent;
+            delete sent.waiting;
+            sent.interception = paused;
+            this.order.run(() => announce(sent, paused, waiting));
+          } else {
+            state.paused.set(event.networkId, paused);
+          }
           const earlier = state.fetchIds.get(event.networkId);
           if (earlier !== undefined && earlier !== event.requestId) state.authAttempts.delete(earlier);
           state.fetchIds.set(event.networkId, event.requestId);

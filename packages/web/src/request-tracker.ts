@@ -402,6 +402,7 @@ export function createRequestTracker(
   let cursor = 0;
   let generation = 0;
   let pendingCount = 0;
+  let admitting = 0;
   let stopped = false;
   let bodyBudget = { remaining: MAX_TRACKER_BODY_BYTES };
 
@@ -545,8 +546,10 @@ export function createRequestTracker(
       const sent = { ...facts.request };
       const at = generation;
       pendingCount += 1;
+      admitting += 1;
       void ready.then(() => {
         if (generation !== at) return;
+        admitting = Math.max(0, admitting - 1);
         const { postData } = facts.request;
         record(key, facts, postData === undefined ? sent : { ...sent, postData });
         settle();
@@ -581,6 +584,7 @@ export function createRequestTracker(
     onDispose() {
       stopped = true;
       pendingCount = 0;
+      admitting = 0;
       notify();
     },
   };
@@ -693,7 +697,7 @@ export function createRequestTracker(
                 });
                 return;
               }
-              if (stopped && !hasPendingCandidate() && !hasCurrentEvaluation()) {
+              if (stopped && admitting === 0 && !hasPendingCandidate() && !hasCurrentEvaluation()) {
                 finish({
                   error: failure(
                     `tracker.waitFor: tracker was stopped before a matching ${stage === 'request' ? 'request' : 'settled request'} arrived for ${pattern.label}`,
@@ -812,6 +816,7 @@ export function createRequestTracker(
       cursor = 0;
       generation += 1;
       pendingCount = 0;
+      admitting = 0;
       bodyBudget = { remaining: MAX_TRACKER_BODY_BYTES };
       if (stopped) detach();
       notify();
