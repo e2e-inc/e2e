@@ -84,6 +84,7 @@ const TEXT_MATCHERS = {
     field: 'text',
     mode: 'equals',
     normalize: true,
+    ignoreInvisible: true,
     describeExpected: (pattern) => `text ${pattern}`,
     takesIgnoreCase: true,
   },
@@ -91,6 +92,7 @@ const TEXT_MATCHERS = {
     field: 'text',
     mode: 'contains',
     normalize: true,
+    ignoreInvisible: true,
     describeExpected: (pattern) => `text containing ${pattern}`,
     takesIgnoreCase: true,
   },
@@ -105,6 +107,7 @@ const TEXT_MATCHERS = {
     field: 'name',
     mode: 'equals',
     normalize: true,
+    ignoreInvisible: true,
     describeExpected: (pattern) => `accessible name ${pattern}`,
     takesIgnoreCase: true,
   },
@@ -253,7 +256,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
   ): Promise<void> {
     const def: TextMatcherDef = TEXT_MATCHERS[name];
     const ignoreCase = this.readOptions(name, options, def.takesIgnoreCase ? 'ignoreCase' : undefined);
-    const comparison: TextComparison = { mode: def.mode, normalize: def.normalize, ignoreCase };
+    const comparison: TextComparison = { mode: def.mode, normalize: def.normalize, ignoreCase, ignoreInvisible: def.ignoreInvisible };
     if (isTextMatchList(expected)) return this.textListMatcher(name, expected, comparison, options?.timeout);
     const pattern = withIgnoreCase(toTextPattern(expected, { exact: true }), ignoreCase);
     return this.poll(

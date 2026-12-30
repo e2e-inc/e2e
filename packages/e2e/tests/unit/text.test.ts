@@ -59,12 +59,10 @@ describe('compareText', () => {
     expect(compareText(value, { kind: 'string', value: 'line1 line2', exact: true }, { ...raw, normalize: true })).toBe(true);
   });
 
-  it('normalize drops soft hyphens and zero-width spaces for a string, as web locators do, but not for a RegExp', () => {
-    const equals = { mode: 'equals', normalize: true } as const;
-    expect(compareText('Inter\u00adnational', { kind: 'string', value: 'International', exact: true }, equals)).toBe(true);
-    expect(compareText('pass\u200bword reset', { kind: 'string', value: 'password reset', exact: true }, contains)).toBe(true);
-    expect(compareText('pass\u200bword', { kind: 'regexp', source: '^pass\u200bword$', flags: '' }, equals)).toBe(true);
-    expect(compareText('pass\u200bword', { kind: 'string', value: 'password', exact: true }, raw)).toBe(false);
+  it('keeps soft hyphens and zero-width spaces for a RegExp and without ignoreInvisible', () => {
+    const text = { mode: 'equals', normalize: true, ignoreInvisible: true } as const;
+    expect(compareText('pass\u200bword', { kind: 'regexp', source: '^pass\u200bword$', flags: '' }, text)).toBe(true);
+    expect(compareText('/he\u200blp', { kind: 'string', value: '/help', exact: true }, { ...text, ignoreInvisible: false })).toBe(false);
   });
 });
 

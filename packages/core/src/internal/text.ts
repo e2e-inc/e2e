@@ -61,6 +61,7 @@ export interface TextComparison {
   readonly mode: 'equals' | 'contains';
   readonly normalize: boolean;
   readonly ignoreCase?: boolean | undefined;
+  readonly ignoreInvisible?: boolean | undefined;
 }
 
 const DEFAULT_MATCH_COMPARISON: TextComparison = { mode: 'equals', normalize: true };
@@ -78,7 +79,7 @@ export function compileTextMatcher(
   pattern: TextPattern,
   comparison: TextComparison = DEFAULT_MATCH_COMPARISON,
 ): (actual: string) => boolean {
-  const normalize = pattern.kind === 'regexp' ? normalizeText : normalizeMatchText;
+  const normalize = comparison.ignoreInvisible === true && pattern.kind === 'string' ? normalizeMatchText : normalizeText;
   const read = comparison.normalize ? normalize : (text: string): string => text;
   if (pattern.kind === 'regexp') {
     const { source, flags } = pattern;

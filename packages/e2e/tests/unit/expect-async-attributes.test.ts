@@ -50,6 +50,23 @@ describe('attribute and focus expectations', () => {
   });
 });
 
+describe('invisible characters in text and attributes', () => {
+  it('ignores soft hyphens and zero-width spaces in text but not in an attribute value', async () => {
+    const screen = await createScreenFixture([{
+      ref: { id: 'node-1', revision: '' },
+      role: 'link',
+      name: 'Inter\u00adnational',
+      text: 'Inter\u00adnational',
+      attributes: { href: '/he\u200blp' },
+    }]);
+    const link = screen.getByRole('link');
+    await expectFixture(link).toHaveText('International');
+    await expectFixture(link).toContainText('national');
+    await expectFixture(link).toHaveAccessibleName('International');
+    await expectFixture(link).not.toHaveAttribute('href', '/help');
+  });
+});
+
 describe('attribute names that collide with Object.prototype', () => {
   const inherited = ['constructor', 'toString', '__proto__', 'hasOwnProperty'];
 
