@@ -227,20 +227,23 @@ What to expect:
   three instances running at once, up to one start in five crashed. The error
   names the signal and the crash report. Open the app again, or use an Android
   emulator. An activity that extends `ComponentActivity` starts every time.
-- `fill()` sets the text inside the app. It takes `sensitive` text and fills
-  password fields, and neither is written to a log.
-- Typed text (`type()`, `pressSequentially()`) goes through apksim, which writes
-  it to `~/.apksim/run/<instance>/last_crash.txt` if the app crashes. Text typed
-  into a password field goes through the helper instead and is not written.
+- `fill()` sets the text inside the app, where apksim logs nothing. It takes
+  `sensitive` text and fills password fields. A field that refuses text set
+  that way gets it typed through apksim instead. `sensitive` text and password
+  fields never go that way.
+- Typed text (`type()`, `pressSequentially()`, and a fill the field refused to
+  take directly) goes through apksim, which writes it to
+  `~/.apksim/run/<instance>/last_crash.txt` if the app crashes. Text typed into
+  a password field goes through the helper instead and is not written.
   `sensitive` text is never typed: fill the field with it.
 - The app's clock is in UTC, whatever the time zone of your machine.
 - An app that something else started in the instance has no helper. apksim then
   says less of its screen: no React Native `testID`, headings, hints, or slider
   values, and for classic views no `tab` role and nothing about what is checked
   or selected, so `toBeChecked({ checked: false })` passes there even when the
-  box is checked. `sensitive` input is refused there with
-  `UNSUPPORTED_CAPABILITY`. `app.open({ restart: true })` starts it with the
-  helper.
+  box is checked. `fill()` types its text through apksim there, and `sensitive`
+  input and password fields are refused with `UNSUPPORTED_CAPABILITY`.
+  `app.open({ restart: true })` starts it with the helper.
 - An instance directory that other users can write in is refused. Run
   `chmod go-w` on it.
 - The session ends the app it started when it closes.
