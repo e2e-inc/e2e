@@ -17,7 +17,7 @@ export type SpawnedCommand = Readonly<Pick<ServerOptions, 'executable' | 'cwd' |
   readonly env?: CommandEnv | undefined;
 };
 
-function commandString(value: unknown, label: string): string {
+function commandString(value: unknown, label: string, expected = 'a string'): string {
   if (typeof value === 'string') {
     if (value.includes('{port}')) {
       throw new ConfigurationError('INVALID_CONFIG', `${label} uses {port}, which is not a placeholder; build it with a function of { port }, like args: ({ port }) => ['dev', '--port', String(port)]`);
@@ -30,7 +30,7 @@ function commandString(value: unknown, label: string): string {
       `${label} must be a string. Pass secrets.get(name) directly in server() env and keep secrets out of command arguments`,
     );
   }
-  throw new ConfigurationError('INVALID_CONFIG', `${label} must be a string, got ${describeValue(value)}`);
+  throw new ConfigurationError('INVALID_CONFIG', `${label} must be ${expected}, got ${describeValue(value)}`);
 }
 
 export function commandArgs(value: unknown, label: string): readonly string[] {
@@ -65,7 +65,7 @@ export function envVariables(env: Readonly<Record<string, unknown>>, label: stri
             if (isSecretReference(entry)) return [key, entry];
             throw new ConfigurationError('INVALID_CONFIG', `${label}.${key} needs a secrets.get(name) reference, not a credential password`);
           }
-          return [key, commandString(entry, `${label}.${key}`)];
+          return [key, commandString(entry, `${label}.${key}`, 'a string or a secrets.get(name) reference')];
         }),
     ),
   );

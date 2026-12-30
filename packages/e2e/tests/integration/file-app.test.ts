@@ -63,6 +63,11 @@ test('refuses a judgment from pixels alone', async ({ app, agent }) => {
   await app.open();
   await agent.assert('the page shows Home', { vision: 'only' });
 });
+
+test('refuses an exploring judgment from pixels alone', async ({ app, agent }) => {
+  await app.open();
+  await agent.assert('the page shows Home', { explore: true, vision: 'only' });
+});
 `;
 
 const EXECUTOR_SUITE = `import { test } from '@e2e-dev/web';
@@ -193,6 +198,7 @@ describe('the agent on a file app', () => {
       const outcome = await runExisting(project, { appUrl: fileUrl(project), config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } });
       expect(loopCalls).toHaveLength(4);
       expect(loopCalls.map((call) => call.imageParts)).toEqual([0, 0, 0, 0]);
+      expect(loopCalls[1]!.lastToolResult).toContain('UNSUPPORTED_CAPABILITY');
       expect(loopCalls[2]!.lastToolResult).toContain('POLICY_DENIED');
       expect(loopCalls[2]!.lastToolResult).toContain("stays in the directory of the app's file");
       expect(loopCalls[3]!.lastToolResult).toContain("stays in the directory of the app's file");
@@ -227,6 +233,8 @@ describe('a judgment on a file app', () => {
   it("refuses vision: 'only' before any model call", () => {
     const attempt = resultByTitle(outcome, 'refuses a judgment from pixels alone').attempts[0]!;
     expect(attempt.error).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining("vision: 'only', but no screenshot of an app opened from a file is sent to a model") });
+    const exploring = resultByTitle(outcome, 'refuses an exploring judgment from pixels alone').attempts[0]!;
+    expect(exploring.error).toMatchObject({ code: 'POLICY_DENIED' });
     expect(fakeCalls).toHaveLength(2);
   });
 

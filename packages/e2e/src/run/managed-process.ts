@@ -15,6 +15,7 @@ import type { Secret } from '@e2e-dev/core/lib/types';
 const INHERITED_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot', 'COMSPEC'] as const;
 
 const REDACTED_ENV_MIN_LENGTH = 4;
+const PLAIN_SERVER_SETTING = /^(?:PORT=\d{1,5}|NODE_ENV=(?:test|development|production)|DEBUG=(?:true|false)|HOST=(?:localhost|127\.0\.0\.1|0\.0\.0\.0|::1|::))$/;
 const READY_POLL_MIN_MS = 25;
 const READY_POLL_MAX_MS = 250;
 const READY_PROBE_TIMEOUT_MS = 2_000;
@@ -161,7 +162,9 @@ export class ManagedProcess {
     const { env, forwarded } = await childEnv(this.command, this.hooks);
     if (aborted()) return;
     if (this.command.log !== undefined) {
-      this.envSecrets = forwarded.filter(([, value]) => value.length >= REDACTED_ENV_MIN_LENGTH);
+      this.envSecrets = forwarded.filter(([name, value]) =>
+        value.length >= REDACTED_ENV_MIN_LENGTH && !(this.command.env?.[name] === value && PLAIN_SERVER_SETTING.test(`${name}=${value}`)),
+      );
     }
     const logFd = this.openLog();
     const logOffset = logFd === undefined ? undefined : fs.fstatSync(logFd).size;

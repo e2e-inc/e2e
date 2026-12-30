@@ -141,7 +141,7 @@ export class ObservationFeed {
       ...(observation.path === undefined ? {} : { path: observation.path }),
       ...(observation.tabs === undefined ? {} : { tabs: observation.tabs }),
     };
-    const pixels = this.options.pixelsAllowed && (options.pixels === true || observation.kind === 'pixels') ? await this.pixelsFor(observation) : {};
+    const pixels = options.pixels === true || observation.kind === 'pixels' ? await this.pixelsFor(observation) : {};
     if (observation.kind === 'pixels') {
       return { ...metadata, text: observation.text, treeUnavailable: true, truncated: true, ...pixels };
     }
@@ -411,7 +411,7 @@ export class ObservationFeed {
   }
 
   private async pixelsFor(observation: AgentObservation): Promise<Pick<ExecutorObservation, 'pixels' | 'pixelsWithheld'>> {
-    const outcome = await pixelsForModel(observation);
+    const outcome = this.options.pixelsAllowed ? await pixelsForModel(observation) : { withheld: 'UNSUPPORTED_CAPABILITY' as const };
     this.accounting.checkpoint();
     if ('withheld' in outcome) {
       this.recordPixelDecision('denied', outcome.withheld);

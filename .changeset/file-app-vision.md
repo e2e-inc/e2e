@@ -5,8 +5,8 @@
 '@e2e-dev/mobile': patch
 ---
 
-Use the semantic tree for agent steps on `file:` apps, even with
-`vision: true`. `vision: 'only'` fails with `POLICY_DENIED`. Skip automatic
-assertion and failure screenshots and withhold the tree of files opened
-outside the app directory. Explicit screenshots and video can still capture
-the screen.
+Agent steps on `file:` apps use the semantic tree even with `vision: true`.
+The built-in judge refuses `vision: 'only'` with `POLICY_DENIED`. The runner
+skips automatic assertion and failure screenshots and withholds the tree of
+files opened outside the app directory. Explicit screenshots and video can
+still capture the screen.

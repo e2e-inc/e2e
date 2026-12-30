@@ -374,7 +374,8 @@ Redaction matches strings. These pass through:
   line with a `+`, `-`, or space,
 - a `server()` `log`, which holds the app's output as written. The error
   excerpt also masks whole `env` and `inheritEnv` values of four or more
-  characters. This extra masking applies only to that excerpt,
+  characters. [Common server settings](/reference/config#server) passed as
+  plain `env` strings stay readable unless you register them as secrets,
 - a [project tool](/tools)'s name and input schema, and the descriptions in an
   [`agent.extract`](/reference/agent#agent-extract) schema. You write them, so e2e doesn't
   redact them.

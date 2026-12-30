@@ -447,7 +447,7 @@ describe('resolveConfig', () => {
       'server().env must map variable names to strings or secrets.get(name) references, or be a function that returns that mapping',
     );
     expect(() => server({ executable: 'node', env: { PORT: 3000 } } as never)).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'server().env.PORT must be a string, got 3000' }),
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'server().env.PORT must be a string or a secrets.get(name) reference, got 3000' }),
     );
     expect(() => server({ executable: 'node', port: 3000, env: { API_KEY: secrets.get('API_KEY') } })).not.toThrow();
     const password = secretHandle({ name: 'admin.password', purpose: 'password' });

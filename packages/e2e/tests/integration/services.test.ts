@@ -731,7 +731,7 @@ test('reads each type', async ({ services }) => {
   });
 
   it.each([
-    { returned: () => ({ PORT: 4000 }), message: 'service "app": server() env.PORT must be a string, got' },
+    { returned: () => ({ PORT: 4000 }), message: 'service "app": server() env.PORT must be a string or a secrets.get(name) reference, got' },
     { returned: () => 'PORT=4000', message: 'service "app": server() env must return an object of strings or secrets.get(name) references, like { PORT: \'3000\' }, got a string' },
     { returned: () => new Map([['PORT', '4000']]), message: 'service "app": server() env must return an object of strings or secrets.get(name) references, like { PORT: \'3000\' }, got an object' },
     {
@@ -1020,7 +1020,7 @@ test('reads both servers', async ({ services }) => {
     }
   });
 
-  it.each(['static', 'callback'])('resolves a server secret only for the child process (%s env)', async (kind) => {
+  it.each(['static', 'callback', 'copied'])('resolves a server secret only for the child process (%s env)', async (kind) => {
     const port = await freePort();
     const value = 'sample-token-{port}';
     const supplied = `(process.env.ALPHA_URL === '${value}' ? 'matched' : 'missing')`;
@@ -1031,7 +1031,8 @@ test('reads both servers', async ({ services }) => {
     });
     projects.push(project);
     const env = { PORT: String(port), ALPHA_URL: secrets.get('apiKey') };
-    const app = appServer(kind === 'static' ? env : async () => env, {}, port);
+    const declaration = appServer(kind === 'callback' ? async () => env : env, {}, port);
+    const app = kind === 'copied' ? { ...declaration, shutdownTimeout: 5000 } : declaration;
     const config = { secrets: { apiKey: provider }, services: { app }, targets: [appTarget()] };
     expect(provider).not.toHaveBeenCalled();
     const outcome = await runExisting(project, { config });

@@ -339,7 +339,7 @@ describe('ManagedProcess stall diagnostics', () => {
     expect((await failureOf(single, 'z'.repeat(5_000))).message.split('\n').slice(2)).toEqual([`  ${'z'.repeat(4_095)}…`]);
   });
 
-  it('masks registered secrets and explicit env values in the excerpt alone', async () => {
+  it('masks registered secrets and explicit env values while keeping server settings readable', async () => {
     const key = ['-----BEGIN PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC', '-----END PRIVATE KEY-----'].join('\n');
     const withdraw = shareLaunchSecrets(new Map([
       ['TOKEN', { name: 'TOKEN', purpose: 'generic-secret', value: 'token-value-0001' }],
@@ -347,9 +347,15 @@ describe('ManagedProcess stall diagnostics', () => {
     ]));
     try {
       const lines = [...key.split('\n'), 'token=\u001b[1mtoken-\u001b[0mvalue-0001 region=eu-west-1'];
-      const app = new ManagedProcess('service "compose"', stalled(printThen(lines), { log, env: { REGION: 'eu-west-1' } }), dir, unreachable);
-      const failure = await failureOf(app, 'eu-west-1');
-      expect(failure.message.split('\n').slice(2)).toEqual(['  <secret:KEY>', '  token=<secret:TOKEN> region=<secret:REGION>']);
+      lines.push('host=localhost port=4430 mode=test debug=true /app/tests/latest.js pin=4815');
+      const env = { REGION: 'eu-west-1', HOST: 'localhost', PORT: '4430', NODE_ENV: 'test', DEBUG: 'true', PIN: '4815' };
+      const app = new ManagedProcess('service "compose"', stalled(printThen(lines), { log, env }), dir, unreachable);
+      const failure = await failureOf(app, 'pin=4815');
+      expect(failure.message.split('\n').slice(2)).toEqual([
+        '  <secret:KEY>',
+        '  token=<secret:TOKEN> region=<secret:REGION>',
+        '  host=localhost port=4430 mode=test debug=true /app/tests/latest.js pin=<secret:PIN>',
+      ]);
       expect(processSecrets.redact('eu-west-1')).toBe('eu-west-1');
       expect(fs.readFileSync(path.join(dir, log), 'utf8')).toContain(key);
     } finally {
@@ -358,16 +364,16 @@ describe('ManagedProcess stall diagnostics', () => {
   });
 
   it('masks inherited values and their encoded forms without hiding unrelated diagnostics', async () => {
-    const env = { DB_URL: 'db://test@localhost', APP_TOKEN: 'quoted "value"', UNRELATED: 'keep-this-detail' };
+    const env = { PORT: '4430', DB_URL: 'db://test@localhost', APP_TOKEN: 'quoted "value"', UNRELATED: 'keep-this-detail' };
     const script = [
       'console.error(encodeURIComponent(process.env.DB_URL), JSON.stringify(process.env.APP_TOKEN));',
-      'console.error("keep-this-detail");',
+      'console.error("keep-this-detail", process.env.PORT);',
       'setInterval(() => {}, 1000);',
     ].join('\n');
-    const command = stalled(script, { log, inheritEnv: ['DB_URL', 'APP_*'] });
+    const command = stalled(script, { log, inheritEnv: ['DB_URL', 'APP_*', 'PORT'] });
     const app = new ManagedProcess('the server', command, dir, unreachable, { env });
     const failure = await failureOf(app, 'keep-this-detail');
-    expect(failure.message.split('\n').slice(2)).toEqual(['  <secret:DB_URL> "<secret:APP_TOKEN>"', '  keep-this-detail']);
+    expect(failure.message.split('\n').slice(2)).toEqual(['  <secret:DB_URL> "<secret:APP_TOKEN>"', '  keep-this-detail <secret:PORT>']);
     expect(processSecrets.redact(env.APP_TOKEN)).toBe(env.APP_TOKEN);
   });
 

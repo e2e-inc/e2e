@@ -15,8 +15,12 @@ export type ServerSpec = ReturnType<typeof checkServer>;
 
 const serverSpecs = realmSlot<ServerSpec>('e2e.server.spec.v1');
 
+function serverSpecOf({ start }: { readonly start: unknown }) {
+  return serverSpecs.get(start);
+}
+
 export function bindServerSecrets(service: Service<object, boolean>, secrets: ServerSecrets): Service<object, boolean> {
-  const spec = serverSpecs.get(service);
+  const spec = serverSpecOf(service);
   return spec === undefined ? service : { ...service, start: (context) => runServer(spec, context, secrets) };
 }
 
@@ -55,13 +59,13 @@ export function server<
 export function server(options: ServerOptions<boolean, ServiceNeeds>): Service<ServerValue, boolean, ServiceNeeds> {
   const spec = checkServer(options);
   const shutdown = spec.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
-  const service: Service<ServerValue, boolean, ServiceNeeds> = {
+  const service = {
     ...obj({ autoStart: options.autoStart, needs: options.needs }),
     startupTimeout: Math.min((spec.startupTimeout ?? DEFAULT_STARTUP_TIMEOUT_MS) * 2 + shutdown + SERVICE_MARGIN_MS, MAX_TIMER_MS),
     shutdownTimeout: Math.min(shutdown + SERVICE_MARGIN_MS, MAX_TIMER_MS),
     start: (context) => runServer(spec, context),
-  };
-  serverSpecs.set(service, spec);
+  } satisfies Service<ServerValue, boolean, ServiceNeeds>;
+  serverSpecs.set(service.start, spec);
   return service;
 }
 

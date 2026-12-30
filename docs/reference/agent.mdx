@@ -539,7 +539,9 @@ The browser engine's semantic tree leaves out the content of a
 content, use `true` or `'only'`.
 
 On a [file app](/reference/config#a-file-as-the-app), the agent gets no
-screenshots. `true` uses the tree and `'only'` fails with `POLICY_DENIED`.
+screenshots. The built-in judge uses the tree for `true` and fails with
+`POLICY_DENIED` for `'only'`. A custom executor receives only the tree and
+chooses how to handle the missing image.
 
 When the engine cannot capture pixels (`UNSUPPORTED_CAPABILITY`), the tree
 is sent alone. In `'only'` mode that fails with `POLICY_DENIED` instead.

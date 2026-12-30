@@ -980,8 +980,9 @@ engine: web({ app: { url: pathToFileURL('dist/index.html').href } }),
   below it: `screen.navigate('pages/about.html')`. A file outside it and any
   directory are `POLICY_DENIED`, with symbolic links resolved. A path that
   starts with `/` is the disk's root, so write it relative.
-- On a file app, `agent.act` and judgments use the semantic tree. `vision: true`
-  still uses the tree, and `vision: 'only'` fails with `POLICY_DENIED`.
+- On a file app, `agent.act` and judgments use the semantic tree. The
+  built-in judge uses the tree for `vision: true` and fails with `POLICY_DENIED`
+  for `vision: 'only'`. Custom executors also receive only the tree.
   The runner skips automatic assertion and failure screenshots. To capture a
   local image deliberately, use `screen.screenshot()` or `toHaveScreenshot`.
 - The agent can open any file in that directory. Keep the file in a folder
@@ -1973,8 +1974,11 @@ export default defineConfig({
   startup timeout or unexpected exit, the error quotes the last 20 lines from
   it, at most 4,096 characters, with registered secrets and provider keys
   redacted. In this excerpt only, e2e also masks whole values of at least
-  four characters passed through `env` or `inheritEnv`. The log file
-  itself stays raw.
+  four characters passed through `env` or `inheritEnv`. Some plain `env`
+  settings stay readable unless you register them as secrets. These include
+  numeric `PORT` values of up to five digits, `NODE_ENV` set to `test`,
+  `development`, or `production`, `DEBUG` set to `true` or `false`, and common local bind
+  addresses in `HOST`. The log file itself stays raw.
 - `reuseExisting` needs a fixed `port`. When `readyPath` already
   answers before the server starts, the runner uses that process. It starts
   nothing and stops nothing. CI ignores it, with a notice, and always starts
