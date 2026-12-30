@@ -202,6 +202,9 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
   if (traits & UIAccessibilityTraitHeader) flags |= 2;
   // 4 is taken: the snapshot marks a scroller that overflows with it.
   if (traits & UIAccessibilityTraitLink) flags |= 8;
+  // The traits of a field that takes text, and of a text view: neither has a public name.
+  if (traits & (1ULL << 18)) flags |= 16;
+  if (traits & (1ULL << 47)) flags |= 32;
   return flags;
 }
 

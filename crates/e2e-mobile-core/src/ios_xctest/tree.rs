@@ -76,6 +76,10 @@ mod flag {
     pub const HEADING: u32 = 8;
     pub const OVERFLOWS: u32 = 16;
     pub const LINK: u32 = 32;
+    /// UIKit gives it to a text field, also a disabled one, and to a text view only while that can be edited.
+    pub const TAKES_TEXT: u32 = 64;
+    /// UIKit gives it to a text view, unless its app sets the traits.
+    pub const TEXT_VIEW: u32 = 128;
 }
 
 /// Takes the trait of a heading or a link from what is part of one that says the same: React Native lists the words of a
@@ -121,6 +125,11 @@ fn node(index: usize, row: Row) -> RawNode {
     node.scrollable = scrolls(role);
     node.overflows = node.scrollable && has(flag::OVERFLOWS);
     node.secure = role == "SecureTextField";
+    node.editable = match takes_text(role) {
+        true if has(flag::TAKES_TEXT) => Some(true),
+        true if role == "TextView" && has(flag::TEXT_VIEW) => Some(false),
+        _ => None,
+    };
     match role {
         "Switch" | "Toggle" | "CheckBox" | "RadioButton" => node.checked = value.as_deref().and_then(toggled),
         role if takes_text(role) => node.hint_showing = placeholder.is_some() && (value == placeholder || value.is_none()),
@@ -195,6 +204,7 @@ impl Capture {
         leave_parts(&mut self.nodes);
         let mut nodes: Vec<RawNode> = self.nodes.into_iter().enumerate().map(|(index, row)| node(index, row)).collect();
         let ends = subtree_ends(&nodes);
+        leave_page_fields(&mut nodes, &ends);
         let keyboard = mark_keyboard(&mut nodes, &ends, viewport, self.keyboard_truncated.unwrap_or(self.truncated));
         mark_hidden(&mut nodes, &ends);
         mark_hittable(&mut nodes, &ends, viewport, keyboard);
@@ -212,6 +222,15 @@ impl Capture {
             truncated: self.truncated,
             warnings: Vec::new(),
             capture_ms,
+        }
+    }
+}
+
+/// Says nothing of whether a field of a web page takes text: WebKit gives it the trait whether it is read-only or not.
+fn leave_page_fields(nodes: &mut [RawNode], ends: &[usize]) {
+    for page in 0..nodes.len() {
+        if nodes[page].role == "WebView" {
+            nodes[page + 1..ends[page]].iter_mut().for_each(|node| node.editable = None);
         }
     }
 }
@@ -518,6 +537,42 @@ mod tests {
         let roles: Vec<_> = read.nodes.iter().skip(1).map(|node| (node.role.as_str(), node.heading)).collect();
         let (text, link) = (("StaticText", false), ("Link", false));
         assert_eq!(roles, [("StaticText", true), text, link, text, text, link, ("Other", true), ("StaticText", true)]);
+    }
+
+    #[test]
+    fn a_field_says_whether_it_takes_text_where_uikit_does() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800, "", "Shop"],
+                [1, 49, 64, 13, 100, 376, 42, "", "field"],
+                [1, 49, 65, 13, 150, 376, 42, "", "disabled"],
+                [1, 50, 64, 13, 200, 376, 42, "", "password"],
+                [1, 52, 192, 13, 250, 376, 42, "", "notes"],
+                [1, 52, 128, 13, 300, 376, 42, "", "terms"],
+                [1, 52, 0, 13, 350, 376, 42, "", "own traits"],
+                [1, 9, 64, 13, 400, 376, 42, "", "button"],
+                [1, 58, 0, 0, 450, 400, 300, "", "page"],
+                [2, 49, 64, 13, 500, 376, 42, "", "of a page"]
+            ]),
+        );
+        let editable: Vec<_> = read.nodes.iter().skip(1).map(|node| (node.label.as_deref().unwrap_or_default(), node.editable)).collect();
+        let (yes, no) = (Some(true), Some(false));
+        assert_eq!(
+            editable,
+            [
+                ("field", yes),
+                ("disabled", yes),
+                ("password", yes),
+                ("notes", yes),
+                ("terms", no),
+                ("own traits", None),
+                ("button", None),
+                ("page", None),
+                ("of a page", None)
+            ]
+        );
+        assert!(!read.nodes[2].enabled);
     }
 
     /// SpringBoard turns with the device, and the window of its alert does not.
