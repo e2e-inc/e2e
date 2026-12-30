@@ -31,7 +31,8 @@ const MIN_ENDPOINT_PART_CHARS = 8;
 function withoutEndpoint(text: string, endpoint: string): string {
   const url = URL.parse(endpoint);
   if (url === null) return text.replaceAll(endpoint, '<endpoint>');
-  const parts = [...url.searchParams.values(), ...`${url.pathname}${url.search}${url.hash}`.split(/[/?#&=]/)];
+  const values = [...url.searchParams.values()];
+  const parts = [...values, ...values.map((value) => encodeURIComponent(value)), ...url.pathname.split('/')];
   const hidden = parts.filter((part) => part.length >= MIN_ENDPOINT_PART_CHARS).toSorted((a, b) => b.length - a.length);
   return hidden.reduce((shown, part) => shown.replaceAll(part, '<redacted>'), text);
 }

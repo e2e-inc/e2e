@@ -226,7 +226,7 @@ describe('the session app log route', () => {
     expect(heard).toEqual(['boom', 'to: navigated to https://app.test/callback', 'net: GET /late 404']);
   });
 
-  it('drops userinfo and the query around a redacted value in a navigation line, and redacts a secret that is a whole URL', async () => {
+  it('drops userinfo and the query around a redacted value in a navigation line, keeps a hash route, and redacts a secret that is a whole URL', async () => {
     const invite = 'https://app.test/invite/path-token?team=1';
     const ledger = new SecretLedger([['invite', invite], ['key', 'query-key-7Qz41']]);
     const fake = createFakeEngine();
@@ -237,7 +237,8 @@ describe('the session app log route', () => {
     });
     fake.emit(0, { type: 'navigation', line: `navigated to ${invite}` });
     fake.emit(0, { type: 'navigation', line: 'navigated to https://ci:query-key-7Qz41@app.test/cb?key=query-key-7Qz41&code=minted' });
-    expect(lines).toEqual(['navigated to <secret:invite>', 'navigated to https://app.test/cb']);
+    fake.emit(0, { type: 'navigation', line: 'navigated to file:///app/index.html?v=1#/projects/42?token=minted' });
+    expect(lines).toEqual(['navigated to <secret:invite>', 'navigated to https://app.test/cb', 'navigated to file:///app/index.html#/projects/42']);
   });
 
   it('keeps network events on the legacy app-log path when untraced and structured when traced', async () => {

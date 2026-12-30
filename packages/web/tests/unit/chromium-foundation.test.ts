@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
+import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { Connection, type Transport } from '@e2e-dev/dom/cdp';
@@ -259,6 +260,9 @@ describe('browser connection', () => {
         await expect(tokened).rejects.not.toHaveProperty('cause');
         await expect(tokened).rejects.toMatchObject({ stack: expect.not.stringMatching(/(?:path|query)-secret-42/) });
       }
+      const schemeless: unknown = await connectChromium({ endpoint: 'connect.example.test?token=query-secret-42' }, { timeoutMs: 3000 }).catch((cause: unknown) => cause);
+      expect(inspect(schemeless)).toContain('Invalid URL');
+      expect(inspect(schemeless)).not.toContain('query-secret-42');
       const text = connectChromium({ endpoint: `http://127.0.0.1:${address.port}/text` }, { timeoutMs: 3000 });
       await expect(text).rejects.toThrow('CDP discovery returned invalid JSON');
       await expect(text).rejects.toMatchObject({ stack: expect.not.stringContaining('query-secret-42') });
