@@ -209,7 +209,8 @@ impl ApksimSession {
         let before = before.as_ref().and_then(focused_field).map(|field| (field.view, field.text.clone().filter(|_| !field.has(bits::HINT_SHOWING))));
         match self.ask(Operation::SetText, &Arguments::default().flag(params.sensitive).text(whole), call)? {
             Ok(_) if params.key_delay_ms.is_none() => {
-                return before.map_or(Ok(()), |(view, old)| self.confirm_in_app(view, &old.unwrap_or_default(), &params.text, call));
+                let Some((view, old)) = before else { return Ok(()) };
+                return self.confirm_in_app(view, call, |shown| took(shown, old.as_deref().unwrap_or_default(), &params.text));
             }
             Ok(_) => {}
             // Some fields take only what a keyboard sends. The keys that empty one go to whatever has the focus, so a secret stops.
@@ -223,9 +224,11 @@ impl ApksimSession {
         }
         // A keyboard hands its text to the input connection of a field, which is where React Native hears each key, and the
         // engine's own `input text` does the same. So text goes that way to a field that is seen to be no password.
-        if let Some((view, old)) = before {
-            // A field can ignore the keys that empty it, and what is typed next would follow what it still holds.
-            self.confirm_in_app(view, &old.unwrap_or_default(), "", call)?;
+        if let Some((view, _)) = before {
+            // A field can ignore the keys that empty it, or all but the last, and what is typed next would follow what it still
+            // holds. So it has to show nothing, which is more than a text that was set has to: a field that writes an empty
+            // amount as "$0.00" stops here.
+            self.confirm_in_app(view, call, str::is_empty)?;
             if params.text.is_empty() {
                 return Ok(());
             }
@@ -250,9 +253,10 @@ impl ApksimSession {
     }
 
     /// Android takes the text for the field, and the app's own filter or watcher may still drop it or put the old one back.
-    fn confirm_in_app(&mut self, view: u32, old: &str, text: &str, call: &Call) -> Outcome<()> {
+    /// `took` says whether the field shows what it should by now.
+    fn confirm_in_app(&mut self, view: u32, call: &Call, took: impl Fn(&str) -> bool) -> Outcome<()> {
         let shows = call.until(SHOWS, POLL, || match self.read_tree(call) {
-            Ok(tree) => Ok(shown_in(&tree, view).is_none_or(|shown| took(shown, old, text)).then_some(())),
+            Ok(tree) => Ok(shown_in(&tree, view).is_none_or(&took).then_some(())),
             // The text is in, and an app that ended on it says nothing against that.
             Err(failure) if failure.code == DriverErrorCode::AppNotOpen => Ok(Some(())),
             Err(failure) => Err(failure),

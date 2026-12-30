@@ -818,6 +818,15 @@ fn a_password_that_the_keyboard_alone_knows_gets_its_keys_from_the_server_and_no
     assert_eq!((done, shows.as_str()), (Ok(()), "hunter2"));
 }
 
+#[test]
+fn keys_that_empty_a_field_in_part_end_a_clear_and_a_fill() {
+    for text in ["", "new"] {
+        let (cut, typed, shows) = fill_by_keys(text, KeysOnly { left: "ol", ..KeysOnly::default() });
+        assert!(matches!(&cut, Err((DriverErrorCode::ElementNotActionable, _))), "a fill of {text:?} ended as {cut:?}, and the field shows {shows:?}");
+        assert_eq!(typed, Vec::<String>::new(), "nothing is typed after what is left");
+    }
+}
+
 /// A field of the app that `form` runs.
 #[derive(Clone)]
 struct FormField {
