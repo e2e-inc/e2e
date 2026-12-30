@@ -112,6 +112,8 @@ fn a_toast_is_read_over_the_app_and_takes_nothing_from_it() {
     assert_eq!(read.nodes.iter().map(|node| node.label.as_deref()).collect::<Vec<_>>(), [None, None, None, Some("Saved to drafts")]);
     let reached: Vec<_> = read.nodes.iter().map(|node| node.hittable).collect();
     assert_eq!(reached, [true, true, false, false], "a tap on the toast goes through it to the button, which takes it");
+    let windows: Vec<_> = read.nodes.iter().map(|node| node.window_id.as_deref()).collect();
+    assert_eq!(windows, [Some("1"), Some("1"), None, None], "a toast is over the screen, and no window that takes its place");
     assert_eq!((read.app_bundle_id.as_deref(), read.truncated), (Some("dev.app"), false));
 }
 

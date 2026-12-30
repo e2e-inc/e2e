@@ -380,12 +380,19 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         invisible: !node.has(bits::VISIBLE),
         actions: node.actions.clone(),
         view_id: Some(node.view),
-        window_id: Some(window.id.to_string()),
+        window_id: stands_for_the_screen(window).then(|| window.id.to_string()),
         window_title: window.title.clone(),
         bundle_id: node.package.clone().filter(|package| Some(package.as_str()) != app),
         on_keyboard: window.kind == INPUT_METHOD,
         ..RawNode::new(index, node.depth, node.class.clone().unwrap_or_else(|| "android.view.View".into()))
     }
+}
+
+/// Whether a window can take the place of the screen, which the engine tells by the windows its nodes name. A toast takes
+/// no touch anywhere: it is over the screen for a moment, and the screen under it is the one that was there.
+fn stands_for_the_screen(window: &Window) -> bool {
+    let Bounds { left, top, right, bottom } = window.touchable;
+    left < right && top < bottom
 }
 
 /// Whether a window holds an app or what took its place, and is no bar around one.
