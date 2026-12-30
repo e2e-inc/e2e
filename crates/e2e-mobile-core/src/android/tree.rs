@@ -261,9 +261,17 @@ fn numbers(text: &str) -> Vec<f64> {
 
 impl Range {
     /// How far along the range the control stands, in hundredths.
-    fn percent(self) -> Option<f64> {
-        let span = f64::from(self.max) - f64::from(self.min);
-        (span > 0.0).then(|| (f64::from(self.current) - f64::from(self.min)) / span * 100.0)
+    fn share(self) -> Option<f32> {
+        let span = self.max - self.min;
+        (span > 0.0).then(|| ((self.current - self.min) / span).clamp(0.0, 1.0) * 100.0)
+    }
+
+    /// The percentage Compose says for where the control stands: 0 and 100 at the two ends alone, and from 1 to 99 anywhere
+    /// between them.
+    fn compose_percent(self) -> Option<f64> {
+        let share = self.share()?;
+        let is_at_an_end = share <= 0.0 || share >= 100.0;
+        Some(f64::from(if is_at_an_end { share } else { share.round().clamp(1.0, 99.0) }))
     }
 
     /// Whether `number` is where the control stands, give or take the few steps of a float that arithmetic on a range of
@@ -285,17 +293,29 @@ impl Range {
 
     /// Whether a state says no more than the range does, as the ones do that a toolkit writes when the app wrote none:
     /// "30%" of a `SeekBar`, "30 percent." of Compose, "30.0" of a Material 3 `Slider`. Words an app wrote stay its value:
-    /// "4 of 5", "Loud", "3 stars", "$120".
+    /// "4 of 5", "Loud", "3 stars", "$120", "0 seconds".
     ///
-    /// A percentage is told by its number, since Compose writes the word in the language of the device. It is less than one
-    /// off the share: a `SeekBar` rounds it, and Compose keeps it from 1 to 99 anywhere between the two ends. Beside the
-    /// number it holds words, a percent sign, and the marks of a right-to-left script, and no other sign. So "1 star" at the
-    /// start of a range of 1 to 5 and "$50" are no percentage, and "30 dB" on a range of 0 to 100 cannot be told from one.
+    /// A percentage is told by its number and its form, since Compose writes the word in the language of the device. A
+    /// `SeekBar` writes the share rounded, with a percent sign and no word. Compose writes the number of
+    /// [`Range::compose_percent`] in a sentence, which in most of its languages ends in a full stop ("30 percent.",
+    /// "30 Prozent."), and in three is the number with a percent sign. Beside the number a percentage holds words, a
+    /// percent sign, and the marks of a right-to-left script, and no other sign.
+    ///
+    /// So "0 seconds" at the start of a range and "30 dB" on a range of 0 to 100 stay the words of their app, as "$50"
+    /// does. What cannot be told from a percentage is a sentence of an app with the same number in it: "30 dB." on a range
+    /// of 0 to 100, "0 sec." at the start of any. And Compose keeps its words in a language whose sentence ends otherwise
+    /// or holds another sign: "30 prosenttia" in Finnish, "30パーセント。" in Japanese, "Процентов: 30." in Russian.
     fn is_restated_by(self, state: &str) -> bool {
+        const MARKS: [char; 3] = ['\u{200e}', '\u{200f}', '\u{61c}'];
         let [number] = numbers(state)[..] else { return false };
         let is_bare = state.trim().chars().all(|letter| letter.is_ascii_digit() || ['.', ',', '-', '\u{2212}'].contains(&letter));
-        let writes_percent = |letter: char| letter.is_alphanumeric() || letter.is_whitespace() || "%\u{66a}.,\u{200e}\u{200f}\u{61c}".contains(letter);
-        let is_percentage = state.chars().all(writes_percent) && self.percent().is_some_and(|percent| (number - percent).abs() < 1.0);
+        let writes_percent = |letter: char| letter.is_alphanumeric() || letter.is_whitespace() || "%\u{66a}.,".contains(letter) || MARKS.contains(&letter);
+        let has_sign = state.contains(['%', '\u{66a}']);
+        let is_sentence = state.trim_end_matches(|letter: char| letter.is_whitespace() || MARKS.contains(&letter)).ends_with('.');
+        let is_rounded = self.share().is_some_and(|share| (number - f64::from(share)).abs() <= 0.5);
+        let is_of_seek_bar = has_sign && !state.chars().any(char::is_alphabetic) && is_rounded;
+        let is_of_compose = (has_sign || is_sentence) && self.compose_percent() == Some(number);
+        let is_percentage = state.chars().all(writes_percent) && (is_of_seek_bar || is_of_compose);
         is_percentage || is_bare && self.is_at(number)
     }
 
