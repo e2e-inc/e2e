@@ -216,6 +216,32 @@ function contentText(node: RawNode, hidden: boolean): string | undefined {
   return label(texts.join(' '));
 }
 
+const SUBTREE_TEXT_ROLES = new Set([...CONTENT_ROLES, ...COLLECTION_ROLES, ...LAYOUT_PANE_ROLES, 'group', 'window', 'dialog', 'sheet', 'popover'].map((role) => ROLE_MAP[role] ?? role));
+
+const SHOWN_TEXT_ROLES = new Set([...TEXT_ROLES].map((role) => ROLE_MAP[role] ?? role));
+
+function leafText(node: SemanticNode): string | undefined {
+  if (node.role === 'textbox') return label(node.value);
+  return node.role !== undefined && SHOWN_TEXT_ROLES.has(node.role) ? label(node.text) : undefined;
+}
+
+export function withSubtreeText(node: SemanticNode): SemanticNode {
+  if (node.role === undefined || !SUBTREE_TEXT_ROLES.has(node.role)) return node;
+  const hidden = node.states?.hidden === true;
+  const texts: string[] = [];
+  const collect = (parent: SemanticNode): void => {
+    for (const child of parent.children ?? []) {
+      if (child.role === 'menubar' || (!hidden && child.states?.hidden === true)) continue;
+      const shown = leafText(child);
+      if (shown === undefined) collect(child);
+      else texts.push(shown.trim());
+    }
+  };
+  collect(node);
+  const text = label(texts.join(' '));
+  return text === undefined ? node : { ...node, text };
+}
+
 function transparent(raw: RawNode): boolean {
   if (raw.ref_id !== undefined || raw.native_id !== undefined || raw.states?.includes('secure') === true) return false;
   if (label(raw.name) !== undefined || label(raw.value) !== undefined) return false;
