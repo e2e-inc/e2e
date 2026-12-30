@@ -577,7 +577,7 @@ describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that naviga
   };
   const shown = ({ screen }: Awaited<ReturnType<typeof open>>) => screen.evaluate(() => `${location.pathname} ${document.body.textContent}`);
 
-  it.skipIf(!followsChromiumRules)('finishes reload() when the clicked page loads the same URL itself', async () => {
+  it.skipIf(browser !== 'chromium')('finishes reload() when the clicked page loads the same URL itself', async () => {
     await using client = await open('/page', { answersAsked: false });
     await client.screen.getByRole('button', { name: 'Go' }).click();
     await client.screen.reload();
