@@ -102,7 +102,8 @@ export async function actionablePoint(
     }
     if (probed.ok) return hundredths(probed.point);
     if (probed.covered === true) {
-      const own = await devtools.callOn(window.page, backendNodeId, 'ownTreePoint');
+      const { box } = await devtools.callOn(window.page, backendNodeId, 'stableBox', false);
+      const own = box === null ? null : await devtools.callOn(window.page, backendNodeId, 'ownTreePoint', box);
       if (own !== null) return hundredths(own);
     }
     covered = probed.covered === true || probed.outside === true;

@@ -1,7 +1,7 @@
 import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
 
 export interface OwnNodeOps {
-  ownTreePoint(): { readonly x: number; readonly y: number } | null;
+  ownTreePoint(box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): { readonly x: number; readonly y: number } | null;
   ownTreeHit(x: number, y: number): boolean;
   checkEditable(): Readiness;
   setValue(value: string): Readiness | null;
@@ -81,13 +81,12 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
   };
 
   const ops: OwnNodeOps = {
-    ownTreePoint() {
+    ownTreePoint(box) {
       const view = document.scrollingElement;
-      const rect = Element.prototype.getBoundingClientRect.call(live());
-      const left = Math.max(0, rect.left);
-      const top = Math.max(0, rect.top);
-      const right = Math.min(view?.clientWidth ?? innerWidth, rect.right);
-      const bottom = Math.min(view?.clientHeight ?? innerHeight, rect.bottom);
+      const left = Math.max(0, box.x);
+      const top = Math.max(0, box.y);
+      const right = Math.min(view?.clientWidth ?? innerWidth, box.x + box.width);
+      const bottom = Math.min(view?.clientHeight ?? innerHeight, box.y + box.height);
       if (right <= left || bottom <= top) return null;
       const point = { x: left + (right - left) / 2, y: top + (bottom - top) / 2 };
       return ownTreeHit(point.x, point.y) ? point : null;
