@@ -909,6 +909,19 @@ fn a_recording_that_the_runner_lost_is_over_and_says_so() {
 }
 
 #[test]
+fn an_app_that_was_ended_is_closed_once_the_device_no_longer_names_it_in_front() {
+    let runner = Runner::start(|request, count| match request["op"].as_str() {
+        Some("foreground_app") if count < 2 => Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 41 })),
+        Some("foreground_app") => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 37 })),
+        _ => Answer::Json(Value::Null),
+    });
+    let mut session = runner.session();
+    session.close_app("com.example.shop", &call(5000)).unwrap();
+    assert_eq!(runner.ops(), ["foreground_app", "foreground_app", "foreground_app"]);
+    assert_eq!(session.foreground_app(&call(5000)).unwrap(), None);
+}
+
+#[test]
 fn a_link_that_an_app_was_started_with_is_not_opened_again_in_it() {
     const APP: &str = "com.example.shop";
     let opened = |starts_with_link: bool, relaunch: bool| {

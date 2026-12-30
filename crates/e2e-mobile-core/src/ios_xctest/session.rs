@@ -156,6 +156,16 @@ impl Session {
         outcome
     }
 
+    /// Waits until an app that was ended is no longer the one in front. The device names it for a moment after its process
+    /// is gone, and what is asked of the app in front in that moment goes to no process at all.
+    fn wait_until_left(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
+        let left = call.until(CHANGE, BOUNDS_GAP, || {
+            let front: Front = self.read(json!({ "op": "foreground_app" }), call)?;
+            Ok((front.bundle_id != bundle_id).then_some(()))
+        });
+        after_input(left)?.ok_or_else(|| DriverFailure::engine(format!("{}: {bundle_id} was ended and stayed in front", call.label())).delivered())
+    }
+
     fn read<T: serde::de::DeserializeOwned>(&mut self, request: Value, call: &Call) -> Outcome<T> {
         self.client.send(Effect::Read, request, call)?.read()
     }
@@ -918,7 +928,7 @@ impl MobileSession for Session {
     }
 
     fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        let closed = self.host.terminate(bundle_id, call);
+        let closed = self.host.terminate(bundle_id, call).and_then(|()| self.wait_until_left(bundle_id, call));
         self.forget(bundle_id, closed)
     }
 
