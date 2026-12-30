@@ -369,3 +369,55 @@ describe('agent action on a stale node', () => {
     }
   });
 });
+
+describe('agent action on an id only an earlier look listed', () => {
+  async function tapEarlierId(looks: readonly (readonly SemanticNode[])[], id: string) {
+    const performedIds: string[] = [];
+    let observed = 0;
+    const engine = defineEngine({
+      name: 'fake',
+      version: '1',
+      platform: 'custom',
+      appIdentity: () => 'fake',
+      start: startWith({
+        observe: async () => snapshot(looks[Math.min(observed, looks.length - 1)]!),
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        perform: async (ref) => {
+          performedIds.push(ref.id);
+        },
+      }),
+    });
+    let failure: unknown;
+    const executor: StepExecutor = {
+      name: 'test',
+      async runStep(context) {
+        for (observed = 0; observed < looks.length; observed += 1) await context.observe();
+        await context.actions.tap({ id }).catch((cause: unknown) => {
+          failure = cause;
+        });
+        return { status: 'passed', summary: 'tapped' };
+      },
+    };
+    const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
+    await fixtures.agent.act('tap control');
+    return { failure, performedIds };
+  }
+
+  it('finds a re-rendered control again, but never a twin the earlier look listed beside it', async () => {
+    const rerendered = await tapEarlierId([[listRow(1, 'A', 'Invoice A', { name: 'Delete' })], [listRow(2, 'A', 'Invoice A', { name: 'Delete' })]], 'btn-A-1');
+    expect(rerendered).toEqual({ failure: undefined, performedIds: ['btn-A-2'] });
+
+    const sibling = await tapEarlierId([[listRow(1, 'A', 'Invoice A', { name: 'Delete' }), listRow(1, 'B', 'Invoice B', { name: 'Delete' })], [listRow(1, 'B', 'Invoice B', { name: 'Delete' })]], 'btn-A-1');
+    expect(sibling.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(sibling.performedIds).toEqual([]);
+
+    const renumbered = await tapEarlierId([[listRow(1, 'A', 'Invoice A', { name: 'Delete' }), listRow(1, 'B', 'Invoice B', { name: 'Delete' })], [listRow(2, 'B', 'Invoice B', { name: 'Delete' })]], 'btn-A-1');
+    expect(renumbered.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(renumbered.performedIds).toEqual([]);
+
+    const button = (id: string, name: string): SemanticNode => ({ ref: { id, revision: '' }, role: 'button', name });
+    const relabelled = await tapEarlierId([[button('save', 'Save'), button('edit', 'Edit')], [button('edit', 'Save')]], 'save');
+    expect(relabelled.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(relabelled.performedIds).toEqual([]);
+  });
+});

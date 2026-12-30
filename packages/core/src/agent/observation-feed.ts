@@ -433,12 +433,15 @@ export class ObservationFeed {
   }
 
   private refound(id: string, latest: SemanticAgentObservation): RedactedNode | undefined {
-    const earlier = this.lastSeen(id)?.node;
+    const earlier = this.lastSeen(id);
     if (earlier === undefined) return undefined;
-    const descriptor = describeTarget(earlier);
+    const descriptor = describeTarget(earlier.node);
     if (descriptor === undefined) return undefined;
+    const before = relocateDescriptor(descriptor, earlier.observation.nodes);
+    if (before.kind !== 'found' || before.id !== id) return undefined;
     const relocated = relocateDescriptor(descriptor, latest.nodes);
-    return relocated.kind === 'found' ? latest.nodes.get(relocated.id) : undefined;
+    if (relocated.kind !== 'found' || earlier.observation.nodes.has(relocated.id)) return undefined;
+    return latest.nodes.get(relocated.id);
   }
 
 }
