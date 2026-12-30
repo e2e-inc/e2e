@@ -54,6 +54,7 @@ type FillOutcome =
 
 type CheckState =
   | { readonly kind: 'none' }
+  | { readonly kind: 'unstated' }
   | { readonly kind: 'already' }
   | { readonly kind: 'radio' }
   | { readonly kind: 'toggle'; readonly native: boolean };
@@ -92,7 +93,7 @@ export interface NodeOps {
   blur(): void;
   checkEditable(): Readiness;
   selectContents(allowUnfocusable: boolean): 'held' | 'lostFocus' | 'replaced';
-  readChecked(): boolean | null;
+  readChecked(): boolean | 'unstated' | null;
   checkSelect(wanted: WantedOption): Readiness;
   selectOption(wanted: WantedOption): Readiness;
   clearFiles(inDocument?: boolean): void;
@@ -1245,7 +1246,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!CHECKED_ROLES.has(role)) return null;
       const aria = elGetAttr(target, 'aria-checked')?.toLowerCase();
       if (aria === 'true') return true;
-      return aria === 'false' || aria === 'mixed' ? false : null;
+      return aria === 'false' || aria === 'mixed' ? false : 'unstated';
     },
     checkSelect(wanted) {
       const matched = live();
@@ -1908,6 +1909,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     checkState(want) {
       const now = ops.readChecked();
       if (now === null) return { kind: 'none' };
+      if (now === 'unstated') return { kind: 'unstated' };
       if (now === want) return { kind: 'already' };
       if (!want && ops.isNativeRadio()) return { kind: 'radio' };
       return { kind: 'toggle', native: ops.readCheckedAsLeft() !== null };

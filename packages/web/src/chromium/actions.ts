@@ -495,14 +495,16 @@ async function checkedInTree(control: Step): Promise<boolean | null> {
 }
 
 async function readChecked(control: Step): Promise<boolean | null> {
-  return (await op(control, 'readChecked')) ?? (await checkedInTree(control));
+  const own = await op(control, 'readChecked');
+  if (typeof own === 'boolean') return own;
+  return (await checkedInTree(control)) ?? (own === 'unstated' ? false : null);
 }
 
-async function checkState(control: Step, want: boolean): Promise<ReturnType<NodeOps['checkState']>> {
+async function checkState(control: Step, want: boolean): Promise<Exclude<ReturnType<NodeOps['checkState']>, { readonly kind: 'unstated' }>> {
   const state = await op(control, 'checkState', want);
-  if (state.kind !== 'none') return state;
-  const checked = await checkedInTree(control);
-  if (checked === null) return state;
+  if (state.kind !== 'none' && state.kind !== 'unstated') return state;
+  const checked = (await checkedInTree(control)) ?? (state.kind === 'unstated' ? false : null);
+  if (checked === null) return { kind: 'none' };
   return checked === want ? { kind: 'already' } : { kind: 'toggle', native: false };
 }
 

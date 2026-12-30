@@ -234,14 +234,16 @@ async function fill(step: Step, value: string): Promise<void> {
 
 async function readChecked(step: Step): Promise<boolean | null> {
   const { devtools, window, backendNodeId } = step;
-  return (await devtools.callOn(window.page, backendNodeId, 'readChecked')) ?? (await checkedInAxTree(window.page.session, { backendNodeId }));
+  const own = await devtools.callOn(window.page, backendNodeId, 'readChecked');
+  if (typeof own === 'boolean') return own;
+  return (await checkedInAxTree(window.page.session, { backendNodeId })) ?? (own === 'unstated' ? false : null);
 }
 
 async function toggleOf(control: Step, want: boolean, kind: string): Promise<{ readonly native: boolean } | undefined> {
   const state = await control.devtools.callOn(control.window.page, control.backendNodeId, 'checkState', want);
   if (state.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
-  if (state.kind !== 'none') return state.kind === 'already' ? undefined : state;
-  const checked = await checkedInAxTree(control.window.page.session, { backendNodeId: control.backendNodeId });
+  if (state.kind === 'already' || state.kind === 'toggle') return state.kind === 'already' ? undefined : state;
+  const checked = (await checkedInAxTree(control.window.page.session, { backendNodeId: control.backendNodeId })) ?? (state.kind === 'unstated' ? false : null);
   if (checked === null) throw notActionable(`the element has no checked state to ${kind}: it is no checkbox, radio, or switch`);
   return checked === want ? undefined : { native: false };
 }
