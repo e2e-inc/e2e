@@ -31,6 +31,7 @@ import type { ElectronMainModule, ElectronMenuItem } from './fixtures.ts';
 import { closedWindow, invalidState, notActionable, tornDown } from './errors.ts';
 import { checkJsonArgument, EvaluateError, functionSource } from './evaluate.ts';
 import { ensureFfmpeg } from './ffmpeg.ts';
+import { nextFrame } from './in-page/node-ops.ts';
 import { menuItems, pressMenuPath } from './menu.ts';
 import { nativeCombo } from './native-keys.ts';
 import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
@@ -673,6 +674,8 @@ export class ElectronSurface {
     }
     if (operation.signal.aborted) throw callAborted(operation.signal, 'context.waitForDownload');
     if (deadline.expired()) throw timedOut();
+    const window = this.windowList.current();
+    if (window !== undefined) for (let frame = 0; frame < 2; frame += 1) await raceAbort(() => answerWithin(window.page.evaluate(nextFrame), deadline.remaining()), operation.signal, 'context.waitForDownload');
     if (data !== undefined) this.emit({ type: 'download', data, suggestedFilename: finished.filename });
     return { path: finished.path, suggestedFilename: finished.filename };
   }
