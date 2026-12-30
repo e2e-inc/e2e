@@ -795,7 +795,7 @@ await screen.mouse.up();
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | `move` or `wheel` is given anything but two finite numbers, or `button` is not one of the three names. |
+| `INVALID_ARGUMENT` | `move` or `wheel` is given anything but two finite numbers, `button` is not one of the three names, or `down` or `up` gets an option other than `button`, such as Playwright's `clickCount`. |
 
 #### `waitForURL`
 
