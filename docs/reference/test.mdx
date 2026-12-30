@@ -849,6 +849,8 @@ test('exports May', { lock: 'exports' }, async ({ request }) => {
 - Pass one name or a list such as `{ lock: ['exports', 'billing'] }`. The runner
   waits for all names at once. Waiting uses no worker slot or test timeout, so
   other work can run.
+- A target's tests start only after all its setup tests finish, so a setup test
+  waiting for a lock delays them too.
 - Names are case-sensitive. `test`, `test.setup`, `describe`, and
   `describe.configure` add names. Duplicate names count once. An empty list adds
   nothing and keeps inherited names.
