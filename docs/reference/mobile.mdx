@@ -575,7 +575,7 @@ timeout; the next attempt waits for them to finish.
 
 | Contract member | On a device |
 | --- | --- |
-| `observe` | The accessibility tree with bounds. Element types map to [Roles](#roles); iOS accessibility identifiers and Android resource IDs map to `testId`, and nodes expose `label`, `placeholder`, `resource-id`, `class`, and Android `content-desc` via [`getAttribute`](/reference/screen#getattribute). On Android, coordinates use dp by default, matching iOS points, or physical pixels with [`coordinates: 'px'`](#coordinates). |
+| `observe` | The accessibility tree with bounds. Element types map to [Roles](#roles); iOS accessibility identifiers and Android resource IDs map to `testId` (see [Test ids by framework](#test-ids-by-framework)), and nodes expose `label`, `placeholder`, `resource-id`, `class`, and Android `content-desc` via [`getAttribute`](/reference/screen#getattribute). On Android, coordinates use dp by default, matching iOS points, or physical pixels with [`coordinates: 'px'`](#coordinates). |
 | `perform` | `tap`, `doubleTap`, `multiTap` (up to `count: 200`), `longPress` (default 1 s), `fill`, `clear`, `hover`, `check`, `uncheck` (requires a reported `checked` state, else `UNSUPPORTED_CAPABILITY`; the new state is confirmed after the tap, see [`check`](/reference/screen#check)), `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe` (timed drags), `scrollTo`, `scrollIntoView` (see [Scrolling](#scrolling)), `dragTo`, and `focus` on editable fields. Unsupported: `blur`, `selectOption`, `setInputFiles`, `secondaryTap`, and key `modifiers`. |
 | `performAt` | `tap`, `doubleTap`, `longPress`, and `swipeTo` at screen coordinates (`screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`). On Android, points are in dp unless [`coordinates: 'px'`](#coordinates) is set. No `hover`, `secondaryTap`, or `dragTo` at a bare point. |
 | `keyboard` | `type` and `press` into the focused field, the agent's `type` and `press` without a target and the fallback of `type_at` and `press_at`, and `dismiss`, the agent's `dismiss_keyboard`. |
@@ -1798,6 +1798,44 @@ on a device whose word for it isn't one of these, such as French `Lien` for
 `StaticText` and `Text` on iOS and `TextView` on Android are `text`, and an
 Android `WebView` is `document`. Neither is a `getByRole` role: find text
 with `getByText`.
+
+## Test ids by framework
+
+`getByTestId` reads the accessibility identifier on iOS and the resource id
+on Android. Each UI framework sets them its own way:
+
+| Framework | Set the id with | Example |
+| --- | --- | --- |
+| React Native | `testID` | [with-expo](https://github.com/e2e-inc/e2e/tree/main/examples/with-expo) |
+| SwiftUI | `.accessibilityIdentifier()` | [with-swiftui](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui) |
+| UIKit | `view.accessibilityIdentifier`, or Identifier in Interface Builder's Identity inspector | - |
+| Jetpack Compose | `Modifier.testTag()` | [with-compose](https://github.com/e2e-inc/e2e/tree/main/examples/with-compose) |
+| Compose Multiplatform | `Modifier.testTag()` | [with-kotlin-multiplatform](https://github.com/e2e-inc/e2e/tree/main/examples/with-kotlin-multiplatform) |
+| Flutter | `Semantics(identifier:)` | [with-flutter](https://github.com/e2e-inc/e2e/tree/main/examples/with-flutter) |
+| .NET MAUI | `AutomationId` | [with-maui](https://github.com/e2e-inc/e2e/tree/main/examples/with-maui) |
+| NativeScript | `testID` | [Norrix guide](https://docs.norrix.net/guides/e2e-testing/#3-write-a-first-test) |
+
+- On Android, a native `android:id` and a .NET MAUI `AutomationId` read as
+  `<package>:id/<id>`. `getByTestId('greet')` finds them without the app's
+  package, as on iOS. Framework ids such as `android:id/content` match only
+  in full.
+- On Android, Compose hides test tags until a root composable sets
+  `Modifier.semantics { testTagsAsResourceId = true }`. Without it,
+  `getByTestId` won't find them. (iOS reads Compose Multiplatform tags as-is,
+  so only your Android activity needs this flag.)
+- In SwiftUI, putting `.accessibilityIdentifier()` on a container like a
+  `VStack` overrides its children's identifiers, causing ambiguous matches.
+  Add `.accessibilityElement(children: .contain)` before the identifier to
+  preserve both.
+- In Flutter, wrap a button's `Semantics` in `MergeSemantics` so the id and
+  the button role land on one node.
+- In NativeScript, `testID` and `accessibilityIdentifier` set the same id:
+  `getByTestId('login-button')` finds
+  `<Button text="Login" testID="login-button" />` on both platforms.
+  `accessibilityLabel` sets the name, not the id. On Android, NativeScript
+  puts it before the text, so `<Button text="Help" accessibilityLabel="Open help" />`
+  is named `Open help. Help`. Match it with
+  `getByRole('button', /^Open help/)`.
 
 ## Visibility
 
