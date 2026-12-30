@@ -26,6 +26,7 @@ export function makeHost(options: {
   viewport?: { width: number; height: number };
   onAction?: (name: string, detail: unknown) => void | Promise<void>;
   remainingMs?: number;
+  tabs?: number;
 }): TestHost {
   const calls: string[] = [];
   const act = (name: string, detail?: unknown) => {
@@ -99,6 +100,7 @@ export function makeHost(options: {
     commitReplayedTool: () => undefined,
     signal: new AbortController().signal,
     remainingMs: () => options.remainingMs ?? 60_000,
+    openTabs: async () => options.tabs ?? 1,
   };
   return host;
 }

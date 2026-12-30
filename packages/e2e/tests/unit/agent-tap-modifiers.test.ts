@@ -155,6 +155,7 @@ describe('tap modifiers in the grammar tools', () => {
       },
       signal: new AbortController().signal,
       remainingMs: () => 60_000,
+      openTabs: async () => 1,
     };
     const action: RecordedAction = {
       name: 'tap',

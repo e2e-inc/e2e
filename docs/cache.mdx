@@ -33,8 +33,8 @@ agent couldn't name a check that proves the step worked.
 ## How a replay works
 
 1. **Check the starting screen** to make sure the app is on the same route.
-2. **Replay each recorded action**, waiting for controls to appear and stopping
-   if a match is ambiguous.
+2. **Replay each recorded action**, waiting for controls and recorded tabs to
+   appear and stopping if a match is ambiguous.
 3. **Run the replay checks.** If the result already shows before an action, e2e
    stops early. After the final action, every check must pass.
 4. **Finish with zero model calls**, or hand off to the agent with a summary of

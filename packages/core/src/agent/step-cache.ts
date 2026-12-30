@@ -546,6 +546,7 @@ export class StepTraceSession {
       commitReplayedTool: (call) => this.recorder?.recordToolCall(call.tool, call),
       signal: host.signal,
       remainingMs: () => host.remainingMs(),
+      openTabs: () => host.openTabs(),
     };
     this.guardReplay = guard;
     this.guardInAction = guardInAction;

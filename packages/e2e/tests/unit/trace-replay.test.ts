@@ -253,7 +253,7 @@ describe('replayTrace', () => {
 
   it('replays every node verb through its own grammar call, with the recorded state, files, and 1-based tabs', async () => {
     const details: unknown[] = [];
-    const host = makeHost({ onAction: (_name, detail) => void details.push(detail) });
+    const host = makeHost({ onAction: (_name, detail) => void details.push(detail), tabs: 2 });
     const target = { role: 'button', name: 'Upgrade' };
     const outcome = await replayTrace(
       host,
@@ -278,6 +278,19 @@ describe('replayTrace', () => {
     expect(details[8]).toEqual({ width: 390, height: 844 });
     expect(details[9]).toBe(2);
     expect(details[10]).toBe(2);
+  });
+
+  it('waits for a tab the app opens late before switching to it', async () => {
+    const opensAt = Date.now() + 500;
+    const host = makeHost({
+      onAction: (name) => {
+        if (name === 'switchTab' && Date.now() < opensAt) throw new Error('there is no tab 2: 1 is open');
+      },
+    });
+    host.openTabs = async () => (Date.now() >= opensAt ? 2 : 1);
+    const outcome = await replayTrace(host, trace([tapUpgrade, { name: 'switchTab', summary: 'switch to tab 2', tab: 1 }]), { initial: screen([upgrade]) });
+    expect(outcome).toMatchObject({ completed: true, executed: 2 });
+    expect(host.calls).toEqual(['tap', 'switchTab']);
   });
 
   it('re-finds both ends of a drag on one screen before dragging, and hands off when either end is missing', async () => {

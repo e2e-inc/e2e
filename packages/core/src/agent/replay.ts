@@ -70,6 +70,7 @@ export interface ReplayHost {
   readonly commitReplayedTool: (call: CompletedToolCall) => void;
   readonly signal: AbortSignal;
   remainingMs(): number;
+  openTabs(): Promise<number>;
 }
 
 type ScreenHost = Pick<ReplayHost, 'traceEligible' | 'observe' | 'signal' | 'remainingMs'>;
@@ -106,7 +107,7 @@ type PlannedCall =
       readonly descriptor: TraceTargetDescriptor;
       readonly invoke: (target: ExecutorTarget) => Promise<void>;
     }
-  | { readonly kind: 'free'; readonly invoke: () => Promise<void> }
+  | { readonly kind: 'free'; readonly invoke: () => Promise<void>; readonly tab?: number }
   | {
       readonly kind: 'scroll';
       readonly direction: ScrollDirection;
@@ -155,9 +156,9 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
     case 'resize':
       return { kind: 'free', invoke: () => actions.resize(action.size) };
     case 'switchTab':
-      return { kind: 'free', invoke: () => actions.switchTab(action.tab + 1) };
+      return { kind: 'free', invoke: () => actions.switchTab(action.tab + 1), tab: action.tab + 1 };
     case 'closeTab':
-      return { kind: 'free', invoke: () => actions.closeTab(action.tab + 1) };
+      return { kind: 'free', invoke: () => actions.closeTab(action.tab + 1), tab: action.tab + 1 };
     case 'type':
       return {
         kind: 'targeted',
@@ -304,9 +305,8 @@ export async function replayTrace(
     const partial = (): string | undefined =>
       repeated === 0 || planned.kind !== 'scroll' ? undefined : `${action.summary} (${String(repeated)} of ${String(planned.times)} repeats)`;
     try {
-      const unscoped = planned.kind === 'free' ||
-        ((planned.kind === 'scroll' || planned.kind === 'scrollUntil') && !planned.list);
-      if (unscoped && (position > 0 || onPath !== undefined)) await checkBeforeDispatch(host, look);
+      const tab = tabBefore(planned);
+      if (checksBeforeDispatch(planned, tab, position, onPath)) await checkBeforeDispatch(host, look, tab);
       switch (planned.kind) {
         case 'targeted': {
           const relocated = await relocate(host, planned.descriptor, look);
@@ -383,6 +383,16 @@ export async function replayTrace(
     previous = action;
   }
   return { completed: true, executed: summaries.length, total, summaries, toolOutputs };
+}
+
+function tabBefore(planned: PlannedCall): number {
+  return planned.kind === 'free' ? planned.tab ?? 1 : 1;
+}
+
+function checksBeforeDispatch(planned: PlannedCall, tab: number, position: number, onPath: string | undefined): boolean {
+  const unscoped = planned.kind === 'free' ||
+    ((planned.kind === 'scroll' || planned.kind === 'scrollUntil') && !planned.list);
+  return unscoped && (position > 0 || onPath !== undefined || tab > 1);
 }
 
 function livePath(recorded: string | undefined, startPath: string | undefined, opening: string | undefined): string | undefined {
@@ -770,10 +780,20 @@ function lookBeforeAction(previous: RecordedAction | undefined, initial: Semanti
   return initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: initial };
 }
 
-async function checkBeforeDispatch(host: ReplayHost, look: Look): Promise<SemanticScreen> {
+async function checkBeforeDispatch(host: ReplayHost, look: Look, tab = 1): Promise<SemanticScreen> {
+  if (tab > 1) await waitForTab(host, tab);
   const screen = await pollSettled(host, (current) => current, look);
   if (!screen) throw new ReplayGuardError('incomplete screen before the next action', 'action-failed');
   return screen;
+}
+
+async function waitForTab(host: ReplayHost, tab: number): Promise<void> {
+  const deadline = new Deadline(RETRY_TIMEOUT_MS);
+  for (let attempt = 0; (await host.openTabs()) < tab; attempt += 1) {
+    const delay = Math.min(deadline.remaining(), RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!);
+    if (delay <= 0 || host.remainingMs() <= delay) return;
+    await sleep(delay, host.signal);
+  }
 }
 
 async function captureBefore(host: ScreenHost, mode: SettleMode, deadline: Deadline, target?: TraceTargetDescriptor) {

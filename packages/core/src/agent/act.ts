@@ -448,6 +448,7 @@ class ActDispatch {
       callTool: (call: ReplayToolCall) => this.replayTool(call),
       signal: this.accounting.signal,
       remainingMs: () => this.accounting.remainingMs(),
+      openTabs: async () => (await this.runtime.engine.session.windows.list(this.accounting.operation())).screens.length,
       replaying: (active) => {
         this.runtime.steps.replaying(active);
         this.accounting.replaying(active);

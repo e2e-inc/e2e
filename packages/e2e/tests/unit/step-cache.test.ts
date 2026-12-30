@@ -94,6 +94,7 @@ function makeHost(
     remainingMs: () => 50,
     traceEligible: true,
     replaying: () => undefined,
+    openTabs: async () => 1,
   };
 }
 
