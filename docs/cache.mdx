@@ -217,8 +217,9 @@ CI=1 bunx e2e run --strict-cache
 
 Both failures exit 2 without a retry, and strict mode never writes or deletes
 cache files. Actions that ran before the failure still affect the app. To
-refresh a stale or missing step, run the test locally without `--strict-cache`
-and commit the updated `.replay.yaml` file.
+refresh a stale or missing step, run the test locally in `read-write` mode
+without `--strict-cache` (turn `cache.strict` off if your config sets it) and
+commit the updated `.replay.yaml` file.
 
 <Note>
 Strict mode applies to `agent.act`. An `agent.assert` without a matching
@@ -238,6 +239,8 @@ confirmed setup steps replay with no model calls:
    model).
 4. Once it passes, run once with `--no-cache` to confirm the agent still
    reaches the goal without a recording.
+
+<a id="why-a-step-was-not-replayed" />
 
 ## Inspect and debug the cache
 

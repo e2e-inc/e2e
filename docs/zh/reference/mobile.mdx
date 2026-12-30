@@ -1370,7 +1370,7 @@ iOS 上的 `StaticText`、`Text` 以及 Android 上的 `TextView` 映射为 `tex
 
 每个缓存步骤都以设备的 [`location`](#capabilities) 作为锚点，且只在录制时所在的屏幕上回放。例如，来自 `app / General` 的步骤只在应用回到 General 界面时回放。在 [Revyl](/integrations/revyl) 模拟器上没有导航栏，因此屏幕标题改为取自标题文本。
 
-当操作打开新屏幕时，[回放检查](/reference/config#replay-checks)（例如 `Order #{integer}`）可以在标题和可见标签中匹配新生成的编号。应用身份仍须一致。
+当操作打开新屏幕时，[回放检查](/cache#replay-checks)（例如 `Order #{integer}`）可以在标题和可见标签中匹配新生成的编号。应用身份仍须一致。
 
 ```ts
 await screen.getByText('General').tap();

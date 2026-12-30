@@ -1887,7 +1887,7 @@ completo.
 | `INVALID_CONFIG` | Ao carregar a configuração, `services` não é um objeto simples, uma entrada não é um objeto simples com uma função `start`, uma entrada tem uma chave desconhecida, `autoStart` não é um booleano, `needs` quebra as mesmas regras do `needs` de um alvo, um serviço é registrado sob dois nomes, os serviços precisam uns dos outros em um ciclo, ou o `app: { service }` de uma engine nomeia um serviço que não está em `services`. |
 | `UNSUPPORTED_CAPABILITY` | Um teste chama `launch()` em um alvo que precisa de um serviço com `autoStart: false` que esta execução não iniciou. |
 | `SERVICE_START_FAILED` | `start` lança um erro, termina sem fazer yield, não é um gerador assíncrono, ou não faz yield dentro do próprio `startupTimeout`. |
-| `INVALID_SERVICE_VALUE` | O valor do yield não é um objeto simples, contém um valor que não pode ser copiado, como uma instância de uma classe personalizada, ou contém uma função dentro de um map ou de um set. Veja [O que um serviço pode entregar pelo yield](/reference/config#what-a-service-can-yield). |
+| `INVALID_SERVICE_VALUE` | O valor do yield não é um objeto simples, contém um valor que não pode ser copiado, como uma instância de uma classe personalizada, ou contém uma função dentro de um map ou de um set. Veja [O que um serviço pode entregar pelo yield](/services#what-a-service-can-yield). |
 | `SERVICE_STOP_FAILED` | O código depois do `yield` lança um erro, faz yield uma segunda vez, ou não termina dentro do `shutdownTimeout` do serviço. |
 
 `defineService` retorna o serviço sem mudanças. Fazer yield de um valor que
@@ -2200,7 +2200,7 @@ export default defineConfig({
 
 O modo ou as opções do cache de replay. No modo `read-write`, o cache de
 replay grava um `agent.act()` cujas
-[verificações de replay](/reference/config#replay-checks) passaram, assim que o teste
+[verificações de replay](/cache#replay-checks) passaram, assim que o teste
 passa.
 
 ```ts

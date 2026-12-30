@@ -393,8 +393,10 @@ disable replay. Every context uses the launch settings.
 | `strict` | `boolean` | `false` |
 | `store` | [`CacheStore`](/cache) | the file store |
 
-[Replay recorded steps](/core#replay-recorded-steps) says how a recording is
-keyed and when it is saved.
+Each recording is keyed by the context `name`, app, effective engine settings,
+agent name, instruction, params, and occurrence within the context. See
+[Replay recorded steps](/core#replay-recorded-steps) for when entries are saved
+and how to share them across preview hosts.
 
 </Fold>
 

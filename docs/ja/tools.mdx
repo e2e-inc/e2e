@@ -81,7 +81,7 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 
 ## キャッシュ実行
 
-読み取り専用ツール（`mutates: false`）を呼び出すステップは、モデルを呼び出さずに[キャッシュ](/reference/config#limits-and-gaps)からリプレイできます。
+読み取り専用ツール（`mutates: false`）を呼び出すステップは、モデルを呼び出さずに[キャッシュ](/cache#limits-and-gaps)からリプレイできます。
 
 リプレイ時、e2e は記録された入力でツールを再実行し、新しい出力を記録された出力と比較します。出力が一致すれば、その出力をもとにエージェントが入力した記録済みテキストも含めてリプレイを続行します。出力が変わった場合、ツールが例外を投げた場合、または出力をキャッシュできない場合、リプレイはステップの残りをエージェントに引き継ぐか、[`cache.strict`](/cache#fail-on-a-stale-recording) のもとでは `REPLAY_MISSING` で失敗します。記録されたツールが名前変更・削除された場合、`mutates: true` に変更された場合、またはスキーマが記録された入力を拒否した場合、リプレイは古い記録として停止します（`action-failed`）。`read-write` 実行では、実行が成功しステップが確認されると記録が置き換えられます。
 

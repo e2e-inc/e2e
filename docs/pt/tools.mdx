@@ -103,7 +103,7 @@ ferramentas configuradas em [execuções em cache](#cached-runs).
 ## Execuções em cache
 
 Um passo que chama uma ferramenta somente leitura (`mutates: false`) pode ser
-reproduzido do [cache](/reference/config#limits-and-gaps) sem chamar o modelo.
+reproduzido do [cache](/cache#limits-and-gaps) sem chamar o modelo.
 
 No replay, o e2e roda a ferramenta de novo com a entrada gravada e compara a
 nova saída com a gravada. Se a saída corresponde, o replay continua, inclusive

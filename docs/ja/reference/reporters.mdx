@@ -589,7 +589,7 @@ type StepProgress = (
 
 `end` フェーズの `error` と `explanation` は秘匿済みです。`blocked` や `cancelled` を含め、`status` をそのまま扱ってください。成功以外のすべてのステップを、プロダクトの不具合と見なさないでください。
 
-`end` フェーズの `cache` は、ステップの [`StepCacheInfo`](/reference/agent#agent-act) の `mode` と `reason` であり、`agent.act` ステップにおける[リプレイキャッシュの役割](/reference/config#why-a-step-was-not-replayed)を示します。キャッシュを参照しなかった場合は省略します。
+`end` フェーズの `cache` は、ステップの [`StepCacheInfo`](/reference/agent#agent-act) の `mode` と `reason` であり、`agent.act` ステップにおける[リプレイキャッシュの役割](/cache#why-a-step-was-not-replayed)を示します。キャッシュを参照しなかった場合は省略します。
 
 ランナーが発行するすべてのステップフェーズには、`progress.identity` を含めます。
 

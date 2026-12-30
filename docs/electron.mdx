@@ -129,10 +129,11 @@ To apply per-test options everywhere, call `app.open(options)` from a
   native dialog (`dialog.showOpenDialog`). Functions serialize as text, so pass
   plain JSON args and return plain JSON (secrets are refused).
 - **Window helpers:** `screen.evaluate()`, `screen.reload()`,
-  `screen.waitForURL()`, `expect(screen).toHaveURL()` / `toHaveTitle()`,
-  `screen.keyboard`, `screen.mouse`, `setInputFiles()`,
-  `context.onDialog()`, and `context.waitForDownload()` work the same way as on the
-  web.
+  `expect(screen).toHaveTitle()`, `screen.keyboard`, `screen.mouse`,
+  `setInputFiles()`, `context.onDialog()`, and `context.waitForDownload()` work
+  the same way as on the web. `screen.waitForURL()` and
+  `expect(screen).toHaveURL()` require an absolute URL or a `RegExp`, since an
+  Electron app has no base URL.
 - **Menu bar (macOS):** `app.menu.click(['File', 'Save'])` and
   `screen.keyboard.press('ControlOrMeta+S', { native: true })` drive macOS
   menus (requires Accessibility permission for your terminal). On Windows and

@@ -53,7 +53,7 @@ const { summary, cache } = await agent.act('Sign in', {
 | `cache` 字段 | 说明 |
 | --- | --- |
 | `mode` | `self-finalized`：完整追踪记录已回放，步骤以零次模型调用通过。`agent-concluded`：回放了前缀并将步骤交给执行器继续。`missed`：执行器从头运行了该步骤，或在 [`cache.strict`](/reference/config#strict) 下步骤未到达执行器即失败。 |
-| `reason` | 未命中或移交的原因，`self-finalized` 时不存在。各项说明见[步骤未回放的原因](/reference/config#why-a-step-was-not-replayed)。 |
+| `reason` | 未命中或移交的原因，`self-finalized` 时不存在。各项说明见[步骤未回放的原因](/cache#why-a-step-was-not-replayed)。 |
 | `derived` | 当 `gap` 发生在输入值处，或发生在输入来自屏幕、截图或当前日期的只读[项目工具](/tools#cached-runs)处时存在。指明将该值标记为本次运行专属的规则（`pixels`、`whole-node`、`minted-token` 或 `date`）。 |
 | `notRecorded` | 当新输入与另一参数重叠，或 e2e 无法安全地将某次填入或其确认信息与该输入关联时，值为 `param-collision`。 |
 | `replayedActions` | 回放在完成或移交前运行了多少个已记录操作。 |

@@ -191,8 +191,8 @@ await agent.act('Connect Stripe with the given key', {
 ```
 
 `credentials` and `secrets` use separate namespaces. For HTTP basic auth, pass
-a plain string to [`app.basicAuth`](/web#protected-previews) instead (`web()`
-redacts it automatically).
+a plain string for [`app.basicAuth.password`](/web#protected-previews) instead
+(`web()` redacts it automatically).
 
 ## Override a value per run
 

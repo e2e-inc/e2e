@@ -20,8 +20,8 @@ step's timeout and model-call budget.
   earlier steps). They can use a separate [judge model](/models#a-judge-of-its-own);
   exploring assertions (`explore: true`) use the main model so they can scroll.
 - **Secrets and vision:** configured secret values appear as `<secret:name>`
-  and password fields are omitted (unless hidden by a page script; see
-  [where redaction stops](/reference/security#where-redaction-stops)). Passing
+  and password field values are omitted (unless a page script hides the field;
+  see [where redaction stops](/reference/security#where-redaction-stops)). Passing
   `vision: true` or `vision: 'only'` sends screenshots, which show the screen
   as drawn ([after a secret fill](/reference/security#screenshots-after-a-secret-fill)).
 
@@ -65,7 +65,9 @@ See [AgentError](/reference/errors#agenterror) for every verdict error code.
 
 Each call has a timeout and model-call budget ([budgets](/reference/agent#budgets)):
 
-- `assert` (without `explore: true`) and `extract` make one model call.
+- `assert` (without `explore: true`) and `extract` make one model call, plus
+  one repair call if the output is malformed. Cached `assert` checks can reuse
+  their recording on an unchanged screen with zero model calls.
 - `waitFor` skips model calls while the screen hasn't changed.
 - Screenshots add input tokens; `act` only asks for one when the text tree
   isn't enough.
