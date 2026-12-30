@@ -329,6 +329,8 @@ describe('HandleSession pending error events', () => {
     fail(handlerFailed);
     const awaited = () => e2eExpect(session.app.reset(OP)).resolves.toBeUndefined();
     await expect(e2eExpect(awaited).not.toPass({ timeout: 5_000 })).rejects.toBe(handlerFailed);
+    fail(handlerFailed);
+    await e2eExpect(session.app.reset(OP)).rejects.toBe(handlerFailed);
     expect(reset).toEqual([]);
   });
 
