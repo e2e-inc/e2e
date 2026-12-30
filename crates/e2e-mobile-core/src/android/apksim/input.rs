@@ -73,7 +73,9 @@ struct Focused {
 fn focused(views: &Views) -> Option<Focused> {
     let node = |field: &Field| &views.tree.windows[field.window].nodes[field.node];
     let field = views.fields.iter().rev().find(|field| node(field).has(bits::FOCUSED))?;
-    Some(Focused { field: field.clone(), text: node(field).text.clone().unwrap_or_default() })
+    // A hint stands where the text of an empty field would.
+    let text = node(field).text.clone().filter(|_| !node(field).has(bits::HINT_SHOWING));
+    Some(Focused { field: field.clone(), text: text.unwrap_or_default() })
 }
 
 /// Where the pieces of a text go.

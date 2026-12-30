@@ -3,6 +3,7 @@
 use super::cli::Engine;
 use super::instance::{Instance, Report};
 use super::secrets::{Ime, Secrets};
+use super::server::Server;
 use super::socket::Control;
 use super::tree::{self, Frames, Views};
 use crate::android::input::{STILL, Screen};
@@ -36,6 +37,10 @@ pub struct ApksimSession {
     pub(super) control: Control,
     /// The app this session started. Another one can run without it.
     pub(super) engine: Option<Engine>,
+    /// This driver's server in that app, which reads the screen for it. An app that somebody else started has none.
+    pub(super) server: Option<Server>,
+    /// The app the server is installed for, and the activity that app starts with.
+    pub(super) hosted: Option<(String, String)>,
     /// The crash report there was before it started.
     pub(super) last_report: Report,
     coordinates: AndroidCoordinates,
@@ -60,6 +65,8 @@ impl ApksimSession {
             instance,
             control,
             engine: None,
+            server: None,
+            hosted: None,
             coordinates,
             geometry: Geometry::new(DISPLAY, coordinates),
             changed_at: Instant::now(),
@@ -85,7 +92,10 @@ impl ApksimSession {
         let started = Instant::now();
         let mut views = loop {
             self.watch(call)?;
-            let views = tree::read(&self.control.read("dump-views", call)?, call)?;
+            let views = match &mut self.server {
+                Some(server) => tree::seen(server.tree(call)?),
+                None => tree::read(&self.control.read("dump-views", call)?, call)?,
+            };
             // Between two activities there is no window, and in a turn the views are where they were before it.
             let is_between = views.turning || views.tree.windows.is_empty();
             if !is_between || started.elapsed() >= TURNS {
@@ -97,7 +107,9 @@ impl ApksimSession {
             tree::cover(&mut views.tree, &tree::listed(&self.control.read("windows", call)?, call)?);
         }
         self.geometry = Geometry::new(views.tree.display, self.coordinates);
-        if !views.fields.is_empty() {
+        if self.server.is_some() {
+            self.secrets.know(&views);
+        } else if !views.fields.is_empty() {
             let ime = self.ime(call)?;
             self.secrets.look(&views, ime, Instant::now());
         } else {
@@ -277,7 +289,7 @@ impl MobileSession for ApksimSession {
     /// Ends an app this session started, which nobody else would. One it found running stays.
     fn close(&mut self, call: &Call) -> Outcome<()> {
         if let Some(engine) = self.engine.take() {
-            engine.stop(&self.instance, call);
+            engine.stop(&self.instance, self.server.take(), call);
         }
         Ok(())
     }

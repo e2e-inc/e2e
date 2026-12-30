@@ -119,6 +119,11 @@ impl Instance {
         Control::new(self.directory.join("control.sock"))
     }
 
+    /// Where this driver's server listens while it runs in the app of the instance.
+    pub fn server_socket(&self) -> PathBuf {
+        self.directory.join("e2e.sock")
+    }
+
     /// Where an app is installed.
     pub fn app(&self, package: &str) -> Option<PathBuf> {
         let entries = std::fs::read_dir(self.directory.join("data").join("app")).ok()?;

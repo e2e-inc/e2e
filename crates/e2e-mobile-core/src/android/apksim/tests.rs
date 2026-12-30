@@ -1,16 +1,18 @@
 use super::cli::tests::{kill, started};
 use super::instance::{Instance, Instances};
 use super::secrets::{Ime, Secrets};
+use super::server::Server;
 use super::session::ApksimSession;
 use super::socket::Control;
 use super::tree::{FieldId, Frames, Views, cover, listed, read};
 use super::*;
 use crate::android::adb::tests::call;
-use crate::android::protocol::{Node, bits};
+use crate::android::protocol::tests::Wire;
+use crate::android::protocol::{Node, Operation, bits};
 use crate::call::CancelToken;
 use crate::driver::MobileSession;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -254,7 +256,7 @@ fn an_engine_that_takes_no_connection_holds_no_call() {
 
     let (engine, _) = started(&home.0.join("cli"));
     let asked = Instant::now();
-    engine.stop(&instance, &call(60_000));
+    engine.stop(&instance, None, &call(60_000));
     assert!(asked.elapsed() < Duration::from_secs(30), "an engine that takes no `quit` is killed");
 }
 
@@ -498,6 +500,102 @@ fn a_screen_is_read_again_until_the_app_followed_a_turn() {
     });
     let screen = engine.session().snapshot(&WHOLE, &call(5000)).unwrap();
     assert_eq!((screen.app_bundle_id.as_deref(), screen.orientation), (Some("dev.turned"), Orientation::LandscapeLeft));
+}
+
+/// This driver's server in an app: it takes one connection, and answers each operation and its arguments with what `answer`
+/// says of them.
+fn serve(socket: &Path, mut answer: impl FnMut(u8, &[u8]) -> Vec<u8> + Send + 'static) {
+    let listener = UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut head = [0; 9];
+        while stream.read_exact(&mut head).is_ok() {
+            let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+            let mut arguments = vec![0; length - 5];
+            if stream.read_exact(&mut arguments).is_err() {
+                break;
+            }
+            let answer = answer(head[8], &arguments);
+            let reply = [&(answer.len() as u32 + 6).to_be_bytes()[..], &head[4..8], &[0, 0], &answer].concat();
+            if stream.write_all(&reply).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+fn filled(wire: Wire, text: Option<&str>) -> Wire {
+    const NULL: u16 = 0xffff;
+    match text {
+        Some(text) => wire.text(text),
+        None => wire.short(NULL),
+    }
+}
+
+/// A node as the server writes one: its class, resource id, text, and hint.
+fn wire_node(wire: Wire, bits: u32, view: i32, bounds: [i32; 4], [class, id, text, hint]: [Option<&str>; 4], children: u16) -> Wire {
+    let wire = bounds.into_iter().fold(wire.int(bits as i32).int(view), Wire::int).short(0);
+    [class, Some("dev.app"), id, text, None, hint].into_iter().fold(wire, filled).short(children)
+}
+
+/// The screen of a React Native app as accessibility has it, with what the views alone do not say: the `testID` of each
+/// node, which field is a password, that a field shows its hint, and that a row is below the display. `title` names the window.
+fn accessible_screen(title: &str) -> Vec<u8> {
+    const FIELD: u32 = bits::VISIBLE | bits::ENABLED | bits::EDITABLE;
+    let whole = [0, 0, 1080, 2400];
+    let wire =
+        whole.into_iter().fold(Wire::default().int(1080).int(2400).int(420).int(0).int(-1).int(-1).byte(0).short(1).int(1).byte(1).byte(1).int(0), Wire::int);
+    let wire = whole.into_iter().fold(wire, Wire::int).text(title).byte(1);
+    let wire = wire_node(wire, bits::VISIBLE | bits::ENABLED, 1, whole, [Some("android.widget.FrameLayout"), None, None, None], 4);
+    let field = Some("android.widget.EditText");
+    let wire = wire_node(wire, FIELD | bits::HINT_SHOWING | bits::FOCUSED, 2, [0, 0, 1080, 100], [field, Some("email-input"), Some("Email"), Some("Email")], 0);
+    let wire = wire_node(wire, FIELD | bits::PASSWORD, 3, [0, 100, 1080, 200], [field, Some("password-input"), Some("•••••"), None], 0);
+    let wire = wire_node(wire, FIELD, 4, [0, 200, 1080, 300], [field, Some("name-input"), Some("Ada"), None], 0);
+    wire_node(wire, bits::ENABLED | bits::CLICKABLE, 5, [0, 2500, 1080, 2400], [Some("android.view.ViewGroup"), Some("login-button"), None, None], 0).0
+}
+
+#[test]
+fn an_app_this_driver_started_is_read_through_its_server_in_it() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        _ => SECURE_IME.to_vec(),
+    });
+    let mut session = engine.session();
+    let ids = |screen: &RawSnapshot| screen.nodes.iter().filter_map(|node| node.identifier.clone()).collect::<Vec<_>>();
+    let named = ["dev.e2e.benchmark:id/action_bar_root", "android:id/content"];
+    assert_eq!(ids(&session.snapshot(&WHOLE, &call(5000)).unwrap()), named, "the views of React Native have no `testID`");
+
+    let socket = engine.home.create("demo").server_socket();
+    assert!(Server::connect(&socket, &call(5000)).unwrap().is_none(), "nothing listens yet");
+    serve(&socket, |operation, _| if operation == Operation::Tree as u8 { accessible_screen("dev.app/dev.app.Main") } else { Vec::new() });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    engine.asked.lock().unwrap().clear();
+    let screen = session.snapshot(&WHOLE, &call(5000)).unwrap();
+    let node = |id: &str| screen.nodes.iter().find(|node| node.identifier.as_deref() == Some(id)).unwrap_or_else(|| panic!("{id} in {:?}", ids(&screen)));
+    assert_eq!(screen.app_bundle_id.as_deref(), Some("dev.app"));
+    assert_eq!(ids(&screen), ["email-input", "password-input", "name-input"], "a button below the display is not on the screen");
+    assert_eq!((node("email-input").hint_showing, node("email-input").focused), (true, true));
+    assert_eq!((node("password-input").secure, node("password-input").value.as_deref()), (true, None));
+    assert_eq!((node("name-input").secure, texts(&screen).contains("Ada")), (false, true), "a field that is no password shows its text at once");
+    assert_eq!(screen.warnings, Vec::<String>::new());
+    assert_eq!(*engine.asked.lock().unwrap(), ["layers"], "the views are not asked for, nor the keyboard");
+}
+
+#[test]
+fn an_answer_that_comes_after_its_call_gave_up_is_not_taken_for_the_next() {
+    let engine = FakeEngine::replying(|_| ok("ok\n"));
+    let socket = engine.home.create("demo").server_socket();
+    let mut asked = 0;
+    serve(&socket, move |_, _| {
+        asked += 1;
+        std::thread::sleep(Duration::from_millis(if asked == 1 { 300 } else { 0 }));
+        accessible_screen(if asked == 1 { "late" } else { "next" })
+    });
+    let mut server = Server::connect(&socket, &call(5000)).unwrap().unwrap();
+    assert_eq!(server.tree(&call(50)).unwrap_err().code, DriverErrorCode::Timeout);
+    assert_eq!(server.tree(&call(5000)).unwrap().windows[0].title.as_deref(), Some("next"));
 }
 
 /// A field of the app that `form` runs.
