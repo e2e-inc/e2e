@@ -440,7 +440,7 @@ export class ObservationFeed {
     const before = relocateDescriptor(descriptor, earlier.observation.nodes);
     if (before.kind !== 'found' || before.id !== id) return undefined;
     const relocated = relocateDescriptor(descriptor, latest.nodes);
-    if (relocated.kind !== 'found' || earlier.observation.nodes.has(relocated.id)) return undefined;
+    if (relocated.kind !== 'found' || matchedTierRank(descriptor, latest.nodes) !== 0 || earlier.observation.nodes.has(relocated.id)) return undefined;
     return latest.nodes.get(relocated.id);
   }
 
