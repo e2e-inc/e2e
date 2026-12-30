@@ -7,6 +7,7 @@ use super::socket::Control;
 use super::tree::{FieldId, Frames, Views, cover, listed, read};
 use super::*;
 use crate::android::adb::tests::call;
+use crate::android::input::keycode;
 use crate::android::protocol::tests::Wire;
 use crate::android::protocol::{Node, Operation, bits};
 use crate::call::CancelToken;
@@ -535,6 +536,11 @@ fn a_screen_is_read_again_until_the_app_followed_a_turn() {
 /// This driver's server in an app: it takes one connection, and answers each operation and its arguments with what `answer`
 /// says of them.
 fn serve(socket: &Path, mut answer: impl FnMut(u8, &[u8]) -> Vec<u8> + Send + 'static) {
+    serve_or_refuse(socket, move |operation, arguments| (0, answer(operation, arguments)));
+}
+
+/// As `serve`, with the status of each answer: zero, or that of a refusal.
+fn serve_or_refuse(socket: &Path, mut answer: impl FnMut(u8, &[u8]) -> (u8, Vec<u8>) + Send + 'static) {
     let listener = UnixListener::bind(socket).unwrap();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -545,8 +551,8 @@ fn serve(socket: &Path, mut answer: impl FnMut(u8, &[u8]) -> Vec<u8> + Send + 's
             if stream.read_exact(&mut arguments).is_err() {
                 break;
             }
-            let answer = answer(head[8], &arguments);
-            let reply = [&(answer.len() as u32 + 6).to_be_bytes()[..], &head[4..8], &[0, 0], &answer].concat();
+            let (status, answer) = answer(head[8], &arguments);
+            let reply = [&(answer.len() as u32 + 6).to_be_bytes()[..], &head[4..8], &[status, 0], &answer].concat();
             if stream.write_all(&reply).is_err() {
                 break;
             }
@@ -568,15 +574,21 @@ fn wire_node(wire: Wire, bits: u32, view: i32, bounds: [i32; 4], [class, id, tex
     [class, Some("dev.app"), id, text, None, hint].into_iter().fold(wire, filled).short(children)
 }
 
-/// The screen of a React Native app as accessibility has it, with what the views alone do not say: the `testID` of each
-/// node, which field is a password, that a field shows its hint, and that a row is below the display. `title` names the window.
-fn accessible_screen(title: &str) -> Vec<u8> {
-    const FIELD: u32 = bits::VISIBLE | bits::ENABLED | bits::EDITABLE;
+const FIELD: u32 = bits::VISIBLE | bits::ENABLED | bits::EDITABLE;
+
+/// The start of a screen with one window, as the server writes it, up to the root that has `children`.
+fn one_window(title: &str, children: u16) -> Wire {
     let whole = [0, 0, 1080, 2400];
     let wire =
         whole.into_iter().fold(Wire::default().int(1080).int(2400).int(420).int(0).int(-1).int(-1).byte(0).short(1).int(1).byte(1).byte(1).int(0), Wire::int);
     let wire = whole.into_iter().fold(wire, Wire::int).text(title).byte(1);
-    let wire = wire_node(wire, bits::VISIBLE | bits::ENABLED, 1, whole, [Some("android.widget.FrameLayout"), None, None, None], 4);
+    wire_node(wire, bits::VISIBLE | bits::ENABLED, 1, whole, [Some("android.widget.FrameLayout"), None, None, None], children)
+}
+
+/// The screen of a React Native app as accessibility has it, with what the views alone do not say: the `testID` of each
+/// node, which field is a password, that a field shows its hint, and that a row is below the display. `title` names the window.
+fn accessible_screen(title: &str) -> Vec<u8> {
+    let wire = one_window(title, 4);
     let field = Some("android.widget.EditText");
     let wire = wire_node(wire, FIELD | bits::HINT_SHOWING | bits::FOCUSED, 2, [0, 0, 1080, 100], [field, Some("email-input"), Some("Email"), Some("Email")], 0);
     let wire = wire_node(wire, FIELD | bits::PASSWORD, 3, [0, 100, 1080, 200], [field, Some("password-input"), Some("•••••"), None], 0);
@@ -671,6 +683,47 @@ fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_th
     let typed = session.type_text(&TypeParams { text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();
     assert_eq!((typed.code, sent.lock().unwrap().len()), (DriverErrorCode::UnsupportedCapability, 0), "a secret is for a field that is named");
     assert!(engine.changes().is_empty());
+}
+
+#[test]
+fn a_field_that_takes_only_keys_gets_its_text_while_it_has_the_focus_and_is_cleared_only_when_it_shows_empty() {
+    const TEXT_REFUSED: u8 = 4;
+    // What a fill of the first of two fields comes to, and what the engine was told to type. The app can move the focus to
+    // the second field once the first is empty, and can ignore the keys that empty it.
+    let filled = |text: &str, moves_on: bool, ignores_keys: bool| {
+        let engine = FakeEngine::replying(|command| match command {
+            "ping" => ok("pong\n"),
+            "dump-views" => REACT_NATIVE.to_vec(),
+            "layers" => LAYERS.to_vec(),
+            "input ime" => SECURE_IME.to_vec(),
+            _ => ok("ok\n"),
+        });
+        let mut session = engine.session();
+        let socket = engine.home.create("demo").server_socket();
+        let (mut shown, mut has_focus) = ("old", true);
+        serve_or_refuse(&socket, move |operation, arguments| {
+            if operation == Operation::Tree as u8 {
+                let field = Some("android.widget.EditText");
+                let focus = |has: bool| if has { FIELD | bits::FOCUSED } else { FIELD };
+                let wire = wire_node(one_window("dev.app/dev.app.Main", 2), focus(has_focus), 2, [0, 0, 1080, 100], [field, None, Some(shown), None], 0);
+                return (0, wire_node(wire, focus(!has_focus), 3, [0, 100, 1080, 200], [field, None, Some("kept"), None], 0).0);
+            }
+            if operation == Operation::Key as u8 && arguments[..4] == keycode::DEL.to_be_bytes() && !ignores_keys {
+                (shown, has_focus) = ("", !moves_on);
+            }
+            (if operation == Operation::SetText as u8 { TEXT_REFUSED } else { 0 }, Vec::new())
+        });
+        session.server = Server::connect(&socket, &call(5000)).unwrap();
+        let done = session.fill(&fill(0, text, false), &call(5000)).map_err(|failure| (failure.code, failure.message));
+        (done, engine.changes())
+    };
+    assert_eq!(filled("new", false, false), (Ok(()), vec!["input text \"new\"".to_owned()]));
+    let (moved, typed) = filled("new", true, false);
+    assert!(matches!(&moved, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("lost the focus")), "{moved:?}");
+    assert_eq!(typed, Vec::<String>::new(), "the next field gets nothing of a text that is not its own");
+    assert_eq!(filled("", false, false), (Ok(()), Vec::new()));
+    let (kept, _) = filled("", false, true);
+    assert!(matches!(&kept, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("did not keep")), "{kept:?}");
 }
 
 /// A field of the app that `form` runs.
