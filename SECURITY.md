@@ -37,7 +37,7 @@ These help prevent accidental secret leaks, though they are not hard boundaries:
 
 ## Your responsibility
 
-- **App output is your data.** Screenshots, video, downloads, server logs, error bodies, and any secret the app shows on screen can reach your model provider and test artifacts. Use test accounts if you want to avoid exposing real data, and treat artifacts like CI logs.
+- **App output is your data.** Test workers do not automatically know a provider value resolved only at server startup. If the app displays or serves that value, it can appear in model input or downloads. Screenshots, video, downloads, server logs, error bodies, and any secret the app shows on screen can reach your model provider and test artifacts. Use test accounts if you want to avoid exposing real data, and treat artifacts like CI logs.
 - **External navigation.** Agents can follow links, redirects, and sign-in flows to other origins with the secrets passed to that step.
 - **Browser sandbox on Linux.** Locally launched Chromium runs sandboxed on macOS and Windows, and unsandboxed by default on Linux (enable it with `web({ chromiumSandbox: true })`).
 - **Exported storage.** `context.storage.get()` returns plaintext bytes managed by your test code.

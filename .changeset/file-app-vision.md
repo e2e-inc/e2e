@@ -1,8 +1,6 @@
 ---
 'e2e': patch
 '@e2e-dev/core': patch
-'@e2e-dev/web': patch
-'@e2e-dev/mobile': patch
 ---
 
 Agent steps on `file:` apps use the semantic tree even with `vision: true`.

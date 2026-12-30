@@ -49,9 +49,10 @@ export interface Secrets {
 
 /**
  * Called for each authorized fill or to supply an explicitly configured
- * server environment variable. The runner registers the value for text
- * redaction before handing it to the driver or the child process.
- * Workers load the provider from the config module in their own process.
+ * server environment variable. The process that resolves the value registers
+ * it for text redaction before passing it to the driver or child process.
+ * Test workers load the provider separately. They do not automatically know
+ * values resolved only at server startup.
  */
 export type SecretProvider = () => string | Promise<string>;
 

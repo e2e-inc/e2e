@@ -2090,6 +2090,11 @@ secrets: {
 - A provider runs on each authorized fill or when `server()` resolves a
   reference for a new child. Listing tests and reusing a running server
   skip the lookup. The config digest records the provider by name only.
+- A provider value resolved only at server startup is known to the process
+  that starts the server. Test workers do not automatically know it. If the
+  app displays or serves that value, it can appear in model input or
+  [text downloads](/reference/security#downloads). Use a static `secrets`
+  entry if workers need to mask that value.
 - An `E2E_SECRET_<NAME>` override wins over both. It's the only value of an
   entry set to `undefined`, like `process.env.STRIPE_KEY` when the variable
   is unset.
