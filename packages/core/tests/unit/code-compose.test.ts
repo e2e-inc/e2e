@@ -76,18 +76,25 @@ describe('turns of a step', () => {
     expect(body).toBe('const name = "Mug";\nawait screen.see(name);');
   });
 
-  it('forgets what a turn that threw declared or reassigned', async () => {
+  it.each<[string, string[]]>([
+    ['throws', ["const at = 'Alpha';", "if (at !== 'Alpha') throw new Error('wrong record');"]],
+    ['calls a function of an earlier turn that throws', ["const only = (at) => {\n  if (at !== 'Alpha') throw new Error('wrong record');\n};", "only('Alpha');"]],
+  ])('keeps a turn that only looked when it %s', async (_what, codes) => {
+    expect((await runLive([...codes, "await screen.see('archived');"])).body).toBe([...codes, "await screen.see('archived');"].join('\n'));
+  });
+
+  it('forgets what a turn that threw declared, reassigned, or changed', async () => {
     const step = new TurnScope();
     const { seen, scope } = recorder();
-    const first = step.compile('let n = 1; const fixed = 1;', () => undefined);
+    const first = step.compile("let n = 1; const fixed = 1; const candidates = ['Pay', 'Buy']; const row = { tags: new Set(['new']) };", () => undefined);
     await first.run(scope);
     first.keep();
-    const failed = step.compile("n = 5; const extra = 1;\nthrow new Error('no');", () => undefined);
+    const failed = step.compile("n = 5; const extra = 1; candidates.shift(); row.tags.add('old');\nthrow new Error('no');", () => undefined);
     const cause: unknown = await failed.run(scope).catch((error: unknown) => error);
-    failed.undo();
+    expect(failed.undo(true)).toBe(true);
     expect(describeCodeError(cause)).toBe('Error: no (line 2)');
-    await step.compile('await screen.see([n, fixed, typeof extra]);', () => undefined).run(scope);
-    expect(seen).toEqual([[1, 1, 'undefined']]);
+    await step.compile('await screen.see([n, fixed, typeof extra, candidates, [...row.tags]]);', () => undefined).run(scope);
+    expect(seen).toEqual([[1, 1, 'undefined', ['Pay', 'Buy'], ['new']]]);
   });
 
   it('logs what a function of an earlier turn says to the turn that calls it', async () => {

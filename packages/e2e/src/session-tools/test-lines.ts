@@ -12,7 +12,7 @@ import { codedMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/er
 import { collapseText } from '@e2e-dev/core/lib/internal/text';
 import { filterExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
-import { findAgain } from '@e2e-dev/core/lib/agent/find-again';
+import { findAgain, type SeenScreen } from '@e2e-dev/core/lib/agent/find-again';
 import { BUILT_IN_NAMES } from '../collect/built-ins.ts';
 import type { Role } from '@e2e-dev/core/lib/types';
 import { oxcParser, oxcTransform } from '../config/typescript.ts';
@@ -89,7 +89,7 @@ interface ScreenEntry {
 
 interface Screen {
   readonly nodes: ReadonlyMap<string, ScreenEntry>;
-  readonly redacted: ReadonlyMap<string, RedactedNode>;
+  readonly redacted: SeenScreen;
 }
 
 interface Probe {
@@ -249,11 +249,11 @@ export class SessionTestLines {
 
   private refound(id: string, screen: Screen): ScreenEntry | undefined {
     for (let index = this.earlier.length - 1; index >= 0; index -= 1) {
-      const was = this.earlier[index]!.nodes.get(id)?.node;
-      if (was === undefined) continue;
-      const found = findAgain(asRedacted(was), screen.redacted);
-      const at = [...screen.redacted].find(([, node]) => node === found)?.[0];
-      return at === undefined ? undefined : screen.nodes.get(at);
+      const observation = this.earlier[index]!.redacted;
+      const node = observation.nodes.get(id);
+      if (node === undefined) continue;
+      const found = findAgain([{ node, observation }], screen.redacted);
+      return found && screen.nodes.get(found.ref.id);
     }
     return undefined;
   }
@@ -714,18 +714,21 @@ function pointCode(point: ViewportPoint): string {
 function indexScreen(root: ExecutorNode): Screen {
   const nodes = new Map<string, ScreenEntry>();
   const redacted = new Map<string, RedactedNode>();
-  const walk = (node: ExecutorNode, parent: string | undefined): void => {
+  const parents = new Map<string, string>();
+  const walk = (node: ExecutorNode, parent: string | undefined): RedactedNode => {
     nodes.set(node.id, { node, parent });
-    redacted.set(node.id, asRedacted(node));
-    for (const child of node.children ?? []) walk(child, node.id);
+    if (parent !== undefined) parents.set(node.id, parent);
+    const again = asRedacted(node, node.children?.map((child) => walk(child, node.id)));
+    redacted.set(node.id, again);
+    return again;
   };
   walk(root, undefined);
-  return { nodes, redacted };
+  return { nodes, redacted: { nodes: redacted, parents } };
 }
 
-function asRedacted(node: ExecutorNode): RedactedNode {
+function asRedacted(node: ExecutorNode, children: readonly RedactedNode[] | undefined): RedactedNode {
   // oxlint-disable-next-line e2e/no-chained-type-assertions -- mints the phantom REDACTED brand for a node the listing already redacted, as `redactNode` does
-  return { ...node, ref: { id: node.id, revision: '' } } as unknown as RedactedNode;
+  return { ...node, ref: { id: node.id, revision: '' }, ...(children === undefined ? {} : { children }) } as unknown as RedactedNode;
 }
 
 function clean(text: string | undefined): string | undefined {

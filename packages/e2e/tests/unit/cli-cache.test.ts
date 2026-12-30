@@ -171,7 +171,7 @@ describe('e2e cache stats', () => {
 });
 
 describe('e2e cache clear', () => {
-  it('removes edited, unreadable, and legacy entries and a crashed writer\u2019s temporary file', async () => {
+  it('removes edited, unreadable, and legacy entries and a crashed writer\u2019s temporary file and lock', async () => {
     await seed([{ key: 'a'.repeat(64) }]);
     const directory = path.join(root, CACHE_DIR);
     const edited = path.join(directory, recordingName('step', 'a'.repeat(64)));
@@ -179,7 +179,10 @@ describe('e2e cache clear', () => {
     writeFileSync(path.join(directory, recordingName('step', 'c'.repeat(64))), 'torn', 'utf8');
     writeFileSync(path.join(directory, `${'c'.repeat(64)}.json`), '{}', 'utf8');
     writeFileSync(path.join(directory, `${recordingName('step', 'd'.repeat(64))}.0123456789abcdef.tmp`), '', 'utf8');
+    mkdirSync(path.join(directory, '.locks'));
+    writeFileSync(path.join(directory, '.locks', `${'d'.repeat(64)}.lock`), 'crashed', 'utf8');
     await invoke('cache', 'clear');
+    expect(written(stderrSpy)).not.toContain('.locks');
     expect(written(stdoutSpy)).toContain('cleared 4 file(s), 1 of them edited by hand,');
     expect(readdirSync(root).toSorted()).toEqual(['e2e.config.ts', 'package.json']);
   });

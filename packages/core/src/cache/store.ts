@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { link, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { link, mkdir, open, readdir, readFile, rename, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { placeFile } from '../internal/atomic-write.ts';
 import { errorMessage } from '../internal/errors.ts';
 import { sha256Hex } from '../internal/ids.ts';
@@ -10,6 +9,7 @@ import { parseReplay, type ParsedReplay } from './replay-file.ts';
 
 const NAME_KEY_CHARS = 16;
 const RECORDING_SUFFIX = '.replay.md';
+export const LOCK_DIRECTORY = '.locks';
 
 export const MAX_CACHE_WIRE_BYTES = 1_048_576;
 
@@ -162,9 +162,7 @@ export class FileCacheStore implements CacheStore {
   }
 
   private async exclusively<T>(key: string, body: (holds: () => Promise<boolean>) => Promise<T>): Promise<T> {
-    const directory = await realpath(this.directory).catch(() => this.directory);
-    const lock = join(tmpdir(), `e2e-cache-${sha256Hex(`${directory}\n${key}`).slice(0, 32)}.lock`);
-    const { holds, release } = await acquire(lock);
+    const { holds, release } = await acquire(join(this.directory, LOCK_DIRECTORY, `${key}.lock`));
     try {
       return await body(holds);
     } finally {
@@ -250,9 +248,14 @@ async function acquire(lock: string): Promise<HeldLock> {
         },
         release: async () => {
           if (await owns()) await unlink(lock).catch(() => undefined);
+          await rmdir(dirname(lock)).catch(() => undefined);
         },
       };
     } catch (cause) {
+      if (isMissing(cause)) {
+        await mkdir(dirname(lock), { recursive: true });
+        continue;
+      }
       if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
     }
     if ((await isStale(lock)) && (await takeAway(lock))) continue;

@@ -165,6 +165,7 @@ test('captures point geometry', async ({ agent, screen }) => {
   expect(events.map(({ action, point, from, to }) => ({ action, point, from, to }))).toEqual([
     { action: 'tapAt', point: { x: 300, y: 60 }, from: undefined, to: undefined },
     { action: 'swipeAt', point: undefined, from: { x: 300, y: 60 }, to: { x: 200, y: 100 } },
+    { action: 'tapAt', point: { x: 1279, y: 30 }, from: undefined, to: undefined },
   ]);
   await expect(screen.getByRole('status')).toHaveText('moved red to 200,100');
 });
@@ -172,7 +173,8 @@ test('captures point geometry', async ({ agent, screen }) => {
     const { project, recorded, replayed, calls } = await withAcceleratedClock(() => recordThenReplay(app, suite, () => codingModel({
       'tap the red pin and swipe it to 200,100': {
         code: [`await screen.tapAt({ x: 300, y: 60 });
-await screen.swipe({ from: { x: 300, y: 60 }, to: { x: 200, y: 100 } });`],
+await screen.swipe({ from: { x: 300, y: 60 }, to: { x: 200, y: 100 } });
+await screen.tapAt({ x: 1280, y: 30 });`],
         check: "await expect(screen.getByRole('status')).toHaveText('moved red to 200,100');",
       },
     })));

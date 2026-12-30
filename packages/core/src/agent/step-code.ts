@@ -1,10 +1,10 @@
 import { errorMessage } from '../internal/errors.ts';
 import type { AgentTool, JsonValue, Secret } from '../types.ts';
 import type { ActionHooks } from './action-hooks.ts';
-import type { FenceHost } from './code-fence.ts';
+import type { CodeBlock, FenceHost } from './code-fence.ts';
 import { actsFrom, type Statement } from './code-statements.ts';
-import { declaredNames } from './code-syntax.ts';
-import { CodeRunner, showsOutcome, type CodeRun, type CodeTimeouts } from './code-run.ts';
+import { declaredNames, mentionedNames } from './code-syntax.ts';
+import { CodeRunner, type CodeRun, type CodeTimeouts } from './code-run.ts';
 import { composeCode, type CodeTurn } from './code-compose.ts';
 import { codeContainsSecret, describeCodeError, showValue, TurnScope, type Turn } from './code-source.ts';
 import { AgentError } from './error.ts';
@@ -66,6 +66,8 @@ export class StepCode implements ExecutorCode {
   private actions = 0;
   private moved = false;
   private outcomeShown = false;
+  private readonly readSinceAction = new Set<string>();
+  private usedHost = false;
   private evidence = '';
   private evidenceRevision: string | undefined;
   private outside: string | undefined;
@@ -80,6 +82,7 @@ export class StepCode implements ExecutorCode {
         accounting.reserveAction();
         await hooks.before();
       },
+      viewport: () => feed.latest?.viewport,
       committed: (event) => hooks.after(() => feed.settleNow(SETTLE_AFTER.tap.look), event),
     };
     this.runner = new CodeRunner({ ...options, host });
@@ -117,7 +120,8 @@ export class StepCode implements ExecutorCode {
           await turn.run(scope);
           block.signal.throwIfAborted();
         } catch (cause) {
-          turn.undo();
+          this.usedHost ||= block.servicesUsed || block.toolsUsed;
+          this.undo(turn);
           throw cause;
         }
         turn.keep();
@@ -184,25 +188,39 @@ export class StepCode implements ExecutorCode {
     const ran = await this.runner.run(turn.run, 'act', this.liveTimeouts(), LIVE_CODE_MS);
     const { block } = ran;
     const acted = block.sent + block.moves > 0;
+    this.usedHost ||= block.servicesUsed || block.toolsUsed;
     const ok = this.finish(ran);
     const matters = acted || block.checks > 0 || block.servicesUsed;
     if (ok) {
       turn.keep();
       this.passed.push({ code, matters });
-    } else {
-      turn.undo();
+      this.outcomeShown = this.checksWhatItRead(code, block, acted) || (this.outcomeShown && !acted);
     }
+    const undone = ok || this.undo(turn);
     if (ok && matters) {
       this.actions += block.performed.length;
       this.moved ||= block.moves > 0;
-      this.outcomeShown = showsOutcome(block) || (this.outcomeShown && !acted);
     } else if (!ok && acted) {
       this.actedOutside('a run_code call failed after some of its actions went through');
     }
     if (acted) this.options.feed.armChange(ACTION_CHANGE_WAIT_MS);
-    const output = this.report(ran, lines);
+    const output = this.report(ran, undone ? lines : [...lines, STAYS_CHANGED]);
     this.remember(output);
     return { ok, acted: acted || block.uncertain !== undefined, output };
+  }
+
+  private undo(turn: Turn): boolean {
+    const undone = turn.undo(!this.usedHost);
+    if (!undone) this.actedOutside('a run_code call that failed changed an object of an earlier call, which could not be put back');
+    return undone;
+  }
+
+  private checksWhatItRead(code: string, { outcome }: CodeBlock, acted: boolean): boolean {
+    if (acted) this.readSinceAction.clear();
+    const names = mentionedNames(code);
+    const reads = outcome.looks > 0 || [...names].some((name) => this.readSinceAction.has(name));
+    if (reads) for (const name of this.scope.names) if (names.has(name)) this.readSinceAction.add(name);
+    return reads && outcome.checks > 0;
   }
 
   private begin(): boolean {
@@ -320,4 +338,5 @@ function refused(output: string): ExecutorCodeResult {
   return { ok: false, acted: false, output };
 }
 
+const STAYS_CHANGED = 'It changed an object of an earlier call, and that stays changed.';
 const LOOK_ONLY = 'This step can only look now: no more code runs. Judge the outcome from the screen and conclude.';

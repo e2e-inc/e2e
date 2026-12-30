@@ -56,6 +56,8 @@ export interface SecretResolver {
   resolve(secret: Secret): Promise<string>;
 }
 
+export type ReadRunner = <T>(read: () => Promise<T>) => Promise<T>;
+
 export interface ScreenContext {
   readonly appBase?: string | undefined;
   readonly engine: LocatorEngine;
@@ -64,6 +66,7 @@ export interface ScreenContext {
   readonly artifacts: ArtifactSink;
   readonly projectRoot?: string;
   readonly authorizeFiles?: (paths: readonly string[]) => readonly string[];
+  readonly reading?: ReadRunner;
   readonly renderTree: (observation: Observation) => string;
 }
 
@@ -642,50 +645,62 @@ class LocatorImpl extends QueriesImpl implements Locator {
     return this.action('locator.swipe', () => this.context.engine.perform(this.expression, action, options.timeout));
   }
 
-  async textContent(): Promise<string | null> {
-    const node = await this.readGuarded();
-    if (node.text === undefined) return null;
-    return normalizeText(node.text);
+  textContent(): Promise<string | null> {
+    return this.reading(async () => {
+      const node = await this.readGuarded();
+      if (node.text === undefined) return null;
+      return normalizeText(node.text);
+    });
   }
 
-  async inputValue(): Promise<string> {
-    const node = await this.readGuarded();
-    if (node.value !== undefined) return node.value;
-    if (isValueControl(node)) return '';
-    throw new TestError('ACTION_FAILED', `Node is not an <input>, <textarea> or <select> element, or it labels a secure field whose value is withheld: ${this.label}`);
+  inputValue(): Promise<string> {
+    return this.reading(async () => {
+      const node = await this.readGuarded();
+      if (node.value !== undefined) return node.value;
+      if (isValueControl(node)) return '';
+      throw new TestError('ACTION_FAILED', `Node is not an <input>, <textarea> or <select> element, or it labels a secure field whose value is withheld: ${this.label}`);
+    });
   }
 
-  async getAttribute(name: string): Promise<string | null> {
-    const node = await this.readGuarded(readsFieldValue(name));
-    return attributeOf(node, name);
+  getAttribute(name: string): Promise<string | null> {
+    return this.reading(async () => {
+      const node = await this.readGuarded(readsFieldValue(name));
+      return attributeOf(node, name);
+    });
   }
 
-  async isVisible(): Promise<boolean> {
-    return isNodeVisible(await this.context.engine.readNow(this.expression));
+  isVisible(): Promise<boolean> {
+    return this.reading(async () => isNodeVisible(await this.context.engine.readNow(this.expression)));
   }
 
-  async isHidden(): Promise<boolean> {
-    return !(await this.isVisible());
+  isHidden(): Promise<boolean> {
+    return this.reading(async () => !(await this.isVisible()));
   }
 
-  async isEnabled(): Promise<boolean> {
-    const node = await this.readGuarded(false);
-    return node.states?.disabled !== true;
+  isEnabled(): Promise<boolean> {
+    return this.reading(async () => {
+      const node = await this.readGuarded(false);
+      return node.states?.disabled !== true;
+    });
   }
 
-  async isDisabled(): Promise<boolean> {
-    return !(await this.isEnabled());
+  isDisabled(): Promise<boolean> {
+    return this.reading(async () => !(await this.isEnabled()));
   }
 
-  async isChecked(): Promise<boolean> {
-    const node = await this.readGuarded(false);
-    if (!isCheckable(node)) throw new TestError('ACTION_FAILED', `Not a checkbox or radio button: ${this.label}`);
-    return node.states?.checked === true;
+  isChecked(): Promise<boolean> {
+    return this.reading(async () => {
+      const node = await this.readGuarded(false);
+      if (!isCheckable(node)) throw new TestError('ACTION_FAILED', `Not a checkbox or radio button: ${this.label}`);
+      return node.states?.checked === true;
+    });
   }
 
-  async boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null> {
-    const node = await this.readGuarded(false);
-    return node.rect ?? null;
+  boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null> {
+    return this.reading(async () => {
+      const node = await this.readGuarded(false);
+      return node.rect ?? null;
+    });
   }
 
   screenshot(label?: string): Promise<string> {
@@ -701,19 +716,23 @@ class LocatorImpl extends QueriesImpl implements Locator {
     });
   }
 
-  async count(): Promise<number> {
-    return (await this.context.engine.readAllNow(this.expression)).length;
+  count(): Promise<number> {
+    return this.reading(async () => (await this.context.engine.readAllNow(this.expression)).length);
   }
 
-  async all(): Promise<Locator[]> {
-    const count = await this.count();
-    return Array.from({ length: count }, (_, index) => this.nth(index));
+  all(): Promise<Locator[]> {
+    return this.reading(async () => {
+      const count = await this.count();
+      return Array.from({ length: count }, (_, index) => this.nth(index));
+    });
   }
 
-  async allTextContents(): Promise<string[]> {
-    const nodes = await this.context.engine.readAllNow(this.expression);
-    denySecureRead(nodes, this.label);
-    return nodes.map((node) => normalizeText(node.text ?? ''));
+  allTextContents(): Promise<string[]> {
+    return this.reading(async () => {
+      const nodes = await this.context.engine.readAllNow(this.expression);
+      denySecureRead(nodes, this.label);
+      return nodes.map((node) => normalizeText(node.text ?? ''));
+    });
   }
 
   async waitFor(options?: { state?: WaitForState; timeout?: number }): Promise<void> {
@@ -785,6 +804,11 @@ class LocatorImpl extends QueriesImpl implements Locator {
 
   nth(index: number): Locator {
     return new LocatorImpl(this.context, indexExpression(this.expression, index));
+  }
+
+  private reading<T>(read: () => Promise<T>): Promise<T> {
+    const { reading } = this.context;
+    return reading === undefined ? read() : reading(read);
   }
 
   private async readGuarded(guardSecure = true): Promise<SemanticNode> {

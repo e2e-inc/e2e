@@ -45,7 +45,13 @@ export function composeCode(turns: readonly CodeTurn[]): string | undefined {
 }
 
 function neededTurns(turns: readonly CodeTurn[]): readonly string[] {
-  const read = turns.map(({ code, matters }) => ({ code, matters, declared: declaredNames(code), mentioned: mentionedNames(code) }));
+  const throwing = new Set<string>();
+  const read = turns.map(({ code, matters }) => {
+    const declared = declaredNames(code);
+    const throws = canThrow(code, throwing);
+    if (throws) for (const name of declared) throwing.add(name);
+    return { code, matters: matters || throws, declared, mentioned: mentionedNames(code) };
+  });
   const needed: string[] = [];
   let live: Names = NO_NAMES;
   for (const [index, { code, matters, declared, mentioned }] of [...read.entries()].toReversed()) {
@@ -55,6 +61,12 @@ function neededTurns(turns: readonly CodeTurn[]): readonly string[] {
     live = union(without(live, declared), without(mentioned, declared));
   }
   return needed;
+}
+
+function canThrow(code: string, throwing: Names): boolean {
+  const tokens = tokensOf(code);
+  return tokens.some(({ kind, value }, index) =>
+    kind === 'word' && !isMemberDot(tokens[index - 1]) && (value === 'throw' || (throwing.has(value) && isMark(tokens[index + 1], '('))));
 }
 
 function unitOf(code: string, neededLater: Names, swallowsErrors: boolean): Unit {

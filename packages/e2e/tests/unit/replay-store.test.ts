@@ -5,7 +5,6 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseReplay } from '@e2e-dev/core/lib/cache/replay-file';
 import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
-import { sha256Hex } from '@e2e-dev/core/lib/internal/ids';
 import { replaySource } from '../helpers/replay-files.ts';
 
 const KEY = 'a'.repeat(64);
@@ -26,9 +25,7 @@ async function makeStore({ maxBytes = MAX_CACHE_WIRE_BYTES, writable = true } = 
   return { directory, store: new FileCacheStore({ directory, maxBytes, writable }) };
 }
 
-async function lockOf(directory: string): Promise<string> {
-  return path.join(tmpdir(), `e2e-cache-${sha256Hex(`${await fs.realpath(directory)}\n${KEY}`).slice(0, 32)}.lock`);
-}
+const lockOf = (directory: string): string => path.join(directory, '.locks', `${KEY}.lock`);
 
 async function versionOf(store: FileCacheStore): Promise<string> {
   const read = await store.read(KEY);
@@ -60,9 +57,10 @@ describe('FileCacheStore', () => {
 
   it('lets exactly one of many workers take over the lock of a worker that died', async () => {
     const { directory } = await makeStore();
-    const lock = await lockOf(directory);
+    const lock = lockOf(directory);
     const died = new Date(Date.now() - 60_000);
     for (let round = 0; round < 10; round += 1) {
+      await fs.mkdir(path.dirname(lock), { recursive: true });
       await writeFile(lock, 'dead');
       await fs.utimes(lock, died, died);
       const workers = Array.from({ length: 8 }, () => new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: true }));
@@ -71,7 +69,7 @@ describe('FileCacheStore', () => {
       const written = await Promise.all(workers.map((worker, index) => worker.write(KEY, entry(`round ${String(round)} by ${String(index)}`), { expectedVersion })));
       expect(written.filter(Boolean)).toHaveLength(1);
     }
-    expect((await readdir(tmpdir())).filter((name) => name.startsWith(path.basename(lock)))).toEqual([]);
+    expect(await readdir(directory)).toEqual([FILE]);
   });
 
   it.each([
@@ -84,7 +82,7 @@ describe('FileCacheStore', () => {
     const condition = does === 'replaces' ? { expectedVersion: await versionOf(store) } : NEW;
     const overtake = async () => {
       const long = new Date(Date.now() - 60_000);
-      await fs.utimes(await lockOf(directory), long, long);
+      await fs.utimes(lockOf(directory), long, long);
       expect(await new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: true }).write(KEY, entry('newer'), condition)).toBe(true);
     };
     const real = fs[at] as (...args: unknown[]) => Promise<void>;
@@ -106,6 +104,44 @@ describe('FileCacheStore', () => {
     expect(suspended).toBe(true);
     expect(await readdir(directory)).toEqual([FILE]);
     expect(await store.read(KEY)).toMatchObject({ source: entry('newer').source });
+  });
+
+  it('makes a worker with another TMPDIR wait for the write in progress, then refuses its older version', async () => {
+    const { directory, store } = await makeStore();
+    await store.write(KEY, entry('first'), NEW);
+    const condition = { expectedVersion: await versionOf(store) };
+    const { rename: place, writeFile: put } = fs;
+    let blocked = (): void => undefined;
+    const contended = new Promise<void>((resolve) => {
+      blocked = resolve;
+    });
+    let second: Promise<boolean> | undefined;
+    const writes = vi.spyOn(fs, 'writeFile').mockImplementation((async (...args: Parameters<typeof put>) => {
+      await put(...args).catch((cause: NodeJS.ErrnoException) => {
+        if (cause.code === 'EEXIST') blocked();
+        throw cause;
+      });
+    }) as typeof put);
+    const places = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (second === undefined) {
+        vi.stubEnv('TMPDIR', await mkdtemp(path.join(directory, '..', 'e2e-other-tmp-')));
+        directories.push(process.env['TMPDIR']!);
+        second = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: true }).write(KEY, entry('second'), condition);
+        await Promise.race([second, contended]);
+      }
+      await place(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(await store.write(KEY, entry('winner'), condition)).toBe(true);
+      expect(await second).toBe(false);
+    } finally {
+      writes.mockRestore();
+      places.mockRestore();
+      syncBuiltinESMExports();
+      vi.unstubAllEnvs();
+    }
+    expect(await store.read(KEY)).toMatchObject({ source: entry('winner').source });
   });
 
   it('refuses a write or delete that is based on a version since replaced', async () => {

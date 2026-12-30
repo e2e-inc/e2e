@@ -131,8 +131,8 @@ function codeSurface(
   redact: (text: string) => string,
   options: CodeSurfaceOptions,
 ): CodeSurface {
-  const { session, steps, budget, secrets, guard, authorizeFiles } = options;
-  const base: ScreenContext = { ...createScreenContext({ ...environment, session, steps, budget, secrets, redact }), authorizeFiles };
+  const { session, steps, budget, reading, secrets, guard, authorizeFiles } = options;
+  const base: ScreenContext = { ...createScreenContext({ ...environment, session, steps, budget, secrets, redact }), authorizeFiles, reading };
   const { engine } = base;
   const stepOf = (over: LocatorEngine): EngineStepFactory => guard(engineStepFactory({ ...environment, steps, budget }, over));
   const lifecycle = (over: LocatorEngine): AppLifecycle => appLifecycle({ ...environment, steps }, over);
@@ -174,7 +174,7 @@ interface CodeWindow {
   resize?(size: ViewportSize): Promise<void>;
 }
 
-function codeWindow({ engine, steps }: ScreenContext): Omit<WindowScreen & CodeWindow, keyof Screen> {
+function codeWindow({ engine, steps, reading = (read) => read() }: ScreenContext): Omit<WindowScreen & CodeWindow, keyof Screen> {
   const { verbs, app, windows } = engine.session;
   const onTab = (api: 'switchTab' | 'closeTab') => async (tab: number): Promise<void> => {
     if (!Number.isSafeInteger(tab) || tab < 1) throw new TestError('INVALID_ARGUMENT', `${api} requires a tab number from 1`);
@@ -191,7 +191,7 @@ function codeWindow({ engine, steps }: ScreenContext): Omit<WindowScreen & CodeW
     ...(verbs.has('switchTab') && { switchTab: onTab('switchTab') }),
     ...(verbs.has('closeTab') && { closeTab: onTab('closeTab') }),
     ...(verbs.has('resize') && { resize }),
-    ...(windows.hasUrl && { url: async () => windows.url(engine.operation()), title: async () => windows.title(engine.operation()) }),
+    ...(windows.hasUrl && { url: () => reading(async () => windows.url(engine.operation())), title: () => reading(async () => windows.title(engine.operation())) }),
   } as Omit<WindowScreen & CodeWindow, keyof Screen>;
 }
 

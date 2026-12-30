@@ -1,5 +1,5 @@
 import { isMark, isMemberDot, tokensOf, type Token } from '../internal/code-tokens.ts';
-import type { Locator, Screen } from '../types.ts';
+import type { Keyboard, Locator, Screen } from '../types.ts';
 import { JOINS_LINES, leavesTurn } from './code-compose.ts';
 import { declaredNames, inserted, mentionedNames, parses, SPARE_NAME } from './code-syntax.ts';
 
@@ -61,9 +61,9 @@ function returns(code: string): boolean {
 }
 
 const ACTING_MEMBERS: ReadonlySet<string> = new Set([
-  'tap', 'click', 'doubleTap', 'dblclick', 'secondaryTap', 'longPress', 'fill', 'clear', 'press', 'pressSequentially', 'check', 'uncheck',
-  'selectOption', 'setInputFiles', 'dragTo', 'swipe', 'tapAt', 'doubleTapAt', 'navigate', 'back',
-] satisfies readonly (keyof Locator | keyof Screen)[]);
+  'tap', 'click', 'doubleTap', 'dblclick', 'secondaryTap', 'longPress', 'hover', 'fill', 'clear', 'type', 'press', 'pressSequentially', 'check', 'uncheck',
+  'selectOption', 'setInputFiles', 'dragTo', 'scrollIntoView', 'swipe', 'tapAt', 'doubleTapAt', 'navigate', 'back',
+] satisfies readonly (keyof Keyboard | keyof Locator | keyof Screen)[]);
 
 export function actsFrom(statements: readonly Statement[], from: number, mutates: (tool: string) => boolean): boolean {
   const helpers = new Set<string>();

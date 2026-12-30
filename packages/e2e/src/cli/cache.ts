@@ -1,4 +1,4 @@
-import { readdir, rmdir, unlink } from 'node:fs/promises';
+import { readdir, rm, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import picocolors from 'picocolors';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
@@ -84,7 +84,7 @@ async function resolveCacheDirectory(options: CacheOptions): Promise<string> {
 }
 
 async function readContents(directory: string): Promise<CacheContents> {
-  const { FileCacheStore, MAX_CACHE_WIRE_BYTES, storeFileKind } = await import('@e2e-dev/core/lib/cache/store');
+  const { FileCacheStore, LOCK_DIRECTORY, MAX_CACHE_WIRE_BYTES, storeFileKind } = await import('@e2e-dev/core/lib/cache/store');
   const store = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: false });
   const entries: CacheEntrySummary[] = [];
   const unreadable: string[] = [];
@@ -102,6 +102,7 @@ async function readContents(directory: string): Promise<CacheContents> {
     throw cause;
   }
   for (const name of names.toSorted()) {
+    if (name === LOCK_DIRECTORY) continue;
     const kind = storeFileKind(name);
     if (kind === undefined) {
       foreign.push(name);
@@ -177,6 +178,8 @@ function stats(contents: CacheContents): number {
 }
 
 async function clear(contents: CacheContents): Promise<number> {
+  const { LOCK_DIRECTORY } = await import('@e2e-dev/core/lib/cache/store');
+  await rm(path.join(contents.directory, LOCK_DIRECTORY), { recursive: true, force: true }).catch(() => undefined);
   const removed = new Set<string>();
   const kept: string[] = [];
   for (const name of contents.removable) {

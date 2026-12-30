@@ -636,16 +636,18 @@ export class ActionDispatcher {
     resolved = this.feed.resolve(target),
   ): Promise<RecordableAction> {
     let { node, observation } = resolved;
+    const sightings: [Resolved, ...Resolved[]] = [resolved];
     for (let relocations = 0; ; relocations += 1) {
       try {
         return { ...(await perform(node, observation)), ...this.placementOf({ node, observation }) };
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (engineError?.code !== 'NODE_STALE' || !engineError.retryable) throw cause;
-        const relocated = relocations < MAX_STALE_RELOCATIONS ? await this.feed.relocate(node, observation) : undefined;
+        const relocated = relocations < MAX_STALE_RELOCATIONS ? await this.feed.relocate(sightings) : undefined;
         if (relocated === undefined) {
           throw new AgentError('LOCATOR_NOT_FOUND', 'the target node left the screen before the action reached it', { cause });
         }
+        sightings.push(relocated);
         ({ node, observation } = relocated);
       }
     }

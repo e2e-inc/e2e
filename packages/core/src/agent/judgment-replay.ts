@@ -214,6 +214,7 @@ export class JudgmentReplay<Value> {
         signal,
         deadline: invocation.deadline,
         reserve: async () => invocation.checkDeadline(),
+        viewport: () => undefined,
         committed: () => Promise.resolve(),
       },
       runTool: async (name, tool: AgentTool, input) => executeProjectTool(

@@ -13,6 +13,7 @@ The built-in agent now acts by writing JavaScript with the fixtures of a test (`
 - Project tools with `mutates: true` run again on a replay.
 - The built-in agent no longer has an `observe` tool: each `run_code` result shows what changed. Executors built on `createGrammarTools` keep theirs.
 - `CacheStore` reads and writes source text with a version that changes on every write. `write` and `delete` must refuse a change when the version moved.
+- In `report-v1.schema.json`, a step's `cache` no longer has `derived` or `notRecorded`. Its `reason` is never `truncated`, `wrong-context`, `gap`, `target-not-found`, `target-ambiguous`, or `viewport-changed`, and its `write` is never `no-change` but can be `superseded` or `not-recorded`.
 - Custom executors are recorded only when they act through `ctx.code`.
 
 #### Migration

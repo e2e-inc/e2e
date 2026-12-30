@@ -1,12 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { EngineStepFactory, EngineStepOptions } from '../engine/index.ts';
-import type { EngineCall, LocatorAction, NodeRef, PointerAction, SemanticNode, TargetSession, ViewportPoint } from '../engine/surface.ts';
+import type { EngineCall, LocatorAction, NodeRef, PointerAction, SemanticNode, TargetSession, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import { markAbandonedRejection } from '../internal/abandoned.ts';
 import { asEngineError, classifyError, errorMessage, isE2EError, mayHaveCommitted, TestError } from '../internal/errors.ts';
+import { clampToViewport } from '../internal/geometry.ts';
 import { timestamp } from '../internal/ids.ts';
 import { refuseUrlCredentials } from '../internal/urls.ts';
 import { OperationQueue } from '../internal/operation-queue.ts';
 import type { Deadline } from '../internal/time.ts';
+import { WatchedPromise } from '../internal/watched-promise.ts';
 import { AttemptBudget } from '../run/budget.ts';
 import type { StepRecorder } from '../run/steps.ts';
 import type { ActionDetails, ActionEvent, ActionName } from '../types.ts';
@@ -21,7 +23,7 @@ type Details = Partial<ActionDetails[keyof ActionDetails]>;
 interface Dispatch {
   readonly action: ActionName | `tool:${string}`;
   readonly api?: string;
-  readonly details?: Details;
+  details?: Details;
 }
 
 interface CommitOptions {
@@ -44,12 +46,14 @@ export interface CodeBlock {
   readonly access: CodeAccess;
   readonly signal: AbortSignal;
   readonly pending: Set<Promise<unknown>>;
+  readonly unawaited: Set<Promise<unknown>>;
   readonly performed: string[];
   closed: boolean;
   sent: number;
   moves: number;
   checks: number;
   servicesUsed: boolean;
+  toolsUsed: boolean;
   outcome: { looks: number; checks: number };
   uncertain?: string;
 }
@@ -57,6 +61,7 @@ export interface CodeBlock {
 export interface FenceHost {
   readonly signal: AbortSignal;
   readonly deadline: Deadline;
+  viewport(): ViewportSize | undefined;
   reserve(): Promise<void>;
   committed(event: (fields: Pick<ActionEvent, 'index' | 'source'>) => ActionEvent): Promise<void>;
   unseal(sealed: string, node: SemanticNode | undefined): Promise<string>;
@@ -113,12 +118,21 @@ const LOCATOR_ACTIONS: Readonly<Record<LocatorAction['kind'], ActionName>> = {
 };
 
 function pointDispatch(point: ViewportPoint, action: PointerAction): Dispatch {
-  const at = { x: Math.round(point.x), y: Math.round(point.y) };
   if (action.kind === 'swipe') return { action: 'scroll' };
-  if (action.kind === 'hover') return { action: 'hoverAt', details: { point: at } };
-  if (action.kind !== 'dragTo' && action.kind !== 'swipeTo') return { action: 'tapAt', details: { point: at } };
-  const to = { x: Math.round(action.target.x), y: Math.round(action.target.y) };
-  return { action: action.kind === 'dragTo' ? 'dragAt' : 'swipeAt', details: { from: at, to } };
+  if (action.kind === 'hover') return { action: 'hoverAt', details: { point } };
+  if (action.kind !== 'dragTo' && action.kind !== 'swipeTo') return { action: 'tapAt', details: { point } };
+  return { action: action.kind === 'dragTo' ? 'dragAt' : 'swipeAt', details: { from: point, to: action.target } };
+}
+
+function mapPoints(action: PointerAction, map: (point: ViewportPoint) => ViewportPoint): PointerAction {
+  return 'target' in action ? { ...action, target: map(action.target) } : action;
+}
+
+const rounded = ({ x, y }: ViewportPoint): ViewportPoint => ({ x: Math.round(x), y: Math.round(y) });
+
+function isWithin({ x, y }: ViewportPoint, viewport: ViewportSize): boolean {
+  const shown = clampToViewport({ x, y }, viewport);
+  return shown.x === Math.round(x) && shown.y === Math.round(y);
 }
 
 export function isUnsent(cause: unknown, unsentOnTimeout: boolean): boolean {
@@ -137,6 +151,7 @@ export class CodeFence {
   private readonly blocks = new AsyncLocalStorage<CodeBlock>();
   private readonly calls = new AsyncLocalStorage<CodeCall>();
   private readonly committing = new AsyncLocalStorage<true>();
+  private readonly reading = new AsyncLocalStorage<true>();
   private readonly located = new Map<string, SemanticNode>();
   private block: CodeBlock | undefined;
 
@@ -155,7 +170,7 @@ export class CodeFence {
     if (this.block !== undefined) throw new TestError('INVALID_ARGUMENT', 'step code is already running; send one run_code call at a time');
     const abort = this.budget.enter(this.host.signal, Math.min(timeoutMs, this.host.deadline.remaining()));
     const block: CodeBlock = {
-      access, signal: this.budget.signal, pending: new Set(), performed: [], closed: false, sent: 0, moves: 0, checks: 0, servicesUsed: false, outcome: { looks: 0, checks: 0 },
+      access, signal: this.budget.signal, pending: new Set(), unawaited: new Set(), performed: [], closed: false, sent: 0, moves: 0, checks: 0, servicesUsed: false, toolsUsed: false, outcome: { looks: 0, checks: 0 },
     };
     this.block = block;
     return { block, abort };
@@ -175,7 +190,7 @@ export class CodeFence {
   }
 
   async drain(block: CodeBlock): Promise<number> {
-    const unawaited = block.pending.size;
+    const unawaited = new Set([...block.pending, ...block.unawaited]).size;
     while (block.pending.size > 0) await Promise.allSettled(block.pending);
     return unawaited;
   }
@@ -199,9 +214,30 @@ export class CodeFence {
     this.active.servicesUsed = true;
   }
 
+  read<T>(body: () => Promise<T>): Promise<T> {
+    if (this.reading.getStore() === true) return body();
+    let block: CodeBlock;
+    try {
+      block = this.active;
+    } catch (cause) {
+      markAbandonedRejection(cause);
+      return Promise.reject(cause);
+    }
+    const running = this.reading.run(true, body).catch((cause: unknown) => {
+      markAbandonedRejection(cause);
+      throw cause;
+    });
+    block.unawaited.add(running);
+    keepUntilSettled(block.pending, running);
+    return WatchedPromise.of(running, () => void block.unawaited.delete(running));
+  }
+
   tool<T>(name: string, mutates: boolean, body: () => Promise<T>, summary?: string): Promise<T> {
     const reported = (): Promise<T> => this.reported(`tool:${name}`, body);
-    return this.runCall('agent', `tools.${name}`, '', () => (mutates ? this.commit('tools', { action: `tool:${name}` }, reported) : reported()), summary === undefined ? {} : { summary });
+    return this.runCall('agent', `tools.${name}`, '', () => {
+      this.active.toolsUsed = true;
+      return mutates ? this.commit('tools', { action: `tool:${name}` }, reported) : reported();
+    }, summary === undefined ? {} : { summary });
   }
 
   private get searching(): boolean {
@@ -242,9 +278,7 @@ export class CodeFence {
         void call.turn?.then((release) => call.commits.run(() => Promise.resolve(release())));
       }
     });
-    block.pending.add(running);
-    const ended = (): void => void block.pending.delete(running);
-    running.then(ended, ended);
+    if (this.reading.getStore() !== true) keepUntilSettled(block.pending, running);
     return running;
   }
 
@@ -271,6 +305,7 @@ export class CodeFence {
     return call.commits.run(async () => {
       if (call.ended || block.closed) throw new TestError('CANCELLED', `${call.name} ended before it acted`);
       this.requireAccess(block, call.name);
+      if (block.unawaited.size > 0) throw new TestError('INVALID_ARGUMENT', `${call.name} was not sent: a read before it was not awaited; await every call so they run in order`);
       if (!call.reserved) {
         call.reserved = true;
         await this.host.reserve();
@@ -375,6 +410,12 @@ export class CodeFence {
     return call === undefined ? {} : { detail: call.name };
   }
 
+  private async viewportFor(points: readonly ViewportPoint[], operation: EngineCall): Promise<ViewportSize | undefined> {
+    const known = operation.screenId === undefined ? this.host.viewport() : undefined;
+    if (known !== undefined && points.every((point) => isWithin(point, known))) return known;
+    return (await this.runtime.engine.session.observe(operation).catch(() => undefined))?.viewport;
+  }
+
   private fencedSession(session: TargetSession): TargetSession {
     const input = <T>(dispatch: Dispatch, body: () => Promise<T>, prepare?: () => Promise<void>): Promise<T> =>
       this.commit('screen', dispatch, body, { unsentOnTimeout: true, ...(prepare === undefined ? {} : { prepare }) });
@@ -403,7 +444,19 @@ export class CodeFence {
         const run = (): Promise<void> => this.reported('scroll', () => session.swipe(action, operation));
         return this.searching ? this.move({ action: 'scroll' }, run) : input({ action: 'scroll' }, run);
       },
-      performAt: (point, action, operation) => input(pointDispatch(point, action), () => session.performAt(point, action, operation)),
+      performAt: (point, action, operation) => {
+        const dispatch: Dispatch = pointDispatch(rounded(point), mapPoints(action, rounded));
+        if (this.calls.getStore()?.api.startsWith('screen.') !== true) return input(dispatch, () => session.performAt(point, action, operation));
+        let at = point;
+        let clamped = action;
+        return input(dispatch, () => session.performAt(at, clamped, operation), async () => {
+          const viewport = await this.viewportFor('target' in action ? [point, action.target] : [point], operation);
+          const clamp = (each: ViewportPoint): ViewportPoint => (viewport === undefined ? each : clampToViewport(each, viewport));
+          at = clamp(point);
+          clamped = mapPoints(action, clamp);
+          Object.assign(dispatch, pointDispatch(rounded(at), mapPoints(clamped, rounded)));
+        });
+      },
       keyboard: {
         type: (text, options, operation) => typed({ action: 'typeText' }, () => session.keyboard.type(text, options, operation)),
         press: (key, operation) => typed({ action: 'pressKey' }, () => session.keyboard.press(key, operation)),
@@ -455,6 +508,12 @@ function fencedSteps(steps: StepRecorder, run: StepRecorder['run']): StepRecorde
       return typeof value === 'function' ? (value.bind(target) as unknown) : value;
     },
   });
+}
+
+function keepUntilSettled(pending: Set<Promise<unknown>>, running: Promise<unknown>): void {
+  pending.add(running);
+  const ended = (): void => void pending.delete(running);
+  running.then(ended, ended);
 }
 
 function nodeKey(ref: NodeRef, { screenId }: EngineCall): string {

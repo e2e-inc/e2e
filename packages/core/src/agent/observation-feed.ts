@@ -4,7 +4,7 @@ import { TestError } from '../internal/errors.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
-import { findAgain } from './find-again.ts';
+import { findAgain, type Sighting } from './find-again.ts';
 import type { AgentContext } from './invocation.ts';
 import {
   changeShape,
@@ -28,7 +28,7 @@ import { HELD_STILL_MS, type SettleMode } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
 
 const MAX_RECENT_OBSERVATIONS = 8;
-type PastScreen = Pick<SemanticAgentObservation, 'nodes' | 'viewport'>;
+type PastScreen = Pick<SemanticAgentObservation, 'nodes' | 'parents' | 'viewport'>;
 
 export interface Resolved {
   readonly node: RedactedNode;
@@ -166,8 +166,8 @@ export class ObservationFeed {
     return undefined;
   }
 
-  async relocate(stale: RedactedNode, previous: SemanticAgentObservation): Promise<Resolved | undefined> {
-    if (findAgain(stale, previous.nodes) === undefined) return undefined;
+  async relocate(sightings: readonly [Resolved, ...Resolved[]]): Promise<Resolved | undefined> {
+    if (findAgain(sightings, sightings.at(-1)!.observation) === undefined) return undefined;
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
@@ -177,7 +177,7 @@ export class ObservationFeed {
     );
     this.publish(observation);
     if (observation.kind === 'pixels') return undefined;
-    const node = findAgain(stale, observation.nodes);
+    const node = findAgain(sightings, observation);
     return node && { node, observation };
   }
 
@@ -255,7 +255,7 @@ export class ObservationFeed {
       this.observationTruncated = true;
     }
     if (observation.kind === 'pixels') this.recent.length = 0;
-    else this.recent.push({ nodes: observation.nodes, viewport: observation.viewport });
+    else this.recent.push({ nodes: observation.nodes, parents: observation.parents, viewport: observation.viewport });
     if (this.recent.length > MAX_RECENT_OBSERVATIONS) this.recent.shift();
     const metrics = this.accounting.metrics;
     metrics.observationBytes = Math.max(metrics.observationBytes, observation.bytes);
@@ -322,9 +322,8 @@ export class ObservationFeed {
   }
 
   private refound(id: string, latest: SemanticAgentObservation): RedactedNode | undefined {
-    const earlier = this.lastSeen(id)?.node;
-    if (earlier === undefined) return undefined;
-    return findAgain(earlier, latest.nodes);
+    const earlier: Sighting | undefined = this.lastSeen(id);
+    return earlier && findAgain([earlier], latest);
   }
 
 }

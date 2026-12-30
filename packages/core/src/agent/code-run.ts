@@ -20,9 +20,11 @@ import { authorizeUploadPaths } from './upload-paths.ts';
 
 type ExpectCall = (...args: never[]) => object;
 
+type RunInAttempt = <T>(run: () => T) => T;
+
 export interface StepExpect {
   readonly expect: ExpectCall & { readonly poll: ExpectCall; readonly soft: ExpectCall };
-  run<T>(body: () => Promise<T>): Promise<T>;
+  run<T>(body: (inAttempt: RunInAttempt) => Promise<T>): Promise<T>;
 }
 
 export const stepExpect = realmSlot<StepExpect>('e2e.step-expect.v1');
@@ -84,6 +86,7 @@ export class CodeRunner {
   private readonly fence: CodeFence;
   private readonly surface: () => CodeSurface;
   private readonly scope: () => CodeScope;
+  private inAttempt: RunInAttempt = (run) => run();
 
   constructor(private readonly options: CodeRunnerOptions) {
     const { runtime, machine, host } = options;
@@ -98,6 +101,7 @@ export class CodeRunner {
     this.surface = lazily(() => runtime.openCode({
       session: this.fence.session,
       steps: this.fence.steps,
+      reading: (read) => this.fence.read(read),
       budget: this.fence.budget,
       guard: (build) => this.fence.stepFactory(build),
       secrets: {
@@ -136,7 +140,14 @@ export class CodeRunner {
   }
 
   async run(code: (scope: CodeScope, block: CodeBlock) => Promise<unknown>, access: CodeAccess, timeouts: CodeTimeouts, capMs: number): Promise<CodeRun> {
-    return this.within(access, timeouts, capMs, (block) => code(this.scope(), block));
+    const apart = stepExpect.get(globalThis);
+    return this.within(access, timeouts, capMs, (block) => {
+      if (apart === undefined) return code(this.scope(), block);
+      return apart.run((inAttempt) => {
+        this.inAttempt = inAttempt;
+        return code(this.scope(), block);
+      });
+    });
   }
 
   private async within(access: CodeAccess, timeouts: CodeTimeouts | undefined, capMs: number, code: (block: CodeBlock) => Promise<unknown>): Promise<CodeRun> {
@@ -144,12 +155,10 @@ export class CodeRunner {
     const late = new TestError('ACTION_FAILED', `the code did not finish within ${String(capMs)} ms`);
     const timer = setTimeout(() => abort.abort(late), capMs);
     const restore = timeouts === undefined ? undefined : this.surface().engine.setDefaultTimeouts(timeouts);
-    const within = stepExpect.get(globalThis);
     let value: unknown;
     let thrown: CodeRun['thrown'];
     try {
-      const body = (): Promise<unknown> => this.fence.within(block, () => code(block));
-      value = await withAbort(() => (within === undefined ? body() : within.run(body)), block.signal, cancelledError);
+      value = await withAbort(() => this.fence.within(block, () => code(block)), block.signal, cancelledError);
       await tick();
       const unawaited = await withAbort(() => this.fence.drain(block), block.signal, cancelledError);
       if (unawaited > 0) throw new TestError('INVALID_ARGUMENT', `${String(unawaited)} call(s) were not awaited when the code ended; await every call so they run in order`);
@@ -170,7 +179,7 @@ export class CodeRunner {
       name,
       async (input?: unknown): Promise<unknown> => {
         const parsed = await parseToolInput(name, tool, input ?? {});
-        return this.fence.tool(name, tool.annotations.mutates, () => this.options.runTool(name, tool, parsed));
+        return this.fence.tool(name, tool.annotations.mutates, () => this.inAttempt(() => this.options.runTool(name, tool, parsed)));
       },
     ]));
   }

@@ -9,7 +9,7 @@ import type { DebugTrace } from '../internal/debug.ts';
 import { timestamp } from '../internal/ids.ts';
 import { Deadline } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
-import type { SecretResolver } from '../locator/screen.ts';
+import type { ReadRunner, SecretResolver } from '../locator/screen.ts';
 import type { ArtifactSink } from '../run/client.ts';
 import type {
   StepEvent,
@@ -76,6 +76,7 @@ export interface CodeSurfaceOptions {
   readonly session: TargetSession;
   readonly steps: StepRecorder;
   readonly budget: AttemptBudget;
+  readonly reading: ReadRunner;
   readonly secrets: SecretResolver;
   readonly guard: (build: EngineStepFactory) => EngineStepFactory;
   readonly authorizeFiles: (paths: readonly string[]) => readonly string[];

@@ -1,6 +1,7 @@
 import { Script } from 'node:vm';
 import { tokensOf, unescaped, type Token } from '../internal/code-tokens.ts';
 import { asEngineError, classifyError, codedMessage, isE2EError, TestError } from '../internal/errors.ts';
+import { holdState } from './carried-state.ts';
 import { declaredNames, declares, syntaxProblem } from './code-syntax.ts';
 
 const SCOPE_NAMES = ['screen', 'app', 'context', 'services', 'expect', 'params', 'secrets', 'tools'] as const;
@@ -45,7 +46,7 @@ interface Variable {
 export interface Turn {
   readonly run: CodeFunction;
   readonly keep: () => void;
-  readonly undo: () => void;
+  readonly undo: (canRestore: boolean) => boolean;
 }
 
 export class TurnScope {
@@ -66,6 +67,7 @@ export class TurnScope {
       inside = opened;
     });
     const before = this.variables.map((variable) => ({ variable, value: variable.get() }));
+    const carried = holdState(before.map(({ value }) => value));
     return {
       run: (scope) => {
         this.log = log;
@@ -82,10 +84,11 @@ export class TurnScope {
           this.declared.add(name);
         }
       },
-      undo: () => {
+      undo: (canRestore) => {
         for (const { variable, value } of before) {
           if (!Object.is(variable.get(), value)) variable.set(value);
         }
+        return !carried.changed || (canRestore && carried.restore());
       },
     };
   }

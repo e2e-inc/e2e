@@ -9,7 +9,7 @@ import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import type { StepCacheInfo } from '@e2e-dev/core/lib/run/steps';
 import { builtInAgent, defineTool } from '../../src/agent/public.ts';
-import { defineService, type E2EConfig } from '../../src/index.ts';
+import { defineService, expect as e2eExpect, test, type E2EConfig } from '../../src/index.ts';
 import { checkAndPass, codingModel, conclude, runCode, type StepScript } from '../helpers/coding-model.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { editReplay, onlyReplay, replayFiles } from '../helpers/replay-files.ts';
@@ -229,6 +229,75 @@ await screen.getByRole('button', 'Verify').tap();`],
         ? checkAndPass("await expect(screen.getByRole('status')).toHaveText('Published');", 'published')
         : [runCode(turns[results.length]!)],
     });
+  });
+
+  it('stops at a record its code refused to act on, which a turn of its own checked', async () => {
+    let shown = 'Alpha';
+    const archived: string[] = [];
+    const { engine } = createFakeEngine({
+      platform: 'ios',
+      actions: ['tap'],
+      scene: () => {
+        const said: ScriptedNode = { id: 'said', role: 'status', text: 'Open', rect: { x: 0, y: 80, width: 100, height: 20 } };
+        return [
+          { id: 'title', role: 'heading', text: shown, rect: { x: 0, y: 0, width: 100, height: 20 } },
+          { id: 'archive', role: 'button', name: 'Archive', rect: { x: 0, y: 40, width: 100, height: 40 }, on: () => {
+            archived.push(shown);
+            said.text = 'Archived';
+          } },
+          said,
+        ];
+      },
+    });
+    const target = { name: 'phone', engine };
+    project = createProject(suite("\n  await app.open();\n  await agent.act('archive the record Alpha');"));
+    await record({
+      'archive the record Alpha': {
+        code: [
+          "const title = await screen.getByRole('heading').textContent();\nif (title !== 'Alpha') throw new Error('this is ' + title);",
+          "await screen.getByRole('button', 'Archive').tap();",
+        ],
+        check: "await expect(screen.getByRole('status')).toHaveText('Archived');",
+      },
+    }, { target });
+    shown = 'Beta';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(codeOf(outcome)).toBe('REPLAY_STALE');
+    expect(archived).toEqual(['Alpha']);
+  });
+
+  it.each([
+    { reads: 'after', before: '', after: "const shown = await screen.getByRole('button').textContent();", write: 'saved' },
+    { reads: 'before', before: "const shown = await screen.getByRole('button').textContent();", after: '', write: 'not-recorded' },
+  ])('counts an expect of a value an earlier call read $reads the last action as $write', async ({ before, after, write }) => {
+    project = createProject(REVIEWED);
+    const turns = [before, "await screen.getByRole('button', 'Pay now').tap();", after, "expect(shown).toBe('Pay now');"].filter((code) => code !== '');
+
+    const { outcome } = await run({ [PAY]: ({ results }) => [turns[results.length] === undefined ? conclude('passed', 'paid') : runCode(turns[results.length]!)] });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(cacheOf(outcome)[0]).toMatchObject({ write });
+  });
+
+  it.each([
+    { list: 'of its own', declares: "const names = ['Review order', 'Pay now'];", taps: 'names.shift()', write: 'saved', strict: undefined },
+    { list: 'a tool returned', declares: 'const names = await tools.names();', taps: 'names[0]', write: 'not-recorded', strict: 'REPLAY_MISSING' },
+  ])('ends with $write after a call that failed took an entry of a list $list', async ({ declares, taps, write, strict }) => {
+    const names = defineTool(tool({ description: 'The buttons to try', inputSchema: z.object({}), execute: async () => ['Cancel order', 'Review order'] }), { mutates: false });
+    project = createProject(suite("\n  await screen.navigate('/checkout');\n  await agent.act('review the order');"));
+    const turns = [declares, "const name = names.shift();\nthrow new Error('not ' + name);", `await screen.getByRole('button', ${taps}).tap();`];
+
+    const { outcome } = await run({
+      'review the order': ({ results }) => turns[results.length] === undefined
+        ? checkAndPass("await expect(screen.getByRole('button', 'Pay now')).toBeVisible();", 'reviewed')
+        : [runCode(turns[results.length]!)],
+    }, { tools: { names } });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(cacheOf(outcome)[0]).toMatchObject({ write });
+    expect(codeOf((await run({}, { strict: true })).outcome)).toBe(strict);
   });
 
   it('asks the judge about an assertion on every run, and records nothing', async () => {
@@ -1120,6 +1189,44 @@ describe('every way step code acts goes through one fence', () => {
     expect(calls.at(-1)?.tools).not.toContain('run_code');
     expect(outcome.exitCode).toBe(1);
     expect(traces.last.state).toMatchObject({ phase: 'failed', effect: 'unknown', fenced: true });
+  });
+
+  it.each([
+    { read: 'textContent() of a missing element', code: "screen.getByRole('heading', 'Receipt').textContent();", said: '1 call(s) were not awaited' },
+    { read: 'isVisible() that decides about a tap', code: "if (screen.getByRole('button', 'Refund').isVisible()) await screen.getByRole('button', 'Pay now').tap();", said: 'a read before it was not awaited' },
+  ])('fails the call for an un-awaited $read, and the step goes on', async ({ code, said }) => {
+    project = createProject(REVIEWED);
+    const before = app.charges.length;
+
+    const { calls, outcome } = await run({
+      [PAY]: ({ results }) => [runCode(code), runCode("await screen.getByRole('button', 'Pay now').tap();")].slice(results.length, results.length + 1).concat(results.length < 2 ? [] : checkAndPass(PAID, 'paid')),
+    });
+
+    expect(calls.at(-1)?.results[0]).toContain(said);
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(app.charges.slice(before)).toEqual(['Pay now']);
+  });
+
+  it.each(['run_code', 'an executor'])('runs the body of a project tool that %s calls inside the test attempt', async (caller) => {
+    const seed = async (): Promise<string> => test.step('seed the order', async () => {
+      e2eExpect.soft(app.state.payLabel).toBe('Pay now');
+      await e2eExpect.poll(() => app.state.payAnswer).toBe('confirmed');
+      return 'seeded';
+    });
+    const seeds = defineTool(tool({ description: 'Seed the order', inputSchema: z.object({}), execute: seed }), { mutates: true });
+    const executor: StepExecutor = {
+      name: 'seeding-executor',
+      runStep: async ({ budgets }) => ({ status: 'passed', summary: await budgets.runTool({ name: 'seeds', mutates: true }, seed) }),
+    };
+    project = createProject(REVIEWED);
+
+    const { calls, outcome } = await run(
+      { [PAY]: ({ results }) => [results.length === 0 ? runCode('return tools.seeds();') : conclude('passed', 'seeded')] },
+      caller === 'run_code' ? { tools: { seeds } } : { executor },
+    );
+
+    expect(failureOf(outcome), calls.at(-1)?.results.join('\n')).toBeUndefined();
+    expect(stepsOf(outcome)).toContainEqual(expect.objectContaining({ label: 'seed the order', status: 'passed' }));
   });
 
   it('refuses a call that starts after its own run_code call ended, even while the next one runs', async () => {
