@@ -53,14 +53,13 @@ the executor brings its own prompt and tools.
 | | `system` | `context` |
 |---|---|---|
 | Answers | How should the acting agent work? | What does this app call things? |
-| Who reads it | The act loop only | Every model call: act turns and the judges behind `assert`, `waitFor`, and `extract` |
+| Who reads it | `act` and `assert` with `explore: true` | Every model call: act turns and the judges behind `assert`, `waitFor`, and `extract` |
 | Belongs here | Persona, caution, what to verify before finishing, how to treat unexpected dialogs | Names of screens and menus, where a feature lives, which button submits a form, domain terms |
 | Set on | `agents.<name>.system` | `agents.<name>.context`, at most 16 KiB unless `maxContextBytes` raises it |
 
-A judge never sees `system`, so "a step is done once the form closes"
-can't lower the bar for a verdict. Rule of thumb: true for any tester on
-this app goes in `context`, true for this tester on any app goes in
-`system`.
+Plain `assert`, `waitFor`, and `extract` skip `system`. An exploring
+assertion uses the acting agent's tool loop, so it reads `system` too.
+Keep expected outcomes out of both `system` and `context`.
 
 A test or group appends its own vocabulary to `context` with
 `agentContext`. Use it for facts only that test knows, such as seeded data
@@ -76,9 +75,10 @@ describe('billing', { agentContext: 'The seeded workspace is called "Acme Trial"
 
 Keep instructions out of `agentContext`: it reaches the judges too.
 
-Under `e2e run`, every prompt also carries the test's title path, such as
-`Test: billing > upgrades the tier`. The judges read it too, so name a
-test for what it covers, not for the verdict you expect.
+You can name a test `shows an error when a card is declined`. The built-in
+`agent.act` sees the test and group titles. The framework leaves them out
+of `assert` (including `explore: true`), `waitFor`, and `extract` prompts.
+Put everything the judge needs to check in the step itself.
 
 ## Pick an agent per run
 

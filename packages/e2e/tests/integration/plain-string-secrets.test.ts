@@ -293,7 +293,7 @@ describe('a secret value passed as a plain string to the built-in agent', () => 
     expect(act!.system).toContain(`context ${MARKER}`);
     expect(fakeCalls).toHaveLength(1);
     expect(fakeCalls[0]!.instruction).toBe(`the page does not show ${MARKER}`);
-    expect(fakeCalls[0]!.prompt).toContain(`Test: built-in agent ${MARKER}`);
+    expect(fakeCalls[0]!.prompt).not.toContain('built-in agent');
     expect(fakeCalls[0]!.system).toContain(`context ${MARKER}`);
     expect(JSON.stringify([loopCalls, fakeCalls])).not.toContain(SECRET);
   });

@@ -1494,8 +1494,9 @@ At most [`maxContextBytes`](#maxcontextbytes).
 
 #### `system`
 
-How the acting agent should work, appended to the built-in rules. Only the
-act loop reads it.
+How the acting agent should work, appended to the built-in rules for
+`act` and `assert` with `explore: true`. Plain `assert`, `waitFor`, and
+`extract` skip it.
 
 ```ts
 system: 'You are a first-time buyer.',

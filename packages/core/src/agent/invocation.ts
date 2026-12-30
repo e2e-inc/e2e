@@ -231,7 +231,6 @@ export class Invocation {
         buildPrompt({
           ...request.prompt,
           ...(this.options.params === undefined ? {} : { params: this.options.params }),
-          titlePath: this.runtime.attempt.titlePath,
           ...(this.treeWithheld ? { withholdTree: true } : {}),
           ...(repair === undefined
             ? {}
