@@ -50,7 +50,7 @@ type FillOutcome =
   | { readonly kind: 'applySet'; readonly value: string }
   | { readonly kind: 'insert'; readonly text: string }
   | { readonly kind: 'lostFocus' }
-  | { readonly kind: 'replaced'; readonly leftPasswordField: boolean };
+  | { readonly kind: 'replaced'; readonly fromPasswordField: boolean };
 
 type CheckState =
   | { readonly kind: 'none' }
@@ -116,6 +116,7 @@ export interface NodeOps {
   stableBox(wait?: boolean): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
   scrollIntoViewIfNeeded(label?: boolean): boolean;
   selectAll(): boolean;
+  passwordField(): boolean;
   findScrollContainer(edge: 'top' | 'bottom' | 'left' | 'right', fromCenter?: boolean): Element | null;
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): Promise<{ readonly state: 'settled' | 'moved' | 'detached'; readonly from: number; readonly extent: number }>;
   probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
@@ -294,6 +295,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isAriaDisabled = (widget: Element): boolean =>
     above(widget, '[aria-disabled="true" i]') !== null &&
     readSemanticsFunction(widget, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.disabled;
+  const isPasswordField = (el: Element): boolean =>
+    readSemanticsFunction(el, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).inputPurpose === 'password';
   const isNativelyDisabled = (widget: Element): boolean => elClosest(widget, ':disabled:not(fieldset)') !== null;
   const isDisabled = (target: Element): boolean => {
     const widget = labelled(target);
@@ -1750,6 +1753,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       return true;
     },
+    passwordField() {
+      return isPasswordField(live());
+    },
     selectAll() {
       const target = live();
       if (!ops.takesText(true) || ['IFRAME', 'FRAME', 'WEBVIEW'].includes(tagOf(target))) return false;
@@ -1937,21 +1943,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         }
       }
       const whole = editingHost(initial) === initial;
-      const doc = ownerDocOf(initial);
-      const passwordField = (el: Element | null): boolean =>
-        el !== null && readSemanticsFunction(el, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).inputPurpose === 'password';
-      const replaced = (): FillOutcome => {
-        let active = doc.activeElement;
-        for (let inner = active === null ? null : shadowOf(active)?.activeElement ?? null; inner !== null; inner = shadowOf(inner)?.activeElement ?? null) active = inner;
-        return { kind: 'replaced', leftPasswordField: passwordField(initial) && !passwordField(active) };
-      };
       const selected = ops.selectContents(text !== '');
-      if (selected === 'replaced') return replaced();
+      if (selected === 'replaced') return { kind: 'replaced', fromPasswordField: isPasswordField(initial) };
       if (selected !== 'held') return { kind: selected };
       await drainMicrotasks();
       modalState = undefined;
+      const doc = ownerDocOf(initial);
       if (!initial.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) {
-        if (whole) return replaced();
+        if (whole) return { kind: 'replaced', fromPasswordField: isPasswordField(initial) };
         live();
       }
       const target = live(false);
