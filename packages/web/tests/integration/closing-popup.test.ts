@@ -98,12 +98,12 @@ describe('a popup tab a checkbox closes', () => {
   it('fails a check whose box refuses the click or is set back as its popup tab closes', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/opener');
-    for (const box of ['Refuse', 'Refuse now', 'Revert', 'Revert on window', 'Send own change', 'Revert later']) {
+    const boxes = ['Refuse', 'Refuse now', 'Revert', 'Revert on window', 'Send own change', 'Revert later'].map((name) => [name, (popup: Screen) => popup.getByRole('checkbox', name)] as const);
+    for (const [name, box] of [...boxes, ['Accept behind', (popup: Screen) => popup.getByText('Accept behind')] as const]) {
       const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
-      await expect(popup.getByRole('checkbox', box).check(), box).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      await expect(box(popup).check(), name).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      await expect.poll(async () => (await session.screens()).length, { message: name }).toBe(1);
     }
-    const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
-    await expect(popup.getByText('Accept behind').check()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
   it('fails a check whose popup tab closes before its click goes out, while a cover blocks it or it stays disabled', async () => {
