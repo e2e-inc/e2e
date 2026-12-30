@@ -558,9 +558,10 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
 - `label` names the step and joins the file name.
 - A screenshot taken while the page navigates captures the document showing.
 - On the web, a screenshot, `locator.screenshot()` included, jumps each finite
-  CSS animation and Web Animation to its end and leaves it there. The page
-  gets `animationend` and `finished` resolves, so a toast that removes itself
-  when its animation ends is gone after the capture.
+  time-based animation to its end and leaves it there. A CSS animation fires
+  `animationend`, a Web Animation fires `finish`, and `finished` resolves, so
+  a toast that removes itself when its animation ends is gone after the
+  capture. Scroll-driven and zero-rate animations stay where they are.
 
 | Throws | When |
 | --- | --- |
