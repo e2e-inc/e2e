@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { READER_INIT_SCRIPTS } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '@e2e-dev/dom';
 import { Connection, type Transport } from '@e2e-dev/dom/cdp';
 import { startWindow } from '../../src/devtools.ts';
+import { PageTarget, WORLD_NAME } from '../../src/page.ts';
 
 interface Sent {
   readonly method: string;
@@ -23,12 +24,16 @@ function connect(): { readonly connection: Connection; readonly sent: Sent[] } {
 describe('the scripts the reader depends on', () => {
   it('are registered before the held window is let go, with no answer waited for in between', () => {
     const { connection, sent } = connect();
-    void startWindow(connection.session('S1'));
+    void startWindow(new PageTarget('T1', connection.session('S1'), 'about:blank'));
     const window = sent.filter(({ sessionId }) => sessionId === 'S1');
     const released = window.findIndex(({ method }) => method === 'Runtime.runIfWaitingForDebugger');
     expect(released).toBeGreaterThan(0);
     const setup = window.slice(0, released);
     expect(setup.map(({ method }) => method)).toEqual(expect.arrayContaining(['Page.enable', 'Runtime.enable', 'Log.enable']));
-    expect(setup.filter(({ method }) => method === 'Page.addScriptToEvaluateOnNewDocument').map(({ params }) => params)).toEqual(READER_INIT_SCRIPTS.map((source) => ({ source, runImmediately: true })));
+    expect(setup.filter(({ method }) => method === 'Page.addScriptToEvaluateOnNewDocument').map(({ params }) => params)).toEqual([
+      { source: expect.any(String), worldName: WORLD_NAME, runImmediately: true },
+      { source: expect.any(String), runImmediately: true },
+      { source: CLOSED_SHADOW_ROOTS_INIT_SCRIPT, runImmediately: true },
+    ]);
   });
 });

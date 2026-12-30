@@ -9,14 +9,18 @@ import { launchApp, oneWindow, REFUSAL_WAIT, tempFolder } from './app.ts';
 import { electronBinary } from './electron-binary.ts';
 
 describe('locators', () => {
-  it('finds fields and buttons on a page whose forms have fields named hasAttribute or children', async () => {
+  it('finds fields and buttons on a page whose forms have fields named hasAttribute or children, whose form and image names shadow document properties, and whose scripts declare globals named like built-ins', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
+      <script>function Map() {} class Set {} var Array = 1;</script>
+      <h1>Orders</h1>
+      <form name="title"><input aria-label="Title"></form>
+      <img name="documentElement" alt="">
       <form><input name="hasAttribute"></form>
       <canvas><form><input name="hasAttribute"></form></canvas>
       <div hidden><canvas><form><input name="hasAttribute"></form></canvas></div>
       <label>Search<input data-testid="Search" placeholder="Search" value="Kyoto"></label>
       <form><input name="children" aria-label="Children"><button>Submit</button></form>
-      <button>Save</button>
+      <button onclick="this.textContent = 'Saved'">Save</button>
       <iframe></iframe><div id="adopted"></div>
       <script>
         const source = document.querySelector('iframe').contentDocument;
@@ -37,6 +41,12 @@ describe('locators', () => {
     await expect(screen.getByText('Save')).toHaveRole('button');
     await expect(screen.getByRole('button', { name: 'Submit' })).toHaveCount(1);
     expect(await screen.tree()).toContain('button "Save"');
+
+    await expect(screen.getByRole('heading')).toHaveText('Orders');
+    await screen.getByLabel('Title').fill('Ada');
+    await expect(screen.getByLabel('Title')).toHaveValue('Ada');
+    await screen.getByRole('button', { name: 'Save' }).tap();
+    await expect(screen.getByRole('button', { name: 'Saved' })).toHaveCount(1);
   });
 
   it('fails a role query in a window with more than 50,000 elements, counting ones the accessibility tree leaves out', async () => {
