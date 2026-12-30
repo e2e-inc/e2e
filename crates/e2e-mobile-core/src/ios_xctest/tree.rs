@@ -273,6 +273,7 @@ impl Capture {
         leave_parts(&mut self.nodes);
         let mut nodes: Vec<RawNode> = self.nodes.into_iter().enumerate().map(|(index, row)| node(index, row)).collect();
         let ends = subtree_ends(&nodes);
+        type_menu_buttons(&mut nodes, &ends);
         leave_page_fields(&mut nodes, &ends);
         let keyboard = mark_keyboard(&mut nodes, &ends, viewport, self.keyboard_truncated.unwrap_or(self.truncated));
         mark_hidden(&mut nodes, &ends);
@@ -291,6 +292,18 @@ impl Capture {
             truncated: self.truncated,
             warnings: Vec::new(),
             capture_ms,
+        }
+    }
+}
+
+/// Types the button of a SwiftUI menu as the pop-up button it is, which iOS 27 types as any other button. It is the button
+/// around the one that opens the menu and has no name, and that one alone is in it.
+fn type_menu_buttons(nodes: &mut [RawNode], ends: &[usize]) {
+    for at in 0..nodes.len().saturating_sub(1) {
+        let inside = &nodes[at + 1];
+        let opens = inside.role == "Button" && inside.identifier.is_none() && inside.label.is_none() && ends[at + 1] == ends[at];
+        if opens && nodes[at].role == "Button" {
+            nodes[at].role = ElementType::PopUpButton.name().into();
         }
     }
 }
@@ -658,6 +671,27 @@ mod tests {
         // A sheet has no button around it, and is all there is to read.
         let sheet = [json!([2, 1, 0, 0, 0, 400, 800]), json!([3, 1, 0, -400, -800, 1200, 2400, "PopoverDismissRegion"]), json!([3, 1, 0, 0, 400, 400, 400])];
         assert!(!capture(&[&sheet]).has_popover());
+    }
+
+    /// As an iPhone 16 with iOS 27.3 lists a SwiftUI menu and a plain button in the rows of a list.
+    #[test]
+    fn the_button_around_the_one_that_opens_a_menu_is_a_pop_up_button() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800, "", "Shop"],
+                [1, 9, 0, 16, 153, 361, 52, "actions-menu", "Actions"],
+                [2, 9, 0, 36, 169, 57, 20],
+                [3, 48, 0, 36, 169, 57, 20, "", "Actions"],
+                [1, 9, 0, 16, 263, 361, 52, "context-row", "Quarterly report"],
+                [2, 48, 0, 39, 278, 159, 23, "", "Quarterly report"],
+                [1, 9, 0, 16, 373, 361, 52, "", "Stepper"],
+                [2, 9, 0, 36, 389, 57, 20, "", "Increment"],
+                [1, 9, 0, 16, 483, 361, 52, "", "Last"]
+            ]),
+        );
+        let roles: Vec<_> = read.nodes.iter().skip(1).map(|node| node.role.as_str()).collect();
+        assert_eq!(roles, ["PopUpButton", "Button", "StaticText", "Button", "StaticText", "Button", "Button", "Button"]);
     }
 
     #[test]
