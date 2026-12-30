@@ -94,8 +94,9 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   const { pixels } = observation;
   if (pixels === undefined) return { missing: 'the engine returned no screenshot' };
   const masks = await maskBoxes(context, request, reads);
+  let crop: ImageBox | undefined;
   const done = (image: CapturedImage, painted: readonly (readonly ImageBox[])[]): Capture => {
-    const moved = movedSince(state, request, { target: cut.keep?.box, masks: painted });
+    const moved = movedSince(state, request, { target: crop, masks: painted });
     return moved === undefined ? { image } : { image, moved };
   };
   const pixelScale = pixels.scale > 0 ? pixels.scale : 1;
@@ -115,6 +116,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
       if (kept === undefined) return cut.keep.outside(logicalSize(pixels, pixelScale));
       image = await cropPngToRgba(pixels.data, kept);
       corner = kept;
+      crop = kept;
     } else {
       image = await decodePng(pixels.data);
     }
@@ -130,6 +132,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
       if (kept === undefined) return cut.keep.outside(image);
       image = cropImage(image, kept);
       corner = kept;
+      crop = kept;
     }
   }
   const painted = masks.map((rects) => rects.flatMap((rect) => {
