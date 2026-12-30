@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { Session } from '@e2e-dev/dom/cdp';
+import { CdpRequestFeed } from '../../src/chromium/request-tracker.ts';
 import {
   compileTrackPattern,
   createRequestTracker,
@@ -8,6 +10,18 @@ import {
 } from '../../src/request-tracker.ts';
 import { BackgroundHandlers } from '../../src/support.ts';
 import { testStep, type RecordedStep } from '../helpers/harness.ts';
+
+function cdpTab(): { readonly session: Session; readonly emit: (event: string, params: object) => void } {
+  const listeners = new Map<string, ((params: object) => void)[]>();
+  const session = {
+    on: (event: string, handler: (params: object) => void) => void listeners.set(event, [...listeners.get(event) ?? [], handler]),
+    onDetach: () => () => undefined,
+  };
+  return {
+    session: session as unknown as Session,
+    emit: (event, params) => { for (const handler of listeners.get(event) ?? []) handler(params); },
+  };
+}
 
 function sent(hub: RequestTrackerHub, url: string, method = 'GET'): object {
   const key = {};
@@ -372,5 +386,29 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     expect(failure).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining("unmatched '{'") });
     expect((failure as Error).message).not.toContain('sig=secret');
     expect((failure as Error).message).not.toContain('#frag');
+  });
+
+  it('settles a Chromium beacon whose response headers arrive before the request event', () => {
+    const hub = new RequestTrackerHub(new BackgroundHandlers());
+    const tab = cdpTab();
+    new CdpRequestFeed(hub).watch(tab.session, () => false, () => undefined);
+    const tracker = createRequestTracker(hub, testStep(), { matches: () => true, label: '"**/*"' }, { captureBodies: false });
+
+    tab.emit('Network.responseReceivedExtraInfo', { requestId: 'beacon', statusCode: 200, headers: { 'X-Started': '1' } });
+    tab.emit('Network.requestWillBeSent', {
+      requestId: 'beacon',
+      request: { url: 'http://localhost/api/started', method: 'POST', headers: {}, hasPostData: true, postData: 'x' },
+      type: 'Ping',
+      timestamp: 1,
+      wallTime: 1,
+      initiator: { type: 'script' },
+      frameId: 'main',
+      loaderId: 'first',
+    });
+    tab.emit('Page.frameNavigated', { frame: { id: 'main', loaderId: 'second' } });
+
+    expect(tracker.requests().map(({ state, response }) => ({ state, status: response?.status, started: response?.headers['x-started'] }))).toEqual([
+      { state: 'responded', status: 200, started: '1' },
+    ]);
   });
 });
