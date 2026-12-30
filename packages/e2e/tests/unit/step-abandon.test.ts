@@ -33,6 +33,20 @@ describe('StepRecorder.abandonRunning', () => {
     expect(isAbandonedRejection(cause)).toBe(false);
   });
 
+  it('keeps the quotes a label holds when it names the step', async () => {
+    for (const [kind, api, label, named] of [
+      ['agent', 'agent.act', '"Save"', 'agent.act ""Save""'],
+      ['resource', 'app.install', '"build.apk"', 'app.install ""build.apk""'],
+    ] as const) {
+      const { steps } = recorder();
+      const body = gate();
+      const step = steps.run(kind, api, label, () => body.promise);
+      expect(steps.abandonRunning()?.message).toBe(`the test body returned before ${named} finished; put \`await\` in front of every step call`);
+      body.open();
+      await step;
+    }
+  });
+
   it('fails the running step at the line it was called from and observes its later rejection', async () => {
     const { steps, heard } = recorder();
     const body = gate();
