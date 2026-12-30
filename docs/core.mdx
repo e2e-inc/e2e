@@ -266,7 +266,9 @@ On mobile, install the app before restoring and call `app.open()` afterward.
 A second local launch needs another free device. Use a dedicated iOS
 simulator because the snapshot includes its entire keychain.
 On Android, reading storage stops the app, and Keystore keys stay on the
-device. See [mobile storage support](/mobile#what-differs-from-the-web).
+device. On local iOS simulators, it sends an app in front to the
+background and brings it back. See
+[mobile storage support](/mobile#what-differs-from-the-web).
 
 The blob holds credentials in the clear: keep it out of logs and version
 control, and encrypt it yourself if you write it to disk. It restores only
