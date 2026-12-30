@@ -266,10 +266,11 @@ impl Range {
         (span > 0.0).then(|| (f64::from(self.current) - f64::from(self.min)) / span * 100.0)
     }
 
-    /// Whether `number` is where the control stands, give or take what float arithmetic adds on a range of this size.
+    /// Whether `number` is where the control stands, give or take the few steps of a float that arithmetic on a range of
+    /// this size adds.
     fn is_at(self, number: f64) -> bool {
         let size = f64::from(self.min.abs().max(self.max.abs()).max(self.current.abs()));
-        (number - f64::from(self.current)).abs() <= 1e-5 * size
+        (number - f64::from(self.current)).abs() <= 4.0 * f64::from(f32::EPSILON) * size
     }
 
     /// Where the control stands, as its app would write the number. A slider that snaps to steps computes it, and is at

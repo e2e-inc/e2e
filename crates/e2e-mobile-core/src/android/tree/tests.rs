@@ -159,6 +159,7 @@ fn a_control_with_a_range_reads_the_words_of_its_app_or_else_the_number() {
         ("a state with a sign for its unit", slider([0.0, 500.0, 120.0], Some("$120"), None), None, "$120"),
         ("the same where the number is also the share", slider([0.0, 100.0, 50.0], Some("$50"), None), None, "$50"),
         ("a range far smaller than one", slider([0.0, 0.00001, 0.000004], None, None), None, "0.000004"),
+        ("a part of one on a range far larger", slider([0.0, 100_000.0, 0.25], None, None), None, "0.25"),
         ("a state in words alone", slider([0.0, 2.0, 1.0], Some("Medium"), None), None, "Medium"),
         ("a React Native control with a value text", slider([1.0, 5.0, 4.0], None, Some("Rating, 4 of 5")), Some("Rating"), "4 of 5"),
         ("a React Native control with none", slider([1.0, 5.0, 4.0], None, Some("Rating")), Some("Rating"), "4"),
