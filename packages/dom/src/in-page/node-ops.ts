@@ -1130,9 +1130,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const wasFocused = holdsFocus(target);
       const prevRoot = rootNodeOf(target);
       const prevActive = isDocument(prevRoot) || isShadowRoot(prevRoot) ? prevRoot.activeElement : ownerDocOf(target).activeElement;
-      if (isEditableEl(target) && !wasFocused && prevActive !== null && isHtmlSvgOrMathEl(prevActive)) {
-        callFocusMethod(prevActive, 'blur');
-      }
+      const focusLeavesEditor = prevActive !== null && isHtmlSvgOrMathEl(prevActive) && !(isEditableEl(prevActive) && editingHost(prevActive) === editingHost(target));
+      if (isEditableEl(target) && !wasFocused && focusLeavesEditor) callFocusMethod(prevActive, 'blur');
       const hasCustomFocus = (globalThis as Record<symbol, ((el: Element) => boolean) | undefined>)[Symbol.for('e2e.hasCustomFocus')];
       if (isHtmlEl(target) && hasCustomFocus?.(target) === true) {
         return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
