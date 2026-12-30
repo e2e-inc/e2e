@@ -5,7 +5,7 @@ import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
 import { isUnreached } from '../run/last-run.ts';
 import { isCutSerialRetry } from '../run/retry.ts';
 import type { Report1Document as Report, ReportError } from './build.ts';
-import { outcome } from './outcome.ts';
+import { outcome, type AttemptView } from './outcome.ts';
 import { summarizeResults } from './summary.ts';
 
 type ReportRun = Report['run'];
@@ -18,7 +18,7 @@ export function testKey(result: ReportResult): string {
   return JSON.stringify([result.testId, result.targetId, result.agent]);
 }
 
-function foldedStatus(current: ReportResult, before: readonly Pick<ReportResult, 'status'>[], unreached: boolean): ReportResult['status'] {
+function foldedStatus(current: ReportResult, before: readonly ReportResult[], unreached: boolean): ReportResult['status'] {
   if (current.status !== 'passed' && !unreached) return current.status;
 
   const priorFailure = before.findLast((result) => FAILED_STATUSES.has(result.status));
@@ -58,16 +58,21 @@ function foldRerun(current: ReportResult, history: readonly ReportResult[]): Rep
   };
 }
 
-function withRestoredStatus(row: ReportResult, currentAttempts: number, groups: ReadonlyMap<string, ReportSerialGroup>): ReportResult {
-  const restored = outcome(row, groups).attempts.slice(0, -currentAttempts);
-  const verdicts = restored.flatMap(({ ran, cut, status }) =>
-    ran && !cut && (status === 'passed' || FAILED_STATUSES.has(status)) ? [status] : [],
-  );
+function attemptIds(group: ReportSerialGroup | undefined): ReadonlySet<string> {
+  return new Set(group?.attempts.map((attempt) => attempt.id));
+}
+
+function viewsOf(row: ReportResult, group: ReportSerialGroup, keep: (attemptId: string) => boolean): readonly AttemptView[] {
+  const kept = { ...group, attempts: group.attempts.filter((attempt) => keep(attempt.id)) };
+  return outcome({ ...row, serialGroupId: group.id }, new Map([[group.id, kept]])).attempts;
+}
+
+function withLinkedStatus(row: ReportResult, prior: readonly AttemptView[]): ReportResult {
+  const verdicts = prior.flatMap(({ ran, cut, status }) => (ran && !cut && (status === 'passed' || FAILED_STATUSES.has(status)) ? [status] : []));
   const last = verdicts.at(-1);
   if (last === undefined) return row;
   const recovered = last === 'passed' && verdicts.some((status) => FAILED_STATUSES.has(status));
-  const { skip: _skip, ...linked } = row;
-  return { ...linked, status: foldedStatus(row, [{ status: recovered ? 'flaky' : last }], isUnreached(row)) };
+  return foldRerun(row, [{ ...row, status: recovered ? 'flaky' : last }]);
 }
 
 function foldGroup(current: ReportSerialGroup, before: readonly ReportSerialGroup[], restored?: ReadonlySet<string>): ReportSerialGroup {
@@ -154,7 +159,8 @@ export function runDuration(run: ReportRun): number {
  * repeats from a `--repeat-each` first pass fold into the rerun's first
  * result for that test. They stay separate when the rerun left the test
  * out or stopped before its serial group started. When later repeats run
- * again, attempts linked to those repeats stay out of the first repeat.
+ * again, attempts linked to those repeats move out of the first repeat, and
+ * each repeat that lost or regained one takes its status from what it links.
  * A previous run from another project leaves the rerun unchanged. The
  * outcome is the rerun's unless it carries a failed result, a test it owed
  * but never ran (such as one skipped at the failure limit), or a suite hook
@@ -244,7 +250,9 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
     }
     const group = result.serialGroupId === undefined ? undefined : currentGroups.get(result.serialGroupId);
     if (group?.status === 'skipped') {
-      rows.push(previous !== undefined && previous.selected !== false ? previous : result);
+      const { serialGroupId: _unstarted, ...unlinked } = result;
+      const skipped = beforeGroups.has(group.id) ? unlinked : result;
+      rows.push(previous !== undefined && previous.selected !== false ? previous : skipped);
       continue;
     }
     const key = testKey(result);
@@ -261,20 +269,33 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
   for (const extra of leftovers.values()) rows.push(...extra);
 
   const foldedGroups = foldGroups(current.run.serialGroups, beforeGroups, absorbed);
+  const rearranged = new Set(
+    [...foldedGroups.values()].flatMap(({ id, attempts }) => {
+      const appended = [...(beforeGroups.get(id)?.attempts ?? []), ...(currentGroups.get(id)?.attempts ?? [])];
+      return attempts.length === appended.length && attempts.every((attempt, index) => attempt.id === appended[index]?.id) ? [] : [id];
+    }),
+  );
   const retainedGroups = new Map<string, ReportSerialGroup>();
   const results = rows.map((row): ReportResult => {
     const id = row.serialGroupId;
-    if (id === undefined) return row;
+    const folded = id === undefined ? undefined : foldedGroups.get(id);
+    const before = beforeById.get(row.id);
+    if (id === undefined || folded === undefined || (before?.serialGroupId === id && !rearranged.has(id))) return row;
     const ran = currentById.get(row.id);
     if (ran?.serialGroupId === id) {
-      const gainedHistory = row.repeat > 0 && beforeById.get(row.id)?.serialGroupId === undefined;
-      const reconcile = gainedHistory && ran.selected !== false && (row.status === 'passed' || isUnreached(row));
-      const currentAttempts = currentGroups.get(id)?.attempts.length ?? 0;
-      return reconcile ? withRestoredStatus(row, currentAttempts, foldedGroups) : row;
+      const source = before?.serialGroupId === undefined ? undefined : beforeGroups.get(before.serialGroupId);
+      const ranIds = attemptIds(currentGroups.get(id));
+      const foldedIds = attemptIds(folded);
+      const sourceIds = attemptIds(source);
+      const prior = viewsOf(row, folded, (attempt) => !ranIds.has(attempt));
+      const lost = source === undefined ? [] : viewsOf(row, source, (attempt) => !foldedIds.has(attempt));
+      if (row.status !== ran.status && lost.some((view) => view.ran && FAILED_STATUSES.has(view.status))) return withLinkedStatus(ran, prior);
+      const gained = viewsOf(row, folded, (attempt) => !ranIds.has(attempt) && !sourceIds.has(attempt)).length > 0;
+      const reconcile = gained && row.repeat > 0 && ran.selected !== false && (row.status === 'passed' || isUnreached(row));
+      return reconcile ? withLinkedStatus(row, prior) : row;
     }
-    if (!absorbed.has(id)) return row;
     const previous = beforeGroups.get(id);
-    if (previous === undefined) return row;
+    if (previous === undefined || !rearranged.has(id)) return row;
     const retained = retainedGroups.get(id) ?? { ...previous, id: canonicalDigest({ runId: lastRun.run.id, groupId: id }) };
     retainedGroups.set(id, retained);
     return { ...row, serialGroupId: retained.id };

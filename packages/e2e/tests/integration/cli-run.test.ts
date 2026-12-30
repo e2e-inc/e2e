@@ -414,6 +414,60 @@ describe('outer', { serial: ${!inner} }, () => {
     expect(second).not.toHaveProperty('skip');
   });
 
+  it.each([
+    { title: 'on the first repeat of a test the rerun left out', loose: ['third', 'second'], expected: [['flaky', ['passed', 'failed', 'passed']]] },
+    { title: 'only on the repeat that failed when both repeats run again', loose: ['third'], expected: [['passed', ['passed', 'passed', 'passed']], ['flaky', ['failed', 'passed']]] },
+  ])('keeps a failure from the second repeat $title', ({ loose, expected }) => {
+    const file = 'tests/flow.e2e.ts';
+    const flow = (outside: readonly string[], failing?: string, repeat = 0) => {
+      const body = (title: string) => (title === failing ? `if (existsSync('${title}-ran') === ${repeat === 1}) throw new Error('${title} failed'); writeFileSync('${title}-ran', '');` : '');
+      const tests = (inside: boolean) => ['third', 'second', 'first'].filter((title) => outside.includes(title) !== inside).map((title) => `test('${title}', async () => { ${body(title)} });`).join('\n');
+      return `import { describe, test } from 'e2e';
+import { existsSync, writeFileSync } from 'node:fs';
+describe('flow', () => { ${tests(false)} });
+describe('flow', { serial: true }, () => { ${tests(true)} });`;
+    };
+    const project = fixture({ 'e2e.config.ts': fakeConfig(), [file]: flow([], 'second', 1) });
+    expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
+    writeFileSync(path.join(project.dir, file), flow(['third'], 'first'));
+    expect(rerun(project, ['run', '--last-failed']).exitCode).toBe(1);
+    writeFileSync(path.join(project.dir, file), flow(loose));
+    expect(rerun(project, ['run', '--last-failed', '--repeat-each', '2']).exitCode).toBe(0);
+    const history = historyOf(project);
+    const statuses = history.run.results.filter((row) => row.selected && row.titlePath.at(-1) === 'second').map((row) => row.status);
+    const linked = serialHistory(history, 'second').map((members) => members?.map((member) => member.status));
+    expect(statuses.map((status, index) => [status, linked[index]])).toEqual(expected);
+  });
+
+  it('shows the second repeat as flaky when its failure returns from another serial group', () => {
+    const file = 'tests/flow.e2e.ts';
+    const flow = (inner: boolean, failing?: string, repeat = 0) => {
+      const body = (title: string) => (title === failing ? `if (existsSync('${title}-ran') === ${repeat === 1}) throw new Error('${title} failed'); writeFileSync('${title}-ran', '');` : '');
+      return `import { describe, test } from 'e2e';
+import { existsSync, writeFileSync } from 'node:fs';
+describe('outer', { serial: ${!inner} }, () => {
+  test('first', async () => {});
+  describe('inner', { serial: ${inner} }, () => {
+    test('second', async () => { ${body('second')} });
+    test('third', async () => { ${body('third')} });
+  });
+});`;
+    };
+    const project = fixture({ 'e2e.config.ts': fakeConfig(), [file]: flow(false, 'second', 1) });
+    expect(rerun(project, ['run', '--repeat-each', '2']).exitCode).toBe(1);
+    for (const args of [[], ['--repeat-each', '2']]) {
+      rmSync(path.join(project.dir, 'third-ran'), { force: true });
+      writeFileSync(path.join(project.dir, file), flow(true, 'third'));
+      expect(rerun(project, ['run', '--last-failed', ...args]).exitCode).toBe(1);
+    }
+    writeFileSync(path.join(project.dir, file), flow(false));
+    expect(rerun(project, ['run', '--last-failed', '--repeat-each', '2']).exitCode).toBe(0);
+    const history = historyOf(project);
+    const statuses = history.run.results.filter((row) => row.selected && row.titlePath.at(-1) === 'second').map((row) => row.status);
+    expect(statuses).toEqual(['passed', 'flaky']);
+    expect(serialHistory(history, 'second').map((members) => members?.some((member) => member.status === 'failed'))).toEqual([false, true]);
+  });
+
   it('keeps a new repeat skipped when a retry fails before the test it already failed', () => {
     const flow = (body: string) => `import { describe, test } from 'e2e';
 import { existsSync, writeFileSync } from 'node:fs';
