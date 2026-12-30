@@ -106,6 +106,7 @@ describe('replay checks', () => {
     expect(checksHold(checks, [cart(other)])).toBe(false);
     expect(checksHold(checks, [cart(off, other)])).toBe(false);
     expect(checksHold(checks, [cart(off), node('duplicate', { testId: 'cart' })])).toBe(false);
+    expect(checksHold(checks, [cart(node('mixed', { ...gift, states: { checked: false, mixed: true } }))])).toBe(false);
   });
 
   it('does not let a result slot certify the opposite message', () => {

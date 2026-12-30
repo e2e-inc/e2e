@@ -1089,7 +1089,7 @@ A `SemanticNode` carries `ref`, and when the platform has them, `role`,
 `level`, `attributes`, `rect`, `origin`, `unclippedRect`, `selector`,
 `framePath`, `childrenOutOfView`, and `children`. `states` holds the flags the platform
 reports, out of `checked`, `disabled`, `selected`, `expanded`, `pressed`,
-`focused`, `hidden`, `secure`, `readonly`, and `empty`.
+`mixed`, `focused`, `hidden`, `secure`, `readonly`, and `empty`.
 
 | Field | Description |
 | --- | --- |
@@ -1099,6 +1099,7 @@ reports, out of `checked`, `disabled`, `selected`, `expanded`, `pressed`,
 | `testId` | The node's test id, when the platform gives it one: the value of the project's test-id attribute on a document platform, an accessibility identifier on iOS, a resource id on Android, an automation id on a desktop. The `testId` query resolves against this field. An engine may also match the id without its platform's namespacing. |
 | `inputPurpose` | What a field takes, deciding which secrets may fill it: `username`, `password`, `one-time-code`, `generic-secret`, or `none`. |
 | `states.pressed` | A toggle button's pressed state. |
+| `states.mixed` | Marks a `checked` or `pressed` state that is neither on nor off, such as an indeterminate checkbox or `aria-checked="mixed"`. The harness shows it as `[mixed]` in `screen.tree()`. |
 | `states.secure` | Marks a field whose value is never observed. |
 | `states.expanded` | Present only when the platform reports an expand state: absent means the node cannot expand or its platform does not say, never that it is collapsed, so a role query's `expanded: false` skips it, as Playwright's role selector does. The mobile engine reads it only from React Native's iOS accessibility value, so an Android spinner or a native iOS disclosure has none. |
 | `states.readonly` | Present only on a node that has a read-only state, and only where the platform knows, as Android does: absent means there is no read-only state to read, not `false`. On the web it is what Playwright's `getReadonly` decides: an input, textarea, or select by its `readonly` attribute, an element whose ARIA role takes `aria-readonly` by that attribute, any other editing host `false`. |

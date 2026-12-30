@@ -3258,6 +3258,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           return;
         }
         nextParent = include(el, parent, style);
+        if (isMixed(el, nodes[nextParent]!.role)) nodes[nextParent]!.mixed = true;
         if (tag === 'option') emittedOptions.add(el);
         if (drawnAnyway) nodes[nextParent]!.states.hidden = false;
       }

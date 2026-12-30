@@ -178,9 +178,9 @@ function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting
       if (node.text?.trim()) return normalizeText(node.text) === normalizeText(check.name);
       return normalizeText(check.name).includes(normalizeText(resultText(node)));
     case 'checked':
-      return node.states?.checked === true;
+      return node.states?.checked === true && node.states.mixed !== true;
     case 'unchecked':
-      return node.states?.checked === false;
+      return node.states?.checked === false && node.states.mixed !== true;
     case 'value':
       return node.value === check.expected;
     case 'exact':

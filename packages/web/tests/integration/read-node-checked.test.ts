@@ -40,6 +40,20 @@ describe('checked and selected', () => {
     expect((await page.locate(roleNode('option'))).map((node) => node.name)).toEqual(['Visible', 'Disabled', 'Compact layout', 'No visibility', 'Restored']);
   });
 
+  it('marks a mixed checkbox or toggle button mixed, apart from one that is off', async () => {
+    await page.setContent(`
+      <label><input type="checkbox" data-testid="native-off">Off</label>
+      <label><input type="checkbox" data-testid="native-mixed" id="some">Some</label>
+      <div role="checkbox" aria-checked="mixed" tabindex="0" data-testid="aria-mixed">Partly</div>
+      <button aria-pressed="false" data-testid="pressed-off">Bold</button>
+      <button aria-pressed="mixed" data-testid="pressed-mixed">Italic</button>
+      <script>some.indeterminate = true;</script>
+    `);
+    const nodes = await page.nodesByTestId();
+    for (const id of ['native-mixed', 'aria-mixed', 'pressed-mixed']) expect(nodes.get(id)?.states?.mixed, id).toBe(true);
+    for (const id of ['native-off', 'pressed-off']) expect(nodes.get(id)?.states?.mixed, id).toBeUndefined();
+  });
+
   it('lists a checkbox or radio its own label draws over no box as shown, with its checked state', async () => {
     await page.setContent(`
       <style>.shrunk { opacity: 0; width: 0; height: 0; margin: 0; position: absolute }</style>
