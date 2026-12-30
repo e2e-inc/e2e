@@ -221,8 +221,11 @@ async function clickNode(step: Step, options: { readonly clickCount: number; rea
     withModifiers(budget, window, modifiers, async () => {
       for (;;) {
         const at = await actionablePoint(step, true);
-        if (!(await devtools.callOn(page, backendNodeId, 'hitTest', at.x, at.y)).ok) {
+        const hit = await devtools.callOn(page, backendNodeId, 'hitTest', at.x, at.y);
+        if (!hit.ok) {
           if (await devtools.callOn(page, backendNodeId, 'ownTreeHit', at.x, at.y)) return click(budget, window, at, pointer);
+          if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${hit.reason}`);
+          budget.check();
           continue;
         }
         const first = !budget.sent;
