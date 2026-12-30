@@ -41,7 +41,7 @@ export DO_NOT_TRACK=1                    # the cross-tool convention
 To turn it off for a project, on every machine and in CI, set
 [`telemetry: false`](/reference/config#telemetry) in `e2e.config.ts`.
 Every command that loads the config reads
-it. For commands that don't, such as `upgrade` and `guide`, set
+it. For commands that don't, such as `upgrade`, set
 `E2E_TELEMETRY_DISABLED=1`.
 
 The environment variables and the config win over the saved setting.
@@ -117,7 +117,7 @@ own tools count together as `tool`, and any other name as `other`.
 
 | Property | Value |
 | --- | --- |
-| `command` | `init`, `run`, `list`, `cache ls`, `guide`, `telemetry`, ... |
+| `command` | `init`, `run`, `list`, `cache ls`, `telemetry`, ... |
 | `flags` | The names of the flags given, such as `--headed` or `--tag`. Never their values |
 | `exit_code`, `duration_ms` | How the command ended and how long it took |
 | `error_code` | The runner code of the failure that stopped the command before it could run (`CONFIG_NOT_FOUND`, `INVALID_CONFIG`, ...), `CLI_USAGE` for a rejected flag/argument, or `null` |

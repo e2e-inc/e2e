@@ -123,7 +123,6 @@ that use it, as `command` did.
 | `app.identity`, `app.environment` | [`appIdentity`](/reference/config#appidentity) and [`environment`](/reference/config#environment) on the target |
 | `platform` on a target | Remove it. The engine sets the platform. |
 | A target with no `engine` | `engine` is required. For API tests, see [Without a browser](/api-testing#without-a-browser). |
-| `web({ webmcp: true })` | `web({ webMcp: true })` |
 
 - **`environment` is always `'test'` by default.** It used to be `'production'`
   for a deployed URL. If you relied on that, set `environment: 'production'`.
@@ -313,6 +312,9 @@ aren't used. Update the cache step in CI:
   non-root user with user namespaces. Neither opens a `file:` URL, and WebKit
   doesn't support `timezoneId`. See
   [Installing browsers](/reference/web#installing-browsers).
+- **`web({ webmcp })` is now `web({ webMcp })`.** In tests, `browser.webmcp` is
+  `screen.webMcp`, and its `tools()` is `listTools()`. See
+  [WebMCP](/reference/web#webmcp).
 - **`surfaceOf()` takes the test's `context`**, and its `page()` returns a CDP
   session in place of a Playwright page. Use `screen` and `context` where you can. See
   [`surfaceOf`](/reference/web#surfaceof).
