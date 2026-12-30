@@ -1067,8 +1067,8 @@
     {"node":"button \"Deep\"","rect":{"x":28,"y":70,"width":47.875,"height":21},"origin":{"x":30,"y":72}},
     {"node":"iframe \"Elsewhere\"","rect":{"x":524,"y":158,"width":104,"height":54},"origin":{"x":526,"y":160}},
     {"node":"iframe \"Overflowing\"","rect":{"x":632,"y":168,"width":124,"height":44},"origin":{"x":634,"y":170}},
-    {"node":"document \"\"","rect":{"x":634,"y":170,"width":120,"height":40}},
-    {"node":"button \"Wide\"","rect":{"x":642,"y":178,"width":112,"height":32},"origin":{"x":646,"y":182}}
+    {"node":"document \"\"","rect":{"x":634,"y":170,"width":120,"height":40},"unclippedRect":{"x":634,"y":170,"width":120,"height":216}},
+    {"node":"button \"Wide\"","rect":{"x":642,"y":178,"width":112,"height":32},"origin":{"x":646,"y":182},"unclippedRect":{"x":642,"y":178,"width":400,"height":200}}
   ]
 },
 "frame in a shadow root": {
