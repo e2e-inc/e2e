@@ -33,5 +33,10 @@ describe('app.evaluate', () => {
       throw new Error('config invalid:\n - port is missing\n - host is missing');
     })).rejects.toThrow('app.evaluate: Error: config invalid:\n - port is missing\n - host is missing');
     await expect(context.app.evaluate(() => Promise.reject({ code: 'E_LOCKED', message: 'the file is locked' }))).rejects.toThrow('app.evaluate: the file is locked');
+    await expect(context.app.evaluate(() => ({
+      toJSON(): never {
+        throw new Error('config invalid:\n - port is missing');
+      },
+    }))).rejects.toThrow('app.evaluate: Error: config invalid:\n - port is missing');
   });
 });

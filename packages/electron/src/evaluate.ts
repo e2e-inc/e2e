@@ -17,7 +17,7 @@ export async function callForPlainData(
   const refused = `e2e-refused-${randomUUID()}:`;
   const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
     objectId: call.objectId,
-    functionDeclaration: `async function (...args) { return (${plainData.toString()})(await (${settle.toString()})(() => (${call.source})(...args)), (reason) => { throw ${JSON.stringify(refused)} + reason; }); }`,
+    functionDeclaration: `async function (...args) { return await (${settle.toString()})(async () => (${plainData.toString()})(await (${call.source})(...args), (reason) => { throw ${JSON.stringify(refused)} + reason; })); }`,
     arguments: [...(call.leading ?? []), call.arg === undefined ? {} : { value: call.arg }],
     returnByValue: true,
     awaitPromise: true,
