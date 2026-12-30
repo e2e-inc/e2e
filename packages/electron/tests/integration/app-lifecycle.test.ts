@@ -186,6 +186,15 @@ describe('opening the app', () => {
     await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
   });
 
+  it('fails when its only window could not load its page, and names the address', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadFile('missing.html').catch(() => undefined));`, { timeout: 4000 });
+
+    const message = await failureOf(context.app.open());
+
+    expect(message).toMatch(/opened no window that loaded a page within \d+ms: its window could not load file:.*\/missing\.html/);
+    await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
+  });
+
   it('fails a restart and reports the reason when quitting the old app uses part of the timeout', async () => {
     await using context = await launchApp(`const marker = require('node:path').join(app.getPath('userData'), 'opened');
     const reopened = require('node:fs').existsSync(marker);

@@ -202,6 +202,10 @@ export class PageTarget implements InputTarget {
     return this.failedUrl === undefined ? undefined : new TestError('ACTION_FAILED', `navigation failed: the window could not load ${this.failedUrl}`);
   }
 
+  get unreachableUrl(): string | undefined {
+    return this.failedUrl;
+  }
+
   navigatedToDocument(unreachableUrl?: string): void {
     this.failedUrl = unreachableUrl;
     this.toDocument += 1;

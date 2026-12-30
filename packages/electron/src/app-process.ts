@@ -196,10 +196,11 @@ export class AppProcess {
       const main = exited === undefined ? await answerWithin(app.main, FAILURE_ANSWER_MS) : undefined;
       const ready = main === undefined ? undefined : await answerWithin(main.evaluate(({ app: electronApp }) => electronApp.isReady(), undefined), FAILURE_ANSWER_MS);
       const stuck = [...app.pages.values()].filter((page) => !this.windows.has(page)).length;
+      const failed = [...new Set(this.windows.open().flatMap(({ page }) => (page.unreachableUrl === undefined ? [] : [page.unreachableUrl])))];
       await this.quit({ timeoutMs: 0 }, 0, FAILURE_ANSWER_MS);
       if (cause instanceof EngineError) throw cause;
       if (exited !== undefined && !budget.waits.expired()) await answerWithin(app.process.exited, budget.waits.remaining());
-      throw launchError(setup, app.process, { exited, ready, stuck, timeout, opened }, cause);
+      throw launchError(setup, app.process, { exited, ready, stuck, failed, timeout, opened }, cause);
     } finally {
       launched();
     }
@@ -593,7 +594,7 @@ async function loaded(app: RunningApp, pages: () => PageTarget[], deadline: Dead
       });
       const open = pages();
       const ready = await Promise.all(open.map((page) => parsed(page, app.process.browser.root, new Deadline(Math.min(ANSWER_MS, deadline.remaining())))));
-      const first = open.find((page, index) => ready[index] === true && !page.isClosed());
+      const first = open.find((page, index) => ready[index] === true && !page.isClosed() && page.unreachableUrl === undefined);
       if (first !== undefined) return first;
       if (deadline.expired()) break;
       await answerWithin(changed, Math.min(100, deadline.remaining()));
@@ -631,7 +632,7 @@ function scriptsRan(): Promise<void> | undefined {
 function launchError(
   setup: LaunchSetup,
   process: ElectronProcess,
-  seen: { readonly exited: ProcessExit | undefined; readonly ready: boolean | undefined; readonly stuck: number; readonly timeout: number; readonly opened: boolean },
+  seen: { readonly exited: ProcessExit | undefined; readonly ready: boolean | undefined; readonly stuck: number; readonly failed: readonly string[]; readonly timeout: number; readonly opened: boolean },
   cause: unknown,
 ): EngineError {
   const { appPath } = setup.app;
@@ -646,6 +647,9 @@ function launchError(
   const timeout = (message: string) => new EngineError('INVALID_STATE', `${message}${keychainHint()}${output}`, { retryable: false, cause });
   if (seen.ready === false) {
     return timeout(`Electron did not become ready within ${seen.timeout}ms (its ready event never fired), so the app opened no window`);
+  }
+  if (seen.failed.length > 0) {
+    return new EngineError('INVALID_STATE', `the app opened no window that loaded a page within ${seen.timeout}ms: its window${seen.failed.length === 1 ? '' : 's'} could not load ${seen.failed.join(', ')}${output}`, { retryable: false, cause });
   }
   if (seen.stuck > 0) {
     return timeout(`the app opened no window that loaded a page within ${seen.timeout}ms: ${seen.stuck} window${seen.stuck === 1 ? ' has' : 's have'} loaded nothing yet`);
