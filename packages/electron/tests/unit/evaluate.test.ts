@@ -71,6 +71,12 @@ describe('plainData', () => {
       },
     };
     expect(plainData(value)).toEqual({ at: '2026-01-02T03:04:05.000Z', link: ['https://example.com/a'], big: '12345678901234567890' });
+    expect(plainData({ model: new (class Model {
+      x = 1;
+      toJSON(): this {
+        return this;
+      }
+    })() })).toEqual({ model: { x: 1 } });
   });
 
   it('refuses a class instance with no toJSON that would lose its data, names where it is, and keeps the fields of any other without what they would lose', () => {

@@ -82,9 +82,11 @@ export function plainData(value: unknown, refuse: (reason: string) => never = (r
     }
     if (typeof toJSON !== 'function') return shape(raw, depth, at);
     if (holders.has(raw) || depth > 32) return undefined;
+    const json: unknown = (toJSON as () => unknown).call(raw);
+    if (json === raw) return shape(raw, depth, at);
     holders.add(raw);
     try {
-      return shape((toJSON as () => unknown).call(raw), depth, at);
+      return shape(json, depth, at);
     } finally {
       holders.delete(raw);
     }
