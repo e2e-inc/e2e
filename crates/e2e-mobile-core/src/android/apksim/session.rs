@@ -87,14 +87,23 @@ impl ApksimSession {
     }
 
     /// Whether the app this session started is gone and left a crash report. The server and the socket lose a crashed app at
-    /// once, and its engine writes the report after that, so this waits a moment for the engine to end.
-    pub(super) fn has_crashed(&self) -> bool {
+    /// once, and its engine writes the report after that, so this waits a moment for the engine to end, and never longer than
+    /// `call` has.
+    pub(super) fn has_crashed(&self, call: &Call) -> bool {
         let Some(engine) = &self.engine else { return false };
-        let asked = Instant::now();
-        while !engine.has_ended() && asked.elapsed() < ENDS {
-            std::thread::sleep(POLL);
-        }
+        let waiting = call.capped(ENDS);
+        while !engine.has_ended() && waiting.wait(POLL).is_ok() {}
         engine.has_ended() && self.instance.last_report() != self.last_report
+    }
+
+    /// Says why the app is gone when it crashed, and where to read on.
+    fn told(&self, failure: DriverFailure, call: &Call) -> DriverFailure {
+        if failure.code != DriverErrorCode::AppNotOpen || !self.has_crashed(call) {
+            return failure;
+        }
+        let reason = self.instance.crash_reason().map(|reason| format!(": {reason}")).unwrap_or_default();
+        let message = format!("{}; it crashed{reason}", failure.message);
+        DriverFailure { message, ..failure }.with_hint(format!("the report is {}, and can have what was typed in it", self.instance.crash_report().display()))
     }
 
     pub fn measures(&self) -> (CoordinateUnit, f64) {
@@ -286,14 +295,9 @@ impl Screen for ApksimSession {
         &mut self.changed_at
     }
 
-    /// Says why the app is gone when it crashed, and where to read on.
+    /// Nothing hands this the call of the action that failed, so its wait for a crashed engine is a whole one.
     fn explained(&self, failure: DriverFailure) -> DriverFailure {
-        if failure.code != DriverErrorCode::AppNotOpen || !self.has_crashed() {
-            return failure;
-        }
-        let reason = self.instance.crash_reason().map(|reason| format!(": {reason}")).unwrap_or_default();
-        let message = format!("{}; it crashed{reason}", failure.message);
-        DriverFailure { message, ..failure }.with_hint(format!("the report is {}, and can have what was typed in it", self.instance.crash_report().display()))
+        self.told(failure, &Call::new("", ENDS, crate::call::CancelToken::default()))
     }
 }
 
@@ -336,7 +340,7 @@ impl MobileSession for ApksimSession {
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
         let started = Instant::now();
-        let mut views = self.look(call).map_err(|failure| self.explained(failure))?;
+        let mut views = self.look(call).map_err(|failure| self.told(failure, call))?;
         self.secrets.hide(&mut views);
         let capture_ms = started.elapsed().as_secs_f64() * 1000.0;
         let mut answer = snapshot(&views.tree, &self.geometry, params, &self.app_names, capture_ms);
@@ -346,11 +350,11 @@ impl MobileSession for ApksimSession {
 
     /// Nothing is drawn for a status bar, so none has to be made the same.
     fn screenshot(&mut self, _params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
-        self.capture(call).map_err(|failure| self.explained(failure))
+        self.capture(call).map_err(|failure| self.told(failure, call))
     }
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
-        self.settled(params, call).map_err(|failure| self.explained(failure))
+        self.settled(params, call).map_err(|failure| self.told(failure, call))
     }
 
     fn tap(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {

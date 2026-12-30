@@ -106,7 +106,7 @@ impl ApksimSession {
         self.engine = Some(cli.start(&socket, &self.instance, call)?);
         self.wait_until_up(package, &first, &params.arguments, call).map_err(|failure| {
             // An app that crashes on its way up is gone for the command that asked for its screen before the engine has ended.
-            let failure = if failure.code == DriverErrorCode::AppNotOpen && self.has_crashed() { self.crashed(package, call) } else { failure };
+            let failure = if failure.code == DriverErrorCode::AppNotOpen && self.has_crashed(call) { self.crashed(package, call) } else { failure };
             self.server = None;
             self.engine = None;
             failure.delivered()

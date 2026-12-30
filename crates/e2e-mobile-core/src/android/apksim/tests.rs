@@ -302,8 +302,11 @@ fn an_app_that_crashed_is_told_with_its_reason_though_its_engine_ends_a_moment_l
     let mut session = engine.session();
     let (own, pid) = started(&engine.home.0.join("cli"));
     session.engine = Some(own);
-    let unexplained = session.snapshot(&WHOLE, &call(5000)).unwrap_err();
+    let asked = Instant::now();
+    let unexplained = session.snapshot(&WHOLE, &call(250)).unwrap_err();
+    let waited = asked.elapsed();
     assert!(unexplained.code == DriverErrorCode::AppNotOpen && !unexplained.message.contains("crashed"), "{unexplained:?}");
+    assert!(waited < Duration::from_secs(1), "a call with 250 ms for the app waited {waited:?} for its engine to end");
 
     std::fs::write(engine.home.create("demo").crash_report(), "reason: fatal signal 11 (SIGSEGV)\n----- log -----\n").unwrap();
     let ending = std::thread::spawn(move || {
