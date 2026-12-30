@@ -39,6 +39,11 @@ async function viewportOf(session: Session): Promise<ViewportSize> {
   return { width, height };
 }
 
+async function visualViewportOf(session: Session): Promise<ViewportSize> {
+  const { cssVisualViewport } = await bounded(session.send('Page.getLayoutMetrics'));
+  return { width: cssVisualViewport.clientWidth, height: cssVisualViewport.clientHeight };
+}
+
 export class VideoRecorder {
   private ffmpeg: string | undefined;
   private current: Segment | undefined;
@@ -126,12 +131,8 @@ export class VideoRecorder {
   }
 
   private async startSegment(session: Session, ffmpeg: string): Promise<void> {
-    let size = this.options.size;
-    if (size === undefined && !this.options.maskFields) size = await viewportOf(session).catch(() => undefined);
-    if (size === undefined) {
-      const { cssVisualViewport } = await (this.options.maskFields ? answered : bounded)(session.send('Page.getLayoutMetrics'));
-      size = { width: cssVisualViewport.clientWidth, height: cssVisualViewport.clientHeight };
-    }
+    const measure = () => viewportOf(session).catch(() => visualViewportOf(session));
+    const size = this.options.size ?? await (this.options.maskFields ? answered(measure()) : measure());
     const width = Math.max(2, Math.floor(size.width / 2) * 2);
     const height = Math.max(2, Math.floor(size.height / 2) * 2);
     mkdirSync(this.dir, { recursive: true });

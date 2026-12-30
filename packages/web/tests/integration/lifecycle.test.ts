@@ -2095,7 +2095,7 @@ describe('web engine lifecycle', () => {
       const page = chromiumOf(handle).target(undefined).page;
       const { connection, session } = page;
       const send = connection.send.bind(connection);
-      const command = stage === 'startup' ? 'Page.getLayoutMetrics' : 'Page.captureScreenshot';
+      const command = stage === 'startup' ? 'Page.getFrameTree' : 'Page.captureScreenshot';
       using spy = vi.spyOn(connection, 'send');
       spy.mockImplementation((method, params, id) => {
         if (method !== command || id !== session.sessionId) return send(method, params, id);
