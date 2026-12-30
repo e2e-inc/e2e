@@ -75,7 +75,7 @@ export class CdpRequestFeed {
       }
     };
     session.on('Network.requestWillBeSent', ({ requestId, request, redirectResponse, type, timestamp, wallTime, initiator, frameId, loaderId }) => {
-      const earlyResponse = early.get(requestId);
+      const earlyResponse = redirectResponse === undefined ? early.get(requestId) : undefined;
       early.delete(requestId);
       const previous = hops.get(requestId);
       if (previous !== undefined) {

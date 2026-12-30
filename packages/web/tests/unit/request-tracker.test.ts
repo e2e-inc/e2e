@@ -388,16 +388,15 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     expect((failure as Error).message).not.toContain('#frag');
   });
 
-  it('settles a Chromium beacon whose response headers arrive before the request event', () => {
+  it('settles Chromium beacons whose response headers arrive before the request event', () => {
     const hub = new RequestTrackerHub(new BackgroundHandlers());
     const tab = cdpTab();
     new CdpRequestFeed(hub).watch(tab.session, () => false, () => undefined);
     const tracker = createRequestTracker(hub, testStep(), { matches: () => true, label: '"**/*"' }, { captureBodies: false });
-
-    tab.emit('Network.responseReceivedExtraInfo', { requestId: 'beacon', statusCode: 200, headers: { 'X-Started': '1' } });
-    tab.emit('Network.requestWillBeSent', {
-      requestId: 'beacon',
-      request: { url: 'http://localhost/api/started', method: 'POST', headers: {}, hasPostData: true, postData: 'x' },
+    const announce = (requestId: string, url: string, redirectResponse?: object): void => tab.emit('Network.requestWillBeSent', {
+      requestId,
+      request: { url, method: 'POST', headers: {}, hasPostData: true, postData: 'x' },
+      ...(redirectResponse === undefined ? {} : { redirectResponse }),
       type: 'Ping',
       timestamp: 1,
       wallTime: 1,
@@ -405,10 +404,17 @@ describe('RequestTrackerHub & createRequestTracker', () => {
       frameId: 'main',
       loaderId: 'first',
     });
+
+    tab.emit('Network.responseReceivedExtraInfo', { requestId: 'early', statusCode: 200, headers: { 'X-Started': 'early' } });
+    announce('early', 'http://localhost/api/started');
+    tab.emit('Network.responseReceivedExtraInfo', { requestId: 'redirected', statusCode: 307, headers: { Location: '/api/landed' } });
+    announce('redirected', 'http://localhost/api/landed', { url: 'http://localhost/api/moved', status: 307, statusText: '', headers: {} });
+    tab.emit('Network.responseReceivedExtraInfo', { requestId: 'redirected', statusCode: 200, headers: { 'X-Started': 'landed' } });
     tab.emit('Page.frameNavigated', { frame: { id: 'main', loaderId: 'second' } });
 
-    expect(tracker.requests().map(({ state, response }) => ({ state, status: response?.status, started: response?.headers['x-started'] }))).toEqual([
-      { state: 'responded', status: 200, started: '1' },
+    expect(tracker.requests().map(({ url, state, response }) => ({ url, state, status: response?.status, started: response?.headers['x-started'] }))).toEqual([
+      { url: 'http://localhost/api/started', state: 'responded', status: 200, started: 'early' },
+      { url: 'http://localhost/api/landed', state: 'responded', status: 200, started: 'landed' },
     ]);
   });
 });
