@@ -187,6 +187,7 @@ declare global {
     frame: string[];
     taps: string[];
     lifts: number;
+    clicks: number;
   }
 }
 
@@ -669,7 +670,9 @@ const SERVED: Record<string, string> = {
 <div role="region" aria-label="Drop" style="position: fixed; left: 220px; top: 20px; width: 80px; height: 40px">Drop</div>
 <script>
   globalThis.lifts = 0;
+  globalThis.clicks = 0;
   document.addEventListener('touchend', () => { lifts += 1; }, { passive: true });
+  document.addEventListener('click', () => { clicks += 1; });
 </script>`,
   '/lift-alert': `<title>Lift alert</title><style>body { margin: 0 }</style>
 <div role="button" aria-label="Card" style="position: fixed; left: 20px; top: 20px; width: 80px; height: 40px">Card</div>
@@ -933,8 +936,11 @@ describe('electron({ touchscreen: true }) through the public API', () => {
     expect(await screen.evaluate(() => window.lifts)).toBe(2);
     await card.dragTo(screen.getByRole('region', 'Drop'));
     expect(await screen.evaluate(() => window.lifts)).toBe(3);
+    await screen.evaluate(() => (window.clicks = 0));
+    await card.tap();
+    await expect.poll(() => screen.evaluate(() => window.clicks)).toBe(1);
     await screen.swipe({ from: { x: 40, y: 120 }, to: { x: 240, y: 120 }, duration: 100 });
-    expect(await screen.evaluate(() => window.lifts)).toBe(4);
+    expect(await screen.evaluate(() => window.lifts)).toBe(5);
   });
 
   it('completes a drag within its timeout when its lift opens an alert the dialog handler answers only after that timeout', async () => {

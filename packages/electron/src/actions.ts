@@ -1140,11 +1140,9 @@ async function touchDrag(
       const panned = pan === undefined || pan >= length ? undefined : whole({ x: from.x + ((to.x - from.x) * pan) / length, y: from.y + ((to.y - from.y) * pan) / length });
       const moves = panned === undefined ? between(from, steps) : [panned, ...between(panned, steps - 1)];
       if (durationMs === undefined) {
-        const last = moves.pop();
         moves.forEach((point) => send(point));
         await Promise.all(replies);
         await holdFinger(budget, TOUCH_REST_MS);
-        if (last !== undefined) await move(last);
         await move(to);
       } else {
         const started = performance.now();
