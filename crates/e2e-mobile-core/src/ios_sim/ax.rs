@@ -636,7 +636,6 @@ fn element(attributes: &Dict, depth: u32) -> Element {
             _ => None,
         },
         overflows: false,
-        behind_modal: false,
     }
 }
 

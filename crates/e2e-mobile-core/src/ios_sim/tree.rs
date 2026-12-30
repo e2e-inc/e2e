@@ -147,8 +147,6 @@ pub struct Element {
     pub expanded: Option<bool>,
     /// A descendant outside this scroller's frame passed UIKit's hit test with a visible point on screen.
     pub overflows: bool,
-    /// A modal screen is in front of it and leaves it in view, as a popover does. That screen takes its touches.
-    pub behind_modal: bool,
 }
 
 impl Element {
@@ -512,7 +510,7 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             overflows: element.overflows,
             hidden_above: above,
             hidden_below: below,
-            hittable: enabled && tap.is_some() && !element.behind_modal,
+            hittable: enabled && tap.is_some(),
             on_keyboard: on_keyboard[at],
             window_id: text(&element.address).filter(|_| is_controller),
             ..RawNode::new(nodes.len() as u32, depth, name(kind))
@@ -751,7 +749,6 @@ impl Modals {
         }
         for at in in_view {
             behind[at] = false;
-            elements[at].behind_modal = true;
         }
         let mut behind = behind.into_iter();
         elements.retain(|_| behind.next() == Some(false));
