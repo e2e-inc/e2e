@@ -116,6 +116,7 @@ export type LifecycleEnvironment = Pick<ClientEnvironment, 'config' | 'steps' | 
 
 export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorEngine): AppLifecycle {
   const { config, steps, target } = environment;
+  const screenSteps = engine.screen === undefined ? steps : steps.onScreen(engine.screen);
   const base = engine.session.baseUrl;
   const recordings = sessionRecordings(environment.session, target.name);
   const recordingOperation = () => {
@@ -196,7 +197,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     },
     navigate: (url, options) => {
       const api = 'screen.navigate';
-      return steps.run('app', api, navigationLabel(url, base?.href), async () => {
+      return screenSteps.run('app', api, navigationLabel(url, base?.href), async () => {
         if (typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', `${api} takes the URL to open, as a string`);
         if (options !== undefined && !isPlainObject(options)) throw new TestError('INVALID_ARGUMENT', `${api} takes an options object`);
         if (!engine.session.verbs.has('navigate')) {
@@ -220,7 +221,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     },
     clear: () => steps.run('app', 'context.storage.clear', '', () =>
       replacingPage(() => engine.session.app.reset(engine.operation(lifecycleMs())))),
-    back: (options) => steps.run('app', 'screen.back', '', async () => {
+    back: (options) => screenSteps.run('app', 'screen.back', '', async () => {
       const api = 'screen.back';
       rejectUnknownOptions(api, options, ['timeout']);
       if (!engine.session.verbs.has('back')) {
@@ -230,7 +231,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     }),
     screenshot: async (labelOrOptions, options) => {
       const call = parseAppScreenshotCall(labelOrOptions, options);
-      return steps.run('app', 'screen.screenshot', describeAppScreenshot(call), async () => {
+      return screenSteps.run('app', 'screen.screenshot', describeAppScreenshot(call), async () => {
         const relative = await captureAppScreenshot(engine, environment.artifacts.dir, call);
         environment.steps.attachArtifact(environment.artifacts.register('screenshot', relative));
         return path.join(environment.artifacts.dir, relative);

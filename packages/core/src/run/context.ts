@@ -214,7 +214,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
   const screenOf = (listed: EngineScreen): WindowScreen => {
     let screen = held.get(listed.id);
     if (screen === undefined) {
-      const screenContext: ScreenContext = { ...base, engine: engine.onScreen(listed.id) };
+      const screenContext: ScreenContext = { ...base, engine: engine.onScreen(listed.id), steps: steps.onScreen(listed.id) };
       screen = buildScreen<WindowScreen>(screenContext, parts.screenExtension, parts.lifecycle, windowMembers(screenContext, listed.id));
       held.set(listed.id, screen);
     }

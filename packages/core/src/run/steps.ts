@@ -225,6 +225,7 @@ export type StepProgressFact =
 export interface StepRunOptions {
   readonly verifies?: boolean;
   readonly agent?: string | undefined;
+  readonly screenId?: string;
 }
 
 function failedStatus(error: { readonly code: string }, cause: unknown): StepRecord['status'] {
@@ -275,6 +276,11 @@ export interface StepHoldRequest {
   /** Already redacted. */
   readonly label: string;
   readonly source?: SourceLocation;
+  /**
+   * The screen the step acts on or the pause belongs to, as `EngineCall.screenId`
+   * names it. Absent when the step has no screen of its own.
+   */
+  readonly screenId?: string;
 }
 
 interface HeldCall {
@@ -474,6 +480,20 @@ export class StepRecorder {
     };
   }
 
+  onScreen(screenId: string): StepRecorder {
+    return new Proxy(this, {
+      get: (target, key) => {
+        if (key === 'run') {
+          return <T>(kind: StepKind, api: string, label: string, body: () => Promise<T>, options: StepRunOptions = {}) =>
+            target.run(kind, api, label, body, { ...options, screenId });
+        }
+        if (key === 'pause') return () => target.pause(screenId);
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === 'function' ? (value as (this: StepRecorder, ...args: never[]) => unknown).bind(target) : value;
+      },
+    });
+  }
+
   forContext(actor: string, options: Pick<StepRecorderOptions, 'redact' | 'signal'>): StepRecorder {
     const { redact } = options;
     return new StepRecorder(
@@ -649,12 +669,12 @@ export class StepRecorder {
     call.then(ended, ended);
   }
 
-  async pause(): Promise<void> {
+  async pause(screenId?: string): Promise<void> {
     if (this.hold === undefined) {
       return;
     }
 
-    const request: StepHoldRequest = { kind: 'pause', number: 0, api: 'screen.pause', label: '' };
+    const request: StepHoldRequest = { kind: 'pause', number: 0, api: 'screen.pause', label: '', ...(screenId === undefined ? {} : { screenId }) };
     const stack = stepStack(this.projectRoot);
     const source = sourceLocation(stack, this.projectRoot);
     const pause: HeldPause = { api: request.api, owner: this.owner, stack, cancel: new AbortController(), promise: Promise.resolve() };
@@ -704,7 +724,11 @@ export class StepRecorder {
     const number = this.steps.length + this.held.size;
     const promise = (async () => {
       try {
-        await ask({ kind: 'step', number, api: call.api, label: call.label, ...(source === undefined ? {} : { source }) }, call.cancel.signal);
+        const { screenId } = call.options;
+        await ask(
+          { kind: 'step', number, api: call.api, label: call.label, ...(source === undefined ? {} : { source }), ...(screenId === undefined ? {} : { screenId }) },
+          call.cancel.signal,
+        );
         call.cancel.signal.throwIfAborted();
       } catch (cause) {
         if (call.cancel.signal.aborted) markAbandonedRejection(cause);

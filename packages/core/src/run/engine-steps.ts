@@ -37,7 +37,7 @@ export function engineStepFactory(environment: StepEnvironment, engine: LocatorE
           }
         };
         return withAbort(() => translated(label === '' ? name : `${name} ${label}`, body), environment.budget.signal, () => new TestError('CANCELLED', `${name} cancelled`));
-      }, { verifies: options.verifies ?? kind === 'assertion' });
+      }, { verifies: options.verifies ?? kind === 'assertion', ...(engine.screen === undefined ? {} : { screenId: engine.screen }) });
     };
   };
 }
