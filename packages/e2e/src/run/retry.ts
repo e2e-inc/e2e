@@ -21,11 +21,11 @@ export function isRetryEligible(attempt: RetryAttempt, noModel = false): boolean
   return category === 'test' || category === 'infrastructure';
 }
 
-export async function runWithRetries(
+export async function runWithRetries<T extends RetryAttempt>(
   maxAttempts: number,
   interruptSignal: AbortSignal,
-  runOnce: (attemptIndex: number) => Promise<RetryAttempt | undefined>,
-  canRetry: () => boolean = () => true,
+  runOnce: (attemptIndex: number) => Promise<T | undefined>,
+  canRetry: (attempt: T) => boolean = () => true,
   noModel = false,
 ): Promise<ResultStatus> {
   const attempts: RetryAttempt[] = [];
@@ -35,7 +35,7 @@ export async function runWithRetries(
     if (attempt === undefined) break;
     attempts.push(attempt);
     if (attempt.status === 'passed' || attempt.status === 'interrupted' || attempt.status === 'skipped') break;
-    if (!isRetryEligible(attempt, noModel) || !canRetry()) break;
+    if (!isRetryEligible(attempt, noModel) || !canRetry(attempt)) break;
   }
   return retryVerdict(attempts);
 }

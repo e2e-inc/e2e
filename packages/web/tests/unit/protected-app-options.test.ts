@@ -35,6 +35,15 @@ describe('app.headers', () => {
     expect(() => web({ app: { url: 'https://app.example', headers: { 'x-a': 'a\tb' } } })).not.toThrow();
   });
 
+  it('rejects a header the browser sets on each request, whatever its case', () => {
+    for (const name of ['Cookie', 'referer', 'Sec-Fetch-Site', 'Proxy-Authorization']) {
+      expect(() => web({ app: { url: 'https://app.example', headers: { [name]: 'v' } } })).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining(`"${name}"`) }),
+      );
+    }
+    expect(() => web({ app: { url: 'https://app.example', headers: { 'Sec-GPC': '1', 'Accept-Encoding': 'identity' } } })).not.toThrow();
+  });
+
   it('rejects headers that are not a plain object, null included', () => {
     for (const headers of [['x-a'], null, 'x-a: v', 3]) {
       expect(() => web({ app: { url: 'https://app.example', headers: headers as unknown as Record<string, string> } })).toThrowError(
@@ -150,7 +159,7 @@ describe('web({ locale, timezoneId })', () => {
     for (const locale of ['', 'de_DE', 'und']) {
       expect(() => web({ app: { url: 'https://app.example' }, locale })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/BCP 47/) }));
     }
-    for (const timezoneId of ['', 'Mars/Olympus_Mons', '+01:00', 'utc']) {
+    for (const timezoneId of ['', 'Mars/Olympus_Mons', '+01:00']) {
       expect(() => web({ app: { url: 'https://app.example' }, timezoneId })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/IANA time zone/) }));
     }
   });

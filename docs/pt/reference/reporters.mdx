@@ -124,8 +124,7 @@ reporters: ['line'],
   conhecer os próprios testes. A linha não nomeia nenhum passo.
 - Um teste que falhou ou excedeu o tempo limite imprime os detalhes da falha
   na hora, não em `Failed Tests` no final. Esses detalhes não nomeiam nenhuma
-  página de trace, que é escrita quando a execução termina: as linhas
-  `Failed` do fim a nomeiam.
+  página de trace: as linhas `Failed` do fim a nomeiam.
 - O cabeçalho da execução, o resumo e os prompts dos passos usam o mesmo
   formato do `list`, assim como o que o seu código imprime.
 
@@ -233,7 +232,9 @@ reporters: ['list', 'ctrf'],
 - Em um [grupo serial](/reference/test#serial), um teste roda de novo quando
   o grupo tenta novamente, então ele tem `retries` mesmo quando passou todas
   as vezes; uma ferramenta que lê `retries` como instabilidade o conta como
-  instável, enquanto `flaky` fica sem valor. Um teste que uma nova tentativa
+  instável, enquanto `flaky` fica sem valor. Uma nova tentativa que falha ao
+  iniciar permanece no histórico do grupo em `report.json` e não conta como
+  nova tentativa do teste no CTRF. Um teste que uma nova tentativa
   pulou representa essa tentativa pulada: sem tempos nem anexos, e as
   tentativas que ele rodou são os `retryAttempts` dele. Uma ferramenta que
   conta `retries + 1` rodadas conta também a tentativa pulada.
@@ -606,12 +607,13 @@ reporter `json` não as inclui.
   na primeira execução. O runner escreve a mesma incorporação, incluindo esta
   execução, em `report-with-reruns.json` ao lado do relatório.
 - Um teste que a reexecução devia rodar, mas que outro filtro deixou de fora,
-  fica em `run.carried` da reexecução. Esse registro traz o último resultado
-  do teste, o grupo serial em que vivem as tentativas dele e a falha de
-  `beforeAll` ou `afterAll` em cujo escopo ele está, vindos da execução
-  anterior que os informou, seja ela qual for.
+  fica em `run.carried` da reexecução. Esse registro traz o último resultado do
+  teste, o grupo serial em que vivem as tentativas dele e a falha de `beforeAll`
+  ou `afterAll` em cujo escopo ele está, ou o `UNHANDLED_REJECTION` que fez a
+  reexecução ter de rodá-lo, vindos da execução anterior que os informou, seja
+  ela qual for.
 - Uma incorporação mostra o resultado carregado no lugar do não selecionado e
-  conta uma falha ou um erro de hook carregados contra o resultado final.
+  conta uma falha ou um erro da execução carregados contra o resultado final.
 - Os artefatos que os dois relatórios nomeiam estão no disco sob
   `artifactsRoot`.
 
@@ -827,6 +829,9 @@ interface CollectedTestInfo {
 
 - `tests` tem uma entrada por teste, alvo e agente, na ordem de seleção.
   Os testes que um filtro, `--grep` ou um shard deixou de fora são `filtered`.
+- `tags` traz valores de exibição com segredos estáticos registrados
+  mascarados. Tags diferentes podem ficar iguais depois do mascaramento. Use as
+  tags originais para a seleção.
 - Um `test` que roda o faz `repeatEach` vezes: 1 sem `--repeat-each`.
   Um teste `setup` roda uma vez.
 - `total` conta todos os testes que a execução coletou, e `files`, os `run` e
@@ -905,7 +910,7 @@ não passou como uma falha do produto.
 
 Em uma fase `end`, o `cache` é o `mode` e o `reason` do
 [resultado `cache`](/reference/agent#agent-act) do passo: o
-[papel do cache de replay](/cache#why-a-step-was-not-replayed) em um passo de
+[papel do cache de replay](/reference/config#why-a-step-was-not-replayed) em um passo de
 `agent.act`. Ele fica ausente quando o cache não foi consultado.
 
 Toda fase de passo que o runner emite inclui `progress.identity`:
@@ -1011,8 +1016,8 @@ hello from the test
 - Os dois streams são impressos onde o `list` imprime: no stdout, ou no
   stderr junto com `json`. Sem um reporter [interativo](#interactive), a
   saída é impressa no stderr como foi escrita.
-- A saída do carregamento da configuração é impressa no stderr antes do
-  cabeçalho da execução, ou um aviso a substitui se o carregamento falhar.
+- A saída do carregamento da configuração é impressa no stderr conforme é
+  escrita, antes do cabeçalho da execução.
 - O runner [oculta](/reference/security#redaction) os valores de segredos.
 - O relatório não inclui a saída do console, então use `expect` ou um
   artefato para tudo de que um leitor posterior precise.

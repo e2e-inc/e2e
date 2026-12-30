@@ -87,7 +87,7 @@ export async function runSerialUnit(
       if (attempt.error?.code === 'HOOK_FAILED') return undefined;
       return attempt;
     },
-    () => !host.engine.startupFailed,
+    (attempt) => !host.engine.startupFailed && !suiteHookFailed(attempt),
     noModel,
   );
 
@@ -257,8 +257,12 @@ export class SerialGroupProgress {
   }
 }
 
+function suiteHookFailed(record: SerialAttemptRecord): boolean {
+  return record.error?.code === 'HOOK_FAILED' || record.secondaryErrors.some((error) => error.code === 'HOOK_FAILED');
+}
+
 function retryFollows(record: SerialAttemptRecord, attempts: number, members: readonly TestTargetPair[], noModel: boolean): boolean {
-  return attempts < members[0]!.options.retries + 1 && isRetryEligible(record, noModel) && record.error?.code !== 'HOOK_FAILED';
+  return attempts < members[0]!.options.retries + 1 && isRetryEligible(record, noModel) && !suiteHookFailed(record);
 }
 
 const NEVER_INTERRUPTED = new AbortController().signal;
@@ -397,12 +401,13 @@ async function runSerialAttempt(
     if (memberAttempt.environment !== undefined) record.environment = memberAttempt.environment;
     if (isFailedStatus(memberAttempt.status)) skipRemaining = predecessorFailed(member);
     const teardownFailure = await host.realms.leaveFinished(realm, members.slice(memberIndex + 1));
-    if (teardownFailure !== undefined && skipRemaining === undefined) {
+    if (teardownFailure !== undefined) {
       hookFailure = teardownFailure;
-      skipRemaining = { cause: 'hook-failed', reason: teardownFailure.message };
+      skipRemaining ??= { cause: 'hook-failed', reason: teardownFailure.message };
     }
   }
-  await host.realms.leave(realm);
+  const finalFailure = await host.realms.leave(realm);
+  hookFailure ??= finalFailure;
   const failedMember = memberRecords.find(isFailedMember);
   if (host.interruptSignal.aborted) {
     record.status = 'interrupted';
@@ -414,6 +419,7 @@ async function runSerialAttempt(
   } else {
     record.status = failedMember.status;
     if (failedMember.error !== undefined) record.error = failedMember.error;
+    if (hookFailure !== undefined) record.secondaryErrors.push(hookFailure);
   }
   await host.engine.closeSession(shared.session, { video: videoDisposition(recordings.video, record.status) }, artifacts.sink, (cause) => {
     record.cleanup = 'failed';

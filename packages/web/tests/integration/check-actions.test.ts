@@ -119,12 +119,30 @@ describe('check and uncheck', () => {
     expect(await isChecked(page, '#digest')).toBe(true);
   });
 
-  test('checks an ARIA checkbox', async ({ page }) => {
+  test('checks an ARIA checkbox and switches whose state ElementInternals holds', async ({ page }) => {
     await page.setContent(`
       <div role="checkbox" id="box" aria-checked="false" tabindex="0"
-        onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">Notify</div>`);
+        onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">Notify</div>
+      <x-switch id="internal" tabindex="0" style="display:block;width:40px;height:20px">Internal</x-switch>
+      <x-switch id="held" role="switch" data-on tabindex="0" style="display:block;width:40px;height:20px">Held</x-switch>
+      <script>
+        customElements.define('x-switch', class extends HTMLElement {
+          constructor() {
+            super();
+            const internals = this.attachInternals();
+            internals.role = 'switch';
+            internals.ariaChecked = String(this.hasAttribute('data-on'));
+            this.addEventListener('click', () => { internals.ariaChecked = String(internals.ariaChecked !== 'true'); this.dataset.state = internals.ariaChecked; });
+          }
+        });
+      </script>`);
     expect(await perform(page, '#box', { kind: 'check' })).toBeUndefined();
     expect(await ariaChecked(page, '#box')).toBe('true');
+    expect(await perform(page, '#internal', { kind: 'check' })).toBeUndefined();
+    expect(await perform(page, '#internal', { kind: 'check' })).toBeUndefined();
+    expect(await page.on('#internal', (element) => (element as HTMLElement).dataset['state'])).toBe('true');
+    expect(await perform(page, '#held', { kind: 'uncheck' })).toBeUndefined();
+    expect(await page.on('#held', (element) => (element as HTMLElement).dataset['state'])).toBe('false');
   });
 
   test('checks a native option by its aria-checked', async ({ page }) => {
@@ -166,6 +184,28 @@ describe('check and uncheck', () => {
       code: 'NOT_ACTIONABLE',
       message: 'check clicked the control but its checked state did not change before the control was replaced',
     });
+  });
+
+  test('reads a positional control again only when its click did not remove it from the list', async ({ page }) => {
+    const items = (button: (name: string) => string) => `<ul id="list">${['Alpha', 'Beta'].map((name) => `<li>${button(name)}</li>`).join('')}</ul>`;
+    const first = (selector: string): LocatorExpression => ({ kind: 'index', source: selectorNode(selector), index: 'first' });
+    const unchanged = { code: 'NOT_ACTIONABLE', message: 'check clicked the control but its checked state did not change' };
+
+    await page.setContent(items((name) => `<button role="checkbox" aria-checked="false"
+      onclick="window.done = [...(window.done ?? []), '${name}']; this.parentElement.remove()">${name}</button>`));
+    expect(await perform(page, first('[role=checkbox]'), { kind: 'check' })).toBeUndefined();
+    expect(await page.evaluate(() => (window as unknown as { done: string[] }).done)).toEqual(['Alpha']);
+
+    await page.setContent(items((name) => `<button role="checkbox" aria-checked="false" onclick="list.innerHTML = list.innerHTML">${name}</button>`));
+    expect(await perform(page, first('[role=checkbox]'), { kind: 'check' }, REFUSAL_TIMEOUT_MS)).toMatchObject(unchanged);
+
+    await page.setContent(items((name) => `<label><input type="checkbox"
+      onclick="event.preventDefault(); this.replaceWith(Object.assign(document.createElement('input'), { type: 'checkbox' }))">${name}</label>`));
+    expect(await perform(page, first('label'), { kind: 'check' }, REFUSAL_TIMEOUT_MS)).toMatchObject(unchanged);
+
+    await page.setContent(items((name) => `<label><input type="checkbox"
+      onclick="event.preventDefault(); const item = this.closest('li'); this.replaceWith(Object.assign(document.createElement('input'), { type: 'checkbox' })); item.parentElement.append(item)">${name}</label>`));
+    expect(await perform(page, first('label'), { kind: 'check' }, REFUSAL_TIMEOUT_MS)).toMatchObject(unchanged);
   });
 
   test('fails a click that left the control as it was', async ({ page }) => {

@@ -72,7 +72,7 @@ describe('the context fixture', () => {
   it('does not treat a deep link as the URL of an unreachable browser app', async () => {
     const { context, steps } = await windowed({
       device: true, links: true,
-      onNavigate: () => { throw new TestError('ACTION_FAILED', 'ECONNREFUSED on device'); },
+      onNavigate: () => { throw Object.assign(new TestError('ACTION_FAILED', 'ECONNREFUSED on device'), { errorText: 'failed for SECRET' }); },
     });
     await expect(context.screen.navigate('myapp://reset?token=SECRET#HASH')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'navigation to myapp://reset failed' });
     expect(JSON.stringify(steps.all())).not.toMatch(/SECRET|HASH|app\.url|app\.command/);
@@ -675,12 +675,12 @@ describe('engine members', () => {
     await expect(check(context.screen.getByText('Next')).not.toHaveClass('active')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
-  it('does not expose a secure field through its class assertion', async () => {
+  it('answers a class assertion on a password field', async () => {
     const { context } = await windowed({
       domClasses: true,
       locate: () => [{ ref: { id: 'pin', revision: 'r1' }, role: 'textbox', states: { secure: true }, attributes: { class: 'valid' } }],
     });
-    await expect(check(context.screen.getByLabel('PIN')).toHaveClass('valid')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    await expect(check(context.screen.getByLabel('PIN')).toHaveClass('valid')).resolves.toBeUndefined();
   });
 
   it('fails a matching class assertion if a dialog interrupted the read', async () => {

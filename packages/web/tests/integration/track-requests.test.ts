@@ -6,6 +6,7 @@ import { TestError } from '@e2e-dev/core/engine';
 import type { RequestTracker } from '../../src/request-tracker.ts';
 import {
   call,
+  chromiumOf,
   drive,
   openHandle,
   startWorker,
@@ -40,7 +41,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 
 function releaseHeld(): void {
   for (const response of held.splice(0)) {
-    response.writeHead(200, { 'content-type': 'application/json' });
+    if (!response.headersSent) response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ released: true }));
   }
 }
@@ -74,6 +75,12 @@ function startTestServer(hits: Map<string, number>): Promise<{ server: Server; u
     const pathname = url.pathname;
     hits.set(pathname, (hits.get(pathname) ?? 0) + 1);
     if (pathname === '/api/held') {
+      held.push(response);
+      return;
+    }
+    if (pathname === '/api/started') {
+      response.writeHead(200, { 'content-type': 'text/plain', 'x-started': '1' });
+      response.write('ab');
       held.push(response);
       return;
     }
@@ -264,6 +271,19 @@ describe('context.trackRequests and route times', () => {
       seq: '1',
       received: '{"sku":"A-1","qty":2}',
     });
+
+    const [blobRequest] = await Promise.all([
+      browser.waitForRequest('**/api/orders*'),
+      browser.shown.evaluate(async () => {
+        const blob = fetch('/api/orders?seq=blob', { method: 'POST', body: new Blob(['{"sku":"B-2"}']) });
+        await fetch('/api/orders?seq=text', { method: 'POST', body: 'text' });
+        await blob;
+        return null;
+      }),
+    ]);
+    expect([blobRequest.url, blobRequest.postData]).toEqual([`${origin}/api/orders?seq=blob`, '{"sku":"B-2"}']);
+    const [blobEntry, textEntry] = [await orders.waitFor(), await orders.waitFor()];
+    expect([blobEntry.postData, textEntry.postData]).toEqual(['{"sku":"B-2"}', 'text']);
   });
 
   it('advances a cursor across sequential and concurrent waitFor calls and resets on clear()', async () => {
@@ -419,6 +439,15 @@ describe('context.trackRequests and route times', () => {
     await expect(prefetched.response!.json()).resolves.toEqual({ sku: 'B' });
 
     await browser.shown.navigate('/');
+    await browser.shown.evaluate(() => {
+      void fetch('/api/orders?seq=leave').then((r) => r.text()).then(() => { location.href = '/other'; });
+      return null;
+    });
+    const leftEntry = await orders.waitFor((entry) => entry.url.endsWith('seq=leave'));
+    await expect.poll(() => browser.shown.url()).toBe(`${origin}/other`);
+    await expect(leftEntry.response!.json()).resolves.toMatchObject({ seq: 'leave' });
+
+    await browser.shown.navigate('/');
     const unbuffered = await browser.trackRequests('**/api/orders*', { captureBodies: false });
     await browser.shown.evaluate(async () => {
       await (await fetch('/api/orders?seq=live')).text();
@@ -434,20 +463,23 @@ describe('context.trackRequests and route times', () => {
     const missing = await browser.trackRequests('**/api/missing');
     const image = await browser.trackRequests('**/logo.png');
     const mocked = await browser.trackRequests('**/api/mocked');
+    const mockedImage = await browser.trackRequests('**/mocked.png');
     const aborted = await browser.trackRequests('**/api/aborted');
 
     await browser.route('**/api/mocked', (route) => route.fulfill({ status: 202, json: { mocked: true } }));
+    await browser.route('**/mocked.png', (route) => route.fulfill({ contentType: 'image/png', body: 'mocked-image' }));
     await browser.route('**/api/aborted', (route) => route.abort());
 
     await browser.shown.evaluate(async () => {
-      const img = document.createElement('img');
-      const loaded = new Promise<void>((resolve) => {
+      const load = (src: string) => new Promise<void>((resolve) => {
+        const img = document.createElement('img');
         img.addEventListener('load', () => resolve(), { once: true });
         img.addEventListener('error', () => resolve(), { once: true });
+        img.src = src;
+        document.body.append(img);
       });
-      img.src = '/logo.png';
-      document.body.append(img);
-      await loaded;
+      await load('/logo.png');
+      await load('/mocked.png');
       await (await fetch('/api/missing')).text();
       await (await fetch('/api/mocked')).text();
       await fetch('/api/aborted').catch(() => undefined);
@@ -476,6 +508,10 @@ describe('context.trackRequests and route times', () => {
     expect(mockEntry.state).toBe('responded');
     expect(mockEntry.response?.status).toBe(202);
     await expect(mockEntry.response!.json()).resolves.toEqual({ mocked: true });
+
+    const mockedImageEntry = await mockedImage.waitFor();
+    await expect(mockedImageEntry.response!.text()).resolves.toBe('mocked-image');
+    expect(hits.get('/mocked.png')).toBeUndefined();
 
     const abortEntry = await aborted.waitFor();
     expect(abortEntry.state).toBe('failed');
@@ -508,7 +544,7 @@ describe('context.trackRequests and route times', () => {
     expect(entry.durationMs).toBeGreaterThanOrEqual(0);
   });
 
-  it('fails pending page and child-frame requests that a navigation cancels', async () => {
+  it('fails pending page and child-frame requests that a navigation cancels, and settles a beacon that outlives it', async () => {
     await browser.shown.navigate('/');
     const tracker = await browser.trackRequests('**/api/held');
     await browser.shown.evaluate(async () => {
@@ -519,14 +555,33 @@ describe('context.trackRequests and route times', () => {
       document.body.append(frame);
       await loaded;
       void frame.contentWindow?.fetch('/api/held').catch(() => undefined);
+      navigator.sendBeacon('/api/held', 'x');
+      frame.contentWindow?.navigator.sendBeacon('/api/held', 'x');
       return null;
     });
-    await expect.poll(() => tracker.requests().map((entry) => entry.state)).toEqual(['pending', 'pending']);
+    await expect.poll(() => tracker.requests().map((entry) => entry.state)).toEqual(['pending', 'pending', 'pending', 'pending']);
+    await expect.poll(() => held.filter(({ req }) => req.method === 'POST').length).toBe(2);
 
     await browser.shown.navigate('/other');
-    await expect.poll(() => tracker.requests().map(({ state, error }) => ({ state, error }))).toEqual([
-      { state: 'failed', error: 'net::ERR_ABORTED' },
-      { state: 'failed', error: 'net::ERR_ABORTED' },
+    releaseHeld();
+    await expect.poll(() => tracker.requests().map(({ state, error, response }) => ({ state, error, status: response?.status }))).toEqual([
+      { state: 'failed', error: 'net::ERR_ABORTED', status: undefined },
+      { state: 'failed', error: 'net::ERR_ABORTED', status: undefined },
+      { state: 'responded', error: undefined, status: 200 },
+      { state: 'failed', error: 'net::ERR_ABORTED', status: undefined },
+    ]);
+  });
+
+  it('settles a beacon whose response started before a navigation', async () => {
+    await browser.shown.navigate('/');
+    const tracker = await browser.trackRequests('**/api/started');
+    const started = chromiumOf(surface).target(undefined).page.session.once('Network.responseReceivedExtraInfo', ({ headers }) => headers['x-started'] === '1');
+    await browser.shown.evaluate(() => navigator.sendBeacon('/api/started', 'x'));
+    await started;
+
+    await browser.shown.navigate('/other');
+    await expect.poll(() => tracker.requests().map(({ state, response }) => ({ state, status: response?.status }))).toEqual([
+      { state: 'responded', status: 200 },
     ]);
   });
 
@@ -604,10 +659,13 @@ describe('context.trackRequests and route times', () => {
     await browser.shown.evaluate(() => fetch('/api/orders?seq=after-restart').then((r) => r.text()));
     await expect.poll(() => orders.count).toBe(1);
 
+    const resetRequest = browser.waitForRequest('**/api/orders*', { timeout: 10_000 });
+    const resetResponse = browser.waitForResponse('**/api/orders*', { timeout: 10_000 });
     await surface.reset(call());
     await browser.shown.navigate('/');
     await browser.shown.evaluate(() => fetch('/api/orders?seq=after-reset').then((r) => r.text()));
     await expect.poll(() => orders.count).toBe(2);
+    expect((await Promise.all([resetRequest, resetResponse])).map(({ url }) => url)).toEqual([`${origin}/api/orders?seq=after-reset`, `${origin}/api/orders?seq=after-reset`]);
 
     const secondTab = await surface.screens.open!(call());
     await surface.screens.focus({ id: secondTab.id }, call());
@@ -668,20 +726,22 @@ describe('context.trackRequests and route times', () => {
     expect(hits.get('/api/echo')).toBe(1);
   });
 
-  it('shows the body and cookie a routed request sent in waitForRequest and the tracked request', async () => {
+  it('shows the url, body, and cookie a routed request sent in waitForRequest and the tracked request', async () => {
     await browser.shown.navigate('/');
     await browser.shown.evaluate(() => { document.cookie = 'lang=en; path=/'; return null; });
     const tracker = await browser.trackRequests('**/api/orders*');
-    await browser.route('**/api/orders*', (route) => route.continue({ postData: 'final' }));
+    await browser.route('**/api/orders*', (route) => route.continue({ url: '/api/orders?seq=rewritten', postData: 'final' }));
     const [request, response] = await Promise.all([
       browser.waitForRequest('**/api/orders*'),
       browser.waitForResponse('**/api/orders*'),
       browser.shown.evaluate(() => fetch('/api/orders?seq=continued', { method: 'POST', body: 'draft' }).then(() => null)),
     ]);
     const tracked = await tracker.waitFor();
+    const sent = `${origin}/api/orders?seq=rewritten`;
+    expect([request.url, response.url, tracked.url, tracked.response?.url]).toEqual([sent, sent, sent, sent]);
     expect([request.postData, response.request.postData, tracked.postData]).toEqual(['final', 'final', 'final']);
     expect([request.headers['cookie'], tracked.headers['cookie']]).toEqual(['lang=en', 'lang=en']);
-    await expect(response.json()).resolves.toMatchObject({ received: 'final' });
+    await expect(response.json()).resolves.toMatchObject({ seq: 'rewritten', received: 'final' });
   });
 
   it('preserves latched handler errors when a { times: 1 } route throws or fails to decide', async () => {
