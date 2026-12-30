@@ -12,6 +12,18 @@ keywords: [browser, Chromium, Firefox, WebKit, Safari]
 [downloads](/reference/web#waitfordownload), see the
 [web engine reference](/reference/web).
 
+<<<<<<< HEAD
+=======
+`web()` defaults to Chromium, which runs headless or headed. Set
+`web({ browser: 'firefox' })` or `web({ browser: 'webkit' })` to run
+headless on macOS arm64, Linux x64, Linux arm64, or Windows x64. e2e downloads
+the configured browser on the first run. See
+[Installing browsers](/reference/web#installing-browsers) for platforms,
+download sources, and CI setup.
+
+<ExampleBanner slug="stripe" />
+
+>>>>>>> 7b81f4cff (docs: add ExampleBanner callouts linking to example projects (#4714))
 ## Starting your app
 
 Set your app's URL in the target's `app`. `app.open('/path')` resolves

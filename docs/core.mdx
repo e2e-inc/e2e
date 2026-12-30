@@ -114,7 +114,46 @@ agent-device session of its own, named after its target and a random token
 (`e2e-ios-<token>-0`). A host never takes over a device another session
 holds, whether that is another host or a worker of `e2e run`.
 
+<<<<<<< HEAD
 - Boot one free device per host. Inside a test, the run's workers hold their
+=======
+To drive two users in the same browser, prepare the engine once with `prepare(web({ app }))`.
+The first `launch()` starts Chromium. The second opens a separate browser
+context with its own storage. You can also set
+a different viewport for each user.
+
+```ts
+import { launch, prepare } from '@e2e-dev/core';
+import { web } from '@e2e-dev/web/engine';
+
+const app = { url: 'https://shop.example.com' };
+await using browser = prepare(web({ app }));
+await using alice = await launch(browser, { name: 'alice' });
+await using bob = await launch(browser, {
+  name: 'bob',
+  overrides: { viewport: { width: 390, height: 844 } },
+});
+await alice.screen.navigate('/products/A-1001');
+await bob.screen.navigate('/products/A-1001');
+```
+
+Closing Alice's context leaves Bob's open. Call `await browser.dispose()` or
+use `await using` to close the browser and any remaining contexts. Only
+`name`, `storage`, `signal` and `overrides` can differ between [launches on a prepared engine](/reference/core#prepare).
+
+<ExampleBanner slug="web-scraper" />
+
+<a id="several-hosts-on-devices" />
+
+### Several launches on devices
+
+Without a `session` option, each direct `launch(mobile(...))` uses an
+agent-device session of its own, named after the launch's own run id
+(`e2e-h<host>-p<pid>-<run id>-t<target>-0`). A launch never takes over a device another
+session holds, whether that is another launch or a worker of `e2e run`.
+
+- Boot one free device per launch. Inside a test, the run's workers hold their
+>>>>>>> 7b81f4cff (docs: add ExampleBanner callouts linking to example projects (#4714))
   devices first: by default a local run drives as many booted devices as it
   has workers and test files. Leave one free with `--workers`, or name the
   run's devices in the target's `device` option.
