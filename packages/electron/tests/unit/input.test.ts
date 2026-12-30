@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Session } from '@e2e-dev/dom/cdp';
 import { hasKey, HeldInput, Keyboard, Mouse, type InputTarget } from '../../src/cdp/input.ts';
 import { PageTarget } from '../../src/page.ts';
@@ -21,7 +21,7 @@ function recorder(): { readonly target: InputTarget; readonly events: Record<str
   return { target: { session }, events };
 }
 
-function dragRecorder(): { readonly target: InputTarget; readonly events: Record<string, unknown>[] } {
+function dragRecorder(entering: Promise<unknown> = Promise.resolve({})): { readonly target: InputTarget; readonly events: Record<string, unknown>[] } {
   const events: Record<string, unknown>[] = [];
   const handlers = new Map<string, (params: unknown) => void>();
   const session = {
@@ -30,6 +30,7 @@ function dragRecorder(): { readonly target: InputTarget; readonly events: Record
       if (method === 'Input.dispatchMouseEvent' && params['type'] === 'mouseMoved' && params['buttons'] === 1) {
         handlers.get('Input.dragIntercepted')?.({ data: { items: [], dragOperationsMask: 1 } });
       }
+      if (method === 'Input.dispatchDragEvent' && params['type'] === 'dragEnter') return entering;
       return Promise.resolve({});
     },
     on: (event: string, handler: (params: unknown) => void) => {
@@ -171,6 +172,25 @@ describe('Mouse', () => {
     await two.up();
     expect(first.events.at(-1)).toMatchObject({ method: 'Input.dispatchDragEvent', type: 'dragCancel' });
     expect(second.events.at(-1)).toMatchObject({ type: 'mouseReleased', button: 'left' });
+    await one.move(20, 20);
+    expect(first.events.at(-1)).toMatchObject({ method: 'Input.dispatchMouseEvent', type: 'mouseMoved', buttons: 0 });
+  });
+
+  it('cancels a drag that another window releases the button of while the drag starts', async () => {
+    let entered = (): void => undefined;
+    const first = dragRecorder(new Promise((resolve) => {
+      entered = () => resolve({});
+    }));
+    const second = dragRecorder();
+    const held = new HeldInput();
+    const one = new Mouse(first.target, new Keyboard(first.target, held), held);
+    const two = new Mouse(second.target, new Keyboard(second.target, held), held);
+    await one.down();
+    const moving = one.move(10, 10);
+    await vi.waitFor(() => expect(first.events.at(-1)).toMatchObject({ type: 'dragEnter' }));
+    await two.up();
+    entered();
+    await moving;
     await one.move(20, 20);
     expect(first.events.at(-1)).toMatchObject({ method: 'Input.dispatchMouseEvent', type: 'mouseMoved', buttons: 0 });
   });

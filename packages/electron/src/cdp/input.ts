@@ -248,11 +248,17 @@ export class Mouse {
       await send();
       return;
     }
-    await this.drag.move(send, {
-      held: () => this.holdsLeft(),
-      ...(budget === undefined ? {} : { signal: budget.call.signal, check: () => budget.check() }),
-    });
-    if (this.drag.active()) this.shared.dragOwner = this;
+    try {
+      await this.drag.move(send, {
+        held: () => this.holdsLeft(),
+        ...(budget === undefined ? {} : { signal: budget.call.signal, check: () => budget.check() }),
+      });
+    } finally {
+      if (this.drag.active()) {
+        if (this.holdsLeft()) this.shared.dragOwner = this;
+        else void this.cancelDrag().catch(() => undefined);
+      }
+    }
   }
 
   async down(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean }): Promise<void> {
