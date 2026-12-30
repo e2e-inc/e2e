@@ -71,10 +71,13 @@ them.
 A recording of a physical device is made from screenshots, so it has fewer
 frames a second than a simulator's: about 7 on an iPhone 16.
 
-The taps of `doubleTap()` and `tap({ count })` land about 260 ms apart on a
-physical device, so 100 of them take 26 seconds. A count that takes longer than
-the call's timeout fails before the first tap and says how long it takes: raise
-`timeout` for it.
+The taps of `doubleTap()` and `tap({ count })` land about 120 ms apart on a
+physical iPhone or iPad, measured on iOS 27. An iOS that does not take them as
+one event gets each tap as an event of its own, and they land about 260 ms
+apart: too slow for a double tap recognizer that waits 200 ms for the second
+tap, as the one of react-native-gesture-handler does by default. A count fails
+before the first tap when 260 ms a tap does not fit in the call's timeout, and
+says how long it can take: raise `timeout` for it.
 
 ### iOS locators
 

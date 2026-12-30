@@ -39,9 +39,10 @@ final class Device {
       return Response(json: "null", blob: try screenshot(jpeg: (r["jpeg"] as? NSNumber)?.doubleValue))
 
     case "tap", "multi_tap", "long_press":
-      // Each tap is an event of its own. Of the fingers that tap one after another in one event, an iPhone on iOS 27
-      // loses the second, as it does of XCTest's own double tap. testmanagerd plays one event at a time and answers
-      // some 200 ms after the lift, so that is how far apart the taps land.
+      // Several taps go as one stream that keeps the time between them. As fingers of one ordinary event they land back
+      // to back on an iPhone on iOS 27, as those of XCTest's own double tap do, and React Native then misses the second.
+      // Where iOS plays no stream, each tap is an event of its own: testmanagerd plays one at a time and answers some
+      // 200 ms after the lift, which is too late for a double tap that waits 200 ms for its second tap.
       let stroke = E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: max(n("holdMs", 30), 1) / 1000)
       try touch([stroke], times: max(Int(n("count", 1)), 1))
       return done
@@ -193,6 +194,7 @@ final class Device {
         stroke.to = Self.portrait(stroke.to, front.interfaceOrientation())
         return stroke
       }
+      if times > 1, turned.count == 1, try taps(turned[0], times) { return }
       for left in (0..<times).reversed() {
         fingers.sent(turned)
         // The confirmation names no touch, so only a single one can wait for it. One that another follows waits for
@@ -214,6 +216,27 @@ final class Device {
         }
       }
     }
+  }
+
+  /// How long the finger is up between two of several taps. A recognizer that waits 200 ms for the second tap of a
+  /// double tap takes that, as react-native-gesture-handler's does, and so does one that wants two touches 40 ms apart.
+  private static let apart = 0.09
+
+  /// Taps `times` as one stream. False when this iOS plays no such stream, and it has then touched nothing.
+  private func taps(_ stroke: E2EStroke, _ times: Int) throws -> Bool {
+    guard fast.contains("taps") else { return false }
+    fingers.sent((0..<times).map { tap in
+      var one = stroke
+      one.start = Double(tap) * (stroke.lift + Self.apart)
+      return one
+    })
+    do {
+      try E2EPrivate.taps(times, at: stroke.from, hold: stroke.lift, gap: Self.apart)
+    } catch let error as NSError where error.domain == "e2e" && error.code == E2EFailureMissing {
+      fast.remove("taps")
+      return false
+    }
+    return true
   }
 
   /// A point of the interface as it is turned, on the display as it is built, which is where touches go.
