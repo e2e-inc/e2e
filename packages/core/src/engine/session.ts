@@ -52,6 +52,7 @@ export interface HandleSessionOptions {
   readonly targetName: string;
   readonly artifactsDir: string;
   readonly traced?: boolean;
+  readonly traceScreens?: boolean;
   readonly onTiming?: EngineLaunchOptions['onTiming'];
   readonly onEvent?: ((event: SessionEvent) => void) | undefined;
   readonly redact?: ((text: string) => string) | undefined;
@@ -782,6 +783,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
           ...(openOptions.overrides === undefined ? {} : { overrides: openOptions.overrides }),
           ...(openOptions.id === undefined ? {} : { id: openOptions.id }),
           ...(traced ? { traced: true } : {}),
+          ...(traced && options.traceScreens !== undefined ? { traceScreens: options.traceScreens } : {}),
           ...(options.onTiming === undefined ? {} : { onTiming: options.onTiming }),
           onEvent: route,
           signal: openOptions.signal,

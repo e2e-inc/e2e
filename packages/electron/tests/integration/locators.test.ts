@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { describe, it } from 'vitest';
-import type { EngineCall, EngineEvent } from '@e2e-dev/core/engine';
+import type { EngineCall, EngineEvent, LocatorExpression } from '@e2e-dev/core/engine';
 import { electron } from '@e2e-dev/electron/engine';
 import { expect } from 'e2e';
 import { launchApp, oneWindow, REFUSAL_WAIT, tempFolder } from './app.ts';
@@ -255,6 +255,42 @@ describe('locators', () => {
       const traced = JSON.stringify(events.filter((event) => event.type === 'snapshot'));
       expect(traced).toContain('Inside heading');
       expect(traced).toContain('Outside heading');
+    } finally {
+      await runtime?.dispose({ signal });
+    }
+  });
+
+  it('reads the window again after an action unless traceScreens is off, which keeps the screens locate reads', async () => {
+    const projectRoot = tempFolder();
+    writeFileSync(path.join(projectRoot, 'package.json'), JSON.stringify({ name: 'electron-test', main: 'main.js' }));
+    writeFileSync(path.join(projectRoot, 'main.js'), `const { app, BrowserWindow } = require('electron');\n${oneWindow('<button>Save</button>')}`);
+
+    const { signal } = new AbortController();
+    const call: EngineCall = { signal, timeoutMs: 20_000, origin: 'test' };
+    const runtime = await electron({ app: { appPath: '.' }, executablePath: electronBinary() }).start?.({ projectRoot, headed: false, signal, onEvent: () => undefined });
+
+    const screensOf = async (options: { readonly traceScreens?: boolean }) => {
+      const events: EngineEvent[] = [];
+      const snapshots = () => events.filter((event) => event.type === 'snapshot').length;
+      const handle = await runtime!.launch({ signal, traced: true, ...options, onEvent: (event) => events.push(event) });
+
+      await handle.openApp!(undefined, call);
+      const button: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } };
+      await expect.poll(async () => (await handle.locate!(button, call)).length).toBe(1);
+
+      events.length = 0;
+      const [node] = await handle.locate!(button, call);
+      const located = snapshots();
+      await handle.perform!(node!.ref, { kind: 'tap' }, call);
+      const acted = snapshots() - located;
+      await handle.dispose({ signal });
+
+      return { located, acted };
+    };
+
+    try {
+      expect(await screensOf({})).toEqual({ located: 1, acted: 1 });
+      expect(await screensOf({ traceScreens: false })).toEqual({ located: 1, acted: 0 });
     } finally {
       await runtime?.dispose({ signal });
     }

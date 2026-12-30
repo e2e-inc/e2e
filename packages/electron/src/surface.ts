@@ -90,6 +90,7 @@ export interface SurfaceSetup {
   readonly executable: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly traced?: boolean;
+  readonly traceScreens?: boolean;
   readonly onEvent?: (event: EngineEvent) => void;
   readonly installed?: string;
   readonly released?: () => void;
@@ -331,7 +332,7 @@ export class ElectronSurface {
   }
 
   private async traceScreen(screen: string | undefined): Promise<void> {
-    if (this.setup.traced !== true) return;
+    if (this.setup.traced !== true || this.setup.traceScreens === false) return;
     try {
       const raw = await answerWithin(this.readTarget(screen, new Deadline(0)), TRACE_READ_MS);
       if (raw !== undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(raw, this.windowList.open()) });

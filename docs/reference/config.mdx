@@ -1365,10 +1365,15 @@ After the browser or device the test ran on, a trace page has four parts.
 
 - Open the page in an editor's markdown preview so its links work.
   [Debugging a run](/debugging#traces) shows an example page.
-- `screen: unchanged` after an action means the action had no visible
-  effect.
-- On web, a step's screen is the one an action left. On a device, it's the
-  screen the step acted on.
+- On web and Electron, `on`, `on-first-retry`, and `on-all-retries` read the
+  screen after every action. `screen: unchanged` means the semantic tree
+  captured for the step matches the previous captured one. A change only in
+  pixels, such as a color, doesn't count.
+- The default `retain-on-failure` skips that read to keep tests fast. The page
+  still has every step, the logs, the network requests on web, and the screen
+  at failure, but a step shows only a screen it had to read anyway, such as
+  the one an agent step acted on.
+- On a device, a step's screen is the one it acted on.
 
 </Fold>
 

@@ -770,6 +770,7 @@ export interface EngineLaunchOptions<Options extends object = object> {
   readonly overrides?: Options;
   readonly id?: string;
   readonly traced?: boolean;
+  readonly traceScreens?: boolean;
   readonly onTiming?: (phase: string, durationMs: number) => void;
   readonly onEvent?: (event: EngineEvent) => void;
   readonly signal: AbortSignal;
@@ -781,6 +782,7 @@ export interface EngineLaunchOptions<Options extends object = object> {
 | `overrides` | The [per-client settings](/reference/web#per-context-options) passed to the `launch` fixture or `launch(engine, { overrides })`. Apply them to this handle only. |
 | `id` | Opaque client ID for leases and recordings. When the runner opens a test’s own handle, this matches the attempt ID in the report. |
 | `traced` | The handle keeps a trace: the engine may emit `snapshot` events. |
+| `traceScreens` | Whether to read the screen again after each action, so the trace shows what every step changed. The runner sets it to `false` under [`retain-on-failure`](/reference/config#trace). When omitted, it follows `traced`. `false` skips only that extra read: still emit the captures a `locate` makes anyway, and report `network` events in full. |
 | `onTiming` | With [`--debug`](/reference/cli#debug-output), records one completed phase in milliseconds. Use a fixed name such as `mobile.snapshot`. Keep arguments and app content out of phase names. |
 | `onEvent` | Reports what the app did on its own, progress, and failures on a path no step awaited. See [Events](#events). |
 | `signal` | Aborts with the attempt, and when `launch` exceeds the launch timeout. |
@@ -845,7 +847,7 @@ export interface LogLocation {
 | `system` | The system the app runs on, such as a crash or an OS log. |
 | `navigation` | Where the app went on its own, as one line such as `navigated to /login`: a navigation the engine did not start, a tab, a frame. Shown under the step that was running. |
 | `download` | A file the app downloaded, as a `Blob`. Core writes it into the attempt's folder, a text file redacted first; see [Redaction](#redaction). `openAsBlob(file)` from `node:fs` hands over a file on disk without reading it into memory; keep the file until the handle is disposed. Core keeps only a known extension of `suggestedFilename`. |
-| `snapshot` | A screen for the trace: the capture a `locate` matched against, or one read right after an action. That read is on the action's path, so bound it and skip it where it is expensive; it never fails the action. Refs in it are not valid for `perform`. Only when `traced` was set. |
+| `snapshot` | A screen for the trace: the capture a `locate` matched against, or one read right after an action. That read is on the action's path, so bound it, and skip it when `traceScreens` is `false` or where it is expensive; it never fails the action. Refs in it are not valid for `perform`. Only when `traced` was set. |
 | `error` | A failure on a path no step awaited. See [`flush`](#flush). |
 
 - An event of another shape, or a blank text, is dropped.

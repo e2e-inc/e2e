@@ -415,6 +415,42 @@ test('fails', async ({ screen }) => {
   );
 
   it(
+    'asks the engine for a screen after every action only on attempts whose trace is always kept, serial groups included',
+    async () => {
+      const suite = `import { test } from 'e2e';
+
+test('fails', async ({ screen }) => {
+  await screen.navigate('/');
+  throw new Error('nope');
+});
+
+test.describe('group', { serial: true }, () => {
+  test('fails in a group', async ({ screen }) => {
+    await screen.navigate('/');
+    throw new Error('nope');
+  });
+});
+`;
+      const asked = async (config: Partial<E2EConfig>) => {
+        const fake = createFakeEngine({ platform: 'web' });
+        const { project } = await runProject(
+          { 'tests/modes.e2e.ts': suite },
+          { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine }], ...config } as E2EConfig },
+        );
+        project.cleanup();
+        return fake.opens.map(({ traced, traceScreens }) => ({ traced, traceScreens }));
+      };
+      const untraced = { traced: undefined, traceScreens: undefined };
+      const everyStep = { traced: true, traceScreens: true };
+      const failureOnly = { traced: true, traceScreens: false };
+      expect(await asked({})).toEqual([failureOnly, failureOnly]);
+      expect(await asked({ trace: 'on' })).toEqual([everyStep, everyStep]);
+      expect(await asked({ trace: 'on-first-retry', retries: 1 })).toEqual([untraced, everyStep, untraced, everyStep]);
+    },
+    60_000,
+  );
+
+  it(
     "writes each test's page once the test is finished, a serial group's with its last member, where a later test of the same run reads them, and tells the same again when the run ends",
     async () => {
       const suite = `import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';

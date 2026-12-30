@@ -35,6 +35,7 @@ export interface SessionPlan {
   readonly attemptId: string;
   readonly session: (() => Promise<RestoredState>) | undefined;
   readonly traced: boolean;
+  readonly traceScreens?: boolean;
   readonly video: VideoPolicy | undefined;
   readonly onVideoUnavailable?: () => void;
 }
@@ -202,6 +203,7 @@ export class EngineHost {
       targetName: this.target.name,
       artifactsDir,
       traced: plan.traced,
+      ...(plan.traceScreens === undefined ? {} : { traceScreens: plan.traceScreens }),
       ...(this.debug.enabled ? { onTiming: this.debug.record.bind(this.debug) } : {}),
       onEvent: plan.onEvent ?? this.options.onEvent,
       redact: (text) => sessionLedger(session, this.config.allSecrets).redact(text),

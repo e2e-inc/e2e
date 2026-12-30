@@ -194,16 +194,17 @@ describe('app log', () => {
     }
   });
 
-  it('captures 2xx API/document metadata and 4xx/5xx bounded bodies when traced', async () => {
+  it('captures 2xx API/document metadata and 4xx/5xx bounded bodies when traced, and reads no screen after an action with traceScreens off', async () => {
     const transportError = /^net::ERR_/;
     const { worker } = await startWorker({ app: { url: `${url}/` } });
     try {
-      const opened = await openHandle(worker, { traced: true });
+      const opened = await openHandle(worker, { traced: true, traceScreens: false });
       try {
         const browser = driverOf(opened.handle, [], { action: 30_000, test: 30_000 });
         await browser.shown.navigate('/traced');
         await browser.shown.evaluate(() => (window as unknown as { tracedDone: Promise<boolean> }).tracedDone);
         await opened.handle.flush(operation());
+        expect(opened.events.filter((event) => event.type === 'snapshot')).toEqual([]);
         const network = opened.events.filter((event): event is Extract<EngineEvent, { type: 'network' }> => event.type === 'network');
         expect(network.some((entry) => entry.url.endsWith('/static.js'))).toBe(false);
         expect(network).toEqual(expect.arrayContaining([

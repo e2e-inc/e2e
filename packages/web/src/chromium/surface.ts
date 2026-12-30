@@ -318,7 +318,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private lease: BrowserLease | undefined;
   private dedicated: ChromiumConnection | undefined;
   private readonly leaseLog: ((line: string) => void) | undefined;
-  private readonly traced: boolean;
+  private readonly traceScreens: boolean;
   private readonly basicAuth: { readonly username: string; readonly password: string } | undefined;
   private video: AttemptRecording;
   private binding: Binding | undefined;
@@ -373,8 +373,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     this.documentSetup = worker.configuredInitScripts();
     this.media = this.settings.media;
     this.viewport = this.settings.viewport;
-    this.traced = options.traced === true;
-    this.networkTrace = new CdpNetworkTrace({ traced: this.traced });
+    const traced = options.traced === true;
+    this.traceScreens = traced && options.traceScreens !== false;
+    this.networkTrace = new CdpNetworkTrace({ traced });
     this.basicAuth = worker.app.basicAuth;
     const onEvent = options.onEvent;
     this.emit = (event) => {
@@ -1669,7 +1670,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   async acted<T>(operation: EngineCall, work: Promise<T>): Promise<T> {
     const result = await work;
-    if (this.traced) await this.traceScreen(operation);
+    if (this.traceScreens) await this.traceScreen(operation);
     return result;
   }
 

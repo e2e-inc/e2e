@@ -242,6 +242,7 @@ export class TargetExecutor implements SerialHost {
     return this.engine.launchSession({
       attemptId: plan.attemptId,
       traced: plan.recordings.trace !== undefined,
+      traceScreens: plan.recordings.trace === 'always',
       video: plan.recordings.video?.policy,
       onVideoUnavailable: () => this.videoUnavailable(plan.recordings.video?.source),
       session: session === undefined ? undefined : () => this.options.sessionStore.load(session, targetIdentity(this.target)),

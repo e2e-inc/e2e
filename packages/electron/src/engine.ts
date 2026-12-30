@@ -71,7 +71,7 @@ function startRuntime(options: ResolvedElectronOptions, app: ElectronAppOptions,
   const open = new Set<ElectronSurface>();
   let disposed = false;
   return {
-    async launch({ overrides, traced, onEvent, signal }) {
+    async launch({ overrides, traced, traceScreens, onEvent, signal }) {
       rejectUnknownOptions('electron launch', overrides, []);
       if (disposed) throw new EngineError('INVALID_STATE', 'cannot open a context on a disposed Electron runtime', { retryable: false });
       if (signal.aborted) throw new EngineError('CANCELLED', 'opening the Electron handle was cancelled', { retryable: false });
@@ -82,6 +82,7 @@ function startRuntime(options: ResolvedElectronOptions, app: ElectronAppOptions,
         env: process.env,
         ...(installed === undefined ? {} : { installed }),
         ...(traced === true ? { traced } : {}),
+        ...(traceScreens === undefined ? {} : { traceScreens }),
         ...(onEvent === undefined ? {} : { onEvent }),
         released: () => open.delete(surface),
       });

@@ -416,6 +416,13 @@ export interface EngineLaunchOptions<Options extends object = object> {
   readonly id?: string;
   /** The handle keeps a trace: the engine may emit `snapshot` events. */
   readonly traced?: boolean;
+  /**
+   * The engine should read the screen again after each action, so the trace
+   * shows what every step changed. When omitted, follows `traced`. `false` on
+   * a traced handle skips only that extra read: still emit the captures a
+   * `locate` makes anyway, and report network requests in full.
+   */
+  readonly traceScreens?: boolean;
   /** Present with --debug. Use fixed phase names only, never commands, arguments or app content. */
   readonly onTiming?: (phase: string, durationMs: number) => void;
   /** Unprompted events on this handle: what the app did, where it went, what failed. */

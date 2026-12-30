@@ -435,6 +435,7 @@ secrets.get('key') satisfies Secret;
 declare const openOptions: EngineLaunchOptions;
 // @ts-expect-error launch carries no basicAuth: the web engine's app declares it
 openOptions.basicAuth;
+openOptions.traceScreens satisfies boolean | undefined;
 openOptions.onEvent?.({ type: 'network', method: 'GET', url: '/api/todos', status: 500, statusText: 'Internal Server Error' });
 openOptions.onEvent?.({
   type: 'network',

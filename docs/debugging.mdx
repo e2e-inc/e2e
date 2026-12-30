@@ -112,7 +112,10 @@ What the app logged, oldest first, with the step it happened in.
 
 </Accordion>
 
-`--trace` keeps a page for every test of a run, passing ones included. See
+`--trace` keeps a page for every test of a run, passing ones included. On web
+and Electron, it also adds how the screen changed after each action. The
+example page above is from a `--trace` run: the default `retain-on-failure`
+leaves out those `screen:` lines on web. See
 [`trace`](/reference/config#trace) for the modes and
 [What a trace page holds](/reference/config#what-a-trace-page-holds) for
 each part.
