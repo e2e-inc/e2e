@@ -40,6 +40,8 @@
 | `absolutePath` on a download | `path`, which is now absolute |
 | any other `browser` method | the same name on `context` |
 
+- `screen.frameLocator()` returns a `FrameScreen` that extends `ScreenQueries` instead of `Screen`, so viewport methods like `tapAt()`, `swipe()`, and `screenshot()` no longer exist on the frame scope. Use the parent `screen` for viewport input and locators inside the frame for element actions or screenshots.
+- `WebResponse` and `PageResponse` now require `ok` and `statusText` fields.
 - `screen.navigate()` resolves at `DOMContentLoaded`. Pass `{ waitUntil: 'load' }` for the old default of `browser.goto()`.
 - `app.open()` opens the first tab at `app.url`, and only activates it when it is already open. Use `screen.navigate('/')` to go home.
 - `context.waitForRequest()`, `waitForResponse()`, and `waitForDownload()` listen across all tabs.

@@ -36,5 +36,6 @@
 - `context.waitForScreen()` does not activate the new screen. Call `popup.activate()` before `agent.act()` so the agent works in it.
 - `screen` and `context` exist only inside a test. Move setup that used them in `beforeAll` or a worker fixture to `beforeEach` or a test fixture.
 - Rename your own fixtures called `context` or `launch`.
+- `UNSUPPORTED_ARTIFACT` was removed; catch `UNSUPPORTED_CAPABILITY` instead.
 
 Each engine's changelog lists the replacement for every method of its old fixture. See [Context](https://e2e.com/docs/reference/context).

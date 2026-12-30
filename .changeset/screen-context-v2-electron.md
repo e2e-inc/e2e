@@ -27,7 +27,8 @@
 | Removed | Use |
 | --- | --- |
 | `electron.launch(options)` | `app.open(options)` |
-| `electron.windows()`, `electron.window(match)` | `context.screens(match)` |
+| `electron.windows()` | `context.screens()` |
+| `electron.window(match)` | `context.waitForScreen(match)` |
 | `electron.activeWindow()` | the screen in `context.screens()` whose `isActive()` resolves to `true` |
 | `electron.waitForWindow(trigger)` | `context.waitForScreen(trigger)` |
 | `electron.evaluate()`, `electron.userDataDir` | `app.evaluate()`, `app.userDataDir` |

@@ -22,7 +22,7 @@ The agent now picks checks that prove the step worked, so a passing test can sav
 - A date the agent works out itself, such as "tomorrow", is now recorded as typed. Compute dates in the test and pass them in `params`.
 - Changing an earlier `agent.act()` prompt makes the later ones in that test miss.
 - Recordings replay without a configured model. `MODEL_UNAVAILABLE` names the first call that needs one.
-- A custom `CacheStore` must return `trace-2` entries from `read()`. Custom executors return `verify` on a passing verdict and implement `actions.typeParam(target, pointer)`.
+- A custom `CacheStore` must return `trace-2` entries from `read()`. Custom executors return `verify` on a passing verdict and call `ctx.actions.typeParam(target, pointer)` with the JSON Pointer from `ctx.step.inputParams` instead of passing fresh values to `actions.type()`, which prevents replay.
 - Upgrade `@e2e-dev/acp` and `@e2e-dev/decision` with `e2e`. Older versions return no checks, so their steps are never recorded.
 
 See [Replace JSON recordings](https://e2e.com/docs/reference/config#replace-json-recordings).
