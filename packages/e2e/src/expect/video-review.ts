@@ -37,7 +37,7 @@ async function loadVideoSdk(model: string) {
   const readsVideo = capabilities?.inputs.video === true && capabilities.tools?.videoRead === true;
   const sdk = readsVideo ? await loadAiSdkIfInstalled() : undefined;
   if (!sdk?.uploadFile) {
-    throw new AgentError('MODEL_UNAVAILABLE', 'No native video support. Use a model that reads video, such as gpt-6.3-astra, with ai 7.0.89 and @ai-sdk/openai 4.0.134 or newer.');
+    throw new AgentError('MODEL_UNAVAILABLE', 'No native video support. Use a model that reads video, such as gpt-6.3-astra, with ai 7.0.89 and @ai-sdk/openai 4.0.134 or newer, or a Gemini 4 model with the provider from @ai-sdk/google.');
   }
   return { generateText: sdk.generateText, Output: sdk.Output, uploadFile: sdk.uploadFile };
 }

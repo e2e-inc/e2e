@@ -587,8 +587,8 @@ Before the first run:
 
 #### Gemini models
 
-Pass the `google` provider and a Gemini model that reads video. Install
-`@ai-sdk/google` and set `GOOGLE_GENERATIVE_AI_API_KEY`.
+Pass the `google` provider and a Gemini 4 model. Install `@ai-sdk/google` 4.0.143
+or newer and `ai` 7.0.89 or newer, and set `GOOGLE_GENERATIVE_AI_API_KEY`.
 
 ```ts
 import { google } from '@ai-sdk/google';
@@ -650,15 +650,16 @@ Use a paid project.
 
 **Running**
 
-- Allow time in the test for media preparation, plus up to 15 seconds for the
-  upload, 60 for the review, and 15 for the deletion.
+- Allow time in the test for media preparation, plus up to 60 seconds for the
+  review. OpenAI also needs up to 15 seconds for the upload and 15 for the
+  deletion.
 - Retrying the test can repeat the upload and the charge. Set `--retries 0` to
   prevent that.
 
 **Cleanup**
 
-- With OpenAI, the matcher deletes the upload after the review. When the test times out or
-  is cancelled, the runner waits for the deletion. If the deletion fails, the
+- With OpenAI, the matcher deletes the upload after the review. When the test
+  times out or is cancelled, the runner waits for the deletion. If the deletion fails, the
   runner adds the failure to the test's errors in the report. A cancelled
   `e2e mcp` or `e2e session` reports it when the session closes. A killed process
   cannot delete it. The matcher asks the provider to expire the upload after an

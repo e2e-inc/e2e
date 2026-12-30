@@ -133,13 +133,14 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
   const filter = [left, right].map((side, i) =>
     `[${i}:v]trim=start_frame=${side.first}:end_frame=${side.end},settb=1/${playbackFps},setpts=N,setsar=1[v${i}]`,
   );
+  const maxKbps = 24_000 * playbackFps / 25;
   const oddHeight = left.height % 2;
   const evenHeightPadding = oddHeight === 1 ? ',format=yuv444p,pad=iw:ih+1' : '';
   filter.push(`[v0][v1]hstack=shortest=1${evenHeightPadding}[pair]`);
   const bytes = await run('ffmpeg', ffmpeg, [
     '-v', 'error', '-nostdin', '-xerror', '-copyts', ...input(left.file), ...input(right.file), '-filter_complex_threads', '1',
     '-filter_complex', filter.join(';'), '-map', '[pair]', '-an', '-map_metadata', '-1', '-map_chapters', '-1', '-threads', '2',
-    '-r', String(playbackFps), '-frames:v', String(durationMs / FRAME_MS), '-c:v', 'libx264', '-crf', '18', '-bf', '0', '-preset', 'superfast', '-maxrate', '24M', '-bufsize', '12M',
+    '-r', String(playbackFps), '-frames:v', String(durationMs / FRAME_MS), '-c:v', 'libx264', '-crf', '18', '-bf', '0', '-preset', 'superfast', '-maxrate', `${maxKbps}k`, '-bufsize', `${maxKbps / 2}k`,
     '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1',
   ], signal);
   if ([left, right].some(side => uploadableRecording(side.videos)?.file !== side.file)) throw invalid('cannot use an altered recording.');

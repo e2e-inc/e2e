@@ -31,10 +31,10 @@ export function isGoogleProvider(provider: unknown): provider is GoogleVideoProv
 async function loadGeminiSdk(model: string) {
   const adapter = await import('@ai-sdk/google').catch(() => undefined);
   const capabilities = adapter?.googleModelCapabilities?.(model)?.endpoints.generateContent?.capabilities;
-  const readsVideo = model.startsWith('gemini-') && capabilities?.inputs?.image === true && capabilities.objectGeneration === true;
+  const readsVideo = model.startsWith('gemini-4-') && capabilities?.inputs?.image === true;
   const sdk = readsVideo ? await loadAiSdkIfInstalled() : undefined;
   if (!sdk) {
-    throw new AgentError('MODEL_UNAVAILABLE', 'No native video support. Use a Gemini model that reads video, such as gemini-4-neon, with a current ai and @ai-sdk/google.');
+    throw new AgentError('MODEL_UNAVAILABLE', 'No native video support. Use a Gemini 4 model, such as gemini-4-neon, with ai 7.0.89 and @ai-sdk/google 4.0.143 or newer.');
   }
   return { generateText: sdk.generateText, Output: sdk.Output };
 }
@@ -74,7 +74,6 @@ export async function reviewWithGemini(candidate: VideoWindow, { reference, dura
   if (client.modelId !== native.model) throw new TestError('INVALID_ARGUMENT', 'The provider selected a different video model.');
   signal?.throwIfAborted();
   const video = await preparePair(reference, candidate, duration, signal, 1);
-  signal?.throwIfAborted();
   const frames = duration / FRAME_MS;
   try {
     const reply = await within(60_000, abortSignal => generateText({

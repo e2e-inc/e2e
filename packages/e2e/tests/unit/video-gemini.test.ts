@@ -63,7 +63,7 @@ it.each(['ok', 'uncertain'] as const)('returns %s without a time', async outcome
 });
 
 it.each([
-  [2560, 720, 253], [1280, 720, 269], [780, 844, 277], [2560, 300, 245],
+  [2560, 720, 253], [1280, 720, 269], [390, 422, 277], [2560, 300, 245],
 ])('needs the tokens Gemini reports for every %i x %i frame', async (width, height, perFrame) => {
   vi.mocked(preparePair).mockResolvedValue({ bytes: Buffer.from('silent video'), width, height });
   await expect(fixture({ usageMetadata: video(frames * perFrame) }).review()).resolves.toMatchObject({ outcome: 'defect' });
@@ -119,11 +119,19 @@ it('reports a cancelled review as cancelled', async () => {
   await expect(review(controller.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
 });
 
-it.each(['gemini-embedding-001', 'gemini-unlisted', 'imagen-4.0-generate-001'])('sends nothing to %s', async other => {
+it.each(['gemini-2.5-flash', 'gemini-nano-banana-3', 'gemini-4-unlisted'])('sends nothing to %s', async other => {
   const { review, requests } = fixture({ model: other });
   await expect(review()).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE', message: expect.stringMatching(/gemini-4-neon/) });
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
+});
+
+it('sends nothing when the provider selects another model', async () => {
+  const provider = createGoogle({ apiKey: 'offline-only' });
+  const swapped = { ...provider, chat: () => provider.chat('gemini-2.5-flash') };
+  await expect(reviewVideo(side, { reference: side, duration, native: { provider: swapped, model, prompt: 'Watch the panel', allowUnredactedUpload: true } }))
+    .rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'The provider selected a different video model.' });
+  expect(preparePair).not.toHaveBeenCalled();
 });
 
 it('hides a known key in the prompt and in the evidence', async () => {

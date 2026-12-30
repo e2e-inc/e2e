@@ -130,6 +130,17 @@ describe.skipIf(!supported)('source frames in the comparison clip', () => {
     });
   });
 
+  it('keeps a busy clip as small when it is slowed down', async () => {
+    const file = path.join(dir, 'busy.webm');
+    execFileSync(ffmpeg, [
+      '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=25:duration=0.4,noise=alls=60:allf=t',
+      '-c:v', 'libvpx-vp9', '-speed', '8', '-crf', '20', '-b:v', '0', '-threads', '2', file,
+    ]);
+    const normal = await preparePair(side(file, 0), side(file, 0), 200);
+    const slowed = await preparePair(side(file, 0), side(file, 0), 200, undefined, 1);
+    expect(slowed.bytes.length).toBeLessThan(normal.bytes.length * 1.5);
+  });
+
   it('refuses a recording with missing frames instead of repeating the last one', async () => {
     const message = 'the recording has 0 from 80 to 120 ms';
     await expect(preparePair(side(plain, 0), side(gap, 0), 200)).rejects.toThrow(message);
