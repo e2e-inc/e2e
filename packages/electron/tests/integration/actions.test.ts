@@ -89,6 +89,20 @@ describe('a tap', () => {
     await expect(output).toHaveText('Saved');
   });
 
+  it('retries a press the layout shift blocked even when the pointer move opened an alert that closed before the check', async () => {
+    await using context = await launchApp(oneWindow(`<style>body { margin: 0 } #panel { display: none; height: 60px } #bar:hover #panel { display: block } button { display: block; width: 200px; height: 40px }</style>
+      <div id="bar" style="width: 200px"><span>More options</span><div id="panel">Panel</div></div>
+      <button onmouseover="this.onmouseover = null; alert('Hover')" onclick="document.querySelector('output').textContent = 'Saved'">Save</button>
+      <button style="height: 80px" onclick="document.querySelector('output').textContent = 'Deleted'">Delete</button>
+      <output></output>`));
+    await context.app.open();
+    await context.onDialog('accept');
+
+    await context.screen.getByText('More options').hover();
+    await context.screen.getByRole('button', 'Save').tap();
+    await expect(context.screen.getByRole('status')).toHaveText('Saved');
+  });
+
   it('finishes the click of a tap before it returns when the press opens an alert', async () => {
     await using context = await launchApp(oneWindow(`<button onmousedown="alert('Pressed')" onclick="document.querySelector('output').textContent = 'Saved'">Save</button><output></output>`));
     await context.app.open();

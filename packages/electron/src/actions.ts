@@ -233,16 +233,28 @@ async function clickNode(step: Step, options: { readonly clickCount: number; rea
           continue;
         }
         await devtools.callOn(page, backendNodeId, 'guardPress');
-        let stopDialog: () => void = () => undefined;
-        const dialog = new Promise<PressVerdict>((resolve) => {
-          stopDialog = page.session.on('Page.javascriptDialogOpening', () => resolve({ ok: true, blocked: 0 }));
+        let open = false;
+        let opened: () => void = () => undefined;
+        const stopOpening = page.session.on('Page.javascriptDialogOpening', () => {
+          open = true;
+          opened();
+        });
+        const stopClosed = page.session.on('Page.javascriptDialogClosed', () => {
+          open = false;
         });
         let verdict: PressVerdict = { ok: true, blocked: 0 };
         try {
           await click(budget, window, at, pointer);
         } finally {
           const guarded = devtools.callOn(page, backendNodeId, 'pressGuarded').catch((): PressVerdict => ({ ok: true, blocked: 0 }));
-          verdict = await Promise.race([guarded, dialog]).finally(stopDialog);
+          const dialog = new Promise<PressVerdict>((resolve) => {
+            opened = () => resolve({ ok: true, blocked: 0 });
+            if (open) opened();
+          });
+          verdict = await Promise.race([guarded, dialog]).finally(() => {
+            stopOpening();
+            stopClosed();
+          });
         }
         if (verdict.ok) return;
         const missed = `the element moved, was covered, or stopped taking the action as the pointer pressed it: ${verdict.reason}`;
