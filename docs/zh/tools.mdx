@@ -81,7 +81,7 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 
 ## 缓存运行
 
-调用只读工具（`mutates: false`）的步骤可以从[缓存](/cache#limits-and-gaps)回放，无需调用模型。
+调用只读工具（`mutates: false`）的步骤可以从[缓存](/reference/config#limits-and-gaps)回放，无需调用模型。
 
 回放时，e2e 会使用录制的输入再次运行该工具，并将新输出与录制的输出进行比较。如果输出匹配，回放会继续，包括智能体根据该输出输入的录制文本。如果输出发生变化、工具抛出错误或输出无法缓存，回放会将步骤的其余部分交接给智能体，或在 [`cache.strict`](/cache#fail-on-a-stale-recording) 模式下因 `REPLAY_MISSING` 失败。如果录制的工具被重命名、移除、改为 `mutates: true`，或其 schema 拒绝了录制的输入，回放会以过期状态停止（`action-failed`）。在 `read-write` 运行中，一旦运行通过且步骤得到确认，录制内容就会被替换。
 

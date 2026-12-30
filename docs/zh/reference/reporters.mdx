@@ -587,7 +587,7 @@ type StepProgress = (
 
 `end` 阶段的 `error` 和 `explanation` 已脱敏。保留其 `status`，包括 `blocked` 和 `cancelled`。不要把所有未通过的步骤都视为产品缺陷。
 
-`end` 阶段的 `cache` 是该步骤 [`StepCacheInfo`](/reference/agent#agent-act) 的 `mode` 和 `reason`，说明[回放缓存在 `agent.act` 步骤中的作用](/cache#why-a-step-was-not-replayed)。未查询缓存时省略此字段。
+`end` 阶段的 `cache` 是该步骤 [`StepCacheInfo`](/reference/agent#agent-act) 的 `mode` 和 `reason`，说明[回放缓存在 `agent.act` 步骤中的作用](/reference/config#why-a-step-was-not-replayed)。未查询缓存时省略此字段。
 
 运行器发送的每个步骤阶段都包含 `progress.identity`：
 

@@ -75,7 +75,7 @@ const { summary, cache } = await agent.act('Sign in', {
 | Campo de `cache` | Descrição |
 | --- | --- |
 | `mode` | `self-finalized`: o trace inteiro foi reproduzido e o passo passou com zero chamadas ao modelo. `agent-concluded`: um prefixo reproduzido passou o passo para o executor. `missed`: o executor rodou o passo desde o início, ou, sob [`cache.strict`](/reference/config#strict), o passo falhou sem chegar ao executor. |
-| `reason` | O motivo do miss ou da passagem para o executor, ausente em `self-finalized`. Cada um é explicado em [Por que um passo não foi reproduzido](/cache#why-a-step-was-not-replayed). |
+| `reason` | O motivo do miss ou da passagem para o executor, ausente em `self-finalized`. Cada um é explicado em [Por que um passo não foi reproduzido](/reference/config#why-a-step-was-not-replayed). |
 | `derived` | Presente em uma lacuna (`gap`) em um valor digitado, ou em uma [ferramenta do projeto](/tools#cached-runs) somente leitura cuja entrada veio da tela, de uma captura de tela ou da data atual. Nomeia a regra (`pixels`, `whole-node`, `minted-token` ou `date`) que marcou o valor como específico desta execução. |
 | `notRecorded` | `param-collision` quando um valor de entrada novo se sobrepõe a outro param ou quando o e2e não consegue associar com segurança um preenchimento, ou a confirmação dele, a esse valor. |
 | `replayedActions` | Quantas ações gravadas o replay rodou antes de concluir ou de passar o passo adiante. |

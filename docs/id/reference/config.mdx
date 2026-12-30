@@ -1885,7 +1885,7 @@ oleh target tujuan ke engine tujuan. Ia tidak memulai service tambahan. Lihat
 | `INVALID_CONFIG` | Saat konfigurasi dimuat, `services` bukan objek biasa, entri bukan objek biasa dengan fungsi `start`, entri memiliki kunci yang tidak dikenal, `autoStart` bukan boolean, `needs` melanggar aturan yang sama seperti `needs` target, satu service didaftarkan dengan dua nama, service saling membutuhkan dalam siklus, atau `app: { service }` milik engine menyebut service yang tidak ada di `services`. |
 | `UNSUPPORTED_CAPABILITY` | Tes memanggil `launch()` pada target yang memerlukan service dengan `autoStart: false` yang tidak dimulai eksekusi ini. |
 | `SERVICE_START_FAILED` | `start` melempar error, selesai tanpa yield, bukan generator async, atau tidak melakukan yield dalam batas `startupTimeout`. |
-| `INVALID_SERVICE_VALUE` | Nilai hasil yield bukan objek biasa, memuat nilai yang tidak dapat disalin seperti instans kelas kustom, atau memuat fungsi di dalam map atau set. Lihat [Nilai yang dapat diberikan service](/services#what-a-service-can-yield). |
+| `INVALID_SERVICE_VALUE` | Nilai hasil yield bukan objek biasa, memuat nilai yang tidak dapat disalin seperti instans kelas kustom, atau memuat fungsi di dalam map atau set. Lihat [Nilai yang dapat diberikan service](/reference/config#what-a-service-can-yield). |
 | `SERVICE_STOP_FAILED` | Kode setelah `yield` melempar error, melakukan yield untuk kedua kalinya, atau tidak selesai dalam batas `shutdownTimeout` service. |
 
 `defineService` mengembalikan service tanpa perubahan. Melakukan yield nilai
@@ -2197,7 +2197,7 @@ export default defineConfig({
 ### cache
 
 Mode atau opsi cache pemutaran ulang. Dalam mode `read-write`, cache hanya
-merekam `agent.act()` yang [pemeriksaan replay](/cache#replay-checks)-nya lolos,
+merekam `agent.act()` yang [pemeriksaan replay](/reference/config#replay-checks)-nya lolos,
 setelah tes lulus.
 
 ```ts

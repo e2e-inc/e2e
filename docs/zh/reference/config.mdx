@@ -1394,7 +1394,7 @@ const seed = defineService({
 | `INVALID_CONFIG` | 加载配置时，`services` 不是普通对象、条目不是带有 `start` 函数的普通对象、条目包含未知键、`autoStart` 不是布尔值、`needs` 违反与测试目标 `needs` 相同的规则、同一个服务以两个名称注册、服务之间存在循环依赖，或引擎的 `app: { service }` 指定的服务不在 `services` 中。 |
 | `UNSUPPORTED_CAPABILITY` | 测试对需要某个 `autoStart: false` 服务的测试目标调用 `launch()`，但本次运行未启动该服务。 |
 | `SERVICE_START_FAILED` | `start` 抛出错误、未 `yield` 就结束、不是异步生成器，或未在 `startupTimeout` 内 `yield`。 |
-| `INVALID_SERVICE_VALUE` | `yield` 出的值不是普通对象、包含无法复制的值（例如自定义类实例），或在 `Map` 或 `Set` 中包含函数。参阅[服务可以返回什么值](/services#what-a-service-can-yield)。 |
+| `INVALID_SERVICE_VALUE` | `yield` 出的值不是普通对象、包含无法复制的值（例如自定义类实例），或在 `Map` 或 `Set` 中包含函数。参阅[服务可以返回什么值](/reference/config#what-a-service-can-yield)。 |
 | `SERVICE_STOP_FAILED` | `yield` 之后的代码抛出错误、进行了第二次 `yield`，或未在服务的 `shutdownTimeout` 内完成。 |
 
 `defineService` 原样返回该服务。`yield` 出无法复制到测试的值会导致类型错误。请使用 `defineService` 定义服务，而不要直接内联写在 `services` 中，这样 `start` 中的 `services` 才能根据 `needs` 获得类型推断。
@@ -1613,7 +1613,7 @@ export default defineConfig({
 
 ### cache
 
-回放缓存模式或选项。在 `read-write` 模式下，当测试通过时，回放缓存会录制其[回放检查](/cache#replay-checks)通过的 `agent.act()`。
+回放缓存模式或选项。在 `read-write` 模式下，当测试通过时，回放缓存会录制其[回放检查](/reference/config#replay-checks)通过的 `agent.act()`。
 
 ```ts
 cache: { mode: 'read-write', dir: '.e2e/cache', strict: true },

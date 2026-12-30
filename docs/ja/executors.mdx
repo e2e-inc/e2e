@@ -168,7 +168,7 @@ const own: StepExecutor = {
 
 エグゼキューター自身がモデルを動かす場合、`e2e/agent` の `createVerdictTool(ctx.step.kind, { checks: ctx.recordChecks ?? false })` が組み込みエージェントの `complete_step` に相当します。モデルにその `tool` と `VERDICT_RULES` を渡し、`verdict()` を返してください。`act` ステップでは、このツールは失敗判定から `ASSERTION_INCONCLUSIVE` を取り除きます。
 
-成功した `act` 判定には、ステップが機能したことを証明する[リプレイチェック](/cache#replay-checks)の配列 `verify` を含められます。e2e は記録を保存する前にそれらを画面に対してテストし、有効なチェックがないステップはキャッシュしません。
+成功した `act` 判定には、ステップが機能したことを証明する[リプレイチェック](/reference/config#replay-checks)の配列 `verify` を含められます。e2e は記録を保存する前にそれらを画面に対してテストし、有効なチェックがないステップはキャッシュしません。
 
 `ctx.recordChecks` を使うと、モデルは `complete_step` で `{ node: "n42", check: "exact", expected: "Order confirmed" }` のようなチェックを送信できます。ランナーは観測したノードをロケーターに解決します。チェックが拒否された場合、判定は修正可能な状態のままになります。エージェントは結果をもう一度確認できますが、操作を繰り返すことはできません。記録せずに成功ステップを終えるには `verify` を省略します。`StepVerdict` を直接返すエグゼキューターは、`e2e` の `ReplayCheck` 型の永続的なロケーターを `verify` に指定する必要があります。
 

@@ -1394,7 +1394,7 @@ const seed = defineService({
 | `INVALID_CONFIG` | 設定読み込み時に、`services` がプレーンオブジェクトでない、エントリーが `start` 関数を持つプレーンオブジェクトでない、エントリーに未知のキーがある、`autoStart` が真偽値でない、`needs` がターゲットの `needs` と同じ規則に違反している、1 つのサービスが 2 つの名前で登録されている、サービス同士が循環参照している、またはエンジンの `app: { service }` が `services` にない名前を指定している場合。 |
 | `UNSUPPORTED_CAPABILITY` | この実行で起動されていない `autoStart: false` サービスを必要とするターゲットに対して、テストが `launch()` を呼び出した場合。 |
 | `SERVICE_START_FAILED` | `start` が例外を投げる、`yield` せずに終了する、非同期ジェネレーターでない、または `startupTimeout` 以内に `yield` しない場合。 |
-| `INVALID_SERVICE_VALUE` | `yield` した値がプレーンオブジェクトでない、独自クラスのインスタンスのようにコピーできない値を含む、または Map や Set の中に関数を含む場合。[サービスが yield できる値](/services#what-a-service-can-yield)を参照してください。 |
+| `INVALID_SERVICE_VALUE` | `yield` した値がプレーンオブジェクトでない、独自クラスのインスタンスのようにコピーできない値を含む、または Map や Set の中に関数を含む場合。[サービスが yield できる値](/reference/config#what-a-service-can-yield)を参照してください。 |
 | `SERVICE_STOP_FAILED` | `yield` の後のコードが例外を投げる、2 回目の `yield` を行う、またはサービスの `shutdownTimeout` 以内に終了しない場合。 |
 
 `defineService` はサービスをそのまま返します。テストへコピーできない値を `yield` すると型エラーになります。`start` 内の `services` が `needs` から型付けされるよう、`services` 内にインラインで書くのではなく `defineService` でサービスを定義してください。
@@ -1613,7 +1613,7 @@ export default defineConfig({
 
 ### cache
 
-リプレイキャッシュのモードまたはオプションです。`read-write` モードでは、[リプレイチェック](/cache#replay-checks)に成功した `agent.act()` を、テストが成功した時点で記録します。
+リプレイキャッシュのモードまたはオプションです。`read-write` モードでは、[リプレイチェック](/reference/config#replay-checks)に成功した `agent.act()` を、テストが成功した時点で記録します。
 
 ```ts
 cache: { mode: 'read-write', dir: '.e2e/cache', strict: true },

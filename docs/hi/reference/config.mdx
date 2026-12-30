@@ -1811,7 +1811,7 @@ const seed = defineService({
 | `INVALID_CONFIG` | कॉन्फ़िग लोड पर `services` प्लेन ऑब्जेक्ट न हो, कोई एंट्री `start` फ़ंक्शन वाला प्लेन ऑब्जेक्ट न हो, किसी एंट्री में अनजान key हो, `autoStart` बूलियन न हो, `needs` टारगेट के `needs` जैसे नियम तोड़े, एक सर्विस दो नामों के नीचे रजिस्टर हो, सर्विसें साइकिल में एक-दूसरे पर निर्भर हों, या किसी इंजन का `app: { service }` ऐसी सर्विस का नाम ले जो `services` में नहीं है। |
 | `UNSUPPORTED_CAPABILITY` | कोई टेस्ट ऐसे टारगेट पर `launch()` कॉल करे जिसे `autoStart: false` वाली ऐसी सर्विस चाहिए जिसे इस रन ने शुरू नहीं किया। |
 | `SERVICE_START_FAILED` | `start` थ्रो करे, yield किए बिना खत्म हो जाए, async generator न हो, या अपने `startupTimeout` के अंदर yield न करे। |
-| `INVALID_SERVICE_VALUE` | yield की गई वैल्यू प्लेन ऑब्जेक्ट न हो, उसमें ऐसी वैल्यू हो जो कॉपी नहीं हो सकती (जैसे किसी कस्टम क्लास का इंस्टेंस), या उसमें किसी मैप या सेट के अंदर फ़ंक्शन हो। [सर्विस क्या yield कर सकती है](/services#what-a-service-can-yield) देखें। |
+| `INVALID_SERVICE_VALUE` | yield की गई वैल्यू प्लेन ऑब्जेक्ट न हो, उसमें ऐसी वैल्यू हो जो कॉपी नहीं हो सकती (जैसे किसी कस्टम क्लास का इंस्टेंस), या उसमें किसी मैप या सेट के अंदर फ़ंक्शन हो। [सर्विस क्या yield कर सकती है](/reference/config#what-a-service-can-yield) देखें। |
 | `SERVICE_STOP_FAILED` | `yield` के बाद का कोड थ्रो करे, दूसरी बार yield करे, या सर्विस के `shutdownTimeout` के अंदर खत्म न हो। |
 
 `defineService` सर्विस को बिना बदले लौटाता है। ऐसी वैल्यू yield करना जिसे टेस्ट
@@ -2108,7 +2108,7 @@ export default defineConfig({
 ### cache
 
 रीप्ले कैश का मोड या ऑप्शन। `read-write` मोड में रीप्ले कैश उस `agent.act()` को
-रिकॉर्ड करता है जिसकी [रीप्ले जाँचें](/cache#replay-checks) पास हुई हों, जब टेस्ट
+रिकॉर्ड करता है जिसकी [रीप्ले जाँचें](/reference/config#replay-checks) पास हुई हों, जब टेस्ट
 पास हो जाए।
 
 ```ts
