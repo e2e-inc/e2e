@@ -3,7 +3,7 @@ import { inspect } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { isE2EError, launch, type WindowContext as LaunchedWindowContext } from '@e2e-dev/core';
-import { defineEngine, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, EngineError, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
 import type { TestWindowContext as WindowContext } from '../../src/types/context.ts';
 import type { Locator, WindowScreen } from '@e2e-dev/core/lib/types';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
@@ -76,6 +76,14 @@ describe('the context fixture', () => {
     });
     await expect(context.screen.navigate('myapp://reset?token=SECRET#HASH')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'navigation to myapp://reset failed' });
     expect(JSON.stringify(steps.all())).not.toMatch(/SECRET|HASH|app\.url|app\.command/);
+  });
+
+  it('fails a toPass with a dialog error held for a navigation to a URL with a query, not retrying it away', async () => {
+    const { context, fake } = await windowed({ navigation: true });
+    await context.screen.navigate('https://app.test/');
+    fake.emit(0, { type: 'error', error: new EngineError('INVALID_STATE', 'unhandled confirm dialog: Sure?', { retryable: false }) });
+    await expect(check(() => context.screen.navigate('https://app.test/page?x=1')).toPass({ timeout: 5_000 }))
+      .rejects.toMatchObject({ code: 'APP_NOT_OPEN', message: 'navigation to https://app.test/page failed' });
   });
 
   it('reads its agent on first use, not when the context is made', async () => {

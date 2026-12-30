@@ -6,6 +6,7 @@ import { stepTimeout } from '../internal/time.ts';
 import { navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
+import { keepPendingFailure } from '../engine/pending-errors.ts';
 import { diagnosticCall } from '../engine/surface.ts';
 import type { ActionOptions, App, ScreenScreenshotOptions, RecordedVideo, RecordingOptions } from '../types.ts';
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
@@ -104,9 +105,10 @@ function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: Locat
   const { category, code, retryable } = classifyError(cause);
   const reason = navigationReason(cause);
   const fallback = `navigation${label === '' ? '' : ` to ${label}`} failed${reason === undefined ? '' : `: ${reason}`}`;
-  if (sensitiveInput) return new E2EError(category, code, fallback, { retryable });
-  const scrubbed = redactUrlsInText(errorMessage(cause));
-  return new E2EError(category, code, scrubbed.trim() === '' ? fallback : scrubbed, { retryable });
+  const scrubbed = sensitiveInput ? '' : redactUrlsInText(errorMessage(cause));
+  const error = new E2EError(category, code, scrubbed.trim() === '' ? fallback : scrubbed, { retryable });
+  keepPendingFailure(cause, error);
+  return error;
 }
 
 const SHOWN_SCREEN_BUDGET_MS = 250;
