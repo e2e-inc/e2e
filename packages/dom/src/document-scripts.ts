@@ -381,7 +381,7 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
  * defined on the element or its class, so the node op leaves the focus to it.
  * It returns whether the focus is then on the element or inside it.
  */
-export const FOCUS_CUSTOM_ELEMENT = `function (resetSelection) {
+export const FOCUS_CUSTOM_ELEMENT: string = `function (resetSelection) {
   if (typeof this.focus !== 'function') return;
   this.focus();
   if (this.focus === globalThis.HTMLElement?.prototype?.focus) this.focus();
