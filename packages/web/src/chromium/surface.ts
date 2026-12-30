@@ -1187,7 +1187,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   }
 
   async closeTab(tab: ChromiumTab): Promise<void> {
-    if (!tab.page.isClosed()) await tab.page.close();
+    if (!tab.page.isClosed()) await tab.page.close(this.persistent);
     await this.waitClosed(tab.page);
     await this.tabWork;
   }

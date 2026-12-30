@@ -634,6 +634,27 @@ describe('CDP session recovery', () => {
     expect(reconnectEndpoint).toHaveBeenCalledTimes(1);
   });
 
+  it('fails screen.close() and keeps the tab state when the transport drops before the browser confirms the close', async () => {
+    const remote = await host();
+    const engine = web({ app: { url: `${app.url}/login` }, connect: { cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint } });
+    await using context = await launch(engine);
+    await context.app.open();
+    const state = new WeakMap<object, number>();
+    await context.newScreen(`${app.url}/form`).then((opened) => { state.set(opened, 42); });
+    const before = await context.screens();
+    expect(before).toHaveLength(2);
+    const send = Connection.prototype.send;
+    using spy = vi.spyOn(Connection.prototype, 'send');
+    spy.mockImplementation(function (this: Connection, method, ...args) {
+      if (method === 'Target.closeTarget') this.close();
+      return send.call(this, method, ...args);
+    });
+    await expect(before[1]!.close()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    spy.mockRestore();
+    const after = await context.screens();
+    expect(after.map((screen) => state.get(screen))).toEqual([undefined, 42]);
+  });
+
   it.each(['refused reset', 'restart'])('leaves recovery to the next operation after a %s', async (route) => {
     const remote = await host();
     let resume!: (endpoint: string) => void;
