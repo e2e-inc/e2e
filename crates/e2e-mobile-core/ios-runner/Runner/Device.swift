@@ -136,9 +136,14 @@ final class Device {
     named.append(id)
   }
 
-  /// The app in front. SpringBoard is on the home screen, and while a system alert is up.
+  /// The app in front. SpringBoard is on the home screen, and while a system alert is up. An app that started a moment
+  /// ago is listed before it has a process, when a read of it comes back empty, so SpringBoard is in front until then.
   private func foreground() -> XCUIApplication {
-    if fast.contains("foreground"), let first = E2EPrivate.foreground().first { return first }
+    if fast.contains("foreground") {
+      let listed = E2EPrivate.foreground()
+      if let first = listed.first(where: { $0.processID() != 0 }) { return first }
+      if !listed.isEmpty { return app(Self.springboard) }
+    }
     return named.reversed().lazy.map(app).first { $0.state == .runningForeground } ?? app(Self.springboard)
   }
 
