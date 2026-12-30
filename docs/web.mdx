@@ -20,6 +20,8 @@ the configured browser on the first run. See
 [Installing browsers](/reference/web#installing-browsers) for platforms,
 download sources, and CI setup.
 
+<ExampleBanner slug="stripe" />
+
 ## Starting your app
 
 Pass your app's URL to `web()` in `app.url`. `screen.navigate('/path')`
@@ -65,7 +67,7 @@ export default defineConfig({
 | `args`, `env` | Pass the port to the app from a sync or async function of `{ port, services }`. Both can read your [services](/services). |
 | `port` | Use a fixed port, for an app that can't take one. Without it, every run picks a free port, so several checkouts run at once. |
 | `reuseExisting: true` | With a fixed `port`, reuse a server that already answers there, such as one started by an [MCP session](/reference/mcp#running-tests-beside-a-session). In CI, e2e ignores this option and fails if the readiness URL already answers. |
-| `log` | Save stdout and stderr to a project-relative file. On a startup timeout or unexpected exit, e2e quotes recent output with limited redaction. The saved file is unredacted. |
+| `log` | Save stdout and stderr to a project-relative file. On a startup timeout or unexpected exit, e2e quotes its last lines with registered secrets redacted. The saved file is unredacted. |
 | `inheritEnv` | e2e doesn't pass the full host environment. Copy set variables by name or prefix: `['DATABASE_URL', 'STRIPE_*']`. `env` wins. |
 | `readyPath` | The path e2e polls until it answers, such as a health endpoint. The default is `/`. |
 | `startupTimeout` | Increase how long e2e waits for a slow app to respond. |
@@ -108,9 +110,9 @@ engine: web({
 }),
 ```
 
-The browser sends `app.headers` only on requests that start at `app.url`'s
-origin, and keeps them on redirects to any origin. To include another
-origin, like an API host behind the same gate, list it in
+The browser sends `app.headers` only to `app.url`'s origin, and drops them
+when a redirect leaves it. To include another origin, like an API host or a
+redirect target behind the same gate, list it in
 `app.credentialOrigins` (see
 [request credentials](/reference/security#request-credentials)). For ngrok,
 use `'ngrok-skip-browser-warning': '1'`. Set the target's `appIdentity` to
@@ -126,10 +128,10 @@ any origin in `app.credentialOrigins`. The password is a plain string, and
 `web()` keeps it out of reports, logs, and model input on its own:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -140,7 +142,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## Viewports
@@ -155,18 +157,18 @@ Set a viewport on the target to run a suite at that size, or call
 1280 by 720. Add one target for each size:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 Every test runs on every target, with a separate result per target name,

@@ -8,7 +8,7 @@ import type { EngineSnapshot, LocatorExpression } from '@e2e-dev/core/engine';
 import { flatten } from '../helpers/dom-page.ts';
 import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
 import type { WebEngine } from '../../src/engine.ts';
-import { driverOf, call, focusOpened, openHandle, startWorker, testPage, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { chromiumOf, driverOf, call, focusOpened, openHandle, startWorker, testPage, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGES: Readonly<Record<string, string>> = {
   '/opener': `<!doctype html><title>Opener</title><h1>Opener</h1>
@@ -16,6 +16,7 @@ const PAGES: Readonly<Record<string, string>> = {
     <a href="/popup" target="_blank">Open link</a>
     <a href="/popup">Plain link</a>
     <button onclick="const tab = window.open('', '_blank'); tab.document.write('<title>Written</title><p>Code TAB-88421</p>'); tab.document.close();">Write tab</button>
+    <button onclick="const tab = window.open('javascript:void(0)', '_blank'); tab.document.write('<title>Scripted</title><p>Code TAB-51907</p>'); tab.document.close();">Write script tab</button>
     <a href="/slow" target="_blank">Open slow</a>
     <a href="/hang" target="_blank">Open hang</a>
     <a href="/no-content" target="_blank">Open nothing</a>
@@ -215,6 +216,29 @@ describe('tabs', () => {
     });
   });
 
+  it('closing the app also closes a tab the app was still opening', async () => {
+    await withAttempt(async (handle) => {
+      const { root } = (await chromiumOf(handle).worker.acquireBrowser(shown().signal)).connection;
+      const popups = new Set<string>();
+      const off = root.on('Target.attachedToTarget', ({ targetInfo }) => {
+        if (targetInfo.openerId !== undefined) popups.add(targetInfo.targetId);
+      });
+      const openPopups = async () => {
+        const { targetInfos } = await root.send('Target.getTargets');
+        return targetInfos.filter(({ targetId }) => popups.has(targetId)).length;
+      };
+      try {
+        await tap(handle, 'Open link');
+        await handle.closeApp(shown());
+        await expect.poll(() => popups.size, { timeout: 10_000 }).toBe(1);
+        await expect.poll(openPopups, { timeout: 10_000 }).toBe(0);
+        expect((await handle.screens.list(shown())).screens).toEqual([]);
+      } finally {
+        off();
+      }
+    });
+  });
+
   it('reads in flight when the app closes the shown tab repeat on the tab shown next', async () => {
     await withAttempt(async (handle) => {
       await focusOpened(handle, () => tap(handle, 'Open briefly'));
@@ -240,7 +264,7 @@ describe('tabs', () => {
     });
   });
 
-  it('a target="_blank" link opens a tab, and a tab the app wrote with no navigation reads once focused', async () => {
+  it('a target="_blank" link opens a tab, and a tab the app wrote with no navigation or a javascript: URL reads once focused', async () => {
     await withAttempt(async (handle) => {
       await tap(handle, 'Open link');
       await withTabs(handle, 2);
@@ -250,6 +274,11 @@ describe('tabs', () => {
       await focus(handle, 2);
       await expect.poll(async () => flatten((await observe(handle)).root).some((node) => node.text === 'Code TAB-88421'), { timeout: 10_000 }).toBe(true);
       expect(await tabsOf(handle)).toEqual({ count: 3, focused: 2 });
+      await focus(handle, 0);
+      await tap(handle, 'Write script tab');
+      await withTabs(handle, 4);
+      await focus(handle, 3);
+      await expect.poll(async () => flatten((await observe(handle)).root).some((node) => node.text === 'Code TAB-51907'), { timeout: 10_000 }).toBe(true);
     });
   });
 

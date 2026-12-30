@@ -676,9 +676,11 @@ export class ActionDispatcher {
   private declaredSecret(name: string): Secret {
     const secret = this.options.secrets.get(name);
     if (secret === undefined) {
+      const declared = [...this.options.secrets.keys()].map((known) => `"${known}"`).join(', ');
       throw new AgentError(
         'POLICY_DENIED',
-        `secret "${name}" was not declared in this step's params; only declared secrets can be filled`,
+        `secret "${name}" was not declared in this step's params, which declare ${declared === '' ? 'no secrets' : declared}; ` +
+          'type a value the step gives in plain text as ordinary text',
       );
     }
     return secret;
@@ -707,7 +709,7 @@ export class ActionDispatcher {
     await this.before();
     this.assertAllowed(name);
     this.options.trace()?.beforeDispatch();
-    const redaction = { redact: this.runtime.redact, redactCut: this.runtime.redactCut };
+    const { redact } = this.runtime;
     let action: RecordableAction;
     try {
       action = await this.inFlight(() =>
@@ -715,7 +717,7 @@ export class ActionDispatcher {
           this.runtime,
           { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name },
           body,
-          (committed) => ({ detail: describeAction(committed, redaction).summary }),
+          (committed) => ({ detail: describeAction(committed, redact).summary }),
         ),
       );
     } catch (cause) {
@@ -729,7 +731,7 @@ export class ActionDispatcher {
     else if (action.screens > 0) this.actedFrom = undefined;
     this.armAfter(action);
     this.recordTrace(action);
-    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redaction).summary }));
+    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redact).summary }));
   }
 
   private recordTrace(action: RecordableAction): void {

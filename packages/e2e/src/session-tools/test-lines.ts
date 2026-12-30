@@ -314,7 +314,7 @@ export class SessionTestLines {
     switch (name) {
       case 'type': {
         if (target === undefined) return { reason: 'the value went to the focused field; type into a listed node by id for a line' };
-        return this.typed(target, stringField(input, 'value') ?? '');
+        return this.typed(target, input);
       }
       case 'type_secret': {
         const secret = this.secretExpression(stringField(input, 'name') ?? '');
@@ -407,8 +407,8 @@ export class SessionTestLines {
     if (hit.control === undefined) {
       return { reason: name === 'select_at' ? 'no listed control is at the point' : 'no listed control is at the point: it was tapped to focus what is there and the keys went through the keyboard, which no locator line repeats' };
     }
+    if (name === 'type_at') return this.typed(hit.control.id, input);
     const value = stringField(input, 'value') ?? '';
-    if (name === 'type_at') return this.typed(hit.control.id, value);
     if (name === 'select_at') return this.onTarget(hit.control.id, (locator) => `${locator}.selectOption(${JSON.stringify(value)})`);
     return this.onTarget(hit.control.id, (locator) => `${locator}.press(${JSON.stringify(stringField(input, 'key') ?? '')})`);
   }
@@ -438,10 +438,15 @@ export class SessionTestLines {
     return { line: `await ${from.code}.dragTo(${to.code});${comments.length === 0 ? '' : ` // ${comments.join('; ')}`}` };
   }
 
-  private typed(id: string, value: string): Promise<LinePlan> {
+  private typed(id: string, input: Readonly<Record<string, unknown>>): Promise<LinePlan> {
+    const value = stringField(input, 'value') ?? '';
     const credential = this.options.fills?.credentials.find((candidate) => candidate.username === value);
-    if (credential === undefined) return this.onTarget(id, (locator) => `${locator}.fill(${JSON.stringify(value)})`);
-    return this.onTarget(id, (locator) => `${locator}.fill(credentials.user(${JSON.stringify(credential.name)}).username)`, 'a credential username');
+    const expr = credential === undefined ? JSON.stringify(value) : `credentials.user(${JSON.stringify(credential.name)}).username`;
+    const act =
+      input['replace'] === false
+        ? (locator: string) => `${locator}.tap(); await screen.keyboard.type(${expr})`
+        : (locator: string) => `${locator}.fill(${expr})`;
+    return this.onTarget(id, act, credential === undefined ? undefined : 'a credential username');
   }
 
   private secretExpression(name: string): string | undefined {
@@ -563,9 +568,11 @@ export class SessionTestLines {
     const count = nodes.length;
     const target = listed.node;
     if (matches.length === count) {
-      const self = identityOf(target);
-      const alike = matches.flatMap((match, index) => (identityOf(match, this.options.redact) === self ? [index] : []));
-      const twins = twinsOf(within, target);
+      const text = clean(target.text);
+      const withText = text !== undefined && text !== clean(target.name);
+      const self = identityOf(target, withText);
+      const alike = matches.flatMap((match, index) => (identityOf(match, withText, this.options.redact) === self ? [index] : []));
+      const twins = twinsOf(within, target, withText);
       if (alike.length === twins.length) {
         const turn = twins.indexOf(target);
         if (twins.length === 1 || movedTogether(twins, alike.map((index) => matches[index]!))) return { count, index: alike[turn]!, certain: true, matches };
@@ -661,17 +668,17 @@ function centeredIn(match: SemanticNode, target: ExecutorNode): boolean {
   return x >= box.x - BOX_SLACK && x <= box.x + box.width + BOX_SLACK && y >= box.y - BOX_SLACK && y <= box.y + box.height + BOX_SLACK;
 }
 
-function identityOf(node: ExecutorNode | SemanticNode, redact: (text: string) => string = (text) => text): string {
+function identityOf(node: ExecutorNode | SemanticNode, withText: boolean, redact: (text: string) => string = (text) => text): string {
   const field = (value: string | undefined) => clean(value === undefined ? undefined : redact(value)) ?? '';
-  return [node.role ?? '', field(node.name), field(node.text), field(node.attributes?.['placeholder'])].join('\u0000');
+  return [node.role ?? '', field(node.name), withText ? field(node.text) : '', field(node.attributes?.['placeholder'])].join('\u0000');
 }
 
-function twinsOf(root: ExecutorNode, target: ExecutorNode): readonly ExecutorNode[] {
-  const self = identityOf(target);
+function twinsOf(root: ExecutorNode, target: ExecutorNode, withText: boolean): readonly ExecutorNode[] {
+  const self = identityOf(target, withText);
   const frame = JSON.stringify(target.framePath ?? []);
   const twins: ExecutorNode[] = [];
   const walk = (node: ExecutorNode): void => {
-    if (identityOf(node) === self && JSON.stringify(node.framePath ?? []) === frame) twins.push(node);
+    if (identityOf(node, withText) === self && JSON.stringify(node.framePath ?? []) === frame) twins.push(node);
     for (const child of node.children ?? []) walk(child);
   };
   walk(root);

@@ -155,7 +155,7 @@ calls on `context` run only in a browser, so a test that uses them declares
 | `press(key)` | the same for one character or a [named key](/reference/engine#keys); `screen.keyboard.press` after `focus()` for a key code |
 | `innerText()`, `allInnerTexts()`, `scrollIntoViewIfNeeded()` | `textContent()`, `allTextContents()`, `scrollIntoView()` |
 | `textContent()`, `allTextContents()`, `inputValue()`, `getAttribute()`, `boundingBox()`, `isVisible()`, `isHidden()`, `isEnabled()`, `isDisabled()`, `isChecked()`, `waitFor({ state })` | the same |
-| `page.keyboard.press`, `type`, `down`, `up`; `page.mouse.move`, `wheel`, `down`, `up` | the same on `screen.keyboard` and `screen.mouse` |
+| `page.keyboard.press`, `type`, `down`, `up`; `page.mouse.move`, `wheel`, `down`, `up` | the same on `screen.keyboard` and `screen.mouse`; on web, `screen.mouse` takes no `button`, `clickCount`, or `steps` |
 | `page.mouse.click(x, y)`, `page.mouse.dblclick(x, y)`, `page.dragAndDrop(source, target)` | `screen.tapAt({ x, y })`, `screen.doubleTapAt({ x, y })`, `source.dragTo(target)` |
 
 </Accordion>
@@ -182,6 +182,7 @@ calls on `context` run only in a browser, so a test that uses them declares
 | Playwright | e2e |
 | --- | --- |
 | `page.goto(path)` | `screen.navigate(path)`, or `screen.navigate(url, { timeout })` |
+| `page.goto('file://...')` | a `file:` URL as `app.url`, then `screen.navigate('about.html')` for a file in its folder. See [a file as the app](/reference/config#a-file-as-the-app) |
 | `page.goBack()`, `goForward()`, `reload()`, `url()`, `title()`, `setViewportSize()` | `screen.back()`, `forward()`, `reload()`, `url()`, `title()`; `context.setViewport()` |
 | `page.waitForURL(url)` | `screen.waitForURL(url)` with a glob, a `RegExp`, or an exact URL |
 | `page.screenshot({ fullPage, clip })` | `screen.screenshot(label, { fullPage, clip })`, attached to the report; `fullPage` on web and Electron only |
@@ -371,7 +372,7 @@ purpose. Use the workaround, or keep the test in Playwright.
 | `--only-changed` | `--changed-since <ref>` with a [test filter](/filters) in `filters` |
 | `page.$()`, `$eval()`, `elementHandle()`, non-JSON `evaluate` values, `locator.page()` | Locators, and `screen.evaluate` with JSON in and out, which the report records and redacts. Pass `screen` to a page object |
 | A dialog with no handler, dismissed silently | `context.onDialog('dismiss')`. An unhandled `alert`, `confirm`, or `prompt` fails the next step |
-| `page.goto('data:...')`, `'file://...'` | `route.fulfill({ body, contentType: 'text/html' })` on an app URL. Only `http` and `https` open |
+| `page.goto('data:...')` | `route.fulfill({ body, contentType: 'text/html' })` on an app URL. A `data:` URL doesn't open |
 | `getByRole(role, { includeHidden })` | `screen.locator('role=button[include-hidden=true]')`. A role query follows the accessibility tree |
 | `--grep @smoke` for a tag, a regex positional, `file:line:column` | `--tag smoke`; a glob or a bare name; `file:line` |
 | `getByTitle()` | `screen.locator('[title="Close"]')`. A title is a DOM attribute, so it has no `screen` query |

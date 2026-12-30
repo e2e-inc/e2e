@@ -1,7 +1,10 @@
 import { types } from 'node:util';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { currentAttempt } from './attempt.ts';
+import { currentPollScope, requireOutsideRead } from './poll-scope.ts';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { errorMessage, hasCallerCause, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import { abortError, cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { testPattern } from '@e2e-dev/core/lib/internal/regexp';
 import { describeIssue, requireStandardSchema } from '@e2e-dev/core/lib/internal/standard-schema';
@@ -10,6 +13,7 @@ import { toTextPattern } from '@e2e-dev/core/lib/internal/text';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import type { PassOptions, StandardSchemaV1, WebResponse } from '@e2e-dev/core/lib/types';
 import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ThrowExpectation, ValueExpectation, ValueMatcherName } from '../types/expect.ts';
+import type { VideoAssertionOptions, VideoWindow } from '../types/video-review.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
 import { format, formatStrict, isError } from './format.ts';
 import { isCloseTo, validDigits } from './close-to.ts';
@@ -18,6 +22,8 @@ import { anySignal, checkOptions, retry, track } from './retry.ts';
 import { describeExpected, isInstance, matchesThrown } from './thrown.ts';
 import { collectionEquality } from './collection-equality.ts';
 import { arrayBufferEquality } from './array-buffer-equality.ts';
+import { symbolSubsetEquality } from './symbol-subset-equality.ts';
+import { requireVideoReview } from './video-opt-in.ts';
 import { vitestExpect } from './vitest-expect.ts';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -150,6 +156,36 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     return promised(this.actual, 'rejects', this.negated, this.message);
   }
 
+  toPassVideoReview(this: ValueExpectationImpl<VideoWindow>, options: VideoAssertionOptions): Promise<void> {
+    const label = `expect(...).${this.negated ? 'not.' : ''}toPassVideoReview()`;
+    return track(label, async (trackSignal) => {
+      trackSignal?.throwIfAborted();
+      requireVideoReview(label);
+      requireOutsideRead(label);
+      const context = currentAttempt() ?? runningSuiteHook();
+      const signal = anySignal([trackSignal, context?.budget.signal]);
+      rejectUnknownOptions(label, options, ['reference', 'duration', 'native']);
+      if (!options?.native) throw new TestError('INVALID_ARGUMENT', `${label} requires native video review.`);
+      rejectUnknownOptions(`${label} native`, options.native, ['provider', 'model', 'prompt', 'allowUnredactedUpload']);
+      if (!this.actual?.videos || !options.reference?.videos) throw new TestError('INVALID_ARGUMENT', `${label} requires candidate and reference recordings.`);
+      const candidate = { videos: this.actual.videos, start: this.actual.start };
+      const request = { ...options, reference: { videos: options.reference.videos, start: options.reference.start }, native: { ...options.native } };
+      const { defectTime, reviewVideo } = await import('./video-review.ts');
+      const review = reviewVideo(candidate, request, signal).catch((error: unknown) => {
+        if (trackSignal?.aborted && error instanceof AgentError && error.code !== 'CANCELLED') context?.recordSecondaryError(error);
+        throw error;
+      });
+      currentPollScope()?.holdForCleanup(review);
+      const result = await review;
+      if (result.outcome === 'uncertain') throw new AgentError('ASSERTION_INCONCLUSIVE', withMessage(this.message, `${label} failed because the video review was uncertain: ${result.evidence}`));
+      if (result.outcome === 'defect') {
+        if (!this.negated) this.fail(`${label} found a defect ${defectTime(result)} after start: ${result.evidence}`);
+      } else if (this.negated) {
+        this.fail(`${label} found no defect: ${result.evidence}`);
+      }
+    });
+  }
+
   async toPass(options: PassOptions = {}): Promise<void> {
     const { actual: block, negated, message } = this;
     const label = `expect(...).${negated ? 'not.' : ''}toPass()`;
@@ -224,14 +260,14 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
   toMatchObject(expected: object): void {
     const actual = this.actual as unknown;
     if (typeof actual !== 'object' || actual === null) {
-      fail(`toMatchObject requires an object, got ${format(actual)}`);
+      this.fail(`toMatchObject requires an object, got ${format(actual)}`);
     }
     if (typeof expected !== 'object' || expected === null) {
-      fail(`toMatchObject takes an object to match against, got ${format(expected)}`);
+      this.fail(`toMatchObject takes an object to match against, got ${format(expected)}`);
     }
     const { equals, iterableEquality, subsetEquality } = vitestExpect();
     this.check(
-      equals(actual, expected, [collectionEquality, iterableEquality, arrayBufferEquality, keylessEquality, subsetEquality]),
+      equals(actual, expected, [collectionEquality, iterableEquality, arrayBufferEquality, keylessEquality, symbolSubsetEquality(), subsetEquality]),
       () => `expected ${format(actual)} to match object ${format(expected)}`,
       () => `expected ${format(actual)} not to match object ${format(expected)}`,
     );
@@ -283,11 +319,11 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     }
     const actual: unknown = this.actual;
     if (actual === null || (typeof actual !== 'object' && typeof actual !== 'string' && typeof actual !== 'function')) {
-      fail(`toHaveLength requires a value with a numeric length, got ${format(actual)}`);
+      this.fail(`toHaveLength requires a value with a numeric length, got ${format(actual)}`);
     }
     const length = (actual as { length?: unknown }).length;
     if (typeof length !== 'number') {
-      fail(`toHaveLength requires a value with a numeric length, got ${format(actual)}`);
+      this.fail(`toHaveLength requires a value with a numeric length, got ${format(actual)}`);
     }
     this.check(
       length === expected,
@@ -298,8 +334,8 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
 
   toHaveProperty(path: PropertyPath, ...expected: [] | [expected: unknown]): void {
     const keys = typeof path === 'string' ? path.split('.') : [...path];
-    if (keys.length === 0 || keys.some((key) => key === '')) {
-      fail(`toHaveProperty takes a dotted path or an array of keys, got ${format(path)}`);
+    if (keys.length === 0 || (typeof path === 'string' && keys.includes(''))) {
+      this.fail(`toHaveProperty takes a dotted path or an array of keys, got ${format(path)}`);
     }
     const label = keys.map(String).join('.');
     const found = lookup(this.actual, keys);
@@ -338,13 +374,13 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     const collection = typeof actual === 'string' ? undefined : collectionOf(actual);
     if (typeof actual === 'string') {
       if (typeof expected !== 'string') {
-        fail(`toContain on a string requires a string, got ${format(expected)}`);
+        this.fail(`toContain on a string requires a string, got ${format(expected)}`);
       }
       contains = actual.includes(expected);
     } else if (collection !== undefined) {
       contains = hasEqualItem(collection, expected);
     } else {
-      fail(`toContain requires a string or collection, got ${format(actual)}`);
+      this.fail(`toContain requires a string or collection, got ${format(actual)}`);
     }
     this.check(
       contains,
@@ -356,7 +392,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
   toContainEqual(expected: unknown): void {
     const actual = this.actual as unknown;
     const collection = collectionOf(actual);
-    if (collection === undefined) fail(`toContainEqual requires a collection, got ${format(actual)}`);
+    if (collection === undefined) this.fail(`toContainEqual requires a collection, got ${format(actual)}`);
     this.check(
       hasEqualItem(collection, expected),
       () => `expected ${format(actual)} to contain an item equal to ${format(expected)}`,
@@ -385,7 +421,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     } else if (settledBy === 'resolves') {
       outcome = { returned: actual };
     } else {
-      if (typeof actual !== 'function') fail(`toThrow requires a function, got ${format(actual)}`);
+      if (typeof actual !== 'function') this.fail(`toThrow requires a function, got ${format(actual)}`);
       try {
         outcome = { returned: (actual as () => unknown)() };
       } catch (thrown) {
@@ -414,7 +450,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
   toMatch(expected: string | RegExp): void {
     const actual = this.actual as unknown;
     if (typeof actual !== 'string') {
-      fail(`toMatch requires a string, got ${format(actual)}`);
+      this.fail(`toMatch requires a string, got ${format(actual)}`);
     }
     const pattern = toTextPattern(expected);
     const matches =
@@ -428,27 +464,27 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     );
   }
 
-  toBeGreaterThan(expected: number): void {
+  toBeGreaterThan(expected: number | bigint): void {
     this.compareNumber('toBeGreaterThan', expected, (actual) => actual > expected, 'greater than');
   }
 
-  toBeGreaterThanOrEqual(expected: number): void {
+  toBeGreaterThanOrEqual(expected: number | bigint): void {
     this.compareNumber('toBeGreaterThanOrEqual', expected, (actual) => actual >= expected, 'greater than or equal to');
   }
 
-  toBeLessThan(expected: number): void {
+  toBeLessThan(expected: number | bigint): void {
     this.compareNumber('toBeLessThan', expected, (actual) => actual < expected, 'less than');
   }
 
-  toBeLessThanOrEqual(expected: number): void {
+  toBeLessThanOrEqual(expected: number | bigint): void {
     this.compareNumber('toBeLessThanOrEqual', expected, (actual) => actual <= expected, 'less than or equal to');
   }
 
   toBeCloseTo(expected: number, digits = 2): void {
     requireNumber('toBeCloseTo', expected);
     const actual = this.actual as unknown;
-    if (typeof actual !== 'number') fail(`toBeCloseTo requires a number, got ${format(actual)}`);
-    if (!validDigits(digits)) fail(`toBeCloseTo digits must be a non-negative integer, got ${format(digits)}`);
+    if (typeof actual !== 'number') this.fail(`toBeCloseTo requires a number, got ${format(actual)}`);
+    if (!validDigits(digits)) this.fail(`toBeCloseTo digits must be a non-negative integer, got ${format(digits)}`);
     this.check(
       isCloseTo(actual, expected, digits),
       () => `expected ${actual} to be close to ${expected} (${digits} digits)`,
@@ -485,10 +521,10 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     );
   }
 
-  private compareNumber(name: string, expected: number, holds: (actual: number) => boolean, phrase: string): void {
+  private compareNumber(name: string, expected: number | bigint, holds: (actual: number | bigint) => boolean, phrase: string): void {
     if (typeof expected !== 'bigint') requireNumber(name, expected);
     const actual = this.actual as unknown;
-    if (typeof actual !== 'number') fail(`${name} requires a number, got ${format(actual)}`);
+    if (typeof actual !== 'number' && typeof actual !== 'bigint') this.fail(`${name} requires a number, got ${format(actual)}`);
     this.check(
       holds(actual),
       () => `expected ${actual} to be ${phrase} ${expected}`,
