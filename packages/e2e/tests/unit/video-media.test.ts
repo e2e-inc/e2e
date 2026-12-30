@@ -75,6 +75,13 @@ it('never starts a media tool if the phase ends during file checks', async () =>
   expect(execute).not.toHaveBeenCalled();
 });
 
+it.each([[25, '24000k', '12000k'], [1, '960k', '480k']] as const)('gives each frame the same size limit at %i fps', async (fps, maxrate, bufsize) => {
+  outputs(probe(), probe(), clip);
+  await preparePair(reference, candidate, 200, undefined, fps);
+  const args: string[] = execute.mock.calls.at(-1)?.[1];
+  expect([args[args.indexOf('-maxrate') + 1], args[args.indexOf('-bufsize') + 1]]).toEqual([maxrate, bufsize]);
+});
+
 it('requires an explicit installation before starting any tool', async () => {
   const invalid = [undefined, '', 'ffmpeg', path.join('bin', 'ffmpeg')];
   if (process.platform === 'win32') invalid.push('C:ffmpeg.exe', '\\bin\\ffmpeg.exe');
