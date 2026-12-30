@@ -1,6 +1,7 @@
 //! One open device behind a runner: every decision about where to tap, when to wait, and what a gesture means is here,
 //! and the runner only carries it out.
 
+use super::build::scratch;
 use super::client::{Client, Effect, Link, Restart};
 use super::protocol::Reply;
 use super::tree::{self, Capture, SPRINGBOARD};
@@ -615,7 +616,7 @@ impl Session {
     /// is told to drop it, so all of this can be asked again.
     fn fetch_video(&mut self, path: &Path, call: &Call) -> Outcome<VideoStopResult> {
         let recorded: Recorded = self.read(json!({ "op": "video_stop" }), call)?;
-        let scratch = path.with_extension(format!("{}.partial", std::process::id()));
+        let scratch = scratch(path);
         let copied = (|| {
             let mut file = std::fs::File::create(&scratch).map_err(|error| unwritable(path, &error))?;
             let mut offset = 0;

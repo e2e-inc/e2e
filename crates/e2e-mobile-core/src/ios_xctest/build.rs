@@ -58,9 +58,17 @@ pub fn private_dir(path: &Path) -> Outcome<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path).map_err(failed("cannot create", path))
 }
 
+/// Where the content of `path` is written until all of it is there. It keeps the whole name, so two files that differ only
+/// in their extension are never written into one.
+pub fn scratch(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{}.partial", std::process::id()));
+    PathBuf::from(name)
+}
+
 /// Writes a file that only its owner reads, whole or not at all.
 pub fn private_file(path: &Path, content: &[u8]) -> Outcome<()> {
-    let scratch = path.with_extension(format!("{}.partial", std::process::id()));
+    let scratch = scratch(path);
     let written = File::options().write(true).create(true).truncate(true).mode(0o600).open(&scratch).and_then(|mut file| file.write_all(content));
     written.and_then(|()| std::fs::rename(&scratch, path)).map_err(failed("cannot write", path))
 }
@@ -361,6 +369,13 @@ mod tests {
         let ran = Command::new(&program).output().unwrap();
         let _ = std::fs::remove_file(&program);
         assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    }
+
+    #[test]
+    fn files_that_differ_only_in_their_extension_are_written_apart() {
+        let film = scratch(Path::new("/tmp/clip.mp4"));
+        assert_eq!(film.parent(), Some(Path::new("/tmp")));
+        assert_ne!(film, scratch(Path::new("/tmp/clip.m4v")));
     }
 
     #[test]
