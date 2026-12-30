@@ -327,6 +327,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private disposed = false;
   private disposing: Promise<void> | undefined;
   private generation: object = {};
+  private appCloses = 0;
+  private closingApp = 0;
   private readonly ids = new RefIds();
   private readonly tabs = new TabSet<ChromiumTab>();
   private shown: ChromiumTab | undefined;
@@ -615,12 +617,14 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   private attached(binding: Binding, event: Protocol.Target.AttachedToTargetEvent): void {
     const { targetInfo, sessionId } = event;
-    if (targetInfo.type === 'service_worker') {
+    if (targetInfo.type === 'service_worker' || targetInfo.type === 'shared_worker') {
       const { connection } = binding.browser;
       const session = connection.session(sessionId);
-      installCdpAppLog(session, targetInfo.targetId, (entry) => {
-        if (entry.type === 'console') this.emit(entry);
-      }, this.pageLogs, { browser: binding.browser.browser, ownNavigation: () => false, testPage: () => undefined });
+      if (targetInfo.type === 'service_worker') {
+        installCdpAppLog(session, targetInfo.targetId, (entry) => {
+          if (entry.type === 'console') this.emit(entry);
+        }, this.pageLogs, { browser: binding.browser.browser, ownNavigation: () => false, testPage: () => undefined });
+      }
       const override = userAgentOverride(binding.browser.browser, this.settings.userAgent ?? binding.browser.userAgent, this.settings.locale);
       if (override !== undefined) void session.send('Emulation.setUserAgentOverride', override).catch(() => undefined);
       const { timezoneId } = this.settings;
@@ -644,8 +648,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     }
     const requested = targetInfo.openerId === undefined ? undefined : binding.windowOpens.get(targetInfo.openerId);
     if (targetInfo.openerId !== undefined) binding.windowOpens.delete(targetInfo.openerId);
+    const appCloses = this.appCloses;
     void Promise.allSettled(this.creating).then(() => {
-      setImmediate(() => void this.appTarget(binding, targetInfo, sessionId, requested).catch(() => undefined));
+      setImmediate(() => void this.appTarget(binding, targetInfo, sessionId, requested, appCloses).catch(() => undefined));
     });
   }
 
@@ -665,13 +670,18 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     });
   }
 
-  private async appTarget(binding: Binding, targetInfo: Protocol.Target.TargetInfo, sessionId: string, requested: ViewportSize | undefined): Promise<void> {
+  private async appTarget(binding: Binding, targetInfo: Protocol.Target.TargetInfo, sessionId: string, requested: ViewportSize | undefined, appCloses: number): Promise<void> {
     const { targetId, openerId } = targetInfo;
     if (this.ownTargets.has(targetId) || binding.pages.has(targetId)) return;
     const opener = openerId === undefined ? undefined : this.tabs.open.find((tab) => tab.page.targetId === openerId);
     if (binding !== this.binding || (this.persistent && (openerId === undefined || this.pageLogs.isLeftOut(openerId)))) {
       this.pageLogs.markForeign(targetId);
       releaseTarget(binding.browser.connection, sessionId);
+      return;
+    }
+    if (this.closedWithApp(appCloses)) {
+      this.pageLogs.release(targetId);
+      await binding.browser.connection.root.send('Target.closeTarget', { targetId }).catch(() => undefined);
       return;
     }
     let page: CdpPage;
@@ -682,11 +692,13 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       await binding.browser.connection.root.send('Target.closeTarget', { targetId }).catch(() => undefined);
       return;
     }
-    this.join(binding, page, opener);
+    this.join(binding, page, opener, appCloses);
   }
 
-  private join(binding: Binding, page: CdpPage, opener: ChromiumTab | undefined): void {
-    if (binding !== this.binding || page.isClosed() || this.tabs.open.some((tab) => tab.page === page)) {
+  private join(binding: Binding, page: CdpPage, opener: ChromiumTab | undefined, appCloses: number): void {
+    const closedWithApp = this.closedWithApp(appCloses);
+    if (closedWithApp) void page.close().catch(() => undefined);
+    if (closedWithApp || binding !== this.binding || page.isClosed() || this.tabs.open.some((tab) => tab.page === page)) {
       this.pageLogs.release(page.targetId);
       return;
     }
@@ -694,7 +706,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       const retry = () => {
         offNavigated();
         offPainted();
-        this.join(binding, page, opener);
+        this.join(binding, page, opener, appCloses);
       };
       const offNavigated = page.session.on('Page.frameNavigated', ({ frame }) => {
         if (frame.parentId === undefined && page.url() !== '') retry();
@@ -1221,18 +1233,28 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return this.tabs.open.reduce<ChromiumTab | undefined>((best, tab) => (best === undefined || tab.shownAt > best.shownAt ? tab : best), undefined);
   }
 
+  private closedWithApp(appCloses: number): boolean {
+    return this.closingApp > 0 || appCloses !== this.appCloses;
+  }
+
   private async closeAllTabs(): Promise<void> {
     const binding = this.current();
-    this.invalidate();
-    const token = this.token();
-    this.tabs.dropAll();
-    this.shown = undefined;
-    await this.video.pageClosing();
-    if (!binding.browser.isConnected()) return;
-    const closed = await Promise.allSettled(Array.from(binding.pages.values(), (page) => page.close()));
-    const failure = closed.find((result) => result.status === 'rejected');
-    if (failure) throw failure.reason;
-    this.check(token);
+    this.closingApp += 1;
+    try {
+      this.invalidate();
+      const token = this.token();
+      this.tabs.dropAll();
+      this.shown = undefined;
+      await this.video.pageClosing();
+      if (!binding.browser.isConnected()) return;
+      const closed = await Promise.allSettled(Array.from(binding.pages.values(), (page) => page.close()));
+      const failure = closed.find((result) => result.status === 'rejected');
+      if (failure) throw failure.reason;
+      this.check(token);
+    } finally {
+      this.closingApp -= 1;
+      this.appCloses += 1;
+    }
   }
 
   private async reopenLocalContext(signal: AbortSignal): Promise<void> {

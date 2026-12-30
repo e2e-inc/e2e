@@ -166,7 +166,9 @@ the state the browser applies, not the attribute alone, as in Playwright:
 - A control inside a `<fieldset disabled>` is disabled unless it sits in
   that fieldset's first `<legend>`.
 - `aria-disabled="true"` on an ancestor disables the widgets below it until
-  an `aria-disabled="false"` cuts the chain.
+  an `aria-disabled="false"` cuts the chain. Unlike Playwright, the chain
+  follows slots, so a control slotted into a component's `aria-disabled`
+  wrapper is disabled too.
 - `aria-disabled` counts only on a role that supports it, such as `button`,
   `link`, `textbox`, or `option`. A `<div>`, a `<li>`, or an `<a>` without
   `href` stays enabled.
@@ -300,7 +302,8 @@ await expect(screen.getByLabel('Search')).toHaveValue('');
 - No normalization: newlines and trailing spaces count, and the failure
   message prints the value that way.
 - A `contenteditable` editor's value is its rendered text, kept the same way.
-  An empty editor reads as `''`.
+  An empty editor reads as `''`. On Chromium, a blank line typed into a
+  `white-space: pre-wrap` editor can read as two newlines.
 - A control the platform reports without a value, such as a cleared field on
   a device, reads as `''`.
 - On the web, a `slider`, `spinbutton`, `progressbar`, `meter`, or `scrollbar`
@@ -316,9 +319,10 @@ await expect(screen.getByLabel('Search')).toHaveValue('');
 - On a device, a node reads the accessibility value the platform reports.
   Android drops the value of a non-editable node when it repeats the node's
   label.
-- Any other node with no value, such as a heading or a link, never satisfies
-  `toHaveValue`, negated or not. The message reads
-  `no value (not a form control)`.
+- Any other node with no value, such as a heading, a link, or the label of a
+  secure field, never satisfies `toHaveValue`, negated or not. The message
+  reads
+  `no value (not a form control, or a label of a secure field whose value is withheld)`.
 
 #### `toHaveAttribute`
 

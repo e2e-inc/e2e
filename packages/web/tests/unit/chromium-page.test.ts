@@ -148,6 +148,7 @@ const PAGES: Readonly<Record<string, string>> = {
   </script></body>`,
   '/check-watch': `<!doctype html><body><label><input id="ok" type="checkbox">OK</label><label><input id="refuse" type="checkbox" onclick="event.preventDefault()">Refuse</label></body>`,
   '/typing': '<!doctype html><body><input id="t" autofocus></body>',
+  '/rtl-overflow': '<!doctype html><html dir="rtl"><body style="margin:0;width:1200px;height:1200px;position:relative"><div id="left" style="position:absolute;left:-380px;top:20px;width:150px;height:60px;background:rgb(0,255,0)"></div></body></html>',
   '/activation': `<!doctype html><body><select id="mode"><option>Inline</option><option>Fullscreen</option></select><input id="file" type="file"><div id="draft" contenteditable>Draft</div><script>
     globalThis.active = null;
     for (const control of document.querySelectorAll('select, input')) control.addEventListener('change', () => { globalThis.active = navigator.userActivation.isActive; });
@@ -168,7 +169,7 @@ const PAGES: Readonly<Record<string, string>> = {
   '/nested': '<!doctype html><body><p>Nested</p><iframe srcdoc="<p>Deep</p>" style="width:100px;height:40px"></iframe></body>',
   '/busy-frame': '<!doctype html><body><iframe id="busy" src="OTHER_SITE/busy-inner"></iframe></body>',
   '/busy-inner': `<!doctype html><body><p>Status: pending</p><script>addEventListener('message', () => {
-    const end = Date.now() + 3000;
+    const end = Date.now() + 10_000;
     while (Date.now() < end);
   });</script></body>`,
   '/pays': '<!doctype html><body><iframe id="bank" src="OTHER_SITE/bank" style="width:300px;height:120px"></iframe></body>',
@@ -1058,7 +1059,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('times out a frame chain whose frame the deadline left unread, never calling the frame missing', async () => {
+  it('times out a frame chain whose frame the deadline left unread, never calling the frame missing, and captures past that busy frame', async () => {
     const own = await tab('/busy-frame');
     try {
       await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
@@ -1067,6 +1068,7 @@ describe('CdpPage regressions on real Chromium', () => {
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: origin, base64Transfer: true };
       await expect(locate(own, frameNode('#busy', selectorNode('p')), { registry, settings, deadline: Date.now() + 500, signal: new AbortController().signal }))
         .rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      expect((await captureScreenshot(own, {}, call(6_000))).size).toBeGreaterThan(0);
     } finally {
       await own.close();
     }
@@ -1979,6 +1981,32 @@ describe('CdpPage regressions on real Chromium', () => {
         const archive = document.querySelector('#archive');
         document.querySelector('#card').addEventListener('pointerdown', () => { archive.hidden = false; });
         addEventListener('pointerup', (event) => { if (document.elementFromPoint(event.clientX, event.clientY) === archive) archive.textContent = 'Soup'; });
+      }`);
+      const source = await onlyNode(own, '#card');
+      const target = await onlyNode(own, '#archive');
+      await performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call(3_000), { touchscreen: true });
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#archive').textContent`)).toBe('Soup');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it.each([
+    { shown: 'below the viewport and a fixed bottom bar', scrolled: 0, card: (height: number) => Math.round(height / 2) - 60, archive: (height: number) => height + 30, archiveHeight: 60, bar: 'bottom' },
+    { shown: 'below the viewport, under a fixed top bar', scrolled: 0, card: (height: number) => Math.round(height / 2), archive: (height: number) => height + 40, archiveHeight: 60, bar: 'top' },
+    { shown: 'partly on screen, too tall to show whole with the source', scrolled: 1, card: (height: number) => height + 20, archive: (height: number) => 2 * height - 40, archiveHeight: 200, bar: 'none' },
+    { shown: 'partly scrolled off the top, from a source just above a fixed bottom bar', scrolled: 1, card: (height: number) => 2 * height - 130, archive: (height: number) => height - 100, archiveHeight: 150, bar: 'bottom' },
+  ])('drops a touch dragTo on a drop target $shown', async ({ scrolled, card, archive, archiveHeight, bar }) => {
+    const own = await tab('/plain');
+    try {
+      await own.session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      const height = await own.evaluateMainWorld<number>(own.mainFrame, 'innerHeight');
+      await own.evaluateMainWorld(own.mainFrame, `{
+        document.body.style.height = '${height * 4}px';
+        document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(`<div id="card" style="position:absolute;top:${card(height)}px;width:120px;height:60px;touch-action:none">Soup</div><div id="archive" style="position:absolute;top:${archive(height)}px;left:300px;width:120px;height:${archiveHeight}px">Archive</div>${bar === 'none' ? '' : `<nav style="position:fixed;left:0;right:0;${bar}:0;height:60px;background:#ccc"></nav>`}`)});
+        const archive = document.querySelector('#archive');
+        addEventListener('pointerup', (event) => { if (document.elementFromPoint(event.clientX, event.clientY) === archive) archive.textContent = 'Soup'; });
+        scrollTo(0, ${scrolled * height});
       }`);
       const source = await onlyNode(own, '#card');
       const target = await onlyNode(own, '#archive');
@@ -2949,6 +2977,26 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(decodePng(await blobBytes(captureScreenshot(own, {}, call()))).pixelAt(400, 300)).toEqual([0, 255, 0, 255]);
     } finally {
       await own.close();
+    }
+  });
+
+  it('places node rects where they are in a whole-page capture of a right-to-left page that overflows to the left, scrolled by a fraction of a CSS pixel on a 150% display with an odd viewport width, and leaves a page that does not overflow where it is', async () => {
+    const scaled = await launchChromium({ headed: false, chromiumSandbox: false, timeoutMs: 20_000, launch: { args: ['--force-device-scale-factor=1.5'] } });
+    try {
+      const { targetId } = await scaled.connection.root.send('Target.createTarget', { url: 'about:blank' });
+      const own = await CdpPage.attach({ connection: scaled.connection, targetId, viewport: { width: 801, height: 600 }, deviceScaleFactor: 1.5 });
+      await own.navigate(`${origin}/rtl-overflow`, { timeoutMs: 10_000, waitUntil: 'load' });
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, 'scrollTo(0, 101); scrollY % 1')).not.toBe(0);
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: origin, base64Transfer: true };
+      const { pixels } = await observePage(own, registry, settings, { pixels: true, fullPage: true }, call());
+      const rect = (await onlyNode(own, '#left')).rect!;
+      expect(rect.x + pixels!.scroll!.x).toBeCloseTo(0, 3);
+      expect(rect.y + pixels!.scroll!.y).toBeCloseTo(20, 3);
+      expect(decodePng(pixels!.data).pixelAt(75, 50)).toEqual([0, 255, 0, 255]);
+      await own.navigate(`${origin}/typing`, { timeoutMs: 10_000, waitUntil: 'load' });
+      expect((await observePage(own, registry, settings, { pixels: true, fullPage: true }, call())).pixels?.scroll).toEqual({ x: 0, y: 0 });
+    } finally {
+      await scaled.close();
     }
   });
 
