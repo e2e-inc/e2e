@@ -230,7 +230,8 @@ What to expect:
 - `fill()` sets the text inside the app, where apksim logs nothing. It takes
   `sensitive` text and fills password fields. A field that refuses text set
   that way gets it typed through apksim instead. `sensitive` text and password
-  fields never go that way.
+  fields never go that way, nor does a field that gives its keyboard no input
+  type: the helper types into those.
 - Typed text (`type()`, `pressSequentially()`, and a fill the field refused to
   take directly) goes through apksim, which writes it to
   `~/.apksim/run/<instance>/last_crash.txt` if the app crashes. Text typed into

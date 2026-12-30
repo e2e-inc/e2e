@@ -756,8 +756,11 @@ struct KeysOnly {
     left: &'static str,
     /// The focus goes to the second field once the first is empty.
     moves_on: bool,
-    /// The keyboard has the field for a password, and accessibility does not.
-    is_secret_to_keyboard: bool,
+    /// The second field has the focus until the fill gives it to the first.
+    comes_from_next: bool,
+    /// What the keyboard says from so many milliseconds after the fill asked for the focus: its starts, and the type it has.
+    /// Accessibility says of no field that it is a password.
+    keyboard: &'static [(u64, u64, u32)],
     /// A filter of the field drops what the keyboard hands it.
     drops_text: bool,
 }
@@ -765,14 +768,19 @@ struct KeysOnly {
 /// Fills that field. Answers with how the fill ended, what the engine was told, which is what it logs, and what the field shows.
 fn fill_by_keys(text: &str, app: KeysOnly) -> (Result<(), (DriverErrorCode, String)>, Vec<String>, String) {
     const TEXT_REFUSED: u8 = 4;
-    let state = Arc::new(Mutex::new(("old".to_owned(), true)));
+    let state = Arc::new(Mutex::new(("old".to_owned(), !app.comes_from_next)));
     let typed = state.clone();
+    let asked = Arc::new(Mutex::new(None::<Instant>));
+    let focused_at = asked.clone();
     let engine = FakeEngine::replying(move |command| match command {
         "ping" => ok("pong\n"),
         "dump-views" => REACT_NATIVE.to_vec(),
         "layers" => LAYERS.to_vec(),
-        "input ime" if app.is_secret_to_keyboard => SECURE_IME.to_vec(),
-        "input ime" => ok(json!({ "startInputs": 1, "editorInputType": "0x1", "lastStartInput": "editor{fieldId=0xffffffff}" }).to_string()),
+        "input ime" => {
+            let since = asked.lock().unwrap().map_or(0, |at| at.elapsed().as_millis() as u64);
+            let (_, starts, kind) = app.keyboard.iter().rfind(|(from, ..)| *from <= since).copied().unwrap_or((0, 1, PLAIN));
+            ok(json!({ "startInputs": starts, "editorInputType": format!("0x{kind:x}"), "lastStartInput": "editor{fieldId=0xffffffff}" }).to_string())
+        }
         _ => {
             if let Some(text) = command.strip_prefix("input text ").filter(|_| !app.drops_text) {
                 typed.lock().unwrap().0 += &serde_json::from_str::<String>(text).unwrap();
@@ -790,6 +798,10 @@ fn fill_by_keys(text: &str, app: KeysOnly) -> (Result<(), (DriverErrorCode, Stri
             let focus = |has: bool| if has { FIELD | bits::FOCUSED } else { FIELD };
             let wire = wire_node(one_window("dev.app/dev.app.Main", 2), focus(state.1), 2, [0, 0, 1080, 100], [field, None, Some(&state.0), None], 0);
             return (0, wire_node(wire, focus(!state.1), 3, [0, 100, 1080, 200], [field, None, Some("kept"), None], 0).0);
+        }
+        if operation == Operation::Focus as u8 {
+            *focused_at.lock().unwrap() = Some(Instant::now());
+            state.1 = true;
         }
         if operation == Operation::Key as u8 && arguments[..4] == keycode::DEL.to_be_bytes() {
             *state = (app.left.to_owned(), !(app.moves_on && app.left.is_empty()));
@@ -821,9 +833,28 @@ fn a_field_that_takes_only_keys_gets_its_text_while_it_has_the_focus_and_is_clea
 
 #[test]
 fn a_password_that_the_keyboard_alone_knows_gets_its_keys_from_the_server_and_none_from_the_engine() {
-    let (done, logged, shows) = fill_by_keys("hunter2", KeysOnly { is_secret_to_keyboard: true, ..KeysOnly::default() });
+    let (done, logged, shows) = fill_by_keys("hunter2", KeysOnly { keyboard: &[(0, 1, SECRET)], ..KeysOnly::default() });
     assert_eq!(logged.len(), 0, "the engine writes each of its commands to its log, and it got {}", logged.len());
     assert_eq!((done, shows.as_str()), (Ok(()), "hunter2"));
+}
+
+#[test]
+fn a_fill_that_a_field_refused_reaches_no_log_until_the_keyboard_is_known_to_speak_of_that_field() {
+    for (what, comes_from_next, keyboard) in [
+        ("no type, then a password", true, &[(0, 1, 0), (60, 2, SECRET)][..]),
+        ("no type, then a password, in a field that had the focus", false, &[(0, 1, 0), (60, 2, SECRET)]),
+        ("the type of the last field, then a password", true, &[(0, 1, PLAIN), (60, 2, SECRET)]),
+        ("the type of the last field for long, then a password", true, &[(0, 1, PLAIN), (400, 2, SECRET)]),
+        ("a plain type for some frames, then a password", true, &[(0, 1, PLAIN), (20, 2, PLAIN), (60, 3, SECRET)]),
+        ("no type at all", true, &[(0, 1, 0)]),
+        ("the type of the last field for good", true, &[(0, 1, PLAIN)]),
+    ] {
+        let (done, logged, shows) = fill_by_keys("hunter2", KeysOnly { comes_from_next, keyboard, ..KeysOnly::default() });
+        assert_eq!((logged.len(), done, shows.as_str()), (0, Ok(()), "hunter2"), "{what}");
+    }
+    // A field that turns out plain gets its text from the keyboard, which is where React Native hears it.
+    let after_password = KeysOnly { comes_from_next: true, keyboard: &[(0, 1, SECRET), (60, 2, PLAIN)], ..KeysOnly::default() };
+    assert_eq!(fill_by_keys("new", after_password), (Ok(()), vec!["input text \"new\"".to_owned()], "new".to_owned()));
 }
 
 #[test]
@@ -852,10 +883,12 @@ struct FormField {
     selected: String,
     /// The command that makes the app give the focus to the next field: `delete`, `text`, or the name of a key.
     moves_on: &'static str,
+    /// The type the app gives it once it is emptied.
+    kind_once_empty: Option<u32>,
 }
 
 fn field(text: &str, kind: u32) -> FormField {
-    FormField { text: text.into(), kind, most: 100, selected: String::new(), moves_on: "" }
+    FormField { text: text.into(), kind, most: 100, selected: String::new(), moves_on: "", kind_once_empty: None }
 }
 
 const PLAIN: u32 = 0x1;
@@ -908,6 +941,7 @@ fn form(mut fields: Vec<FormField>) -> FakeEngine {
             }
             ("delete", Some(at)) => {
                 fields[at].text = fields[at].selected.clone();
+                fields[at].kind = fields[at].kind_once_empty.unwrap_or(fields[at].kind);
                 ok("ok\n")
             }
             ("key", Some(at)) => {
@@ -956,6 +990,16 @@ fn a_fill_whose_field_loses_the_focus_once_it_is_emptied_leaves_the_next_one_alo
     let failure = engine.session().fill(&fill(0, "new", false), &call(10_000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
     assert_eq!(engine.changes(), ["input tap 500 50", "input delete 1000000 1000000"]);
+}
+
+#[test]
+fn a_fill_whose_field_turns_into_a_password_or_takes_no_text_once_it_is_emptied_types_nothing() {
+    for (kind, code) in [(SECRET, DriverErrorCode::UnsupportedCapability), (0, DriverErrorCode::ElementNotActionable)] {
+        let engine = form(vec![FormField { kind_once_empty: Some(kind), ..field("old", PLAIN) }]);
+        let failure = engine.session().fill(&fill(0, "hunter2", false), &call(10_000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (code, true));
+        assert_eq!(engine.changes(), ["input tap 500 50", "input delete 1000000 1000000"], "a type of {kind:#x}");
+    }
 }
 
 #[test]
