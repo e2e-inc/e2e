@@ -15,7 +15,7 @@ import { web } from '@e2e-dev/web';
 import { github } from '@e2e-dev/github';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   reporters: ['list', 'junit', github()],
 } satisfies E2EConfig;
 ```
@@ -233,7 +233,9 @@ reporters: ['list', 'ctrf'],
 - Em um [grupo serial](/reference/test#serial), um teste roda de novo quando
   o grupo tenta novamente, então ele tem `retries` mesmo quando passou todas
   as vezes; uma ferramenta que lê `retries` como instabilidade o conta como
-  instável, enquanto `flaky` fica sem valor. Um teste que uma nova tentativa
+  instável, enquanto `flaky` fica sem valor. Uma nova tentativa que falha ao
+  iniciar permanece no histórico do grupo em `report.json` e não conta como
+  nova tentativa do teste no CTRF. Um teste que uma nova tentativa
   pulou representa essa tentativa pulada: sem tempos nem anexos, e as
   tentativas que ele rodou são os `retryAttempts` dele. Uma ferramenta que
   conta `retries + 1` rodadas conta também a tentativa pulada.
@@ -394,7 +396,7 @@ const upload: Reporter = {
 };
 
 export default {
-  targets: [{ engine: web(), app: { url: 'localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'localhost:3000' } }) }],
   reporters: ['list', upload],
 } satisfies E2EConfig;
 ```
@@ -606,12 +608,13 @@ reporter `json` não as inclui.
   na primeira execução. O runner escreve a mesma incorporação, incluindo esta
   execução, em `report-with-reruns.json` ao lado do relatório.
 - Um teste que a reexecução devia rodar, mas que outro filtro deixou de fora,
-  fica em `run.carried` da reexecução. Esse registro traz o último resultado
-  do teste, o grupo serial em que vivem as tentativas dele e a falha de
-  `beforeAll` ou `afterAll` em cujo escopo ele está, vindos da execução
-  anterior que os informou, seja ela qual for.
+  fica em `run.carried` da reexecução. Esse registro traz o último resultado do
+  teste, o grupo serial em que vivem as tentativas dele e a falha de `beforeAll`
+  ou `afterAll` em cujo escopo ele está, ou o `UNHANDLED_REJECTION` que fez a
+  reexecução ter de rodá-lo, vindos da execução anterior que os informou, seja
+  ela qual for.
 - Uma incorporação mostra o resultado carregado no lugar do não selecionado e
-  conta uma falha ou um erro de hook carregados contra o resultado final.
+  conta uma falha ou um erro da execução carregados contra o resultado final.
 - Os artefatos que os dois relatórios nomeiam estão no disco sob
   `artifactsRoot`.
 
@@ -621,7 +624,7 @@ reporter `json` não as inclui.
 - Um relatório de [`e2e merge-reports`](/reference/cli#e2e-merge-reports) não
   tem `run.shard`. O `run.merge` dele contém `shardDurationMs`, a soma das
   durações dos shards de origem, e `shards`, em ordem crescente de índice.
-  Cada entrada traz `index`, `id`, `status`, `exitCode` e `configDigest` de
+  Cada entrada traz `index`, `id`, `status`, `exitCode` e `projectDigest` de
   um shard de origem, mais `ci`, `changes`, `filters` e
   [`systemLoad`](#system-load) quando esse shard os tinha. O `run.ci` do
   próprio relatório mesclado é a execução de CI do job que rodou
@@ -689,10 +692,10 @@ type RunEventFact =
   | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; runner; environment; git?; ci?; shard?; targets; agents?; model?; judge?; stepping? }
   | { type: 'plan'; total; files: { file; target; tests }[] } // deprecated
   | { type: 'collected'; total; files: { file; target; tests }[]; repeatEach; tests: CollectedTestInfo[] }
-  | { type: 'notice'; target; message }
+  | { type: 'notice'; target; level: NoticeLevel; source: NoticeSource; message }
   | { type: 'output'; target?; pair?; stream: 'stdout' | 'stderr'; text }
   | { type: 'setup'; step: SetupStep; state: 'started' }
-  | { type: 'setup'; step: SetupStep; state: 'finished'; durationMs; outcome?: 'reused' | 'failed' | 'timed-out' }
+  | { type: 'setup'; step: SetupStep; state: 'finished'; durationMs; outcome?: 'failed' | 'timed-out' }
   | { type: 'run-hold'; heldMs: number; heldSince: number | null }
   | { type: 'test-started'; testId; agent; repeat; title; file; serialId; target }
   | { type: 'step'; testId; agent; repeat; target; progress: StepProgress }
@@ -746,15 +749,12 @@ type RunEventFact =
   `issue_comment` faz checkout do branch padrão, então não tem nenhum.
 - `setup` delimita o trabalho antes de os testes começarem. O `step.kind`
   dele é `collect`, `filter` (um [filtro de testes](/filters), pelo `name`
-  dele), `prepare`, `service` ou `app`. Em um passo `app`, `url` é a URL que
-  a verificação de prontidão do passo consulta, com uma porta livre
-  preenchida e sem userinfo nem query. `outcome` é `reused` quando um comando
-  de serviço ou de app se conectou a um processo que já servia a URL desse
-  comando, `failed` quando um filtro lançou um erro ou retornou um resultado
-  inválido, e `timed-out` quando um filtro passou de 5 minutos.
-- Um `notice` nomeia em `target` o assunto da linha dele: um alvo, `app`,
-  `collect`, `filter` para o progresso e o resumo de um filtro de testes, ou
-  `run`.
+  dele), `prepare` ou `service`. Um passo `service` traz `name` e um `label`
+  igual a `service "<name>"`. O runner não emite mais o tipo `app` antigo.
+  `outcome` é `failed` quando um filtro lançou um erro ou retornou um
+  resultado inválido, e `timed-out` quando um filtro passou de 5 minutos.
+- Um `notice` é uma linha de progresso ou de aviso, vinda de fora dos
+  testes. [Avisos](#notices) o descreve.
 - `collected` vem depois que os testes são coletados e selecionados, antes
   que qualquer um rode. [Testes coletados](#collected-tests) o descreve.
 - `plan` está obsoleto: leia `collected`, que vem depois dele com os mesmos
@@ -780,6 +780,32 @@ type RunEventFact =
 - Novos tipos de evento são adicionados com o tempo. Trate os tipos que você
   conhece e ignore o resto; deixe vazio o ramo `default` de um `switch`.
 
+### Avisos
+
+O `level` de um `notice` é `info` ou `warning`, `source` diz de onde a linha
+veio, e `message` é só o texto. Se você imprimir uma linha dessas, adicione
+você mesmo o nome ou um rótulo `warning:`:
+
+```ts
+onEvent(event) {
+  if (event.type !== 'notice') return;
+  const { source, level, message } = event;
+  const from = source.kind === 'service' ? `${source.name}: ` : '';
+  console.log(`${level === 'warning' ? 'warning: ' : ''}${from}${message}`);
+},
+```
+
+| `source` | De onde a linha veio | `target` |
+| --- | --- | --- |
+| `{ kind: 'service', name }` | Um [serviço](/services), pelo nome dele. | `service` |
+| `{ kind: 'filter', name? }` | Um [filtro de testes](/filters). `name` fica ausente quando a linha trata dos filtros como um todo, como a contagem de arquivos alterados. | `filter` |
+| `{ kind: 'prepare', target }` | Uma engine preparando um alvo antes dos testes, como no download de um navegador. | o alvo |
+| `{ kind: 'collect' }` | Um arquivo de teste que a execução pulou porque o arquivo falhou ao carregar. | `collect` |
+| `{ kind: 'worker', target }` | Um worker enquanto os testes rodam. `message` normalmente começa com o slot do worker, como em `worker 1: booted`. | o alvo |
+| `{ kind: 'run' }` | A própria execução, como uma gravação que ela não vai fazer. | `run` |
+
+`NoticeLevel` e `NoticeSource` são exportados de `e2e`.
+
 ### Testes coletados
 
 `collected` lista todos os testes da execução antes de o primeiro começar,
@@ -804,6 +830,9 @@ interface CollectedTestInfo {
 
 - `tests` tem uma entrada por teste, alvo e agente, na ordem de seleção.
   Os testes que um filtro, `--grep` ou um shard deixou de fora são `filtered`.
+- `tags` traz valores de exibição com segredos estáticos registrados
+  mascarados. Tags diferentes podem ficar iguais depois do mascaramento. Use as
+  tags originais para a seleção.
 - Um `test` que roda o faz `repeatEach` vezes: 1 sem `--repeat-each`.
   Um teste `setup` roda uma vez.
 - `total` conta todos os testes que a execução coletou, e `files`, os `run` e
@@ -988,8 +1017,8 @@ hello from the test
 - Os dois streams são impressos onde o `list` imprime: no stdout, ou no
   stderr junto com `json`. Sem um reporter [interativo](#interactive), a
   saída é impressa no stderr como foi escrita.
-- A saída do carregamento da configuração é impressa no stderr antes do
-  cabeçalho da execução, ou um aviso a substitui se o carregamento falhar.
+- A saída do carregamento da configuração é impressa no stderr conforme é
+  escrita, antes do cabeçalho da execução.
 - O runner [oculta](/reference/security#redaction) os valores de segredos.
 - O relatório não inclui a saída do console, então use `expect` ou um
   artefato para tudo de que um leitor posterior precise.

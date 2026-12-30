@@ -315,13 +315,11 @@ describe('context apps and settings', () => {
       expect(h.fake.calls.length).toBeGreaterThan(before);
       for (const call of h.fake.calls.slice(before)) expect(call.args).toMatchObject(selection);
     }
+    const beforeReset = h.fake.calls.length;
     await h.handle.reset!(operation());
-    expect(h.fake.lastArgs('settings.update')).toEqual({
-      ...selection,
-      setting: 'clear-app-state',
-      state: 'clear',
-      app: 'com.example.app',
-    });
+    const resetCalls = h.fake.calls.slice(beforeReset);
+    expect(resetCalls[0]?.args).toEqual({ ...selection, setting: 'clear-app-state', state: 'clear', app: 'com.example.app' });
+    for (const call of resetCalls) expect(call.args).toMatchObject({ ...selection, app: 'com.example.app' });
     await h.handle.dispose(cleanup());
   });
 
@@ -509,6 +507,7 @@ describe('context apps and settings', () => {
       permission('location', 'deny'),
       ...fresh,
       ['settings.update', { platform: 'ios', setting: 'clear-app-state', state: 'clear', app: 'com.example.app' }],
+      permission('all', 'reset'),
       permission('camera', 'grant'),
       permission('location', 'deny'),
       ...fresh,
@@ -531,7 +530,7 @@ describe('context apps and settings', () => {
       await h.handle.openApp!({ restart: true }, operation());
       await h.handle.reset!(operation());
       await h.handle.openApp!({ app: 'com.other', restart: true, permissions: 'all' }, operation());
-      const all = (app: string): [string, unknown][] => [['settings.update', { setting: 'permission', permission: 'all', state: 'grant', platform, app }]];
+      const all = (app: string, state = 'grant'): [string, unknown][] => [['settings.update', { setting: 'permission', permission: 'all', state, platform, app }]];
       const fresh: [string, unknown][] = [
         ['apps.open', { snapshot: false, platform, app: 'com.example.app', relaunch: true }],
         ['capture.snapshot', { interactiveOnly: true }],
@@ -540,11 +539,92 @@ describe('context apps and settings', () => {
         ...all('com.example.app'),
         ...fresh,
         ['settings.update', { platform, setting: 'clear-app-state', state: 'clear', app: 'com.example.app' }],
+        ...(platform === 'ios' ? all('com.example.app', 'reset') : []),
         ...all('com.other'),
         ['apps.open', { snapshot: false, platform, app: 'com.other', relaunch: true }],
         ['capture.snapshot', { interactiveOnly: true }],
       ]);
     }
+  });
+
+  it('clears storage on an iOS simulator runtime that refuses the permission reset', async () => {
+    const h = harness({ bundleId: 'com.example.app' });
+    await h.start();
+    const handle = await h.open();
+    h.fake.respond('settings.update', (args) => {
+      if ((args as { setting?: string }).setting === 'permission') throw new AppError('UNSUPPORTED_OPERATION', 'cannot reset all permission on this runtime');
+      return {};
+    });
+    await handle.reset!(operation());
+    expect(h.fake.lastArgs('settings.update')).toMatchObject({ permission: 'all', state: 'reset' });
+  });
+
+  it('clears storage on a hosted iOS simulator whose provider refuses the permission reset', async () => {
+    const h = harness({ bundleId: 'com.example.app' });
+    await h.start();
+    const handle = await h.open();
+    h.fake.respond('settings.update', (args) => {
+      if ((args as { setting?: string }).setting === 'permission') {
+        throw new AppError('COMMAND_FAILED', 'Revyl rejected the set_permissions action', { reason: 'provider-refused' });
+      }
+      return {};
+    });
+    await handle.reset!(operation());
+    expect(h.fake.lastArgs('settings.update')).toMatchObject({ permission: 'all', state: 'reset' });
+  });
+
+  it('launches fresh after a storage clear whose iOS permission reset failed', async () => {
+    const h = harness({ bundleId: 'com.example.app' });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: 'Example', appBundleId: 'com.example.app', identifiers: {} }));
+    await h.start();
+    const handle = await h.open();
+    await handle.openApp!(undefined, operation());
+    h.fake.respond('settings.update', (args) => {
+      if ((args as { setting?: string }).setting === 'permission') throw new Error('simctl privacy failed');
+      return {};
+    });
+    await expect(handle.reset!(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'com.example.app', relaunch: true });
+  });
+
+  it.each([
+    ['restarts an Android app that stays behind its crash dialog', 'com.android.launcher', ANDROID_APP_PACKAGE, ['aerr_app_info', 'aerr_close'], [undefined, true], /^opened$/],
+    ['fails when an Android app crashes again on that restart', 'com.android.launcher', 'com.android.launcher', ['aerr_app_info', 'aerr_close'], [undefined, true], /crashed as it started/],
+    ['fails when the crash dialog is still up after that restart and the app in front cannot be read', 'com.android.launcher', undefined, ['aerr_app_info', 'aerr_close'], [undefined, true], /crashed as it started/],
+    ['leaves an Android app that may still answer as it is', 'com.android.launcher', ANDROID_APP_PACKAGE, ['aerr_close', 'aerr_wait'], [undefined], /^opened$/],
+    ['leaves an Android app in front as it is behind the crash dialog of another app', ANDROID_APP_PACKAGE, ANDROID_APP_PACKAGE, ['aerr_app_info', 'aerr_close'], [undefined], /^opened$/],
+  ])('%s', async (_name, front, frontAfterRestart, buttons, relaunches, outcome) => {
+    const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE, launchArguments: { deviceId: 'default' } });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: ANDROID_APP_PACKAGE, appBundleId: ANDROID_APP_PACKAGE, identifiers: {} }));
+    await h.start();
+    const handle = await h.open();
+    await handle.openApp!(undefined, operation());
+    const before = h.fake.calls.length;
+    const restarted = (): boolean => h.fake.calls.slice(before).some((call) => call.method === 'apps.open' && (call.args as { relaunch?: boolean }).relaunch === true);
+    h.fake.respond('command.appState', () => ({ platform: 'android', package: restarted() ? frontAfterRestart : front, activity: '.Main' }));
+    h.fake.respond('capture.snapshot', () =>
+      restarted() && frontAfterRestart !== undefined ? SETTINGS_SNAPSHOT : { nodes: buttons.map((id, position) => ({ ref: `@e${position + 1}`, type: 'android.widget.Button', label: id, identifier: `android:id/${id}` })) });
+    const said = await handle.openApp!(undefined, operation()).then(() => 'opened', (cause: unknown) => (cause as Error).message);
+    expect(said).toMatch(outcome);
+    const launches = h.fake.calls.slice(before).filter((call) => call.method === 'apps.open').map((call) => call.args as { relaunch?: boolean; launchArgs?: string[] });
+    expect(launches.map((open) => open.relaunch)).toEqual(relaunches);
+    expect(launches.map((open) => open.launchArgs !== undefined)).toEqual(relaunches.map((relaunch) => relaunch === true));
+  });
+
+  it.each([
+    ['fails when the app crashes as it starts', 'com.android.launcher', /crashed as it started/],
+    ['opens an app that starts behind the crash dialog of another app', ANDROID_APP_PACKAGE, /^opened$/],
+  ])('%s', async (_name, inFront, outcome) => {
+    const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE });
+    h.fake.respond('apps.open', () => ({ session: 's', appName: ANDROID_APP_PACKAGE, appBundleId: ANDROID_APP_PACKAGE, identifiers: {} }));
+    h.fake.respond('command.appState', () => ({ platform: 'android', package: inFront, activity: '.Main' }));
+    h.fake.respond('capture.snapshot', () => ({ nodes: [{ ref: '@e1', type: 'android.widget.Button', label: 'Close app', identifier: 'android:id/aerr_close' }] }));
+    await h.start();
+    const handle = await h.open();
+    const said = await handle.openApp!(undefined, operation()).then(() => 'opened', (cause: unknown) => (cause as Error).message);
+    expect(said).toMatch(outcome);
+    expect(h.fake.methods().filter((method) => method === 'apps.open')).toHaveLength(1);
   });
 
   it('leaves the first Android launch after a storage clear to the test, with its own extras', async () => {

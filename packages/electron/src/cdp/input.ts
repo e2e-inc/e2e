@@ -1,32 +1,13 @@
-import type { Session } from './connection.ts';
-import { KEY_LAYOUT, MAC_EDITING_COMMANDS, type KeyDescription } from './keys.ts';
+import { describeKey, isModifier, KEY_LAYOUT, keyDownParams, keyUpParams, modifiersMask, platformKey, type KeyDescription, type Modifier, type Session } from '@e2e-dev/dom/cdp';
 
-type Modifier = 'Alt' | 'Control' | 'Meta' | 'Shift';
 export type MouseButton = 'left' | 'right' | 'middle';
-
-const MODIFIERS: readonly Modifier[] = ['Alt', 'Control', 'Meta', 'Shift'];
-const KEYPAD_LOCATION = 3;
-const IS_MAC = process.platform === 'darwin';
 
 export interface InputTarget {
   readonly session: Session;
 }
 
-function isModifier(key: string): key is Modifier {
-  return (MODIFIERS as readonly string[]).includes(key);
-}
-
-function modifiersMask(modifiers: ReadonlySet<Modifier>): number {
-  return (modifiers.has('Alt') ? 1 : 0) | (modifiers.has('Control') ? 2 : 0) | (modifiers.has('Meta') ? 4 : 0) | (modifiers.has('Shift') ? 8 : 0);
-}
-
 function buttonsMask(buttons: ReadonlySet<MouseButton>): number {
   return (buttons.has('left') ? 1 : 0) | (buttons.has('right') ? 2 : 0) | (buttons.has('middle') ? 4 : 0);
-}
-
-function platformKey(key: string): string {
-  if (key !== 'ControlOrMeta') return key;
-  return IS_MAC ? 'Meta' : 'Control';
 }
 
 export function hasKey(key: string): boolean {
@@ -126,19 +107,7 @@ export class Keyboard {
     }
     const modifiers = this.modifiers();
     try {
-      await this.target.session.send('Input.dispatchKeyEvent', {
-        type: description.text === '' ? 'rawKeyDown' : 'keyDown',
-        modifiers: modifiersMask(modifiers),
-        windowsVirtualKeyCode: description.keyCodeWithoutLocation,
-        code: description.code,
-        commands: this.editingCommands(description.code, modifiers),
-        key: description.key,
-        text: description.text,
-        unmodifiedText: description.text,
-        autoRepeat,
-        location: description.location,
-        isKeypad: description.location === KEYPAD_LOCATION,
-      });
+      await this.target.session.send('Input.dispatchKeyEvent', keyDownParams(description, modifiers, autoRepeat));
     } catch (error) {
       if (local) {
         if (!hadLocalKey) this.localKeys.delete(description.code);
@@ -160,15 +129,7 @@ export class Keyboard {
     } else {
       this.release(description.code, modifier !== undefined && platformKey(key) === modifier);
     }
-    await this.target.session.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      modifiers: modifiersMask(this.modifiers()),
-      key: description.key,
-      windowsVirtualKeyCode: description.keyCodeWithoutLocation,
-      code: description.code,
-      location: description.location,
-      isKeypad: description.location === KEYPAD_LOCATION,
-    });
+    await this.target.session.send('Input.dispatchKeyEvent', keyUpParams(description, this.modifiers()));
   }
 
   private release(code: string, byModifierName: boolean): void {
@@ -209,19 +170,7 @@ export class Keyboard {
   }
 
   private describe(name: string): KeyDescription {
-    const key = platformKey(name);
-    let description = KEY_LAYOUT.get(key);
-    if (description === undefined) throw new Error(`the keyboard has no key ${JSON.stringify(key)}`);
-    const modifiers = this.modifiers();
-    if (modifiers.has('Shift') && description.shifted !== undefined) description = description.shifted;
-    const onlyShift = modifiers.size === 1 && modifiers.has('Shift');
-    return modifiers.size > 0 && !onlyShift ? { ...description, text: '' } : description;
-  }
-
-  private editingCommands(code: string, modifiers: ReadonlySet<Modifier>): string[] {
-    if (!IS_MAC) return [];
-    const chord = [...(['Shift', 'Control', 'Alt', 'Meta'] as const).filter((modifier) => modifiers.has(modifier)), code].join('+');
-    return (MAC_EDITING_COMMANDS[chord] ?? []).filter((command) => !command.startsWith('insert'));
+    return describeKey(name, this.modifiers(), false);
   }
 }
 
@@ -337,8 +286,11 @@ export class Mouse {
   }
 }
 
+const LIFT_MS = 1;
+
 export class Touchscreen {
   private touches = 0;
+  private lastAt: number | undefined;
 
   constructor(
     private readonly target: InputTarget,
@@ -349,24 +301,31 @@ export class Touchscreen {
     return this.touches;
   }
 
-  start(x: number, y: number): Promise<void> {
+  start(x: number, y: number, at?: number): Promise<void> {
     this.touches += 1;
-    return this.send('touchStart', [{ x, y }]);
+    this.lastAt = at;
+    return this.send('touchStart', [{ x, y }], at);
   }
 
-  async move(x: number, y: number): Promise<void> {
-    await this.send('touchMove', [{ x, y }]);
+  async move(x: number, y: number, at?: number): Promise<void> {
+    this.lastAt = at;
+    await this.send('touchMove', [{ x, y }], at);
   }
 
   async end(): Promise<void> {
-    await this.send('touchEnd', []);
+    await this.send('touchEnd', [], this.lastAt === undefined ? undefined : this.lastAt + LIFT_MS);
   }
 
   async cancel(): Promise<void> {
     await this.send('touchCancel', []);
   }
 
-  private async send(type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', touchPoints: { readonly x: number; readonly y: number }[]): Promise<void> {
-    await this.target.session.send('Input.dispatchTouchEvent', { type, touchPoints, modifiers: modifiersMask(this.keyboard.modifiers()) });
+  private async send(type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', touchPoints: { readonly x: number; readonly y: number }[], at?: number): Promise<void> {
+    await this.target.session.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints,
+      modifiers: modifiersMask(this.keyboard.modifiers()),
+      ...(at === undefined ? {} : { timestamp: at / 1_000 }),
+    });
   }
 }

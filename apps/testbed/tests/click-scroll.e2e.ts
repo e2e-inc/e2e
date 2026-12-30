@@ -18,7 +18,8 @@ import { expect } from 'e2e';
 import { content, CROSS, failure } from './helpers.ts';
 
 test.describe('page click scroll', { platforms: ['web'], tags: ['playwright'] }, () => {
-  test('should not hit scroll bar', async ({ screen }) => {
+  test('should not hit scroll bar', async ({ context, screen }) => {
+    test.skip(process.platform === 'linux' && context.metadata.browser === 'webkit', 'Linux WPE overlay scrollbar intercepts elementFromPoint in bottom 20px');
     await screen.navigate(content(`
       <style>
         .categories { width: 180px; display: flex; overflow-x: scroll; }
@@ -129,7 +130,8 @@ test.describe('page click scroll', { platforms: ['web'], tags: ['playwright'] },
   });
 
   for (const writingMode of ['horizontal-tb', 'vertical-rl']) {
-    test(`a click below a scroll pane scrolls it only down when the target already fits across (${writingMode})`, async ({ screen }) => {
+    test(`a click below a scroll pane scrolls it only down when the target already fits across (${writingMode})`, async ({ context, screen }) => {
+      test.skip(process.platform === 'linux' && context.metadata.browser === 'webkit' && writingMode === 'horizontal-tb', 'Linux WPE overlay scrollbar intercepts elementFromPoint in bottom 20px');
       await screen.navigate(content(`
         <style>
           #pane { width: 320px; height: 160px; overflow: auto; }

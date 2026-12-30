@@ -5,15 +5,29 @@ name: mobile
 # (`mobile` in `.github/filters.yml`). Draft PRs are skipped until marked ready
 # for review, merge queue entries run no suite (the pull request already ran
 # them, and device suites are the slowest and flakiest check), and pushes to
-# `main` are skipped (the daily `nightly-agent-device` workflow runs the full
-# suite on `main` and refreshes `main`'s Expo app cache).
+# `main` are skipped: the daily schedule here runs every test on `main` with
+# the driver the lockfile pins and refreshes `main`'s Expo app cache, and the
+# daily `nightly-agent-device` workflow runs them with the driver's nightly.
 #
 # The Expo app is the expensive part (about twenty minutes of native build on
 # iOS). .github/actions/expo-app builds it once per native fingerprint and
 # otherwise refreshes the cached build's JS bundle, so only a native change
 # rebuilds.
 #
-# One job per platform and suite, with two shards for Android deterministic.
+# The deterministic suite has two tiers. A pull request runs the tests tagged
+# `quick` (`QUICK` in the benchmark's tests/fixtures.ts): what ran here before
+# the hard cases were added, and one or two tests of each screen since. The
+# tier is a third of the tests, sized so no job a pull request waits on takes
+# more than twenty minutes; every test takes forty on iOS. Every test runs on
+# the daily schedule, on the daily `nightly-agent-device` run, and on a manual
+# dispatch (`gh workflow run mobile.yml --ref <branch>`), which nothing waits
+# on. A pull request that changes the benchmark runs every test on a Mac
+# first (the benchmark's README, "Every test, before a pull request"). The
+# known-gap marks describe the pinned driver, so the schedule is the run that
+# says whether `main` is green; a nightly driver that closes a gap fails its
+# run with `UNEXPECTED_PASS` until the pin moves and the mark goes.
+#
+# One job per platform and suite, with three shards for Android deterministic.
 # Each runs `e2e run` on its own booted device and reruns failures with
 # `--last-failed` before the job goes red (agent-device's runtime has episodes
 # of its own on a shared machine, #502). The agentic suite replays the
@@ -35,7 +49,7 @@ name: mobile
 # Each job posts its run to the pull request as one comment through
 # @e2e-dev/github (hence pull-requests: write); on runs without a pull request,
 # the reporter writes the job summary instead. Named `ios`, `ios agent`,
-# `android 1/2`, `android 2/2`, `android agent`, or `android agent live` by
+# `android 1/3`, `android 2/3`, `android 3/3`, `android agent`, or `android agent live` by
 # E2E_MOBILE_BENCHMARK_COMMENT, the way benchmark.yml names the web ones. The
 # second pass over the failed tests updates the same comment: the reporter
 # folds the rerun into the first pass, so a test the rerun recovered reads as
@@ -56,9 +70,16 @@ on:
         description: Which platform to run (all, ios, or android)
         type: string
         default: all
+      tier:
+        description: Which deterministic tests to run (full or quick)
+        type: string
+        default: full
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
+  schedule:
+    # Every test on `main` with the pinned driver, hours before the nightly driver's run.
+    - cron: '43 3 * * *'
   workflow_dispatch:
     inputs:
       platform:
@@ -67,17 +88,22 @@ on:
         default: all
         type: choice
         options: [all, ios, android]
+      tier:
+        description: Which deterministic tests to run
+        required: false
+        default: full
+        type: choice
+        options: [full, quick]
 
 env:
   # The repository's own runs are not usage: the CLI sends no telemetry from CI here.
   E2E_TELEMETRY_DISABLED: '1'
-  # Turborepo's remote cache on Vercel: the `TURBO_TEAM` variable here, and
-  # the `TURBO_TOKEN` secret only on the steps that run turbo, so installs and
-  # tests never see it. Runs here only read the remote cache (main's other
-  # push workflows write to it). A fork's pull request gets no token and keeps
-  # the runner's local cache.
+  # Turborepo's remote cache on Vercel: the `TURBO_TEAM` variable here, and a
+  # short-lived token from .github/actions/turbo-cache. Every later step can
+  # read the token, so the action runs after the workspace install.
   TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-  TURBO_CACHE: local:rw,remote:r
+  # A compatibility run neither reads nor writes the remote cache.
+  TURBO_CACHE: ${{ inputs.agent-device-version == '' && 'local:rw,remote:rw' || 'local:rw' }}
   TURBO_TELEMETRY_DISABLED: '1'
   # A pull request from a fork runs with no secrets and a read-only token, as
   # GitHub grants on `pull_request`: the agentic suite is skipped there and
@@ -101,15 +127,17 @@ jobs:
   # Plans the run. A non-draft pull request gets the suites only when the
   # change touches mobile-specific files (`mobile` in `.github/filters.yml`,
   # which excludes `*runner` so non-mobile PRs skip in seconds); a manual
-  # dispatch or compatibility call always gets them; a merge queue entry gets
-  # none so `mobile gate` passes immediately.
+  # dispatch, the schedule, or a compatibility call always gets them; a merge
+  # queue entry gets none so `mobile gate` passes immediately.
   changes:
+    if: ${{ github.event_name != 'schedule' || github.repository == 'e2e-inc/e2e' }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     outputs:
       suites: ${{ steps.plan.outputs.suites }}
       android_suites: ${{ steps.plan.outputs.android_suites }}
       draft_mobile: ${{ steps.plan.outputs.draft_mobile }}
+      tier: ${{ steps.plan.outputs.tier }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A pull request's files come from the API. Runs on drafts too so `gate`
@@ -128,6 +156,7 @@ jobs:
           PLATFORM: ${{ inputs.platform || 'all' }}
           DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || false }}
           MOBILE: ${{ steps.filter.outputs.mobile }}
+          TIER: ${{ inputs.tier || 'full' }}
           # Dependabot's pull requests come from this repository but run with
           # Dependabot's secrets, which hold no model key: the agentic suite
           # would fail every step without a recording.
@@ -136,6 +165,10 @@ jobs:
           suites='[]'
           android_suites='[]'
           draft_mobile=false
+          tier="$TIER"
+          if [ "$EVENT" = pull_request ]; then
+            tier=quick
+          fi
           if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$MOBILE" = true ]; then
             draft_mobile=true
           elif [ "$EVENT" = workflow_dispatch ] || { [ "$DRAFT" != true ] && [ "$MOBILE" = true ]; }; then
@@ -147,19 +180,21 @@ jobs:
               fi
             fi
             if [ "$PLATFORM" = all ] || [ "$PLATFORM" = android ]; then
-              android_first='{"name":"deterministic 1/2","suite":"deterministic","shard":"1/2","comment":"android 1/2","artifact":"deterministic-1-of-2"}'
-              android_second='{"name":"deterministic 2/2","suite":"deterministic","shard":"2/2","comment":"android 2/2","artifact":"deterministic-2-of-2"}'
+              android_1='{"name":"deterministic 1/3","suite":"deterministic","shard":"1/3","comment":"android 1/3","artifact":"deterministic-1-of-3"}'
+              android_2='{"name":"deterministic 2/3","suite":"deterministic","shard":"2/3","comment":"android 2/3","artifact":"deterministic-2-of-3"}'
+              android_3='{"name":"deterministic 3/3","suite":"deterministic","shard":"3/3","comment":"android 3/3","artifact":"deterministic-3-of-3"}'
               if [ "$AGENTIC" = true ]; then
                 android_agentic='{"name":"agentic","suite":"agentic","shard":"","comment":"android agent","artifact":"agentic"}'
-                android_suites="[$android_first,$android_second,$android_agentic]"
+                android_suites="[$android_1,$android_2,$android_3,$android_agentic]"
               else
-                android_suites="[$android_first,$android_second]"
+                android_suites="[$android_1,$android_2,$android_3]"
               fi
             fi
           fi
           echo "suites=$suites" >> "$GITHUB_OUTPUT"
           echo "android_suites=$android_suites" >> "$GITHUB_OUTPUT"
           echo "draft_mobile=$draft_mobile" >> "$GITHUB_OUTPUT"
+          echo "tier=$tier" >> "$GITHUB_OUTPUT"
 
   # One job per suite, each on its own Mac with two simulators: the
   # deterministic suite and the agentic one take about as long as each other,
@@ -169,7 +204,12 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.suites != '[]' }}
     runs-on: blacksmith-6vcpu-macos-26
-    timeout-minutes: 60
+    timeout-minutes: ${{ needs.changes.outputs.tier == 'quick' && 60 || 120 }}
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -187,11 +227,10 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
       - name: Build
-        run: pnpm run build
+        run: pnpm exec turbo run build --filter=@e2e-dev/mobile-benchmark^...
         working-directory: .
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       - name: Toolchain
         run: |
           xcodebuild -version
@@ -261,7 +300,7 @@ jobs:
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
           E2E_MOBILE_BENCHMARK_IOS_APP: ${{ steps.app.outputs.app-path }}
           E2E_MOBILE_BENCHMARK_COMMENT: ios${{ matrix.suite == 'agentic' && ' agent' || '' }}
-          E2E_RUN: node node_modules/e2e/dist/cli/bin.js run --target ios-simulator ${{ matrix.suite == 'agentic' && '--config e2e.agent.config.ts --output .e2e/agent' || '' }}
+          E2E_RUN: node node_modules/e2e/dist/cli/bin.js run --target ios-simulator ${{ matrix.suite == 'agentic' && '--config e2e.agent.config.ts --output .e2e/agent' || needs.changes.outputs.tier == 'quick' && '--tag quick' || '' }}
         run: $E2E_RUN || $E2E_RUN --last-failed
       # The artifact upload below fails whenever the repository's quota is
       # full, so the failure evidence goes into the log as well.
@@ -309,7 +348,12 @@ jobs:
     if: ${{ needs.changes.outputs.android_suites != '[]' }}
     # GitHub-hosted x64 Linux runners expose KVM, which the emulator needs.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: ${{ needs.changes.outputs.tier == 'quick' && 60 || 90 }}
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -333,10 +377,9 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
       - name: Build
-        run: pnpm run build
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+        run: pnpm exec turbo run build --filter=@e2e-dev/mobile-benchmark^...
       - name: Expo app
         id: app
         uses: ./.github/actions/expo-app
@@ -372,7 +415,7 @@ jobs:
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
           E2E_MOBILE_BENCHMARK_ANDROID_APP: ${{ steps.app.outputs.app-path }}
           E2E_MOBILE_BENCHMARK_COMMENT: ${{ matrix.comment }}
-          E2E_RUN: node node_modules/e2e/dist/cli/bin.js run --target android-emulator ${{ matrix.suite == 'agentic' && '--config e2e.agent.config.ts --output .e2e/agent --strict-cache --exclude-tag live' || '' }}
+          E2E_RUN: node node_modules/e2e/dist/cli/bin.js run --target android-emulator ${{ matrix.suite == 'agentic' && '--config e2e.agent.config.ts --output .e2e/agent --strict-cache --exclude-tag live' || needs.changes.outputs.tier == 'quick' && '--tag quick' || '' }}
           E2E_SHARD: ${{ matrix.shard != '' && format('--shard {0}', matrix.shard) || '' }}
           # The agentic suite's second pass; `true` for the deterministic one, which has none.
           E2E_LIVE_RUN: ${{ matrix.suite == 'agentic' && 'node node_modules/e2e/dist/cli/bin.js run --target android-emulator --config e2e.agent.config.ts --output .e2e/agent-live --tag live' || 'true' }}

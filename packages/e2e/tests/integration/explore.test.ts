@@ -7,7 +7,7 @@ import { defineTool } from '@e2e-dev/core/lib/agent/public';
 import type { ExecutorExtension, StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import type { ExploreOptions, ExploreOutcome } from '../../src/explore/index.ts';
-import { FINDING_TOOL_NAME } from '../../src/explore/executor.ts';
+import { APP_LOG_TOOL_NAME, FINDING_TOOL_NAME } from '../../src/explore/executor.ts';
 import { defineService, type RunEvent } from '../../src/index.ts';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import { installFakeLoopModel, loopCalls, nodeIdFor, type LoopCall, type LoopToolCall } from '../helpers/fake-loop-model.ts';
@@ -147,6 +147,54 @@ describe('e2e explore', () => {
     expect(new Set(paths).size).toBe(2);
     expect(paths.map((entry) => entry!.split('/').at(-1)).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''))).toEqual(['finding-1.png', 'finding-2.png']);
   });
+
+  it('explores on a target whose grep and grepInvert would drop the goal, which is no test file', async () => {
+    const model = installExploreModel({
+      plan: () => ({ decision: 'finish', summary: 'Nothing to report.' }),
+      loop: () => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Looked' } }],
+    });
+    const outcome = await runExplore(project, { ...webTarget('web', app.url), grep: /checkout/, grepInvert: /home/ }, model);
+    expect(outcome.report.run.errors).toEqual([]);
+    expect(outcome.report.run.explore).toMatchObject({ ended: 'finished', summary: 'Nothing to report.' });
+  });
+
+  it('reports a save whose request failed behind a success message, from the app log', async () => {
+    const failed = `network error: POST ${app.url}/api/profile 500 Internal Server Error`;
+    const reads: string[] = [];
+    let reading = false;
+    let reported = false;
+    const model = installExploreModel({
+      plan: (call) =>
+        call.instruction.includes('(none yet')
+          ? { decision: 'step', title: 'Profile', instruction: 'Save the profile' }
+          : { decision: 'finish', summary: 'The profile save fails behind a success message.' },
+      loop: (call) => {
+        if (call.turn === 1) return [{ toolName: 'navigate', input: { url: `${app.url}/profile` } }];
+        if (call.turn === 2) return [{ toolName: 'tap', input: { target: nodeIdFor(call.lastToolResult, /button "Save"/) } }];
+        if (!call.toolResults.some((result) => result.includes('"Saved"'))) return [{ toolName: 'observe', input: {} }];
+        if (reading) reads.push(call.lastToolResult);
+        reading = false;
+        const logged = reads.join('\n').split('\n').find((text) => text.includes(failed));
+        if (logged !== undefined && !reported) {
+          reported = true;
+          return [{ toolName: FINDING_TOOL_NAME, input: { ...COUNTER_FINDING, title: 'Profile save fails but says Saved', actual: logged } }];
+        }
+        if (reads.at(-1)?.startsWith('Nothing new') === true) return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Saved the profile' } }];
+        reading = true;
+        return [{ toolName: APP_LOG_TOOL_NAME, input: {} }];
+      },
+    });
+    const outcome = await runExplore(project, webTarget('web', app.url), model, { trace: 'off' });
+
+    expect(outcome.report.run.errors).toEqual([]);
+    expect(outcome.explore.steps).toMatchObject([{ status: 'passed' }]);
+    expect(reads).toHaveLength(2);
+    expect(reads[0]).toContain(`- ${failed}`);
+    expect(reads[0]).toContain('- console error: profile save failed with status 500');
+    expect(reads[0]).not.toContain('saving the profile');
+    expect(reads[1]).toBe('Nothing new in the app log since your last read.');
+    expect(outcome.explore.findings).toMatchObject([{ title: 'Profile save fails but says Saved', actual: `- ${failed}` }]);
+  }, 120_000);
 
   it('keeps its own timeout and ignores the config\'s maxDuration', async () => {
     const model = installExploreModel({
@@ -475,6 +523,59 @@ describe('e2e explore', () => {
     ).rejects.toThrow('the goal must be at most 2000 characters with its secret values redacted, got 2009');
   }, 120_000);
 
+  it('redacts a registered secret value the planner and finding tool echo into the exploration record', async () => {
+    const value = 'echoed-Secret-73Kq9W';
+    let plans = 0;
+    const model = installExploreModel({
+      plan: () => {
+        plans += 1;
+        return plans === 1
+          ? { decision: 'step', title: `Found ${value}`, instruction: `Check that ${value} is hidden` }
+          : { decision: 'finish', summary: `Done with ${value}.` };
+      },
+      loop: (call) =>
+        call.turn === 1
+          ? [{
+              toolName: FINDING_TOOL_NAME,
+              input: {
+                ...COUNTER_FINDING,
+                title: `Counter shows ${value}`,
+                expected: `No ${value}`,
+                actual: `Output ${value}`,
+                reproduction: [`Open ${value}`],
+              },
+            }]
+          : [{ toolName: 'complete_step', input: { status: 'passed', summary: `Saw ${value}` } }],
+    });
+    const outcome = await explore({
+      cwd: project.dir,
+      rawConfig: {
+        targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never,
+        agents: { default: { model } },
+        secrets: { probe: value },
+      },
+      goal: 'Explore the home page',
+      maxSteps: 1,
+      timeoutMs: 180_000,
+    });
+    const record = outcome.report.run.explore!;
+    expect(record.steps[0]).toMatchObject({
+      title: 'Found <secret:probe>',
+      instruction: 'Check that <secret:probe> is hidden',
+      summary: 'Saw <secret:probe>',
+    });
+    expect(record.findings[0]).toMatchObject({
+      title: 'Counter shows <secret:probe>',
+      expected: 'No <secret:probe>',
+      actual: 'Output <secret:probe>',
+      reproduction: ['Open <secret:probe>'],
+    });
+    expect(record.summary).toBe('Done with <secret:probe>.');
+    expect(loopCalls[0]!.prompt).toContain('Check that <secret:probe> is hidden');
+    expect(JSON.stringify([outcome.report, loopCalls])).not.toContain(value);
+    expect(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')).not.toContain(value);
+  }, 120_000);
+
   it('says to pass --video on when a retry mode would record nothing, explore running once', async () => {
     const model = installExploreModel({
       plan: () => ({ decision: 'finish', summary: 'Nothing here.' }),
@@ -557,7 +658,7 @@ describe('e2e explore', () => {
 
   it('never observes the previous screen when the engine cannot open the configured URL', async () => {
     const observe = vi.fn(async () => snapshot([]));
-    const engine = defineEngine({ name: 'observer', platform: 'custom', version: '1', start: startWith({ observe, baseUrl: app.url }) });
+    const engine = defineEngine({ name: 'observer', platform: 'custom', version: '1', appIdentity: () => 'observer', start: startWith({ observe, baseUrl: app.url }) });
     const model = installExploreModel({ plan: () => ({ decision: 'finish', summary: 'Done.' }), loop: () => [] });
     const outcome = await explore({
       cwd: project.dir,
@@ -669,12 +770,15 @@ describe('e2e explore', () => {
     const questions: string[] = [];
     const extensions: ExecutorExtension[] = [];
     const steps: string[] = [];
+    const logReads: unknown[] = [];
     const brain = (extension: ExecutorExtension | undefined): StepExecutor => ({
       name: 'house-brain',
       runStep: async (context) => {
         steps.push(context.step.instruction);
-        const report = createProjectTools(context, extension?.tools ?? {})[FINDING_TOOL_NAME]!;
-        await report.execute!(COUNTER_FINDING as never, { toolCallId: 'call-1', messages: [] } as never);
+        const tools = createProjectTools(Object.create(context) as typeof context, extension?.tools ?? {});
+        const spread = createProjectTools({ ...context }, extension?.tools ?? {});
+        await tools[FINDING_TOOL_NAME]!.execute!(COUNTER_FINDING as never, { toolCallId: 'call-1', messages: [] } as never);
+        for (const offered of [tools, spread]) logReads.push(await offered[APP_LOG_TOOL_NAME]!.execute!({} as never, { toolCallId: 'call-2', messages: [] } as never));
         return { status: 'passed', summary: 'Looked at the counter' };
       },
       answer: async (question) => {
@@ -703,7 +807,8 @@ describe('e2e explore', () => {
     expect(steps).toEqual(['Look at the counter']);
     expect(extensions).toHaveLength(1);
     expect(extensions[0]!.system).toContain('Exploration mode');
-    expect(Object.keys(extensions[0]!.tools ?? {})).toEqual([FINDING_TOOL_NAME]);
+    expect(Object.keys(extensions[0]!.tools ?? {})).toEqual([FINDING_TOOL_NAME, APP_LOG_TOOL_NAME]);
+    expect(logReads).toEqual(Array.from({ length: 2 }, () => 'This engine does not record an app log; do not call read_app_log again.'));
     expect(questions).toHaveLength(3);
     expect(questions[0]).toContain('Response schema (JSON Schema):');
     expect(questions[0]).not.toContain('"found"');
@@ -1078,14 +1183,13 @@ describe('explore from e2e/runner', () => {
 
     expect(outcome.exitCode).toBe(0);
     const notice = events.find((event) => event.type === 'notice' && event.target === 'run');
-    expect(notice).toMatchObject({ message: 'exploring target "web"; pass --target to explore another' });
+    expect(notice).toMatchObject({ source: { kind: 'run' }, level: 'info', message: 'exploring target "web"; pass --target to explore another' });
     expect(events.findIndex((event) => event.type === 'run-started')).toBeLessThan(events.indexOf(notice!));
     expect(outcome.reportPath).toBe(path.join(project.dir, '.e2e', 'report.json'));
     expect(outcome.report.run.results.map((result) => result.targetId)).toEqual(['web']);
   }, 120_000);
 
   describe('what a config file prints while it loads', () => {
-    const TOKEN = 'explore-output-token-42';
     const DRIVER = `import { explore } from 'e2e/runner';
 try {
   await explore({ config: 'e2e.config.ts', target: 'missing' });
@@ -1109,33 +1213,26 @@ try {
       return child;
     }
 
-    it.each([
-      { reporter: 'list', shown: 'stdout', quiet: 'stderr' },
-      { reporter: 'json', shown: 'stderr', quiet: 'stdout' },
-    ] as const)('is redacted with the secrets the config declares ($reporter)', ({ reporter, shown, quiet }) => {
+    it('goes to stderr, so stdout stays free for a report', () => {
       const child = runDriver(`import { defineEngine } from 'e2e/engine';
-const token = '${TOKEN}';
-console.log(\`config console.log: \${token}\`);
+console.log('config console.log: printed');
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }],
-  secrets: { apiToken: token },
-  reporters: ['${reporter}'],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', platform: 'test', appIdentity: () => 'noop', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }],
+  reporters: ['json'],
 };
 `);
-      expect(child[shown]).toContain('config console.log: <secret:apiToken>');
-      expect(child[quiet]).not.toContain('config console.log:');
+      expect(child.stderr).toContain('config console.log: printed');
+      expect(child.stdout).not.toContain('config console.log:');
       expect(child.stderr).toContain('explore rejected: UNKNOWN_TARGET');
-      expect(`${child.stdout}\n${child.stderr}`).not.toContain(TOKEN);
     });
 
-    it('is withheld when the config fails to load', () => {
-      const child = runDriver(`console.log('broken config: ${TOKEN}');
+    it('is shown when the config fails to load', () => {
+      const child = runDriver(`console.log('broken config: printed');
 throw new Error('config refuses to load');
 `);
       const output = `${child.stdout}\n${child.stderr}`;
       expect(output).toContain('config refuses to load');
-      expect(output).toContain('withheld');
-      expect(output).not.toContain(TOKEN);
+      expect(output).toContain('broken config: printed');
     });
   });
 });

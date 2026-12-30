@@ -1,6 +1,6 @@
-import { isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
+import { fieldsEqual, isIdTarget, hasTwinsWithoutTestId, isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
-import { toolOutputDigest, type ParamTemplate } from '../cache/template.ts';
+import { canonicalDigest } from '../internal/ids.ts';
 import {
   isNodeAction,
   isTapActionName,
@@ -15,17 +15,19 @@ import type { SemanticNode, ViewportPoint } from '../engine/surface.ts';
 import type { RedactedNode } from './observation.ts';
 import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
-import { sleep } from '../internal/time.ts';
+import { Deadline, isOperationTimeout, POLL_INTERVAL_MS, sleep, withScopedBudget } from '../internal/time.ts';
 import type { JsonValue, ScrollDirection } from '../types.ts';
+import { describeTarget, DISMISS_KEYBOARD_SUMMARY } from './actions.ts';
 import {
   isRuntimeHardStop,
   type ExecutorActions,
   type ExecutorTarget,
   type ReplayHandOffReason,
 } from './executor.ts';
+import type { SettleClock } from './observation.ts';
 import { SETTLE_AFTER, type SettleMode } from './settle-policy.ts';
 
-export const RETRY_DELAYS_MS = [100, 200, 300, 400, 500] as const;
+const RETRY_DELAYS_MS = [100, 200, 300, 400, 500] as const;
 
 const RETRY_TIMEOUT_MS = 15_000;
 
@@ -50,9 +52,18 @@ export type ReplayToolResult =
   | { readonly status: 'ok'; readonly output: JsonValue }
   | { readonly status: 'gap' | 'failed'; readonly why: string };
 
+export class ReplayGuardError extends Error {
+  readonly reason: 'end-mismatch' | 'target-not-found' | 'action-failed';
+
+  constructor(message: string, reason: ReplayGuardError['reason'] = 'end-mismatch') {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 export interface ReplayHost {
   readonly traceEligible: boolean;
-  observe(mode: SettleMode): Promise<ObservedScreen>;
+  observe(mode: SettleMode, target?: TraceTargetDescriptor, clock?: SettleClock): Promise<ObservedScreen>;
   readonly settle: (mode: SettleMode) => Promise<void>;
   readonly actions: ExecutorActions;
   readonly callTool: (call: ReplayToolCall) => Promise<ReplayToolResult>;
@@ -71,6 +82,7 @@ export interface ReplayOutcome {
   readonly toolOutputs: ReadonlyMap<number, JsonValue>;
   readonly stopReason?: ReplayHandOffReason;
   readonly uncertainAction?: string;
+  readonly stoppedMidAction?: true;
   readonly derived?: DerivedReason;
   readonly toolStop?: { readonly tool: string; readonly kind: 'changed' | 'threw' | 'uncacheable' };
   readonly stoppedAt?: ReplayStop;
@@ -150,7 +162,10 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
       return {
         kind: 'targeted',
         descriptor: action.target,
-        invoke: (t) => actions.type(t, action.value),
+        invoke: async (t) => {
+          if (typeof action.value === 'string') await actions.type(t, action.value);
+          else await actions.typeParam(t, action.value.param);
+        },
       };
     case 'typeSecret':
       return {
@@ -217,9 +232,8 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
 }
 
 export interface ReplayOptions {
+  readonly beforeAction?: (action: RecordedAction, position: number) => void;
   readonly initial?: SemanticScreen;
-  readonly looksBeforeFree?: () => boolean;
-  readonly templates?: readonly ParamTemplate[];
 }
 
 export async function replayTrace(
@@ -233,12 +247,15 @@ export async function replayTrace(
   let current: ReplayStop | undefined;
   const stop = (stopReason: ReplayHandOffReason, partial?: string, why?: string): ReplayOutcome => {
     const stoppedAt = current === undefined ? undefined : { ...current, ...(why === undefined ? {} : { why }) };
+    const executed = summaries.length;
     if (partial !== undefined) summaries.push(partial);
-    return { completed: false, executed: summaries.length, total, summaries, toolOutputs, stopReason, ...(stoppedAt === undefined ? {} : { stoppedAt }) };
+    return { completed: false, executed, total, summaries, toolOutputs, stopReason, ...(stoppedAt === undefined ? {} : { stoppedAt }) };
   };
 
   let previous: RecordedAction | undefined;
   let initial = options.initial;
+  const openingAnchor = options.initial && trace.startPath;
+  let navigated = false;
   for (const [position, action] of trace.actions.entries()) {
     current = { index: position + 1, summary: action.summary };
     if (!host.traceEligible) return stop('action-failed');
@@ -248,6 +265,7 @@ export async function replayTrace(
           const mode = SETTLE_AFTER[previous.name].look;
           await host.settle(mode);
         } catch (cause) {
+          if (cause instanceof ReplayGuardError) return stop(cause.reason, undefined, cause.message);
           if (isReplayFatal(cause, host.signal)) throw cause;
           return stop('action-failed', undefined, firstLine(cause));
         }
@@ -266,15 +284,18 @@ export async function replayTrace(
           ? { ...stop('gap', undefined, result.why), toolStop: { tool: action.tool, kind: 'uncacheable' } }
           : stop('action-failed', undefined, result.why);
       }
-      const outputDigest = toolOutputDigest(result.output, options.templates ?? []);
-      if (outputDigest === undefined) return { ...stop('gap', undefined, 'tool output cannot be cached'), toolStop: { tool: action.tool, kind: 'uncacheable' } };
+      const outputDigest = canonicalDigest(result.output);
       host.commitReplayedTool({ tool: action.tool, input: action.input, output: result.output });
       toolOutputs.set(position, result.output);
-      if (outputDigest !== action.outputDigest) return { ...stop('gap', action.summary, 'tool output changed'), toolStop: { tool: action.tool, kind: 'changed' } };
       summaries.push(action.summary);
+      if (outputDigest !== action.outputDigest) return { ...stop('gap', undefined, 'tool output changed'), toolStop: { tool: action.tool, kind: 'changed' } };
       continue;
     }
-    const look = lookBeforeAction(previous, initial);
+    options.beforeAction?.(action, position);
+    if (action.name === 'navigate') navigated = true;
+    const recordedPath = previous === undefined ? action.onPath ?? openingAnchor : action.onPath;
+    const onPath = navigated ? action.onPath : livePath(recordedPath, trace.startPath, options.initial?.path);
+    const look = { ...lookBeforeAction(previous, initial), onPath };
     const planned = planCall(action, host.actions);
     if (planned.kind === 'gap') {
       return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
@@ -283,22 +304,25 @@ export async function replayTrace(
     const partial = (): string | undefined =>
       repeated === 0 || planned.kind !== 'scroll' ? undefined : `${action.summary} (${String(repeated)} of ${String(planned.times)} repeats)`;
     try {
+      const unscoped = planned.kind === 'free' ||
+        ((planned.kind === 'scroll' || planned.kind === 'scrollUntil') && !planned.list);
+      if (unscoped && (position > 0 || onPath !== undefined)) await checkBeforeDispatch(host, look);
       switch (planned.kind) {
         case 'targeted': {
           const relocated = await relocate(host, planned.descriptor, look);
           if (relocated.kind === 'failed') return stop(relocated.failure);
-          await planned.invoke({ id: relocated.id });
+          await planned.invoke(new ReplayTarget(planned.descriptor, relocated));
           break;
         }
         case 'free':
-          if (previous !== undefined && options.looksBeforeFree?.() === true) await firstLook(host, look);
           await planned.invoke();
           break;
         case 'scroll': {
           let list = planned.list;
           for (let index = 0; index < planned.times; index += 1) {
-            if (list === undefined && index > 0) await host.observe('held-still');
-            const scrolled = await scrollOnce(host, planned.direction, list, index === 0 ? look : HELD_STILL);
+            const repeat = index === 0 ? look : { ...HELD_STILL, onPath };
+            if (list === undefined && index > 0) await checkBeforeDispatch(host, repeat);
+            const scrolled = await scrollOnce(host, planned.direction, list, repeat);
             if (scrolled.kind === 'failed') return stop(scrolled.failure, partial());
             if (scrolled.kind === 'viewport') list = undefined;
             repeated += 1;
@@ -311,7 +335,7 @@ export async function replayTrace(
             break;
           }
           const relocated = await relocate(host, planned.list.descriptor, look);
-          if (relocated.kind === 'found') await host.actions.scrollUntil(planned.text, planned.direction, { id: relocated.id });
+          if (relocated.kind === 'found') await host.actions.scrollUntil(planned.text, planned.direction, new ReplayTarget(planned.list.descriptor, relocated));
           else if ((planned.list.spans ?? 0) >= MAIN_LIST_SHARE) await host.actions.scrollUntil(planned.text, planned.direction);
           else return stop(relocated.failure);
           break;
@@ -320,7 +344,7 @@ export async function replayTrace(
           const ends = await relocateEnds(host, planned.source, planned.destination, look);
           const [from, to] = ends?.ends ?? [];
           if (from?.kind !== 'found' || to?.kind !== 'found') return stop(endsFailure(ends));
-          await host.actions.drag({ id: from.id }, { id: to.id });
+          await host.actions.drag(new ReplayTarget(planned.source, from), new ReplayTarget(planned.destination, to));
           break;
         }
         case 'point': {
@@ -344,9 +368,14 @@ export async function replayTrace(
         }
       }
     } catch (cause) {
+      const guard = guardCause(cause);
+      if (guard !== undefined) {
+        return { ...stop(guard.reason, partial(), guard.message), ...(guard === cause ? {} : { stoppedMidAction: true }) };
+      }
       if (isReplayFatal(cause, host.signal)) throw cause;
       if (isUncertainCommit(cause)) {
-        return { ...stop('action-uncertain', partial()), uncertainAction: action.summary };
+        const uncertainAction = action.name === 'dismissKeyboard' ? DISMISS_KEYBOARD_SUMMARY : action.summary;
+        return { ...stop('action-uncertain', partial()), uncertainAction };
       }
       return stop('action-failed', partial(), firstLine(cause));
     }
@@ -356,24 +385,30 @@ export async function replayTrace(
   return { completed: true, executed: summaries.length, total, summaries, toolOutputs };
 }
 
+function livePath(recorded: string | undefined, startPath: string | undefined, opening: string | undefined): string | undefined {
+  return recorded !== undefined && recorded === startPath ? opening ?? recorded : recorded;
+}
+
 export async function verifyEndState(
   host: ScreenHost,
-  holds: (screen: SemanticScreen) => boolean,
-  options: { readonly waitMs?: number; readonly initial?: SemanticScreen } = {},
+  holds: (screen: SemanticScreen) => boolean | 'reject',
+  timeoutMs: number,
+  settle = false,
+  strict = false,
 ): Promise<boolean> {
-  const startedMs = Date.now();
+  const remaining = host.remainingMs();
+  const reserve = strict ? 0 : Math.min(20_000, Math.floor(remaining / 2));
+  const deadline = new Deadline(Math.min(timeoutMs, remaining - reserve));
   try {
-    const present = await pollSettled(host, (screen) =>
-      holds(screen) ? true : undefined,
-      options.initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: options.initial },
-    );
-    if (present === true) return true;
-    const deadline = startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
-    while (Date.now() < deadline && !host.signal.aborted) {
-      await sleep(Math.min(END_WAIT_POLL_MS, deadline - Date.now()), host.signal);
-      const screen = await host.observe('raw');
-      if (screen.kind === 'pixels' || !host.traceEligible) return false;
-      if (holds(screen)) return true;
+    while (!deadline.expired()) {
+      const present = await pollSettled(host, (screen) => holds(screen) || undefined, { kind: 'capture', settle: 'raw' }, deadline);
+      if (present !== true || !host.traceEligible || deadline.expired()) return false;
+      if (!settle) return true;
+      const settled = await captureBefore(host, 'held-still', deadline);
+      if (settled?.kind !== 'semantic' || !host.traceEligible) return false;
+      const result = holds(settled);
+      if (result !== false) return result === true;
+      await sleep(Math.min(deadline.remaining(), RETRY_DELAYS_MS[0]), host.signal);
     }
     return false;
   } catch (cause) {
@@ -381,9 +416,6 @@ export async function verifyEndState(
     return false;
   }
 }
-
-const END_WAIT_POLL_MS = 1_000;
-const END_WAIT_RESERVE_MS = 20_000;
 
 async function relocate(
   host: ReplayHost,
@@ -411,12 +443,12 @@ async function relocate(
       return retryable(failed, descriptor) ? undefined : last;
     }
     const node = screen.nodes.get(result.id);
-    const found = node === undefined ? undefined : { ...result, node, screen };
+    const found = node === undefined ? undefined : { ...result, node, screen, rank };
     if (found !== undefined && usable(found)) return found;
     waitingForBox ||= found !== undefined;
     if (!refused) last = { kind: 'failed', failure: 'target-not-found' };
     return undefined;
-  }, look);
+  }, look, undefined, descriptor);
   return settled ?? last;
 }
 
@@ -447,7 +479,7 @@ async function relocateEnds(
     if (result.kind === 'found') {
       const node = screen.nodes.get(result.id);
       if (node === undefined) return { relocated: { kind: 'failed', failure: 'target-not-found' }, wait: true };
-      return { relocated: { ...result, node, screen }, wait: false };
+      return { relocated: { ...result, node, screen, rank }, wait: false };
     }
     if (result.failure === 'target-ambiguous' && result.twinLeft === true) refused.add(descriptor);
     if (result.failure === 'target-ambiguous' && !refused.has(descriptor) && waitingForBox.has(descriptor)) {
@@ -539,7 +571,50 @@ function retryable(result: Extract<RelocationResult, { kind: 'failed' }>, descri
   return result.twinLeft === true || descriptor.position !== undefined;
 }
 
-type Found = Extract<RelocationResult, { kind: 'found' }> & { readonly node: RedactedNode; readonly screen: SemanticScreen };
+type Found = Extract<RelocationResult, { kind: 'found' }> & {
+  readonly node: RedactedNode;
+  readonly screen: SemanticScreen;
+  readonly rank: number | undefined;
+};
+
+export class ReplayTarget implements ExecutorTarget {
+  readonly id: string;
+  readonly #descriptor: TraceTargetDescriptor;
+  readonly #original: ObservedNodes;
+  #held: number | undefined;
+  #observed: TraceTargetDescriptor | undefined;
+  #twinned: boolean;
+
+  constructor(descriptor: TraceTargetDescriptor, found: Found) {
+    this.id = found.id;
+    this.#descriptor = descriptor;
+    this.#original = found.screen.nodes;
+    this.#held = found.rank;
+    this.#observed = describeTarget(found.node);
+    this.#twinned = hasTwinsWithoutTestId(found.node, undefined, found.screen.nodes);
+  }
+
+  matches(node: RedactedNode, nodes: ObservedNodes): boolean {
+    if (nodes === this.#original) return node.ref.id === this.id;
+    const rank = matchedTierRank(this.#descriptor, nodes);
+    const result = heldToTier(relocateDescriptor(this.#descriptor, nodes), this.#held, rank);
+    this.#held = strongerTier(this.#held, rank);
+    if (result.kind !== 'found' || result.id !== node.ref.id) return false;
+    const observed = this.#observed;
+    const candidate = describeTarget(node);
+    if (observed === undefined || candidate === undefined) return false;
+    if (!fieldsEqual(observed, candidate, ['role', 'placeholder', 'inputPurpose'])) return false;
+    if (observed.name !== candidate.name) return false;
+    if (observed.name === undefined && observed.testId === undefined && !fieldsEqual(observed, candidate, ['text'])) return false;
+    if (observed.testId !== undefined && candidate.testId !== observed.testId) {
+      const same = relocateDescriptor({ ...observed, ...(this.#twinned ? { twinsWithoutTestId: true } : {}) }, nodes);
+      if (same.kind !== 'found' || same.id !== node.ref.id) return false;
+    }
+    this.#observed = candidate;
+    this.#twinned ||= hasTwinsWithoutTestId(node, undefined, nodes);
+    return true;
+  }
+}
 
 type Relocated =
   | Found
@@ -556,8 +631,7 @@ async function placePoint(
   | { readonly kind: 'failed'; readonly failure: ReplayHandOffReason; readonly why?: string }
 > {
   if (end.within === undefined) {
-    const screen = await firstLook(host, look);
-    if (screen.kind === 'pixels') return { kind: 'failed', failure: 'action-failed' };
+    const screen = await checkBeforeDispatch(host, look);
     if (screen.viewport.width !== viewport.width || screen.viewport.height !== viewport.height) {
       return {
         kind: 'failed',
@@ -615,7 +689,7 @@ async function placePoints(
 
 function placeWithin(
   relocated: Relocated,
-  planned: { readonly fx: number; readonly fy: number; readonly point: ViewportPoint; readonly viewport: TraceViewport },
+  planned: { readonly descriptor: TraceTargetDescriptor; readonly fx: number; readonly fy: number; readonly point: ViewportPoint; readonly viewport: TraceViewport },
 ): ViewportPoint | undefined {
   const inside = (box: Box, live: TraceViewport): ViewportPoint | undefined => {
     const at = { x: box.x + planned.fx * box.width, y: box.y + planned.fy * box.height };
@@ -626,6 +700,7 @@ function placeWithin(
     const box = visibleBox(relocated.node);
     return box === undefined ? undefined : inside(box, relocated.screen.viewport);
   }
+  if (isIdTarget(planned.descriptor)) return undefined;
   if (relocated.failure !== 'target-ambiguous' || relocated.twinLeft === true || relocated.screen === undefined) return undefined;
   const { viewport, nodes } = relocated.screen;
   if (viewport.width !== planned.viewport.width || viewport.height !== planned.viewport.height) return undefined;
@@ -673,7 +748,7 @@ async function scrollOnce(
   if (list !== undefined) {
     const relocated = await relocate(host, list.descriptor, look);
     if (relocated.kind === 'found') {
-      await host.actions.scroll(direction, { id: relocated.id });
+      await host.actions.scroll(direction, new ReplayTarget(list.descriptor, relocated));
       return { kind: 'list' };
     }
     const twinLeft = relocated.failure === 'target-ambiguous' && relocated.twinLeft === true;
@@ -683,9 +758,10 @@ async function scrollOnce(
   return { kind: 'viewport' };
 }
 
-type Look =
+type Look = { readonly onPath?: string | undefined } & (
   | { readonly kind: 'in-hand'; readonly screen: SemanticScreen }
-  | { readonly kind: 'capture'; readonly settle: SettleMode };
+  | { readonly kind: 'capture'; readonly settle: SettleMode }
+);
 
 const HELD_STILL: Look = { kind: 'capture', settle: 'held-still' };
 
@@ -694,12 +770,24 @@ function lookBeforeAction(previous: RecordedAction | undefined, initial: Semanti
   return initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: initial };
 }
 
-function firstLook(host: ScreenHost, look: Look): Promise<ObservedScreen> {
-  switch (look.kind) {
-    case 'in-hand':
-      return Promise.resolve(look.screen);
-    case 'capture':
-      return host.observe(look.settle);
+async function checkBeforeDispatch(host: ReplayHost, look: Look): Promise<SemanticScreen> {
+  const screen = await pollSettled(host, (current) => current, look);
+  if (!screen) throw new ReplayGuardError('incomplete screen before the next action', 'action-failed');
+  return screen;
+}
+
+async function captureBefore(host: ScreenHost, mode: SettleMode, deadline: Deadline, target?: TraceTargetDescriptor) {
+  const left = deadline.remaining();
+  if (!left) return undefined;
+  const timeout = new Error('replay capture timed out');
+  try {
+    const screen = await withScopedBudget(left, host.signal, () => timeout, (signal) =>
+      host.observe(mode, target, { signal, remainingMs: () => deadline.remaining() }));
+    return deadline.expired() ? undefined : screen;
+  } catch (cause) {
+    if (isReplayFatal(cause, host.signal)) throw cause;
+    if (cause === timeout || (deadline.remaining() <= POLL_INTERVAL_MS && isOperationTimeout(cause))) return undefined;
+    throw cause;
   }
 }
 
@@ -707,20 +795,31 @@ async function pollSettled<T>(
   host: ScreenHost,
   probe: (screen: SemanticScreen) => T | undefined,
   look: Look,
+  deadline = new Deadline(RETRY_TIMEOUT_MS),
+  target?: TraceTargetDescriptor,
 ): Promise<T | undefined> {
-  const startedMs = Date.now();
-  let screen = await firstLook(host, look);
-  for (let attempt = 0; ; attempt += 1) {
-    if (screen.kind === 'pixels' || !host.traceEligible) return undefined;
-    const answer = probe(screen);
+  let screen = look.kind === 'in-hand' ? look.screen : await captureBefore(host, look.settle, deadline, target);
+  let wrongPath = look.onPath !== undefined;
+  for (let attempt = 0; screen && !deadline.expired(); attempt += 1) {
+    if (screen.kind === 'pixels') throw new ReplayGuardError('the target needs a semantic screen', 'target-not-found');
+    if (!host.traceEligible) throw new ReplayGuardError('incomplete screen before the next action', 'action-failed');
+    wrongPath = look.onPath !== undefined && screen.path !== look.onPath;
+    const answer = wrongPath ? undefined : probe(screen);
     if (answer !== undefined) return answer;
-    const delay = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!;
-    if (Date.now() - startedMs + delay > RETRY_TIMEOUT_MS || host.remainingMs() <= delay) {
-      return undefined;
-    }
+    const left = deadline.remaining();
+    const delay = Math.min(left, RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!);
+    if (delay <= 0 || host.remainingMs() <= delay) break;
     await sleep(delay, host.signal);
-    screen = await host.observe('raw');
+    screen = await captureBefore(host, 'raw', deadline, target);
   }
+  if (wrongPath) throw new ReplayGuardError('the recorded screen did not appear before the next action', 'target-not-found');
+  return undefined;
+}
+
+function guardCause(cause: unknown): ReplayGuardError | undefined {
+  const guards: ReplayGuardError[] = [];
+  hasCause(cause, (error) => error instanceof ReplayGuardError && guards.push(error) > 0);
+  return guards[0];
 }
 
 function isUncertainCommit(cause: unknown): boolean {

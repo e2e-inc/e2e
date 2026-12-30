@@ -346,7 +346,9 @@ first window loads. A name already taken there gets a number, as
 
 Run with `--video on`, or set `video` in the config, to record every test.
 The video follows the window `screen` reads, through `app.open({ restart: true })` too, and
-is saved as one `.webm` with the test's results. To record part of a test,
+is saved as one `.webm` with the test's results. When it moves to a much larger
+window, such as the main window after a splash window, it goes on in a new
+`.webm`. To record part of a test,
 call `screen.startRecording()` and `screen.stopRecording()`.
 
 Encoding needs ffmpeg: the engine finds one, or downloads it on the first
@@ -423,7 +425,7 @@ The engine adds `--no-sandbox` on Linux automatically.
 | Long press | Holds for 800 ms by default, compared to 500 ms on the web |
 | CSS selectors | `screen.locator()` searches the window document and its shadow roots one root at a time, and never enters frames. A closed root is searched when a script attaches it; a declarative one (`shadowrootmode="closed"`) is not, and one attached while the app starts can be missed |
 | Large windows | A locator fails in a window with more than 50,000 elements |
-| Crashed renderers | A crashed window fails reads until you reload it with `screen.reload()` or restart the app |
+| Crashed renderers | A crashed window fails reads and input until you reload it with `screen.reload()` or restart the app |
 | Console and errors | [`app.logs`](/reference/app#logs) captures console messages from every window and from the main process, with main-process lines prefixed with `[main] `. [`app.errors`](/reference/app#errors) captures uncaught errors and renderer crashes from every window |
 
 [Behavior on Electron](/reference/electron#behavior-on-electron) has the full
@@ -431,10 +433,10 @@ list.
 
 ## Security
 
-The app runs in an isolated environment, password fields are never read and
-are painted black in screenshots, and a window that leaves your app's
-directory for another local file is not observed or captured. During each
-test the main process listens on an unauthenticated loopback port for
+The app runs in an isolated environment and password fields are never read.
+A window that leaves your app's directory for another local file is
+observed, captured, and logged like any other page. During each test the
+main process listens on an unauthenticated loopback port for
 `app.evaluate()`. See [Security](/reference/electron#security) for the
 details.
 

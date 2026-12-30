@@ -12,7 +12,7 @@ import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { createFixtures } from '../../src/run/fixtures.ts';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { ModelAdapters } from '@e2e-dev/core/lib/run/model-adapters';
-import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { defineTool, getToolContext } from '@e2e-dev/core/lib/agent/tool';
 import type { E2EConfig } from '../../src/run-types.ts';
 import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
@@ -29,7 +29,7 @@ afterAll(() => rmSync(ARTIFACTS, { recursive: true, force: true }));
 const PNG = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: 'image/png' });
 
 function engineOf(members: Omit<EngineSessionHandle, 'dispose'>, name = 'fake'): Engine {
-  return defineEngine({ name, version: '1', platform: 'custom', start: startWith(members) });
+  return defineEngine({ name, version: '1', platform: 'custom', appIdentity: () => name, start: startWith(members) });
 }
 
 async function runtime(engine: Engine, overrides: Partial<E2EConfig> = {}) {
@@ -645,6 +645,7 @@ describe('app steering hooks', () => {
       name: 'fake',
       version: '1',
       platform: 'custom',
+      appIdentity: () => 'fake',
       start: startWith({
         observe: async () => snapshot([]),
         ...(pinned ? { openApp: async () => { calls.push('restart'); } } : {}),
@@ -977,7 +978,6 @@ describe('assert evidence under a custom executor', () => {
       return { status: 'passed', summary: 'holds' };
     },
   };
-  const blind: StepExecutor = { name: 'blind', version: '1', runStep: async () => ({ status: 'passed', summary: 'holds' }) };
   const engineWith = (screenshot: () => Promise<Blob>) => engineOf({ observe: async () => snapshot([]), artifacts: { screenshot } });
 
   it('attaches the screenshot the engine delivers after the verdict', async () => {
@@ -989,13 +989,21 @@ describe('assert evidence under a custom executor', () => {
     expect(steps.all().at(-1)).toMatchObject({ api: 'agent.assert', status: 'passed', artifacts: ['artifact'] });
   });
 
-  it('captures no evidence for a verdict the executor reached without observing the screen', async () => {
-    const screenshot = vi.fn(async () => PNG);
-    const { fixtures, steps, registerArtifact } = await runtime(engineWith(screenshot), { agents: { default: { executor: blind } } });
+  it('passes explicit vision:false to a vision-capable executor but omits the default', async () => {
+    const seen: (StepExecutorContext['step']['vision'])[] = [];
+    const executor: StepExecutor = {
+      name: 'vision',
+      vision: true,
+      async runStep(context) {
+        seen.push(context.step.vision);
+        return { status: 'passed', summary: 'holds' };
+      },
+    };
+    const { fixtures } = await runtime(engineWith(async () => PNG), { agents: { default: { executor } } });
     await fixtures.agent.assert('the screen holds');
-    expect(screenshot).not.toHaveBeenCalled();
-    expect(registerArtifact).not.toHaveBeenCalled();
-    expect(steps.all().at(-1)).toMatchObject({ api: 'agent.assert', status: 'passed', artifacts: [] });
+    await fixtures.agent.assert('the screen is tree-only', { vision: false });
+    await fixtures.agent.assert('the screen is pixels only', { vision: 'only' });
+    expect(seen).toEqual([undefined, false, 'only']);
   });
 
   it('abandons a screenshot the engine never delivers at the operation budget, not the step timeout, and keeps the verdict', async () => {

@@ -3,7 +3,7 @@ import type { EngineCall, PointerAction, ViewportPoint } from '@e2e-dev/core/eng
 import { performAtPoint, performOnNode, swipeWindow, type ActionContext } from '../../src/actions.ts';
 import type { Box } from '../../src/actionability.ts';
 import { withBudget } from '../../src/budget.ts';
-import { Connection, type Session } from '../../src/cdp/connection.ts';
+import { Connection, type Session } from '@e2e-dev/dom/cdp';
 import { HeldInput, Keyboard, Mouse, Touchscreen } from '../../src/cdp/input.ts';
 import { followOtherRenderers, touchEmulationError, type DevTools } from '../../src/devtools.ts';
 import { nextFrame, scrollTarget, viewportSize } from '../../src/in-page/node-ops.ts';
@@ -18,6 +18,7 @@ type Sent = {
   readonly type?: string;
   readonly key?: string;
   readonly modifiers?: number;
+  readonly timestamp?: number;
   readonly touchPoints?: readonly { readonly x: number; readonly y: number }[];
 };
 
@@ -153,8 +154,8 @@ function call(timeoutMs = 5_000, signal = new AbortController().signal): EngineC
   return { signal, timeoutMs, origin: 'test' };
 }
 
-function context(touchscreen: boolean, devtools?: DevTools): ActionContext {
-  return { touchscreen, devtools } as ActionContext;
+function context(touchscreen: boolean, devtools?: DevTools, chromiumMajor?: number): ActionContext {
+  return { touchscreen, devtools, chromiumMajor } as ActionContext;
 }
 
 function nodeOps(hit: (x: number, y: number) => { readonly ok: boolean; readonly reason?: string }, shown: (backendNodeId: number) => Box | null, onCentre = () => undefined): DevTools {
@@ -198,9 +199,9 @@ function frameHost(touchscreen: boolean): { readonly sent: Command[]; readonly f
   const sent: Command[] = [];
   const failures: unknown[] = [];
   const scopes: ('window' | 'frame')[] = [];
-  let onMessage: (message: string) => void = () => undefined;
+  let onMessage: (message: unknown) => void = () => undefined;
   const connection = new Connection({
-    send: (message) => void sent.push(JSON.parse(message) as Command),
+    send: (message) => void sent.push(message as Command),
     onMessage: (handler) => {
       onMessage = handler;
     },
@@ -217,7 +218,7 @@ function frameHost(touchscreen: boolean): { readonly sent: Command[]; readonly f
     failures,
     scopes,
     frameSent: () => sent.filter((command) => command.sessionId === 'F1').map((command) => command.method),
-    receive: (message) => onMessage(JSON.stringify(message)),
+    receive: (message) => onMessage(message),
   };
 }
 
@@ -538,6 +539,19 @@ describe('a touchscreen', () => {
     expect(time(touches.at(-2)) - time(touches[0])).toBeGreaterThanOrEqual(50);
   });
 
+  it('sends touch times with a timed swipe only from Chromium 151, as older versions read them against a stale clock', async () => {
+    const timesOn = async (chromiumMajor?: number): Promise<boolean[]> => {
+      const { window, sent } = windowOf();
+      const action = { kind: 'swipeTo', target: { x: 100, y: 50 }, durationMs: 64 } as const;
+      await withBudget(call(), 'swipeTo', (budget) => performAtPoint(context(true, undefined, chromiumMajor), window, { x: 100, y: 150 }, action, budget));
+      return [...new Set(touchesOf(sent).map((event) => event.timestamp !== undefined))];
+    };
+
+    expect(await timesOn(151)).toEqual([true]);
+    expect(await timesOn(150)).toEqual([false]);
+    expect(await timesOn()).toEqual([false]);
+  });
+
   it('refuses a touch swipe between two points too close for a pan before the finger goes down', async () => {
     const { window, sent } = windowOf();
     await expect(at(window, { kind: 'swipeTo', target: { x: 100, y: 136 } })).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('too short') });
@@ -670,7 +684,7 @@ describe('a touchscreen', () => {
     let dropped = (): void => undefined;
     const connection = new Connection({
       send: (message) => {
-        if (message.includes('"touchStart"')) queueMicrotask(dropped);
+        if ((message.params as { readonly type?: string }).type === 'touchStart') queueMicrotask(dropped);
       },
       onMessage: () => undefined,
       onClose: (handler) => {

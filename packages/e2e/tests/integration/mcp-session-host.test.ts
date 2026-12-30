@@ -1,8 +1,10 @@
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { ConfigurationError } from '@e2e-dev/core/engine';
 import { createFakeEngine, FAKE_APP_URL, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { gate } from '../helpers/gate.ts';
@@ -28,6 +30,17 @@ const { defineTool } = (await import(agentModule)) as typeof import('@e2e-dev/co
 const serverModule = new URL('../../dist/config/server.js', import.meta.url).href;
 const { server } = (await import(serverModule)) as typeof import('../../src/config/server.ts');
 
+const listening = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = connect(port, '127.0.0.1');
+
+    socket.once('error', () => resolve(false));
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+  });
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function engines(...behaviors: FakeEngineBehavior[]): { readonly next: () => FakeEngineHandle; readonly made: FakeEngineHandle[] } {
@@ -51,7 +64,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     readonly maxSessions?: number;
     readonly maxSteps?: number;
     readonly video?: RecordingMode;
-    readonly target?: Pick<Target, 'needs' | 'identity'>;
+    readonly target?: Pick<Target, 'needs' | 'appIdentity'>;
     readonly loaded?: Promise<void>;
     readonly evaluate?: (configPath: string) => void;
     readonly onSessionEnd?: (summary: McpSessionSummary) => void;
@@ -163,6 +176,15 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const methods = fake.operations.map((operation) => operation.method);
     expect(methods.indexOf('restart')).toBeGreaterThan(-1);
     expect(methods.indexOf('restart')).toBeLessThan(methods.indexOf('observe'));
+    await device.close('done');
+  });
+
+  it("redacts a configured secret in the target's appIdentity from the opening text", async () => {
+    const fake = createFakeEngine({ device: true, app: { bundleId: 'com.example.greeter' } });
+    const device = host(() => fake, { secrets: { tenant: 'identity-tenant-1' }, target: { appIdentity: 'greeter-identity-tenant-1' } });
+    const { text } = await device.open({});
+    expect(text).toContain('App: greeter-<secret:tenant>, launched fresh.');
+    expect(text).not.toContain('identity-tenant-1');
     await device.close('done');
   });
 
@@ -486,20 +508,23 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(fakes.made.map((fake) => fake.stats())).toEqual([expect.objectContaining({ opens: 0 })]);
   });
 
-  it('stops the server a hung start left running when the request is cancelled', async () => {
+  it('stops the server a hung start left running when the request is cancelled, and starts it again for the next one', async () => {
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
     writeStartupScripts(dir);
     const cancelling = host(engines().next, {
       ...needsApp({ executable: process.execPath, args: ['server.cjs', String(port)], port, readyPath: '/never-ready', startupTimeout: 600_000 }),
     });
-    const request = new AbortController();
-    const opening = cancelling.open({}, request.signal);
-    await expect.poll(() => fetch(url).then((response) => response.ok, () => false)).toBe(true);
-    request.abort();
-    await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
-    await expect(fetch(url)).rejects.toThrow();
-    expect(cancelling.isOpen).toBe(false);
+    for (const starts of ['app\n', 'app\napp\n']) {
+      const request = new AbortController();
+      const opening = cancelling.open({}, request.signal);
+      await expect.poll(() => fetch(url).then((response) => response.ok, () => false), { timeout: 5_000 }).toBe(true);
+      expect(startupLog(dir)).toBe(starts);
+      request.abort();
+      await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+      expect(await listening(port)).toBe(false);
+      expect(cancelling.isOpen).toBe(false);
+    }
   });
 
   it('keeps the credential registry of an open session when another fails to open', async () => {
@@ -848,6 +873,29 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     await coded.close('done');
   });
 
+  it('refuses locate where the engine blocks only the agent, while run_code still reads the screen', async () => {
+    const node = { ref: { id: 'n1', revision: '' }, role: 'heading', name: 'Private', states: { hidden: false } };
+    const fake = createFakeEngine({
+      locate: (_expression, { origin }) => {
+        if (origin === 'agent') throw new ConfigurationError('POLICY_DENIED', 'the app hides this screen from the agent');
+        return [node];
+      },
+    });
+    const blocked = host(() => fake);
+    const id = sessionId(await blocked.open({}));
+    const signal = new AbortController().signal;
+    try {
+      const located = await blocked.call(id, 'locate', { role: 'heading' }, { signal });
+      expect(located.errorCode).toBe('POLICY_DENIED');
+      expect(JSON.stringify(located.result)).not.toContain('Private');
+
+      const { result } = await blocked.call(id, 'run_code', { code: "return await screen.getByRole('heading').count();" }, { signal });
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('Returned: 1') })]);
+    } finally {
+      await blocked.close('done', id);
+    }
+  });
+
   it('fails run_code at its time limit even when the code catches the failure the limit causes', async () => {
     const coded = host(() => createFakeEngine({ gadget: true }));
     const id = sessionId(await coded.open({}));
@@ -1005,7 +1053,7 @@ test('runs on its own attempt', async () => {
     expect(summaries[0]).toMatchObject({ toolCalls: new Map([['tap', 1]]), failedCalls: 1 });
   });
 
-  it('logs a warning with recent output when a shared server exits and restarts it for the next session', async () => {
+  it('logs a warning with recent output when a shared server exits, and restarts it for the sessions opened after', async () => {
     writeStartupScripts(dir);
     writeFileSync(path.join(dir, 'crashing.cjs'), `
 const fs = require('node:fs');
@@ -1024,6 +1072,7 @@ require('./server.cjs');
     });
     const first = sessionId(await shared.open({}));
     try {
+      expect(logs).toContain(`info: service: service "app": listening at http://127.0.0.1:${port}/`);
       writeFileSync(path.join(dir, 'crash'), '');
       await expect.poll(
         () => logs.find((entry) => entry.startsWith('warning: service: service "app": the server exited with code 1 after becoming ready')),
@@ -1032,10 +1081,39 @@ require('./server.cjs');
       rmSync(path.join(dir, 'crash'));
       const second = sessionId(await shared.open({}));
       expect(startupLog(dir)).toBe('app\napp\n');
+      await shared.close('done', first);
+      const third = sessionId(await shared.open({}));
+      expect(startupLog(dir)).toBe('app\napp\n');
       await shared.close('done', second);
+      expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe('ready');
+      await shared.close('done', third);
+      expect(await listening(port)).toBe(false);
     } finally {
-      await shared.close('done', first).catch(() => undefined);
+      await shared.closeAll('done');
     }
+  });
+
+  it.skipIf(process.platform === 'win32')('stops the processes a shared server leaves behind when it exits, before the next session starts it again', async () => {
+    writeStartupScripts(dir);
+    writeFileSync(path.join(dir, 'launcher.cjs'), `
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+spawn(process.execPath, ['server.cjs', process.argv[2]], { stdio: 'ignore' }).unref();
+setInterval(() => { if (fs.existsSync('exit-leader')) process.exit(0); }, 10);
+`);
+    const port = await freePort();
+    const shared = host(engines().next, { maxSessions: 2, ...needsApp({ executable: process.execPath, args: ['launcher.cjs', String(port)], port }) });
+    await shared.open({});
+    try {
+      writeFileSync(path.join(dir, 'exit-leader'), '');
+      await expect.poll(() => logs, { timeout: 5_000 }).toContainEqual(expect.stringContaining('the server exited with code 0 after becoming ready'));
+      rmSync(path.join(dir, 'exit-leader'));
+      await shared.open({});
+      expect(startupLog(dir)).toBe('app\napp\n');
+    } finally {
+      await shared.closeAll('done');
+    }
+    await expect.poll(() => listening(port), { timeout: 5_000 }).toBe(false);
   });
 
   it('logs a warning when a shared service reports a failure and starts it again for the next session', async () => {
@@ -1081,7 +1159,7 @@ require('./server.cjs');
       },
     };
     const frontend: Service = {
-      needs: { backend },
+      needs: { backend, seed },
       async *start() {
         yield {};
       },

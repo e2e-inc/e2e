@@ -10,12 +10,11 @@ import {
   type TextPattern,
 } from '@e2e-dev/core/engine';
 import type { AllCandidateFilter } from '@e2e-dev/dom';
-import { REGISTRY_KEY } from '@e2e-dev/dom';
+import { querySelectorAllDeep, queryXPath, REGISTRY_KEY } from '@e2e-dev/dom';
 import { frameProbe } from '../frame-probe.ts';
 import { stale, unsupported } from './errors.ts';
-import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
 import type { CdpPage } from './page.ts';
-import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type SelectorNarrowStep, type WalkStep } from './read.ts';
+import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type ScopedKeep, type SelectorNarrowStep, type WalkStep } from './read.ts';
 
 const MAX_LOCATE_NODES = 50_000;
 
@@ -199,10 +198,10 @@ const SCOPED_QUERY = `function (ids, selector) {
   const scopes = [];
   for (const id of ids) {
     const element = registry?.get(id)?.deref();
-    if (element !== undefined && element.isConnected) scopes.push(element);
+    if (element === undefined || !element.isConnected) return null;
+    scopes.push(element);
   }
-  if (scopes.length === 0) return [];
-  return querySelectorAllDeep(scopes, selector, queryXPath).map((element) => element[REF_KEY]).filter((id) => typeof id === 'string');
+  return querySelectorAllDeep(scopes, selector, queryXPath).map((element) => (typeof element[REF_KEY] === 'string' ? element[REF_KEY] : null));
 }`;
 
 const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
@@ -213,27 +212,34 @@ const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
   const out = Object.create(null);
   for (const id of ids) {
     const element = registry?.get(id)?.deref();
-    if (element === undefined || !element.isConnected) continue;
+    if (element === undefined || !element.isConnected) return null;
     const per = Object.create(null);
     for (const selector of selectors) {
-      per[selector] = querySelectorAllDeep(element, selector, queryXPath)
-        .map((matched) => matched[REF_KEY])
-        .filter((matchedId) => typeof matchedId === 'string');
+      per[selector] = querySelectorAllDeep(element, selector, queryXPath).map((matched) => (typeof matched[REF_KEY] === 'string' ? matched[REF_KEY] : null));
     }
     out[id] = per;
   }
   return out;
 }`;
 
+function detachedScope(): EngineError {
+  return stale('the page changed while it was read: an element the locator searches within left the document');
+}
+
 function readsLightTree(selector: string): boolean {
   return /^\s*\*?css:light=/i.test(selector) || /:light\(/i.test(selector);
 }
 
-function needsCandidateScope(selector: string): boolean {
+function readsCandidate(selector: string): boolean {
   if (readsLightTree(selector)) return true;
   if (/:scope(?![a-z0-9_-])/i.test(selector) || selector.includes('>>') || /:nth-match\(/i.test(selector) || /:(?:left-of|right-of|above|below|near)\(/i.test(selector)) return true;
   const trimmed = selector.trim();
-  if (/^(?:xpath=|text(?::light)?=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
+  if (/(?:^|,)\s*(?:\/\*[\s\S]*?\*\/\s*)*[>+~]/.test(trimmed.replace(/^\*?css=/i, ''))) return true;
+  return /^(?:xpath=|text(?::light)?=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed);
+}
+
+function needsCandidateScope(selector: string): boolean {
+  if (readsCandidate(selector)) return true;
   let quote = '';
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -253,7 +259,7 @@ function needsCandidateScope(selector: string): boolean {
     else if (char === '(') {parenDepth += 1;}
     else if (char === ')') {parenDepth -= 1;}
     else if (bracketDepth === 0) {
-      const isCombinator = char === '>' || char === '+' || char === '~' || (parenDepth === 0 && /\s/.test(char));
+      const isCombinator = char === '>' || char === '+' || char === '~' || char === ',' || (parenDepth === 0 && /\s/.test(char));
       if (isCombinator) return true;
       if (parenDepth > 0 && /\s/.test(char) && /:(?:is|where|not|has)\(/i.test(selector)) return true;
     }
@@ -296,20 +302,20 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
         return false;
     }
   };
-  const visit = (part: LocatorExpression, inHas: boolean, underHas: boolean): boolean => {
+  const visit = (part: LocatorExpression, inHas: boolean, underHas: boolean, scoping: boolean): boolean => {
     switch (part.kind) {
       case 'index':
-        return visit(part.source, inHas, underHas);
+        return visit(part.source, inHas, underHas, scoping);
       case 'union':
-        return visit(part.left, inHas, underHas) && visit(part.right, inHas, underHas);
+        return visit(part.left, inHas, underHas, scoping) && visit(part.right, inHas, underHas, scoping);
       case 'filter':
         return (
-          visit(part.source, inHas, underHas) &&
-          (part.has === undefined || visit(part.has, true, true)) &&
-          (part.hasNot === undefined || visit(part.hasNot, true, true))
+          visit(part.source, inHas, underHas, scoping) &&
+          (part.has === undefined || visit(part.has, true, true, false)) &&
+          (part.hasNot === undefined || visit(part.hasNot, true, true, false))
         );
       case 'query': {
-        if (part.scope !== undefined && !visit(part.scope, false, underHas)) return false;
+        if (part.scope !== undefined && !visit(part.scope, inHas, underHas, true)) return false;
         switch (part.query.kind) {
           case 'role':
             if (part.query.value.kind !== 'string') return false;
@@ -334,13 +340,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
             add({ kind: 'displayValue' });
             return true;
           case 'text':
-            add({
-              kind: 'text',
-              pattern:
-                part.query.value.kind === 'regexp'
-                  ? { kind: 'regexp', source: part.query.value.source, flags: part.query.value.flags }
-                  : { kind: 'string', value: part.query.value.value, exact: part.query.value.exact },
-            });
+            add({ kind: 'keep' });
             return true;
         }
       }
@@ -351,8 +351,8 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
           if (!isSelectorOnly(node.scope)) return false;
           const chained = !underHas && readsLightTree(node.selector) && scopeSelectors(node.scope) !== undefined;
           if (needsCandidateScope(node.selector) && !chained) return false;
-          if (!visit(node.scope, false, underHas)) return false;
-        } else if ((inHas && needsCandidateScope(node.selector)) || (underHas && readsLightTree(node.selector))) {
+          if (!visit(node.scope, inHas, underHas, true)) return false;
+        } else if ((inHas && (scoping ? readsCandidate(node.selector) : needsCandidateScope(node.selector))) || (underHas && readsLightTree(node.selector))) {
           return false;
         }
         add({ kind: 'keep' });
@@ -360,7 +360,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
       }
     }
   };
-  if (!visit(expression, false, false) || filters.length === 0) return undefined;
+  if (!visit(expression, false, false, false) || filters.length === 0) return undefined;
   return filters.length === 1 ? filters[0] : { kind: 'any', filters };
 }
 
@@ -584,8 +584,11 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
   const listed = narrowPlan === undefined ? selectorsOf(expression, new Set(), frameSelectors) : new Set([narrowPlan.selector]);
   const selectors = steps === undefined ? [...listed] : [];
   const watch = framed || probe !== undefined || options.store === false || !readsOnlyMarkup(expression) ? undefined : registry.reserveIds(1);
-  return readThroughNavigation(page, deadline, signal, async () => {
+  const attempt = async (keepWithin: readonly ScopedKeep[]): Promise<Located> => {
     const main = page.mainFrame;
+    const missed: ScopedKeep[] = [];
+    const keeps = (scopes: readonly string[], selector: string): boolean =>
+      keepWithin.some((each) => each.selector === selector && each.scopes.length === scopes.length && each.scopes.every((id, at) => id === scopes[at]));
     const read = await walkFrames(
       {
         page,
@@ -604,6 +607,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
         ...(narrowPlan === undefined ? {} : { narrow: narrowPlan.steps, narrowWithin: narrowPlan.within }),
         ...(watch === undefined ? {} : { watch }),
         ...(scopeChains.length === 0 ? {} : { scopeChains }),
+        ...(keepWithin.length === 0 ? {} : { keepWithin }),
         deadline,
         signal,
       },
@@ -689,13 +693,11 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       if (ids.length === 0) return [];
       const rootRegistryId = registry.lookup(read.tree.ref).registryId;
       const answer = await page.callFunction(document, SCOPED_QUERY, [{ value: ids }, { value: selector }]);
+      if (answer.value === null) throw detachedScope();
       const found = Array.isArray(answer.value) ? (answer.value as unknown[]) : [];
-      return found
-        .map((id) => (id === rootRegistryId ? ROOT_NODE_ID : id))
-        .flatMap((id) => {
-          const node = typeof id === 'string' ? byId.get(id) : undefined;
-          return node === undefined || read.documentOf.get(node.ref.id) !== document ? [] : [node];
-        });
+      const nodes = found.map((id) => (typeof id === 'string' ? byId.get(id === rootRegistryId ? ROOT_NODE_ID : id) : undefined));
+      if (!framed && document === main && nodes.includes(undefined) && !keeps(ids, selector)) missed.push({ scopes: ids, selector });
+      return nodes.flatMap((node) => (node === undefined || read.documentOf.get(node.ref.id) !== document ? [] : [node]));
     };
     const documentIn = (part: LocatorExpression): string | undefined => {
       switch (part.kind) {
@@ -755,6 +757,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
             ...(aria.role === null ? {} : { role: aria.role }),
             ...(aria.name === null ? {} : { name: aria.name }),
             ...(aria.level === null ? {} : { level: aria.level }),
+            ...(aria.states === undefined ? {} : { states: { ...node.states, ...aria.states } }),
             ...(children === undefined ? {} : { children }),
           };
         }
@@ -909,7 +912,17 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       const answer: unknown = registryIds.length === 0
         ? {}
         : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }])).value;
+      if (answer === null) throw detachedScope();
       const table = (typeof answer === 'object' && answer !== null ? answer : {}) as Record<string, Record<string, unknown>>;
+      if (!framed && inside === main) {
+        for (const id of registryIds) {
+          for (const selector of candidateSelectors) {
+            const raw = table[id]?.[selector];
+            const unread = Array.isArray(raw) && raw.some((item) => item !== rootRegistryId && (typeof item !== 'string' || !byId.has(item)));
+            if (unread && !keeps([id], selector)) missed.push({ scopes: [id], selector });
+          }
+        }
+      }
       const selectorMatches = (root: SemanticNode, ids: ReadonlySet<string>): SemanticNode[] => {
         const out: SemanticNode[] = [];
         const visit = (node: SemanticNode): void => {
@@ -1125,6 +1138,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       if (steps !== undefined && cause instanceof EngineError && (cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) await validateSelectors(page, settings, registry, steps);
       throw cause;
     }
+    if (missed.length > 0) return attempt([...keepWithin, ...missed]);
     const rawMatched = resolveExpression(resolved, [read.tree], resolveOptions(documentIn(resolved) ?? main));
     const matched = rewrote || narrowPlan !== undefined ? rawMatched : locatorOrder(rawMatched);
     if (read.truncatedByLimit) {
@@ -1150,7 +1164,8 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
     if (filtered) return { nodes };
     const screen: EngineSnapshot = { location: read.location, root: read.tree, viewport: read.main.viewport };
     return { nodes, screen };
-  });
+  };
+  return readThroughNavigation(page, deadline, signal, () => attempt([]));
 }
 
 async function validateSelectors(page: CdpPage, settings: ReadSettings, registry: CdpRefRegistry, steps: readonly WalkStep[]): Promise<void> {

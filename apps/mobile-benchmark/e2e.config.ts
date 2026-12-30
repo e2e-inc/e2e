@@ -21,6 +21,7 @@ export const ios = mobile({
 
 export const android = mobile({
   platform: 'android',
+  device: process.env.E2E_MOBILE_BENCHMARK_ANDROID_DEVICE,
   session: 'e2e-mobile-benchmark-android',
   app: { bundleId: APP_ID, appPath: process.env.E2E_MOBILE_BENCHMARK_ANDROID_APP },
   transition: 1_500,
@@ -33,12 +34,12 @@ export default {
     {
       name: 'ios-simulator',
       engine: ios,
-      identity: `${APP_ID}-ios`,
+      appIdentity: `${APP_ID}-ios`,
     },
     {
       name: 'android-emulator',
       engine: android,
-      identity: `${APP_ID}-android`,
+      appIdentity: `${APP_ID}-android`,
     },
   ],
   workers: Math.max(1, iosDevices?.length ?? 1),

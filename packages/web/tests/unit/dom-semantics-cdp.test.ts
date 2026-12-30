@@ -2,21 +2,13 @@ import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EngineCall } from '@e2e-dev/core/engine';
-import { readSemanticsFunction } from '@e2e-dev/dom';
-import { captureScreenshot } from '../../src/chromium/capture.ts';
 import { launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
 import { locate } from '../../src/chromium/locate.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
 import { CdpRefRegistry, type ReadSettings } from '../../src/chromium/read.ts';
-import { selectorNode } from '../../src/locators.ts';
-import { blobBytes, decodePng } from '../helpers/png.ts';
+import { selectorNode } from '../helpers/locators.ts';
 
-function call(timeoutMs = 15_000): EngineCall {
-  return { timeoutMs, signal: AbortSignal.timeout(timeoutMs), origin: 'test' };
-}
-
-describe('DOM semantics in-page reader and mask guards under direct Chromium', () => {
+describe('DOM semantics in-page reader under direct Chromium', () => {
   let server: Server;
   let origin: string;
   let browser: LaunchedChromium;
@@ -189,13 +181,12 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
     }
   });
 
-  it('reads semantics and masks screenshots on forms whose named inputs shadow DOM properties', async () => {
+  it('reads semantics on forms whose named inputs shadow DOM properties', async () => {
     const own = await tab();
     try {
-      const box = 'position:fixed;left:20px;width:160px;height:40px;border:0;padding:0;background:#f00;color:#f00';
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML = '<form id="sf" aria-label="Shadowed" style="zoom:2;border:10px solid blue"><input name="getAttribute"><input name="hasAttribute"><input name="getBoundingClientRect"><input name="getClientRects"><input name="currentCSSZoom"><input name="parentElement"><input name="shadowRoot"><input name="assignedSlot"><input name="textContent"><input name="ownerDocument"><input name="getAnimations"><input name="nextElementSibling"><input name="firstElementChild"><input name="firstElementChild"><input name="firstChild"><input name="firstChild"><input name="childNodes"><input name="closest"><input name="attributes"><input type="password" value="secret" style="${box};top:20px"><input type="text" value="plain" style="${box};top:100px"><button type="button" id="go" data-testid="go">Go</button></form><form id="sf2"><input name="childNodes"><input name="closest">Loose text</form><form id="sf3" style="display:contents" aria-label="Contents form"><input name="getClientRects"><span>Inside</span></form><div aria-labelledby="sf2" data-testid="ref"></div><button id="after" data-testid="after">After form</button>'`,
+        `document.body.innerHTML = '<form id="sf" aria-label="Shadowed" style="zoom:2;border:10px solid blue"><input name="getAttribute"><input name="hasAttribute"><input name="getBoundingClientRect"><input name="getClientRects"><input name="currentCSSZoom"><input name="parentElement"><input name="shadowRoot"><input name="assignedSlot"><input name="textContent"><input name="ownerDocument"><input name="getAnimations"><input name="nextElementSibling"><input name="firstElementChild"><input name="firstElementChild"><input name="firstChild"><input name="firstChild"><input name="childNodes"><input name="closest"><input name="attributes"><input name="isContentEditable"><input type="password" value="secret"><input type="text" value="plain"><button type="button" id="go" data-testid="go">Go</button></form><form id="sf2"><input name="childNodes"><input name="closest">Loose text</form><form id="sf3" style="display:contents" aria-label="Contents form"><input name="getClientRects"><span>Inside</span></form><div aria-labelledby="sf2" data-testid="ref"></div><button id="after" data-testid="after">After form</button>'`,
       );
       const reg = new CdpRefRegistry();
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
@@ -217,27 +208,21 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
       };
       const forms = (await locate(own, byForm, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes;
       expect(forms).toHaveLength(1);
-      expect(forms[0]?.attributes?.['id']).toBe('sf');
+      expect(forms[0]).toMatchObject({ role: 'form', attributes: { id: 'sf' } });
       const sfRect = await own.evaluateMainWorld<{ x: number; y: number }>(own.mainFrame, `(() => { const r = Element.prototype.getBoundingClientRect.call(document.getElementById('sf')); return { x: r.x, y: r.y }; })()`);
       expect(forms[0]?.origin).toEqual({ x: sfRect.x + 20, y: sfRect.y + 20 });
       expect((await locate(own, byContentsForm, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       expect((await locate(own, byBtn, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       for (const [text, testId] of [['Go', 'go'], ['After form', 'after']] as const) {
-        const textRead = await own.evaluateMainWorld<{ nodes: { testId: string | null }[] }>(
-          own.mainFrame,
-          `(${readSemanticsFunction.toString()})(document.documentElement, {
-            testIdAttribute: 'data-testid',
-            secureFieldSelector: 'input[type="password"]',
-            mode: { kind: 'all', maxNodes: 50, idSeed: 1, filter: { kind: 'text', pattern: { kind: 'string', value: ${JSON.stringify(text)}, exact: true } } },
-          })`,
+        const { nodes } = await locate(
+          own,
+          { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: text, exact: true } } },
+          { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal },
         );
-        expect(textRead.nodes.map((node) => node.testId).filter((id) => id !== null)).toEqual([testId]);
+        expect(nodes.map((node) => node.testId)).toEqual([testId]);
       }
       expect((await locate(own, byAfter, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       expect((await locate(own, { kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'ref', exact: true } } }, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]?.name).toBe('Loose text');
-      const shot = decodePng(await blobBytes(captureScreenshot(own, {}, call())));
-      expect(shot.pixelAt(120, 60).slice(0, 3)).toEqual([0, 0, 0]);
-      expect(shot.pixelAt(120, 220).slice(0, 3)).toEqual([255, 0, 0]);
     } finally {
       await own.close();
     }

@@ -58,7 +58,6 @@ import type { HeldTestTools } from './worker/held-test-tools.ts';
 import { ModelAdapters } from '@e2e-dev/core/lib/run/model-adapters';
 import { videoDisposition, type AttemptRecordings, type RecordingSource } from './recording-modes.ts';
 import { EngineHost, type EngineHostOptions } from '@e2e-dev/core/lib/run/engine-host';
-import { numberedAppLogLines } from '../report/failure-text.ts';
 
 export interface ExecutionEvents {
   onResult?: (result: ResultRecord) => void;
@@ -139,7 +138,7 @@ export function createTestScopes(options: Omit<SuiteHooksContext, 'workerFixture
     timeout: config.timeout,
     cleanupTimeout: config.cleanupTimeout,
     runErrors,
-    redactTitle: staticSecretLedger(config.allSecrets).redact,
+    secrets: staticSecretLedger(config.allSecrets),
     activeConfig: config,
     ...(debug === undefined ? {} : { debug }),
   });
@@ -245,7 +244,7 @@ export class TargetExecutor implements SerialHost {
       traced: plan.recordings.trace !== undefined,
       video: plan.recordings.video?.policy,
       onVideoUnavailable: () => this.videoUnavailable(plan.recordings.video?.source),
-      session: session === undefined ? undefined : (opened) => this.options.sessionStore.load(session, targetIdentity(this.target, opened.baseUrl)),
+      session: session === undefined ? undefined : () => this.options.sessionStore.load(session, targetIdentity(this.target)),
     }, artifactsDir, signal, (cause) => {
       record.cleanup = 'failed';
       record.secondaryErrors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: this.config.projectRoot, redact: processSecrets.redact }));
@@ -483,7 +482,6 @@ export class TargetExecutor implements SerialHost {
     const onProgress = this.options.events?.onProgress;
     let openSession: TargetSession | null = null;
     const redact = (text: string): string => redactForSession(openSession ?? undefined, this.config.allSecrets, text);
-    const redactCut = (text: string): string => (openSession === null ? processSecrets : sessionLedger(openSession, this.config.allSecrets)).redactCut(text);
     let holds: AttemptHolds | undefined;
     let heldTools: HeldTestTools | undefined;
     const hold = this.options.hold;
@@ -511,7 +509,6 @@ export class TargetExecutor implements SerialHost {
       maxEventsPerStep: this.config.limits.maxEventsPerStep,
       projectRoot: this.config.projectRoot,
       redact,
-      redactCut,
       ...(onProgress === undefined
         ? {}
         : { onProgress: reportProgress(attemptId, attemptIndex, (progress) => onProgress(pair, progress), shared?.attemptId) }),
@@ -546,7 +543,6 @@ export class TargetExecutor implements SerialHost {
       attemptId: context.kind === 'serial' ? context.memberId : attemptId,
       currentStepId: () => steps.currentStepId,
       ...(this.config.artifactStore === undefined ? {} : { store: this.config.artifactStore }),
-      ledger: () => (openSession === null ? undefined : sessionLedger(openSession, this.config.allSecrets)),
       identity: { runId: this.runId, testId: pair.test.id, attemptId: shared?.attemptId ?? attemptId },
     });
 
@@ -580,6 +576,7 @@ export class TargetExecutor implements SerialHost {
     };
     let timedOut = false;
     const bodyPolls = new PollScope('the test body');
+    const soft = new SoftFailures(steps);
     let lastVerifiedAtFailure = -1;
     let verifiedAtAppError: number | undefined;
     let implicatesUnconfirmed = false;
@@ -696,7 +693,7 @@ export class TargetExecutor implements SerialHost {
           projectRoot: this.config.projectRoot,
           projectId: this.config.projectId,
           testId: pair.test.id,
-          target: replayIdentity(this.target, undefined, session.baseUrl),
+          target: replayIdentity(this.target),
           replay: attemptIndex === 0,
           recordings: this.storedRecordings,
         });
@@ -750,7 +747,7 @@ export class TargetExecutor implements SerialHost {
                 name,
                 state,
                 carriedSecrets(sessionLedger(session, this.config.allSecrets), this.config.allSecrets),
-                targetIdentity(this.target, session.baseUrl),
+                targetIdentity(this.target),
               );
             };
       const onEvent = this.options.onEvent;
@@ -786,7 +783,7 @@ export class TargetExecutor implements SerialHost {
             secondaryErrors.push(error);
           },
           sessions: consumedSessions(pair.options),
-          restore: (name, guestSession) => this.options.sessionStore.load(name, targetIdentity(this.target, guestSession.baseUrl)),
+          restore: (name) => this.options.sessionStore.load(name, targetIdentity(this.target)),
           recordings: contextRecordings,
           engine,
           failOnAppError: failsOnAppError(pair, this.target),
@@ -830,14 +827,16 @@ export class TargetExecutor implements SerialHost {
             signal,
             {
               readScreen,
-              readLogs: () => Promise.resolve(numberedAppLogLines(steps.all(), steps.appLog(), 'text').map(({ line }) => line)),
+              readLogs: async () => {
+                const { numberedAppLogLines } = await import('../report/failure-text.ts');
+                return numberedAppLogLines(steps.all(), steps.appLog(), 'text').map(({ line }) => line);
+              },
             },
             heldTools ?? await loadTools(),
           ),
           readScreen: (signal: AbortSignal) => readHeldScreen(session, { signal, timeoutMs: this.config.actionTimeout, origin: 'test' }, screens),
         });
       }
-      const soft = new SoftFailures();
       publishAttempt(
         {
           attemptId,
@@ -845,6 +844,7 @@ export class TargetExecutor implements SerialHost {
           testKind: pair.test.kind,
           assertionTimeout: this.config.assertionTimeout,
           toPass: this.config.toPass,
+          pollIntervals: this.config.pollIntervals,
           recordSecondaryError: (error) => {
             secondaryErrors.push(serializeError(error, { phase, projectRoot: this.config.projectRoot, redact, stepSource: steps.sourceOf(error) }));
           },
@@ -947,6 +947,7 @@ export class TargetExecutor implements SerialHost {
         }
       }
       cutBody = undefined;
+      await bodyPolls.settle();
       await guests.quiesce();
       await new Promise<void>((resolve) => setImmediate(resolve));
       const lateSoft = soft.close(redact);
@@ -1009,14 +1010,14 @@ export class TargetExecutor implements SerialHost {
     if (appLog.length > 0) record.appLog = [...appLog];
 
     if (contextRecordings) {
-      const settlement =
-        record.status === 'interrupted'
-          ? undefined
-          : {
-              lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
-              implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-            };
-      const writes = await contextRecordings.settle(settlement);
+      const writes = await contextRecordings.settle({
+        status: record.status,
+        failed: failure !== undefined,
+        lastVerifiedStepIndex: steps.lastVerifiedStepIndex,
+        lastVerifiedAtFailure,
+        implicatesUnconfirmed,
+        survived: soft.survived,
+      });
       for (const step of record.steps) {
         const write = writes.get(step.index);
         if (step.cache !== undefined && write !== undefined) step.cache.write = write;
