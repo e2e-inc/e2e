@@ -490,7 +490,6 @@ await client.apps.list(selection);
 After the worker disposes the session, reading `unstable_raw` or `client`
 throws `INVALID_STATE`.
 
-<<<<<<< HEAD
 - It holds `platform`, `deviceId` (a simulator UDID or an Android serial),
   `deviceName`, `session`, `selection`, and `client`. `session` is
   `e2e-<target>-<worker slot>`, `e2e-<target>-<hostId>-<worker slot>` for a
@@ -504,26 +503,6 @@ throws `INVALID_STATE`.
   arguments reach the driver unredacted, and nothing waits for the screen to
   settle after one.
 - It is unstable: it may change or go away in any release.
-=======
-| Throws | When |
-| --- | --- |
-| `POLICY_DENIED` | A `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:`, or `content:` link. |
-| `APP_URL_REQUIRED` | A path on a target with no `app.linkBase`. |
-| `INVALID_ARGUMENT` | A string that does not parse as a URL. The message names no part of the input, which may carry a magic-link token. |
-| `TEST_SETUP_FAILED` | The device reports that the app selected for the link is missing. On an iOS simulator the OS handles custom schemes, so opening the link itself does not check for a missing app. On a physical iPhone a launch by display name checks for it. |
-| `ENGINE_FAILURE` | A link bound to a missing dotted package or bundle id on Android, on an iOS simulator for a web link, or on a physical iPhone. |
-
-<ExampleBanner slug="deep-links" />
-
-#### `back`
-
-```ts
-back(options?: ActionOptions): Promise<void>;
-```
-
-Navigates back once, as the system back gesture or button does, within the
-action timeout or `timeout`.
->>>>>>> 7b81f4cff (docs: add ExampleBanner callouts linking to example projects (#4714))
 
 #### `locator`
 
@@ -862,6 +841,8 @@ await expect(screen.getByText('Order #42')).toBeVisible();
 | `POLICY_DENIED` | A `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, or `filesystem:` link. |
 | `INVALID_ARGUMENT` | No app on iOS. |
 | `INVALID_ARGUMENT` | A string that does not parse as an absolute URL. The message names no part of the input, which may carry a magic-link token in its query, path, or userinfo. |
+
+<ExampleBanner slug="deep-links" />
 
 #### `closeApp`
 

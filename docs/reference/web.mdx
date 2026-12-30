@@ -407,17 +407,8 @@ resolve local time against.
 web({ timezoneId: 'Europe/Berlin' }); // default: the machine's
 ```
 
-<<<<<<< HEAD
-=======
-Names match in any case, and an alias such as `US/Pacific` runs as its
-canonical zone.
-
-`web({ browser: 'webkit', timezoneId })` fails with `UNSUPPORTED_CAPABILITY`
-until `e2e-browser` WebKit supports full time zone emulation.
-
 <ExampleBanner slug="calendar" />
 
->>>>>>> 7b81f4cff (docs: add ExampleBanner callouts linking to example projects (#4714))
 #### Media emulation
 
 `web({ colorScheme, reducedMotion })` sets the media features every page of
@@ -727,85 +718,9 @@ The errors are the same at the page and inside a frame:
 | --- | --- |
 | `INVALID_LOCATOR` | An empty selector, here or in the frame's `locator`. |
 | `LOCATOR_NOT_FOUND` | No frame matches. |
-<<<<<<< HEAD
 | `LOCATOR_AMBIGUOUS` | Several frames match. |
-=======
-| `LOCATOR_AMBIGUOUS` | Several elements match, even if only one is an iframe. |
 
 <ExampleBanner slug="iframes" />
-
-<a id="goto" />
-
-#### `navigate`
-
-[`screen.navigate()`](/reference/screen#screen-navigate) opens a URL in
-this tab. By default, it waits for `DOMContentLoaded`, as does the first
-navigation in `app.open()`. Images can still be loading. Use a locator or
-assertion to wait for the content you need.
-
-Pass `waitUntil` to select the event
-that completes the navigation.
-
-| `waitUntil` | Completes when |
-| --- | --- |
-| `'domcontentloaded'` (default) | The document fires `DOMContentLoaded`. |
-| `'load'` | The page fires `load`. Use this to keep the default wait of the removed `browser.goto()`. |
-| `'networkidle'` | The page has no network connections for at least 500 ms. Background requests can keep this wait open until the timeout, except when only the URL hash changes on a page that already reached network idle. |
-
-```ts
-await screen.navigate('/dashboard', { waitUntil: 'load', timeout: 10_000 });
-```
-
-| Throws | When |
-| --- | --- |
-| `POLICY_DENIED` | A URL whose scheme is not `http:` or `https:`. `about:blank` is admitted. On a target whose [`app.url` is a file](/reference/config#a-file-as-the-app), a `file:` URL outside that file's directory, or of a directory. |
-| `APP_URL_REQUIRED` | A relative URL, on a target that declares no `app.url`. |
-| `INVALID_ARGUMENT` | An unknown `waitUntil` event or an option other than `timeout` and `waitUntil`. |
-| `APP_UNREACHABLE` | The browser could not connect to the server. |
-| `ACTION_FAILED` | The response is `204 No Content` or starts a download, or the navigation otherwise fails. |
-
-<a id="url-title" />
-
-#### `url`
-
-Returns the tab's current URL.
-
-```ts
-const url = await screen.url();
-```
-
-#### `waitForURL`
-
-Waits for the tab's URL to match, within the test's timeout or its own
-`timeout`. Resolves as soon as the URL matches without waiting for `load`
-(unlike Playwright's `page.waitForURL` default).
-
-```ts
-await screen.waitForURL('**/checkout');
-await screen.waitForURL(/\/orders\/\d+$/, { timeout: 15_000 });
-```
-
-- A string uses Playwright's URL glob grammar: `*` matches within
-  one path segment, `**` across `/`, `{a,b}` matches either, and `\` escapes
-  the next character. `?` is literal, so a query string reads as written, and a
-  string with no wildcard matches that URL exactly. A glob resolves against the
-  base URL unless it starts with `*` or is an absolute URL such as
-  `https://x.test/**` or `about:blank`, and a
-  resolved glob's scheme and host match in any letter case. A glob matches
-  a character the browser percent-encodes in a URL (non-ASCII text, a
-  space, `"`, `<`, `>`) written as itself.
-  The empty string matches any URL.
-- `expect(screen).toHaveURL` reads `*` and `{` as themselves, as Playwright's
-  does; [`route`](#route), `unroute`, `waitForResponse`, and `waitForRequest`
-  read the same globs as this wait.
-- A `RegExp` tests the full URL.
-
-| Throws | When |
-| --- | --- |
-| `INVALID_ARGUMENT` | A pattern that is not a string or `RegExp` (a predicate function, say), a glob that nests a `{` or leaves a `{` or `}` unmatched, or an option other than `timeout`, such as Playwright's `waitUntil`. |
-| `ASSERTION_FAILED` | The URL did not match before the timeout. |
-| `APP_URL_REQUIRED` | A relative pattern on a target with no `app.url`. |
->>>>>>> 7b81f4cff (docs: add ExampleBanner callouts linking to example projects (#4714))
 
 #### `evaluate`
 

@@ -304,37 +304,15 @@ E2E_CACHE_DIR=~/.cache/my-app/e2e npx e2e run
 your team and CI, remove that line and commit `.e2e/cache/`. CI defaults to
 `read-only`, so it replays committed entries without modifying them.
 
-<<<<<<< HEAD
 Local runs keep your git diff clean: e2e only rewrites a cache file when a
 step is recorded for the first time, heals after a UI change, gets evicted,
 or an `e2e` upgrade changes the cache key format.
-=======
-```gitignore
-.e2e/cache/*
-!.e2e/cache/*.replay.yaml
-```
-
-CI defaults to `read-only`. A local run changes a recording only when a
-step is recorded for the first time, heals after a UI or tool-output change,
-gets evicted, or an `e2e` upgrade changes the cache key format. It never
-rewrites a file you edited.
 
 <ExampleBanner
   slug="react-native"
   title="Replay cached agent steps in a cross-platform app"
   description="An Expo podcast app tested across iOS, Android, and web with agent steps replayed from a committed cache."
 />
-
-### Replace JSON recordings
-
-Earlier `e2e` versions wrote `.json` recordings, which no longer replay. Until
-you record again, those steps call the model, or fail under `--strict-cache`.
-
-1. Run your suite once in `read-write` mode with a model.
-2. Commit the new `.replay.yaml` files.
-3. Delete the old `.json` files. Don't use `e2e cache clear` for this, since it
-   removes both the old `.json` and the new `.replay.yaml` files.
->>>>>>> 7b81f4cff (docs: add ExampleBanner callouts linking to example projects (#4714))
 
 ## Fail on a stale recording
 
