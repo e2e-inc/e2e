@@ -44,6 +44,7 @@ export class HeldInput {
   readonly modifiers = new Map<Modifier, Set<InputTarget>>();
   readonly keys = new Map<string, Set<InputTarget>>();
   readonly buttons = new Map<MouseButton, Set<InputTarget>>();
+  dragOwner: Mouse | undefined;
   #lastButton: MouseButton | 'none' = 'none';
   #writes = 0;
 
@@ -203,11 +204,16 @@ export class Mouse {
     dragProbe?: DragProbe,
   ) {
     this.drag = new HtmlDrag(target.session, dragProbe);
-    keyboard.cancelsDrag(() => this.drag.end({ x: this.x, y: this.y, modifiers: modifiersMask(keyboard.modifiers()) }, true));
+    keyboard.cancelsDrag(() => this.cancelDrag());
+  }
+
+  cancelDrag(): Promise<boolean> {
+    return this.drag.end({ x: this.x, y: this.y, modifiers: modifiersMask(this.keyboard.modifiers()) }, true);
   }
 
   reset(): void {
     this.drag.reset();
+    if (this.shared.dragOwner === this) this.shared.dragOwner = undefined;
     this.localButtons.clear();
     this.localLastButton = 'none';
     for (const button of this.shared.buttons.keys()) removeOwner(this.shared.buttons, button, this.target);
@@ -244,6 +250,7 @@ export class Mouse {
       held: () => this.holdsLeft(),
       ...(budget === undefined ? {} : { signal: budget.call.signal, check: () => budget.check() }),
     });
+    if (this.drag.active()) this.shared.dragOwner = this;
   }
 
   async down(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean }): Promise<void> {
@@ -294,9 +301,14 @@ export class Mouse {
     this.shared.buttons.delete(button);
     this.shared.setLastButton('none');
     const modifiers = modifiersMask(this.keyboard.modifiers());
-    if (button === 'left' && this.drag.active()) {
-      await this.drag.end({ x: this.x, y: this.y, modifiers }, false);
-      return;
+    if (button === 'left') {
+      const owner = this.shared.dragOwner;
+      this.shared.dragOwner = undefined;
+      if (owner !== undefined && owner !== this) void owner.cancelDrag().catch(() => undefined);
+      if (this.drag.active()) {
+        await this.drag.end({ x: this.x, y: this.y, modifiers }, false);
+        return;
+      }
     }
     const buttons = buttonsMask(this.heldButtons());
     await this.target.session.send('Input.dispatchMouseEvent', {

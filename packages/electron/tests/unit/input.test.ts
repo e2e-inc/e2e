@@ -21,6 +21,25 @@ function recorder(): { readonly target: InputTarget; readonly events: Record<str
   return { target: { session }, events };
 }
 
+function dragRecorder(): { readonly target: InputTarget; readonly events: Record<string, unknown>[] } {
+  const events: Record<string, unknown>[] = [];
+  const handlers = new Map<string, (params: unknown) => void>();
+  const session = {
+    send: (method: string, params: Record<string, unknown> = {}) => {
+      events.push({ method, ...params });
+      if (method === 'Input.dispatchMouseEvent' && params['type'] === 'mouseMoved' && params['buttons'] === 1) {
+        handlers.get('Input.dragIntercepted')?.({ data: { items: [], dragOperationsMask: 1 } });
+      }
+      return Promise.resolve({});
+    },
+    on: (event: string, handler: (params: unknown) => void) => {
+      handlers.set(event, handler);
+      return () => handlers.delete(event);
+    },
+  } as unknown as Session;
+  return { target: { session }, events };
+}
+
 describe('hasKey', () => {
   it('knows the named keys and the characters of a US layout, and no others', () => {
     for (const key of ['Enter', 'Space', 'F12', 'ArrowUp', 'a', 'A', '$', ' ', 'ControlOrMeta']) expect(hasKey(key), key).toBe(true);
@@ -136,6 +155,22 @@ describe('Mouse', () => {
     await expect(mouse.move(50, 60, ended)).rejects.toThrow('timed out');
     await expect(mouse.click(70, 80, 'right', 1, ended)).rejects.toThrow('timed out');
     expect(events.filter((event) => event['method'] === 'Input.dispatchMouseEvent').map((event) => event['type'])).toEqual(['mousePressed']);
+  });
+
+  it('cancels a window\'s HTML drag when another window releases the button, so a later move there is a plain move', async () => {
+    const first = dragRecorder();
+    const second = dragRecorder();
+    const held = new HeldInput();
+    const one = new Mouse(first.target, new Keyboard(first.target, held), held);
+    const two = new Mouse(second.target, new Keyboard(second.target, held), held);
+    await one.down();
+    await one.move(10, 10);
+    expect(first.events.at(-1)).toMatchObject({ method: 'Input.dispatchDragEvent', type: 'dragEnter' });
+    await two.up();
+    expect(first.events.at(-1)).toMatchObject({ method: 'Input.dispatchDragEvent', type: 'dragCancel' });
+    expect(second.events.at(-1)).toMatchObject({ type: 'mouseReleased', button: 'left' });
+    await one.move(20, 20);
+    expect(first.events.at(-1)).toMatchObject({ method: 'Input.dispatchMouseEvent', type: 'mouseMoved', buttons: 0 });
   });
 
   it('sends held buttons and modifiers on wheel events', async () => {
