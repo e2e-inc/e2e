@@ -53,6 +53,7 @@ function waitForHidden(handler: Handler, reads: ReadWindow, signal: AbortSignal)
 export class ScreenHandlers {
   private readonly handlers = new Set<Handler>();
   private readonly failures = new WeakSet<Error>();
+  private readonly lastCheck = new WeakMap<ReadWindow, object>();
   private current: { dismissal?: Promise<Interrupted | undefined> } = {};
 
   get empty(): boolean {
@@ -70,7 +71,7 @@ export class ScreenHandlers {
 
   async check(reads: ReadWindow, signal: AbortSignal): Promise<boolean> {
     if (inOverlayHandler()) return false;
-    const initial = this.current;
+    const initial = this.lastCheck.get(reads) ?? this.current;
     let closing: Handler | undefined;
     for (;;) {
       const check = this.current;
@@ -84,7 +85,10 @@ export class ScreenHandlers {
         closing = interrupted?.closing;
         continue;
       }
-      if (!handler) return this.current !== initial;
+      if (!handler) {
+        this.lastCheck.set(reads, this.current);
+        return this.current !== initial;
+      }
       check.dismissal = this.dismiss(handler, closing !== undefined, reads, signal);
       try {
         const result = await check.dismissal;

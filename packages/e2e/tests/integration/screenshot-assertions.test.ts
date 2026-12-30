@@ -6,6 +6,7 @@ import { resolveExpression, type EngineObserveOptions, type ObservationPixels, t
 import type { E2EConfig } from '../../src/index.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, FAKE_APP_URL, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { gate } from '../helpers/gate.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, runExisting, runProject, type RunOutcome } from '../helpers/run-project.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
@@ -1322,6 +1323,39 @@ test('checkout', async ({ screen }) => {
     const target = subject === 'screen' ? 'screen' : "screen.getByRole('button', 'Submit')";
     const attempt = await compareWithHandler(fake, baseline,
       `await expect(${target}).not.toHaveScreenshot('home', { timeout: 1_000 });`);
+    expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('screen still matches') });
+    expect(dismissed).toBe(true);
+  }, 30_000);
+
+  it('discards pixels when a parallel tap dismisses the overlay before the last check', async () => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    const submitted = gate();
+    let showing = false;
+    let dismissed = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: async (expression) => {
+        if (expression.kind === 'query' && expression.query.kind === 'testId') await submitted.promise;
+        if (!showing && !dismissed) return [];
+        return resolveExpression(expression, showing ? [accept] : TREE.children!);
+      },
+      perform: (ref) => {
+        if (ref.id === 'accept') {
+          showing = false;
+          dismissed = true;
+        }
+        if (ref.id === 'button') submitted.open();
+      },
+      pixels: () => {
+        showing = !dismissed;
+        return { pixels: screenPng(WHITE, showing ? RED : BLUE) };
+      },
+    });
+    const attempt = await compareWithHandler(fake, screenPng(WHITE, BLUE).data, `
+      await Promise.all([
+        expect(screen).not.toHaveScreenshot('home', { mask: [screen.getByTestId('tooltip')], timeout: 1_000 }),
+        screen.getByRole('button', 'Submit').tap(),
+      ]);`);
     expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('screen still matches') });
     expect(dismissed).toBe(true);
   }, 30_000);
