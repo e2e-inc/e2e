@@ -980,6 +980,10 @@ engine: web({ app: { url: pathToFileURL('dist/index.html').href } }),
   below it: `screen.navigate('pages/about.html')`. A file outside it and any
   directory are `POLICY_DENIED`, with symbolic links resolved. A path that
   starts with `/` is the disk's root, so write it relative.
+- On a file app, `agent.act` and judgments use the semantic tree. `vision: true`
+  still uses the tree, and `vision: 'only'` fails with `POLICY_DENIED`.
+  The runner skips automatic assertion and failure screenshots. To capture a
+  local image deliberately, use `screen.screenshot()` or `toHaveScreenshot`.
 - The agent can open any file in that directory. Keep the file in a folder
   that holds only the app, not in a project root beside `.env`. See
   [Navigation](/reference/security#navigation).

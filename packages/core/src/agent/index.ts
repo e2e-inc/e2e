@@ -3,6 +3,7 @@ import { diagnosticCall } from '../engine/surface.ts';
 import { TestError, withHint } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { describeIssue, requireStandardSchema } from '../internal/standard-schema.ts';
+import { isFileBase } from '../internal/urls.ts';
 import { sleep } from '../internal/time.ts';
 import type { StepRunOptions } from '../run/steps.ts';
 import type { Agent, AgentParams, StandardSchemaV1, VisionMode } from '../types.ts';
@@ -71,7 +72,7 @@ const ASSERT_KEYS = ['params', 'timeout', 'screenshot', 'vision', 'agent', 'expl
 export function createAgentFixture(runtime: AgentContext): Agent {
 
   const visionHint = (): string | undefined => {
-    if (runtime.engine.session.artifacts.screenshot === undefined) return undefined;
+    if (isFileBase(runtime.engine.session.baseUrl) || runtime.engine.session.artifacts.screenshot === undefined) return undefined;
     const steps = runtime.steps.completed();
     if (steps.some((step) => step.visionDegraded !== undefined)) return undefined;
     return steps.some((step) => step.visionInput === true) ? VISION_HINT : VISION_HINT_UNPROVEN;
@@ -273,7 +274,7 @@ export function createAgentFixture(runtime: AgentContext): Agent {
 
   async function captureEvidence(invocation: Invocation): Promise<string | undefined> {
     const { screenshot } = invocation.session.artifacts;
-    if (screenshot === undefined) return undefined;
+    if (isFileBase(invocation.session.baseUrl) || screenshot === undefined) return undefined;
     try {
       const relative = await screenshot('assert', diagnosticCall(invocation.operation()));
       runtime.steps.attachArtifact(runtime.artifacts.register('screenshot', relative));

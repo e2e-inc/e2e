@@ -7,6 +7,7 @@ import type { ResolvedConfig } from '../config/resolve.ts';
 import type { TargetSession } from '../engine/surface.ts';
 import type { DebugTrace } from '../internal/debug.ts';
 import { timestamp } from '../internal/ids.ts';
+import { isFileBase } from '../internal/urls.ts';
 import { Deadline } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { SecretResolver } from '../locator/screen.ts';
@@ -151,9 +152,16 @@ export class Invocation {
     const observation = await this.instrument(
       { kind: 'observation', phase: 'agent.observe' },
       async () => {
-        const pixelsAllowed = this.options.vision !== false;
+        const fileApp = isFileBase(this.session.baseUrl);
+        if (fileApp && this.treeWithheld) {
+          throw new AgentError(
+            'POLICY_DENIED',
+            `${this.options.api} was called with vision: 'only', but no screenshot of an app opened from a file is sent to a model`,
+          );
+        }
+        const pixelsAllowed = this.options.vision !== false && !fileApp;
         const raw = await retryingObserve({
-          capture: () => this.session.observe(this.operation(), { pixels: this.pixelTier, pixelFallback: pixelsAllowed }),
+          capture: () => this.session.observe(this.operation(), { automated: true, pixels: this.pixelTier && pixelsAllowed, pixelFallback: pixelsAllowed }),
           guard: (cause) => this.checkDeadline(cause),
           signal: this.runtime.engine.signal,
         });

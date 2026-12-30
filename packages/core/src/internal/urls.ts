@@ -64,8 +64,8 @@ function fileBase(url: URL): NormalizedBaseUrl {
 
 const FILE_ORIGIN = 'file://';
 
-function isFileBase(base: NormalizedBaseUrl): boolean {
-  return base.origin === FILE_ORIGIN;
+export function isFileBase(base: NormalizedBaseUrl | undefined): boolean {
+  return base?.origin === FILE_ORIGIN;
 }
 
 function localFile(url: URL): string | undefined {
@@ -112,6 +112,12 @@ function fileScopeProblem(url: URL, base: NormalizedBaseUrl, what: string): stri
   if (scope === 'outside') return `${what} stays in the directory of the app's file: file://${url.pathname} is outside it`;
   if (scope === 'directory') return `${what} opens a file, not a directory: file://${url.pathname}`;
   return undefined;
+}
+
+export function leftFileApp(location: string | undefined, base: NormalizedBaseUrl | undefined): string | undefined {
+  if (base === undefined || !isFileBase(base) || location === undefined || !URL.canParse(location)) return undefined;
+  const url = new URL(location);
+  return url.protocol === 'file:' ? fileScopeProblem(url, base, 'a file app') : undefined;
 }
 
 function withScheme(raw: string): string {

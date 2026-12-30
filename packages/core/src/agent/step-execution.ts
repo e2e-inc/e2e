@@ -3,6 +3,7 @@ import { ActionDispatcher, type ActionDispatcherOptions, type ToolReplay } from 
 import type { ExecutorBudgets, StepExecutorContext } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
 import { tokenUpperBound } from './model/adapter.ts';
+import { isFileBase } from '../internal/urls.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
 import { ObservationFeed, type ObservationFeedOptions } from './observation-feed.ts';
 import { OperationQueue } from '../internal/operation-queue.ts';
@@ -44,6 +45,7 @@ export function createStepExecution(runtime: AgentContext, options: StepExecutio
   const queue = new OperationQueue();
   const feed = new ObservationFeed(runtime, accounting, queue, {
     ...options.observation,
+    pixelsAllowed: options.observation.pixelsAllowed && !isFileBase(runtime.engine.session.baseUrl),
     instructionBytes:
       tokenUpperBound(options.actions.instruction) +
       (options.actions.params === undefined ? 0 : tokenUpperBound(JSON.stringify(options.actions.params))),

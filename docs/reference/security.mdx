@@ -120,10 +120,12 @@ These calls fail with `POLICY_DENIED`.
 
 - The runner doesn't re-check redirects or attach to popup pages. Register
   `context.onDialog` to handle browser dialogs.
-- On a file target, only navigation is limited to the app's directory. A
-  link or a script in the page can still take the browser to any file it can
-  read, and agent steps, screenshots, traces, and
-  [`video`](/reference/config#video) see that page like any other.
+- On a file target, the runner keeps screenshots out of model observations
+  and automatic assertion and failure evidence. A link or script can still
+  open a file outside the app's directory. The runner withholds that page's
+  tree from agent observations, failure evidence, and trace screens.
+  The URL can still appear. Explicit screenshots and
+  [`video`](/reference/config#video) can record what the browser displays.
 - The agent can open every file in the directory of the app's file. In a
   project root that includes `.env` and `.git`.
 
@@ -194,9 +196,10 @@ The model never sees or picks the value.
 
 ### Screenshots after a secret fill
 
-A secret fill doesn't turn screenshots off. The model, the pixel tools, and
-the artifacts the runner keeps get the same screenshots before and after a
-fill.
+A secret fill doesn't turn screenshots off. Where screenshots are enabled,
+the model, pixel tools, and stored artifacts can receive images both before
+and after a fill. [File apps](/reference/config#a-file-as-the-app) disable
+model screenshots and automatic assertion and failure screenshots.
 
 <Warning>
 Nothing masks a screenshot. A password field looks as the app draws it,

@@ -218,7 +218,7 @@ await agent.assert('the table lists {name}', { params: { name } });
 `screenshot` controls the screenshot attached as evidence after the
 judgment, passing or failing.
 `vision` controls what the model is shown before it. No evidence is captured
-with `screenshot: false`.
+with `screenshot: false` or on a [file app](/reference/config#a-file-as-the-app).
 
 `params` follow the [`agent.act`](#agent-act) rules, and invalid ones throw
 `INVALID_ARGUMENT`. A `Secret` param reaches the judge as its name, never its
@@ -537,6 +537,9 @@ relevant content first.
 The browser engine's semantic tree leaves out the content of a
 [frame from another site](/reference/web#framelocator). To judge that
 content, use `true` or `'only'`.
+
+On a [file app](/reference/config#a-file-as-the-app), the agent gets no
+screenshots. `true` uses the tree and `'only'` fails with `POLICY_DENIED`.
 
 When the engine cannot capture pixels (`UNSUPPORTED_CAPABILITY`), the tree
 is sent alone. In `'only'` mode that fails with `POLICY_DENIED` instead.
