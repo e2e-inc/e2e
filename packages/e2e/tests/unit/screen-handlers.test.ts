@@ -75,6 +75,26 @@ describe('screen.addHandler', () => {
     expect(await accept.isVisible()).toBe(true);
   });
 
+  it('still confirms the target when an idle overlay lookup slows down after the scroll timeout', async () => {
+    let scrolled = false;
+    const { screen } = await screenOver({
+      locate: (expression, call) => withTimeout(
+        sleep(scrolled ? 60 : 6).then(() => resolveExpression(expression, [submit])),
+        call.timeoutMs,
+        () => new EngineError('OPERATION_TIMEOUT', 'lookup timed out', { retryable: false }),
+      ),
+      observe: () => snapshot([submit]),
+      perform: (_ref, _action, call) => {
+        scrolled = true;
+        vi.setSystemTime(Date.now() + call.timeoutMs);
+        throw new EngineError('OPERATION_TIMEOUT', 'the scroll timed out', { retryable: false });
+      },
+      timeoutMs: 1_000,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
+    await expect(screen.scrollUntilVisible(screen.getByRole('button', 'Submit'), { timeout: 1_000 })).resolves.toBeUndefined();
+  });
+
   it('reports a stuck overlay that appears before swiping a scroll container', async () => {
     const feed: SemanticNode = { ref: { id: 'feed', revision: '' }, role: 'list', name: 'Feed' };
     let nodes = [feed];

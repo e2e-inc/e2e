@@ -1288,13 +1288,14 @@ test('checkout', async ({ screen }) => {
     }
   }, 30_000);
 
-  it('does not count an overlay revealed during capture as a change to a scrolled locator', async () => {
+  it.each([BUTTON.height, 800])('does not count an overlay revealed during capture as a change to a scrolled locator of height %i', async (height) => {
     const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    const submit = { ...TREE.children![0]!, rect: { ...BUTTON, height } };
     let showing = false;
     let dismissed = false;
     const fake = createFakeEngine({
       tree: TREE,
-      locate: (expression) => resolveExpression(expression, showing ? [accept, ...TREE.children!] : TREE.children!),
+      locate: (expression) => resolveExpression(expression, showing ? [accept, submit] : [submit]),
       perform: (ref) => {
         if (ref.id === 'accept') {
           dismissed = true;
@@ -1306,8 +1307,9 @@ test('checkout', async ({ screen }) => {
         return { pixels: screenPng(WHITE, showing ? RED : WHITE) };
       },
     });
-    const data = new Uint8Array(BUTTON.width * BUTTON.height * 4).fill(255);
-    const baseline = encodeSync({ ...BUTTON, data }, { format: 'png' });
+    const visibleHeight = Math.min(height, HEIGHT - BUTTON.y);
+    const data = new Uint8Array(BUTTON.width * visibleHeight * 4).fill(255);
+    const baseline = encodeSync({ width: BUTTON.width, height: visibleHeight, data }, { format: 'png' });
     const attempt = await compareWithHandler(fake, baseline,
       `await expect(screen.getByRole('button', 'Submit')).not.toHaveScreenshot('home', { timeout: 1_000 });`);
     expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('screen still matches') });

@@ -41,6 +41,8 @@ interface Cut {
   readonly keep: Keep | undefined;
 }
 
+const OVERLAY_DURING_CAPTURE = { missing: 'an overlay appeared while capturing the locator' };
+
 interface Keep {
   readonly box: ImageBox;
   readonly scrolls: boolean;
@@ -85,11 +87,12 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
     } catch (cause) {
       if (!refused(cause)) throw cause;
       state.wholePage = false;
+      if (whole.dismissed) return OVERLAY_DURING_CAPTURE;
     }
   }
   const { pixels } = observation;
   if (pixels === undefined) return { missing: 'the engine returned no screenshot' };
-  if (state.scrolled && await engine.checkOverlays(reads)) return { missing: 'an overlay appeared while capturing the locator' };
+  if (state.scrolled && await engine.checkOverlays(reads)) return OVERLAY_DURING_CAPTURE;
   const masked: ImageBox[] = [];
   for (const mask of request.masks) {
     const hiddenKeepBox = engine.session.domClasses && !inNestedDocument(mask);
@@ -215,10 +218,11 @@ function exceeds(box: ImageBox, viewport: ImageSize): boolean {
   return box.width > viewport.width || box.height > viewport.height;
 }
 
-async function matchCut(context: ScreenContext, expression: LocatorExpression, reads: ReadWindow, state: CaptureState): Promise<Cut | { readonly missing: string }> {
+async function matchCut(context: ScreenContext, expression: LocatorExpression, reads: ReadWindow, state: CaptureState): Promise<(Cut & { readonly dismissed: boolean }) | { readonly missing: string }> {
   const { engine } = context;
   const shown = describeExpression(expression);
   let { node } = await engine.tryRead(expression, reads, 'empty');
+  let dismissed = false;
   if (node !== null && state.scrolls && (!state.scrolled || !reads.deadline.expired())) {
     if (!state.scrolled) {
       try {
@@ -234,11 +238,11 @@ async function matchCut(context: ScreenContext, expression: LocatorExpression, r
         if (asEngineError(cause)?.code !== 'NODE_STALE' && !scrollIntoViewGaveUp(cause)) throw translateLocatorError(cause, expression);
       }
     }
-    await engine.checkOverlays(reads);
+    dismissed = await engine.checkOverlays(reads) === true;
     ({ node } = await engine.tryRead(expression, reads, 'empty'));
   }
   if (node === null) return { missing: `no node matches ${shown}` };
   if (!isNodeVisible(node) || node.rect === undefined) return { missing: `${shown} is not visible` };
   const wholePage = state.wholePage === true;
-  return { fullPage: wholePage, keep: { box: node.rect, scrolls: wholePage, outside: () => ({ missing: `${shown} is outside the ${wholePage ? 'page' : 'viewport'}` }) } };
+  return { fullPage: wholePage, dismissed, keep: { box: node.rect, scrolls: wholePage, outside: () => ({ missing: `${shown} is outside the ${wholePage ? 'page' : 'viewport'}` }) } };
 }

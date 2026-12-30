@@ -331,9 +331,13 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
     let stale = 0;
     let gaveUp: { readonly cause: unknown } | undefined;
     for (;;) {
-      const window = gaveUp === undefined ? reads : reads.confirming(POLL_INTERVAL_MS);
+      let window = reads;
       let node: SemanticNode | null;
       try {
+        if (gaveUp !== undefined) {
+          await engine.checkOverlays(reads);
+          window = reads.confirming(POLL_INTERVAL_MS);
+        }
         ({ node } = await engine.tryRead(internals.expression, window));
         sampled = true;
       } catch (cause) {

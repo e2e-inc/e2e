@@ -30,7 +30,7 @@ import { isPixelPoint, resolveScreenPoint } from '../internal/geometry.ts';
 import { describeExpression, expressionHints, filterSpine } from './expression.ts';
 import { pinnedScreenHint } from './pinned-hint.ts';
 import { ScreenHandlers } from './handlers.ts';
-import { abortError, cancelledError, Deadline, MAX_TIMER_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
+import { abortError, cancelledError, Deadline, MAX_TIMER_MS, POLL_INTERVAL_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
 import { targetLabel } from '../cache/trace.ts';
@@ -93,29 +93,25 @@ interface Resolved {
   readonly waitedMs: number;
 }
 
+type OverlayMode = 'handleOverlays' | 'capture';
+
 class OverlayLookup extends ReadWindow {
-  constructor(deadline: Deadline, cap: Deadline, private readonly renewAllowance: boolean) {
+  constructor(deadline: Deadline, cap: Deadline, readonly mode: OverlayMode | 'trigger') {
     super(deadline, cap);
   }
 
   override timeoutMs(): number {
-    return this.renewAllowance && this.deadline.expired() ? super.confirming(0).timeoutMs() : super.timeoutMs();
+    if (this.mode === 'capture' || !this.deadline.expired()) return super.timeoutMs();
+    return this.confirming(this.mode === 'trigger' ? POLL_INTERVAL_MS : 0).timeoutMs();
   }
 }
 
 class OverlayReads extends OverlayLookup {
-  constructor(
-    deadline: Deadline,
-    private readonly limit: Deadline,
-    private readonly handlers: ScreenHandlers,
-    readonly onResolve: boolean,
-    readonly triggers: ReadWindow = new OverlayLookup(deadline, limit, true),
-  ) {
-    super(deadline, limit, onResolve);
-  }
+  readonly triggers: ReadWindow;
 
-  override confirming(minMs: number): ReadWindow {
-    return new OverlayReads(super.confirming(minMs).deadline, this.limit, this.handlers, this.onResolve, this.triggers);
+  constructor(deadline: Deadline, cap: Deadline, private readonly handlers: ScreenHandlers, mode: OverlayMode) {
+    super(deadline, cap, mode);
+    this.triggers = new OverlayLookup(deadline, cap, 'trigger');
   }
 
   override cutOff(cause: unknown): boolean {
@@ -216,10 +212,10 @@ export class LocatorEngine {
     return hint;
   }
 
-  reads(deadline: Deadline, mode?: 'handleOverlays' | 'capture'): ReadWindow {
+  reads(deadline: Deadline, mode?: OverlayMode): ReadWindow {
     const cap = this.options.budget.deadline;
     return mode && this.overlays && !this.overlays.empty
-      ? new OverlayReads(deadline, cap, this.overlays, mode === 'handleOverlays')
+      ? new OverlayReads(deadline, cap, this.overlays, mode)
       : new ReadWindow(deadline, cap);
   }
 
@@ -304,7 +300,7 @@ export class LocatorEngine {
     for (;;) {
       let resolving = false;
       try {
-        if (reads instanceof OverlayReads && reads.onResolve) await this.checkOverlays(reads, signal);
+        if (reads instanceof OverlayReads && reads.mode === 'handleOverlays') await this.checkOverlays(reads, signal);
         resolving = true;
         return await reads.read((timeoutMs) => {
           const operation = { ...this.readOperation(timeoutMs), signal };
