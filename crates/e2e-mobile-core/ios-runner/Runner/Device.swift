@@ -225,7 +225,7 @@ final class Device {
   /// Taps `times` as one stream. False when XCTest cannot send one here, and nothing went out then.
   private func taps(_ stroke: E2EStroke, _ times: Int) throws -> Bool {
     guard fast.contains("taps") else { return false }
-    fingers.sent((0..<times).map { tap in
+    let mark = fingers.sent((0..<times).map { tap in
       var one = stroke
       one.start = Double(tap) * (stroke.lift + Self.apart)
       return one
@@ -233,6 +233,7 @@ final class Device {
     do {
       try E2EPrivate.taps(times, at: stroke.from, hold: stroke.lift, gap: Self.apart)
     } catch let error as NSError where error.domain == "e2e" && error.code == E2EFailureMissing {
+      fingers.drop(mark)
       fast.remove("taps")
       return false
     }

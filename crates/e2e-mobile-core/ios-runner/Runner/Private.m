@@ -4,6 +4,7 @@
 
 #import <dlfcn.h>
 #import <objc/message.h>
+#import <stdatomic.h>
 
 const NSInteger E2EFailureDelivered = 2;
 const NSInteger E2EFailureMissing = 3;
@@ -169,13 +170,17 @@ static BOOL Send(XCSynthesizedEventRecord *record, NSString *_Nullable confirmat
   // XCTest's own `synthesizeEvent:` refuses a stream for a daemon that it takes to be too old to place one on the screen.
   // The daemon of iOS 27 plays it where it was composed, which is where it belongs.
   __block BOOL handed = NO;
+  __block atomic_bool replied = false;
   BOOL played = Play(count * (hold + gap) + 10, nil, ^(E2EReply reply) {
-    [daemon _XCT_synthesizeEvent:record implicitConfirmationInterval:5 completion:^(NSError *failure) { reply(failure == nil, failure); }];
+    [daemon _XCT_synthesizeEvent:record implicitConfirmationInterval:5 completion:^(NSError *failure) {
+      atomic_store(&replied, true);
+      reply(failure == nil, failure);
+    }];
     handed = YES;
   }, error);
   // Only a stream that never went out can go as events instead. After one that the daemon refused, it turns every other
   // event down too, for seconds at least, as if the stream still played.
-  if (!played && !handed && error) *error = Failed(E2EFailureMissing, @"testmanagerd took no stream of taps");
+  if (!played && !handed && !atomic_load(&replied) && error) *error = Failed(E2EFailureMissing, @"testmanagerd took no stream of taps");
   return played;
 }
 

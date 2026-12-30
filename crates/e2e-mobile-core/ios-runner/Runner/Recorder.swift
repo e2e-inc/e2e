@@ -7,15 +7,25 @@ final class Fingers: @unchecked Sendable {
   private static let linger = 0.15
 
   private let lock = NSLock()
-  private var gestures: [(sent: TimeInterval, strokes: [E2EStroke])] = []
+  private var nextId: UInt64 = 0
+  private var gestures: [(id: UInt64, sent: TimeInterval, strokes: [E2EStroke])] = []
 
   /// Remembers strokes that go out now, with their points on the display as it is built.
-  func sent(_ strokes: [E2EStroke]) {
+  @discardableResult
+  func sent(_ strokes: [E2EStroke]) -> UInt64 {
     let now = ProcessInfo.processInfo.systemUptime
-    lock.withLock {
+    return lock.withLock {
       gestures.removeAll { gesture in gesture.strokes.allSatisfy { now - gesture.sent > $0.start + $0.lift + Self.linger } }
-      gestures.append((now, strokes))
+      nextId &+= 1
+      let id = nextId
+      gestures.append((id, now, strokes))
+      return id
     }
+  }
+
+  /// Drops strokes that never went out, so a fallback does not draw them twice.
+  func drop(_ id: UInt64) {
+    lock.withLock { gestures.removeAll { $0.id == id } }
   }
 
   /// The points that fingers touch at `uptime`.
