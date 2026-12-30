@@ -107,7 +107,7 @@ type PlannedCall =
       readonly descriptor: TraceTargetDescriptor;
       readonly invoke: (target: ExecutorTarget) => Promise<void>;
     }
-  | { readonly kind: 'free'; readonly invoke: () => Promise<void>; readonly tab?: number }
+  | { readonly kind: 'free'; readonly invoke: () => Promise<void>; readonly tabs?: number }
   | {
       readonly kind: 'scroll';
       readonly direction: ScrollDirection;
@@ -156,9 +156,9 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
     case 'resize':
       return { kind: 'free', invoke: () => actions.resize(action.size) };
     case 'switchTab':
-      return { kind: 'free', invoke: () => actions.switchTab(action.tab + 1), tab: action.tab + 1 };
+      return { kind: 'free', invoke: () => actions.switchTab(action.tab + 1), tabs: action.tab + 1 };
     case 'closeTab':
-      return { kind: 'free', invoke: () => actions.closeTab(action.tab + 1), tab: action.tab + 1 };
+      return { kind: 'free', invoke: () => actions.closeTab(action.tab + 1), tabs: Math.max(2, action.tab + 1) };
     case 'type':
       return {
         kind: 'targeted',
@@ -305,8 +305,8 @@ export async function replayTrace(
     const partial = (): string | undefined =>
       repeated === 0 || planned.kind !== 'scroll' ? undefined : `${action.summary} (${String(repeated)} of ${String(planned.times)} repeats)`;
     try {
-      const tab = tabBefore(planned);
-      if (checksBeforeDispatch(planned, tab, position, onPath)) await checkBeforeDispatch(host, look, tab);
+      const tabs = tabsBefore(planned);
+      if (checksBeforeDispatch(planned, tabs, position, onPath)) await checkBeforeDispatch(host, look, tabs);
       switch (planned.kind) {
         case 'targeted': {
           const relocated = await relocate(host, planned.descriptor, look);
@@ -385,14 +385,14 @@ export async function replayTrace(
   return { completed: true, executed: summaries.length, total, summaries, toolOutputs };
 }
 
-function tabBefore(planned: PlannedCall): number {
-  return planned.kind === 'free' ? planned.tab ?? 1 : 1;
+function tabsBefore(planned: PlannedCall): number {
+  return planned.kind === 'free' ? planned.tabs ?? 1 : 1;
 }
 
-function checksBeforeDispatch(planned: PlannedCall, tab: number, position: number, onPath: string | undefined): boolean {
+function checksBeforeDispatch(planned: PlannedCall, tabs: number, position: number, onPath: string | undefined): boolean {
   const unscoped = planned.kind === 'free' ||
     ((planned.kind === 'scroll' || planned.kind === 'scrollUntil') && !planned.list);
-  return unscoped && (position > 0 || onPath !== undefined || tab > 1);
+  return unscoped && (position > 0 || onPath !== undefined || tabs > 1);
 }
 
 function livePath(recorded: string | undefined, startPath: string | undefined, opening: string | undefined): string | undefined {
@@ -780,16 +780,16 @@ function lookBeforeAction(previous: RecordedAction | undefined, initial: Semanti
   return initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: initial };
 }
 
-async function checkBeforeDispatch(host: ReplayHost, look: Look, tab = 1): Promise<SemanticScreen> {
-  if (tab > 1) await waitForTab(host, tab);
+async function checkBeforeDispatch(host: ReplayHost, look: Look, tabs = 1): Promise<SemanticScreen> {
+  if (tabs > 1) await waitForTabs(host, tabs);
   const screen = await pollSettled(host, (current) => current, look);
   if (!screen) throw new ReplayGuardError('incomplete screen before the next action', 'action-failed');
   return screen;
 }
 
-async function waitForTab(host: ReplayHost, tab: number): Promise<void> {
+async function waitForTabs(host: ReplayHost, tabs: number): Promise<void> {
   const deadline = new Deadline(RETRY_TIMEOUT_MS);
-  for (let attempt = 0; (await host.openTabs()) < tab; attempt += 1) {
+  for (let attempt = 0; (await host.openTabs()) < tabs; attempt += 1) {
     const delay = Math.min(deadline.remaining(), RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!);
     if (delay <= 0 || host.remainingMs() <= delay) return;
     await sleep(delay, host.signal);

@@ -280,17 +280,20 @@ describe('replayTrace', () => {
     expect(details[10]).toBe(2);
   });
 
-  it('waits for a tab the app opens late before switching to it', async () => {
+  it.each([
+    { name: 'switchTab', summary: 'switch to tab 2', tab: 1 },
+    { name: 'closeTab', summary: 'close tab 1', tab: 0 },
+  ] as const)('waits for a tab the app opens late before $summary', async (tabAction) => {
     const opensAt = Date.now() + 500;
     const host = makeHost({
       onAction: (name) => {
-        if (name === 'switchTab' && Date.now() < opensAt) throw new Error('there is no tab 2: 1 is open');
+        if (name === tabAction.name && Date.now() < opensAt) throw new Error('only 1 tab is open');
       },
     });
     host.openTabs = async () => (Date.now() >= opensAt ? 2 : 1);
-    const outcome = await replayTrace(host, trace([tapUpgrade, { name: 'switchTab', summary: 'switch to tab 2', tab: 1 }]), { initial: screen([upgrade]) });
+    const outcome = await replayTrace(host, trace([tapUpgrade, tabAction]), { initial: screen([upgrade]) });
     expect(outcome).toMatchObject({ completed: true, executed: 2 });
-    expect(host.calls).toEqual(['tap', 'switchTab']);
+    expect(host.calls).toEqual(['tap', tabAction.name]);
   });
 
   it('re-finds both ends of a drag on one screen before dragging, and hands off when either end is missing', async () => {
