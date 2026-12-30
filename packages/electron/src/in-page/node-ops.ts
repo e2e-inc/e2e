@@ -1,49 +1,21 @@
-export type Readiness = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
 
-export interface WantedOption {
-  readonly label?: string;
-  readonly value?: string;
-  readonly index?: number;
-}
-
-export interface NodeOps {
-  checkConnected(): Readiness;
-  checkEnabled(enabled: boolean): Readiness;
+export interface OwnNodeOps {
   hitTest(x: number, y: number): Readiness;
   checkStable(): Promise<Readiness>;
   scrollIntoView(): void;
-  labelPoint(scroll: boolean): { readonly x: number; readonly y: number } | null;
-  focus(): 'held' | 'moved' | 'none' | 'closed';
-  blur(): void;
   checkEditable(): Readiness;
   setValue(value: string): Readiness | null;
   selectContents(): 'selected' | 'empty' | 'moved';
-  followLabel(): Element | null;
-  checkControlEnabled(): Readiness;
-  readChecked(): boolean | null;
-  readCheckedAsLeft(): boolean | null;
-  watchChecked(binding: string, watches: string, id: string, want: boolean, ms: number): boolean;
-  checkSelect(wanted: WantedOption): Readiness;
-  selectOption(wanted: WantedOption): Readiness;
-  checkFileInput(): Readiness;
-  takesFiles(count: number): Readiness;
-  takesDirectory(): boolean;
-  clearFiles(inDocument: boolean): void;
-  setFiles(files: readonly { readonly name: string; readonly mimeType: string; readonly base64: string }[], inDocument: boolean): void;
-  isNativeRadio(): boolean;
-  isFileInput(): boolean;
-  takesText(): boolean;
 }
 
-export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> {
+export type NodeOps = Omit<SharedNodeOps, keyof OwnNodeOps> & OwnNodeOps;
+
+export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args: Parameters<OwnNodeOps[K]>): ReturnType<OwnNodeOps[K]> {
   const owner = node instanceof Element ? node : node.parentElement;
   const TEXT_INPUT_TYPES = new Set(['', 'text', 'password', 'email', 'search', 'tel', 'url', 'number']);
   const SET_VALUE_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range']);
-  const CHECKED_ROLES = new Set(['checkbox', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'switch', 'treeitem']);
-  const TYPEAHEAD_ROLES = new Set(['listbox', 'option', 'tree', 'treeitem', 'menu', 'menubar', 'menuitem', 'combobox', 'grid', 'gridcell', 'radiogroup', 'tablist', 'tab']);
-  const TYPED_PICKER_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week']);
   const INTERACTIVE = 'a,button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"]';
-  const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=radio]';
   const live = (): Element => {
     if (owner === null || !Reflect.get(Node.prototype, 'isConnected', owner)) throw new Error('Node is detached: it is no longer in the document');
     return owner;
@@ -66,12 +38,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return null;
   };
   const isContentEditable = (element: Element): boolean => element instanceof HTMLElement && Reflect.get(HTMLElement.prototype, 'isContentEditable', element);
-  const labelled = (): Element => {
-    const element = live();
-    if (Element.prototype.matches.call(element, FOLLOW_LABEL_STOPS) || isContentEditable(element)) return element;
-    const label = Element.prototype.closest.call(element, 'label');
-    return label instanceof HTMLLabelElement ? (label.control ?? element) : element;
-  };
   const editingHost = (target: Element): Element => {
     if (!isContentEditable(target)) return target;
     let host = target;
@@ -83,13 +49,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   };
   const stillThere = (element: Element): void => {
     if (!Reflect.get(Node.prototype, 'isConnected', element)) throw new Error('Node is detached: it is no longer in the document');
-  };
-  const fileInput = (inDocument: boolean): HTMLInputElement => {
-    if (inDocument) live();
-    if (owner instanceof HTMLInputElement && owner.type === 'file') return owner;
-    if (owner === null) throw new Error('the input no longer takes files: it is no element');
-    const description = owner instanceof HTMLInputElement ? `a ${owner.type} input` : `a <${Reflect.get(Element.prototype, 'tagName', owner).toLowerCase()}>`;
-    throw new Error(`the input no longer takes files: it is ${description}`);
   };
   const typeOf = (target: Element): string => (target instanceof HTMLInputElement ? target.type : (Element.prototype.getAttribute.call(target, 'type') ?? '').toLowerCase());
   const parentOf = (element: Element): Element | null => {
@@ -120,46 +79,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const root = Node.prototype.getRootNode.call(target);
     return (root instanceof Document || root instanceof ShadowRoot) && root.activeElement === target;
   };
-  const optionIndex = (options: readonly HTMLOptionElement[], wanted: WantedOption): number => {
-    if (wanted.index !== undefined) return wanted.index >= 0 && wanted.index < options.length ? wanted.index : -1;
-    if (wanted.value !== undefined) return options.findIndex((option) => option.value === wanted.value);
-    const { label } = wanted;
-    if (label === undefined) return -1;
-    const byLabel = options.findIndex((option) => option.label === label);
-    if (byLabel >= 0) return byLabel;
-    const normalize = (text: string): string => text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
-    const needle = normalize(label);
-    return options.findIndex((option) => normalize(option.label) === needle);
-  };
-
-  const findOption = (select: HTMLSelectElement, wanted: WantedOption): { readonly index: number } | Readiness => {
-    const options = [...select.options];
-    const index = optionIndex(options, wanted);
-    const option = options[index];
-    if (option === undefined) {
-      const byValue = wanted.label !== undefined && options.some((each) => each.value === wanted.label) ? `; an option has the value ${JSON.stringify(wanted.label)}: pass { value: ${JSON.stringify(wanted.label)} }` : '';
-      return { ok: false, reason: `no option matches ${JSON.stringify(wanted)}; the options are ${options.map((each) => JSON.stringify(each.label)).join(', ')}${byValue}` };
-    }
-    if (option.matches(':disabled')) return { ok: false, reason: `option ${JSON.stringify(option.label)} is disabled` };
-    return { index };
-  };
-  const fire = (target: HTMLInputElement | HTMLSelectElement): void => {
+  const fire = (target: HTMLInputElement): void => {
     target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     target.dispatchEvent(new Event('change', { bubbles: true }));
   };
 
-  const ops: NodeOps = {
-    checkConnected() {
-      live();
-      return { ok: true };
-    },
-    checkEnabled(enabled) {
-      const element = live();
-      if (enabled && isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      if (getComputedStyle(element).visibility !== 'visible') return { ok: false, reason: 'it is not visible' };
-      return { ok: true };
-    },
+  const ops: OwnNodeOps = {
     hitTest(x, y) {
       const element = live();
       const root = Node.prototype.getRootNode.call(element);
@@ -198,37 +123,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if ((await frame()) !== before) return { ok: false, reason: 'it is not stable (it is still moving)' };
       return starting() ? { ok: false, reason: 'it is not stable (an animation on it has yet to start)' } : { ok: true };
     },
-    labelPoint(scroll) {
-      const label = drawingLabel(live());
-      if (label === null) return null;
-      if (scroll) label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      const box = label.getBoundingClientRect();
-      return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
-    },
     scrollIntoView() {
       Element.prototype.scrollIntoView.call(live(), { block: 'center', inline: 'center', behavior: 'instant' });
-    },
-    focus() {
-      const target = live();
-      let took = false;
-      const onFocus = (): void => {
-        took = true;
-      };
-      EventTarget.prototype.addEventListener.call(target, 'focus', onFocus, { once: true });
-      if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
-      else if (target instanceof SVGElement) target.focus();
-      EventTarget.prototype.removeEventListener.call(target, 'focus', onFocus);
-      if (window.closed) return 'closed';
-      if (holdsFocus(target)) return 'held';
-      const root = Node.prototype.getRootNode.call(target);
-      const active = root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
-      if (took && active !== null && Node.prototype.contains.call(target, active)) return 'held';
-      return took ? 'moved' : 'none';
-    },
-    blur() {
-      const target = live();
-      if (target instanceof HTMLElement) HTMLElement.prototype.blur.call(target);
-      else if (target instanceof SVGElement) target.blur();
     },
     checkEditable() {
       const element = live();
@@ -283,150 +179,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (Reflect.get(Node.prototype, 'textContent', target) === '' && Reflect.get(Element.prototype, 'firstElementChild', target) === null) return 'empty';
       return selection?.isCollapsed === false ? 'selected' : 'empty';
     },
-    followLabel() {
-      const control = labelled();
-      return control === owner ? null : control;
-    },
-    checkControlEnabled() {
-      return isDisabled(live()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
-    },
-    readChecked() {
-      const target = live();
-      if (target instanceof HTMLInputElement && (target.type === 'checkbox' || target.type === 'radio')) return target.checked;
-      if (!CHECKED_ROLES.has(Element.prototype.getAttribute.call(target, 'role')?.trim().split(/\s+/)[0]?.toLowerCase() ?? '')) return null;
-      const aria = Element.prototype.getAttribute.call(target, 'aria-checked')?.toLowerCase();
-      if (aria === 'true') return true;
-      return aria === 'false' || aria === 'mixed' ? false : null;
-    },
-    readCheckedAsLeft() {
-      return owner instanceof HTMLInputElement && (owner.type === 'checkbox' || owner.type === 'radio') ? owner.checked : null;
-    },
-    watchChecked(binding, watches, id, want, ms) {
-      const target = live();
-      if (!(target instanceof HTMLInputElement) || (target.type !== 'checkbox' && target.type !== 'radio')) return false;
-      const report: unknown = Reflect.get(globalThis, binding);
-      if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
-      const registry = Symbol.for(watches);
-      const stops = (globalThis as Record<symbol, Map<string, () => void> | undefined>)[registry] ?? new Map<string, () => void>();
-      Reflect.set(globalThis, registry, stops);
-      const root = target.getRootNode();
-      const last = root instanceof Document ? (root.defaultView ?? root) : root;
-      let landedOpen = false;
-      const clicked = (event: Event): void => {
-        landedOpen = event.isTrusted && !window.closed;
-      };
-      const changed = (event: Event): void => {
-        if (!landedOpen || !event.isTrusted || event.target !== target || target.checked !== want) return;
-        Reflect.apply(report, undefined, [id]);
-        stop();
-      };
-      const arriving = (event: Event): void => {
-        if (!event.isTrusted || event.target !== target) return;
-        last.removeEventListener('change', changed);
-        last.addEventListener('change', changed);
-      };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const stop = (): void => {
-        clearTimeout(timer);
-        stops.delete(id);
-        target.removeEventListener('click', clicked, true);
-        last.removeEventListener('change', arriving, true);
-        last.removeEventListener('change', changed);
-      };
-      target.addEventListener('click', clicked, true);
-      last.addEventListener('change', arriving, true);
-      stops.set(id, stop);
-      timer = setTimeout(stop, Math.min(Math.max(1, ms), 2 ** 31 - 1));
-      return true;
-    },
-    checkSelect(wanted) {
-      const element = live();
-      if (!(element instanceof HTMLSelectElement)) return { ok: false, reason: 'it is not a <select>' };
-      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      if (!element.checkVisibility({ visibilityProperty: true })) return { ok: false, reason: 'it is not visible' };
-      const found = findOption(element, wanted);
-      return 'index' in found ? { ok: true } : found;
-    },
-    selectOption(wanted) {
-      const element = live();
-      if (!(element instanceof HTMLSelectElement)) return { ok: false, reason: 'it is not a <select>' };
-      element.focus();
-      live();
-      const found = findOption(element, wanted);
-      if (!('index' in found)) return found;
-      element.selectedIndex = found.index;
-      fire(element);
-      return { ok: true };
-    },
-    checkFileInput() {
-      const element = live();
-      if (!(element instanceof HTMLInputElement) || element.type !== 'file') return { ok: false, reason: 'it is not a file input' };
-      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      return { ok: true };
-    },
-    takesFiles(count) {
-      const input = live();
-      if (count > 1 && input instanceof HTMLInputElement && !input.multiple) return { ok: false, reason: `the file input takes one file, not ${count}: it has no multiple attribute` };
-      return { ok: true };
-    },
-    takesDirectory() {
-      return owner instanceof HTMLInputElement && owner.webkitdirectory;
-    },
-    clearFiles(inDocument) {
-      const input = fileInput(inDocument);
-      if (input.files === null || input.files.length === 0) return;
-      input.value = '';
-      fire(input);
-    },
-    setFiles(files, inDocument) {
-      const input = fileInput(inDocument);
-      const transfer = new DataTransfer();
-      for (const file of files) transfer.items.add(new File([Uint8Array.from(atob(file.base64), (character) => character.charCodeAt(0))], file.name, { type: file.mimeType }));
-      input.files = transfer.files;
-      fire(input);
-    },
-    isNativeRadio() {
-      const target = live();
-      return target instanceof HTMLInputElement && target.type === 'radio';
-    },
-    isFileInput() {
-      const target = live();
-      return target instanceof HTMLInputElement && target.type === 'file';
-    },
-    takesText() {
-      const active = live();
-      const tag = Reflect.get(Element.prototype, 'tagName', active);
-      if (tag === 'IFRAME' || tag === 'WEBVIEW') return true;
-      if (isContentEditable(active)) return true;
-      if (active instanceof HTMLTextAreaElement) return !active.readOnly && !active.disabled;
-      if (TYPEAHEAD_ROLES.has(Element.prototype.getAttribute.call(active, 'role') ?? '')) return true;
-      if (active instanceof HTMLInputElement) return (TEXT_INPUT_TYPES.has(typeOf(active)) || TYPED_PICKER_TYPES.has(typeOf(active))) && !active.readOnly && !active.disabled;
-      const doc = Reflect.get(Element.prototype, 'ownerDocument', active);
-      if (active === doc.body || active === doc.documentElement) return false;
-      return !(active instanceof HTMLSelectElement || active instanceof HTMLButtonElement || active instanceof HTMLAnchorElement || active instanceof SVGAElement);
-    },
   };
-  const run = ops[name] as (...values: Parameters<NodeOps[K]>) => ReturnType<NodeOps[K]>;
+  const run = ops[name] as (...values: Parameters<OwnNodeOps[K]>) => ReturnType<OwnNodeOps[K]>;
   return run.apply(ops, args);
-}
-
-export function activeUnder(root: Node): Element | null {
-  let active = root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
-  while (active !== null) {
-    const inner = Reflect.get(Element.prototype, 'shadowRoot', active)?.activeElement ?? null;
-    if (inner === null) break;
-    active = inner;
-  }
-  return active;
 }
 
 export function queryAll(selector: string): Element[] {
   const closed = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
   const found: Element[] = [];
   const visit = (root: Document | ShadowRoot): void => {
-    found.push(...root.querySelectorAll(selector));
+    for (const element of root.querySelectorAll(selector)) found.push(element);
     for (const element of root.querySelectorAll('*')) {
       const shadow = Reflect.get(Element.prototype, 'shadowRoot', element) ?? closed?.get(element) ?? null;
       if (shadow !== null) visit(shadow);
@@ -478,6 +240,12 @@ export function scrollTarget(
     if (tokens.includes('auto') || tokens.includes('manipulation')) return false;
     return !tokens.includes(vertical ? 'pan-y' : 'pan-x') && !tokens.includes(`pan-${direction}`);
   };
+  const startsAtFarEdge = (style: CSSStyleDeclaration): boolean => {
+    const inline = vertical !== style.writingMode.startsWith('horizontal');
+    const far = inline ? (style.direction === 'rtl') !== (style.writingMode === 'sideways-lr') : style.writingMode.endsWith('-rl');
+    const flexDirection = style.display.includes('flex') ? style.flexDirection : '';
+    return far !== (flexDirection === (inline ? 'row-reverse' : 'column-reverse'));
+  };
   const targetAt = (x: number, y: number): { readonly container: Element | null; readonly blocked: boolean; readonly frame: Element | null } => {
     let node = hitAt(x, y);
     const tag = node === null ? null : Reflect.get(Element.prototype, 'tagName', node);
@@ -490,8 +258,9 @@ export function scrollTarget(
       const scrollSize = Reflect.get(Element.prototype, vertical ? 'scrollHeight' : 'scrollWidth', node);
       const scrolls = !(node === document.body && bodyScrollsViewport) && /auto|scroll|overlay/.test(style[axis]);
       if (scrollSize > clientExtent && scrolls && clientExtent > 0) {
-        const offset = Math.abs(Reflect.get(Element.prototype, vertical ? 'scrollTop' : 'scrollLeft', node));
-        const towardEnd = (direction === 'down' || direction === 'right') !== (!vertical && style.direction === 'rtl');
+        const position = Reflect.get(Element.prototype, vertical ? 'scrollTop' : 'scrollLeft', node);
+        const offset = Math.abs(position);
+        const towardEnd = (direction === 'down' || direction === 'right') !== (position === 0 ? startsAtFarEdge(style) : position < 0);
         const room = towardEnd ? scrollSize - clientExtent - offset : offset;
         if (room > 1 || style[vertical ? 'overscrollBehaviorY' : 'overscrollBehaviorX'] !== 'auto') return { container: node, blocked, frame };
       }

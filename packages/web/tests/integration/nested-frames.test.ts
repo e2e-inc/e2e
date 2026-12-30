@@ -151,6 +151,14 @@ describe('nested frame locators', () => {
     expect(matches.map((node) => node.name)).toEqual(['Save']);
   });
 
+  it('names a button that the page moves into a frame after a read, as a portal does', async () => {
+    await page.setContent('<button id="delete"><span>Delete</span></button><iframe id="portal"></iframe>');
+    expect((await handle.locate(buttonNamed('Delete'), operation)).map((node) => node.name)).toEqual(['Delete']);
+    await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#portal')!.contentDocument!.body.append(document.querySelector('#delete')!));
+    const matches = await handle.locate(withinFrames(['#portal'], buttonNamed('Delete')), operation);
+    expect(matches.map((node) => node.name)).toEqual(['Delete']);
+  });
+
   it('enters each frame of a frameset page and taps inside one', async () => {
     const frame = (name: string, html: string) => `<frame name="${name}" src="data:text/html,${encodeURIComponent(html)}">`;
     await page.setContent(`<frameset cols="200,*">${frame('menu', '<button onclick="this.textContent = \'Opened\'">Orders</button>')}${frame('main', '<h1>Dashboard</h1>')}</frameset>`);
@@ -159,6 +167,16 @@ describe('nested frame locators', () => {
     expect(await handle.locate(withinFrames(['frame[name=menu]'], buttonNamed('Opened')), operation)).toHaveLength(1);
     const heading: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'heading', exact: true } } };
     expect((await handle.locate(withinFrames(['frame[name=main]'], heading), operation)).map((node) => node.name)).toEqual(['Dashboard']);
+  });
+
+  it('observes the documents inside the frames of a frameset page, unless the frameset is aria-hidden', async () => {
+    await page.setContent('<frameset cols="200,*"><frame name="menu"><frame name="main"></frameset>');
+    await page.evaluate(() => {
+      document.querySelector<HTMLFrameElement>('frame[name=main]')!.contentDocument!.body.innerHTML = '<button>Reboot router</button>';
+    });
+    expect(nodeNamed((await handle.observe({}, operation)).root, 'Reboot router')?.role).toBe('button');
+    await page.evaluate(() => document.querySelector('frameset')!.setAttribute('aria-hidden', 'true'));
+    expect(nodeNamed((await handle.observe({}, operation)).root, 'Reboot router')).toBeUndefined();
   });
 
   it('reads a has or hasNot locator from the same frame chain inside each match, and refuses one through other frames', async () => {

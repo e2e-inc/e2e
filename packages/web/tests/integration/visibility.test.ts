@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openDomPage, testIdSelector, type DomPage } from '../helpers/dom-page.ts';
+import { installedExecutable } from '../../src/install.ts';
 
 let page: DomPage;
 
@@ -30,6 +31,7 @@ const PAGE = `
   <div id="contents-hidden-text" style="display:contents;visibility:hidden">Invisible text</div>
   <div id="contents-hidden-element" style="display:contents;visibility:hidden"><span>hidden span</span></div>
   <div id="contents-shown-child" style="display:contents;visibility:hidden"><span style="visibility:visible">shown span</span></div>
+  <details><summary>FAQ</summary><span id="contents-in-closed" style="display:contents">The answer is 42</span></details>
   <div id="spinner" aria-hidden="true" style="width:40px;height:40px;background:#888">spinning</div>
   <div aria-hidden="true"><button id="under-aria-hidden">Decorative</button></div>
   <div id="skipping" style="content-visibility:hidden;width:50px;height:50px"><button id="skipped">Skipped</button></div>
@@ -67,6 +69,7 @@ describe('visibility', () => {
     ['bare text in a hidden display: contents element', '#contents-hidden-text', true],
     ['a hidden display: contents element whose child inherits it', '#contents-hidden-element', true],
     ['a hidden display: contents element whose child is visible again', '#contents-shown-child', false],
+    ['a display: contents element with bare text in the body of closed details', '#contents-in-closed', true],
     ['an aria-hidden spinner that paints', '#spinner', false],
     ['a button under an aria-hidden container', '#under-aria-hidden', false],
     ['a content-visibility: hidden element, which keeps its box', '#skipping', false],
@@ -197,6 +200,33 @@ describe('the bounding box', () => {
   it('of an SVG shape: a stroked line under display: none', async () => {
     await page.setContent('<body style="margin:8px"><div style="zoom:2"><svg width="300" height="200"><g style="display:none"><line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="12"/></g></svg></div></body>');
     expect((await boxOf('#box')).reader).toBeNull();
+  });
+});
+
+describe.each([
+  { browser: 'firefox', installed: await installedExecutable('firefox', process.env, false) !== false },
+  { browser: 'webkit', installed: await installedExecutable('webkit', process.env, false) !== false },
+] as const)('the bounding box in $browser', ({ browser, installed }) => {
+  it.skipIf(!installed)('of an SVG arc with a non-scaling stroke follows the curve, not its control points', async () => {
+    const own = await openDomPage({ browser });
+    try {
+      await own.setContent('<body style="margin:0"><svg width="200" height="200"><path id="box" d="M100 40 A60 60 0 1 1 48.038 130" fill="none" stroke="teal" stroke-width="8" vector-effect="non-scaling-stroke"/></svg></body>');
+      const { rect } = await own.readNode('#box');
+      expect([rect!.x, rect!.y, rect!.width, rect!.height].map(Math.round)).toEqual([32, 24, 144, 152]);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it.skipIf(!installed)('of a stroked SVG shape under CSS zoom covers the zoomed stroke', async () => {
+    const own = await openDomPage({ browser });
+    try {
+      await own.setContent('<body style="margin:0"><div style="zoom:2;padding-left:10px"><svg width="200" height="100" style="display:block"><g transform="translate(10 5)"><rect id="box" x="40" y="25" width="40" height="20" stroke="black" stroke-width="4"/></g></svg></div></body>');
+      const { rect } = await own.readNode('#box');
+      expect([rect!.x, rect!.y, rect!.width, rect!.height].map(Math.round)).toEqual([116, 56, 88, 48]);
+    } finally {
+      await own.close();
+    }
   });
 });
 

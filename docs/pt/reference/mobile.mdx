@@ -377,12 +377,13 @@ depois da inicialização no Android ou de gestos, descritas abaixo.
   `click({ position })` ou capturas de tela de localizador quando rolaram a tela
   para deixar o alvo visível. `screen.scrollTo()` e `locator.scrollTo()` não
   acionam essa verificação.
-- Passos do agente, como `agent.act()`, pulam as esperas de `transition` e usam
-  [`settle`](#settle) no lugar delas.
+- Os passos do agente controlados pelo modelo usam [`settle`](#settle). As ações
+  reproduzidas usam as mesmas esperas de `transition` que as ações de um teste.
 - Um gesto de deslizar na tela em um teste aguarda o fim do orçamento
-  restante. Dentro de `screen.scrollUntilVisible()`, os gestos seguintes
-  limitam essa espera a 500 ms. Os toques seguintes continuam usando
-  `transition`.
+  restante. Os gestos repetidos em `screen.scrollUntilVisible()` limitam essa
+  espera a 500 ms. Um `scroll_to({ text })` reproduzido usa o mesmo limite
+  quando a tela mostra uma nova página de conteúdo. Os gestos de deslizar em
+  uma lista específica e os toques seguintes continuam usando `transition`.
 - Uma ação de um teste em um ponto da tela (`screen.tapAt`, `screen.doubleTapAt`,
   `screen.swipe({ from, to })`) também aguarda o fim do orçamento restante
   quando nada leu a tela desde a última ação: o teste escolheu o ponto às
@@ -410,7 +411,10 @@ revelam aguarda o fim do orçamento antes que a próxima ação chegue a ele.
 `fill` e `clear` em um campo ausente, que mudou o estado de segurança ou que
 foi capturado de forma incompleta retornam `NODE_STALE` antes de digitar e
 tentam de novo depois de uma nova observação. Elementos que não são campos de
-entrada retornam `UNSUPPORTED_CAPABILITY`. Um `other` do iOS, o tipo de um
+entrada retornam `UNSUPPORTED_CAPABILITY`, assim como um valor de `fill` com
+uma quebra de linha em um campo de texto de linha única, de busca ou seguro no
+iOS, onde digitá-la pressionaria Return. Nada é enviado. Um `other` do iOS, o
+tipo de um
 elemento que a plataforma não classificou, recebe a digitação quando tem um
 valor ou só texto, como pode acontecer com um campo desenhado sob medida
 (Compose Multiplatform, Flutter).
@@ -598,13 +602,13 @@ próxima tentativa espera que eles terminem.
 
 | Membro do contrato | Em um dispositivo |
 | --- | --- |
-| `observe` | A árvore de acessibilidade com limites. Os tipos de elemento são mapeados para [Papéis](#roles); os accessibility identifiers do iOS e os resource ids do Android são mapeados para `testId`, e os nós expõem `label`, `placeholder`, `resource-id`, `class` e, no Android, `content-desc` por meio de [`getAttribute`](/reference/screen#getattribute). No Android, as coordenadas usam dp por padrão, equivalentes aos pontos do iOS, ou pixels físicos com [`coordinates: 'px'`](#coordinates). As capturas de tela mascaram os campos seguros. |
+| `observe` | A árvore de acessibilidade com limites. Os tipos de elemento são mapeados para [Papéis](#roles); os accessibility identifiers do iOS e os resource ids do Android são mapeados para `testId`, e os nós expõem `label`, `placeholder`, `resource-id`, `class` e, no Android, `content-desc` por meio de [`getAttribute`](/reference/screen#getattribute). No Android, as coordenadas usam dp por padrão, equivalentes aos pontos do iOS, ou pixels físicos com [`coordinates: 'px'`](#coordinates). |
 | `perform` | `tap`, `doubleTap`, `multiTap` (até `count: 200`), `longPress` (1 s por padrão), `fill`, `clear`, `hover`, `check`, `uncheck` (exige um estado `checked` informado; sem ele, `UNSUPPORTED_CAPABILITY`; o novo estado é confirmado depois do toque, veja [`check`](/reference/screen#check)), `press` (`Enter`, `Space`, `Backspace` ou um caractere), `swipe` (arrastos cronometrados), `scrollTo`, `scrollIntoView` (veja [Rolagem](#scrolling)), `dragTo` e `focus` em campos editáveis. Não suportados: `blur`, `selectOption`, `setInputFiles`, `secondaryTap` e `modifiers` de teclas. |
 | `performAt` | `tap`, `doubleTap`, `longPress` e `swipeTo` em coordenadas da tela (`screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`). No Android, os pontos ficam em dp, a menos que [`coordinates: 'px'`](#coordinates) esteja definido. Sem `hover`, `secondaryTap` ou `dragTo` em um ponto sem nó. |
 | `keyboard` | `type` e `press` no campo em foco, que são o `type` e o `press` do agente sem alvo e o fallback de `type_at` e `press_at`, e `dismiss`, o `dismiss_keyboard` do agente. |
 | `locate` | Toda consulta de `screen`. Consultas por texto e por rótulo respondem com a correspondência mais interna. No Android, uma consulta por test id, seja uma string ou uma RegExp, também corresponde a um resource id sem o prefixo `<package>:id/`, para qualquer pacote menos o `android` do framework, quando nada na tela corresponde ao id completo. `screen.locator('id=…')` é o seletor do agent-device e recebe o id completo. |
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` abre um link no app fixado. `openApp` inicia o app ou o traz para o primeiro plano. Com `{ restart: true }`, inicia um processo novo. `closeApp` encerra o app e mantém o armazenamento dele. `reset` limpa o armazenamento. |
-| `artifacts` | Capturas de tela com dados ocultados em `screenshots/NNN-<label>.png`; uma captura de tela que não pode ter os dados ocultados falha em vez de ser salva. Vídeo, quando o [modo de vídeo](/reference/config#video) da tentativa grava, como `video/video.mp4`, ou a gravação do próprio provedor de dispositivos. |
+| `artifacts` | Capturas de tela em `screenshots/NNN-<label>.png`. Vídeo, quando o [modo de vídeo](/reference/config#video) da tentativa grava, como `video/video.mp4`, ou a gravação do próprio provedor de dispositivos. |
 | `location` | `app / <screen title>` para o app em teste, `<bundle id> / <screen title>` para qualquer outro app. Os replays se ancoram nesse valor. O iOS usa o título da barra de navegação ou, sem ela, o primeiro título que começa no terço superior da tela. O Android usa o título da toolbar. |
 | `storage` | Embutido nos dispositivos locais suportados. Provedores hospedados ativam o recurso com `DeviceProvider.storage` (`get`, `set`, `clear`). |
 
@@ -692,6 +696,9 @@ await app.open(); // return to the pinned app
 - A primeira chamada para um app o inicia do zero, mesmo que um teste anterior
   o tenha deixado em execução. As chamadas seguintes o trazem para a frente
   enquanto ele está em execução, como depois de `context.home()`.
+- No Android, uma chamada para um app que está atrás do próprio diálogo de crash
+  reinicia o app como `restart: true` faz, com os argumentos de inicialização e
+  as permissões do alvo. Um app que cai de novo ao iniciar faz a chamada falhar.
 - `restart: true` encerra um app em execução e o inicia de novo, com os dados
   mantidos.
 - `launchArguments` e `permissions` substituem `app.launchArguments` e
@@ -706,7 +713,11 @@ await app.open(); // return to the pinned app
 - Para abrir um caminho ou um deep link, use `screen.navigate(path)`. Passar uma
   string para `app.open()` lança `INVALID_ARGUMENT`.
 - Para começar com os dados limpos, chame `await context.storage.clear()` e
-  depois `await app.open()`.
+  depois `await app.open()`. Em um simulador iOS local, isso também esvazia os
+  App Groups do app, então outros apps que compartilham um grupo também perdem
+  esses dados. Simuladores iOS reservados e remotos podem manter os dados dos
+  App Groups. Em qualquer simulador iOS, um valor de `UserDefaults` que o app
+  escreveu logo antes da chamada pode permanecer.
 - Passe `app` como um bundle id, um pacote ou um nome de exibição para abrir
   outro app instalado nesta chamada. A mesma regra de reinicialização vale para
   esse app. Ele recebe só os argumentos e as permissões que você passa.
@@ -1002,12 +1013,13 @@ await screen.keyboard.dismiss();
   pressionável, ainda podem ser atingidos.
 - Se o teclado continua aberto, toque no controle Done ou de fechar do próprio
   app, ou pressione Enter no campo se quiser enviá-lo.
-- Não faz nada quando nenhum teclado está aberto.
+- Se o simulador mostra uma dica de digitação com vários botões Continue, feche
+  a dica manualmente antes de fechar o teclado.
 
 | Lança | Quando |
 | --- | --- |
-| `ENGINE_FAILURE` | O teclado ainda está se movendo ou a captura da tela está incompleta depois do arrasto para baixo. Faça polling de [`keyboard.isShown()`](#keyboard-isshown) para verificar de novo. |
-| `UNSUPPORTED_CAPABILITY` | Não há um lugar seguro para começar acima do teclado (dentro de um contêiner de rolagem, quando há um), o teclado está visível, mas os limites dele são desconhecidos, ele continua aberto depois dos arrastos, ou o dispositivo não consegue informar o estado dele depois do arrasto para baixo. |
+| `ENGINE_FAILURE` | O teclado ainda está se movendo, ou uma captura incompleta não permite saber se ele está visível. Um arrasto pode já ter movido a tela. Verifique o alvo de novo antes de tocar nele. |
+| `UNSUPPORTED_CAPABILITY` | Não há um lugar seguro para começar acima do teclado (dentro de um contêiner de rolagem, quando há um), o teclado continua aberto, o iOS não consegue localizar o teclado, ou o iOS não consegue confirmar que o teclado fechou depois de um arrasto para baixo. |
 
 <a id="iskeyboardshown" />
 #### `keyboard.isShown`
@@ -1722,7 +1734,7 @@ Não há `right_click`, `select` nem `upload` em um dispositivo, e `select_at` n
 é oferecido.
 
 <Note>
-Pixels cujo mascaramento a engine não consegue provar são retidos como `MASKING_UNPROVEN`. Uma falha
+Uma captura de tela que falha deixa uma observação sem pixels. Uma falha
 na captura de acessibilidade interrompe a observação mesmo assim.
 </Note>
 
@@ -1764,12 +1776,12 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
   do worker mesmo antes de a sessão ter um app aberto, como fazem as chamadas
   da própria engine.
 - Chamadas do cliente não são passos: o relatório mostra a chamada da
-  ferramenta, não o que o cliente fez, e um replay do cache roda ao vivo uma
-  ferramenta `mutates: true`.
+  ferramenta, não o que o cliente fez, e um replay do cache é interrompido em
+  uma ferramenta `mutates: true`, e o agente assume.
 - Chamadas do cliente pulam as proteções do e2e, como com `unstable_raw`. No
   Android, `client` usa a unidade de [`coordinates`](#coordinates) do alvo. Um
-  snapshot ou uma captura de tela que uma ferramenta retorna não é ocultado
-  nem mascarado, mesmo depois do preenchimento de um segredo, nada espera a
+  snapshot ou uma captura de tela que uma ferramenta retorna não é ocultado,
+  mesmo depois do preenchimento de um segredo, nada espera a
   tela se estabilizar depois de uma chamada, e uma ferramenta cujas chamadas
   alteram o dispositivo precisa declarar `mutates: true`.
 - Como `unstable_raw`, essa função pode mudar em qualquer versão.
@@ -1787,7 +1799,7 @@ seja mapeado para `combobox`.
 
 | Papel | iOS | Android |
 | --- | --- | --- |
-| `button` | `Button` | `Button`, `ImageButton`, `MaterialButton` |
+| `button` | `Button`, `PopUpButton` (um `Menu` do SwiftUI) | `Button`, `ImageButton`, `MaterialButton` |
 | `link` | `Link` | O `role="link"` do React Native, veja abaixo |
 | `textbox` | `TextField`, `SearchField`, `TextView`, `SecureTextField` | `EditText`, `AutoCompleteTextView`, `TextInputEditText`, `SearchView` |
 | `combobox` | | `Spinner` |
@@ -1814,6 +1826,10 @@ seja mapeado para `combobox`.
 | `dialog` | `Dialog`, `Sheet`, `ActionSheet` | |
 | `navigation` | `NavigationBar` | |
 | `group` | | `ScrollView`, `ViewGroup`, `View`, `ComposeView`, `ViewFactoryHolder`, `CardView` e qualquer outro `*Layout` |
+
+Um toque em um `Menu` do SwiftUI pressiona o botão sem nome que fica dentro
+dele; esse botão tem o papel `group`. No iOS 26, o agent-device recusa esse
+pressionamento em alguns menus, e o toque falha com `ACTION_FAILED`.
 
 Quando a plataforma não tem tipo para um papel, o React Native escreve esse
 papel no valor de acessibilidade no iOS (`checkbox, unchecked`) e na descrição
@@ -1842,14 +1858,16 @@ encontre texto com `getByText`.
 ## Visibilidade
 
 Um nó de dispositivo fica oculto quando a plataforma informa que ele está fora
-da tela, ou quando o teclado virtual cobre o centro do nó. Assim,
-`toBeVisible()`, `scrollUntilVisible` e `getByRole` tratam um campo sob o
-teclado como um campo que rolou para fora da vista. As teclas, a barra de
-sugestões e o dock do próprio teclado continuam visíveis, assim como o campo
-em foco.
+da tela. O teclado virtual também oculta um controle quando cobre, no iOS, toda
+a parte do controle que está na tela ou, no Android, o centro do controle.
+`toBeVisible()`, `scrollUntilVisible` e `getByRole` tratam um campo oculto como
+um campo que rolou para fora da vista. As teclas, a barra de sugestões e o dock
+do próprio teclado continuam visíveis, assim como o campo em foco.
 
 - Um contêiner cujo centro está sob o teclado continua visível enquanto um
   dos filhos do contêiner aparece acima do teclado.
+- No iOS, se o teclado cobre o centro de um controle, use
+  `locator.tap({ position })` para tocar uma parte exposta do controle.
 - Um nó sob outra view, como um rodapé que o teclado levanta, não fica
   oculto. Quando o agent-device encontra a cobertura, ações de localizador
   como `tap()` e `fill()` esperam por até `actionTimeout`, ou pelo `timeout`
@@ -1858,6 +1876,23 @@ em foco.
   falha com `ACTION_FAILED`, e a mensagem nomeia a cobertura. Um toque ou
   preenchimento sob o teclado espera da mesma forma. Se a cobertura não sumir
   sozinha, feche-a ou role o alvo até que ele fique descoberto.
+- No iOS, o teclado inclui os botões Globe e Dictate. `fill()` e `clear()`
+  também verificam o centro do campo, porque o iOS pode tocar ali para dar foco
+  ao campo. Para tocar uma tecla do teclado, localize a própria tecla.
+- Se uma captura incompleta da tela no iOS não permite saber se o teclado está
+  visível, `longPress()`, `fill()` e `clear()` podem falhar mesmo quando um
+  toque comum funciona. Feche o teclado ou espere uma captura completa antes de
+  tentar novamente.
+
+No iOS, `screen.tapAt()`, `screen.doubleTapAt()` e `locator.tap({ position })`
+falham com `ACTION_FAILED` se o teclado cobre o ponto ou se o iOS não consegue
+determinar se o ponto está descoberto. Quando o iOS confirma que o teclado está
+ausente, você pode tocar por coordenadas mesmo em uma tela sem controles
+acessíveis.
+
+Enquanto o teclado se move, `boundingBox()` retorna `null`. Espere o teclado se
+estabilizar ou chame `await screen.keyboard.dismiss()` e depois leia o ponto de
+novo antes de tentar novamente. O controle pode ter se movido.
 
 ## Rolagem
 
@@ -1910,6 +1945,11 @@ só é reproduzido na tela em que você o gravou. Por exemplo, um passo de
 `app / General` só é reproduzido quando o seu app está de novo em General. Nos
 simuladores do [Revyl](/integrations/revyl), não há barra de navegação, então
 o título da tela vem, em vez disso, do primeiro título no topo da tela.
+
+Quando uma ação abre uma nova tela, uma [verificação de
+replay](/cache#replay-checks) como `Order #{integer}` pode corresponder a um
+número recém-gerado tanto no título quanto no rótulo visível. Mesmo assim, a
+identidade do app precisa corresponder.
 
 ```ts
 await screen.getByText('General').tap();
