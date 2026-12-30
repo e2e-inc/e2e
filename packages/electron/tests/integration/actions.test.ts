@@ -59,6 +59,16 @@ describe('swipe()', () => {
 
     await expect.poll(() => context.screen.evaluate(() => Math.round((scrollY / innerHeight) * 10) / 10)).toBe(1);
   });
+
+  it('scrolls the list under the window centre by the share of the list, not of the window', async () => {
+    await using context = await launchApp(oneWindow('<body style="margin:0;height:100vh;display:grid;place-items:center"><div id="list" style="width:200px;height:100px;overflow:auto"><div style="height:2000px"></div></div></body>'));
+    await context.app.open();
+
+    await context.screen.swipe({ direction: 'down', distance: 0.5 });
+
+    await expect.poll(() => context.screen.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(50);
+  });
+
 });
 
 describe('check()', () => {
