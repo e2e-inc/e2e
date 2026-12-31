@@ -674,6 +674,7 @@ describe('CDP session recovery', () => {
     await handle.perform(target!.ref, { kind: 'focus' }, operation());
     await handle.keyboard.type({ text: '!', replace: false }, operation());
     expect(await value()).toBe('original direct!');
+    await expect(handle.performAt({ x: 1, y: 1 }, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
     await handle.observe({}, operation());
     await handle.keyboard.type({ text: 'replacement', replace: true }, operation());
     await handle.keyboard.press({ key: 'Enter' }, operation());

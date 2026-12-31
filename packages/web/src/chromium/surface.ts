@@ -130,6 +130,7 @@ export interface ChromiumTab {
   shownAt: number;
   readonly refs: CdpRefRegistry;
   observed: boolean;
+  focused: boolean;
   observing: Promise<void>;
   needsNavigation: boolean;
 }
@@ -260,6 +261,10 @@ export class ChromiumTabTarget {
     if (!this.tab.observed) throw new EngineError('NODE_STALE', 'observe the screen again after CDP recovery before acting', { retryable: true });
   }
 
+  requireKeyboardTarget(): void {
+    if (!this.tab.focused) this.requireObservation();
+  }
+
   async observeInTurn<T>(operation: EngineCall, capture: (operation: EngineCall) => Promise<T>): Promise<T> {
     const queued = Date.now();
     const before = this.tab.observing;
@@ -284,11 +289,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   readonly errors = true;
   readonly keyboard: EngineKeyboard = {
     type: (options, call) => this.acted(call, this.input(call, 'keyboard.type', (tab, current) => {
-      tab.requireObservation();
+      tab.requireKeyboardTarget();
       return dispatchTypeText(tab.page, options, current);
     })),
     press: (options, call) => this.acted(call, this.input(call, 'keyboard.press', async (tab, current) => {
-      tab.requireObservation();
+      tab.requireKeyboardTarget();
       try {
         await pressKey(tab.page, options, current);
       } catch (cause) {
@@ -967,7 +972,10 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     const persistent = this.persistentBinding;
     const previous = this.binding;
     if (persistent === undefined || previous === undefined) throw invalidState('the context this browser belongs to has closed');
-    for (const tab of this.tabs.open) tab.observed = false;
+    for (const tab of this.tabs.open) {
+      tab.observed = false;
+      tab.focused = false;
+    }
     this.invalidate();
     if (this.clockUsed) throw recoveryFailed('the page clock cannot be carried across a reconnect');
     await this.video.pageClosing();
@@ -1197,7 +1205,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   private adopt(page: CdpPage, opener: ChromiumTab | undefined, origin: TabOrigin): ChromiumTab {
     const tab: ChromiumTab = {
-      page, opener, shownAt: 0, refs: new CdpRefRegistry(this.ids), observed: true, observing: Promise.resolve(), needsNavigation: false,
+      page, opener, shownAt: 0, refs: new CdpRefRegistry(this.ids), observed: true, focused: false, observing: Promise.resolve(), needsNavigation: false,
     };
     this.tabs.add(tab, origin);
     this.pageLogs.assign(page.targetId, { id: this.tabs.idOf(tab), first: this.tabs.isFirst(tab) });
@@ -1823,7 +1831,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
           touchscreen: this.worker.settings.touchscreen,
           ...(uploads === undefined ? {} : { stageUpload: (paths) => uploads.stage(paths) }),
         });
-        if (action.kind === 'focus') tab.tab.observed = true;
+        if (action.kind === 'focus') tab.tab.focused = true;
       } catch (cause) {
         if (action.kind === 'check' || action.kind === 'uncheck') throw cause;
         if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
