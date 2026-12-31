@@ -431,7 +431,7 @@ export class ElectronSurface {
       if (this.drawnFrames.get(page) !== drawn) {
         await page.captured(() => answerWithin(page.session.send('Page.captureScreenshot', { format: 'jpeg', quality: 1 }), Math.min(DRAW_MS, budget.deadline.remaining() / 2)));
         if (page.isCrashed()) throw crashed();
-        if (page.generation !== generation) throw invalidState(`the window loaded another document before ${action.kind} was sent, so nothing was sent`);
+        if (page.generation !== generation) throw notActionable(`the window loaded another document before ${action.kind} was sent, so nothing was sent`);
         this.drawnFrames.set(page, drawn);
       }
       await performAtPoint(this.actions(operation), window, point, action, budget);
