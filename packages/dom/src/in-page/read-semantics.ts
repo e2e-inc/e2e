@@ -1222,6 +1222,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (at === undefined || at.transformBox === 'view-box' || at.transformBox === '') return false;
       return at.transform !== 'none' || at.translate !== 'none' || at.rotate !== 'none' || at.scale !== 'none';
     };
+    const viewBoxScaleOf = (viewport: Element | undefined): [number, number] => {
+      if (viewport === undefined || !isA(viewport, SVGSVGElement)) return [1, 1];
+      const viewBox = viewport.viewBox.animVal;
+      if (viewBox === null) return [1, 1];
+      const [sx, sy] = [viewport.width.animVal.value / viewBox.width, viewport.height.animVal.value / viewBox.height];
+      if (!(sx > 0 && Number.isFinite(sx) && sy > 0 && Number.isFinite(sy))) return [1, 1];
+      const { align, meetOrSlice } = viewport.preserveAspectRatio.animVal;
+      if (align === SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_NONE) return [sx, sy];
+      const uniform = meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_SLICE ? Math.max(sx, sy) : Math.min(sx, sy);
+      return [uniform, uniform];
+    };
     const geckoScreenCTMOf = (target: SVGGraphicsElement, reported: Affine): Affine => {
       const chain: SVGGraphicsElement[] = [];
       for (let at: Element | null = target; at !== null && isA(at, SVGGraphicsElement) && at.ownerSVGElement !== null; at = at.parentElement) chain.push(at);
@@ -1246,7 +1257,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           const strokeBox = styleOf(at)?.transformBox === 'stroke-box' || styleOf(at)?.transformBox === 'border-box';
           const { x, y } = rawGetBBox.call(at, strokeBox ? { stroke: true } : undefined);
           const z = cssZoomOf(at);
-          local = productOf(productOf([1, 0, 0, 1, x * z, y * z], local), [1, 0, 0, 1, -x * z, -y * z]);
+          const [sx, sy] = viewBoxScaleOf(chain[k + 1]);
+          local = productOf(productOf([1, 0, 0, 1, sx * x * z, sy * y * z], local), [1, 0, 0, 1, -x * z, -y * z]);
         }
         fixed = productOf(fixed, local);
         parentReported = atReported;

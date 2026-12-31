@@ -233,12 +233,12 @@ describe.each([
     const own = await openDomPage({ browser });
     try {
       const ownBox = 'transform-box: fill-box; transform-origin: center';
-      await own.setContent(`<body style="margin:0"><svg width="1000" height="500" style="display:block"><rect id="scaled" x="400" y="200" width="100" height="60" stroke="black" stroke-width="8" style="${ownBox}; transform: scale(1.5)"/><g style="${ownBox}; transform: scale(2)"><rect id="grouped" x="700" y="300" width="50" height="40" stroke="black" stroke-width="8"/></g></svg><div style="zoom: 2"><svg width="500" height="200" style="display:block"><rect id="zoomed" x="40" y="20" width="100" height="60" stroke="black" stroke-width="8" style="${ownBox}; transform: rotate(30deg)"/></svg></div></body>`);
-      const boxes = await Promise.all(['#scaled', '#grouped', '#zoomed'].map(async (selector) => {
+      await own.setContent(`<body style="margin:0"><svg width="1000" height="500" style="display:block"><rect id="scaled" x="400" y="200" width="100" height="60" stroke="black" stroke-width="8" style="${ownBox}; transform: scale(1.5)"/><g style="${ownBox}; transform: scale(2)"><rect id="grouped" x="700" y="300" width="50" height="40" stroke="black" stroke-width="8"/></g></svg><div style="zoom: 2"><svg width="500" height="200" style="display:block"><rect id="zoomed" x="40" y="20" width="100" height="60" stroke="black" stroke-width="8" style="${ownBox}; transform: rotate(30deg)"/></svg></div><svg width="1000" height="500" style="display:block"><svg x="100" y="50" width="400" height="300" viewBox="0 0 200 100" preserveAspectRatio="xMidYMid slice"><rect id="nested" x="40" y="20" width="100" height="60" stroke="black" stroke-width="8" style="${ownBox}; transform: rotate(20deg)"/></svg></svg></body>`);
+      const boxes = await Promise.all(['#scaled', '#grouped', '#zoomed', '#nested'].map(async (selector) => {
         const { rect } = await own.readNode(selector);
         return [rect!.x, rect!.y, rect!.width, rect!.height].map(Math.round);
       }));
-      expect(boxes).toEqual([[369, 179, 162, 102], [667, 272, 116, 96], [52, 487, 255, 226]]);
+      expect(boxes).toEqual([[369, 179, 162, 102], [667, 272, 116, 96], [52, 487, 255, 226], [83, 949, 374, 303]]);
     } finally {
       await own.close();
     }
