@@ -92,7 +92,7 @@ function chromiumArgs(profile: string, options: LaunchOptions, fullBuild: boolea
   const enabled = new Set<string>();
   const disabled = new Set<string>();
   const args: string[] = [];
-  const userAgent = options.userAgent === undefined ? [] : [`--user-agent=${options.userAgent}`];
+  const userAgent = options.userAgent === undefined || !/^[\u0020-\u007e]*$/.test(options.userAgent) ? [] : [`--user-agent=${options.userAgent}`];
   for (const arg of [...CHROMIUM_ARGS, ...userAgent, ...(options.launch?.args ?? [])]) {
     if (arg === '--remote-debugging-port' || arg.startsWith('--remote-debugging-port=')) continue;
     const match = /^--(enable|disable)-features=(.*)$/.exec(arg);
