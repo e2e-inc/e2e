@@ -247,7 +247,7 @@ describe('check()', () => {
 
     await screen.getByRole('checkbox', 'Saving').check();
     await expect(screen.getByRole('checkbox', 'Saving')).toBeChecked();
-    await expect(screen.getByRole('checkbox', 'Late').check(REFUSAL_WAIT)).rejects.toThrow(/did not check it/);
+    await expect(screen.getByRole('checkbox', 'Late').first().check(REFUSAL_WAIT)).rejects.toThrow(/did not check it( before the control was replaced|: it left the page unchecked)/);
     await expect(screen.getByRole('checkbox', 'Late')).not.toBeChecked();
     await expect(screen.getByRole('group', 'Picked').getByRole('checkbox').first().check()).rejects.toThrow(/did not check it: it left the page unchecked/);
     await screen.getByRole('group', 'Todo').getByRole('checkbox').first().check();
