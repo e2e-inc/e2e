@@ -272,6 +272,7 @@ export async function locateIn(
   expression: LocatorExpression,
   context: ReadContext,
   withScreen = false,
+  reread = false,
 ): Promise<{ readonly nodes: readonly SemanticNode[]; readonly screen: WindowRead | undefined }> {
   const valueQueries = markDisplayValues(expression);
   const read = await readAll(devtools, window, context, expression, withScreen, valueQueries !== expression);
@@ -374,6 +375,8 @@ export async function locateIn(
     const asks = [...wanted.entries()];
     const answer = await inDocument(window, read.generation, () => devtools.scopedQuery(window.page, asks.map(([, ask]) => ({ ids: ask.ids.map((id) => id.slice(prefix.length)), selector: ask.selector }))));
     if (answer === null) throw stale('the window changed while it was read: an element a selector runs from left the document');
-    for (const [at, [key]] of asks.entries()) scoped.set(key, (answer[at] ?? []).map((id) => `${prefix}${id}`));
+    const answers = asks.map((_, at) => (answer[at] ?? []).map((id) => (id === null ? undefined : `${prefix}${id}`)));
+    if (!reread && answers.some((ids) => ids.some((id) => id === undefined || !nodeById.has(id)))) return locateIn(devtools, window, expression, context, withScreen, true);
+    for (const [at, [key]] of asks.entries()) scoped.set(key, (answers[at] ?? []).filter((id) => id !== undefined));
   }
 }

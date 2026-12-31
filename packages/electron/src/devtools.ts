@@ -173,7 +173,7 @@ const SCOPED_QUERY = `(asks) => {
       for (const element of querySelectorAllDeep(scope, selector, queryXPath)) found.add(element);
       for (const root of closedRootsUnder(scope)) for (const element of root.querySelectorAll(selector)) found.add(element);
     }
-    answers.push([...found].map((element) => element[REF_KEY]).filter((ref) => typeof ref === 'string'));
+    answers.push([...found].map((element) => (typeof element[REF_KEY] === 'string' ? element[REF_KEY] : null)));
   }
   return answers;
 }`;
@@ -435,7 +435,7 @@ export class DevTools {
     return decodeJsonTransfer(result.value as JsonTransfer<PageRead>);
   }
 
-  async scopedQuery(page: PageTarget, asks: readonly { readonly ids: readonly string[]; readonly selector: string }[]): Promise<string[][] | null> {
+  async scopedQuery(page: PageTarget, asks: readonly { readonly ids: readonly string[]; readonly selector: string }[]): Promise<(string | null)[][] | null> {
     const { result, exceptionDetails } = await page.session.send('Runtime.callFunctionOn', {
       objectId: await page.script(SCOPED_QUERY),
       functionDeclaration: CALL,
@@ -443,7 +443,7 @@ export class DevTools {
       returnByValue: true,
     });
     if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
-    return result.value as string[][] | null;
+    return result.value as (string | null)[][] | null;
   }
 
   async backendNodeOf(page: PageTarget, id: string): Promise<number> {
