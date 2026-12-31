@@ -479,6 +479,14 @@ covers them. These parts differ:
 - **Covered controls on Android:** a tap on a control that lies wholly under a
   view that takes touches is refused as covered. A native view that can take
   focus counts as one, also when it would let the touch through.
+- **Gesture navigation on Android:** on Android 12 and later, a tap stays above
+  the strip at the bottom of the screen where a touch starts the Home and
+  Recents gestures, 32 dp on a Pixel, and a swipe starts above it. A node that
+  lies wholly in the strip is scrolled out of it before the tap, and refused
+  when nothing scrolls it. `screen.swipe({ from, to })` fails when `from` is in
+  the strip. Use `context.home()` to go to the home screen. `screen.tapAt()`
+  still taps there: the app gets the tap, and Android starts Recents and takes
+  it back. With navigation buttons nothing changes.
 - **Nodes outside their view on iOS:** iOS does not say whether a view cuts off
   what lies outside it. A node that lies wholly outside a view it is in reads as
   hidden when accessibility finds another element where it lies, and as visible

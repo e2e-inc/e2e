@@ -402,6 +402,7 @@ impl Capture {
             unit: CoordinateUnit::Pt,
             orientation,
             keyboard,
+            gesture_top: None,
             truncated: self.truncated,
             warnings: Vec::new(),
             capture_ms,

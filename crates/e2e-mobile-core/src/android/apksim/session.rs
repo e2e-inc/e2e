@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// The screen of an instance before an app runs in it.
-const DISPLAY: Display = Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0 };
+const DISPLAY: Display = Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0, gesture_strip: 0 };
 
 const POLL: Duration = Duration::from_millis(8);
 

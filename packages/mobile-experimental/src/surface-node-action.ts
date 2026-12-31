@@ -14,7 +14,7 @@ import { typesIntoNode } from './keyboard.ts';
 import { resolveExpression } from './locate.ts';
 import { isWithin, mayTakeText, type ProjectedNode } from './nodes.ts';
 import { bindNode, samePlace, systemAlert, type Aim, type NodeBinding, type Screen } from './screen.ts';
-import { behindAnotherApp, notActionable, sleep, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
+import { behindAnotherApp, inGestureStrip, notActionable, sleep, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
 import { confirmChecked } from './surface-checked.ts';
 import { pressKey, type Reached } from './surface-press.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -47,6 +47,7 @@ export class NodeAction {
   private covered: { readonly cause: unknown; readonly locatedBy: LocatorExpression } | undefined;
   private tryStartedAt = 0;
   private steadyUntil = 0;
+  private leftGestureStrip = false;
 
   constructor(
     private readonly host: SurfaceHost,
@@ -300,13 +301,27 @@ export class NodeAction {
         if (!gone || filling || aim.blocked !== undefined) throw cause;
       }
     }
+    const typesWithoutTap = filling && options.platform === 'android' && found.node.states?.focused === true;
+    if (typesWithoutTap && (aim.blocked === 'under the keyboard' || aim.inGestureStrip)) return aim;
+    if (aim.inGestureStrip && kind !== 'dragTo' && !this.leftGestureStrip) {
+      this.leftGestureStrip = true;
+      found = await this.scrolledOutOfStrip(found);
+      aim = aimAt(found);
+    }
     if (aim.blocked === 'scrolled away') throw notActionable(`node ${entry.id} is off screen; scroll it into view first. Nothing was sent.`);
     if (aim.blocked === 'off screen') throw coveredRefusal(`node ${entry.id} is off screen, and nothing it is in scrolls it into view. Nothing was sent.`);
-    if (aim.blocked === 'under the keyboard' && filling && options.platform === 'android' && found.node.states?.focused === true) return aim;
     if (aim.blocked === 'under the keyboard') throw coveredRefusal(underKeyboard(`node ${entry.id}`));
     if (aim.blocked === 'covered' && aim.underAlert !== undefined) throw coveredRefusal(underSystemAlert(`node ${entry.id}`, aim.underAlert.title));
+    if (aim.inGestureStrip) throw coveredRefusal(`${inGestureStrip(`node ${entry.id}`)}, and nothing it is in scrolls it out. screen.tapAt() still taps there.`);
     if (aim.blocked === 'covered') throw coveredRefusal(`node ${entry.id} is covered where a tap would land, or scrolled out of view. Nothing was sent.`);
     return aim;
+  }
+
+  private async scrolledOutOfStrip(target: NodeBinding): Promise<NodeBinding> {
+    const { filling, host: { rest }, input, operation, scroll } = this;
+    await scroll.centre(target, operation, input);
+    if (!input.hasSent) return target;
+    return rest.relocated(target, operation, input, filling, (index) => scroll.onlyPlaceOf(target, index));
   }
 
   private fieldFocus(field: NodeBinding): 'pending' | 'confirmed' | undefined {

@@ -159,6 +159,16 @@ pub struct Display {
     pub density_dpi: i32,
     /// Quarter turns from the device's natural orientation, as `Surface.ROTATION_*` counts them.
     pub rotation: i32,
+    /// The height of the strip along the bottom in which a touch starts Android's Home and Recents gestures. 0 with
+    /// navigation buttons, and where Android does not tell.
+    pub gesture_strip: i32,
+}
+
+impl Display {
+    /// The part of the screen that starts a gesture of Android's own, if any does.
+    pub fn gestures(&self) -> Option<Bounds> {
+        (self.gesture_strip > 0).then(|| Bounds { left: 0, top: self.height - self.gesture_strip, right: self.width, bottom: self.height })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -372,7 +382,7 @@ impl<'a> Reader<'a> {
     }
 
     fn display(&mut self) -> Outcome<Display> {
-        Ok(Display { width: self.int()?, height: self.int()?, density_dpi: self.int()?, rotation: self.int()? })
+        Ok(Display { width: self.int()?, height: self.int()?, density_dpi: self.int()?, rotation: self.int()?, gesture_strip: self.int()? })
     }
 
     pub fn hello(&mut self) -> Outcome<Hello> {

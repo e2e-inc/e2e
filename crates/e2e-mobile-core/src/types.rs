@@ -354,6 +354,10 @@ pub struct RawSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_bundle_id: Option<String>,
     pub keyboard: KeyboardInfo,
+    /// Where the strip along the bottom starts in which a touch is the start of Android's Home or Recents gesture, and not
+    /// the app's. Left out where the device has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gesture_top: Option<f64>,
     /// Nodes were left out, so one that is missing here may still be on screen.
     pub truncated: bool,
     pub warnings: Vec<String>,

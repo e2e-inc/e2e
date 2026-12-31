@@ -191,6 +191,11 @@ hiddenSecure?: Array<Rect>, viewport: ViewportSize,
  */
 scale: number, unit: CoordinateUnit, orientation: Orientation, appName?: string, appBundleId?: string, keyboard: KeyboardInfo,
 /**
+ * Where the strip along the bottom starts in which a touch is the start of Android's Home or Recents gesture, and not
+ * the app's. Left out where the device has none.
+ */
+gestureTop?: number,
+/**
  * Nodes were left out, so one that is missing here may still be on screen.
  */
 truncated: boolean, warnings: Array<string>, captureMs: number, };

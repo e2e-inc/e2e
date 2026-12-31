@@ -2984,6 +2984,52 @@ describe('a covered target', () => {
     expect(h.fake.tapped()).toEqual(['Not Now']);
   });
 
+  it('starts swipes above the strip of the Android gestures, and refuses what lies wholly in it', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    const shelf: NodeFixture = { depth: 1, role: 'android.widget.HorizontalScrollView', identifier: 'shelf', scrollable: true, rect: { x: 0, y: 780, width: 390, height: 64 } };
+    const bar: NodeFixture = { depth: 1, role: 'android.view.View', identifier: 'bar', hittable: false, rect: { x: 0, y: 816, width: 390, height: 28 } };
+    let gestureTop: number | undefined = 812;
+    h.fake.respond('snapshot', () => ({ ...ANDROID_ID_SNAPSHOT, nodes: [ANDROID_ID_NODES[0]!, shelf, bar], ...(gestureTop === undefined ? {} : { gestureTop }) }));
+    const swipe = { kind: 'swipe', direction: 'right', distance: 0.5, durationMs: 400 } as const;
+    const on = async (id: string) => (await located(h, testIdQuery(id))).ref;
+
+    await h.handle.perform!(await on('shelf'), swipe, test());
+    await h.handle.perform!(await on('shelf'), { kind: 'scrollTo', edge: 'bottom' }, test());
+    const starts = h.fake.of('swipe').map((swiped) => (swiped as { readonly from: Rect }).from.y);
+    expect(starts.length).toBeGreaterThan(1);
+    expect(new Set(starts)).toEqual(new Set([811]));
+
+    const refused = { code: 'NOT_ACTIONABLE', message: expect.stringMatching(/strip at the bottom of the screen where a touch starts Android's Home or Recents gesture/) };
+    const before = h.fake.calls.length;
+    await expect(h.handle.perform!(await on('bar'), { kind: 'tap' }, test())).rejects.toMatchObject(refused);
+    await expect(h.handle.perform!(await on('bar'), swipe, test())).rejects.toMatchObject(refused);
+    expect(new Set(h.fake.methods(before))).toEqual(new Set(['snapshot']));
+
+    gestureTop = undefined;
+    await h.handle.perform!(await on('shelf'), swipe, test());
+    expect(h.fake.lastArgs('swipe')).toMatchObject({ from: { y: 812 } });
+  });
+
+  it.each(['test', 'agent'] as const)('scrolls a row out of the strip of the Android gestures before a tap on it, and taps no lookalike that took its place, for %s', async (origin) => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    const list: NodeFixture = { depth: 1, role: 'android.widget.ScrollView', identifier: 'list', scrollable: true, hiddenBelow: true, rect: { x: 0, y: 100, width: 390, height: 744 } };
+    const row = (viewId: number, y: number): NodeFixture => ({ depth: 2, role: 'android.widget.Button', label: 'Delete', viewId, hittable: y < 812, rect: { x: 0, y, width: 390, height: Math.min(48, 844 - y) } });
+    h.fake.respond('snapshot', () => {
+      const by = h.fake.of('swipe').length === 0 ? 0 : 60;
+      return { ...ANDROID_ID_SNAPSHOT, gestureTop: 812, nodes: [ANDROID_ID_NODES[0]!, list, row(1, 700 - by), row(2, 760 - by), row(3, 820 - by)] };
+    });
+    const deletes: LocatorExpression = { kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Delete', exact: true } } };
+    const last = (await h.handle.locate!(deletes, operation())).at(-1)!;
+
+    await h.handle.perform!(last.ref, { kind: 'tap' }, { ...test(), origin });
+
+    expect(h.fake.of('swipe')).toHaveLength(1);
+    expect(h.fake.of('tap')).toHaveLength(1);
+    expect(h.fake.lastArgs('tap')).toMatchObject({ target: { rect: { y: 760 } } });
+  });
+
   it('names the app that another one is in front of over a target in it, and counts the target as out of the viewport', async () => {
     const h = harness({ transition: 0 });
     await openHandle(h);

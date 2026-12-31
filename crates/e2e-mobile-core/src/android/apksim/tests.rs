@@ -583,8 +583,9 @@ const FIELD: u32 = bits::VISIBLE | bits::ENABLED | bits::EDITABLE;
 /// The start of a screen with one window, as the server writes it, up to the root that has `children`.
 fn one_window(title: &str, children: u16) -> Wire {
     let whole = [0, 0, 1080, 2400];
-    let wire =
-        whole.into_iter().fold(Wire::default().int(1080).int(2400).int(420).int(0).int(-1).int(-1).byte(0).short(1).int(1).byte(1).byte(1).int(0), Wire::int);
+    let wire = whole
+        .into_iter()
+        .fold(Wire::default().int(1080).int(2400).int(420).int(0).int(0).int(-1).int(-1).byte(0).short(1).int(1).byte(1).byte(1).int(0), Wire::int);
     let wire = whole.into_iter().fold(wire, Wire::int).text(title).byte(1);
     wire_node(wire, bits::VISIBLE | bits::ENABLED, 1, whole, [Some("android.widget.FrameLayout"), None, None, None], children)
 }

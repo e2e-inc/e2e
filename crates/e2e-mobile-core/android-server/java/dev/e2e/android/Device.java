@@ -16,9 +16,13 @@ import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.os.Build;
+import android.os.IBinder;
 import android.os.LocaleList;
 import android.os.PersistableBundle;
 import android.os.PowerManager;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import java.lang.reflect.Method;
 import java.util.List;
 
 /** What the device is, runs, and holds outside the screen. */
@@ -26,6 +30,9 @@ final class Device {
   private static final String SHELL = "com.android.shell";
   /** Read by the system UI, which otherwise shows a panel for each copy. */
   private static final String NO_CLIPBOARD_PANEL = "com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY";
+
+  private static GestureStrip gestureStrip;
+  private static boolean gestureStripMissing;
 
   private final Host host;
   private final Tree tree;
@@ -45,10 +52,71 @@ final class Device {
     return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, name);
   }
 
-  /** The size as the user sees it, the density, and the rotation. */
+  /** The size as the user sees it, the density, the rotation, and the height of the gesture strip. */
   static void display(Writer reply) throws Exception {
     Object info = displayInfo();
-    reply.number(field(info, "logicalWidth")).number(field(info, "logicalHeight")).number(field(info, "logicalDensityDpi")).number(field(info, "rotation"));
+    int width = field(info, "logicalWidth"), height = field(info, "logicalHeight");
+    reply.number(width).number(height).number(field(info, "logicalDensityDpi")).number(field(info, "rotation")).number(gestureStrip(new Rect(0, 0, width, height)));
+  }
+
+  /** 0 where Android does not tell, as before Android 12 and in apksim: touches then go where they went without it. */
+  private static int gestureStrip(Rect display) {
+    if (gestureStripMissing) return 0;
+    try {
+      if (gestureStrip == null) gestureStrip = new GestureStrip();
+    } catch (ReflectiveOperationException | RuntimeException missing) {
+      gestureStripMissing = true;
+      return 0;
+    }
+    try {
+      return gestureStrip.height(display);
+    } catch (ReflectiveOperationException | RuntimeException unanswered) {
+      return 0;
+    }
+  }
+
+  /**
+   * The strip along the bottom of the screen in which a touch starts the Home and Recents gestures, whatever the app draws
+   * there. It is higher than the bar that shows in it. This process has no window whose insets would tell, and the metrics of
+   * its context do not turn with the display, so the window manager is asked for what it tells a window that fills the display.
+   */
+  private static final class GestureStrip {
+    private final Object manager;
+    private final Class<?> state;
+    private final Method getInsets, calculate;
+
+    GestureStrip() throws ReflectiveOperationException {
+      manager = Screen.windowManager();
+      state = Class.forName("android.view.InsetsState");
+      calculate = calculate(state);
+      Class<?> type = Class.forName("android.view.IWindowManager");
+      getInsets = Build.VERSION.SDK_INT >= 34
+          ? type.getMethod("getWindowInsets", int.class, IBinder.class, state)
+          : type.getMethod("getWindowInsets", WindowManager.LayoutParams.class, int.class, state);
+    }
+
+    int height(Rect display) throws ReflectiveOperationException {
+      Object insets = state.getConstructor().newInstance();
+      if (Build.VERSION.SDK_INT >= 34) getInsets.invoke(manager, 0, null, insets);
+      else getInsets.invoke(manager, new WindowManager.LayoutParams(), 0, insets);
+      int gestures = bottom(insets, display, WindowInsets.Type.mandatorySystemGestures());
+      // Navigation buttons fill the same inset with a bar that takes taps, which is a window over the app like any other.
+      return gestures > bottom(insets, display, WindowInsets.Type.tappableElement()) ? gestures : 0;
+    }
+
+    private static Method calculate(Class<?> state) throws NoSuchMethodException {
+      try {
+        // Android 17 also takes the bounds of what hosts the window.
+        return state.getMethod("calculateInsets", Rect.class, Rect.class, int.class, boolean.class);
+      } catch (NoSuchMethodException older) {
+        return state.getMethod("calculateInsets", Rect.class, int.class, boolean.class);
+      }
+    }
+
+    private int bottom(Object insets, Rect display, int type) throws ReflectiveOperationException {
+      boolean takesHost = calculate.getParameterTypes().length == 4;
+      return field(takesHost ? calculate.invoke(insets, display, display, type, true) : calculate.invoke(insets, display, type, true), "bottom");
+    }
   }
 
   static Rect displayBounds() throws Exception {

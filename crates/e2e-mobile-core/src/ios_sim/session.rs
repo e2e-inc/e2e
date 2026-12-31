@@ -828,6 +828,7 @@ impl State {
             app_name: info.as_ref().and_then(|info| info.name.clone()),
             app_bundle_id: info.map(|info| info.bundle_id),
             keyboard,
+            gesture_top: None,
             truncated,
             warnings: Vec::new(),
             capture_ms: started.elapsed().as_secs_f64() * 1000.0,
