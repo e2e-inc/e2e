@@ -127,12 +127,13 @@ const REACT_NATIVE_STATE_WORDS: ReadonlySet<string> = new Set(['checked', 'unche
 const REACT_NATIVE_LOOSE_STATE_WORDS: ReadonlySet<string> = new Set(['mixed', 'busy']);
 
 function reactNativeValue({ roleDescription, value }: RawNode): { readonly expanded: boolean | undefined; readonly value: string | undefined } | undefined {
-  if (roleDescription === undefined || value === undefined) return undefined;
-  const words = value.split(', ').slice(1);
+  if (value === undefined) return undefined;
+  const described = roleDescription !== undefined;
+  const words = value.split(', ').slice(described ? 1 : 0);
   let expanded: boolean | undefined;
   const kept: string[] = [];
   for (let word = words[0]; word !== undefined; word = words[0]) {
-    const state = word.toLowerCase();
+    const state = described ? word.toLowerCase() : word;
     if (REACT_NATIVE_LOOSE_STATE_WORDS.has(state)) kept.push(word);
     else if (!REACT_NATIVE_STATE_WORDS.has(state)) break;
     else if (state === 'expanded' || state === 'collapsed') expanded = state === 'expanded';
@@ -236,6 +237,10 @@ function roleOf(kind: string, android: boolean, subrole: string | undefined, par
   return ROLE_MAP[kind] ?? kind;
 }
 
+function pressedRole(source: RawNode, kind: string, android: boolean, role: string | undefined): string | undefined {
+  return android && kind === 'image-view' && source.touchable === true ? 'button' : role;
+}
+
 function containerKind(parent: ProjectedNode | undefined): string | undefined {
   let node = parent;
   while (node?.kind === 'other') node = node.parent;
@@ -296,6 +301,12 @@ function foldedPlaceholder(
   return { label: label.slice(0, -(placeholder.length + 2)), placeholder, child };
 }
 
+function hintName(source: RawNode, android: boolean, editable: boolean, placeholder: string | undefined): string | undefined {
+  if (!android || !editable) return undefined;
+  const labelIsOwnText = source.hintShowing === true || nonEmpty(source.label) === nonEmpty(source.value);
+  return labelIsOwnText ? placeholder : undefined;
+}
+
 function nonEmpty(value: string | undefined): string | undefined {
   return value === undefined || value === '' ? undefined : value;
 }
@@ -323,8 +334,8 @@ function editableRole(role: string | undefined, editable: boolean | undefined): 
   return role !== undefined && TEXT_INPUT_ROLES.has(role) ? role : 'textbox';
 }
 
-function readOnlyState(role: string | undefined, editable: boolean | undefined, android: boolean): boolean | undefined {
-  if (!android || editable === undefined) return undefined;
+function readOnlyState(role: string | undefined, editable: boolean | undefined): boolean | undefined {
+  if (editable === undefined) return undefined;
   if (role === 'combobox') return editable ? false : undefined;
   if (role !== 'textbox' && role !== 'searchbox') return undefined;
   return !editable;
@@ -426,9 +437,9 @@ export function projectSnapshot(
     const onKeyboard = parentOnKeyboard || source.onKeyboard;
     const rect = rectOf(source);
     const android = isAndroidClass(source.role);
-    const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source);
+    const spelled = android || (kind !== 'other' && kind !== 'button') ? undefined : reactNativeValue(source);
     const nativeRole = isMenuTrigger(source, parent) ? 'group' : roleOf(kind, android, source.subrole, containerKind(parent));
-    const role = editableRole(describedRole(source, echoedTexts.has(position)) ?? nativeRole, source.editable);
+    const role = editableRole(describedRole(source, echoedTexts.has(position)) ?? pressedRole(source, kind, android, nativeRole), source.editable);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
     const fieldValue = spelled === undefined ? source.value : spelled.value;
     const value = source.hintShowing ? '' : fieldValue;
@@ -441,7 +452,7 @@ export function projectSnapshot(
     const label = folded === undefined ? nonEmpty(source.label) : folded.label;
     const placeholder = folded?.placeholder ?? nonEmpty(source.placeholder);
     const attributes = nodeAttributes(source, android, { identifier, placeholder });
-    const ownName = nonEmpty(source.contentDescription) ?? label;
+    const ownName = nonEmpty(source.contentDescription) ?? hintName(source, android, editable, placeholder) ?? label;
     const namedByContent = android && ownName === undefined && NAMED_BY_CONTENT.has(role);
     const projected: { node: SemanticNode | undefined; behindKeyboard: boolean } = { node: undefined, behindKeyboard: false };
     const entry: ProjectedNode = {
@@ -476,7 +487,7 @@ export function projectSnapshot(
     if (checked !== undefined) states.checked = checked;
     const expanded = source.expanded ?? spelled?.expanded;
     if (expanded !== undefined) states.expanded = expanded;
-    const readonly = readOnlyState(role, source.editable, android);
+    const readonly = readOnlyState(role, source.editable);
     if (readonly !== undefined) states.readonly = readonly;
     const node: MutableNode = { ref: { id, revision: '' } };
     if (role !== undefined) node.role = role;
@@ -522,9 +533,10 @@ export function screenRoot(roots: readonly SemanticNode[], viewport: ViewportSiz
 
 export function screenTitle({ index }: Pick<ProjectedSnapshot, 'index'>): string | undefined {
   const textOf = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value);
+  const front = index.filter((entry) => entry.raw.behind !== true);
   const bar =
-    index.find((entry) => entry.kind === 'navigation-bar') ??
-    index.find((entry) => ANDROID_TITLE_IDS.some((suffix) => entry.raw.identifier?.endsWith(suffix) === true));
+    front.find((entry) => entry.kind === 'navigation-bar') ??
+    front.find((entry) => ANDROID_TITLE_IDS.some((suffix) => entry.raw.identifier?.endsWith(suffix) === true));
   if (bar === undefined) return undefined;
   if (bar.kind === 'navigation-bar') {
     const identifier = textOf(bar.raw.identifier);
@@ -615,10 +627,13 @@ function scrollsSideways({ kind, raw }: ProjectedNode): boolean {
   return !isAndroidClass(raw.role) || (kind !== 'scroll-view' && !raw.hiddenAbove && !raw.hiddenBelow);
 }
 
+function scrolls({ kind, raw }: ProjectedNode): boolean {
+  return SCROLL_KINDS.has(kind) || raw.scrollable;
+}
+
 function scrollBox(entry: ProjectedNode): Scroller | undefined {
   const rect = entry.node.rect;
-  const scrolls = SCROLL_KINDS.has(entry.kind) || entry.raw.scrollable;
-  if (!scrolls || entry.node.states?.hidden === true) return undefined;
+  if (!scrolls(entry) || entry.node.states?.hidden === true) return undefined;
   if (rect === undefined || rect.width <= 0 || rect.height <= 0) return undefined;
   return { ...rect, hiddenAbove: entry.raw.hiddenAbove, hiddenBelow: entry.raw.hiddenBelow, entry, hittable: entry.raw.hittable };
 }
@@ -641,11 +656,49 @@ function takesTouches({ kind, raw }: ProjectedNode): boolean {
   return BAR_KINDS.has(kind) || (raw.touchable ?? !TOUCH_THROUGH_KINDS.has(kind));
 }
 
+function isOwnContent(entry: ProjectedNode, scroller: ProjectedNode): boolean {
+  for (let current = entry.parent; current !== undefined; current = current.parent) {
+    if (current === scroller) return true;
+    if (scrolls(current)) return false;
+  }
+  return false;
+}
+
+function movesSideways(entry: ProjectedNode, inside: readonly ProjectedNode[]): boolean {
+  if (scrollBox(entry) === undefined || !scrollsSideways(entry)) return false;
+  if (entry.kind === HORIZONTAL_SCROLL_KIND || isAndroidClass(entry.raw.role)) return true;
+  if (entry.raw.hiddenAbove || entry.raw.hiddenBelow) return false;
+  const { x, width } = entry.raw.rect;
+  return inside.some((content) => {
+    const { rect } = content.raw;
+    return rect.width > 0 && rect.height > 0 && (rect.x < x - 1 || rect.x + rect.width > x + width + 1) && isOwnContent(content, entry);
+  });
+}
+
+function besideNested(drag: Drag, region: Rect, scroller: ProjectedNode, inside: readonly ProjectedNode[]): Drag {
+  const bottom = region.y + region.height;
+  const sideways = inside.filter((entry) => movesSideways(entry, inside) && drag.x >= entry.raw.rect.x && drag.x <= entry.raw.rect.x + entry.raw.rect.width);
+  const spans = sideways.map(({ raw: { rect } }) => ({ top: Math.max(rect.y, region.y), end: Math.min(rect.y + rect.height, bottom) }));
+  const fills = ({ top, end }: { readonly top: number; readonly end: number }): boolean => top <= region.y + 1 && end >= bottom - 1;
+  if (!movesSideways(scroller, inside) && !spans.some(fills)) return drag;
+  const covers = spans.filter((span) => span.end > span.top && !fills(span)).toSorted((a, b) => a.top - b.top);
+  if (!covers.some(({ top, end }) => drag.y >= top && drag.y <= end)) return drag;
+  let free: { readonly top: number; readonly height: number } | undefined;
+  let top = region.y;
+  for (const cover of [...covers, { top: bottom, end: bottom }]) {
+    const height = cover.top - top;
+    if (height > (free?.height ?? 2 * DRAG_CLEARANCE)) free = { top, height };
+    top = Math.max(top, cover.end);
+  }
+  return free === undefined ? drag : { ...drag, y: free.top + free.height / 2 };
+}
+
 export function startClear(drag: Drag, region: Rect, scroller: ProjectedNode, index: readonly ProjectedNode[]): Drag[] {
   const start = index.indexOf(scroller);
-  if (drag.dy === 0 || start < 0) return [drag];
+  if (start < 0) return [drag];
   let end = start + 1;
   while (end < index.length && isWithin(index[end] as ProjectedNode, scroller)) end += 1;
+  if (drag.dy === 0) return [besideNested(drag, region, scroller, index.slice(start + 1, end))];
   const isPart = ({ raw }: ProjectedNode): boolean => raw.rect.height < region.height / 2;
   const inFront = index.filter((entry, at) =>
     isPart(entry) && entry.raw.hittable && takesTouches(entry) && (at >= end || (BAR_KINDS.has(entry.kind) && !isWithin(entry, scroller))));

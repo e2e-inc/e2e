@@ -73,6 +73,7 @@ interface Step extends NodeTarget {
   readonly remote: boolean;
   readonly touchscreen: boolean;
   readonly stageUpload: StageUpload | undefined;
+  readonly focusLanded: (() => void) | undefined;
   readonly located?: LocatedCheck;
 }
 
@@ -134,13 +135,13 @@ async function confirmMatch(page: CdpPage, registry: CdpRefRegistry, home: RefHo
   if (match.frameId !== home.frameId || match.registryId !== home.registryId) throw stale('the located element changed before the action ran');
 }
 
-export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean; readonly stageUpload?: StageUpload }): Promise<void> {
+export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean; readonly stageUpload?: StageUpload; readonly focusLanded?: () => void }): Promise<void> {
   const budget = new TabBudget(page, call, action.kind, (cause, _label, committed) => classifyCdpActionError(cause, action, committed));
   const touchscreen = options?.touchscreen === true;
   return budget.run(async () => {
     if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) return touchscreen ? touchSwipePage(page, budget, action) : swipeViewport(page, budget, action);
     const home = registry.lookup(ref);
-    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen, stageUpload: options?.stageUpload };
+    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen, stageUpload: options?.stageUpload, focusLanded: options?.focusLanded };
     if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) return scrollTo(step, action, true);
     if (FRAME_SHOWN_ACTIONS.has(action.kind) && home.frameId !== page.mainFrame) {
       await waitFrameShown(step, () => verifyUnique(page, registry, home, budget.waits, budget.call.signal));
@@ -312,12 +313,18 @@ const FOCUS_CUSTOM_ELEMENT = `function (resetSelection) {
   if (resetSelection && typeof this.setSelectionRange === 'function') {
     try { this.setSelectionRange(0, 0); } catch {}
   }
+  return this.matches(':focus-within');
 }`;
 
 async function focusNode(step: Step, resetSelection: boolean): Promise<void> {
   const outcome = await sendFocusOp(step, 'focus', resetSelection);
+  if (outcome === 'held') step.focusLanded?.();
   if (outcome !== 'custom' && outcome !== 'customReset') return;
-  await withHandle(step, (objectId) => step.page.callOnMainWorldNode(step.frameId, objectId, FOCUS_CUSTOM_ELEMENT, [outcome === 'customReset'], (send) => step.budget.send(send), { userGesture: true }));
+  let landed = false;
+  await withHandle(step, async (objectId) => {
+    landed = await step.page.callOnMainWorldNode<boolean>(step.frameId, objectId, FOCUS_CUSTOM_ELEMENT, [outcome === 'customReset'], (send) => step.budget.send(send), { userGesture: true }) === true;
+  });
+  if (landed) step.focusLanded?.();
 }
 
 async function sendFocusOp<K extends 'focus' | 'fillValue'>(step: Step, name: K, ...args: Parameters<NodeOps[K]>): Promise<Awaited<ReturnType<NodeOps[K]>>> {
@@ -997,7 +1004,9 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const found = await actionableTarget(step, { swipe: action.direction });
   const box: Box | null = found.ownBox;
   if (box === null) throw notActionable('the element has no box on screen to swipe');
-  await wheel(step.page, step.budget, action.direction === 'up' || action.direction === 'down' ? box.height : box.width, action, found.point);
+  const { snaps } = await step.page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(step.frameId, scrollExtent, [{ direction: action.direction, at: found.local, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
+  step.budget.check();
+  await wheel(step.page, step.budget, { extent: action.direction === 'up' || action.direction === 'down' ? box.height : box.width, snaps }, action, found.point);
 }
 
 async function scrollTo(step: Step, action: ActionOf<'scrollTo'>, page: boolean): Promise<void> {
@@ -1345,14 +1354,16 @@ async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, 
   if (!(action.continuation === true && page.mouse.isAt(point.x, point.y) && page.mouse.pressed().length === 0)) {
     await budget.send(() => page.mouse.move(point.x, point.y));
   }
-  const { extent } = await page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
+  const scroller = await page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
   budget.check();
-  await wheel(page, budget, extent, action, point);
+  await wheel(page, budget, scroller, action, point);
 }
 
-async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
+const SNAP_TIE_MARGIN = 0.05;
+
+async function wheel(page: CdpPage, budget: CallBudget, { extent, snaps = false }: { readonly extent: number; readonly snaps?: boolean | undefined }, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
   const { direction } = action;
-  const distance = Math.max(1, Math.round(extent * action.distance));
+  const distance = Math.max(1, Math.round(extent * action.distance)) + (snaps ? Math.max(1, Math.round(extent * SNAP_TIE_MARGIN)) : 0);
   const [deltaX, deltaY] = scrollDelta(direction, distance);
   await budget.send(() => page.mouse.wheelAt(point.x, point.y, deltaX, deltaY));
   await page.evaluateEngineWorld<void>(page.mainFrame, nextFrame).catch(() => undefined);

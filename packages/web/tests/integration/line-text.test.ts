@@ -176,14 +176,18 @@ it('reads no default text in an edited or cleared textarea, only its current val
   ]);
 });
 
-it('reads no fallback text a canvas, video, or audio never paints', async () => {
+it('reads no fallback text a canvas, video, audio, iframe, progress, or meter never paints', async () => {
   const nodes = await observe(`
     <video controls>Your browser does not support the video tag.</video>
     <audio controls>No audio support.</audio>
     <canvas>Canvas is not supported.</canvas>
+    <progress value="100" max="100">Upload stalled at <b>0 percent</b></progress>
+    <meter value="0.9">Storage is empty</meter>
+    <iframe title="pay">Payment form failed to load</iframe>
+    <p>Sync <meter value="0.5">Sync failed</meter> started</p>
     <p>Ready</p>
   `);
-  expect(lines(nodes)).toEqual(['Ready']);
+  expect(lines(nodes)).toEqual(['progressbar', 'meter', 'iframe "pay"', 'document ""', 'Sync started', 'meter', 'Ready']);
 });
 
 it('reads the masks that -webkit-text-security paints in text and names, not the characters it hides', async () => {
