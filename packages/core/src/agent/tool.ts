@@ -112,7 +112,7 @@ export function replaysAsCode(name: string, defined: AgentTool): boolean {
 
 export async function parseToolInput(name: string, defined: AgentTool, input: unknown): Promise<unknown> {
   const raw = (defined.tool as Tool).inputSchema;
-  const inputSchema: unknown = typeof raw === 'function' ? (await import('ai')).asSchema(raw as never) : raw;
+  const inputSchema: unknown = typeof raw === 'function' ? (raw as () => unknown)() : raw;
   const invalid = (why: string): TestError => new TestError('INVALID_ARGUMENT', `tools.${name}: the input does not match its schema: ${why}`);
   if (isStandardSchema(inputSchema)) {
     const result = await inputSchema['~standard'].validate(input);

@@ -2,7 +2,7 @@ import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { errorMessage, isE2EError } from '@e2e-dev/core/lib/internal/errors';
 import { runningSuiteHook } from '../internal/test-timeout.ts';
 import type { PollExpectation, PollOptions, ValueMatcherName } from '../types/expect.ts';
-import { processAttempt } from './attempt.ts';
+import { assertionAttempt } from './attempt.ts';
 import { checkOptions, retry } from './retry.ts';
 import { createValueExpectation, VALUE_MATCHER_NAMES, type ValueMatcher } from './values.ts';
 
@@ -20,7 +20,7 @@ function pollMatcher(
   name: ValueMatcherName,
   args: unknown[],
 ): Promise<unknown> {
-  const context = processAttempt() ?? runningSuiteHook();
+  const context = assertionAttempt() ?? runningSuiteHook();
   return retry(read, (result) => {
     if ('error' in result) return { last: errorMessage(result.error) };
 

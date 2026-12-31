@@ -10,7 +10,7 @@ import { createScreenExpectation } from './screenshot.ts';
 import { soften } from './soft.ts';
 import { createValueExpectation } from './values.ts';
 import { vitestExpect } from './vitest-expect.ts';
-import { insideAttempt, isOutsideAttempt, outsideAttempt } from './attempt.ts';
+import { insideAttempt, isOutsideAttempt, isolatedStepAttempt } from './attempt.ts';
 import { stepExpect } from '@e2e-dev/core/lib/agent/code-run';
 
 function dispatch(actual: Locator, message?: string): AsyncExpectation;
@@ -81,6 +81,6 @@ stepExpect.set(globalThis, {
   expect,
   run: (body) => {
     const wasOutside = isOutsideAttempt();
-    return outsideAttempt(() => body((run) => (wasOutside ? run() : insideAttempt(run))));
+    return isolatedStepAttempt(() => body((run) => (wasOutside ? run() : insideAttempt(run))));
   },
 });
