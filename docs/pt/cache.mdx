@@ -51,7 +51,7 @@ de `agent.assert`.
 ## Quando uma gravação é salva
 
 Quando `agent.act()` termina, o agente indica até seis
-[verificações de replay](/reference/config#replay-checks) que provam que o passo
+[verificações de replay](/reference/config#cache) que provam que o passo
 funcionou, como um banner de confirmação ou uma caixa de seleção marcada. Todas
 as verificações precisam passar imediatamente, e pelo menos uma precisa ser nova
 desde que o passo chegou àquela tela.
@@ -193,7 +193,7 @@ fazer commit deles ou de compartilhá-los. Veja
 <Note>
 Está atualizando de uma versão antiga que salvava gravações em `.json`? Elas não
 são mais reproduzidas. Veja
-[Substitua gravações em JSON](/reference/config#replace-json-recordings).
+[Substitua gravações em JSON](/reference/config#cache).
 </Note>
 
 <a id="limits-and-gaps" />

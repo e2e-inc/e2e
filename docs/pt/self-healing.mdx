@@ -61,7 +61,7 @@ O prompt diz ao agente para não repetir essas ações, como um envio que já fo
 feito. Dois motivos de interrupção acrescentam um aviso:
 
 - `end-mismatch`: o resultado já aparecia antes de uma ação, um alerta
-  inesperado surgiu ou uma [verificação de replay](/reference/config#replay-checks) final
+  inesperado surgiu ou uma [verificação de replay](/reference/config#cache) final
   falhou. Antes de o replay começar, uma gravação automática deixa o agente agir
   normalmente. Com uma gravação editada, ou depois de uma ação reproduzida, o
   agente só lê a tela para decidir se o passo teve efeito. Ele não pode enviar
@@ -80,7 +80,7 @@ aviso.
 ## Como a gravação se repara sozinha
 
 No modo `read-write`, um passo corrigido salva uma gravação nova quando as
-[verificações de replay](/reference/config#replay-checks) dele passam e o teste passa. Caso
+[verificações de replay](/reference/config#cache) dele passam e o teste passa. Caso
 contrário, a entrada desatualizada é removida, por exemplo se o passo falhou ou
 não tinha verificações válidas. Uma gravação que você [editou à
 mão](/reference/config#review-and-edit-recordings) nunca é sobrescrita nem removida.
