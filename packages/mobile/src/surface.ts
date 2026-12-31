@@ -2619,6 +2619,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       () => this.command('keyboard.dismiss', run, signal),
       (error) => dismissalRefused(error, signal),
     );
+    let commandSent = false;
     let dragged = false;
     const gestureDispatch: DismissalInput = (run) => {
       dragged = true;
@@ -2628,6 +2629,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       try {
         await dispatch((client) => input.send(() => client.command.keyboard({ action: 'dismiss' })));
       } catch (error) {
+        commandSent = input.hasSent;
         if (!(error instanceof EngineError && error.code === 'UNSUPPORTED_CAPABILITY')) throw error;
         if (input.hasSent && this.options.platform !== 'android') throw error;
         await this.dismissKeyboardByGesture(signal, input, dispatch, gestureDispatch);
@@ -2635,7 +2637,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } catch (error) {
       if (input.hasSent) this.markAction(before);
       if (!input.hasSent || !(error instanceof EngineError) || error.code === 'ACTION_MAY_HAVE_COMMITTED') throw error;
-      if (error.code === 'UNSUPPORTED_CAPABILITY' && !dragged) throw error;
+      if (error.code === 'UNSUPPORTED_CAPABILITY' && !commandSent && !dragged) throw error;
       const cause = new EngineError('ACTION_MAY_HAVE_COMMITTED', 'Check the screen before repeating the dismissal gesture.', { retryable: false, cause: error });
       throw new EngineError(error.code, error.message, { retryable: false, cause });
     }
