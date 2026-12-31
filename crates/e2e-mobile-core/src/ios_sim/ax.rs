@@ -6,7 +6,10 @@
 
 use super::device::{Device, SERVICE_STARTS, TICK, process_name};
 use super::objc::*;
-use super::tree::{Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, element_kind, kind, overflow_candidates, proves_overflow, shows_what_is_behind};
+use super::tree::{
+    Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, element_kind, has_in_front_of_modal, kind, mark_cut_off, overflow_candidates, proves_overflow,
+    shows_what_is_behind,
+};
 use crate::call::Call;
 use crate::types::*;
 use block2::RcBlock;
@@ -27,6 +30,8 @@ mod request {
     pub const APPLICATION: u64 = 1;
     pub const ATTRIBUTE: u64 = 2;
     pub const FRONTMOST: u64 = 4;
+    /// What accessibility finds at a point of the screen.
+    pub const HIT_TEST: u64 = 6;
 }
 const USER_TESTING_SNAPSHOT: u64 = 52;
 
@@ -52,11 +57,15 @@ mod attribute {
     pub const AUTOMATION_TYPE: i64 = 5058;
     pub const ALL: [i64; 12] =
         [ADDRESS, AUTOMATION_TYPE, BASE_TYPE, LABEL, VALUE, IDENTIFIER, FRAME, ACTIVATION_POINT, TRAITS, PLACEHOLDER, IN_TRANSITION, EXPANDED];
+    /// What tells one element from another, and what it is.
+    pub const PLACE: [i64; 3] = [ADDRESS, AUTOMATION_TYPE, BASE_TYPE];
 }
 
 /// UIKit builds an element for every row of a table, on screen or not, so a very long list needs an end.
 const MAX_CHILDREN: u32 = 1000;
 const MAX_DEPTH: u32 = 250;
+/// How many levels a read has that ends with what each window of an app holds.
+const WINDOWS_DEPTH: u32 = 3;
 
 /// How deep web pages and widgets inside one another are followed.
 const MAX_NESTING: u32 = 4;
@@ -69,6 +78,10 @@ const BRIDGE_PATIENCE: Duration = Duration::from_secs(2);
 
 /// Shared time budget for optional scroll-overflow visibility probes so a slow probe never discards a read tree.
 const OVERFLOW_BUDGET: Duration = Duration::from_millis(250);
+
+/// How long a read may spend asking what lies where its elements are, which it can do without: a bridge that is slow to
+/// answer would hold every read for `PATIENCE` an element.
+const CUT_OFF_BUDGET: Duration = Duration::from_millis(250);
 
 /// How long a probed overflow result is reused for an unchanged layout before asking UIKit again.
 const OVERFLOW_CACHE_TTL: Duration = Duration::from_secs(1);
@@ -201,20 +214,35 @@ impl Accessibility {
         if front.behind_modals {
             return self.whole(app, elements, front, call).map(Some);
         }
+        let all = Extent { behind_modals: true, ..front };
         if !shows_what_is_behind(&elements.list) {
             // A long list that was cut says as much of the presentations. One that was cut above them does not.
             if !elements.keyboard_truncated {
                 self.modals.note(app.pid, &elements.list);
             }
-            let mut whole = self.whole(app, elements, front, call)?;
-            self.modals.stand_in_for_first(app.pid, &mut whole.list);
-            return Ok(Some(whole));
+            if !self.misses(app, &elements.list, all, call)? {
+                let mut whole = self.whole(app, elements, front, call)?;
+                self.modals.stand_in_for_first(app.pid, &mut whole.list);
+                return Ok(Some(whole));
+            }
         }
-        let all = Extent { behind_modals: true, ..front };
         let Some(elements) = self.tree(&app.element, all, call)? else { return Ok(None) };
         let mut whole = self.whole(app, elements, all, call)?;
         self.modals.leave_out_what_is_behind(app.pid, &mut whole.list);
         Ok(Some(whole))
+    }
+
+    /// Whether a read that left out what is behind a modal screen lacks some of what the user sees: what that screen leaves
+    /// in view of the ones behind it, or a screen in front of it that is not modal itself, which UIKit leaves out as well.
+    fn misses(&self, app: &App, read: &[Element], all: Extent, call: &Call) -> Outcome<bool> {
+        match self.modals.hides(app.pid, read) {
+            None => Ok(false),
+            Some(true) => Ok(true),
+            Some(false) => {
+                let windows = self.read(&app.element, &attribute::PLACE, WINDOWS_DEPTH, all, call)?;
+                Ok(windows.is_some_and(|windows| has_in_front_of_modal(read, &windows.list)))
+            }
+        }
     }
 
     /// The whole tree, with what is behind a modal screen.
@@ -224,12 +252,41 @@ impl Accessibility {
         self.whole(app, elements, all, call).map(Some)
     }
 
+    /// The element that accessibility finds at a point of the screen, as VoiceOver does for a finger there. It sees no view
+    /// that is not an element, so a plain view in front of the one it names goes unnoticed.
+    pub fn element_at(&self, point: Point, call: &Call) -> Outcome<Option<Element>> {
+        let display = NSNumber::new_u32(0);
+        let at: Id = guard("naming a point", || Ok(unsafe { msg_send![class(c"NSValue")?, valueWithPoint: NSPoint { x: point.x, y: point.y }] }))?;
+        let Some(found) = self.request(request::HIT_TEST, 0, None, &dict(&[("displayId", &display), ("point", &at)]), call)? else { return Ok(None) };
+        let Some(root) = self.raw_tree(&found, &attribute::ALL, 0, Extent { max_children: 0, behind_modals: false }, call)? else { return Ok(None) };
+        guard("reading the element at a point", || {
+            let raw_attributes = as_dict(&root).and_then(|root| root.objectForKey(&self.keys.attributes));
+            Ok(raw_attributes.as_deref().and_then(as_dict).map(|attributes| element(attributes, 0)))
+        })
+    }
+
+    /// Marks the elements that a view they are in cuts off whole, by what accessibility finds where they lie. It can only
+    /// be asked while `element_at` can: see where a tap asks. Once one does not answer, or `CUT_OFF_BUDGET` is spent, all
+    /// of them stay as they were read.
+    pub fn mark_cut_off(&self, list: &mut [Element], call: &Call) -> Outcome<()> {
+        let asking = call.capped(CUT_OFF_BUDGET);
+        let mut is_open = false;
+        mark_cut_off(list, |point| self.element_at(point, &asking).map_err(|_| is_open = true).ok());
+        if is_open { call.check() } else { Ok(()) }
+    }
+
     fn whole(&self, app: &App, mut elements: Elements, extent: Extent, call: &Call) -> Outcome<Elements> {
         // One tree of references serves both the probes and the pages.
         let has_remote = elements.list.iter().any(is_remote);
         let references = if has_remote { self.references(&app.element, extent, call)? } else { None };
         self.mark_overflows(app, &mut elements.list, references.as_deref(), extent, call)?;
         if has_remote { self.with_remote(references, elements, extent, 0, call) } else { Ok(elements) }
+    }
+
+    /// The tree of an app that is not the one in front. `None` once it answers nothing, which iOS sees to a moment after an
+    /// app left the front. Neither what its scrollers clip nor the pages in it are asked for.
+    pub fn behind(&self, app: &App, call: &Call) -> Outcome<Option<Elements>> {
+        self.tree(&app.element, Extent { max_children: MAX_CHILDREN, behind_modals: false }, call)
     }
 
     /// Whether the app answers at all. Its main thread does that, so an app that is held up takes as long as it is.
@@ -261,7 +318,11 @@ impl Accessibility {
     }
 
     fn tree(&self, element: &AnyObject, extent: Extent, call: &Call) -> Outcome<Option<Elements>> {
-        let Some(root) = self.raw_tree(element, &attribute::ALL, MAX_DEPTH, extent, call)? else { return Ok(None) };
+        self.read(element, &attribute::ALL, MAX_DEPTH, extent, call)
+    }
+
+    fn read(&self, element: &AnyObject, attributes: &[i64], max_depth: u32, extent: Extent, call: &Call) -> Outcome<Option<Elements>> {
+        let Some(root) = self.raw_tree(element, attributes, max_depth, extent, call)? else { return Ok(None) };
         guard("reading the accessibility tree", || {
             let mut read = Elements { list: Vec::with_capacity(256), truncated: false, keyboard_truncated: false };
             if let Some(root) = as_dict(&root) {
@@ -610,6 +671,10 @@ fn element(attributes: &Dict, depth: u32) -> Element {
             _ => None,
         },
         overflows: false,
+        holds_text: false,
+        system: false,
+        cut_off: false,
+        in_place: false,
     }
 }
 

@@ -83,6 +83,11 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
       if (request.url === '/gate') return void response.end(String(request.headers['x-gate']));
       if (request.url?.startsWith('/leave')) return void response.writeHead(302, { location: request.url.slice('/leave?'.length) }).end();
       if (request.url === '/echo') return void response.end(request.headers.cookie ?? '');
+      if (request.url === '/unicode') {
+        return void response.writeHead(200, {
+          'set-cookie': Buffer.from('name=José').toString('latin1'), 'x-received': request.headers.cookie ?? '',
+        }).end();
+      }
       if (request.url === '/idb') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(IDB_PAGE);
       if (request.url === '/popup') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(POPUP);
       if (request.url === '/pending') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PENDING);
@@ -509,6 +514,22 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
     await expect(client.storage.get()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('CryptoKey') });
   }, 60_000);
 
+  it.skipIf(!ready)('sends and stores cookies beyond Latin-1 through route.fetch()', async () => {
+    await using client = await launch(web({ browser, app: { url } }));
+    const { screen } = client;
+    await screen.navigate('/');
+    await screen.evaluate(() => { document.cookie = 'city=東京'; return null; });
+    let received: string | undefined;
+    await client.route('**/unicode', async (route) => {
+      const upstream = await route.fetch();
+      received = upstream.headers['x-received'];
+      await route.fulfill({ body: '' });
+    });
+    await screen.evaluate(() => fetch('/unicode').then((response) => response.status));
+    expect(received).toBe('city=東京');
+    expect((await client.cookies()).map(({ name, value }) => `${name}=${value}`).toSorted()).toEqual(['city=東京', 'name=José']);
+  }, 60_000);
+
   it.skipIf(!ready)('tells the page and the server the same user agent, the one its users know', async () => {
     const agents = async (options: { readonly userAgent?: string }) => {
       await using client = await launch(web({ browser, app: { url }, ...options }));
@@ -523,7 +544,7 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
 
 describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that navigates itself during a navigation', (browser) => {
   const ready = browser === 'chromium' || INSTALLED[browser];
-  const followsChromiumRules = browser === 'chromium';
+  const followsChromiumRules = ready && browser !== 'webkit';
   let server: Server;
   let url = '';
   let own = '';
@@ -577,7 +598,7 @@ describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that naviga
   };
   const shown = ({ screen }: Awaited<ReturnType<typeof open>>) => screen.evaluate(() => `${location.pathname} ${document.body.textContent}`);
 
-  it.skipIf(!followsChromiumRules)('finishes reload() when the clicked page loads the same URL itself', async () => {
+  it.skipIf(browser !== 'chromium')('finishes reload() when the clicked page loads the same URL itself', async () => {
     await using client = await open('/page', { answersAsked: false });
     await client.screen.getByRole('button', { name: 'Go' }).click();
     await client.screen.reload();
@@ -597,7 +618,7 @@ describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that naviga
     });
   }, 60_000);
 
-  it.skipIf(!ready || browser !== 'firefox')('says where the clicked page went when it replaces reload()', async () => {
+  it.skipIf(!ready || browser !== 'webkit')('says where the clicked page went when it replaces reload()', async () => {
     await using client = await open('/own?token=secret', { answersAsked: false });
     await client.screen.getByRole('button', { name: 'Go' }).click();
     await expect(client.screen.reload()).rejects.toMatchObject({

@@ -32,6 +32,8 @@ final class Input {
   /** A field restarts its input connection when its text is replaced, and loses keys that arrive before that is done. */
   private static final long AFTER_EDIT_MS = 50;
   private static final long PASTE_MS = 500;
+  /** How long an app may take to move the focus on from a field that is full. */
+  private static final long MOVES_ON_MS = 500;
   private static final long REFUSES_MS = 1000;
 
   private final UiAutomation ui;
@@ -81,19 +83,21 @@ final class Input {
 
   /**
    * Holds, moves in step with the clock as far as `LEAST_MOVES` lets it, rests, and lifts. A finger that slows down leaves a
-   * list where it was dragged.
+   * list where it was dragged. One that carries something goes `past` the end by that many pixels and comes back to it: a
+   * list gives a row the place of another only once the row has gone past that one.
    */
-  void drag(float x1, float y1, float x2, float y2, int hold, int duration, int rest, boolean slows) throws Exception {
+  void drag(float x1, float y1, float x2, float y2, int hold, int duration, int rest, boolean slows, float past) throws Exception {
     long down = SystemClock.uptimeMillis();
     try {
-      move(down, x1, y1, x2, y2, hold, duration, rest, slows);
+      move(down, x1, y1, x2, y2, hold, duration, rest, slows, past);
     } catch (Exception failed) {
       letGo(down, x2, y2);
       throw failed;
     }
   }
 
-  private void move(long down, float x1, float y1, float x2, float y2, int hold, int duration, int rest, boolean slows) throws Exception {
+  private void move(long down, float x1, float y1, float x2, float y2, int hold, int duration, int rest, boolean slows, float past)
+      throws Exception {
     finger(down, MotionEvent.ACTION_DOWN, x1, y1);
     if (hold > 0) SystemClock.sleep(hold);
     long start = SystemClock.uptimeMillis(), gone = 0, most = Math.max(MOVE_MS, duration / LEAST_MOVES);
@@ -110,6 +114,13 @@ final class Input {
     long early = start + duration - SystemClock.uptimeMillis();
     if (early > 0) SystemClock.sleep(early);
     finger(down, MotionEvent.ACTION_MOVE, x2, y2);
+    float length = (float) Math.hypot(x2 - x1, y2 - y1);
+    if (past > 0 && length > 0) {
+      SystemClock.sleep(MOVE_MS);
+      finger(down, MotionEvent.ACTION_MOVE, x2 + (x2 - x1) * past / length, y2 + (y2 - y1) * past / length);
+      SystemClock.sleep(MOVE_MS);
+      finger(down, MotionEvent.ACTION_MOVE, x2, y2);
+    }
     // An app guesses where a finger goes on to, until the finger is seen to rest.
     for (long lift = SystemClock.uptimeMillis() + rest; SystemClock.uptimeMillis() < lift; ) {
       SystemClock.sleep(Math.min(MOVE_MS, rest));
@@ -165,13 +176,31 @@ final class Input {
     }
   }
 
-  /** A secret's keys each wait for the one before, since any of them can make the app move the focus on. */
+  /**
+   * A secret's keys each wait for the one before, since any of them can make the app move the focus on. So do the keys for a
+   * field that holds only so many characters: a code may have one for each digit, and the app moves the focus on once one is
+   * full.
+   */
   void type(int goal, String text) throws Exception {
-    KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
-    if (events == null) throw new Refusal(Refusal.UNSPELLABLE, "the text has characters that no key types");
+    KeyCharacterMap keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
+    KeyEvent[][] typed = new KeyEvent[text.length()][];
+    for (int i = 0; i < typed.length; i++) {
+      typed[i] = keys.getEvents(new char[] {text.charAt(i)});
+      if (typed[i] == null) throw new Refusal(Refusal.UNSPELLABLE, "the text has characters that no key types");
+    }
     afterEdit();
     if (goal == FILLED_APP) requireFilledApp();
     boolean sensitive = goal == HANDED_FIELD;
+    boolean fills = !sensitive && isLimited(field());
+    for (int i = 0; i < typed.length; i++) {
+      if (fills) fills = hasRoom();
+      boolean waits = sensitive || fills || i == typed.length - 1;
+      press(typed[i], sensitive, waits);
+    }
+  }
+
+  /** The key of one character, with the Shift it needs. Only the last event waits, unless each has to. */
+  private void press(KeyEvent[] events, boolean sensitive, boolean waits) throws Exception {
     Set<Integer> held = new HashSet<>();
     int next = 0;
     try {
@@ -180,7 +209,7 @@ final class Input {
         boolean press = event.getAction() == KeyEvent.ACTION_DOWN;
         if (sensitive && press) requireHanded(field());
         if (!press) held.remove(event.getKeyCode());
-        sendKey(KeyEvent.changeTimeRepeat(event, SystemClock.uptimeMillis(), 0), sensitive || next == events.length - 1 ? WAIT_FOR_FINISH : ASYNC);
+        sendKey(KeyEvent.changeTimeRepeat(event, SystemClock.uptimeMillis(), 0), sensitive || waits && next == events.length - 1 ? WAIT_FOR_FINISH : ASYNC);
         if (press) held.add(event.getKeyCode());
       }
     } finally {
@@ -189,6 +218,33 @@ final class Input {
         boolean lifts = events[next].getAction() == KeyEvent.ACTION_UP && held.remove(events[next].getKeyCode());
         if (lifts) inject(KeyEvent.changeTimeRepeat(events[next], SystemClock.uptimeMillis(), 0), ASYNC);
       }
+    }
+  }
+
+  /** Whether a field says how many characters it holds at most. */
+  private static boolean isLimited(AccessibilityNodeInfo field) {
+    return field != null && field.getMaxTextLength() > 0;
+  }
+
+  /** Whether a field holds all the characters it can, with none of them selected for the next key to replace. */
+  private static boolean isFull(AccessibilityNodeInfo field) {
+    CharSequence text = field.getText();
+    boolean holds = text != null && !field.isShowingHintText() && text.length() >= field.getMaxTextLength();
+    return isLimited(field) && holds && field.getTextSelectionStart() == field.getTextSelectionEnd();
+  }
+
+  /**
+   * Waits while the field with the focus is full, and answers whether the next key has somewhere to go. A full field drops
+   * the key, and the app moves the focus to the next one in its own time, as a person who types sees. One that stays full is
+   * no part of a code, so the keys after it wait no longer.
+   */
+  private boolean hasRoom() throws Exception {
+    long deadline = SystemClock.uptimeMillis() + MOVES_ON_MS;
+    while (true) {
+      AccessibilityNodeInfo field = field();
+      if (field == null || !isFull(field)) return true;
+      if (SystemClock.uptimeMillis() >= deadline) return false;
+      SystemClock.sleep(MOVE_MS);
     }
   }
 
@@ -240,32 +296,45 @@ final class Input {
    * Taps the point unless the field there has the focus already, and returns once a field has it. For a secret that is the
    * field at the point and no other, and it is remembered. `aimed` is the app that the point was found in, and empty when
    * that is not known. A field of another app that came to the front has nothing to do with the tap, but a search bar that is
-   * no field itself may open the search of another app.
+   * no field itself may open the search of another app. `view` is the view of a field on a screen that never stops drawing,
+   * or 0. Such a field may have left the point by the time the fields were read, so it is known by its view and tapped where
+   * it is then: `right` and `down` pixels from the center of its box, which is how far from the center the point was found.
+   * Something may be over the center, and a tap there would go to that. Another field may be at the point by then, or get
+   * there before the tap lands, and it was not asked for: so nothing is tapped once that view is gone, and no field but that
+   * view gets the text, secret or not.
    */
-  void focus(float x, float y, int timeout, boolean sensitive, String aimed) throws Exception {
+  void focus(float x, float y, int timeout, boolean sensitive, int view, float right, float down, String aimed) throws Exception {
     handed = null;
     AccessibilityNodeInfo before = field();
-    if (before != null && covers(before, x, y)) {
+    if (before != null && isAt(before, x, y, view)) {
       requireOf(aimed, before);
       hand(before, sensitive);
       return;
     }
     AccessibilityNodeInfo wanted = null;
-    for (AccessibilityNodeInfo field : nodes.fields()) if (field.isVisibleToUser() && covers(field, x, y)) wanted = field;
+    for (AccessibilityNodeInfo field : nodes.fields()) if (field.isVisibleToUser() && isAt(field, x, y, view)) wanted = field;
     if (wanted != null) requireOf(aimed, wanted);
     else if (!aimed.isEmpty() && !isUp(aimed)) throw elsewhere();
-    boolean mayOpenApp = wanted == null && !sensitive;
+    boolean mayOpenApp = wanted == null && !sensitive && view == 0;
     CharSequence app = aimed;
     if (aimed.isEmpty() && !mayOpenApp) {
       AccessibilityNodeInfo tapped = wanted == null ? ui.getRootInActiveWindow() : wanted;
       app = tapped == null ? null : tapped.getPackageName();
+    }
+    if (view != 0) {
+      if (wanted == null || !wanted.refresh()) throw new Refusal(Refusal.NO_FIELD, "the field is gone from the screen");
+      Rect now = new Rect();
+      wanted.getBoundsInScreen(now);
+      x = now.exactCenterX() + right;
+      y = now.exactCenterY() + down;
     }
     touch(x, y, 1, 0, 0);
     long deadline = SystemClock.uptimeMillis() + timeout;
     while (true) {
       AccessibilityNodeInfo now = field();
       boolean isOfApp = now != null && (mayOpenApp || app == null || TextUtils.equals(app, now.getPackageName()));
-      if (isOfApp && (covers(now, x, y) || now.equals(wanted) || !sensitive && !now.equals(before) && !isThere(wanted))) {
+      boolean isTaken = isOfApp && (view != 0 ? now.hashCode() == view : covers(now, x, y) || now.equals(wanted) || !sensitive && !now.equals(before) && !isThere(wanted));
+      if (isTaken) {
         hand(now, sensitive);
         return;
       }
@@ -378,6 +447,11 @@ final class Input {
       focused = field;
     }
     return focused;
+  }
+
+  /** Whether a field is the one a tap is for: the one at the point, or the one that was read as `view`, whatever point it left. */
+  private static boolean isAt(AccessibilityNodeInfo field, float x, float y, int view) {
+    return view == 0 ? covers(field, x, y) : field.hashCode() == view;
   }
 
   private static boolean covers(AccessibilityNodeInfo node, float x, float y) {

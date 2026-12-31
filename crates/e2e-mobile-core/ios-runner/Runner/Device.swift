@@ -5,18 +5,25 @@ import XCTest
 /// wait, so nothing here outlives a request except the private paths found to be missing.
 final class Device {
   private static let springboard = "com.apple.springboard"
+  /// The apps that draw a screen of theirs inside the app in front, and are never in front themselves. This one draws the
+  /// browser of `SFSafariViewController` and of a sign in session.
+  private static let services = ["com.apple.SafariViewService"]
 
   /// The private paths this Xcode still has. A request falls back to public XCTest for the rest.
   private var fast: Set<String>
   private var apps: [String: XCUIApplication] = [:]
   /// The apps a request named, the latest last: where to look for the one in front without the private call for it.
   private var named: [String] = []
+  private let fingers = Fingers()
+  private var recorder: Recorder?
 
   init() {
     fast = E2EPrivate.capabilities()
     // Prove the two that can be tried without touching the device.
-    if fast.contains("snapshot"), (try? E2EPrivate.snapshot(app(Self.springboard).processID(), maxDepth: 2)) == nil { fast.remove("snapshot") }
+    if fast.contains("snapshot"), (try? E2EPrivate.snapshot(app(Self.springboard).processID(), maxDepth: 2, behindModals: false, timeout: 0)) == nil { fast.remove("snapshot") }
     if fast.contains("screenshot"), (try? E2EPrivate.screenshot("public.jpeg", quality: 0.1)) == nil { fast.remove("screenshot") }
+    // What a runner that was ended while it recorded left behind.
+    try? FileManager.default.removeItem(at: Recorder.file)
   }
 
   func handle(_ r: [String: Any]) throws -> Response {
@@ -28,27 +35,44 @@ final class Device {
     case "ping":
       return ping()
     case "snapshot":
-      return try snapshot(app: r["app"] as? String, levels: Int(n("levels")))
+      return try snapshot(app: r["app"] as? String, opened: r["opened"] as? String, levels: Int(n("levels")), behind: r["behind"] as? Bool ?? false)
     case "foreground_app":
       return foregroundApp(behind: r["app"] as? String)
+    case "elements_at":
+      return elementsAt(r["points"] as? [NSNumber] ?? [])
     case "screenshot":
       return Response(json: "null", blob: try screenshot(jpeg: (r["jpeg"] as? NSNumber)?.doubleValue))
 
     case "tap", "multi_tap", "long_press":
-      // Each tap is a finger of its own, which takes a moment to come up: a short one is gone before it touches. They
-      // follow each other as fast as testmanagerd plays them, whatever the time between them says.
-      let single = r["op"] as? String != "multi_tap"
-      let hold = max(n("holdMs", single ? 30 : 100), 1) / 1000, step = hold + 0.06
-      let strokes = (0..<max(Int(n("count", 1)), 1)).map { i in
-        E2EStroke(from: at("x", "y"), to: at("x", "y"), start: Double(i) * step, hold: 0, move: 0, lift: hold)
-      }
-      try touch(strokes)
+      // Several taps go as one stream that keeps the time between them. As fingers of one ordinary event they land back
+      // to back on an iPhone on iOS 27, as those of XCTest's own double tap do, and React Native then misses the second.
+      // Where XCTest cannot send a stream, each tap is an event of its own: testmanagerd plays one at a time and answers
+      // some 200 ms after the lift, which is too late for a double tap that waits 200 ms for its second tap.
+      let stroke = E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: max(n("holdMs", 30), 1) / 1000, slows: false)
+      try touch([stroke], times: max(Int(n("count", 1)), 1))
       return done
+    case "tap_key":
+      // The client read the keyboard a moment ago, or a few keys ago. One that left or changed since has something else
+      // at the point, which gets no tap. A key that shows other keys looks the same whichever are up, so the client names
+      // one `among` those it read: the keyboard lowers its capitals a moment after it typed one, and a tap on shift then
+      // would raise them again.
+      let turn = fast.contains("touch") ? foreground().interfaceOrientation() : 0
+      func isThere(_ key: [String: Any]) throws -> Bool {
+        let point = CGPoint(x: (key["x"] as? NSNumber)?.doubleValue ?? 0, y: (key["y"] as? NSNumber)?.doubleValue ?? 0)
+        return try isKey(at: point, turned: turn, label: key["label"] as? String ?? "", identifier: key["identifier"] as? String ?? "")
+      }
+      guard try [r["among"] as? [String: Any], r].compactMap({ $0 }).allSatisfy(isThere) else { return Response(json: "false") }
+      // The keys of a secret spell it, so a client that does not say is taken to tap one.
+      let secret = r["sensitive"] as? Bool ?? true
+      try touch([E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: 0.03, slows: false)], secret: secret)
+      return Response(json: "true")
     case "drag":
       let hold = n("holdMs") / 1000, move = max(n("durationMs"), 1) / 1000
-      // A carried element is held where it lands, so that it drops there and is not flung.
-      let rest = hold > 0 ? 0.1 : 0
-      try touch([E2EStroke(from: at("x", "y"), to: at("toX", "toY"), start: 0, hold: hold, move: move, lift: hold + move + rest)])
+      // A carried element is held where it lands, so that it drops there and is not flung. A finger that slows takes
+      // about as long to creep to where it lifts.
+      let slows = r["slows"] as? Bool ?? false
+      let rest = hold > 0 ? 0.1 : slows ? 0.12 : 0
+      try touch([E2EStroke(from: at("x", "y"), to: at("toX", "toY"), start: 0, hold: hold, move: move, lift: hold + move + rest, slows: slows)])
       return done
 
     case "type_text":
@@ -58,8 +82,13 @@ final class Device {
       try pressKey(r["key"] as? String ?? "")
       return done
     case "toggle_keyboard":
-      try prefer("key") { try E2EPrivate.toggleKeyboard() } else: { throw Failure("this Xcode cannot hide the keyboard", code: "UNSUPPORTED_CAPABILITY") }
-      return done
+      #if targetEnvironment(simulator)
+        try prefer("key") { try E2EPrivate.toggleKeyboard() } else: { throw Failure("this Xcode cannot hide the keyboard", code: "UNSUPPORTED_CAPABILITY") }
+        return done
+      #else
+        // A phone takes the key and leaves its keyboard up.
+        throw Failure("a physical device has no key that hides its keyboard", code: "UNSUPPORTED_CAPABILITY")
+      #endif
 
     case "open_url":
       guard let url = URL(string: r["url"] as? String ?? "") else { throw Failure("the url is not valid", code: "INVALID_ARGUMENT") }
@@ -86,6 +115,20 @@ final class Device {
       return done
     case "clear_location":
       XCUIDevice.shared.location = nil
+      return done
+
+    case "video_start":
+      try startVideo(showTouches: r["showTouches"] as? Bool ?? false)
+      return done
+    case "video_stop":
+      guard let recorder else { throw Failure("no recording runs", code: "INVALID_ARGUMENT") }
+      let finished = try recorder.stop()
+      return Response(json: "{\"durationMs\":\(Int(finished.seconds * 1000)),\"bytes\":\(finished.bytes)}")
+    case "video_read":
+      return Response(json: "null", blob: try Recorder.read(from: Int(n("offset")), most: Int(n("length"))))
+    case "video_discard":
+      recorder?.discard()
+      recorder = nil
       return done
 
     case "clipboard_read":
@@ -118,9 +161,14 @@ final class Device {
     named.append(id)
   }
 
-  /// The app in front. SpringBoard is on the home screen, and while a system alert is up.
+  /// The app in front. SpringBoard is on the home screen, and while a system alert is up. An app that started a moment
+  /// ago is listed before it has a process, when a read of it comes back empty, so SpringBoard is in front until then.
   private func foreground() -> XCUIApplication {
-    if fast.contains("foreground"), let first = E2EPrivate.foreground().first { return first }
+    if fast.contains("foreground") {
+      let listed = E2EPrivate.foreground()
+      if let first = listed.first(where: { $0.processID() != 0 }) { return first }
+      if !listed.isEmpty { return app(Self.springboard) }
+    }
     return named.reversed().lazy.map(app).first { $0.state == .runningForeground } ?? app(Self.springboard)
   }
 
@@ -163,7 +211,9 @@ final class Device {
     return try fallback()
   }
 
-  private func touch(_ strokes: [E2EStroke]) throws {
+  /// Plays the strokes as one event, `times` in a row. The touch of a `secret` leaves no trace of where it went: a
+  /// recording marks no finger for it, and XCTest's own tap, which the log of the test names, is not for it.
+  private func touch(_ strokes: [E2EStroke], times: Int = 1, secret: Bool = false) throws {
     let front = foreground()
     try prefer("touch") {
       let turned = strokes.map { stroke in
@@ -172,12 +222,18 @@ final class Device {
         stroke.to = Self.portrait(stroke.to, front.interfaceOrientation())
         return stroke
       }
-      // The confirmation names no touch, so only a single one can wait for it.
-      try E2EPrivate.touch(turned, count: turned.count, confirm: turned.count == 1)
+      if times > 1, turned.count == 1, try taps(turned[0], times) { return }
+      for left in (0..<times).reversed() {
+        if !secret { fingers.sent(turned) }
+        // The confirmation names no touch, so only a single one can wait for it. One that another follows waits for
+        // testmanagerd instead, which plays no two events at once.
+        try E2EPrivate.touch(turned, count: turned.count, confirm: turned.count == 1 && left == 0)
+      }
     } else: {
+      if secret { throw Failure("this Xcode cannot tap the key of a secret without logging it", code: "UNSUPPORTED_CAPABILITY") }
       let origin = front.coordinate(withNormalizedOffset: .zero)
       func coordinate(_ point: CGPoint) -> XCUICoordinate { origin.withOffset(CGVector(dx: point.x, dy: point.y)) }
-      for stroke in strokes {
+      for stroke in Array(repeating: strokes, count: times).joined() {
         let from = coordinate(stroke.from)
         if stroke.move > 0 {
           let speed = hypot(stroke.to.x - stroke.from.x, stroke.to.y - stroke.from.y) / stroke.move
@@ -189,6 +245,46 @@ final class Device {
         }
       }
     }
+  }
+
+  /// Whether a tap at the point lands on the key that the client read there. It is asked once the event before is over,
+  /// so that nothing but the question comes between the answer and the tap. Accessibility is asked where the display has
+  /// the point, as a touch is, and the interface may be `turned` on it.
+  private func isKey(at point: CGPoint, turned: Int, label: String, identifier: String) throws -> Bool {
+    func isIt(_ node: XCUIElementSnapshot) -> Bool {
+      (node.elementType == .key || node.elementType == .button) && node.label == label && node.identifier == identifier
+    }
+    try E2EPrivate.finish()
+    guard fast.contains("hit") else {
+      // The tree says whether the key is still there, though not whether something is over it.
+      func find(_ node: XCUIElementSnapshot) -> Bool { isIt(node) && node.frame.contains(point) || node.children.contains(where: find) }
+      return find(try foreground().snapshot())
+    }
+    // What accessibility cannot name, or does not answer for in time, is not known to be the key.
+    let found = E2EPrivate.elements(at: [NSValue(cgPoint: Self.portrait(point, turned))], before: Date(timeIntervalSinceNow: 5))
+    return (found.first as? XCUIElementSnapshot).map(isIt) ?? false
+  }
+
+  /// How long the finger is up between two of several taps. A recognizer that waits 200 ms for the second tap of a
+  /// double tap takes that, as react-native-gesture-handler's does, and so does one that wants two touches 40 ms apart.
+  private static let apart = 0.09
+
+  /// Taps `times` as one stream. False when XCTest cannot send one here, and nothing went out then.
+  private func taps(_ stroke: E2EStroke, _ times: Int) throws -> Bool {
+    guard fast.contains("taps") else { return false }
+    let mark = fingers.sent((0..<times).map { tap in
+      var one = stroke
+      one.start = Double(tap) * (stroke.lift + Self.apart)
+      return one
+    })
+    do {
+      try E2EPrivate.taps(times, at: stroke.from, hold: stroke.lift, gap: Self.apart)
+    } catch let error as NSError where error.domain == "e2e" && error.code == E2EFailureMissing {
+      fingers.drop(mark)
+      fast.remove("taps")
+      return false
+    }
+    return true
   }
 
   /// A point of the interface as it is turned, on the display as it is built, which is where touches go.
@@ -212,8 +308,6 @@ final class Device {
 
   private func pressKey(_ name: String) throws {
     switch name {
-    case "Enter": try type("\n", rate: 60, sensitive: false)
-    case "Backspace": try type(XCUIKeyboardKey.delete.rawValue, rate: 60, sensitive: false)
     case "Tab", "Escape":
       let key = name == "Tab" ? XCUIKeyboardKey.tab : .escape
       try prefer("text") { try E2EPrivate.pressKey(key.rawValue) } else: { foreground().typeKey(key, modifierFlags: []) }
@@ -273,23 +367,76 @@ final class Device {
     return quality.map { upright.jpegData(withCompressionQuality: $0, actions: draw) } ?? upright.pngData(actions: draw)
   }
 
-  /// The tree of the app in front, or of `app`, as preorder rows `[depth, type, flags, x, y, width, height, identifier,
-  /// label, value, placeholder]` with trailing empty texts left out. Flags: 1 disabled, 2 selected, 4 keyboard focus,
-  /// 8 heading, 16 scroller overflows its bounds. A very deep tree makes accessibility fail, so the depth steps down until it answers.
-  private func snapshot(app named: String?, levels: Int) throws -> Response {
+  /// Starts a recording in the place of one that nobody stopped. Its frames come from a thread of its own, so which
+  /// kind of screenshot they are is settled here.
+  private func startVideo(showTouches: Bool) throws {
+    recorder?.discard()
+    recorder = nil
+    let privately = fast.contains("screenshot")
+    guard let first = Self.frame(privately), let pixels = first.cgImage else { throw Failure("the screen could not be captured") }
+    recorder = try Recorder(first: pixels, turned: first.imageOrientation, fingers: showTouches ? fingers : nil) { Self.frame(privately)?.cgImage }
+  }
+
+  /// What a frame of a recording is worth: its text stays sharp, and it is a fraction of a PNG to take and to decode.
+  private static let frameQuality = 0.6
+
+  /// The screen for a recording, with its pixels as the display is built and a tag that says how the user sees them.
+  private static func frame(_ privately: Bool) -> UIImage? {
+    if privately { return (try? E2EPrivate.screenshot("public.jpeg", quality: frameQuality)).flatMap { UIImage(data: $0) } }
+    return XCUIScreen.main.screenshot().image
+  }
+
+  /// The tree of the app in front, or of `app`. Two more come with the one in front. `opened` is the tree of the app
+  /// that the session opened, while another one is in front of it. `over` is the tree of a service that draws inside
+  /// the one in front. A read of what is `behind` modal views is the second read of a screen, so it comes alone, as a
+  /// read of an app by its name does.
+  private func snapshot(app named: String?, opened: String?, levels: Int, behind: Bool) throws -> Response {
     let front = named.map(app) ?? foreground()
+    var left: String?
+    // iOS stops an app some 300 ms after it left the front, and it answers nothing from then on. So it is read before
+    // the app that took its place, which can take longer than that. A read that is still out when iOS stops the app
+    // is never answered, so this one is not waited for long.
+    if named == nil, !behind, let opened, fast.contains("snapshot"), bundle(front) != opened, Self.runs(app(opened)) {
+      left = try? tree(app(opened), named: opened, levels: levels, behind: false, within: 1)
+    }
+    var out = try tree(front, named: named, levels: levels, behind: behind, within: 0)
+    var over: String?
+    // A service is in the foreground only while it draws.
+    if named == nil, !behind, let service = Self.services.first(where: { app($0).state == .runningForeground }) {
+      over = try? tree(app(service), named: service, levels: levels, behind: false, within: 0)
+    }
+    for (key, part) in [("opened", left), ("over", over)] {
+      guard let part else { continue }
+      out.removeLast()
+      out += ",\"\(key)\":\(part)}"
+    }
+    return Response(json: out)
+  }
+
+  private static func runs(_ app: XCUIApplication) -> Bool {
+    app.state == .runningForeground || app.state == .runningBackground
+  }
+
+  /// The tree of an app as preorder rows `[depth, type, flags, x, y, width, height, identifier,
+  /// label, value, placeholder]` with trailing empty texts left out. Flags: 1 disabled, 2 selected, 4 keyboard focus,
+  /// 8 heading, 16 scroller overflows its bounds, 32 link, 64 takes text, 128 text view. A very deep tree makes
+  /// accessibility fail, so the depth steps down until it answers. `behind` asks also for what a modal view hides from
+  /// VoiceOver, which the private path alone can give. `within` is how many seconds an app that stops answering is
+  /// waited for, or 0 for as long as XCTest waits.
+  private func tree(_ front: XCUIApplication, named: String?, levels: Int, behind: Bool, within: TimeInterval) throws -> String {
     let deepest = levels > 0 ? levels : 56
     let steps = [deepest] + [40, 24, 12].filter { $0 < deepest }
     var limit = deepest
     let root = try prefer("snapshot") {
       for step in steps.dropLast() {
         limit = step
-        do { return try E2EPrivate.snapshot(front.processID(), maxDepth: step) } catch let error as NSError {
-          if error.code == E2EFailureMissing { throw error }
+        do { return try E2EPrivate.snapshot(front.processID(), maxDepth: step, behindModals: behind, timeout: within) } catch let error as NSError {
+          // An app that iOS stopped answers at no depth.
+          if error.code == E2EFailureMissing || (within > 0 && !Self.runs(front)) { throw error }
         }
       }
       limit = steps.last ?? deepest
-      return try E2EPrivate.snapshot(front.processID(), maxDepth: limit)
+      return try E2EPrivate.snapshot(front.processID(), maxDepth: limit, behindModals: behind, timeout: within)
     } else: { try front.snapshot() }
     var truncated = limit < deepest
     var keyboardTruncated = false
@@ -338,7 +485,35 @@ final class Device {
     out.string(named ?? bundle(front))
     out.text += ",\"orientation\":\(fast.contains("touch") ? front.interfaceOrientation() : 0),\"scale\":\(UIScreen.main.scale)"
     out.text += ",\"screen\":[\(UIScreen.main.bounds.width),\(UIScreen.main.bounds.height)],\"truncated\":\(truncated),\"keyboardTruncated\":\(keyboardTruncated),\"nodes\":[\(rows.text)]}"
-    return Response(json: out.text)
+    return out.text
+  }
+
+  /// What accessibility finds at each point, given as `x, y` one after another: a row `[type, x, y, width, height,
+  /// identifier, label]`, null where it finds nothing, or false where it did not answer in time or could not read the
+  /// element that it found. All of it is null when this Xcode cannot ask. Each element is read as a snapshot is, so there
+  /// is nothing to ask once that read turned out not to work.
+  private func elementsAt(_ points: [NSNumber]) -> Response {
+    let asked = stride(from: 0, to: points.count - 1, by: 2).map { NSValue(cgPoint: CGPoint(x: points[$0].doubleValue, y: points[$0 + 1].doubleValue)) }
+    guard fast.contains("hit"), fast.contains("snapshot") else { return Response(json: "null") }
+    var rows = JSON()
+    for item in E2EPrivate.elements(at: asked, before: Date(timeIntervalSinceNow: 2)) {
+      if !rows.text.isEmpty { rows.text += "," }
+      guard let node = item as? XCUIElementSnapshot else {
+        rows.text += item is NSNull ? "null" : "false"
+        continue
+      }
+      rows.text += "[\(node.elementType.rawValue)"
+      for value in [node.frame.minX, node.frame.minY, node.frame.width, node.frame.height] {
+        rows.text += ","
+        rows.number(value)
+      }
+      for text in [node.identifier, node.label] {
+        rows.text += ","
+        rows.string(text)
+      }
+      rows.text += "]"
+    }
+    return Response(json: "[\(rows.text)]")
   }
 
   private struct Captured {

@@ -3,6 +3,7 @@ import type { LocatorExpression, SemanticNode, ViewportSize } from '@e2e-dev/cor
 import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
 import { isScrolledAway, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
+import { clipTo } from './scroll-to.ts';
 import { centreOf, contains, sameRect } from './support.ts';
 import type { NodeTarget, Point, RawSnapshot, Rect } from './wire.ts';
 
@@ -20,6 +21,7 @@ export interface ScreenRead {
   readonly action: number;
   readonly complete: boolean;
   readonly layout: string;
+  readonly cast: string;
   readonly stage: Stage | undefined;
   readonly keyboardVisible: boolean;
   readonly keyboardTop: number | undefined;
@@ -47,7 +49,7 @@ export function readScreen(capture: Capture, mintId: () => string): Screen {
       durationMs,
       action,
       complete: !raw.truncated,
-      layout: layoutOf(projection.index),
+      ...layoutOf(projection.index),
       stage: stageOf(raw),
       keyboardVisible: keyboardShownIn(raw) === true,
       keyboardTop: drawn?.y,
@@ -78,6 +80,9 @@ const KEPT_SHARE = 2 / 3;
 const COVERING_WIDTH = 0.9;
 
 const COVERING_HEIGHT = 0.4;
+const BOX_MIN = 12;
+const BOX_MAX = 48;
+const PLAIN_VIEW_ROLES: ReadonlySet<string | undefined> = new Set(['other', 'group']);
 
 export function stageChange(before: Stage | undefined, now: Stage | undefined, viewport: ViewportSize): StageChange {
   if (before === undefined || now === undefined || before.windows !== now.windows) return 'unknown';
@@ -119,7 +124,8 @@ function iosStage({ nodes }: RawSnapshot): Stage | undefined {
   let identified = false;
   let presented = false;
   let changing = false;
-  for (const { depth, role, subrole, windowId } of nodes) {
+  for (const { depth, role, subrole, windowId, behind } of nodes) {
+    if (behind === true) break;
     while ((open.at(-1)?.depth ?? -1) >= depth) open.pop();
     const parent = open.at(-1);
     const isFirst = (parent?.children ?? 0) === 0;
@@ -143,35 +149,85 @@ function iosStage({ nodes }: RawSnapshot): Stage | undefined {
   return identified ? { controllers: controllers.join(' '), windows: windows.join(' '), presented, changing } : undefined;
 }
 
-function layoutOf(index: readonly ProjectedNode[]): string {
-  const rects = index
-    .flatMap(({ onKeyboard, node: { role, testId, rect } }) => {
-      if (onKeyboard) return [];
+const footprints = new WeakMap<readonly ProjectedNode[], ReadonlyMap<string, string>>();
 
-      if (role === 'text') {
-        if (testId === undefined) return [];
+function footprintsOf(index: readonly ProjectedNode[]): ReadonlyMap<string, string> {
+  const known = footprints.get(index);
+  if (known !== undefined) return known;
 
-        return rect === undefined ? [`text ${testId}`] : [`text ${testId} ${Math.round(rect.x)},${Math.round(rect.y)}`];
-      }
+  const boxes = new Map<string, string>();
+  const seen = new Map<string, number>();
+  const print = (kind: string, box: string): void => {
+    const ordinal = seen.get(kind) ?? 0;
+    seen.set(kind, ordinal + 1);
+    boxes.set(`${kind}\u0000${ordinal}`, box);
+  };
+  for (const { onKeyboard, node: { role, testId, rect } } of index) {
+    if (onKeyboard) continue;
 
-      return rect === undefined
-        ? []
-        : [`${role ?? ''} ${testId ?? ''} ${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`];
-    })
-    .toSorted()
-    .join('\n');
-  return createHash('sha1').update(rects).digest('base64');
+    if (role === 'text') {
+      if (testId !== undefined) print(`text ${testId}`, rect === undefined ? '' : ` ${Math.round(rect.x)},${Math.round(rect.y)}`);
+    } else if (rect !== undefined) {
+      print(`${role ?? ''} ${testId ?? ''}`, ` ${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`);
+    }
+  }
+  footprints.set(index, boxes);
+  return boxes;
+}
+
+function kindOf(key: string): string {
+  return key.slice(0, key.indexOf('\u0000'));
+}
+
+function digest(lines: readonly string[]): string {
+  return createHash('sha1').update(lines.toSorted().join('\n')).digest('base64');
+}
+
+function layoutOf(index: readonly ProjectedNode[]): Pick<ScreenRead, 'layout' | 'cast'> {
+  const prints = [...footprintsOf(index)];
+  return { layout: digest(prints.map(([key, box]) => kindOf(key) + box)), cast: digest(prints.map(([key]) => kindOf(key))) };
+}
+
+function sameStage(before: Stage | undefined, now: Stage | undefined): boolean {
+  if (before === undefined || now === undefined) return before === now;
+  return before.windows === now.windows && before.controllers === now.controllers && before.presented === now.presented && !before.changing && !now.changing;
+}
+
+export function movedBetween(before: Screen, now: Screen): readonly string[] | undefined {
+  if (!before.read.complete || !now.read.complete || before.read.cast !== now.read.cast || !sameStage(before.read.stage, now.read.stage)) return undefined;
+  const was = footprintsOf(before.index);
+  const moved: string[] = [];
+  for (const [key, box] of footprintsOf(now.index)) {
+    if (was.get(key) !== box) moved.push(key);
+  }
+  return moved;
 }
 
 export interface Aim {
   readonly point: Point;
   readonly target: NodeTarget;
   readonly blocked: 'covered' | 'off screen' | 'scrolled away' | 'under the keyboard' | undefined;
+  readonly underAlert?: { readonly title: string | undefined };
+}
+
+const IOS_SYSTEM = 'com.apple.springboard';
+
+export interface SystemAlert {
+  readonly entry: ProjectedNode;
+  readonly title: string | undefined;
+}
+
+export function systemAlert(index: readonly ProjectedNode[]): SystemAlert | undefined {
+  const entry = index.findLast((node) => node.app === IOS_SYSTEM && node.node.role === 'alert' && rectOf(node.raw) !== undefined);
+  if (entry === undefined) return undefined;
+  const title = [entry, ...index.filter((node) => isWithin(node, entry))].map((node) => node.node.name?.trim()).find((name) => name !== undefined && name !== '');
+  return { entry, title };
 }
 
 export interface NodeBinding {
   readonly id: string;
   readonly app: string | undefined;
+  readonly behind: boolean;
   readonly node: SemanticNode;
   readonly aim: Aim | undefined;
   readonly controlAim: Aim | undefined;
@@ -186,6 +242,7 @@ export interface NodeBinding {
   readonly viewId: number | undefined;
   readonly read: ScreenRead;
   readonly locatedBy: LocatorExpression | undefined;
+  readonly byTestId: boolean;
 }
 
 function isInDialog(entry: ProjectedNode): boolean {
@@ -199,12 +256,16 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
   const { children: _children, ...node } = entry.node;
   const place = lookalikesIn(screen.index).places.get(entry);
   const unnamed = unnamedIn(screen.index).places.get(entry);
-  const aim = aimAt(entry, screen);
+  const byTestId = locatedBy?.kind === 'query' && locatedBy.query.kind === 'testId' && named(entry, screen.index).length === 1;
+  const box = boxOf(entry, screen.index);
+  const content = hasOwnTestId(entry, screen.index) ? undefined : entry.content;
+  const aim = box === undefined ? aimAt(entry, screen, undefined, byTestId) : aimAt(box, screen, obj({ ...targetIdentity(entry), byIdentifier: byTestId || undefined, content }));
   const trigger = menuTriggerOf(entry, screen.index);
   const control = trigger ?? controlOf(entry, screen.index);
   return {
     id: entry.id,
     app: entry.app,
+    behind: entry.raw.behind === true,
     node,
     aim,
     controlAim: control === entry ? aim : aimAt(control, screen, trigger === undefined ? undefined : targetIdentity(entry)),
@@ -219,29 +280,47 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
     viewId: entry.raw.viewId,
     read: screen.read,
     locatedBy,
+    byTestId,
   };
+}
+
+export function shownOnScreen(node: SemanticNode, viewport: ViewportSize): SemanticNode {
+  const { rect } = node;
+  if (rect === undefined) return node;
+  const shown = clipTo(rect, viewport);
+  if (shown.width <= 0 || shown.height <= 0) return node;
+  return shown.x === rect.x && shown.y === rect.y ? { ...node, rect: shown } : { ...node, rect: shown, origin: { x: rect.x, y: rect.y } };
 }
 
 function targetIdentity({ raw: { role, identifier, label } }: ProjectedNode): Pick<NodeTarget, 'role' | 'identifier' | 'label'> {
   return obj({ role, identifier, label });
 }
 
-function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen, parent?: NodeTarget['parent']): Aim | undefined {
+function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen, parent?: NodeTarget['parent'], byIdentifier = false): Aim | undefined {
   const { raw } = entry;
   const rect = rectOf(raw);
   if (rect === undefined) return undefined;
-  const point = centreOf(rect);
+  const shown = clipTo(rect, viewport);
+  const point = centreOf(shown.width > 0 && shown.height > 0 ? shown : rect);
+  const blocked = blockedAt(point, entry, index, viewport, keyboard);
+  const alert = blocked === 'covered' ? systemAlert(index) : undefined;
+  const under = alert !== undefined && alert.entry !== entry && !isWithin(entry, alert.entry);
   return {
     point,
-    target: obj({ ...targetIdentity(entry), rect: { ...rect }, parent, bundleId: entry.app, content: hasOwnTestId(entry, index) ? undefined : entry.content }),
-    blocked: blockedAt(point, entry, index, viewport, keyboard),
+    target: obj({ ...targetIdentity(entry), rect: { ...rect }, parent, bundleId: entry.app, content: hasOwnTestId(entry, index) ? undefined : entry.content, byIdentifier: byIdentifier || undefined }),
+    blocked,
+    ...(under ? { underAlert: { title: alert.title } } : {}),
   };
 }
 
 function blockedAt(point: Point, entry: ProjectedNode, index: readonly ProjectedNode[], viewport: ViewportSize, keyboard: Rect | undefined): Aim['blocked'] {
-  if (!contains({ x: 0, y: 0, ...viewport }, point)) return isScrolledAway(point, entry) ? 'scrolled away' : 'off screen';
+  const screen = { x: 0, y: 0, ...viewport };
+  const outside = (at: Point): Aim['blocked'] => (isScrolledAway(at, entry) ? 'scrolled away' : 'off screen');
+  if (!contains(screen, point)) return outside(point);
   const { raw } = entry;
   if (raw.hittable || !raw.enabled || raw.invisible) return undefined;
+  const centre = centreOf(raw.rect);
+  if (!contains(screen, centre)) return outside(centre);
   const position = lookalikesIn(index).places.get(entry)?.position ?? index.length;
   for (let at = position + 1; at < index.length; at += 1) {
     const inside = (index[at] as ProjectedNode).raw;
@@ -274,6 +353,23 @@ function controlOf(entry: ProjectedNode, index: readonly ProjectedNode[]): Proje
     }
   }
   return control;
+}
+
+function boxOf(entry: ProjectedNode, index: readonly ProjectedNode[]): ProjectedNode | undefined {
+  const row = rectOf(entry.raw);
+  if (entry.node.role !== 'checkbox' || row === undefined) return undefined;
+  const boxes = index.filter((candidate) => candidate.parent === entry && isBox(candidate, row));
+  return boxes.length === 1 ? boxes[0] : undefined;
+}
+
+function isBox({ raw, node }: ProjectedNode, row: Rect): boolean {
+  if (raw.invisible || node.name !== undefined || node.testId !== undefined) return false;
+  if (!PLAIN_VIEW_ROLES.has(node.role) || raw.touchable === true) return false;
+  const { x, width, height } = raw.rect;
+  const square = Math.abs(width - height) <= Math.max(width, height) / 4;
+  const small = Math.min(width, height) >= BOX_MIN && Math.max(width, height) <= BOX_MAX && width * 2 <= row.width;
+  const atAnEnd = x - row.x <= width || row.x + row.width - (x + width) <= width;
+  return square && small && atAnEnd;
 }
 
 export function sameInputPolicy(before: SemanticNode, after: SemanticNode): boolean {
@@ -346,12 +442,12 @@ function alikeButForContent(entry: NodeBinding, index: readonly ProjectedNode[])
 
 function alike(entry: NodeBinding, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
   const same = lookalikesIn(index).groups.get(lookalikeKey(entry)) ?? [];
-  if (same.length > 0 || entry.node.testId === undefined || entry.unnamed.lookalikes !== 1) return same;
-  const now = alikeButForContent(entry, index);
+  if (same.length > 0 || entry.node.testId === undefined || (!entry.byTestId && entry.unnamed.lookalikes !== 1)) return same;
+  const now = entry.byTestId ? named(entry, index) : alikeButForContent(entry, index);
   return now.length === 1 ? now : same;
 }
 
-function named({ app, node }: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode[] {
+function named({ app, node }: Pick<ProjectedNode, 'app' | 'node'>, index: readonly ProjectedNode[]): ProjectedNode[] {
   return index.filter((candidate) => candidate.app === app && candidate.node.role === node.role && candidate.node.testId === node.testId);
 }
 

@@ -1,6 +1,6 @@
 //! What the server's tree means to the engine: units, roles, what is in front, and which app it belongs to.
 
-use super::protocol::{Bounds, Display, Node, Tree, Window, bits};
+use super::protocol::{Bounds, Display, Node, Range, Tree, Window, bits};
 use crate::types::*;
 use std::collections::HashMap;
 
@@ -20,6 +20,9 @@ pub const PROMPTS: [&str; 6] = [
     "com.google.android.packageinstaller",
     "com.android.systemui",
 ];
+
+/// The id System UI gives the row of a notification, in the shade and where one comes in over an app.
+const NOTIFICATION: &str = "com.android.systemui:id/expandableNotificationRow";
 
 /// The class of a view that is nothing in particular.
 const PLAIN_VIEW: &str = "android.view.View";
@@ -70,6 +73,11 @@ impl Geometry {
         Point { x: point.x * self.scale(), y: point.y * self.scale() }
     }
 
+    /// A point in the pixels of the screen, in the session's unit.
+    pub fn units(&self, pixels: Point) -> Point {
+        Point { x: pixels.x / self.scale(), y: pixels.y / self.scale() }
+    }
+
     /// The order `Surface.ROTATION_*` turns a phone through. A tablet starts at landscape.
     const TURNS: [Orientation; 4] = [Orientation::Portrait, Orientation::LandscapeLeft, Orientation::PortraitUpsideDown, Orientation::LandscapeRight];
 
@@ -105,6 +113,12 @@ fn package(window: &Window) -> Option<&str> {
     window.nodes.first()?.package.as_deref()
 }
 
+/// What the engine takes a tree of the server to say. Every way of reaching the server reads its trees through this, so
+/// that a screen reads the same on a device and in apksim.
+pub fn interpret(tree: Tree) -> Tree {
+    disable_contents(hide_faded_drawings(fold_roles(tree)))
+}
+
 /// Gives each control of Jetpack Compose its role. Compose leaves the control an `android.view.View`, and names the role on a
 /// child it makes up, which has nothing else to it.
 pub fn fold_roles(mut tree: Tree) -> Tree {
@@ -126,7 +140,7 @@ pub fn fold_roles(mut tree: Tree) -> Tree {
 
 /// Hides the drawings of react-native-svg that are in a faded view. They call themselves visible for where they are, whatever
 /// the opacity of the views around them, unlike every view that leaves this to Android.
-pub fn hide_faded_drawings(mut tree: Tree) -> Tree {
+fn hide_faded_drawings(mut tree: Tree) -> Tree {
     for window in &mut tree.windows {
         let mut faded: Vec<bool> = Vec::with_capacity(window.nodes.len());
         let parents = parents(&window.nodes);
@@ -140,6 +154,28 @@ pub fn hide_faded_drawings(mut tree: Tree) -> Tree {
             if is_drawing && in_faded {
                 node.bits &= !bits::VISIBLE;
             }
+        }
+    }
+    tree
+}
+
+/// Marks what a disabled control holds as disabled with it. Android disables one view at a time: the row of a menu is disabled
+/// and its title is not, though both are grey and a tap on either does nothing. What takes a touch of its own, can be checked,
+/// or scrolls says so for itself, since a disabled group still passes touches on to what is in it.
+/// Only a control hands its state down: a view that takes touches or can be checked, as a disabled menu row and a disabled
+/// `Pressable` of React Native both still say they do. A layout that is disabled and takes none has turned off a gesture of
+/// its own, as a `SwipeRefreshLayout` does to stop a pull to refresh, and what it holds is as live as before.
+fn disable_contents(mut tree: Tree) -> Tree {
+    for window in &mut tree.windows {
+        let parents = parents(&window.nodes);
+        let mut handed_down: Vec<bool> = Vec::with_capacity(window.nodes.len());
+        for (node, parent) in window.nodes.iter_mut().zip(parents) {
+            let is_control = takes_touches(node) || node.has(bits::CHECKABLE);
+            let inherits = !is_control && !node.has(bits::SCROLLABLE) && parent.is_some_and(|parent| handed_down[parent]);
+            if inherits {
+                node.bits &= !bits::ENABLED;
+            }
+            handed_down.push(inherits || is_control && !node.has(bits::ENABLED));
         }
     }
     tree
@@ -180,25 +216,37 @@ fn names_role(nodes: &[Node], at: usize, parent: usize) -> bool {
         && node.has(bits::VISIBLE)
         && !node.has(acts | bits::PARTIAL | bits::SELECTED | bits::CHECKED | bits::HEADING | bits::EDITABLE)
         && [&node.text, &node.description, &node.resource_id, &node.state, &node.hint].iter().all(|text| text.as_deref().unwrap_or_default().is_empty())
+        && node.range.is_none()
         && inner.left.max(outer.left) < inner.right.min(outer.right)
         && inner.top.max(outer.top) < inner.bottom.min(outer.bottom)
 }
 
 /// The nodes of a snapshot, which are the ones the user sees something of.
 pub fn shown_nodes(tree: &Tree, geometry: &Geometry) -> Vec<RawNode> {
-    shown(tree, geometry).map(|(node, _)| node).collect()
+    shown(tree, geometry).map(|(node, ..)| node).collect()
 }
 
-/// The nodes the user sees something of, each with what the server said of it.
-fn shown<'a>(tree: &'a Tree, geometry: &Geometry) -> impl Iterator<Item = (RawNode, &'a Node)> {
-    let nodes = nodes(tree, geometry);
+/// The same nodes, each with where a tap reaches it when something lies over its center: the middle of a part of it that
+/// is clear, in the pixels of the screen. `None` for one that takes a tap at its center, or nowhere.
+///
+/// The point stays with the node that it was found for. No number tells a view of apksim from the next, so one that is
+/// looked up again by its number is the root of its window.
+pub fn shown_beside(tree: &Tree, geometry: &Geometry) -> (Vec<RawNode>, Vec<Option<(i32, i32)>>) {
+    shown(tree, geometry).map(|(node, source, tap)| (node, tap.filter(|tap| *tap != center(&source.bounds)))).unzip()
+}
+
+/// The nodes the user sees something of, each with what the server said of it and where a tap reaches it.
+fn shown<'a>(tree: &'a Tree, geometry: &Geometry) -> impl Iterator<Item = (RawNode, &'a Node, Option<(i32, i32)>)> {
+    let taps = taps(tree);
+    let nodes = nodes(tree, geometry, &taps);
     let seen = seen(&nodes, &keyboard(tree, geometry));
     let sources = back_to_front(tree).into_iter().flat_map(|window| &window.nodes);
-    nodes.into_iter().zip(sources).zip(seen).filter_map(|(node, seen)| seen.then_some(node))
+    nodes.into_iter().zip(sources).zip(taps).zip(seen).filter_map(|(((node, source), tap), seen)| seen.then_some((node, source, tap)))
 }
 
-/// The nodes of every window, the app's first and the ones in front of it after it, and which of them a tap reaches.
-fn nodes(tree: &Tree, geometry: &Geometry) -> Vec<RawNode> {
+/// The nodes of every window, the app's first and the ones in front of it after it. A tap reaches the ones that have a
+/// place in `taps`.
+fn nodes(tree: &Tree, geometry: &Geometry, taps: &[Option<(i32, i32)>]) -> Vec<RawNode> {
     let app = app_of(&tree.windows);
     let mut nodes = Vec::with_capacity(tree.windows.iter().map(|window| window.nodes.len()).sum());
     for window in back_to_front(tree) {
@@ -206,8 +254,8 @@ fn nodes(tree: &Tree, geometry: &Geometry) -> Vec<RawNode> {
             nodes.push(raw(node, window, app, nodes.len() as u32, geometry));
         }
     }
-    for (node, hittable) in nodes.iter_mut().zip(hittable(tree)) {
-        node.hittable = hittable;
+    for (node, tap) in nodes.iter_mut().zip(taps) {
+        node.hittable = tap.is_some();
     }
     nodes
 }
@@ -223,20 +271,126 @@ pub fn is_field(class: &str) -> bool {
     class.ends_with("EditText") || class.ends_with("AutoCompleteTextView")
 }
 
+/// The numbers a text holds, each a run of Latin digits with at most one decimal mark in it, and a minus when one leads it.
+fn numbers(text: &str) -> Vec<f64> {
+    let digits = |text: &str| text.len() - text.trim_start_matches(|letter: char| letter.is_ascii_digit()).len();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(start) = text[at..].find(|letter: char| letter.is_ascii_digit()).map(|start| at + start) {
+        let whole = digits(&text[start..]);
+        let fraction = text[start + whole..].strip_prefix(['.', ',']).map_or(0, digits);
+        at = start + whole + if fraction == 0 { 0 } else { fraction + 1 };
+        let before = text[..start].strip_suffix(['-', '\u{2212}']);
+        let is_negative = before.is_some_and(|before| before.chars().next_back().is_none_or(char::is_whitespace));
+        let number = text[start..at].replace(',', ".").parse::<f64>();
+        found.extend(number.map(|number| if is_negative { -number } else { number }));
+    }
+    found
+}
+
+impl Range {
+    /// How far along the range the control stands, in hundredths.
+    fn share(self) -> Option<f32> {
+        let span = self.max - self.min;
+        (span > 0.0).then(|| ((self.current - self.min) / span).clamp(0.0, 1.0) * 100.0)
+    }
+
+    /// The percentage Compose says for where the control stands: 0 and 100 at the two ends alone, and from 1 to 99 anywhere
+    /// between them.
+    fn compose_percent(self) -> Option<f64> {
+        let share = self.share()?;
+        let is_at_an_end = share <= 0.0 || share >= 100.0;
+        Some(f64::from(if is_at_an_end { share } else { share.round().clamp(1.0, 99.0) }))
+    }
+
+    /// Whether `number` is where the control stands, give or take the few steps of a float that arithmetic on a range of
+    /// this size adds.
+    fn is_at(self, number: f64) -> bool {
+        let size = f64::from(self.min.abs().max(self.max.abs()).max(self.current.abs()));
+        (number - f64::from(self.current)).abs() <= 4.0 * f64::from(f32::EPSILON) * size
+    }
+
+    /// Where the control stands, as its app would write the number. A slider that snaps to steps computes it, and is at
+    /// 30.000002 where it means 30.
+    fn position(self) -> String {
+        let current = f64::from(self.current);
+        if self.is_at(current.round()) {
+            return (current.round() as i64).to_string();
+        }
+        format!("{current:.5e}").parse::<f64>().unwrap_or(current).to_string()
+    }
+
+    /// Whether a state says no more than the range does, as the ones do that a toolkit writes when the app wrote none:
+    /// "30%" of a `SeekBar`, "30 percent." of Compose, "30.0" of a Material 3 `Slider`. Words an app wrote stay its value:
+    /// "4 of 5", "Loud", "3 stars", "$120", "0 seconds".
+    ///
+    /// A percentage is told by its number and its form, since Compose writes the word in the language of the device. A
+    /// `SeekBar` writes the share rounded, with a percent sign and no word. Compose writes the number of
+    /// [`Range::compose_percent`] in a sentence, which in most of its languages ends in a full stop ("30 percent.",
+    /// "30 Prozent."), and in three is the number with a percent sign. Beside the number a percentage holds words, a
+    /// percent sign, and the marks of a right-to-left script, and no other sign.
+    ///
+    /// So "0 seconds" at the start of a range and "30 dB" on a range of 0 to 100 stay the words of their app, as "$50"
+    /// does. What cannot be told from a percentage is a sentence of an app with the same number in it: "30 dB." on a range
+    /// of 0 to 100, "0 sec." at the start of any. And Compose keeps its words in a language whose sentence ends otherwise
+    /// or holds another sign: "30 prosenttia" in Finnish, "30パーセント。" in Japanese, "Процентов: 30." in Russian.
+    fn is_restated_by(self, state: &str) -> bool {
+        const MARKS: [char; 3] = ['\u{200e}', '\u{200f}', '\u{61c}'];
+        let [number] = numbers(state)[..] else { return false };
+        let is_bare = state.trim().chars().all(|letter| letter.is_ascii_digit() || ['.', ',', '-', '\u{2212}'].contains(&letter));
+        let writes_percent = |letter: char| letter.is_alphanumeric() || letter.is_whitespace() || "%\u{66a}.,".contains(letter) || MARKS.contains(&letter);
+        let has_sign = state.contains(['%', '\u{66a}']);
+        let is_sentence = state.trim_end_matches(|letter: char| letter.is_whitespace() || MARKS.contains(&letter)).ends_with('.');
+        let is_rounded = self.share().is_some_and(|share| (number - f64::from(share)).abs() <= 0.5);
+        let is_of_seek_bar = has_sign && !state.chars().any(char::is_alphabetic) && is_rounded;
+        let is_of_compose = (has_sign || is_sentence) && self.compose_percent() == Some(number);
+        let is_percentage = state.chars().all(writes_percent) && (is_of_seek_bar || is_of_compose);
+        is_percentage || is_bare && self.is_at(number)
+    }
+
+    /// Whether a text names where the control stands.
+    fn is_named_in(self, text: &str) -> bool {
+        numbers(text).into_iter().any(|number| self.is_at(number))
+    }
+}
+
+/// What a node says of itself beside its text: its description, and its state. The state of a control with a range is the
+/// words its app has for where it stands, or else the number.
+///
+/// Android has a state description for those words. React Native does not use it: it writes `accessibilityValue.text` at the
+/// end of the description, after the label and a comma, and the label is nowhere else. So a description that ends in a part
+/// naming where the control stands is taken apart there. A label with a comma of its own stays whole, since nothing tells its
+/// last part from a value in words.
+fn spoken(node: &Node) -> (Option<String>, Option<String>) {
+    let (description, state) = (node.description.clone(), node.state.clone());
+    let Some(range) = node.range else { return (description, state) };
+    if let Some(state) = state {
+        return (description, Some(if range.is_restated_by(&state) { range.position() } else { state }));
+    }
+    match description.as_deref().and_then(|description| description.rsplit_once(", ")) {
+        Some((label, value)) if range.is_named_in(value) => (Some(label.to_owned()), Some(value.to_owned())),
+        _ => (description, Some(range.position())),
+    }
+}
+
 fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &Geometry) -> RawNode {
     let secure = node.has(bits::PASSWORD);
     let editable = node.has(bits::EDITABLE);
     let hint_showing = node.has(bits::HINT_SHOWING);
-    let label = node.text.clone().or_else(|| node.description.clone());
+    let (description, state) = spoken(node);
+    let label = node.text.clone().or_else(|| description.clone());
+    let is_field = editable || node.class.as_deref().is_some_and(is_field);
     let value = match () {
         () if secure => None,
-        () if editable || node.class.as_deref().is_some_and(is_field) => node.text.clone().filter(|_| !hint_showing),
-        () => node.state.clone(),
+        () if is_field => node.text.clone().filter(|_| !hint_showing),
+        () => state,
     };
+    // The text of a field is its value and no name, so a description that reads the same still names it, and its hint does not.
+    let is_repeat = |description: &String| label.as_ref() == Some(description) && !(is_field && node.text.is_some());
     let checked = if node.has(bits::MIXED) { Checked::Mixed(Mixed::Mixed) } else { Checked::State(node.has(bits::CHECKED)) };
     RawNode {
         role_description: node.role_description.clone(),
-        content_description: node.description.clone().filter(|description| label.as_ref() != Some(description)),
+        content_description: description.filter(|description| !is_repeat(description)),
         label,
         value,
         identifier: node.resource_id.clone(),
@@ -245,6 +399,7 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         enabled: node.has(bits::ENABLED),
         selected: node.has(bits::SELECTED),
         checked: node.has(bits::CHECKABLE).then_some(checked),
+        expanded: node.has(bits::EXPANDED).then_some(true).or_else(|| node.has(bits::COLLAPSED).then_some(false)),
         focused: node.has(bits::FOCUSED),
         secure,
         editable: Some(editable),
@@ -257,12 +412,19 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         invisible: !node.has(bits::VISIBLE),
         actions: node.actions.clone(),
         view_id: Some(node.view),
-        window_id: Some(window.id.to_string()),
+        window_id: stands_for_the_screen(window).then(|| window.id.to_string()),
         window_title: window.title.clone(),
         bundle_id: node.package.clone().filter(|package| Some(package.as_str()) != app),
         on_keyboard: window.kind == INPUT_METHOD,
         ..RawNode::new(index, node.depth, node.class.clone().unwrap_or_else(|| "android.view.View".into()))
     }
+}
+
+/// Whether a window can take the place of the screen, which the engine tells by the windows its nodes name. A toast takes
+/// no touch anywhere: it is over the screen for a moment, and the screen under it is the one that was there.
+fn stands_for_the_screen(window: &Window) -> bool {
+    let Bounds { left, top, right, bottom } = window.touchable;
+    left < right && top < bottom
 }
 
 /// Whether a window holds an app or what took its place, and is no bar around one.
@@ -299,7 +461,8 @@ pub enum Gap {
 
 pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_names: &HashMap<String, Option<String>>, capture_ms: f64) -> RawSnapshot {
     let app = app_of(&tree.windows);
-    let mut nodes = if params.interactive_only { interactive(shown(tree, geometry)) } else { shown_nodes(tree, geometry) };
+    let mut nodes =
+        if params.interactive_only { interactive(shown(tree, geometry).map(|(node, source, _)| (node, source))) } else { shown_nodes(tree, geometry) };
     (0..).zip(&mut nodes).for_each(|(index, node)| node.index = index);
     let is_whole = tree.windows.iter().any(holds_content) && gaps(tree).is_empty();
     let mut warnings: Vec<String> = unanswered(tree).map(str::to_owned).into_iter().collect();
@@ -339,25 +502,47 @@ fn keyboard(tree: &Tree, geometry: &Geometry) -> KeyboardInfo {
     }
 }
 
-/// Whether a tap at each node's center reaches it, in the order of `nodes`.
-fn hittable(tree: &Tree) -> Vec<bool> {
+/// Where a tap reaches each node, at its center or on a part of it that nothing lies over, in the pixels of the screen and
+/// in the order of `nodes`. Nowhere for one that takes none. A window takes a touch only where it says it does, and a toast
+/// does nowhere: a tap on its text goes through to the app under it.
+fn taps(tree: &Tree) -> Vec<Option<(i32, i32)>> {
     let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
     let mut answers = Vec::new();
     for window in back_to_front(tree) {
         let front = Front::of(tree, window, |_| true);
-        for (at, node) in window.nodes.iter().enumerate() {
-            let center = center(&node.bounds);
-            let is_shown = node.has(bits::VISIBLE) && node.has(bits::ENABLED) && contains(&node.bounds, center) && contains(&screen, center);
-            answers.push(is_shown && !front.covers(at));
-        }
+        answers.extend((0..window.nodes.len()).map(|at| front.tap(at, &screen).filter(|&point| contains(&window.touchable, point))));
     }
     answers
 }
 
-/// Whether the app has something over the center of a view, also where the keyboard is over both.
-pub fn is_covered_by_app(tree: &Tree, view: u32) -> bool {
+/// The notifications that show: the view of each, and its box.
+pub fn notifications(tree: &Tree) -> impl Iterator<Item = (u32, Bounds)> + '_ {
+    let rows = tree.windows.iter().flat_map(|window| &window.nodes).filter(|node| node.resource_id.as_deref() == Some(NOTIFICATION));
+    rows.filter(|row| row.has(bits::VISIBLE)).map(|row| (row.view, row.bounds))
+}
+
+/// Where the app leaves a view clear, in the pixels of the screen: its center, or the middle of a part of it that the app
+/// has nothing over, as a tap finds one. Also where the keyboard is over it. Nowhere when the app has something over all
+/// of it.
+pub fn clear_of_app(tree: &Tree, view: u32) -> Option<(i32, i32)> {
+    let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
     let place = |window: &Window| window.nodes.iter().position(|node| node.view == view);
-    tree.windows.iter().find_map(|window| Some((window, place(window)?))).is_some_and(|(window, at)| Front::of(tree, window, holds_content).covers(at))
+    let (window, at) = tree.windows.iter().find_map(|window| Some((window, place(window)?)))?;
+    Front::of(tree, window, holds_content).clear(at, &screen)
+}
+
+/// Whether something takes a touch at `point`, in pixels, that is meant for the node a snapshot lists as `index`: what a
+/// tree says of a tap at its center, for another point of it. A view that never stops is touched ahead of where it was read.
+/// The place in the list tells the node also where views have no name of their own, as in apksim.
+pub fn is_covered_at(tree: &Tree, index: u32, point: (i32, i32)) -> bool {
+    let mut at = index as usize;
+    for window in back_to_front(tree) {
+        if at < window.nodes.len() {
+            return Front::of(tree, window, |_| true).covers_at(at, point);
+        }
+        at -= window.nodes.len();
+    }
+    false
 }
 
 fn contains(bounds: &Bounds, (x, y): (i32, i32)) -> bool {
@@ -368,8 +553,33 @@ fn center(Bounds { left, top, right, bottom }: &Bounds) -> (i32, i32) {
     (left + (right - left) / 2, top + (bottom - top) / 2)
 }
 
+/// Whether a view acts on a tap or holds text of its own.
 fn takes_touches(node: &Node) -> bool {
     node.has(bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE)
+}
+
+/// Whether a view blocks touches from reaching what lies under it. One that a screen reader stops at or that scrolls does so
+/// as well as one that acts on a tap: a sheet that rests over a list is read out as one thing and presses nothing under it.
+fn blocks_touches(node: &Node) -> bool {
+    takes_touches(node) || node.has(bits::FOCUSABLE | bits::SCROLLABLE)
+}
+
+/// The smallest side, in pixels, of a part of a view that a tap aims at.
+const CLEAR_PART: i32 = 24;
+
+/// The largest part of `bounds` beside everything `taken`, found by cutting off what is in its middle.
+fn clear_part(mut bounds: Bounds, taken: &[&Bounds]) -> Option<Bounds> {
+    while let Some(other) = taken.iter().find(|other| contains(other, center(&bounds))) {
+        let parts = [
+            Bounds { bottom: other.top, ..bounds },
+            Bounds { top: other.bottom, ..bounds },
+            Bounds { right: other.left, ..bounds },
+            Bounds { left: other.right, ..bounds },
+        ];
+        let is_large = |part: &Bounds| part.right - part.left >= CLEAR_PART && part.bottom - part.top >= CLEAR_PART;
+        bounds = parts.into_iter().filter(is_large).max_by_key(|part| i64::from(part.right - part.left) * i64::from(part.bottom - part.top))?;
+    }
+    Some(bounds)
 }
 
 /// What takes the touches meant for the views of a window: other windows, and views of its own.
@@ -386,16 +596,36 @@ impl<'a> Front<'a> {
         Self {
             nodes,
             parents: parents(nodes),
-            touched: (0..nodes.len()).filter(|at| takes_touches(&nodes[*at]) && nodes[*at].has(bits::VISIBLE)).collect(),
+            touched: (0..nodes.len()).filter(|at| blocks_touches(&nodes[*at]) && nodes[*at].has(bits::VISIBLE)).collect(),
             above: tree.windows.iter().filter(|other| other.layer > window.layer && counts(other)).collect(),
         }
     }
 
-    fn covers(&self, at: usize) -> bool {
+    /// Where a tap reaches the node at `at`: its center, or the middle of a part of it that no view lies over, as the
+    /// dimmed area beside an open drawer has.
+    fn tap(&self, at: usize, screen: &Bounds) -> Option<(i32, i32)> {
+        let node = &self.nodes[at];
+        let middle = center(&node.bounds);
+        let is_shown = node.has(bits::VISIBLE) && node.has(bits::ENABLED) && contains(&node.bounds, middle) && contains(screen, middle);
+        self.clear(at, screen).filter(|_| is_shown)
+    }
+
+    /// The center of the node at `at`, or the middle of a part of it on the screen, where no window and no view lies over it.
+    fn clear(&self, at: usize, screen: &Bounds) -> Option<(i32, i32)> {
         let Self { nodes, parents, touched, above } = self;
-        let center = center(&nodes[at].bounds);
-        above.iter().any(|other| contains(&other.touchable, center))
-            || touched.iter().any(|other| contains(&nodes[*other].bounds, center) && is_drawn_over(*other, at, nodes, parents))
+        let node = &nodes[at];
+        let middle = center(&node.bounds);
+        let under_window = |point: (i32, i32)| above.iter().any(|other| contains(&other.touchable, point));
+        if under_window(middle) {
+            return None;
+        }
+        let over: Vec<&Bounds> = touched.iter().filter(|other| is_drawn_over(**other, at, nodes, parents)).map(|other| &nodes[*other].bounds).collect();
+        if !over.iter().any(|bounds| contains(bounds, middle)) {
+            return Some(middle);
+        }
+        let Bounds { left, top, right, bottom } = node.bounds;
+        let shown = Bounds { left: left.max(0), top: top.max(0), right: right.min(screen.right), bottom: bottom.min(screen.bottom) };
+        Some(center(&clear_part(shown, &over)?)).filter(|beside| !under_window(*beside))
     }
 }
 
@@ -433,6 +663,15 @@ fn is_drawn_over(a: usize, b: usize, nodes: &[Node], parents: &[Option<usize>]) 
         (a, b) = (up_a, up_b);
     }
     nodes[a].drawing_order > nodes[b].drawing_order
+}
+
+impl Front<'_> {
+    /// Whether another window, or a view drawn over the node at `at`, takes a touch at `point`.
+    fn covers_at(&self, at: usize, point: (i32, i32)) -> bool {
+        let Self { nodes, parents, touched, above } = self;
+        above.iter().any(|other| contains(&other.touchable, point))
+            || touched.iter().any(|other| contains(&nodes[*other].bounds, point) && is_drawn_over(*other, at, nodes, parents))
+    }
 }
 
 /// Whether the engine names a node by what is in it, which are the roles in its `NAMED_BY_CONTENT`.

@@ -3,7 +3,7 @@
 use super::adb::{Device, Shell, Socket};
 use super::artifacts;
 use super::protocol::{self, Arguments, Hello, KeyGoal, Operation, Reader, Refusal, Reply, Tree};
-use super::tree::{fold_roles, hide_faded_drawings};
+use super::tree::interpret;
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use std::fmt::Write as _;
@@ -22,6 +22,41 @@ const PLACE_TAKEN: &str = "already registered";
 
 /// What the server prints once it listens.
 const READY: &str = "e2e-ready";
+
+/// How long Android may take to start, as it does again once its system server ended: one that ran out of memory does. A
+/// phone takes some fifteen seconds, and meanwhile it turns the server down at once, or starts it and has no app to open.
+/// Like `START`, it is less than the minute a run gives an engine to start, so that the reason is what the run shows.
+const ANDROID_STARTS: Duration = Duration::from_secs(30);
+const ANDROID_LOOK: Duration = Duration::from_millis(250);
+
+/// Enough for a device that answers to say how far Android is.
+const ANDROID_ANSWERS: Duration = Duration::from_secs(5);
+
+/// How long Android takes to unlock a user who has no credential, once it started. One who has a PIN stays locked until
+/// the owner enters it, and a session opens there as on any locked device.
+const USER_UNLOCKS: Duration = Duration::from_secs(5);
+
+/// How far Android is with the user in front, whose apps run last of all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Its system server has no such service yet, or the user is on the way.
+    Starting,
+    /// The user's storage waits to be unlocked, which Android does by itself where no credential guards it.
+    Locked,
+    Started,
+}
+
+impl Stage {
+    /// What `get-started-user-state` says, or `None` for what tells nothing of a start.
+    fn of(state: &str) -> Option<Self> {
+        match state {
+            "RUNNING_UNLOCKED" => Some(Self::Started),
+            "RUNNING_LOCKED" => Some(Self::Locked),
+            "BOOTING" | "RUNNING_UNLOCKING" => Some(Self::Starting),
+            other => ["Can't find service", "is not started"].iter().any(|missing| other.contains(missing)).then_some(Self::Starting),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hosting {
@@ -102,8 +137,10 @@ impl Agent {
         Ok((agent, hello))
     }
 
-    /// Starts the server in the current way, waiting for the UiAutomation place if another client just left it.
+    /// Starts the server in the current way once Android itself has started, waiting for the UiAutomation place if another
+    /// client just left it.
     fn launch(&mut self, call: &Call) -> Result<Hello, Unstarted> {
+        self.wait_for_android(ANDROID_STARTS, USER_UNLOCKS, call)?;
         let deadline = Instant::now() + PLACE_FREES;
         loop {
             let limited = call.capped(START);
@@ -122,6 +159,33 @@ impl Agent {
                 Ok(hello) => return Ok(hello),
             }
         }
+    }
+
+    /// Waits while Android says that it starts. A device that does not say is taken to run.
+    fn wait_for_android(&self, limit: Duration, unlocks: Duration, call: &Call) -> Outcome<()> {
+        let mut locked_since: Option<Instant> = None;
+        let started = call.until(limit, ANDROID_LOOK, || {
+            Ok(match self.stage(call) {
+                Some(Stage::Starting) => {
+                    locked_since = None;
+                    None
+                }
+                Some(Stage::Locked) => (locked_since.get_or_insert_with(Instant::now).elapsed() >= unlocks).then_some(()),
+                Some(Stage::Started) | None => Some(()),
+            })
+        })?;
+        started.ok_or_else(|| {
+            DriverFailure::engine(format!("{}: Android on {} is still starting after {} s", call.label(), self.device.serial(), limit.as_secs()))
+                .with_hint("restart the device if it stays that way")
+                .retryable()
+        })
+    }
+
+    fn stage(&self, call: &Call) -> Option<Stage> {
+        let limited = call.capped(ANDROID_ANSWERS);
+        let user = self.device.ask(&["activity", "get-current-user"], &limited).ok()?;
+        let user = if user.parse::<u32>().is_ok() { user.as_str() } else { "0" };
+        Stage::of(&self.device.ask(&["activity", "get-started-user-state", user], &limited).ok()?)
     }
 
     fn launch_once(&mut self, call: &Call) -> Result<(), Unstarted> {
@@ -236,7 +300,7 @@ impl Agent {
         const NO_LIMIT: i32 = -1;
         let arguments = Arguments::default().int(NO_LIMIT).int(NO_LIMIT).flag(for_snapshot);
         let answer = self.request(Operation::Tree, &arguments, call)?;
-        Reader::new(&answer).tree().map(fold_roles).map(hide_faded_drawings)
+        Reader::new(&answer).tree().map(interpret)
     }
 
     pub fn key(&mut self, code: i32, meta: i32, goal: KeyGoal, call: &Call) -> Outcome<()> {
