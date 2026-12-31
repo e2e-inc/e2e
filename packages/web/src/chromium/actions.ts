@@ -306,11 +306,13 @@ async function focus(step: Step): Promise<void> {
 }
 
 const FOCUS_CUSTOM_ELEMENT = `function (resetSelection) {
-  if (typeof this.focus !== 'function') return;
-  this.focus();
-  if (this.focus === globalThis.HTMLElement?.prototype?.focus) this.focus();
-  if (resetSelection && typeof this.setSelectionRange === 'function') {
-    try { this.setSelectionRange(0, 0); } catch {}
+  const label = globalThis.HTMLLabelElement;
+  const field = label !== undefined && this instanceof label && !this.hasAttribute('tabindex') && !this.isContentEditable && this.control !== null ? this.control : this;
+  if (typeof field.focus !== 'function') return;
+  field.focus();
+  if (field.focus === globalThis.HTMLElement?.prototype?.focus) field.focus();
+  if (resetSelection && typeof field.setSelectionRange === 'function') {
+    try { field.setSelectionRange(0, 0); } catch {}
   }
 }`;
 
