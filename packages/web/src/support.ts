@@ -172,8 +172,10 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
     if (width > 0 && height > 0) box = { x, y, width, height };
   }
   if (touch === undefined) {
-    const snapAxis = getComputedStyle(container ?? document.scrollingElement ?? document.documentElement).scrollSnapType.split(' ')[0];
-    const snaps = snapAxis === 'both' || (vertical ? snapAxis === 'y' || snapAxis === 'block' : snapAxis === 'x' || snapAxis === 'inline');
+    const snapStyle = getComputedStyle(container ?? document.scrollingElement ?? document.documentElement);
+    const snapAxis = snapStyle.scrollSnapType.split(' ')[0];
+    const logicalAxis = vertical === snapStyle.writingMode.startsWith('horizontal') ? 'block' : 'inline';
+    const snaps = snapAxis === 'both' || snapAxis === (vertical ? 'y' : 'x') || snapAxis === logicalAxis;
     return box === undefined ? { extent, snaps } : { extent, box, snaps };
   }
 
