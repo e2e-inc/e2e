@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { ManagedProcess, stopsSettled } from '../../src/run/managed-process.ts';
 import { processSecrets, shareLaunchSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { secrets } from '@e2e-dev/core/lib/secrets';
 import type { SpawnedCommand } from '../../src/config/command.ts';
 import { freePort } from '../helpers/free-port.ts';
 
@@ -375,6 +376,29 @@ describe('ManagedProcess stall diagnostics', () => {
     const failure = await failureOf(app, 'keep-this-detail');
     expect(failure.message.split('\n').slice(2)).toEqual(['  <secret:DB_URL> "<secret:APP_TOKEN>"', '  keep-this-detail <secret:PORT>']);
     expect(processSecrets.redact(env.APP_TOKEN)).toBe(env.APP_TOKEN);
+  });
+
+  it('gives readiness its whole budget after a secret provider used up the time to resolve env', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const port = await freePort();
+    const app = new ManagedProcess('the server', {
+      executable: process.execPath,
+      args: ['-e', `require('node:http').createServer((_request, response) => response.end()).listen(${port}, '127.0.0.1');`],
+      env: { API_KEY: secrets.get('apiKey') },
+      startupTimeout: 5_000,
+      shutdownTimeout: 1_000,
+    }, dir, `http://127.0.0.1:${port}/`, {
+      resolveSecret: async () => {
+        vi.setSystemTime(Date.now() + 5_000);
+        return 'provided-value';
+      },
+    });
+    try {
+      await expect(app.start()).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await app.stop();
+    }
   });
 
   it('points at log when the command has none', async () => {

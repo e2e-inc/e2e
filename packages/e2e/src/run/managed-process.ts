@@ -139,7 +139,6 @@ export class ManagedProcess {
     const { readyUrl } = this;
     const displayUrl = printableUrl(readyUrl);
     const startupTimeout = this.command.startupTimeout ?? DEFAULT_STARTUP_TIMEOUT_MS;
-    const deadline = Date.now() + startupTimeout;
     const reuse = this.command.reuseExisting === true && this.hooks.ci !== true;
     if (this.command.reuseExisting === true && !reuse) {
       this.hooks.notice?.('reuseExisting is ignored in CI, starting the server', 'warning');
@@ -161,6 +160,7 @@ export class ManagedProcess {
     if (aborted()) return;
     const { env, forwarded } = await childEnv(this.command, this.hooks);
     if (aborted()) return;
+    const deadline = Date.now() + startupTimeout;
     if (this.command.log !== undefined) {
       this.envSecrets = forwarded.filter(([name, value]) =>
         value.length >= REDACTED_ENV_MIN_LENGTH && !(this.command.env?.[name] === value && PLAIN_SERVER_SETTING.test(`${name}=${value}`)),
