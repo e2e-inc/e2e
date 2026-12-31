@@ -33,7 +33,7 @@ export function electronExtension(surface: ElectronSurface, step: EngineStepFact
     evaluate: <R, A>(fn: (electron: ElectronMainModule, arg: A) => R | Promise<R>, arg?: A): Promise<R> => evaluate(fn as (electron: ElectronMainModule, arg: unknown) => unknown, arg) as Promise<R>,
   };
   const context: ElectronContextMembers = {
-    waitForDownload: step({ name: 'context.waitForDownload', reads: true, timeout: (_trigger, options?: { readonly timeout?: number }) => timeoutOption(options) }, async (call, trigger: () => Promise<void>, options?: { readonly timeout?: number }) => {
+    waitForDownload: step({ name: 'context.waitForDownload', timeout: (_trigger, options?: { readonly timeout?: number }) => timeoutOption(options) }, async (call, trigger: () => Promise<void>, options?: { readonly timeout?: number }) => {
       rejectUnknownOptions('context.waitForDownload', options, ['timeout']);
       if (typeof trigger !== 'function') throw new TestError('INVALID_ARGUMENT', 'context.waitForDownload() takes the function that starts the download');
       const file = await surface.waitForDownload(trigger, call);

@@ -13,7 +13,7 @@ await screen.getByRole('button', 'Add to cart').tap();
 await expect(screen.getByRole('status')).toHaveText('1 item');
 ```
 
-- When a control was renamed partway through a recorded step, the agent does the rest of the step from there and the recording repairs itself in the same run.
+- On non-strict runs, when a control was renamed partway through an unedited recorded step and fails cleanly before acting, the agent does the rest of the step from there and repairs the recording in the same run.
 - A step stops acting once an action may have gone through without confirming, so it can't submit twice.
 - [Project tools](https://e2e.com/docs/tools#cached-runs) run again on a replay, `mutates: true` ones included.
 - A step isn't recorded when the agent types a value made during the run, such as a one-time code. Read it in the test and pass it with `unique()`.

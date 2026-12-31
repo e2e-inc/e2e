@@ -1,6 +1,6 @@
 import { types } from 'node:util';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
-import { currentAttempt } from './attempt.ts';
+import { currentAttempt, processAttempt } from './attempt.ts';
 import { currentPollScope, requireOutsideRead } from './poll-scope.ts';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { errorMessage, hasCallerCause, TestError } from '@e2e-dev/core/lib/internal/errors';
@@ -194,7 +194,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     }
 
     checkOptions(label, options);
-    const context = currentAttempt() ?? runningSuiteHook();
+    const context = processAttempt() ?? runningSuiteHook();
     await retry((): unknown => Reflect.apply(block, undefined, []), (result) => {
       if ('error' in result) {
         if (negated) return { value: undefined };

@@ -304,7 +304,9 @@ line that stopped in `failedCode`, and why in `stopReason` and `detail`. Unless
 `ctx.verifyOnly` is `true`, do the rest of the step without repeating those
 actions. e2e saves your new actions after the recorded lines that ran.
 
-When a replay stops before acting, `runStep` gets the step as if nothing was
+When a replay stops before acting, `runStep` gets `replayedPrefix` with empty
+`replayedActions` if it already used `services` (check `ctx.verifyOnly` even
+when no replay action completed); otherwise it gets the step as if nothing was
 recorded.
 
 Recordings are keyed by the configured agent and its context, not the

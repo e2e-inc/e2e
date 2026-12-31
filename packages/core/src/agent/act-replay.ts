@@ -18,7 +18,7 @@ import type { StepRecording } from './step-recording.ts';
 interface ReplayRun extends CodeRun {
   readonly statements: readonly Statement[];
   readonly ran: number;
-  readonly settled: { readonly statements: number; readonly actions: number; readonly moved: boolean };
+  readonly settled: { readonly statements: number; readonly actions: number; readonly moves: number };
 }
 
 interface TakeOver {
@@ -166,13 +166,13 @@ export class ActReplay {
   private async run(statements: readonly Statement[], timeouts: CodeTimeouts): Promise<ReplayRun> {
     const { machine, runner } = this.options;
     let ran = 0;
-    let settled: ReplayRun['settled'] = { statements: 0, actions: 0, moved: false };
+    let settled: ReplayRun['settled'] = { statements: 0, actions: 0, moves: 0 };
     const code = compileStatements(statements.map((statement) => statement.code), () => undefined);
     const run = await runner.run(async (scope, block) => {
       const passed = (count: number): void => {
         block.signal.throwIfAborted();
         ran = count;
-        if (block.pending.size === 0 && machine.send(['nextStatement'])) settled = { statements: count, actions: block.performed.length, moved: block.moves > 0 };
+        if (block.pending.size === 0 && machine.send(['nextStatement'])) settled = { statements: count, actions: block.performed.length, moves: block.moves };
       };
       await code(scope, passed);
       passed(statements.length);
@@ -185,13 +185,18 @@ export class ActReplay {
     const failed = statements[ran];
     if (failed === undefined || settled.statements !== ran || block.servicesUsed || settled.actions >= recordedActions) return undefined;
     if (!actsFrom(statements, ran, (tool) => tools[tool]?.annotations.mutates !== false) || !machine.send(['takeOver'])) return undefined;
+    if (block.moves > settled.moves) recording.refuse('a failed replay statement scrolled the page before stopping');
     const codes = statements.map(({ code }) => code);
-    recording.resume(codes.slice(0, ran), codes.slice(ran), settled.actions, settled.moved);
+    recording.resume(codes.slice(0, ran), codes.slice(ran), settled.actions, settled.moves > 0);
     return { performed: block.performed.slice(0, settled.actions), failed: failed.code.trim() };
   }
 
-  private keepScrolls({ statements, settled }: ReplayRun): void {
-    if (!settled.moved) return;
+  private keepScrolls({ block, statements, settled }: ReplayRun): void {
+    if (block.moves > settled.moves) {
+      this.options.recording.refuse('a failed replay statement scrolled the page before stopping');
+      return;
+    }
+    if (settled.moves === 0) return;
     const codes = statements.map(({ code }) => code);
     this.options.recording.resume(codes.slice(0, settled.statements), codes.slice(settled.statements), settled.actions, true);
   }

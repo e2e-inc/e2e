@@ -125,4 +125,29 @@ describe('the change wait after an agent action', () => {
     );
     expect(after.text).toContain('Saved');
   });
+
+  it('still waits in a live agent step for a delayed render after switching tabs', async () => {
+    let switchedAt: number | undefined;
+    const engine = defineEngine({
+      name: 'fake',
+      version: '1',
+      platform: 'web',
+      appIdentity: () => 'fake',
+      start: startWith({
+        screens: {
+          list: async () => ({ screens: [{ id: 'one', title: 'Tab 1' }, { id: 'two', title: 'Tab 2' }] }),
+          focus: async () => { switchedAt = Date.now() + RENDER_DELAY_MS; },
+          close: async () => undefined,
+        },
+        observe: async () => {
+          const nodes: SemanticNode[] = switchedAt !== undefined && Date.now() >= switchedAt
+            ? [{ ref: { id: 'ready', revision: '' }, role: 'status', text: 'Tab 2 ready' }]
+            : [{ ref: { id: 'loading', revision: '' }, role: 'status', text: 'Loading' }];
+          return snapshot(nodes, { location: switchedAt === undefined ? EDITOR_URL : `${EDITOR_URL}/2` });
+        },
+      }),
+    });
+    const after = await liveLookAfter({ engine }, (actions) => actions.switchTab(1));
+    expect(after.text).toContain('Tab 2 ready');
+  });
 });

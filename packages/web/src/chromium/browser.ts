@@ -172,14 +172,14 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
       return async () => unsubscribe();
     }),
     waitForDownload: step(
-      { name: 'context.waitForDownload', reads: true, timeout: (_trigger, options) => timeoutOption(options) },
+      { name: 'context.waitForDownload', timeout: (_trigger, options) => timeoutOption(options) },
       async (call, trigger: () => Promise<void>, options?: Options) => {
         const [file] = await downloads(call, trigger, 1, 'context.waitForDownload', options);
         return { path: file!.path, suggestedFilename: file!.suggestedFilename };
       },
     ),
     waitForDownloads: step(
-      { name: 'context.waitForDownloads', reads: true, timeout: (_trigger, options) => timeoutOption(options) },
+      { name: 'context.waitForDownloads', timeout: (_trigger, options) => timeoutOption(options) },
       async (call, trigger: () => Promise<void>, options: { count: number; timeout?: number }) => {
         rejectUnknownOptions('context.waitForDownloads', options, ['count', 'timeout']);
         const count = options?.count;

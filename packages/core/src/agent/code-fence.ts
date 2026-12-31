@@ -200,8 +200,9 @@ export class CodeFence {
   stepFactory(build: EngineStepFactory): EngineStepFactory {
     return <Args extends unknown[], Result>(options: EngineStepOptions<Args>, run: (call: EngineCall, ...args: Args) => Promise<Result>) => {
       const reads = options.reads ?? options.verifies ?? options.kind === 'assertion';
-      return build(options, (call, ...args: Args) =>
+      const built = build(options, (call, ...args: Args) =>
         (reads ? this.look(() => run(call, ...args)) : this.commit('screen', { action: 'script' }, () => run(call, ...args))));
+      return reads ? (...args: Args) => this.read(() => built(...args)) : built;
     };
   }
 

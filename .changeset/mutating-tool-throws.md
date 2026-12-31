@@ -9,9 +9,10 @@ The change may have gone through, so the step fails instead of acting again.
 
 #### Migration
 
-Return failures the agent can recover from instead of throwing them:
+Return only failures that prove the mutation did not happen, and keep ambiguous errors (such as 5xx responses) as throws:
 
 ```diff
 - if (!response.ok) throw new Error('order not found');
-+ if (!response.ok) return 'order not found';
++ if (response.status === 404) return 'order not found';
++ if (!response.ok) throw new Error(`order request failed: ${response.status}`);
 ```

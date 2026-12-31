@@ -17,7 +17,11 @@ export class WatchedPromise<T> extends Promise<T> {
     onFulfilled?: ((value: T) => Value | PromiseLike<Value>) | null,
     onRejected?: ((reason: unknown) => Failure | PromiseLike<Failure>) | null,
   ): Promise<Value | Failure> {
-    this.onAwaited?.();
-    return super.then(onFulfilled, onRejected);
+    if (typeof onFulfilled === 'function') {
+      this.onAwaited?.();
+      return super.then(onFulfilled, onRejected);
+    }
+    const next = super.then<Value, Failure>(onFulfilled, onRejected);
+    return this.onAwaited === undefined ? next : WatchedPromise.of(next, this.onAwaited);
   }
 }
