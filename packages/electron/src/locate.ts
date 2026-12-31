@@ -130,6 +130,7 @@ export async function readWindow(devtools: DevTools, window: AppWindow, mode: Re
   const { page } = window;
   const { generation } = page;
   const [answer, placed] = await Promise.all([inDocument(window, generation, () => devtools.read(page, { ...readOptions(context), mode: treeMode(page) }, [])), page.placement()]);
+  if (page.generation !== generation) throw stale('the window loaded another document while it was read');
   return built(window, generation, answer, answer, true, placed?.shown === false);
 }
 
@@ -173,6 +174,7 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
   if (invalid !== undefined) throw new TestError('INVALID_LOCATOR', `${JSON.stringify(invalid[0])} is not a CSS selector: ${invalid[1]}`);
   if (expression !== undefined && answer.truncated) throw stale(`the window was read only in part (more than ${MAX_LOCATE_NODES} elements), so its matches may not be all of them`);
   const hidden = (await placing)?.shown === false;
+  if (page.generation !== generation) throw stale('the window loaded another document while it was read');
   const read = built(window, generation, answer, answer, false, hidden);
   const idOf = (id: string): string => nodeId(window, generation, id);
   const labels = new Map<string, readonly string[]>();
