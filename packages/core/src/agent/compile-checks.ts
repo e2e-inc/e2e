@@ -6,7 +6,7 @@ import type { SeenScreen } from './find-again.ts';
 import { cleanText, isMinted, isNamedByContent, isRole, nodeQueries, queryCode, seenTarget, type FoundLocator, type LineQuery, type SeenTarget, type Spell } from './locator-code.ts';
 import type { RedactedNode, SemanticAgentObservation } from './observation.ts';
 
-export type Locate = (target: SeenTarget, queries: readonly LineQuery[]) => Promise<FoundLocator>;
+export type Locate = (target: SeenTarget, queries: readonly LineQuery[], onlyQueries?: boolean) => Promise<FoundLocator>;
 
 export function provesPresence({ check, expected }: ReplayCheck): boolean {
   return check !== 'hidden' && !(check === 'count' && expected === '0');
@@ -90,8 +90,18 @@ export async function compileCheck(check: ReplayCheck, screen: SeenScreen, locat
   const id = check.node?.replace(/^#/u, '') ?? describedBy(check, screen);
   const target = id === undefined ? undefined : seenTarget(id, screen);
   if (id !== undefined && target === undefined) return { why: 'the node of its check left the screen' };
+  const told = (query: LineQuery): boolean => {
+    if (!readsText) return false;
+    const expected = normalizeText(check.expected ?? '');
+    return [query.name, query.text, query.label].some((text) => {
+      if (text === undefined) return false;
+      const seen = normalizeText(text);
+      return check.check === 'exact' ? seen === expected : seen.includes(expected);
+    });
+  };
   if (target !== undefined && check.text !== undefined) {
-    const found = await locate(target, [{ text: check.text }, ...nodeQueries(target.node)]);
+    const queries: readonly LineQuery[] = [{ text: check.text }, ...nodeQueries(target.node)];
+    const found = await locate(target, readsText ? queries.filter(told) : queries, readsText);
     if (!('reason' in found)) return readsText ? visible(found) : assertion(found.code, check, spell);
   }
   if (target === undefined || check.text !== undefined) {
@@ -104,11 +114,11 @@ export async function compileCheck(check: ReplayCheck, screen: SeenScreen, locat
   const { node } = target;
   const byText = nodeQueries(node);
   const stable = [...(node.testId === undefined || isMinted(node.testId) ? [] : [{ testId: node.testId }]), ...(isRole(node.role) ? [{ role: node.role }] : [])];
-  const told = (query: LineQuery): boolean => readsText && [query.name, query.text, query.label].some((text) => text !== undefined && normalizeText(text).includes(normalizeText(check.expected ?? '')));
-  if (check.check === 'visible' || (readsText && textOf(node) === '')) return visible(await locate(target, [...byText, ...stable]));
+  if (check.check === 'visible') return visible(await locate(target, [...byText, ...stable]));
+  if (readsText && textOf(node) === '') return visible(await locate(target, byText.filter(told), true));
   const found = await locate(target, [...stable, ...byText.filter((query) => !told(query))]);
   if (!('reason' in found)) return assertion(found.code, check, spell);
-  return readsText ? visible(await locate(target, byText)) : visible(found);
+  return readsText ? visible(await locate(target, byText.filter(told), true)) : visible(found);
 }
 
 function goneAltogether({ text = '', check }: ReplayCheck, { nodes }: SeenScreen): boolean {

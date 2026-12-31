@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { RecordableAction } from '../../src/agent/actions.ts';
+import { compileCheck } from '../../src/agent/compile-checks.ts';
 import { compileAction, compileTool, spellWithParams } from '../../src/agent/compile-replay.ts';
+import { findLocator, seenProber } from '../../src/agent/locator-code.ts';
+import type { RedactedNode } from '../../src/agent/observation.ts';
 
 const spell = spellWithParams([
   { pointer: '/order/item name', value: 'Acme 42' },
@@ -49,5 +52,24 @@ describe('compileTool', () => {
     ['set', JSON.parse('{ "__proto__": 1 }') as unknown, "await tools.set({ ['__proto__']: 1 });"],
   ])('calls %s with the input the agent sent', (name, input, code) => {
     expect(compileTool(name, input, spell)).toBe(code);
+  });
+});
+
+describe('compileCheck', () => {
+  it('refuses an exact text check on a textless node instead of downgrading to testId visibility', async () => {
+    const save = { ref: { id: 'n1', revision: 'r1' }, role: 'button', name: 'Saved', testId: 'save-btn' } as unknown as RedactedNode;
+    const twin = { ref: { id: 'n2', revision: 'r1' }, role: 'button', name: 'Saved' } as unknown as RedactedNode;
+    const root = { ref: { id: 'r0', revision: 'r1' }, role: 'document', children: [save, twin] } as unknown as RedactedNode;
+    const nodes = new Map<string, RedactedNode>([['r0', root], ['n1', save], ['n2', twin]]);
+    const parents = new Map<string, string>([['n1', 'r0'], ['n2', 'r0']]);
+    const screen = { nodes, parents };
+    const compiled = await compileCheck(
+      { node: '#n1', check: 'exact', expected: 'Saved' },
+      screen,
+      (target, queries, onlyQueries) => findLocator(target, { queries, onlyQueries, spell, redact: (text) => text, avoid: () => false, probe: seenProber(false) }),
+      spell,
+      true,
+    );
+    expect('why' in compiled).toBe(true);
   });
 });

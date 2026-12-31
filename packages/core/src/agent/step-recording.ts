@@ -63,6 +63,7 @@ export class StepRecording {
   private moved = false;
   private provenChecks: readonly string[] = [];
   private before: SemanticAgentObservation | 'unseen' | undefined;
+  private opening: SemanticAgentObservation | undefined;
   private preFirstAction: SemanticAgentObservation | undefined;
   private correcting = false;
   private typed: string[] = [];
@@ -82,6 +83,11 @@ export class StepRecording {
     this.lines = prefix.map((code) => code.trim()).filter((code) => code !== '');
     this.actions = actions;
     this.moved = moved;
+  }
+
+  observed(): void {
+    const { latest } = this.options.feed;
+    if (this.opening === undefined && latest?.kind === 'semantic') this.opening = latest;
   }
 
   starts(): void {
@@ -105,7 +111,7 @@ export class StepRecording {
   async dispatch<T>(port: ReplayPort, name: string, run: () => Promise<T>, isUnsent: (cause: unknown) => boolean): Promise<T> {
     const { machine } = this.options;
     if (!this.open()) throw new AgentError('POLICY_DENIED', `${name} was refused: this step's actions may already have gone through, so it can only look now`);
-    if (this.lines.length === 0 && this.preFirstAction === undefined && this.options.feed.latest?.kind === 'semantic') {
+    if (this.lines.length === 0 && this.options.feed.latest?.kind === 'semantic') {
       this.preFirstAction = this.options.feed.latest;
     }
     machine.send(['arm', port]);
@@ -148,9 +154,9 @@ export class StepRecording {
   }
 
   private appearedReadyWait(): string | undefined {
-    const { before, preFirstAction } = this;
-    if (typeof before !== 'object' || preFirstAction === undefined || preFirstAction.revision === before.revision) return undefined;
-    const beforeTestIds = new Set([...before.nodes.values()].map((node) => node.testId).filter((id): id is string => id !== undefined));
+    const { opening, preFirstAction } = this;
+    if (opening === undefined || preFirstAction === undefined || preFirstAction.revision === opening.revision) return undefined;
+    const beforeTestIds = new Set([...opening.nodes.values()].map((node) => node.testId).filter((id): id is string => id !== undefined));
     const counts = new Map<string, number>();
     for (const node of preFirstAction.nodes.values()) {
       if (node.states?.hidden === true || node.testId === undefined) continue;
@@ -285,7 +291,7 @@ export class StepRecording {
     const checks: string[] = [];
     try {
       for (const check of verify) {
-        const compiled = await compileCheck(check, screen, (target, queries) => this.find(target, queries, screen.truncated), this.spell, stepExpect.get(globalThis) !== undefined);
+        const compiled = await compileCheck(check, screen, (target, queries, onlyQueries) => this.find(target, queries, screen.truncated, onlyQueries), this.spell, stepExpect.get(globalThis) !== undefined);
         if ('why' in compiled) return compiled.why;
         checks.push(compiled.code);
       }
@@ -304,12 +310,13 @@ export class StepRecording {
     }
   }
 
-  private async find(target: SeenTarget, queries: readonly LineQuery[], truncated: boolean): Promise<FoundLocator> {
+  private async find(target: SeenTarget, queries: readonly LineQuery[], truncated: boolean, onlyQueries?: boolean): Promise<FoundLocator> {
     const { runtime, templates } = this.options;
     const { redact } = runtime;
     const search: Omit<LocatorSearch, 'probe'> = {
       redact,
       queries,
+      ...(onlyQueries === true ? { onlyQueries: true } : {}),
       spell: this.spell,
       avoid: (text) => text.includes('<secret:') || spelledParam(this.spell(text), templates, 'substring') !== undefined,
     };

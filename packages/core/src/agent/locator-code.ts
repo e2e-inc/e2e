@@ -171,6 +171,7 @@ export interface LocatorSearch {
   readonly textOnly?: boolean | undefined;
   readonly tries?: number | undefined;
   readonly positional?: boolean | undefined;
+  readonly onlyQueries?: boolean | undefined;
   readonly wholeText?: ((target: SeenTarget, text: string) => Promise<string | undefined>) | undefined;
 }
 
@@ -226,20 +227,23 @@ export async function findLocator(target: SeenTarget, search: LocatorSearch): Pr
     if (probe.count > 1 && (twins === undefined || (probe.certain && !twins.probe.certain))) twins = { located, probe };
   }
   let byRole: { readonly located: LocatorCode; readonly probe: Probe } | undefined;
-  if (match === undefined && isRole(node.role)) {
-    const located = queryCode({ role: node.role }, spell);
-    const probe = await attempt(located.expression);
-    if (probe !== undefined && probe.index >= 0) {
-      match = probe.matches[probe.index];
-      matchCertain = probe.certain;
-      byRole = { located, probe };
+  let testId: string | undefined;
+  if (search.onlyQueries !== true) {
+    if (match === undefined && isRole(node.role)) {
+      const located = queryCode({ role: node.role }, spell);
+      const probe = await attempt(located.expression);
+      if (probe !== undefined && probe.index >= 0) {
+        match = probe.matches[probe.index];
+        matchCertain = probe.certain;
+        byRole = { located, probe };
+      }
     }
-  }
-  const testId = !matchCertain || match?.testId === undefined ? undefined : cleanText(redact(match.testId));
-  if (testId !== undefined && (positional || !isMinted(testId)) && usable(testId)) {
-    const located = queryCode({ testId }, spell);
-    const probe = await attempt(located.expression);
-    if (probe !== undefined && probe.count === 1 && probe.matches[0]?.testId === match?.testId) return located;
+    testId = !matchCertain || match?.testId === undefined ? undefined : cleanText(redact(match.testId));
+    if (testId !== undefined && (positional || !isMinted(testId)) && usable(testId)) {
+      const located = queryCode({ testId }, spell);
+      const probe = await attempt(located.expression);
+      if (probe !== undefined && probe.count === 1 && probe.matches[0]?.testId === match?.testId) return located;
+    }
   }
   if (queries.length === 0 && byRole !== undefined) {
     if (isAlone(byRole.probe) && !avoided) {

@@ -57,7 +57,11 @@ export function createStepExecution(runtime: AgentContext, options: StepExecutio
       recordModelCall: (usage) => accounting.recordModelCall(usage),
       runTool: ({ name, mutates }, body) => dispatcher.runTool({ name, mutates }, body),
     },
-    observe: (observeOptions) => feed.observe(observeOptions),
+    observe: async (observeOptions) => {
+      const seen = await feed.observe(observeOptions);
+      options.actions.recording?.().observed();
+      return seen;
+    },
     actions: dispatcher.actions,
     attachScreenshot: async (pixels, label) => {
       const name = await writeScreenshot(runtime.artifacts.dir, label, pixels.data);
