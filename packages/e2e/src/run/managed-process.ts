@@ -160,6 +160,10 @@ export class ManagedProcess {
     if (aborted()) return;
     const { env, forwarded } = await childEnv(this.command, this.hooks);
     if (aborted()) return;
+    const unusable = forwarded.find(([, value]) => value.includes('\0'));
+    if (unusable !== undefined) {
+      throw new InfrastructureError('APP_UNREACHABLE', `${this.label} failed to start "${this.command.executable}": env.${unusable[0]} contains a null byte`);
+    }
     const deadline = Date.now() + startupTimeout;
     if (this.command.log !== undefined) {
       this.envSecrets = forwarded.filter(([name, value]) =>

@@ -401,6 +401,17 @@ describe('ManagedProcess stall diagnostics', () => {
     }
   });
 
+  it('names the variable, not its value, when a resolved secret cannot be passed to a process', async () => {
+    const app = new ManagedProcess('the server', stalled('', { env: { API_KEY: secrets.get('apiKey') } }), dir, unreachable, {
+      resolveSecret: async () => Buffer.from('sk-live-0001', 'utf16le').toString('utf8'),
+    });
+    const failure = await app.start().catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: 'APP_UNREACHABLE',
+      message: `the server failed to start "${process.execPath}": env.API_KEY contains a null byte`,
+    });
+  });
+
   it('points at log when the command has none', async () => {
     const app = new ManagedProcess(
       'service "compose"',
