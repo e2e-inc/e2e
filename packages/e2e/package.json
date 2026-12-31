@@ -165,7 +165,7 @@
   },
   "devDependencies": {
     "@ai-sdk/anthropic": "4.0.129",
-    "@ai-sdk/google": "4.0.149",
+    "@ai-sdk/google": "4.0.150",
     "@ai-sdk/openai": "4.0.145",
     "@ai-sdk/openai-compatible": "3.0.112",
     "@ai-sdk/xai": "5.0.70",
