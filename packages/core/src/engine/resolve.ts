@@ -213,11 +213,11 @@ function resolve(
           { retryable: false },
         );
       }
-      const scopeMatches = expression.scope === undefined ? undefined : resolve(expression.scope, within, tree, options);
+      const scopeMatches = expression.scope === undefined ? undefined : resolve(expression.scope, within, tree, options, owner);
       const ranges = scopeMatches === undefined ? [within] : descendantRanges(scopeMatches, within, tree);
       const emptyRange: Range = { start: within.start, end: within.start };
       const resolveInner = (inner: LocatorExpression): SemanticNode[] => {
-        if (scopeMatches === undefined) return resolve(inner, within, tree, options);
+        if (scopeMatches === undefined) return resolve(inner, within, tree, options, owner);
         const perScope = scopeMatches
           .map((match) => descendantRange(match, within, tree))
           .filter(({ start, end }) => start < end);

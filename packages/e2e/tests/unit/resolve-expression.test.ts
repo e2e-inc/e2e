@@ -276,6 +276,13 @@ describe('resolveExpression', () => {
     expect(resolveRows({ hasNot: query('text', 'Paid') })).toEqual(['by-value', 'by-name']);
     expect(resolveRows({ has: query('role', 'row') })).toEqual([]);
     expect(resolveRows({ has: { kind: 'query', query: { kind: 'text', value: exact('Paid') }, scope: query('text', 'Paid') } })).toEqual(['own', 'child']);
+    const entries = [
+      node('x', { role: 'row', text: 'Paid', children: [node('x-field', { role: 'textbox', value: 'x' })] }),
+      node('y', { role: 'row', text: 'Paid', children: [node('y-field', { role: 'textbox', value: 'y' })] }),
+    ];
+    const byValue = (expression: CustomLocatorExpression, candidates: readonly SemanticNode[]): SemanticNode[] => candidates.filter((candidate) => candidate.value === expression.value);
+    const withoutX: LocatorExpression = { kind: 'filter', source: query('role', 'row'), hasNot: { ...native('x'), scope: query('text', 'Paid') } };
+    expect(resolveExpression(withoutX, entries, { textQuery: 'text', custom: byValue }).map((found) => found.ref.id)).toEqual(['y']);
   });
 
   it('hands a custom node to the engine hook, and refuses one without it', () => {
