@@ -43,6 +43,7 @@ export type RecordableAction =
       readonly node?: RedactedNode;
       readonly spans?: number;
       readonly screens: number;
+      readonly durationMs?: number;
       readonly found?: FoundLocator | undefined;
     } & Placement)
   | { readonly name: 'navigate'; readonly url: string }

@@ -481,6 +481,7 @@ export class ActionDispatcher {
     const recording = this.options.recording?.();
     await this.runAction('scrollUntil', async () => {
       let observation = this.feed.requireLatest();
+      const startedAt = Date.now();
       let paged: PagedList = {};
       let previous: PageReading | undefined;
       let still = 0;
@@ -491,7 +492,7 @@ export class ActionDispatcher {
       const reached = async ({ ref }: SemanticNode, seen: AgentObservation): Promise<RecordableAction> => {
         const node = seen.kind === 'semantic' ? seen.nodes.get(ref.id) : undefined;
         const found = node === undefined || seen.kind !== 'semantic' ? undefined : await recording?.locate({ node, observation: seen });
-        return { name: 'scrollUntil', text, direction, screens, ...paged, found };
+        return { name: 'scrollUntil', text, direction, screens, durationMs: Date.now() - startedAt, ...paged, found };
       };
       const readFound = (seen: AgentObservation) => {
         if (seen.kind !== 'semantic') return undefined;

@@ -81,7 +81,13 @@ export function compileAction(action: RecordableAction, spell: Spell): Compiled 
       return action.node === undefined ? line(`screen.swipe(${options})`) : on(action.locator, (locator) => `${locator}.swipe(${options})`);
     }
     case 'scrollUntil': {
-      const options = action.direction === 'down' ? '' : `, { direction: ${spell(action.direction)} }`;
+      const parts = [
+        ...(action.direction === 'down' ? [] : [`direction: ${spell(action.direction)}`]),
+        ...(action.durationMs !== undefined && action.durationMs > 10_000
+          ? [`timeout: ${String(Math.max(120_000, Math.ceil((action.durationMs * 2) / 10_000) * 10_000))}`]
+          : []),
+      ];
+      const options = parts.length === 0 ? '' : `, { ${parts.join(', ')} }`;
       return on(action.found, (found) => {
         const list = action.node === undefined || action.locator === undefined || 'reason' in action.locator ? 'screen' : action.locator.code;
         return `${list}.scrollUntilVisible(${found}${options})`;

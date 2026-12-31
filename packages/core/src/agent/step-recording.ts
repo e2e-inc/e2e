@@ -63,6 +63,7 @@ export class StepRecording {
   private moved = false;
   private provenChecks: readonly string[] = [];
   private before: SemanticAgentObservation | 'unseen' | undefined;
+  private preFirstAction: SemanticAgentObservation | undefined;
   private correcting = false;
   private typed: string[] = [];
   private readonly toolTexts = new Set<string>();
@@ -104,6 +105,9 @@ export class StepRecording {
   async dispatch<T>(port: ReplayPort, name: string, run: () => Promise<T>, isUnsent: (cause: unknown) => boolean): Promise<T> {
     const { machine } = this.options;
     if (!this.open()) throw new AgentError('POLICY_DENIED', `${name} was refused: this step's actions may already have gone through, so it can only look now`);
+    if (this.lines.length === 0 && this.preFirstAction === undefined && this.options.feed.latest?.kind === 'semantic') {
+      this.preFirstAction = this.options.feed.latest;
+    }
     machine.send(['arm', port]);
     machine.send(['dispatch', port]);
     try {
@@ -135,8 +139,29 @@ export class StepRecording {
   acted(action: RecordableAction): void {
     if (action.name === 'scrollTo' || action.name === 'scrollUntil') this.moved = true;
     if (!this.active) return;
+    if (this.lines.length === 0 && isBareAction(action)) {
+      const ready = this.appearedReadyWait();
+      if (ready !== undefined) this.lines.push(ready);
+    }
     const derived = this.derivedInput(action);
     this.add(derived === undefined ? compileAction(action, this.spell) : { why: derived }, 1);
+  }
+
+  private appearedReadyWait(): string | undefined {
+    const { before, preFirstAction } = this;
+    if (typeof before !== 'object' || preFirstAction === undefined || preFirstAction.revision === before.revision) return undefined;
+    const beforeTestIds = new Set([...before.nodes.values()].map((node) => node.testId).filter((id): id is string => id !== undefined));
+    const counts = new Map<string, number>();
+    for (const node of preFirstAction.nodes.values()) {
+      if (node.states?.hidden === true || node.testId === undefined) continue;
+      counts.set(node.testId, (counts.get(node.testId) ?? 0) + 1);
+    }
+    for (const [id, count] of counts) {
+      if (count !== 1 || beforeTestIds.has(id) || isMinted(id)) continue;
+      const locator = `screen.getByTestId(${this.spell(id)})`;
+      return stepExpect.get(globalThis) === undefined ? `await ${locator}.waitFor();` : `await expect(${locator}).toBeVisible();`;
+    }
+    return undefined;
   }
 
   toolFailed(cause: unknown): void {
@@ -363,6 +388,10 @@ function typedBy(action: RecordableAction): FillSource | undefined {
   if (action.name === 'type' || action.name === 'typeText') return action.source;
   if ((action.name === 'press' || action.name === 'pressKey') && [...action.key].length === 1) return { kind: 'literal', value: action.key };
   return undefined;
+}
+
+function isBareAction(action: RecordableAction): boolean {
+  return action.name === 'swipeAt' || action.name === 'tapAt' || (action.name === 'scroll' && action.node === undefined);
 }
 
 const KEEPS_TYPED_RUN: ReadonlySet<RecordableAction['name']> = new Set(['tap', 'tapAt', 'hover', 'hoverAt', 'scrollTo']);
