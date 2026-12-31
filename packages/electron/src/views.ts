@@ -90,7 +90,7 @@ export function placementOf({ BaseWindow, BrowserWindow, WebContentsView, webCon
     if (layer === undefined) continue;
     const above = layers
       .slice(index + 1)
-      .filter((each) => each.shown && drawn(each.rect))
+      .filter((each) => each.shown && drawn(clip(each.rect, layer.rect)))
       .map((each) => ({ rect: each.rect, bounds: each.bounds, view: candidates.find((id) => webContents.fromDevToolsTargetId(id) === each.contents) }));
     return { shown: layer.shown && drawn(layer.rect), rect: layer.rect, bounds: layer.bounds, zoom: contents.getZoomFactor(), above };
   }
