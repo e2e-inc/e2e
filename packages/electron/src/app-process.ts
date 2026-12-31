@@ -553,7 +553,7 @@ export class AppProcess {
                 contents.removeAllListeners('will-prevent-unload');
                 contents.on('will-prevent-unload', (unload) => unload.preventDefault());
               }
-              setImmediate(() => resolve(event.defaultPrevented && !contents.isDestroyed() ? 'kept' : true));
+              setImmediate(() => resolve(event.defaultPrevented && !window.isDestroyed() && !contents.isDestroyed() ? 'kept' : true));
             });
             window.close();
           });
