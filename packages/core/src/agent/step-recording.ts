@@ -121,17 +121,14 @@ export class StepRecording {
       machine.send(['result', true]);
       return value;
     } catch (cause) {
-      machine.send(isUnsent(cause) ? ['reject'] : ['result', false]);
+      if (port === 'screen') {
+        machine.send(['reject']);
+        if (!isUnsent(cause)) this.refuse('an action failed after it may have changed the screen');
+      } else {
+        machine.send(isUnsent(cause) ? ['reject'] : ['result', false]);
+      }
       throw cause;
     }
-  }
-
-  unconfirmed(): void {
-    if (!this.open()) return;
-    const { machine } = this.options;
-    machine.send(['arm', 'screen']);
-    machine.send(['dispatch', 'screen']);
-    machine.send(['result', false]);
   }
 
   async locate({ node, observation }: Resolved): Promise<FoundLocator | undefined> {

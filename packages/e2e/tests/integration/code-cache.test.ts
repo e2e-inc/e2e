@@ -631,40 +631,42 @@ await screen.getByRole('button', 'Save').tap();`;
     expect(cacheOf(outcome)[0]).toMatchObject({ reason: 'action-failed', replayedActions: 2, totalActions: 2, write: 'evicted' });
   });
 
-  it.each(['ACTION_MAY_HAVE_COMMITTED', 'ENGINE_FAILURE'] as const)('fails a step of a grammar executor after %s, without pressing Pay again', async (code) => {
-    let charges = 0;
+  it.each(['ACTION_MAY_HAVE_COMMITTED', 'ENGINE_FAILURE'] as const)('lets a live grammar executor recover after %s without saving a recording', async (code) => {
+    let attempts = 0;
     const { engine } = createFakeEngine({
       platform: 'ios',
       actions: ['tap'],
-      scene: () => [{ id: 'pay', role: 'button', name: 'Pay now', rect: { x: 0, y: 0, width: 100, height: 40 } }],
+      scene: () => [
+        { id: 'pay', role: 'button', name: 'Pay now', rect: { x: 0, y: 0, width: 100, height: 40 } },
+        { id: 'said', role: 'status', text: attempts > 1 ? 'Payment received' : 'Unpaid', rect: { x: 0, y: 60, width: 100, height: 20 } },
+      ],
       perform: () => {
-        charges += 1;
-        throw new EngineError(code, 'the device stopped answering', { retryable: false });
+        attempts += 1;
+        if (attempts === 1) throw new EngineError(code, 'the device stopped answering', { retryable: false });
       },
     });
-    const refusals: string[] = [];
     const executor: StepExecutor = {
       name: 'grammar', version: '1',
       runStep: async (context) => {
         const { text } = await context.observe();
         const id = /(\S+) button "Pay now"/u.exec(text)?.[1] ?? 'missing';
         await context.actions.tap({ id }).catch(() => undefined);
-        await context.actions.tap({ id }).catch((cause: unknown) => refusals.push(String(cause)));
-        return { status: 'passed', summary: context.verifyOnly === true ? 'paid, by the looks of it' : 'paid' };
+        await context.actions.tap({ id });
+        return { status: 'passed', summary: 'paid', verify: says('Payment received') };
       },
     };
     project = createProject(suite(`\n  await app.open();\n  await agent.act('${PAY}');`));
 
     const { outcome } = await run({}, { target: { name: 'phone', engine }, executor });
 
-    expect(charges).toBe(1);
-    expect(refusals).toEqual([expect.stringContaining('may already have gone through')]);
-    expect(outcome.exitCode).toBe(1);
-    expect(failureOf(outcome)).toContain('may or may not have gone through');
+    expect(attempts).toBe(2);
+    expect(outcome.exitCode).toBe(0);
+    expect(replayFiles(project)).toEqual([]);
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded' });
   });
 
-  it.each(['live', 'replayed'] as const)('fails a %s step whose Pay press never answered, without pressing it again', async (when) => {
-    let hangs = when === 'live';
+  it('fails a replayed step whose Pay press never answered, without pressing it again', async () => {
+    let hangs = false;
     let charges = 0;
     const { engine } = createFakeEngine({
       platform: 'ios',
@@ -687,12 +689,11 @@ await screen.getByRole('button', 'Save').tap();`;
     project = createProject(suite(`
   await app.open();
   await agent.act('${PAY}');`));
-    if (when === 'replayed') await record({ [PAY]: payWith('Pay now') }, { target });
+    await record({ [PAY]: payWith('Pay now') }, { target });
     hangs = true;
     charges = 0;
 
-    const attempts = when === 'live' ? 2 : 1;
-    const { calls, outcome } = await run({ [PAY]: ({ results }) => [results.length < attempts ? press('Pay now') : conclude('passed', 'the screen says it is paid')] }, { target });
+    const { calls, outcome } = await run({ [PAY]: ({ results }) => [results.length < 1 ? press('Pay now') : conclude('passed', 'the screen says it is paid')] }, { target });
 
     expect(calls.at(-1)?.tools).not.toContain('tap');
     expect(charges).toBe(1);
@@ -809,23 +810,34 @@ await screen.getByRole('button', 'Save').tap();`;
   });
 });
 
-it('does not repeat a swipe that may have gone through', async () => {
+it('does not repeat a replayed swipe that may have gone through', async () => {
+  let breaks = false;
   const swipes: string[] = [];
+  let done: ScriptedNode | undefined;
   const { engine } = createFakeEngine({
     platform: 'ios',
     actions: ['tap', 'swipe'],
-    scene: () => [{ id: 'row', role: 'button', name: 'Invoice from Acme', rect: { x: 0, y: 0, width: 100, height: 40 } }],
+    scene: () => {
+      done = { id: 'done', role: 'status', text: 'Inbox', rect: { x: 0, y: 60, width: 100, height: 20 } };
+      return [{ id: 'row', role: 'button', name: 'Invoice from Acme', rect: { x: 0, y: 0, width: 100, height: 40 } }, done];
+    },
     perform: (_ref, { kind }) => {
       swipes.push(kind);
-      throw new Error('the device stopped answering');
+      if (breaks) throw new Error('the device stopped answering');
+      if (done !== undefined) done.text = 'Archived';
     },
   });
+  const target = { name: 'phone', engine };
   project = createProject(suite("\n  await app.open();\n  await agent.act('archive the message');"));
   const swipe = use('scroll', { direction: 'right' });
+  await record({ 'archive the message': { turns: [[swipe]], verify: says('Archived') } }, { target });
+  breaks = true;
+  swipes.length = 0;
 
-  const { outcome } = await run({ 'archive the message': ({ results }) => (results.length === 0 ? [swipe, swipe] : [conclude('passed', 'archived')]) }, { target: { name: 'phone', engine } });
+  const { calls, outcome } = await run({ 'archive the message': () => [conclude('passed', 'archived')] }, { target });
 
   expect(swipes).toEqual(['swipe']);
+  expect(calls.at(-1)?.tools).not.toContain('scroll');
   expect(outcome.exitCode).toBe(1);
   expect(traces.last.state).toMatchObject({ effect: 'unknown', fenced: true });
 });
@@ -1114,26 +1126,6 @@ expect((await context.screens()).length).toBeGreaterThan(1);`);
     expect(bodyOf()).toContain('await screen.switchTab(2);');
   });
 
-  it('does not repeat a swipe of an exploring assertion that may have gone through', async () => {
-    let swipes = 0;
-    const { engine } = createFakeEngine({
-      platform: 'ios',
-      actions: ['swipe'],
-      scene: payable,
-      perform: () => {
-        swipes += 1;
-        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'the device stopped answering', { retryable: false });
-      },
-    });
-    project = createProject(suite("\n  await app.open();\n  await agent.assert('the order is unpaid', { explore: true });"));
-    const scroll = use('scroll', { direction: 'down' });
-
-    const { calls } = await run({ 'the order is unpaid': ({ results }) => (results.length < 2 ? [scroll] : [conclude('passed', 'it says unpaid')]) }, { target: { name: 'phone', engine } });
-
-    expect(calls.at(-1)?.results).toHaveLength(2);
-    expect(swipes).toBe(1);
-  });
-
   it('only looks after a replayed search whose swipe may have gone through', async () => {
     let breaks = false;
     let swipes = 0;
@@ -1164,7 +1156,7 @@ expect((await context.screens()).length).toBeGreaterThan(1);`);
     { when: 'a swipe of scroll_to may have gone through', code: 'ACTION_MAY_HAVE_COMMITTED', actions: ['tap', 'swipe'], text: 'Contact 11', sent: 'swipe' },
     { when: 'a swipe of scroll_to failed in the engine', code: 'ENGINE_FAILURE', actions: ['tap', 'swipe'], text: 'Contact 11', sent: 'swipe' },
     { when: 'a drag into view ran out of time and may have gone through', code: 'ACTION_MAY_HAVE_COMMITTED', actions: ['tap', 'swipe', 'scrollIntoView'], text: 'Contact 1', sent: 'scrollIntoView' },
-  ] as const)('only looks after $when', async ({ code, actions, text, sent }) => {
+  ] as const)('skips recording a live step after $when while keeping tools available', async ({ code, actions, text, sent }) => {
     const swipes: string[] = [];
     const { engine } = createFakeEngine({
       platform: 'ios',
@@ -1172,17 +1164,29 @@ expect((await context.screens()).length).toBeGreaterThan(1);`);
       scene: () => [{ id: 'list', role: 'list', name: 'Contacts', rect: { x: 0, y: 0, width: 100, height: 100 }, children: [button('row', 'Contact 1')] }],
       perform: (_ref, { kind }) => {
         swipes.push(kind);
-        throw new EngineError(code, 'the device stopped answering', { retryable: false, cause: new EngineError('OPERATION_TIMEOUT', 'the drags took too long', { retryable: false }) });
+        if (swipes.length === 1) {
+          throw new EngineError(code, 'the device stopped answering', { retryable: false, cause: new EngineError('OPERATION_TIMEOUT', 'the drags took too long', { retryable: false }) });
+        }
       },
     });
     project = createProject(suite("\n  await app.open();\n  await agent.act('find contact 11');"));
 
-    const { calls, outcome } = await run({ 'find contact 11': ({ results }) => [results.length === 0 ? use('scroll_to', { text }) : conclude('passed', 'found')] }, { target: { name: 'phone', engine } });
+    const { calls, outcome } = await run(
+      {
+        'find contact 11': ({ results }) => {
+          if (results.length === 0) return [use('scroll_to', { text })];
+          if (results.length === 1) return [press('Contact 1')];
+          return [conclude('passed', 'found', [{ role: 'button', name: 'Contact 1', check: 'visible' }])];
+        },
+      },
+      { target: { name: 'phone', engine } },
+    );
 
-    expect(swipes).toEqual([sent]);
-    expect(calls.at(-1)?.tools).not.toContain('tap');
-    expect(outcome.exitCode).toBe(1);
-    expect(traces.last.state).toMatchObject({ phase: 'failed', effect: 'unknown', fenced: true });
+    expect(swipes[0]).toBe(sent);
+    expect(calls.at(-1)?.tools).toContain('tap');
+    expect(outcome.exitCode).toBe(0);
+    expect(replayFiles(project)).toEqual([]);
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded' });
   });
 
   it.each([

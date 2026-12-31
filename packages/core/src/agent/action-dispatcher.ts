@@ -88,7 +88,6 @@ export interface ProjectToolCall {
 
 export class ActionDispatcher {
   readonly actions: ExecutorActions;
-  private uncertain = false;
 
   constructor(
     private readonly runtime: AgentContext,
@@ -315,22 +314,8 @@ export class ActionDispatcher {
   private async send(run: (session: TargetSession) => Promise<void>, unsentOnTimeout = true): Promise<void> {
     const { session } = this;
     const recording = this.options.recording?.();
-    if (recording === undefined) return this.watched(() => run(session), unsentOnTimeout);
+    if (recording === undefined) return run(session);
     return recording.dispatch('screen', 'input', () => run(session), (cause) => isUnsent(cause, unsentOnTimeout));
-  }
-
-  private async watched(run: () => Promise<void>, unsentOnTimeout: boolean): Promise<void> {
-    try {
-      await run();
-    } catch (cause) {
-      if (!isUnsent(cause, unsentOnTimeout)) this.doubt();
-      throw cause;
-    }
-  }
-
-  private doubt(): void {
-    this.uncertain = true;
-    this.options.recording?.().unconfirmed();
   }
 
   private get verbs() {
@@ -570,14 +555,23 @@ export class ActionDispatcher {
     const swipe = { kind: 'swipe', direction, ...SCROLL_STEP } as const;
     if (resolved === undefined) {
       const { session } = this;
-      await this.watched(() => session.swipe(swipe, this.accounting.actionOperation()), true);
+      await this.watchScroll(() => session.swipe(swipe, this.accounting.actionOperation()));
       return { paged: {}, within: undefined };
     }
     const { node, observation } = resolved;
     const placed = await this.placementOf(resolved);
     const { session } = this;
-    await this.watched(() => session.perform(node.ref, swipe, this.accounting.actionOperation()), true);
+    await this.watchScroll(() => session.perform(node.ref, swipe, this.accounting.actionOperation()));
     return { paged: { node, ...placed, ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }) }, within: list };
+  }
+
+  private async watchScroll(run: () => Promise<void>): Promise<void> {
+    try {
+      await run();
+    } catch (cause) {
+      if (!isUnsent(cause, true)) this.options.recording?.().refuse('an action failed after it may have changed the screen');
+      throw cause;
+    }
   }
 
   private scrollTargetOrLost(list: ExecutorTarget): Resolved | undefined {
@@ -619,7 +613,7 @@ export class ActionDispatcher {
   }
 
   private assertMutable(name: string): void {
-    if (this.uncertain || this.options.locked?.() === true) {
+    if (this.options.locked?.() === true) {
       throw new AgentError('POLICY_DENIED', `${name} was refused: this step's actions may already have gone through, so it can only look now`);
     }
   }
@@ -651,7 +645,7 @@ export class ActionDispatcher {
         (committed) => ({ detail: describeAction(committed, redact) }),
       );
     } catch (cause) {
-      if (mayHaveCommitted(cause)) this.doubt();
+      if (mayHaveCommitted(cause)) this.options.recording?.().refuse('an action failed after it may have changed the screen');
       this.accounting.checkpoint(cause);
       throw cause;
     }

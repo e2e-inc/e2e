@@ -2516,8 +2516,10 @@ recording, so the next run records the step again. That happens when:
 - code you added failed partway through a statement that had already acted, such
   as a loop, or used [`services`](/services).
 
-The same rule holds while the agent works without a recording: once an action
-may have gone through without confirming, that step can't act again.
+When a `mutates: true` project tool throws while the agent works without a
+recording, the same lock applies and that step can't act again. If a live
+screen action fails after it may have changed the screen, the step isn't saved
+and the agent can inspect the screen and recover.
 
 Scrolling to find something doesn't count as an action, but a swipe does: it
 can delete a row or refresh a list.

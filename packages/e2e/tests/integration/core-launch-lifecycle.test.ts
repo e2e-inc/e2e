@@ -430,9 +430,9 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     };
 
     it.each([
-      { refused: true, taps: ['Exposed', 'Exposed'], outcomes: ['missed', 'self-finalized'], expected: 'replays the recovery tap after a refused dismissal' },
-      { refused: false, taps: [], outcomes: Array(2).fill(expect.stringContaining('may or may not have gone through')), expected: 'stops before a tap after a dismissal that may have gone through' },
-    ])('$expected', async ({ refused, taps: tapped, outcomes }) => {
+      { refused: true, expected: 'replays the recovery tap after a refused dismissal' },
+      { refused: false, expected: 'skips recording a recovery tap after a dismissal that may have gone through' },
+    ])('$expected', async ({ refused }) => {
       const taps: string[] = [];
       const engine = defineEngine({
         name: 'keyboard-drag', version: '1', platform: 'fixture', appIdentity: () => 'keyboard-drag',
@@ -463,21 +463,22 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
         name: 'keyboard-recovery',
         async runStep(context) {
           await expect(context.actions.dismissKeyboard()).rejects.toThrow(refused ? 'no safe drag point' : 'keyboard still open after drag');
-          await context.observe();
-          await context.actions.tapAt({ x: 100, y: 720 }).catch(() => undefined);
+          expect((await context.observe()).text).toContain('Exposed');
+          await context.actions.tapAt({ x: 100, y: 720 });
           return { status: 'passed', summary: 'submitted', verify: [{ role: 'status', name: 'Submitted', check: 'visible' }] };
         },
       };
-      const ended: unknown[] = [];
       for (const replay of [false, true]) {
+        const strict = replay && refused;
         await using session = await host(engine, {
-          cache: { mode: 'read-write', dir: path.join(dir, 'cache'), strict: replay && refused },
+          cache: { mode: 'read-write', dir: path.join(dir, 'cache'), strict },
           agents: { default: { executor } },
         });
-        ended.push(await session.agent.act('submit').then(({ cache }) => cache?.mode, (cause: Error) => cause.message));
+        const result = await session.agent.act('submit');
+        await session.screen.getByRole('status', 'Submitted').waitFor();
+        expect(result.cache).toMatchObject(strict ? { mode: 'self-finalized' } : { reason: 'no-entry' });
       }
-      expect(ended).toEqual(outcomes);
-      expect(taps).toEqual(tapped);
+      expect(taps).toEqual(['Exposed', 'Exposed']);
     });
 
     it('isolates recordings by context and agent name, including outside a test', async () => {

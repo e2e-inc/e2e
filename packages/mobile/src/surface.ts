@@ -2619,17 +2619,23 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       () => this.command('keyboard.dismiss', run, signal),
       (error) => dismissalRefused(error, signal),
     );
+    let dragged = false;
+    const gestureDispatch: DismissalInput = (run) => {
+      dragged = true;
+      return dispatch(run);
+    };
     try {
       try {
         await dispatch((client) => input.send(() => client.command.keyboard({ action: 'dismiss' })));
       } catch (error) {
         if (!(error instanceof EngineError && error.code === 'UNSUPPORTED_CAPABILITY')) throw error;
         if (input.hasSent && this.options.platform !== 'android') throw error;
-        await this.dismissKeyboardByGesture(signal, input, dispatch);
+        await this.dismissKeyboardByGesture(signal, input, dispatch, gestureDispatch);
       }
     } catch (error) {
       if (input.hasSent) this.markAction(before);
       if (!input.hasSent || !(error instanceof EngineError) || error.code === 'ACTION_MAY_HAVE_COMMITTED') throw error;
+      if (error.code === 'UNSUPPORTED_CAPABILITY' && !dragged) throw error;
       const cause = new EngineError('ACTION_MAY_HAVE_COMMITTED', 'Check the screen before repeating the dismissal gesture.', { retryable: false, cause: error });
       throw new EngineError(error.code, error.message, { retryable: false, cause });
     }
@@ -2645,12 +2651,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return { raw, shown };
   }
 
-  private async dismissKeyboardByGesture(signal: AbortSignal, input: InputBudget, dispatch: DismissalInput): Promise<void> {
+  private async dismissKeyboardByGesture(signal: AbortSignal, input: InputBudget, tipDispatch: DismissalInput, dragDispatch: DismissalInput): Promise<void> {
     let reading = await this.dismissalCapture(signal, input);
-    if (reading.shown !== false && await this.dismissKeyboardTip(reading, input, dispatch)) reading = await this.dismissalCapture(signal, input);
+    if (reading.shown !== false && await this.dismissKeyboardTip(reading, input, tipDispatch)) reading = await this.dismissalCapture(signal, input);
     for (const gesture of ['horizontal', 'vertical', 'interactive'] as const) {
       if (reading.shown !== true) return;
-      const drag = await this.dragKeyboard(reading.raw, gesture, signal, input, dispatch);
+      const drag = await this.dragKeyboard(reading.raw, gesture, signal, input, dragDispatch);
       if (drag === undefined) break;
       if (drag === 'pan') {
         if (await this.keyboardShown(signal, input)) break;
