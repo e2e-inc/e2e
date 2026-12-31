@@ -131,6 +131,16 @@ describe('HTML drag through dragTo', () => {
 
     await expect(screen.getByRole('status')).toHaveText('dropped payload');
   });
+
+  it('presses nothing on the source when the drop target stays covered', async () => {
+    await using context = await launchApp(oneWindow(dropPage(100, "addEventListener('mousedown', () => { output.textContent = 'pressed'; }); document.getElementById('board').insertAdjacentHTML('beforeend', '<div style=\"position:relative;top:-100px;height:100px;background:white\">Cover</div>');")));
+    await context.app.open();
+    const { screen } = context;
+
+    await expect(screen.getByText('Source').dragTo(screen.getByText('Zone'), { timeout: 1_500 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+
+    expect(await screen.getByRole('status').textContent()).toBe('');
+  });
 });
 
 describe('keyboard input to a new window', () => {

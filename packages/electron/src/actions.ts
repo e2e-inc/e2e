@@ -563,11 +563,27 @@ function isGone(cause: unknown): boolean {
   return (cause instanceof EngineError && cause.code === 'NODE_STALE') || nodeGone(cause);
 }
 
-async function untilDropMatched<T>(step: Step, ref: NodeRef, use: (target: Step) => Promise<T>): Promise<T> {
-  const { devtools, window, context } = step;
-  const { windows, screen, locate } = context;
+function dropLocator(step: Step, ref: NodeRef): (() => Promise<readonly NodeRef[]>) | undefined {
+  const { windows, locate } = step.context;
   const expression = locate === undefined ? undefined : windows.locatorOf(ref);
-  if (expression === undefined || locate === undefined) return use({ ...step, backendNodeId: await devtools.backendNodeOf(window.page, windows.bind(ref, screen).node) });
+  return expression === undefined || locate === undefined ? undefined : () => locate(expression);
+}
+
+function dropNode(step: Step, ref: NodeRef): Promise<number> {
+  return step.devtools.backendNodeOf(step.window.page, step.context.windows.bind(ref, step.context.screen).node);
+}
+
+async function dropTargetShown(step: Step, ref: NodeRef): Promise<boolean> {
+  const relocate = dropLocator(step, ref);
+  const matches = relocate === undefined ? [ref] : await relocate();
+  const [match] = matches;
+  if (matches.length !== 1 || match === undefined) return false;
+  return (await step.devtools.callOn(step.window.page, await dropNode(step, match), 'checkVisible')).ok;
+}
+
+async function untilDropMatched<T>(step: Step, ref: NodeRef, use: (target: Step) => Promise<T>): Promise<T> {
+  const relocate = dropLocator(step, ref);
+  if (relocate === undefined) return use({ ...step, backendNodeId: await dropNode(step, ref) });
   let result: { readonly value: T } | undefined;
   let reason = 'the located element changed before the action ran';
   await pollCondition({
@@ -575,12 +591,12 @@ async function untilDropMatched<T>(step: Step, ref: NodeRef, use: (target: Step)
     signal: step.operation.signal,
     negated: false,
     evaluate: async () => {
-      const matches = await locate(expression);
+      const matches = await relocate();
       if (matches.length > 1) throw stale('the locator now matches more than one element');
       const match = matches[0];
       if (match === undefined) return false;
       try {
-        result = { value: await use({ ...step, backendNodeId: await devtools.backendNodeOf(window.page, windows.bind(match, screen).node) }) };
+        result = { value: await use({ ...step, backendNodeId: await dropNode(step, match) }) };
         return true;
       } catch (cause) {
         if (!isGone(cause) || tornDown(cause)) throw cause;
@@ -616,7 +632,11 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
   step.context.windows.bind(action.target, step.context.screen);
   if (step.context.touchscreen) return touchDragTo(step, action.target);
   const { devtools, window, budget, backendNodeId } = step;
-  const from = await actionablePoint(step, true);
+  let from = await actionablePoint(step, true);
+  if (await dropTargetShown(step, action.target)) {
+    await dropTarget(step, action.target);
+    from = await actionablePoint(step, true);
+  }
   const sourceBox = await devtools.callOn(window.page, backendNodeId, 'box');
   let before: DropTarget | undefined;
   const target = async (): Promise<ViewportPoint> => {
