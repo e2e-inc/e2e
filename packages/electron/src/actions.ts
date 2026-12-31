@@ -1,7 +1,7 @@
 import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
-import { withoutIndexes } from '@e2e-dev/dom';
+import { dragStartPoint, insideToward, withoutIndexes } from '@e2e-dev/dom';
 import { checkedInAxTree } from '@e2e-dev/dom/cdp';
 import {
   EngineError,
@@ -646,7 +646,7 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       unscrolled = box === null ? undefined : { x: box.x + box.width / 2 - from.x, y: box.y + box.height / 2 - from.y };
       htmlDrag = await devtools.callOn(window.page, backendNodeId, 'startsHtmlDrag', from.x, from.y).catch(() => true);
       if (scrolled && htmlDrag) {
-        const start = await dragStart(window, from, unscrolled);
+        const start = dragStartPoint(from, unscrolled, await window.page.evaluate(viewportSize));
         await budget.send(() => window.page.mouse.move(start.x, start.y, budget));
         started = true;
       }
@@ -673,34 +673,6 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       },
     },
   );
-}
-
-async function dragStart(window: AppWindow, from: ViewportPoint, toward: ViewportPoint | undefined): Promise<ViewportPoint> {
-  const viewport = await window.page.evaluate(viewportSize);
-  const stepToward = (origin: number, delta: number, limit: number): number => {
-    const away = origin >= 10 ? -1 : 1;
-    const dir = delta === 0 ? away : Math.sign(delta);
-    const candidate = origin + dir * 10;
-    return candidate >= 0 && candidate < limit ? candidate : origin - dir * 10;
-  };
-  if (toward === undefined) return whole({ x: stepToward(from.x, 1, viewport.width), y: from.y });
-  return Math.abs(toward.x) >= Math.abs(toward.y)
-    ? whole({ x: stepToward(from.x, toward.x, viewport.width), y: from.y })
-    : whole({ x: from.x, y: stepToward(from.y, toward.y, viewport.height) });
-}
-
-function insideToward(from: ViewportPoint, to: ViewportPoint, box: Box | null): ViewportPoint | undefined {
-  const length = Math.hypot(to.x - from.x, to.y - from.y);
-  if (box === null || length === 0) return undefined;
-  const unitX = (to.x - from.x) / length;
-  const unitY = (to.y - from.y) / length;
-  const room = (unit: number, at: number, low: number, high: number): number => {
-    if (unit > 0) return (high - 1 - at) / unit;
-    if (unit < 0) return (low + 1 - at) / unit;
-    return length;
-  };
-  const reach = Math.min(length / 2, room(unitX, from.x, box.x, box.x + box.width), room(unitY, from.y, box.y, box.y + box.height));
-  return reach < 1 ? undefined : whole({ x: from.x + unitX * reach, y: from.y + unitY * reach });
 }
 
 function sameBox(a: Box, b: Box): boolean {

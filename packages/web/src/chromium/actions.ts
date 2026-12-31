@@ -5,7 +5,7 @@ import { BROWSER_TITLES } from '../browser-connection.ts';
 import { scrollTimeout } from '../scroll-to.ts';
 import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
-import { CLOSED_SHADOW_ROOTS_KEY, nextFrame, reportChecked, RETRY_ALIGNS, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, dragStartPoint, insideToward, nextFrame, reportChecked, RETRY_ALIGNS, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
 import {
   CallBudget,
   EngineError,
@@ -945,22 +945,7 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       unscrolled = localCenter === undefined || offset === undefined ? undefined : { x: localCenter.x + offset.x - source.point.x, y: localCenter.y + offset.y - source.point.y };
       htmlDrag = await op(step, 'startsHtmlDrag', source.local.x, source.local.y).catch(() => true);
       if (scrolled && htmlDrag) {
-        const viewport = await page.viewportSize();
-        const stepToward = (origin: number, delta: number, limit: number): number => {
-          const away = origin >= 10 ? -1 : 1;
-          const dir = delta === 0 ? away : Math.sign(delta);
-          const candidate = origin + dir * 10;
-          return candidate >= 0 && candidate < limit ? candidate : origin - dir * 10;
-        };
-        let start: ViewportPoint;
-        if (unscrolled !== undefined) {
-          const { x: dx, y: dy } = unscrolled;
-          start = Math.abs(dx) >= Math.abs(dy)
-            ? whole({ x: stepToward(source.point.x, dx, viewport.width), y: source.point.y })
-            : whole({ x: source.point.x, y: stepToward(source.point.y, dy, viewport.height) });
-        } else {
-          start = whole({ x: stepToward(source.point.x, 1, viewport.width), y: source.point.y });
-        }
+        const start = dragStartPoint(source.point, unscrolled, await page.viewportSize());
         await budget.send(() => page.mouse.move(start.x, start.y, gesture(budget)));
       }
       return target();
@@ -1320,20 +1305,6 @@ async function pointerDrag(
       await budget.send(() => mouse.move(from.x + ((to.x - from.x) * index) / steps, from.y + ((to.y - from.y) * index) / steps, gesture(budget)));
     }
   });
-}
-
-function insideToward(from: ViewportPoint, to: ViewportPoint, box: Box | null): ViewportPoint | undefined {
-  const length = Math.hypot(to.x - from.x, to.y - from.y);
-  if (box === null || length === 0) return undefined;
-  const unitX = (to.x - from.x) / length;
-  const unitY = (to.y - from.y) / length;
-  const room = (unit: number, at: number, low: number, high: number): number => {
-    if (unit > 0) return (high - 1 - at) / unit;
-    if (unit < 0) return (low + 1 - at) / unit;
-    return length;
-  };
-  const reach = Math.min(length / 2, room(unitX, from.x, box.x, box.x + box.width), room(unitY, from.y, box.y, box.y + box.height));
-  return reach < 1 ? undefined : whole({ x: from.x + unitX * reach, y: from.y + unitY * reach });
 }
 
 async function swipeViewport(page: CdpPage, budget: CallBudget, action: ActionOf<'swipe'>): Promise<void> {
