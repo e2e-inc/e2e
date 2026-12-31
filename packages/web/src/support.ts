@@ -172,7 +172,8 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
     if (width > 0 && height > 0) box = { x, y, width, height };
   }
   if (touch === undefined) {
-    const snaps = getComputedStyle(container ?? document.scrollingElement ?? document.documentElement).scrollSnapType !== 'none';
+    const snapAxis = getComputedStyle(container ?? document.scrollingElement ?? document.documentElement).scrollSnapType.split(' ')[0];
+    const snaps = snapAxis === 'both' || (vertical ? snapAxis === 'y' || snapAxis === 'block' : snapAxis === 'x' || snapAxis === 'inline');
     return box === undefined ? { extent, snaps } : { extent, box, snaps };
   }
 
