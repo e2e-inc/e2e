@@ -228,6 +228,21 @@ describe.each([
       await own.close();
     }
   });
+
+  it.skipIf(!installed)('of a stroked SVG shape transformed around its own box, or inside a group that is, is where it is painted', async () => {
+    const own = await openDomPage({ browser });
+    try {
+      const ownBox = 'transform-box: fill-box; transform-origin: center';
+      await own.setContent(`<body style="margin:0"><svg width="1000" height="500" style="display:block"><rect id="scaled" x="400" y="200" width="100" height="60" stroke="black" stroke-width="8" style="${ownBox}; transform: scale(1.5)"/><g style="${ownBox}; transform: scale(2)"><rect id="grouped" x="700" y="300" width="50" height="40" stroke="black" stroke-width="8"/></g></svg><div style="zoom: 2"><svg width="500" height="200" style="display:block"><rect id="zoomed" x="40" y="20" width="100" height="60" stroke="black" stroke-width="8" style="${ownBox}; transform: rotate(30deg)"/></svg></div></body>`);
+      const boxes = await Promise.all(['#scaled', '#grouped', '#zoomed'].map(async (selector) => {
+        const { rect } = await own.readNode(selector);
+        return [rect!.x, rect!.y, rect!.width, rect!.height].map(Math.round);
+      }));
+      expect(boxes).toEqual([[369, 179, 162, 102], [667, 272, 116, 96], [52, 487, 255, 226]]);
+    } finally {
+      await own.close();
+    }
+  });
 });
 
 describe('the tree walk through a box with no size', () => {
