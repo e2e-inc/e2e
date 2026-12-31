@@ -228,6 +228,7 @@ describe('a judgment on a file app', () => {
     expect(resultByTitle(outcome, 'judges from the tree').status, JSON.stringify([outcome.report.run.errors, outcome.results.map((r) => r.attempts.at(-1)?.error)])).toBe('passed');
     expect(resultByTitle(outcome, 'judges from the tree with vision on').status).toBe('passed');
     expect(fakeCalls.map((call) => call.images.length)).toEqual([0, 0]);
+    for (const call of fakeCalls) expect(call.observation).toContain('heading "Home"');
   });
 
   it("refuses vision: 'only' before any model call", () => {
