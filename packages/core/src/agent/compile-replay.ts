@@ -22,10 +22,13 @@ export function spellWithParams(templates: readonly ParamTemplate[]): Spell {
   return (text) => {
     const whole = templates.find(({ value }) => value === text);
     if (whole !== undefined) return paramExpression(whole.pointer);
-    const part = templates.filter(({ value }) => value.length >= MIN_EMBEDDED_PARAM_CHARS && text.includes(value)).toSorted((one, other) => other.value.length - one.value.length)[0];
-    if (part === undefined) return quoteText(text);
-    const escaped = (piece: string): string => JSON.stringify(piece).slice(1, -1).replaceAll('\\"', '"').replace(/`|\$\{/gu, '\\$&');
-    return `\`${text.split(part.value).map(escaped).join(`\${${paramExpression(part.pointer)}}`)}\``;
+    const embedded = templates.filter(({ value }) => value.length >= MIN_EMBEDDED_PARAM_CHARS && text.includes(value)).toSorted((one, other) => other.value.length - one.value.length);
+    if (embedded.length === 0) return quoteText(text);
+    const spelled = (piece: string, [part, ...shorter]: readonly ParamTemplate[]): string =>
+      part === undefined
+        ? JSON.stringify(piece).slice(1, -1).replaceAll('\\"', '"').replace(/`|\$\{/gu, '\\$&')
+        : piece.split(part.value).map((rest) => spelled(rest, shorter)).join(`\${${paramExpression(part.pointer)}}`);
+    return `\`${spelled(text, embedded)}\``;
   };
 }
 
@@ -70,8 +73,8 @@ export function compileAction(action: RecordableAction, spell: Spell): Compiled 
     }
     case 'drag': {
       const { locator: destination } = action.destination;
-      if (destination !== undefined && 'reason' in destination) return on(destination, String);
-      return on(action.locator, (locator) => `${locator}.dragTo(${destination?.code ?? ''})`);
+      if (destination === undefined || 'reason' in destination) return on(destination, String);
+      return on(action.locator, (locator) => `${locator}.dragTo(${destination.code})`);
     }
     case 'scroll': {
       const options = `{ direction: ${spell(action.direction)} }`;

@@ -155,6 +155,7 @@ export class ActReplay {
     const detail = thrown === undefined ? 'the recorded code changed nothing' : failure;
     if (machine.state.effect === 'none' && !block.servicesUsed) {
       machine.send(['scriptError']);
+      this.keepScrolls(ran);
       return this.missed(total, detail, recordedBy);
     }
     const taken = this.takeOver(ran, total);
@@ -183,9 +184,16 @@ export class ActReplay {
     const { machine, recording, tools } = this.options;
     const failed = statements[ran];
     if (failed === undefined || settled.statements !== ran || block.servicesUsed || settled.actions >= recordedActions) return undefined;
-    if (!actsFrom(statements, ran, (tool) => tools[tool]?.annotations.mutates === true) || !machine.send(['takeOver'])) return undefined;
-    recording.resume(statements.slice(0, ran).map(({ code }) => code), settled.actions, settled.moved);
+    if (!actsFrom(statements, ran, (tool) => tools[tool]?.annotations.mutates !== false) || !machine.send(['takeOver'])) return undefined;
+    const codes = statements.map(({ code }) => code);
+    recording.resume(codes.slice(0, ran), codes.slice(ran), settled.actions, settled.moved);
     return { performed: block.performed.slice(0, settled.actions), failed: failed.code.trim() };
+  }
+
+  private keepScrolls({ statements, settled }: ReplayRun): void {
+    if (!settled.moved) return;
+    const codes = statements.map(({ code }) => code);
+    this.options.recording.resume(codes.slice(0, settled.statements), codes.slice(settled.statements), settled.actions, true);
   }
 
   private async ran(running: Promise<ReplayRun>): Promise<ReplayRun> {

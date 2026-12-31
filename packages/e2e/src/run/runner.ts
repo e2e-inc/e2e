@@ -213,7 +213,7 @@ export interface RunOptions {
   cacheDir?: string | undefined;
   /** Every `toHaveScreenshot` passes without comparing (`--ignore-snapshots`), over the config's `ignoreSnapshots`. */
   ignoreSnapshots?: boolean | undefined;
-  /** Turns `cache.strict` on (`--strict-cache`): `agent.act`, `agent.assert`, and `agent.extract` replay their recording or fail, and never call a model. */
+  /** Turns `cache.strict` on (`--strict-cache`): `agent.act` replays its recording or fails, and never calls a model. Judgments such as `agent.assert` and `agent.extract` still call it. */
   strictCache?: boolean | undefined;
   /** Rewrites the stored screenshots `toHaveScreenshot` finds different (`--update-snapshots`). */
   updateSnapshots?: boolean | undefined;

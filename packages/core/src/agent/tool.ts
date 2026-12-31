@@ -3,6 +3,7 @@ import type { StepExecutorContext } from './executor.ts';
 import type { AgentTool } from '../types.ts';
 import { errorMessage, TestError } from '../internal/errors.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
+import { realmSlot } from '../internal/realm-slot.ts';
 import { appLogReaders, type AgentAppLogReader, type AgentAppLogSnapshot } from './app-log.ts';
 import { HARNESS_TOOL_NAMES } from './action-names.ts';
 import { AgentError } from './error.ts';
@@ -123,6 +124,12 @@ export async function parseToolInput(name: string, defined: AgentTool, input: un
   if (!result.success) throw invalid(errorMessage(result.error));
   return result.value;
 }
+
+export interface SentToolInput {
+  readonly input: unknown;
+}
+
+export const sentToolInputs = realmSlot<SentToolInput>('e2e.tool-input.v1');
 
 export function executeProjectTool(
   defined: AgentTool,

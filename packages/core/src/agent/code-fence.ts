@@ -7,7 +7,8 @@ import { clampToViewport } from '../internal/geometry.ts';
 import { timestamp } from '../internal/ids.ts';
 import { refuseUrlCredentials } from '../internal/urls.ts';
 import { OperationQueue } from '../internal/operation-queue.ts';
-import type { Deadline } from '../internal/time.ts';
+import { Deadline, pollDelay, sleep } from '../internal/time.ts';
+import { isMarkedUnsent } from '../internal/unsent.ts';
 import { WatchedPromise } from '../internal/watched-promise.ts';
 import { AttemptBudget } from '../run/budget.ts';
 import type { StepRecorder } from '../run/steps.ts';
@@ -135,11 +136,13 @@ function isWithin({ x, y }: ViewportPoint, viewport: ViewportSize): boolean {
 }
 
 export function isUnsent(cause: unknown, unsentOnTimeout: boolean): boolean {
+  if (isMarkedUnsent(cause)) return true;
   const code = asEngineError(cause)?.code ?? (isE2EError(cause) ? cause.code : undefined);
   return code !== undefined && !mayHaveCommitted(cause) && (UNSENT_CODES.has(code) || (unsentOnTimeout && code === 'OPERATION_TIMEOUT'));
 }
 
 const SEARCHES_BY_SCROLLING = 'screen.scrollUntilVisible';
+const TAB_WAIT_SHARE = 0.8;
 
 export class CodeFence {
   readonly session: TargetSession;
@@ -265,6 +268,7 @@ export class CodeFence {
       try {
         const value = await body();
         if (options.verifies === true) this.checked();
+        if (api === SEARCHES_BY_SCROLLING) block.moves += 1;
         await this.report(call, block);
         return value;
       } catch (cause) {
@@ -330,7 +334,7 @@ export class CodeFence {
         block.moves += 1;
         return value;
       } catch (cause) {
-        if (mayHaveCommitted(cause)) this.scrolledBlindly(block, name);
+        if (mayHaveCommitted(cause) || (dispatch.action === 'scroll' && !isUnsent(cause, true))) this.scrolledBlindly(block, name);
         throw cause;
       }
     }, body);
@@ -415,11 +419,24 @@ export class CodeFence {
     return (await this.runtime.engine.session.observe(operation).catch(() => undefined))?.viewport;
   }
 
+  private async tabOpened(index: number, operation: EngineCall): Promise<void> {
+    if (!Number.isSafeInteger(index) || index < 0) return;
+    const { windows } = this.runtime.engine.session;
+    const startedMs = Date.now();
+    const deadline = Deadline.min(new Deadline(operation.timeoutMs * TAB_WAIT_SHARE, startedMs), this.host.deadline);
+    while (!deadline.expired()) {
+      const { screens } = await windows.list({ ...operation, timeoutMs: Math.max(1, deadline.remaining()) });
+      if (screens.length > index) return;
+      await sleep(Math.min(pollDelay(Date.now() - startedMs), deadline.remaining()), operation.signal);
+    }
+  }
+
   private fencedSession(session: TargetSession): TargetSession {
     const input = <T>(dispatch: Dispatch, body: () => Promise<T>, prepare?: () => Promise<void>): Promise<T> =>
       this.commit('screen', dispatch, body, { unsentOnTimeout: true, ...(prepare === undefined ? {} : { prepare }) });
     const typed = <T>(dispatch: Dispatch, body: () => Promise<T>): Promise<T> => input(dispatch, () => this.reported(dispatch.action, body));
-    const outward = <T>(dispatch: Dispatch, body: () => Promise<T>): Promise<T> => this.commit('screen', dispatch, () => this.reported(dispatch.action, body));
+    const outward = <T>(dispatch: Dispatch, body: () => Promise<T>, prepare?: () => Promise<void>): Promise<T> =>
+      this.commit('screen', dispatch, () => this.reported(dispatch.action, body), prepare === undefined ? {} : { prepare });
     const overrides: Partial<TargetSession> = {
       observe: (operation, options) => this.look(() => session.observe(operation, options)),
       locateNodes: (expression, operation) => this.look(async () => {
@@ -469,8 +486,8 @@ export class CodeFence {
         },
         back: (operation) => outward({ action: 'back' }, () => session.app.back(operation)),
         resize: (size, operation) => outward({ action: 'resize' }, () => session.app.resize(size, operation)),
-        switchTab: (index, operation) => outward({ action: 'switchTab' }, () => session.app.switchTab(index, operation)),
-        closeTab: (index, operation) => outward({ action: 'closeTab' }, () => session.app.closeTab(index, operation)),
+        switchTab: (index, operation) => outward({ action: 'switchTab' }, () => session.app.switchTab(index, operation), () => this.tabOpened(index, operation)),
+        closeTab: (index, operation) => outward({ action: 'closeTab' }, () => session.app.closeTab(index, operation), () => this.tabOpened(index, operation)),
         open: (operation, options) => outward({ action: 'script' }, () => session.app.open(operation, options)),
         close: (operation) => outward({ action: 'script' }, () => session.app.close(operation)),
         reset: (operation) => outward({ action: 'script' }, () => session.app.reset(operation)),

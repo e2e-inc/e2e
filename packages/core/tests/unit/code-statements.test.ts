@@ -54,6 +54,7 @@ describe('actsFrom', () => {
     ['typing', ["await screen.keyboard.type('Mug');"], true],
     ['a hover', ["await screen.getByText('Menu').hover();"], true],
     ['a scroll', ["await screen.getByText('Terms').scrollIntoView();"], true],
+    ['a search by scrolling', ["await screen.scrollUntilVisible(screen.getByText('Terms'));"], true],
     ['a call of a function above that acts', ["const press = (name) => screen.getByText(name).tap();", "await press('Pay');"], true],
     ['a call of a tool that changes something', ['await tools["refund"]({});'], true],
     ['a call of a tool that only reads', ['await tools.look({});'], false],

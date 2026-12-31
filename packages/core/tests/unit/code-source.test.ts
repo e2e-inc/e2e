@@ -29,6 +29,7 @@ describe('spellsAny', () => {
     ['code point escapes', String.raw`await field.fill("\u{4a}os\u00e9 \x26 Co");`, 'José & Co'],
     ['a short word that is the whole string', "await field.fill('Pay');", 'Pay'],
     ['a short word that is a whole pattern', 'screen.getByText(/^Pay$/);', 'Pay'],
+    ['another case', "screen.getByText('PROJ-868ED294');", 'proj-868ed294'],
     ['an id inside an address', "await screen.navigate('/orders/a7f3');", 'a7f3'],
   ])('finds a value written as %s', (_how, code, value) => {
     expect(spellsAny(code, [value])).toBe(true);

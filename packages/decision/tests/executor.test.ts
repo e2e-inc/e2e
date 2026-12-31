@@ -303,6 +303,19 @@ describe('terminal checks', () => {
     expect(requests[0]?.questions['verdict']?.instructions).toContain('1. tap button "Save"');
     for (const action of Object.values(fixture.actions)) expect(action).not.toHaveBeenCalled();
   });
+  it('stops acting once an action of the step may have gone through', async () => {
+    let verifyOnly = false;
+    const { model, requests } = scriptedDecision((id, keys) => ({ choice: { operation: 'tap', verdict: 'holds' }[id] ?? keys[0] ?? '' }));
+    const fixture = context({ tree: BUTTONS });
+    fixture.actions.tap.mockImplementation(async () => {
+      verifyOnly = true;
+      throw new Error('the browser stopped answering');
+    });
+    const verdict = await decisionExecutor({ model }).runStep(Object.defineProperty({ ...fixture.ctx }, 'verifyOnly', { get: () => verifyOnly }));
+    expect(verdict).toMatchObject({ status: 'passed' });
+    expect(fixture.actions.tap).toHaveBeenCalledTimes(1);
+    expect(requests.filter((request) => 'operation' in request.questions)).toHaveLength(1);
+  });
   it('counts a completion check under the gate as a rejection', async () => {
     const { model } = scriptedDecision((id, keys) => {
       if (id === 'operation') return { choice: 'done' };

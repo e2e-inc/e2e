@@ -4,7 +4,7 @@ import { asEngineError, classifyError, codedMessage, isE2EError, TestError } fro
 import { AsyncFunction, declares, inserted, SPARE_NAME, syntaxProblem } from './code-syntax.ts';
 
 const SCOPE_NAMES = ['screen', 'app', 'context', 'services', 'expect', 'params', 'secrets', 'tools'] as const;
-const FIXED_NAMES = [...SCOPE_NAMES, 'console'] as const;
+const FIXED_NAMES = [...SCOPE_NAMES, 'console', SPARE_NAME] as const;
 
 export type CodeScope = Readonly<Record<(typeof SCOPE_NAMES)[number], unknown>>;
 export type CodeFunction = (scope: CodeScope) => Promise<unknown>;
@@ -22,7 +22,7 @@ function consoleFor(log: Log): object {
 }
 
 function compiled(code: string): (...args: unknown[]) => Promise<unknown> {
-  return Reflect.construct(AsyncFunction, [...FIXED_NAMES, SPARE_NAME, `'use strict';\n${code}\n//# sourceURL=e2e-code`]) as (...args: unknown[]) => Promise<unknown>;
+  return Reflect.construct(AsyncFunction, [...FIXED_NAMES, `'use strict';\n${code}\n//# sourceURL=e2e-code`]) as (...args: unknown[]) => Promise<unknown>;
 }
 
 export function compileCode(code: string, log: Log, firstLine = 1): CodeFunction {
@@ -85,8 +85,8 @@ export function codeContainsSecret(code: string, redact: (text: string) => strin
 }
 
 export function spellsAny(code: string, values: readonly string[], mode: 'strict' | 'substring' = 'strict'): boolean {
-  const literals = tokensOf(code).filter(({ kind }) => kind !== 'word' && kind !== 'mark').map(({ value }) => value);
-  return values.some((value) => literals.some((literal) =>
+  const literals = tokensOf(code).filter(({ kind }) => kind !== 'word' && kind !== 'mark').map(({ value }) => value.toLowerCase());
+  return values.map((value) => value.toLowerCase()).some((value) => literals.some((literal) =>
     literal.trim() === value.trim() || (mode === 'substring' ? literal.includes(value) : embeds(literal, value)),
   ));
 }

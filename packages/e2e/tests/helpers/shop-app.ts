@@ -15,7 +15,8 @@ export interface ShopApp {
   readonly orders: ReadonlyMap<string, string>;
   readonly codes: string[];
   readonly charges: string[];
-  readonly state: { payLabel: string; payAnswer: 'confirmed' | 'lost' | 'already-paid'; discount: number };
+  readonly state: { payLabel: string; payAnswer: 'confirmed' | 'lost' | 'already-paid'; discount: number; rows: readonly string[] };
+  readonly deleted: string[];
   close(): Promise<void>;
 }
 
@@ -67,6 +68,22 @@ const REPORT = page('<h1>Report</h1><button id="start">Start</button><button id=
 $('start').addEventListener('click', () => { $('said').textContent = 'Running'; setTimeout(() => { $('said').textContent = 'Finished'; }, 200); });
 $('publish').addEventListener('click', () => { $('said').textContent = $('said').textContent === 'Finished' ? 'Published' : 'Nothing to publish'; });`);
 
+const budgetPage = (rows: readonly string[]): string => page(`<h1>Budget</h1><ul>${rows.map((row) => `<li>${row} <button data-row="${row}">Delete</button></li>`).join('')}</ul><p id="said" role="status"></p>`, `
+for (const button of document.querySelectorAll('button')) button.addEventListener('click', async () => {
+  await post('/api/delete', { row: button.dataset.row });
+  $('said').textContent = 'Deleted ' + button.dataset.row;
+});`);
+
+const ADDRESSES = page(`<h1>Addresses</h1><button id="save">Save this address ${'and agree to the delivery terms '.repeat(10)}</button><ul id="saved"></ul>`, `
+$('save').addEventListener('click', () => {
+  const row = document.createElement('li');
+  row.innerHTML = '<span style="display:flex"><strong>Cabin</strong> &middot; 7 Pine Way, Bend</span><button>Remove</button>';
+  $('saved').append(row);
+});`);
+
+const widget = (name: string): string => `srcdoc="<button onclick=&quot;parent.document.getElementById('said').textContent='Went to ${name}'&quot;>Go to ${name}</button>"`;
+const WIDGETS = page(`<h1>Widgets</h1><iframe name="card-frame-81723" title="Card form" ${widget('card')}></iframe><iframe id="chat" ${widget('chat')}></iframe><iframe ${widget('ads')}></iframe><p id="said" role="status"></p>`);
+
 function cartPage(discount: number): string {
   const items = ['Blue mug', 'Notebook', 'Desk lamp'].map((name) => ({ name, cents: randomInt(500, 9_000) }));
   const shipping = randomInt(300, 900);
@@ -90,7 +107,8 @@ export async function startShopApp(): Promise<ShopApp> {
     orders: new Map<string, string>(),
     codes: [] as string[],
     charges: [] as string[],
-    state: { payLabel: 'Pay now', payAnswer: 'confirmed', discount: 0 } as ShopApp['state'],
+    state: { payLabel: 'Pay now', payAnswer: 'confirmed', discount: 0, rows: [] } as ShopApp['state'],
+    deleted: [] as string[],
   };
   const api: Record<string, (body: Record<string, string>) => unknown> = {
     '/api/signups': (body) => app.signups.push(body as unknown as Signup),
@@ -103,6 +121,7 @@ export async function startShopApp(): Promise<ShopApp> {
     '/api/pay-invoice': ({ invoice = '' }) => app.paidInvoices.push(invoice),
     '/api/send-code': () => app.codes.push(digits(6)),
     '/api/check-code': ({ code }) => ({ ok: code === app.codes.at(-1) }),
+    '/api/delete': ({ row = '' }) => app.deleted.push(row),
     '/api/pay': ({ button = '' }) => {
       app.charges.push(button);
       return { message: { confirmed: 'Payment received', lost: 'Something went wrong', 'already-paid': 'Receipt emailed' }[app.state.payAnswer] };
@@ -113,7 +132,7 @@ export async function startShopApp(): Promise<ShopApp> {
     if (order !== undefined) return page(`<h1>Order placed</h1><p data-testid="invoice">Invoice ${app.orders.get(order) ?? 'missing'}</p><a href="/invoices">Invoices</a>`);
     return new Map([
       ['/signup', SIGNUP], ['/orders/new', NEW_ORDER], ['/invoices', INVOICES], ['/phone', PHONE], ['/report', REPORT],
-      ['/cart', cartPage(app.state.discount)], ['/checkout', checkoutPage(app.state.payLabel)], ['/', page('<h1>Shop</h1>')],
+      ['/cart', cartPage(app.state.discount)], ['/checkout', checkoutPage(app.state.payLabel)], ['/budget', budgetPage(app.state.rows)], ['/addresses', ADDRESSES], ['/widgets', WIDGETS], ['/', page('<h1>Shop</h1>')],
     ]).get(path);
   };
   const send = (response: ServerResponse, status: number, type: string, body: string): void => {

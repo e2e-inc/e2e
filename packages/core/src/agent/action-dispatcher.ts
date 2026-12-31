@@ -6,7 +6,7 @@ import { refuseUrlCredentials } from '../internal/urls.ts';
 import { requireKey } from '../internal/keys.ts';
 import { SCROLL_INTO_VIEW_LIMIT_MS, scrollIntoViewGaveUp, SWIPE } from '../internal/swipe.ts';
 import { sleep } from '../internal/time.ts';
-import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
+import { clampToViewport, isInViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import type { ClickOptions, JsonValue, ScrollDirection, Secret } from '../types.ts';
 import { isTapActionName, PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName, type NodeActionName, type PointActionName, type PointPathActionName } from './action-names.ts';
 import type { ActionHooks } from './action-hooks.ts';
@@ -28,6 +28,7 @@ import { HELD_STILL_MS, SETTLE_AFTER } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import type { StepRecording } from './step-recording.ts';
 import type { ParamTemplate } from './step-params.ts';
+import type { SentToolInput } from './tool.ts';
 import { authorizeUploadPaths } from './upload-paths.ts';
 
 const ASSERTION_ACTIONS = new Set<string>(Object.values(READ_ONLY_GRAMMAR).flat());
@@ -82,10 +83,12 @@ export interface ProjectToolCall {
   readonly name: string;
   readonly mutates: boolean;
   readonly input?: unknown;
+  readonly sent?: SentToolInput | undefined;
 }
 
 export class ActionDispatcher {
   readonly actions: ExecutorActions;
+  private uncertain = false;
 
   constructor(
     private readonly runtime: AgentContext,
@@ -285,6 +288,7 @@ export class ActionDispatcher {
       if (this.accounting.closed) throw new AgentError('CANCELLED', 'the step has ended');
       if (call.mutates) await this.admit('tool');
       const recording = this.options.recording?.();
+      const given = await recording?.takeInput(call);
       const instrumented = () => instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
       let value: T;
       try {
@@ -293,7 +297,7 @@ export class ActionDispatcher {
         recording?.toolFailed(cause);
         throw cause;
       }
-      recording?.ranTool(call, value);
+      recording?.ranTool(call, given, value);
       if (call.mutates) {
         this.feed.armChange(SETTLE_AFTER.tool.changeWaitMs);
         await this.hooks.after(() => this.feed.settleNow(SETTLE_AFTER.tool.look), (fields) => ({ ...fields, action: name, summary: `ran ${call.name}` }));
@@ -311,8 +315,22 @@ export class ActionDispatcher {
   private async send(run: (session: TargetSession) => Promise<void>, unsentOnTimeout = true): Promise<void> {
     const { session } = this;
     const recording = this.options.recording?.();
-    if (recording === undefined) return run(session);
+    if (recording === undefined) return this.watched(() => run(session), unsentOnTimeout);
     return recording.dispatch('screen', 'input', () => run(session), (cause) => isUnsent(cause, unsentOnTimeout));
+  }
+
+  private async watched(run: () => Promise<void>, unsentOnTimeout: boolean): Promise<void> {
+    try {
+      await run();
+    } catch (cause) {
+      if (!isUnsent(cause, unsentOnTimeout)) this.doubt();
+      throw cause;
+    }
+  }
+
+  private doubt(): void {
+    this.uncertain = true;
+    this.options.recording?.().unconfirmed();
   }
 
   private get verbs() {
@@ -497,7 +515,7 @@ export class ActionDispatcher {
                 observation = await this.feed.look('raw');
                 continue;
               }
-              if (!scrollIntoViewGaveUp(cause)) throw cause;
+              if (mayHaveCommitted(cause) || !scrollIntoViewGaveUp(cause)) throw cause;
               intoViewGaveUp = true;
               observation = await this.feed.look('raw');
               this.accounting.checkpoint();
@@ -550,12 +568,14 @@ export class ActionDispatcher {
     const resolved = list === undefined ? undefined : this.scrollTargetOrLost(list);
     const swipe = { kind: 'swipe', direction, ...SCROLL_STEP } as const;
     if (resolved === undefined) {
-      await this.session.swipe(swipe, this.accounting.actionOperation());
+      const { session } = this;
+      await this.watched(() => session.swipe(swipe, this.accounting.actionOperation()), true);
       return { paged: {}, within: undefined };
     }
     const { node, observation } = resolved;
     const placed = await this.placementOf(resolved);
-    await this.session.perform(node.ref, swipe, this.accounting.actionOperation());
+    const { session } = this;
+    await this.watched(() => session.perform(node.ref, swipe, this.accounting.actionOperation()), true);
     return { paged: { node, ...placed, ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }) }, within: list };
   }
 
@@ -598,7 +618,7 @@ export class ActionDispatcher {
   }
 
   private assertMutable(name: string): void {
-    if (this.options.locked?.() === true) {
+    if (this.uncertain || this.options.locked?.() === true) {
       throw new AgentError('POLICY_DENIED', `${name} was refused: this step's actions may already have gone through, so it can only look now`);
     }
   }
@@ -615,6 +635,7 @@ export class ActionDispatcher {
     this.accounting.reserveAction();
     await this.hooks.before();
     this.assertAllowed(name);
+    this.options.recording?.().starts();
   }
 
   private async runActionNow(name: GrammarActionName, body: () => Promise<RecordableAction>): Promise<void> {
@@ -629,7 +650,7 @@ export class ActionDispatcher {
         (committed) => ({ detail: describeAction(committed, redact) }),
       );
     } catch (cause) {
-      if (mayHaveCommitted(cause)) this.options.recording?.().unconfirmed();
+      if (mayHaveCommitted(cause)) this.doubt();
       this.accounting.checkpoint(cause);
       throw cause;
     }
@@ -689,9 +710,3 @@ export class ActionDispatcher {
   }
 
 }
-
-function isInViewport(rect: SemanticNode['rect'], viewport: { readonly width: number; readonly height: number }): boolean {
-  if (rect === undefined) return true;
-  return rect.x < viewport.width && rect.y < viewport.height && rect.x + rect.width > 0 && rect.y + rect.height > 0;
-}
-

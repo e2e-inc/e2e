@@ -85,7 +85,7 @@ describe('replayKeyHash', () => {
   });
 
   it('hashes a fixed key to the same value across releases', () => {
-    expect(hashOf(parts)).toBe('c438993eb36196a698ddc8f2db58563a597dda1b04ca5e44aa9a3feb6743f657');
+    expect(hashOf(parts)).toBe('6d3a5bb4c4b7557a44b92065e9b6053310deb2462be87ac231023129ad047964');
   });
 
   it('keys the agent context by digest, never by its text', () => {

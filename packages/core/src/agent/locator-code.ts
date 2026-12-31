@@ -1,15 +1,22 @@
+import { OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT } from '../engine/contract.ts';
 import type { LocatorExpression, SemanticNode } from '../engine/surface.ts';
 import { resolveExpression, type ResolveExpressionOptions } from '../engine/resolve.ts';
 import { collapseText } from '../internal/text.ts';
 import { filterExpression, roleQuery, testIdQuery, textQuery } from '../locator/expression.ts';
 import type { Role } from '../types.ts';
-import type { SeenScreen } from './find-again.ts';
+import { isPositionalLabel, type SeenScreen } from './find-again.ts';
 import type { RedactedNode } from './observation.ts';
 
 const MAX_READ_MATCHES = 50;
-const MAX_TRIES = 10;
+const MAX_TRIES = 30;
 const MAX_CONTAINERS = 3;
+const MAX_WHOLE_TEXT_CHARS = 240;
 const BOX_SLACK = 1;
+const MINTED = /\d{4,}|:r[0-9a-z]+:|[0-9a-f]{8}-[0-9a-f]{4}/iu;
+
+export function isMinted(id: string): boolean {
+  return MINTED.test(id);
+}
 
 const ROLES: ReadonlySet<string> = new Set(
   Object.keys({
@@ -30,6 +37,7 @@ export interface LineQuery {
   readonly label?: string | undefined;
   readonly placeholder?: string | undefined;
   readonly testId?: string | undefined;
+  readonly partial?: true;
 }
 
 export type Spell = (text: string) => string;
@@ -39,11 +47,11 @@ export interface LocatorCode {
   readonly code: string;
 }
 
-export type FoundLocator = (LocatorCode & { readonly comment?: string; readonly positional?: true }) | { readonly reason: string };
+export type FoundLocator = (LocatorCode & { readonly comment?: string }) | { readonly reason: string };
 
-export function queryCode(query: LineQuery, options: { readonly exact?: boolean; readonly spell?: Spell } = {}): LocatorCode {
-  const { exact = true, spell = JSON.stringify } = options;
+export function queryCode(query: LineQuery, spell: Spell = JSON.stringify): LocatorCode {
   const { role, name, text, label, placeholder, testId } = query;
+  const exact = query.partial !== true;
   const loose = exact ? '' : ', { exact: false }';
   if (role !== undefined) {
     return {
@@ -96,17 +104,20 @@ export function isNamedByContent(query: LineQuery): boolean {
   return query.name !== undefined && query.role !== undefined && NAMED_BY_CONTENT.has(query.role);
 }
 
-function namesByContent(expression: LocatorExpression): boolean {
-  if (expression.kind === 'filter') return namesByContent(expression.source);
+function readsOnlyLive(expression: LocatorExpression, dom: boolean): boolean {
+  if (expression.kind === 'filter') return dom || readsOnlyLive(expression.source, dom);
   if (expression.kind !== 'query') return false;
   const { query, scope } = expression;
-  return (query.kind === 'role' && query.name !== undefined && query.value.kind === 'string' && NAMED_BY_CONTENT.has(query.value.value)) || (scope !== undefined && namesByContent(scope));
+  const pattern = query.kind === 'role' ? query.name : query.value;
+  if (pattern?.kind === 'string' && !pattern.exact) return true;
+  const byContent = query.kind === 'text' || (query.kind === 'role' && query.name !== undefined && query.value.kind === 'string' && NAMED_BY_CONTENT.has(query.value.value));
+  return (dom && byContent) || (scope !== undefined && readsOnlyLive(scope, dom));
 }
 
 export function seenProber(dom: boolean): Prober {
   const options: ResolveExpressionOptions = dom ? { textQuery: 'text', labels: () => undefined } : {};
   return (expression, { node, root }) => {
-    if (dom && namesByContent(expression)) return Promise.resolve({ count: 0, index: -1, certain: false, matches: [] });
+    if (readsOnlyLive(expression, dom)) return Promise.resolve({ count: 0, index: -1, certain: false, matches: [] });
     const matches = resolveExpression(expression, [root], options);
     const index = matches.findIndex(({ ref }) => ref.id === node.ref.id);
     return Promise.resolve({ count: matches.length, index, certain: true, matches });
@@ -136,6 +147,15 @@ export function liveProber(resolveLive: ResolveLive, redact: (text: string) => s
   };
 }
 
+export function wholeTextReader(resolveLive: ResolveLive, redact: (text: string) => string): (target: SeenTarget, text: string) => Promise<string | undefined> {
+  return async ({ node }, text) => {
+    const nodes = await resolveTarget(resolveLive, queryCode({ text, partial: true }).expression, node);
+    const [match, twin] = nodes.filter((each) => centeredIn(each, node));
+    const whole = twin === undefined && match?.text !== undefined ? cleanText(redact(match.text)) : undefined;
+    return whole === undefined || whole === text || whole.length > MAX_WHOLE_TEXT_CHARS ? undefined : whole;
+  };
+}
+
 async function resolveTarget(resolveLive: ResolveLive, source: LocatorExpression, { ref, framePath }: RedactedNode): Promise<readonly SemanticNode[]> {
   if (framePath === undefined || framePath.length === 0) return resolveLive(source);
   const nodes = await resolveLive({ kind: 'custom', type: 'observedTarget', value: [ref.id, ...framePath], source });
@@ -149,12 +169,17 @@ export interface LocatorSearch {
   readonly spell?: Spell | undefined;
   readonly avoid?: ((text: string) => boolean) | undefined;
   readonly textOnly?: boolean | undefined;
+  readonly tries?: number | undefined;
+  readonly positional?: boolean | undefined;
+  readonly wholeText?: ((target: SeenTarget, text: string) => Promise<string | undefined>) | undefined;
 }
 
 export async function findFrameLocator(target: SeenTarget, search: LocatorSearch, resolveLive: ResolveLive): Promise<FoundLocator> {
   const { framePath = [] } = target.node;
   if (framePath.some((selector) => selector.includes('<secret:') || search.redact(selector) !== selector)) return { reason: 'a frame selector contains a secret' };
   if (framePath.some((selector) => selector === '' || selector.includes(' >>> '))) return { reason: 'the frame path cannot be replayed in the light DOM' };
+  if (search.positional !== true && framePath.some((selector) => selector.includes(':nth-child('))) return { reason: 'only its position tells its frame apart; give the iframe a title, a name, or an id' };
+  if (search.positional !== true && framePath.some(isMinted)) return { reason: 'only a generated name tells its frame apart' };
   const found = await findLocator(target, search);
   if ('reason' in found) return found;
   if ((await resolveTarget(resolveLive, found.expression, target.node)).length !== 1) return { reason: 'the frame path or locator changed while checking the target' };
@@ -166,15 +191,14 @@ export async function findFrameLocator(target: SeenTarget, search: LocatorSearch
 
 export async function findLocator(target: SeenTarget, search: LocatorSearch): Promise<FoundLocator> {
   const { node } = target;
-  const { redact, spell, avoid = () => false } = search;
-  const query = (each: LineQuery): LocatorCode => queryCode(each, spell === undefined ? {} : { spell });
+  const { redact, spell = JSON.stringify, avoid = () => false, tries: most = MAX_TRIES, positional = false } = search;
   let avoided = false;
   const usable = (...texts: readonly (string | undefined)[]): boolean => {
     const refused = texts.some((text) => text !== undefined && avoid(text));
     avoided ||= refused;
     return !refused;
   };
-  let tries = MAX_TRIES;
+  let tries = most;
   const attempt = async (expression: LocatorExpression, within: RedactedNode = target.root): Promise<Probe | undefined> => {
     if (tries <= 0) return undefined;
     tries -= 1;
@@ -184,11 +208,16 @@ export async function findLocator(target: SeenTarget, search: LocatorSearch): Pr
   let match: SemanticNode | undefined;
   let matchCertain = false;
   const queries = (search.queries ?? nodeQueries(node)).filter((each) => usable(each.name, each.text, each.label, each.placeholder, each.testId));
-  for (const each of queries) {
-    const located = query(each);
+  const pending = [...queries];
+  for (let each = pending.shift(); each !== undefined; each = pending.shift()) {
+    const located = queryCode(each, spell);
     const probe = await attempt(located.expression);
     if (probe === undefined) break;
-    if (probe.count === 1 && probe.index === 0) return located;
+    if (isAlone(probe)) return located;
+    if (probe.count === 0 && each.text !== undefined && each.partial !== true) {
+      const whole = await search.wholeText?.(target, each.text);
+      if (whole !== undefined && usable(whole)) pending.unshift({ text: whole });
+    }
     if (probe.index < 0) continue;
     if (match === undefined || (probe.certain && !matchCertain)) {
       match = probe.matches[probe.index];
@@ -198,7 +227,7 @@ export async function findLocator(target: SeenTarget, search: LocatorSearch): Pr
   }
   let byRole: { readonly located: LocatorCode; readonly probe: Probe } | undefined;
   if (match === undefined && isRole(node.role)) {
-    const located = query({ role: node.role });
+    const located = queryCode({ role: node.role }, spell);
     const probe = await attempt(located.expression);
     if (probe !== undefined && probe.index >= 0) {
       match = probe.matches[probe.index];
@@ -207,13 +236,13 @@ export async function findLocator(target: SeenTarget, search: LocatorSearch): Pr
     }
   }
   const testId = !matchCertain || match?.testId === undefined ? undefined : cleanText(redact(match.testId));
-  if (testId !== undefined && usable(testId)) {
-    const located = query({ testId });
+  if (testId !== undefined && (positional || !isMinted(testId)) && usable(testId)) {
+    const located = queryCode({ testId }, spell);
     const probe = await attempt(located.expression);
     if (probe !== undefined && probe.count === 1 && probe.matches[0]?.testId === match?.testId) return located;
   }
   if (queries.length === 0 && byRole !== undefined) {
-    if (byRole.probe.count === 1 && byRole.probe.index === 0 && !avoided) {
+    if (isAlone(byRole.probe) && !avoided) {
       const where = depthOf(node) === 0 ? 'on the screen' : 'in this frame';
       return { ...byRole.located, comment: `the only ${node.role ?? 'node'} ${where}, found by its role alone; a name or test id holds up better` };
     }
@@ -221,7 +250,7 @@ export async function findLocator(target: SeenTarget, search: LocatorSearch): Pr
   }
   if (twins === undefined) {
     if (avoided) return { reason: NAMED_BY_FRESH_VALUE };
-    if (tries <= 0) return { reason: `no locator found it alone within ${String(MAX_TRIES)} tries; try locate` };
+    if (tries <= 0) return { reason: `no locator found it alone within ${String(most)} tries; try locate` };
     return {
       reason:
         queries.length === 0 && testId === undefined
@@ -232,25 +261,68 @@ export async function findLocator(target: SeenTarget, search: LocatorSearch): Pr
   const visible = visibleOnly(twins.located);
   if (visible !== undefined) {
     const probe = await attempt(visible.expression);
-    if (probe !== undefined && probe.count === 1 && probe.index === 0) return visible;
+    if (probe !== undefined && isAlone(probe)) return visible;
   }
-  for (const scope of containerScopes(target, query, spell ?? JSON.stringify, search.textOnly === true)) {
-    if (!usable(...scope.texts)) continue;
-    const expression = scopedUnder(twins.located.expression, scope.located.expression);
-    if (expression === undefined) break;
-    const probe = await attempt(expression, scope.within);
-    if (probe === undefined) break;
-    if (probe.count === 1 && probe.index === 0) return { expression, code: `${scope.located.code}${twins.located.code.replace(/^screen/, '')}` };
-  }
+  const { located: control } = twins;
+  const inRow = await findInRow(target, control, { attempt, usable, spell, textOnly: search.textOnly === true });
+  if (inRow !== undefined) return inRow;
   if (avoided) return { reason: NAMED_BY_FRESH_VALUE };
   const { count, index, certain } = twins.probe;
-  if (!certain) return { reason: `it shares ${twins.located.code} with ${String(count - 1)} other nodes, and nothing on the screen tells it apart for certain` };
+  if (!certain) return { reason: `it shares ${control.code} with ${String(count - 1)} other nodes, and nothing on the screen tells it apart for certain` };
+  if (!positional) return { reason: `${String(count)} nodes match ${control.code}, and only its position tells it apart` };
   return {
-    expression: { kind: 'index', source: twins.located.expression, index },
-    code: `${twins.located.code}${index === 0 ? '.first()' : `.nth(${String(index)})`}`,
+    expression: { kind: 'index', source: control.expression, index },
+    code: `${control.code}${index === 0 ? '.first()' : `.nth(${String(index)})`}`,
     comment: `${String(index + 1)} of ${String(count)} matches, by position; a unique name or test id holds up better`,
-    positional: true,
   };
+}
+
+interface RowSearch {
+  readonly attempt: (expression: LocatorExpression, within: RedactedNode) => Promise<Probe | undefined>;
+  readonly usable: (text: string) => boolean;
+  readonly spell: Spell;
+  readonly textOnly: boolean;
+}
+
+async function findInRow(target: SeenTarget, control: LocatorCode, { attempt, usable, spell, textOnly }: RowSearch): Promise<LocatorCode | undefined> {
+  const { node } = target;
+  const inRow = async (row: LocatorCode, within: RedactedNode): Promise<{ readonly found?: LocatorCode; readonly matches: number }> => {
+    const expression = scopedUnder(control.expression, row.expression);
+    const probe = expression === undefined ? undefined : await attempt(expression, within);
+    if (expression === undefined || probe === undefined) return { matches: 0 };
+    return isAlone(probe) ? { found: { expression, code: `${row.code}${control.code.replace(/^screen/, '')}` }, matches: 1 } : { matches: probe.count };
+  };
+  let containers = 0;
+  for (const within of target.ancestors) {
+    const { role } = within;
+    if (!isRole(role)) continue;
+    if (containers >= MAX_CONTAINERS || twinsOf(within, node, false).length > 1) break;
+    containers += 1;
+    const name = readsWhole(within.name, OBSERVED_NAME_LIMIT);
+    if (name !== undefined && usable(name)) {
+      const { found } = await inRow(queryCode({ role, name }, spell), within);
+      if (found !== undefined) return found;
+    }
+    const row = queryCode({ role }, spell);
+    let titled: LocatorCode | undefined;
+    for (const label of labelsIn(within, node.ref.id, textOnly)) {
+      if (!usable(label)) continue;
+      const scope = holding(titled ?? row, label, spell);
+      const { found, matches } = await inRow(scope, within);
+      if (found !== undefined) return found;
+      if (matches > 0) titled ??= scope;
+    }
+    for (const whole of new Set([readsWhole(within.text, OBSERVED_TEXT_LIMIT), name])) {
+      if (whole === undefined || !usable(whole)) continue;
+      const { found } = await inRow(queryCode({ text: whole }, spell), within);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+function isAlone({ count, index }: Probe): boolean {
+  return count === 1 && index === 0;
 }
 
 const NAMED_BY_FRESH_VALUE = 'only a value made fresh for this run tells the node apart';
@@ -262,57 +334,41 @@ export function isRole(role: string | undefined): role is Role {
 export function nodeQueries(node: Pick<SemanticNode, 'role' | 'name' | 'text' | 'attributes'>): readonly LineQuery[] {
   const queries: LineQuery[] = [];
   const name = cleanText(node.name);
-  if (name !== undefined && isRole(node.role)) queries.push({ role: node.role, name });
-  if (name !== undefined) queries.push({ label: name });
+  const cutName = (node.name?.length ?? 0) >= OBSERVED_NAME_LIMIT;
+  const cut = (partial: boolean): Pick<LineQuery, 'partial'> => (partial ? { partial: true } : {});
+  if (name !== undefined && isRole(node.role)) queries.push({ role: node.role, name, ...cut(cutName) });
+  if (name !== undefined) queries.push({ label: name, ...cut(cutName) });
   const placeholder = cleanText(node.attributes?.['placeholder']);
   if (placeholder !== undefined) queries.push({ placeholder });
-  for (const text of new Set([cleanText(node.text), name])) {
-    if (text !== undefined) queries.push({ text });
-  }
+  const text = cleanText(node.text);
+  if (text !== undefined) queries.push({ text, ...cut((node.text?.length ?? 0) >= OBSERVED_TEXT_LIMIT) });
+  if (name !== undefined && name !== text) queries.push({ text: name, ...cut(cutName) });
   return queries;
 }
 
-interface ContainerScope {
-  readonly located: LocatorCode;
-  readonly within: RedactedNode;
-  readonly texts: readonly string[];
+function readsWhole(text: string | undefined, limit: number): string | undefined {
+  return (text?.length ?? 0) >= limit ? undefined : cleanText(text);
 }
 
-function containerScopes(target: SeenTarget, query: (query: LineQuery) => LocatorCode, spell: Spell, textOnly: boolean): readonly ContainerScope[] {
-  const scopes: ContainerScope[] = [];
-  let containers = 0;
-  for (const within of target.ancestors) {
-    const { role } = within;
-    if (!isRole(role)) continue;
-    if (containers >= MAX_CONTAINERS) break;
-    containers += 1;
-    const name = cleanText(within.name);
-    if (name !== undefined) scopes.push({ located: query({ role, name }), within, texts: [name] });
-    const text = firstText(within, target.node.ref.id, textOnly) ?? cleanText(within.text);
-    if (text !== undefined && text !== name) {
-      const base = query({ role });
-      scopes.push({
-        located: { expression: filterExpression(base.expression, { hasText: text }), code: `${base.code}.filter({ hasText: ${spell(text)} })` },
-        within,
-        texts: [text],
-      });
-    }
-  }
-  return scopes;
+function holding(row: LocatorCode, text: string, spell: Spell): LocatorCode {
+  const label = queryCode({ text }, spell);
+  return { expression: filterExpression(row.expression, { has: label.expression }), code: `${row.code}.filter({ has: ${label.code} })` };
 }
 
-function firstText(node: RedactedNode, skip: string, textOnly: boolean): string | undefined {
-  for (const child of node.children ?? []) {
-    if (child.ref.id === skip) continue;
-    if ((child.children?.length ?? 0) === 0) {
-      const own = cleanText(child.text) ?? (textOnly ? undefined : cleanText(child.name));
-      if (own !== undefined) return own;
-      continue;
-    }
-    const deeper = firstText(child, skip, textOnly);
-    if (deeper !== undefined) return deeper;
-  }
-  return undefined;
+function labelsIn(row: RedactedNode, skip: string, textOnly: boolean): readonly string[] {
+  const titles: string[] = [];
+  const texts: string[] = [];
+  const controls: string[] = [];
+  const byRole = new Map<string | undefined, string[]>([['button', controls], ['heading', titles]]);
+  const visit = (node: RedactedNode, inside: string[]): void => {
+    if (node.ref.id === skip || node.states?.hidden === true) return;
+    const into = byRole.get(node.role) ?? inside;
+    const own = cleanText(node.text) ?? (textOnly ? undefined : cleanText(node.name));
+    if (own !== undefined && own.length < OBSERVED_NAME_LIMIT && !isPositionalLabel(own)) into.push(own);
+    for (const child of node.children ?? []) visit(child, into);
+  };
+  for (const child of row.children ?? []) visit(child, texts);
+  return [...new Set([...titles, ...texts, ...controls])];
 }
 
 function visibleOnly({ expression, code }: LocatorCode): LocatorCode | undefined {

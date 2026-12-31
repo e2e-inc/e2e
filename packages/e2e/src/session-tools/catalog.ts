@@ -199,7 +199,7 @@ export function locateQuery(args: LocateArgs): LocateQuery {
   const notFound = `Check the accessible name in the observation (observe)${exact ? ', or loosen the match with exact: false' : ''}.`;
   if (role === undefined && name !== undefined) throw new ConfigurationError('INVALID_ARGUMENT', 'name only narrows a role query');
   const contentNamed = role !== undefined && name !== undefined && CONTENT_NAMED_ROLES.has(role);
-  return { ...queryCode(args, { exact }), notFound: contentNamed ? contentNameNotFound(role, name, exact) : notFound };
+  return { ...queryCode({ role, name, text, label, placeholder, testId, ...(exact ? {} : { partial: true }) }), notFound: contentNamed ? contentNameNotFound(role, name, exact) : notFound };
 }
 
 const CONTENT_NAMED_ROLES: ReadonlySet<string> = new Set(['status', 'alert', 'listitem']);

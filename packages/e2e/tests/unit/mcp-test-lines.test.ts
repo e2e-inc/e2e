@@ -375,11 +375,11 @@ describe('SessionTestLines', () => {
         'getByRole("button", name: "Reserve")': [reserveA, reserveB],
         'getByText("Reserve")': [reserveA, reserveB],
         'getByRole("button", name: "Reserve", visible: true)': [reserveA, reserveB],
-        'getByRole("listitem").filter({ hasText: "Offer B" }) >> getByRole("button", name: "Reserve")': [reserveB],
+        'getByRole("listitem").filter({ has: getByText("Offer B") }) >> getByRole("button", name: "Reserve")': [reserveB],
       },
     });
     expect(noteOf(await session.run('tap', { target: 'n22' }))).toBe(
-      'Test line: await screen.getByRole("listitem").filter({ hasText: "Offer B" }).getByRole("button", "Reserve").tap();',
+      'Test line: await screen.getByRole("listitem").filter({ has: screen.getByText("Offer B") }).getByRole("button", "Reserve").tap();',
     );
   });
 
@@ -435,7 +435,7 @@ describe('SessionTestLines', () => {
     const region: Fake = { id: 'n80', role: 'region', name: 'Work', y: 90, children: [group] };
     const session = await harness({ screen: [region], matches: { 'getByRole("button", name: "Open")': cards } });
     expect(noteOf(await session.run('tap', { target: 'n71' }))).toMatch(/^Test line: await screen\.getByRole\("button", "Open"\)\.nth\(1\)\.tap\(\); \/\/ 2 of 3 matches/);
-    expect(session.resolves()).toBe(10);
+    expect(session.resolves()).toBe(6);
   });
 
   it('omits multi-file uploads in nested frames before probing', async () => {

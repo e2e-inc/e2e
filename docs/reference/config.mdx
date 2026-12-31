@@ -2528,11 +2528,14 @@ A step that passes isn't saved when:
 
 - the agent named no check of the outcome, or a check failed on the final
   screen,
+- every check already held before the step's first action, so none of them shows
+  that the step worked,
 - it typed or passed on a value that was made during the run, such as an order
   number on the screen, a code a tool returned, or text from a screenshot. Read
   that value in the test and pass it with [`unique()`](/reference/agent#unique),
-- no locator finds a control again, for example because only a generated name
-  or a secret tells it apart,
+- no locator finds a control again, for example because only its position, a
+  generated name, or a secret tells it apart. Give the control, its row, or its
+  iframe a name or a test id,
 - it hovered or dragged at bare points, or uploaded a `sample:` file,
 - it called a [project tool](/tools#cached-runs) that can't run again,
 - it took no action,

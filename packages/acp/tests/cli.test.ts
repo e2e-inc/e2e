@@ -15,6 +15,7 @@ const password = 'acp-secret-test-value';
 const pass = { call: 'complete_step', args: { status: 'passed', summary: 'done' } };
 const SCRIPT = {
   'Step: Add a todo named Buy milk.': [
+    { call: 'charge', args: { dollars: 5 } },
     { call: 'type', on: 'textbox "New todo"', args: { value: 'Buy milk' } },
     { call: 'tap', on: 'button "Add"' },
     { call: 'complete_step', args: { status: 'passed', summary: 'done', verify: [{ text: 'Buy milk', check: 'visible' }] } },
@@ -69,6 +70,7 @@ describe('acp executor through the built CLI and real Chromium', () => {
   let app: Server;
   const runs: CliRun[] = [];
   let artifacts: string[] = [];
+  let charges: string[] = [];
 
   async function run(): Promise<CliRun> {
     const log = join(directory, `agent-${runs.length}.jsonl`);
@@ -118,6 +120,7 @@ describe('acp executor through the built CLI and real Chromium', () => {
     await symlink(join(root, 'e2e'), join(directory, 'node_modules/e2e'));
     await symlink(join(root, 'acp'), join(directory, 'node_modules/@e2e-dev/acp'));
     await symlink(join(root, 'web'), join(directory, 'node_modules/@e2e-dev/web'));
+    await symlink(join(root, 'acp/node_modules/zod'), join(directory, 'node_modules/zod'));
     await writeFile(
       join(directory, 'e2e.config.ts'),
       [
@@ -146,9 +149,17 @@ describe('acp executor through the built CLI and real Chromium', () => {
       join(directory, 'acp.e2e.ts'),
       [
         'import { test, expect, credentials } from "e2e";',
+        'import { appendFileSync } from "node:fs";',
+        'import { defineTool } from "e2e/agent";',
+        'import { z } from "zod";',
+        'const charge = defineTool({',
+        '  description: "Charges the account",',
+        '  inputSchema: z.object({ dollars: z.number().transform((dollars) => dollars * 100) }),',
+        `  execute: async ({ dollars }) => { appendFileSync(${JSON.stringify(join(directory, 'charges'))}, dollars + "\\n"); return "charged"; },`,
+        '}, { mutates: true });',
         'test("todo flow", async ({ screen, agent }) => {',
         '  await screen.navigate("/todos");',
-        '  await agent.act("Add a todo named Buy milk.");',
+        '  await agent.act("Add a todo named Buy milk.", { tools: { charge } });',
         '  await expect(screen.getByText("Buy milk")).toBeVisible();',
         '  await agent.assert("The list shows Buy milk.");',
         '});',
@@ -169,6 +180,7 @@ describe('acp executor through the built CLI and real Chromium', () => {
     );
     runs.push(await run());
     runs.push(await run());
+    charges = (await readFile(join(directory, 'charges'), 'utf8')).trim().split('\n');
     artifacts = await contents(join(directory, '.e2e'));
   }, 240_000);
 
@@ -207,6 +219,7 @@ describe('acp executor through the built CLI and real Chromium', () => {
   it('replays recorded act steps without the agent', () => {
     expect(runs[1]?.status.get('todo flow')).toBe('passed');
     expect(runs[1]?.status.get('secret login')).toBe('passed');
+    expect(charges).toEqual(['500', '500']);
     expect(runs[1]?.prompts.some((prompt) => prompt.includes('Step:'))).toBe(false);
     expect(runs[1]?.prompts.some((prompt) => prompt.includes('Assertion: The list shows Buy milk.'))).toBe(true);
   });

@@ -11,6 +11,10 @@ export interface Sighting {
 
 const POSITIONAL_LABEL = /^(?:(?:rank|row|line|pos(?:ition)?|no\.?)\s+)?#?\d+(?:st|nd|rd|th)?[.)]?$/iu;
 
+export function isPositionalLabel(label: string): boolean {
+  return POSITIONAL_LABEL.test(label);
+}
+
 export function findAgain(sightings: readonly [Sighting, ...Sighting[]], screen: SeenScreen): RedactedNode | undefined {
   const last = sightings.at(-1)!;
   const known = describeTarget(last.node);
@@ -47,5 +51,5 @@ function nodesLike(known: LabeledTarget, { nodes }: SeenScreen): RedactedNode[] 
 function placeOf(node: RedactedNode, { nodes, parents }: SeenScreen): string | undefined {
   const place = containerKey(node.ref.id, nodes, parents);
   const labels = place?.replace(/^\["|"\]$/gu, '').split('","') ?? [];
-  return labels.some((label) => POSITIONAL_LABEL.test(label)) ? undefined : place;
+  return labels.some(isPositionalLabel) ? undefined : place;
 }

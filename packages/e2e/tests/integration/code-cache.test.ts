@@ -7,7 +7,7 @@ import { parseReplay, serializeReplay, type ReplayRecording } from '@e2e-dev/cor
 import { EngineError } from '@e2e-dev/core/engine';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import type { StepCacheInfo } from '@e2e-dev/core/lib/run/steps';
-import { builtInAgent, defineTool } from '../../src/agent/public.ts';
+import { builtInAgent, createProjectTools, defineTool } from '../../src/agent/public.ts';
 import { defineService, expect as e2eExpect, test, type E2EConfig, type ReplayCheck } from '../../src/index.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { editReplay, onlyReplay, replayFiles, rewriteReplay } from '../helpers/replay-files.ts';
@@ -31,7 +31,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   traces = new ReplayTraces();
-  Object.assign(app.state, { payLabel: 'Pay now', payAnswer: 'confirmed', discount: 0 });
+  Object.assign(app.state, { payLabel: 'Pay now', payAnswer: 'confirmed', discount: 0, rows: [] });
 });
 
 afterEach(({ task }) => {
@@ -192,10 +192,10 @@ await expect(screen.getByRole('heading', \`Welcome, \${params.company}\`)).toBeV
     const seeded: unknown[] = [];
     const seed = defineTool(tool({
       description: 'Seed an order',
-      inputSchema: z.object({ order: z.string(), lines: z.array(z.object({ sku: z.string(), count: z.number() })) }),
+      inputSchema: z.object({ order: z.string(), dollars: z.number().transform((dollars) => dollars * 100), lines: z.array(z.object({ sku: z.string(), count: z.number() })) }),
       execute: async (input) => {
-        seeded.push(input);
-        return { seeded: input.lines.length };
+        seeded.push(structuredClone(input));
+        return { seeded: input.lines.splice(0).length };
       },
       toModelOutput: ({ output }) => ({ type: 'text', value: `${String(output.seeded)} lines` }),
     }), { mutates: true });
@@ -205,16 +205,44 @@ await expect(screen.getByRole('heading', \`Welcome, \${params.company}\`)).toBeV
 
     await recordThenReplay({
       'seed {order}, then review it': ({ prompt, results }) => [
-        [use('seed-order', { order: /"order":"([^"]+)"/u.exec(prompt)![1], lines: [{ sku: "Ada's mug", count: 2 }] })],
+        [use('seed-order', { order: /"order":"([^"]+)"/u.exec(prompt)![1], dollars: 5, lines: [{ sku: "Ada's mug", count: 2 }] })],
         [tap(/button "Review order"/u)],
       ][results.length] ?? [conclude('passed', 'reviewed', [{ role: 'button', name: 'Pay now', check: 'visible' }])],
     }, { tools: { 'seed-order': seed } });
 
-    expect(bodyOf()).toBe(`await tools['seed-order']({ order: params.order, lines: [{ sku: "Ada's mug", count: 2 }] });
+    expect(bodyOf()).toBe(`await tools['seed-order']({ order: params.order, dollars: 5, lines: [{ sku: "Ada's mug", count: 2 }] });
 await screen.getByRole('button', 'Review order').tap();
 await expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
-    expect(seeded).toMatchObject([{ lines: [{ sku: "Ada's mug" }] }, { lines: [{ sku: "Ada's mug" }] }]);
+    expect(seeded).toMatchObject([{ dollars: 500, lines: [{ sku: "Ada's mug" }] }, { dollars: 500, lines: [{ sku: "Ada's mug" }] }]);
     expect(new Set(seeded.map((input) => (input as { order: string }).order)).size).toBe(2);
+  });
+
+  it('records nothing for a tool whose schema changed the input before the runner saw it', async () => {
+    const paid: number[] = [];
+    const pay = defineTool(tool({
+      description: 'Pay', inputSchema: z.object({ dollars: z.number().transform((dollars) => dollars * 100) }), execute: async ({ dollars }) => void paid.push(dollars),
+    }), { mutates: true });
+    const executor: StepExecutor = {
+      name: 'own-loop', tools: true,
+      runStep: async (context) => {
+        await context.observe({ tree: true });
+        await createProjectTools(context, context.step.tools ?? {})['pay']!.execute!({ dollars: 500 } as never, { toolCallId: 'pay', messages: [], context: undefined as never });
+        const observation = await context.observe({ tree: true });
+        const id = /#?(\S+) button "Review order"/u.exec(observation.text)?.[1] ?? 'missing';
+        await context.actions.tap({ id: id.replace('#', '') });
+        const verify = context.recordChecks?.([{ role: 'button', name: 'Pay now', check: 'visible' }]);
+        return { status: 'passed', summary: 'paid', ...(typeof verify === 'object' ? { verify } : {}) };
+      },
+    };
+    Reflect.set(globalThis, 'payTool', pay);
+    onTestFinished(() => void Reflect.deleteProperty(globalThis, 'payTool'));
+    project = createProject(suite("\n  await screen.navigate('/checkout');\n  await agent.act('pay and review', { tools: { pay: globalThis.payTool } });"));
+
+    const { outcome } = await run({}, { executor });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(paid).toEqual([500]);
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining('the schema of pay changed its input') });
   });
 
   it.each([
@@ -251,6 +279,7 @@ await expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
     { does: 'only scrolls', step: 'scroll to contact 11', opensRow: false, title: 'Contacts', opens: [], actions: 1 },
   ])('$does in a native-style list, past the rows on screen', async ({ step, opensRow, title: shown, opens, actions }) => {
     let page = 0;
+    let startsAt = 0;
     const opened: string[] = [];
     const rows = (): ScriptedNode[] => Array.from({ length: 3 }, (_unused, at) => {
       const text = `Contact ${String(page * 3 + at + 1)}`;
@@ -266,7 +295,7 @@ await expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
       platform: 'ios',
       actions: ['tap', 'swipe'],
       scene: () => {
-        page = 0;
+        page = startsAt;
         list.children = rows();
         title.text = 'Contacts';
         return [title, list];
@@ -292,6 +321,84 @@ await expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
     expect(bodyOf()).toContain("await screen.scrollUntilVisible(screen.getByRole('button', 'Contact 11'));");
     expect(onlyReplay(project).header['actions']).toBe(actions);
     expect(traces.last.state).toMatchObject({ phase: 'passed', replayHit: true, effect: 'confirmed' });
+
+    startsAt = 3;
+    const alreadyShown = await run({}, { strict: true, target: { name: 'phone', engine } });
+    expect(failureOf(alreadyShown.outcome)).toBeUndefined();
+  });
+
+  const deleting = (row: string, verify: readonly ReplayCheck[] = says(`Deleted ${row}`)): StepScript => ({ prompt, results }) => {
+    if (results.length > 0) return [conclude('passed', 'deleted', verify)];
+    const lines = prompt.split('\n');
+    const button = lines.slice(lines.findIndex((line) => line.includes(`"${row} Delete"`))).find((line) => line.includes('button "Delete"'));
+    return [use('tap', { target: /#(\S+)/u.exec(button ?? '')?.[1] })];
+  };
+
+  it.each([
+    { row: 'Rent', rows: ['Rent deposit', 'Rent'], later: ['Rent deposit'] },
+    { row: 'Bravo', rows: ['Alpha', 'Bravo'], later: ['Alpha'] },
+  ])('presses the button of the row $row, and never the one of another row once it is gone', async ({ row, rows, later }) => {
+    app.state.rows = rows;
+    app.deleted.length = 0;
+    project = createProject(suite("\n  await screen.navigate('/budget');\n  await agent.act('delete the row');"));
+
+    await recordThenReplay({ 'delete the row': deleting(row) });
+    app.state.rows = later;
+    const gone = await run({}, { strict: true });
+
+    expect(app.deleted).toEqual([row, row]);
+    expect(codeOf(gone.outcome)).toBe('REPLAY_STALE');
+  });
+
+  it('records nothing when only its position tells the control apart', async () => {
+    app.state.rows = ['Rent', 'Rent'];
+    project = createProject(suite("\n  await screen.navigate('/budget');\n  await agent.act('delete the row');"));
+
+    const { outcome } = await run({ 'delete the row': deleting('Rent') });
+
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining('only its position tells it apart') });
+  });
+
+  it('finds a control by a name longer than the tree shows, and a text that shares its element with another', async () => {
+    project = createProject(suite("\n  await screen.navigate('/addresses');\n  await agent.act('save the address');"));
+
+    await recordThenReplay({ 'save the address': { turns: [[tap(/button "Save this address/u)]], verify: [{ text: '\u00b7 7 Pine Way, Bend', check: 'visible' }] } });
+
+    expect(bodyOf()).not.toMatch(/\.nth\(|\.first\(/u);
+  });
+
+  it.each([
+    { frame: 'its title', name: 'card', locates: 'css:light=[title="Card form"]' },
+    { frame: 'its id', name: 'chat', locates: 'css:light=[id="chat"]' },
+  ])('records a tap in an iframe told apart by $frame', async ({ name, locates }) => {
+    project = createProject(suite(`\n  await screen.navigate('/widgets');\n  await agent.act('open the widget');`));
+
+    await recordThenReplay({ 'open the widget': { turns: [[press(`Go to ${name}`)]], verify: says(`Went to ${name}`) } });
+
+    expect(bodyOf()).toContain(`screen.frameLocator('${locates}').getByRole('button', 'Go to ${name}').tap();`);
+  });
+
+  it('records nothing for a tap in an iframe only its position tells apart', async () => {
+    project = createProject(suite("\n  await screen.navigate('/widgets');\n  await agent.act('open the widget');"));
+
+    const { outcome } = await run({ 'open the widget': { turns: [[press('Go to ads')]], verify: says('Went to ads') } });
+
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining('only its position tells its frame apart') });
+  });
+
+  it('records nothing for an option the screen made up during the run', async () => {
+    const { engine } = createFakeEngine({
+      platform: 'ios', actions: ['selectOption'],
+      scene: () => {
+        const said: ScriptedNode = { id: 'said', role: 'status', text: 'Your slot is SL-48213', rect: { x: 0, y: 60, width: 100, height: 20 } };
+        return [{ id: 'slot', role: 'combobox', name: 'Slot', rect: { x: 0, y: 0, width: 100, height: 40 }, options: [{ label: 'Slot SL-48213', value: '1' }], on: () => { said.text = 'Booked'; } }, said];
+      },
+    });
+    project = createProject(suite("\n  await app.open();\n  await agent.act('book my slot');"));
+
+    const { outcome } = await run({ 'book my slot': { turns: [[{ tool: 'select', on: /combobox "Slot"/u, input: { value: 'Slot SL-48213' } }]], verify: says('Booked') } }, { target: { name: 'phone', engine } });
+
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining('which was made during this run') });
   });
 
   it('finds the locators of a plain screen in the tree the agent saw, with no lookup in the app', async () => {
@@ -387,6 +494,47 @@ describe('a replay that goes wrong never repeats an action', () => {
     const strict = await run({}, { strict: true });
     expect(failureOf(strict.outcome)).toBeUndefined();
     expect(strict.calls).toEqual([]);
+  });
+
+  it('hands the rest of the step to the agent when a tool it recorded was renamed', async () => {
+    const refund = refunding();
+    const verify: ReplayCheck[] = [{ role: 'button', name: 'Pay now', check: 'visible' }];
+    project = createProject(WHOLE_CHECKOUT);
+    await record({ [PAY]: { turns: [[press('Review order')], [use('refund')]], verify } }, { tools: { refund: refund.tool } });
+
+    const { outcome } = await run({ [PAY]: { turns: [[use('reimburse')]], verify } }, { tools: { reimburse: refund.tool } });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(refund.state.calls).toBe(2);
+    expect(bodyOf()).toBe(`await screen.getByRole('button', 'Review order').tap();\nawait tools.reimburse();\nawait expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
+  });
+
+  it('keeps the scroll of a recording it repairs', async () => {
+    let send = 'Send';
+    const { engine } = createFakeEngine({
+      platform: 'ios',
+      actions: ['tap', 'swipe'],
+      scene: () => {
+        const box = (y: number) => ({ x: 0, y, width: 100, height: 40 });
+        const said: ScriptedNode = { id: 'said', role: 'status', text: 'Nothing sent', rect: box(200) };
+        return [
+          { id: 'terms', role: 'heading', text: 'Terms', rect: box(0) },
+          { id: 'end', role: 'heading', text: 'Signature', rect: box(40), appearsAfterSwipes: 1 },
+          { id: 'send', role: 'button', name: send, rect: box(80), appearsAfterSwipes: 1, on: () => { said.text = 'Sent'; } },
+          said,
+        ];
+      },
+    });
+    const target = { name: 'phone', engine };
+    project = createProject(suite("\n  await app.open();\n  await agent.act('sign the terms');"));
+    await record({ 'sign the terms': { turns: [[use('scroll_to', { text: 'Signature' })], [press('Send')]], verify: says('Sent') } }, { target });
+    send = 'Submit';
+
+    const { outcome } = await run({ 'sign the terms': { turns: [[press('Submit')]], verify: says('Sent') } }, { target });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(bodyOf()).toBe(`await screen.scrollUntilVisible(screen.getByText('Signature'));\nawait screen.getByRole('button', 'Submit').tap();\nawait expect(screen.getByRole('status')).toHaveText('Sent');`);
+    expect(failureOf((await run({}, { target, strict: true })).outcome)).toBeUndefined();
   });
 
   it('drops the recording when the agent that took over left nothing to save', async () => {
@@ -560,7 +708,7 @@ await screen.getByRole('button', 'Save').tap();`;
   ])('calls a project tool that threw only once when the recorded code $handles', async ({ code }) => {
     const refund = refunding();
     project = createProject(REVIEWED);
-    await record({ [PAY]: { turns: [[use('refund')]], verify: [{ role: 'button', name: 'Pay now', check: 'visible' }] } }, { tools: { refund: refund.tool } });
+    await record({ [PAY]: { turns: [[use('refund')], [press('Pay now')]], verify: says('Payment received') } }, { tools: { refund: refund.tool } });
     withBody(`${code}\nawait expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
     refund.state.breaks = true;
 
@@ -710,6 +858,15 @@ describe('what a run may do to the recordings', () => {
     expect(replayFiles(project)).toEqual([]);
   });
 
+  it('records nothing when every check already held before the step acted', async () => {
+    project = createProject(REVIEWED);
+
+    const { outcome } = await run({ [PAY]: { turns: [[press('Pay now')]], verify: [{ role: 'heading', name: 'Checkout', check: 'visible' }, { text: 'Card declined', check: 'hidden' }] } });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining('its checks already held before the step acted') });
+  });
+
   it('records nothing when the check the agent named fails on the screen the step ended on', async () => {
     const said: ScriptedNode = { id: 'said', role: 'status', text: 'Unpaid', rect: { x: 0, y: 60, width: 100, height: 20 } };
     const { engine } = createFakeEngine({
@@ -803,7 +960,7 @@ describe('what the code of a recording can reach', () => {
     onTestFinished(() => void Reflect.deleteProperty(globalThis, 'reached'));
 
     await record({
-      'fill the password': { turns: [[{ tool: 'type_secret', on: /textbox "Password"/u, input: { name: 'member.password' } }]], verify: [{ role: 'heading', check: 'exact', expected: 'Create your workspace' }] },
+      'fill the password': { turns: [[{ tool: 'type_secret', on: /textbox "Password"/u, input: { name: 'member.password' } }, { tool: 'check', on: /checkbox "I accept the terms"/u }]], verify: [{ role: 'checkbox', name: 'I accept the terms', check: 'checked' }] },
     });
     withBody(`const handle = secrets['member.password'];
 const field = screen.getByLabel('Password');
@@ -855,6 +1012,12 @@ await expect(screen.getByRole('heading')).toBeVisible();`);
 describe('every way recorded code acts goes through one fence', () => {
   const button = (id: string, name: string, on?: () => void): ScriptedNode => ({ id, role: 'button', name, rect: { x: 0, y: 0, width: 100, height: 40 }, ...(on === undefined ? {} : { on }) });
 
+  const status = (text: string): ScriptedNode => ({ id: 'said', role: 'status', text, rect: { x: 0, y: 200, width: 100, height: 20 } });
+  const payable = (): ScriptedNode[] => {
+    const said = status('Unpaid');
+    return [button('pay', 'Pay now', () => { said.text = 'Payment received'; }), said];
+  };
+
   it('counts a step of the engine as an action unless it only reads', async () => {
     const said: ScriptedNode = { id: 'said', role: 'status', text: 'Open', rect: { x: 0, y: 60, width: 100, height: 20 } };
     const { engine } = createFakeEngine({
@@ -882,10 +1045,14 @@ describe('every way recorded code acts goes through one fence', () => {
     const fake = createFakeEngine({
       platform: 'ios',
       screens: {},
-      scene: () => ['Accept', 'Open receipt'].map((name) => button(name.replace(' ', '-'), name, () => {
-        opened.push(name);
-        if (name === 'Open receipt') fake.screens!.add('Receipt');
-      })),
+      scene: () => {
+        const said = status('Closed');
+        return [...['Accept', 'Open receipt'].map((name) => button(name.replace(' ', '-'), name, () => {
+          opened.push(name);
+          said.text = `Pressed ${name}`;
+          if (name === 'Open receipt') fake.screens!.add('Receipt');
+        })), said];
+      },
     });
     const target = { name: 'phone', engine: fake.engine };
     project = createProject(suite(`
@@ -893,7 +1060,7 @@ describe('every way recorded code acts goes through one fence', () => {
   const heard = [];
   await agent.act('open the receipt', { onBeforeAction: () => { heard.push('before'); }, onAction: ({ summary }) => { heard.push(summary); } });
   expect(heard).toEqual(['Accept', 'Open receipt'].flatMap((name) => ['before', expect.stringContaining(name)]));`));
-    await record({ 'open the receipt': { turns: [[press('Accept')], [press('Open receipt')]], verify: [{ role: 'button', name: 'Accept', check: 'visible' }] } }, { target });
+    await record({ 'open the receipt': { turns: [[press('Accept')], [press('Open receipt')]], verify: says('Pressed Open receipt') } }, { target });
     withBody(`await context.waitForScreen(async () => {
   await screen.getByRole('button', 'Accept').tap();
   await screen.getByRole('button', 'Open receipt').tap();
@@ -907,10 +1074,10 @@ expect((await context.screens()).length).toBeGreaterThan(1);`);
   });
 
   it.each([
-    { member: 'switchTab', turns: [[use('switch_tab', { tab: 2 })], [use('switch_tab', { tab: 1 })]], actions: ['switchTab', 'switchTab'] },
-    { member: 'closeTab', turns: [[use('close_tab', { tab: 2 })]], actions: ['closeTab'] },
+    { member: 'switchTab', turns: [[use('switch_tab', { tab: 2 })], [use('switch_tab', { tab: 1 })]], actions: ['switchTab', 'switchTab', 'tap'] },
+    { member: 'closeTab', turns: [[use('close_tab', { tab: 2 })]], actions: ['closeTab', 'tap'] },
   ])('reports $member as an action to the hooks and the recording', async ({ turns, actions }) => {
-    const fake = createFakeEngine({ platform: 'ios', scene: () => [button('pay', 'Pay now')], screens: {} });
+    const fake = createFakeEngine({ platform: 'ios', scene: payable, screens: {} });
     fake.screens!.add('Receipt');
     project = createProject(suite(`
   await app.open();
@@ -918,27 +1085,101 @@ expect((await context.screens()).length).toBeGreaterThan(1);`);
   await agent.act('${PAY}', { onBeforeAction: () => { reported.push('before'); }, onAction: ({ action }) => { reported.push(action); } });
   expect(reported).toEqual(${JSON.stringify(actions.flatMap((action) => ['before', action]))});`));
 
-    await record({ [PAY]: { turns, verify: [{ role: 'button', name: 'Pay now', check: 'visible' }] } }, { target: { name: 'phone', engine: fake.engine } });
+    await record({ [PAY]: { turns: [...turns, [press('Pay now')]], verify: says('Payment received') } }, { target: { name: 'phone', engine: fake.engine } });
 
     expect(onlyReplay(project).header['actions']).toBe(actions.length);
   });
 
-  it('only looks after a swipe of scroll_to that may have gone through', async () => {
-    const swipes: string[] = [];
+  it('sends the agent back to work after a tab it named is not open', async () => {
+    const fake = createFakeEngine({ platform: 'ios', scene: payable, screens: {} });
+    project = createProject(suite(`\n  await app.open();\n  await agent.act('${PAY}');`));
+
+    await record({ [PAY]: ({ results }) => [[use('switch_tab', { tab: 2 }), use('close_tab', { tab: 1 })], [], [press('Pay now')]][results.length] ?? [conclude('passed', 'paid', says('Payment received'))] }, { target: { name: 'phone', engine: fake.engine } });
+
+    expect(bodyOf()).toBe(`await screen.getByRole('button', 'Pay now').tap();\n${PAID}`);
+  });
+
+  it('waits for the tab a press opened before it switches to it', async () => {
+    const fake = createFakeEngine({ platform: 'ios', scene: payable, screens: {} });
+    fake.screens!.add('Receipt');
+    const target = { name: 'phone', engine: fake.engine };
+    project = createProject(suite(`\n  await app.open();\n  await agent.act('${PAY}');`));
+    await record({ [PAY]: { turns: [[press('Pay now')], [use('switch_tab', { tab: 2 })], [press('Pay now')]], verify: says('Payment received') } }, { target });
+    let looks = 0;
+    fake.screens!.relist((open) => ((looks += 1) > 3 ? open : open.slice(0, 1)));
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(bodyOf()).toContain('await screen.switchTab(2);');
+  });
+
+  it('does not repeat a swipe of an exploring assertion that may have gone through', async () => {
+    let swipes = 0;
+    const { engine } = createFakeEngine({
+      platform: 'ios',
+      actions: ['swipe'],
+      scene: payable,
+      perform: () => {
+        swipes += 1;
+        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'the device stopped answering', { retryable: false });
+      },
+    });
+    project = createProject(suite("\n  await app.open();\n  await agent.assert('the order is unpaid', { explore: true });"));
+    const scroll = use('scroll', { direction: 'down' });
+
+    const { calls } = await run({ 'the order is unpaid': ({ results }) => (results.length < 2 ? [scroll] : [conclude('passed', 'it says unpaid')]) }, { target: { name: 'phone', engine } });
+
+    expect(calls.at(-1)?.results).toHaveLength(2);
+    expect(swipes).toBe(1);
+  });
+
+  it('only looks after a replayed search whose swipe may have gone through', async () => {
+    let breaks = false;
+    let swipes = 0;
     const { engine } = createFakeEngine({
       platform: 'ios',
       actions: ['tap', 'swipe'],
+      scene: () => [status('Contacts'), { ...button('row', 'Contact 11'), appearsAfterSwipes: 1 }],
+      perform: () => {
+        swipes += 1;
+        if (breaks) throw new EngineError('ENGINE_FAILURE', 'the device stopped answering', { retryable: false });
+      },
+    });
+    const target = { name: 'phone', engine };
+    project = createProject(suite("\n  await app.open();\n  await agent.act('find contact 11');"));
+    await record({ 'find contact 11': { turns: [[use('scroll_to', { text: 'Contact 11' })]], verify: [{ role: 'button', name: 'Contact 11', check: 'visible' }] } }, { target });
+    breaks = true;
+    swipes = 0;
+
+    const { calls, outcome } = await run({ 'find contact 11': () => [conclude('passed', 'found')] }, { target });
+
+    expect(swipes).toBe(1);
+    expect(calls.at(-1)?.tools).not.toContain('tap');
+    expect(outcome.exitCode).toBe(1);
+    expect(traces.last.state).toMatchObject({ phase: 'failed', effect: 'unknown', fenced: true });
+  });
+
+  it.each([
+    { when: 'a swipe of scroll_to may have gone through', code: 'ACTION_MAY_HAVE_COMMITTED', actions: ['tap', 'swipe'], text: 'Contact 11', sent: 'swipe' },
+    { when: 'a swipe of scroll_to failed in the engine', code: 'ENGINE_FAILURE', actions: ['tap', 'swipe'], text: 'Contact 11', sent: 'swipe' },
+    { when: 'a drag into view ran out of time and may have gone through', code: 'ACTION_MAY_HAVE_COMMITTED', actions: ['tap', 'swipe', 'scrollIntoView'], text: 'Contact 1', sent: 'scrollIntoView' },
+  ] as const)('only looks after $when', async ({ code, actions, text, sent }) => {
+    const swipes: string[] = [];
+    const { engine } = createFakeEngine({
+      platform: 'ios',
+      actions,
       scene: () => [{ id: 'list', role: 'list', name: 'Contacts', rect: { x: 0, y: 0, width: 100, height: 100 }, children: [button('row', 'Contact 1')] }],
       perform: (_ref, { kind }) => {
         swipes.push(kind);
-        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'the device stopped answering', { retryable: false });
+        throw new EngineError(code, 'the device stopped answering', { retryable: false, cause: new EngineError('OPERATION_TIMEOUT', 'the drags took too long', { retryable: false }) });
       },
     });
     project = createProject(suite("\n  await app.open();\n  await agent.act('find contact 11');"));
 
-    const { calls, outcome } = await run({ 'find contact 11': ({ results }) => [results.length === 0 ? use('scroll_to', { text: 'Contact 11' }) : conclude('passed', 'found')] }, { target: { name: 'phone', engine } });
+    const { calls, outcome } = await run({ 'find contact 11': ({ results }) => [results.length === 0 ? use('scroll_to', { text }) : conclude('passed', 'found')] }, { target: { name: 'phone', engine } });
 
-    expect(swipes).toEqual(['swipe']);
+    expect(swipes).toEqual([sent]);
     expect(calls.at(-1)?.tools).not.toContain('tap');
     expect(outcome.exitCode).toBe(1);
     expect(traces.last.state).toMatchObject({ phase: 'failed', effect: 'unknown', fenced: true });
@@ -981,7 +1222,13 @@ expect((await context.screens()).length).toBeGreaterThan(1);`);
 
   it('runs calls sent together one after another, each with its hooks', async () => {
     const pressed: string[] = [];
-    const { engine } = createFakeEngine({ platform: 'ios', scene: () => ['One', 'Two', 'Three'].map((name) => button(name, name, () => void pressed.push(name))) });
+    const { engine } = createFakeEngine({ platform: 'ios', scene: () => {
+      const said = status('Nothing pressed');
+      return [...['One', 'Two', 'Three'].map((name) => button(name, name, () => {
+        pressed.push(name);
+        said.text = 'Pressed';
+      })), said];
+    } });
     project = createProject(suite(`
   await app.open();
   const heard = [];
@@ -992,7 +1239,7 @@ expect((await context.screens()).length).toBeGreaterThan(1);`);
   expect(heard).toEqual(Array(3).fill(['before', 'ready', 'after', 'done']).flat());`));
 
     const target = { name: 'phone', engine };
-    await record({ 'press all': { turns: [[press('One'), press('Two'), press('Three')]], verify: [{ role: 'button', name: 'One', check: 'visible' }] } }, { target });
+    await record({ 'press all': { turns: [[press('One'), press('Two'), press('Three')]], verify: says('Pressed') } }, { target });
     expect(pressed).toEqual(['One', 'Two', 'Three']);
     withBody(`await Promise.all(['One', 'Two', 'Three'].map((name) => screen.getByRole('button', name).tap()));
 await expect(screen.getByRole('button', 'One')).toBeVisible();`);

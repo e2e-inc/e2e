@@ -82,3 +82,8 @@ export function viewportShare(box: Box, viewport: ViewportSize): number {
   if (width <= 0 || height <= 0) return 0;
   return clamp((width * height) / (viewport.width * viewport.height), 0, 1);
 }
+
+export function isInViewport(rect: Box | undefined, viewport: { readonly width: number; readonly height: number }): boolean {
+  if (rect === undefined) return true;
+  return rect.x < viewport.width && rect.y < viewport.height && rect.x + rect.width > 0 && rect.y + rect.height > 0;
+}

@@ -391,7 +391,7 @@ export class SessionTestLines {
     const listed = this.listed(id);
     if (listed === undefined) return { reason: `#${id.replace(/^#/, '')} is not on the newest screen` };
     const { resolve, redact } = this.options;
-    const search = { probe: liveProber(resolve, redact), redact };
+    const search = { probe: liveProber(resolve, redact), redact, positional: true };
     if ((listed.node.framePath?.length ?? 0) === 0) return findLocator(listed, search);
     if (input !== undefined) return { reason: `replay cannot verify the destination of ${input} inside a frame` };
     return findFrameLocator(listed, search, resolve);

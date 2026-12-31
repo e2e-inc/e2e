@@ -1,9 +1,10 @@
 import type { ReplayCheck } from '../cache/checks.ts';
+import { isInViewport } from '../internal/geometry.ts';
 import { normalizeText } from '../internal/text.ts';
 import type { Compiled } from './compile-replay.ts';
 import type { SeenScreen } from './find-again.ts';
-import { cleanText, isNamedByContent, isRole, nodeQueries, queryCode, seenTarget, type FoundLocator, type LineQuery, type SeenTarget, type Spell } from './locator-code.ts';
-import type { RedactedNode } from './observation.ts';
+import { cleanText, isMinted, isNamedByContent, isRole, nodeQueries, queryCode, seenTarget, type FoundLocator, type LineQuery, type SeenTarget, type Spell } from './locator-code.ts';
+import type { RedactedNode, SemanticAgentObservation } from './observation.ts';
 
 export type Locate = (target: SeenTarget, queries: readonly LineQuery[]) => Promise<FoundLocator>;
 
@@ -21,6 +22,22 @@ export function checkMismatch(check: ReplayCheck, screen: SeenScreen): string | 
   if (node === undefined) return 'finds no node on the current screen';
   if (twin !== undefined) return `finds ${String(matches.length)} nodes; name one by its node id`;
   return holds(check, node) ? undefined : `does not hold on the current screen, where the node reads ${JSON.stringify(shown(node, check.check).slice(0, 80))}`;
+}
+
+export function heldAlready(check: ReplayCheck, before: SemanticAgentObservation, after: SeenScreen): boolean {
+  const seen = (node: RedactedNode): boolean => check.check !== 'visible' || isInViewport(node.rect, before.viewport);
+  if (check.node === undefined) return checkMismatch(check, before) === undefined && (!provesPresence(check) || matchesOf(check, before).some(seen));
+  const id = check.node.replace(/^#/u, '');
+  const node = after.nodes.get(id);
+  if (node === undefined) return false;
+  const told = cleanText(node.name) !== undefined || textOf(node) !== '';
+  const stateOnly = check.check !== 'visible';
+  return [...before.nodes.values()].some((was) => {
+    if (was.states?.hidden === true) return false;
+    const alike = was.role === node.role && (told || was.testId === node.testId) && cleanText(was.name) === cleanText(node.name) && (stateOnly || textOf(was) === textOf(node));
+    const same = alike || (stateOnly && (was.ref.id === id || (was.testId !== undefined && was.testId === node.testId)));
+    return same && seen(was) && holds(check, was);
+  });
 }
 
 function holds({ check, expected = '' }: ReplayCheck, node: RedactedNode): boolean {
@@ -67,32 +84,40 @@ function descendants(node: RedactedNode): readonly RedactedNode[] {
 
 export async function compileCheck(check: ReplayCheck, screen: SeenScreen, locate: Locate, spell: Spell, withExpect: boolean): Promise<Compiled> {
   const assertion = withExpect ? expectation : waiting;
-  const id = check.node?.replace(/^#/u, '') ?? contentNamed(check, screen);
-  if (id === undefined) {
-    const byName: LineQuery = check.text === undefined ? { role: check.role, name: check.name } : { text: check.text };
-    const query = check.testId === undefined ? byName : { testId: check.testId };
-    if (query.role !== undefined && !isRole(query.role)) return { why: `its check names ${JSON.stringify(query.role)}, which is not a role getByRole takes` };
-    const { code } = queryCode(query, { spell });
-    return assertion(check.withinTestId === undefined ? code : `${queryCode({ testId: check.withinTestId }, { spell }).code}${code.replace(/^screen/u, '')}`, check, spell);
-  }
-  const target = seenTarget(id, screen);
-  if (target === undefined) return { why: 'the node of its check left the screen' };
-  const { node } = target;
+  const readsText = check.check === 'exact' || check.check === 'contains';
   const visible = (found: FoundLocator): Compiled =>
     'reason' in found ? { why: `no locator finds the node of its check: ${found.reason}` } : assertion(found.code, { check: 'visible' }, spell);
-  const readsText = check.check === 'exact' || check.check === 'contains';
+  const id = check.node?.replace(/^#/u, '') ?? describedBy(check, screen);
+  const target = id === undefined ? undefined : seenTarget(id, screen);
+  if (id !== undefined && target === undefined) return { why: 'the node of its check left the screen' };
+  if (target !== undefined && check.text !== undefined) {
+    const found = await locate(target, [{ text: check.text }, ...nodeQueries(target.node)]);
+    if (!('reason' in found)) return readsText ? visible(found) : assertion(found.code, check, spell);
+  }
+  if (target === undefined || check.text !== undefined) {
+    const byName: LineQuery = check.text === undefined ? { role: check.role, name: check.name } : { text: check.text, ...(goneAltogether(check, screen) ? { partial: true } : {}) };
+    const query = check.testId === undefined ? byName : { testId: check.testId };
+    if (query.role !== undefined && !isRole(query.role)) return { why: `its check names ${JSON.stringify(query.role)}, which is not a role getByRole takes` };
+    const { code } = queryCode(query, spell);
+    return assertion(check.withinTestId === undefined ? code : `${queryCode({ testId: check.withinTestId }, spell).code}${code.replace(/^screen/u, '')}`, check, spell);
+  }
+  const { node } = target;
   const byText = nodeQueries(node);
-  const stable = [...(node.testId === undefined ? [] : [{ testId: node.testId }]), ...(isRole(node.role) ? [{ role: node.role }] : [])];
+  const stable = [...(node.testId === undefined || isMinted(node.testId) ? [] : [{ testId: node.testId }]), ...(isRole(node.role) ? [{ role: node.role }] : [])];
   const told = (query: LineQuery): boolean => readsText && [query.name, query.text, query.label].some((text) => text !== undefined && normalizeText(text).includes(normalizeText(check.expected ?? '')));
   if (check.check === 'visible' || (readsText && textOf(node) === '')) return visible(await locate(target, [...byText, ...stable]));
   const found = await locate(target, [...stable, ...byText.filter((query) => !told(query))]);
-  if (!('reason' in found) && !found.positional) return assertion(found.code, check, spell);
-  if (readsText) return visible(await locate(target, byText));
-  return 'reason' in found ? { why: `no locator finds the node of its check: ${found.reason}` } : assertion(found.code, check, spell);
+  if (!('reason' in found)) return assertion(found.code, check, spell);
+  return readsText ? visible(await locate(target, byText)) : visible(found);
 }
 
-function contentNamed(check: ReplayCheck, screen: SeenScreen): string | undefined {
-  if (!isNamedByContent(check) || check.check === 'hidden' || check.check === 'count') return undefined;
+function goneAltogether({ text = '', check }: ReplayCheck, { nodes }: SeenScreen): boolean {
+  const gone = normalizeText(text).toLowerCase();
+  return check === 'hidden' && ![...nodes.values()].some((node) => [node.name, node.text].some((read) => normalizeText(read ?? '').toLowerCase().includes(gone)));
+}
+
+function describedBy(check: ReplayCheck, screen: SeenScreen): string | undefined {
+  if (check.check === 'hidden' || check.check === 'count' || (check.text === undefined && !isNamedByContent(check))) return undefined;
   const [node, twin] = matchesOf(check, screen);
   return twin === undefined ? node?.ref.id : undefined;
 }

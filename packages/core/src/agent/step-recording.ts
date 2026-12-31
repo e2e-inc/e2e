@@ -6,17 +6,19 @@ import type { ProjectToolCall } from './action-dispatcher.ts';
 import type { FillSource, RecordableAction } from './actions.ts';
 import { showsOutcome, stepExpect, type CodeRunner } from './code-run.ts';
 import { codeContainsSecret, compileCode, describeCodeError } from './code-source.ts';
-import { checkMismatch, compileCheck, provesPresence } from './compile-checks.ts';
+import { checkMismatch, compileCheck, heldAlready, provesPresence } from './compile-checks.ts';
 import { compileAction, compileTool, spellWithParams, type Compiled } from './compile-replay.ts';
 import { derivedJoinReason, derivedReason, type DerivedReason } from './derived.ts';
 import { AgentError } from './error.ts';
 import type { StepVerdict } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
-import { findFrameLocator, findLocator, liveProber, nodeQueries, seenProber, seenTarget, type FoundLocator, type LineQuery, type LocatorSearch, type SeenTarget } from './locator-code.ts';
+import { findFrameLocator, findLocator, isMinted, liveProber, nodeQueries, seenProber, seenTarget, wholeTextReader, type FoundLocator, type LineQuery, type LocatorSearch, type SeenTarget } from './locator-code.ts';
+import type { SemanticAgentObservation } from './observation.ts';
 import type { ObservationFeed, Resolved } from './observation-feed.ts';
 import type { ReplayMachine, ReplayPort } from './replay-machine.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import { paramExpression, spelledParam, type ParamTemplate } from './step-params.ts';
+import { parseToolInput } from './tool.ts';
 
 const CHECK_CALL_MS = 3_000;
 const MAX_TYPED_RUN = 12;
@@ -25,7 +27,9 @@ const MAX_TOOL_VALUES = 50_000;
 const MAX_INPUT_CHARS = 16_384;
 const SMALL_NUMBER = 1_000;
 const MIN_URL_DIGITS = 4;
-const MINTED_TEST_ID = /\d{4,}|:r[0-9a-z]+:|[0-9a-f]{8}-[0-9a-f]{4}/iu;
+const MIN_CODE_DIGITS = 4;
+const LIVE_TRIES = 10;
+const CHECK_LINE = /^await (?:expect\(|screen\..*\.waitFor\()/u;
 const DOM_PLATFORMS: ReadonlySet<string> = new Set(['web', 'electron']);
 
 const DERIVED_FROM: Readonly<Record<DerivedReason, string>> = {
@@ -46,6 +50,8 @@ export interface StepRecordingOptions {
   readonly tools: Readonly<Record<string, AgentTool>>;
 }
 
+export type ToolInput = { readonly input: unknown } | { readonly why: string };
+
 export type RecordedCode = { readonly body: string; readonly actions: number } | { readonly body?: undefined; readonly why: string };
 
 export class StepRecording {
@@ -55,6 +61,8 @@ export class StepRecording {
   private checks: readonly string[] = [];
   private actions = 0;
   private moved = false;
+  private provenChecks: readonly string[] = [];
+  private before: SemanticAgentObservation | 'unseen' | undefined;
   private correcting = false;
   private typed: string[] = [];
   private readonly toolTexts = new Set<string>();
@@ -68,10 +76,16 @@ export class StepRecording {
     this.wanted = wanted;
   }
 
-  resume(prefix: readonly string[], actions: number, moved: boolean): void {
+  resume(prefix: readonly string[], rest: readonly string[], actions: number, moved: boolean): void {
+    this.provenChecks = rest.map((code) => code.trim()).filter((code) => CHECK_LINE.test(code));
     this.lines = prefix.map((code) => code.trim()).filter((code) => code !== '');
     this.actions = actions;
     this.moved = moved;
+  }
+
+  starts(): void {
+    const { latest } = this.options.feed;
+    this.before ??= latest?.kind === 'semantic' ? latest : 'unseen';
   }
 
   get active(): boolean {
@@ -114,7 +128,7 @@ export class StepRecording {
     if (!this.active) return undefined;
     const target = seenTarget(node.ref.id, observation);
     if (target === undefined) return { reason: 'the node is not on the screen' };
-    const byTestId = node.testId === undefined || MINTED_TEST_ID.test(node.testId) ? [] : [{ testId: node.testId }];
+    const byTestId = node.testId === undefined || isMinted(node.testId) ? [] : [{ testId: node.testId }];
     return this.find(target, [...byTestId, ...nodeQueries(node)], observation.truncated);
   }
 
@@ -129,14 +143,27 @@ export class StepRecording {
     this.note([errorMessage(cause)]);
   }
 
-  ranTool(call: ProjectToolCall, output: unknown): void {
+  async takeInput(call: ProjectToolCall): Promise<ToolInput | undefined> {
+    if (!this.active) return undefined;
+    const { name, sent } = call;
+    const tool = this.options.tools[name];
+    if (!('input' in call)) return { why: ranItself(name) };
+    if (tool === undefined) return { why: `a replay cannot call the tool ${name}` };
+    const given = sent === undefined ? call.input : sent.input;
+    const input = given === undefined ? {} : snapshot(given);
+    if (input === undefined) return { why: `the input of ${name} is not plain JSON a file can hold` };
+    if (sent !== undefined) return { input };
+    const again = await parseToolInput(name, tool, structuredClone(input)).catch(() => undefined);
+    return isDeepStrictEqual(again, given ?? {}) ? { input } : { why: `the schema of ${name} changed its input before the runner saw it` };
+  }
+
+  ranTool(call: ProjectToolCall, given: ToolInput | undefined, output: unknown): void {
     if (!this.active) return;
     this.typed = call.mutates ? [] : this.typed;
-    const input = call.input === undefined ? {} : snapshot(call.input);
     const texts = [...plainTexts(output, true)];
-    const why = this.toolProblem(call, input, output, texts);
+    const compiled = this.toolCode(call.name, given ?? { why: ranItself(call.name) }, output, texts);
     this.note(texts);
-    this.add(why === undefined ? { code: compileTool(call.name, input ?? {}, this.spell) } : { why }, call.mutates ? 1 : 0);
+    this.add(compiled, call.mutates ? 1 : 0);
   }
 
   recordChecks(proposal: unknown): readonly ReplayCheck[] | string {
@@ -238,6 +265,9 @@ export class StepRecording {
         checks.push(compiled.code);
       }
       this.checks = [...new Set(checks)];
+      const { before, provenChecks } = this;
+      const provedBefore = provenChecks.length > 0 && provenChecks.every((code) => checks.includes(code));
+      if (!provedBefore && typeof before === 'object' && verify.every((check) => heldAlready(check, before, screen))) return 'its checks already held before the step acted';
       const run = compileCode(this.checks.join('\n'), () => undefined);
       const { actionTimeout, assertionTimeout } = runtime.config;
       const timeouts = { action: Math.min(actionTimeout, CHECK_CALL_MS), assertion: Math.min(assertionTimeout, CHECK_CALL_MS) };
@@ -259,13 +289,13 @@ export class StepRecording {
       avoid: (text) => text.includes('<secret:') || spelledParam(this.spell(text), templates, 'substring') !== undefined,
     };
     const framed = (target.node.framePath?.length ?? 0) > 0;
+    const dom = DOM_PLATFORMS.has(runtime.target.platform);
     if (!framed && !truncated) {
-      const dom = DOM_PLATFORMS.has(runtime.target.platform);
       const seen = await findLocator(target, { ...search, probe: seenProber(dom), textOnly: dom });
-      if (!('reason' in seen) && !seen.positional) return seen;
+      if (!('reason' in seen)) return seen;
     }
     const resolveLive = (expression: Parameters<LocatorSearch['probe']>[0]) => runtime.engine.forAgent().readAllNow(expression);
-    const live = { ...search, probe: liveProber(resolveLive, redact) };
+    const live: LocatorSearch = { ...search, probe: liveProber(resolveLive, redact), textOnly: dom, ...(dom ? { wholeText: wholeTextReader(resolveLive, redact) } : { tries: LIVE_TRIES }) };
     try {
       return framed ? await findFrameLocator(target, live, resolveLive) : await findLocator(target, live);
     } catch (cause) {
@@ -278,6 +308,11 @@ export class StepRecording {
     if (action.name === 'navigate') {
       const parts = [action.url, ...action.url.split(/[/?&=#]/u)].filter((part) => part.replace(/\D/gu, '').length >= MIN_URL_DIGITS);
       return this.derived('it opened an address', parts);
+    }
+    if (action.name === 'select') {
+      const parts = [action.value, ...action.value.split(/\s+/u)].filter((part) => part.replace(/\D/gu, '').length >= MIN_CODE_DIGITS);
+      const why = this.derived('it selected a value', parts);
+      if (why !== undefined) return why;
     }
     const typed = typedBy(action);
     if (typed === undefined || typed.kind !== 'literal') {
@@ -294,16 +329,15 @@ export class StepRecording {
     return found === undefined ? undefined : `it typed a value ${DERIVED_FROM[found]}`;
   }
 
-  private toolProblem(call: ProjectToolCall, input: unknown, output: unknown, texts: readonly string[]): string | undefined {
-    const { tools, runtime } = this.options;
-    const { name } = call;
-    if (!('input' in call)) return ranItself(name);
-    if (tools[name] === undefined) return `a replay cannot call the tool ${name}`;
-    if (input === undefined) return `the input of ${name} is not plain JSON a file can hold`;
-    if (typeof output === 'object' && output !== null && Symbol.asyncIterator in output) return `${name} streams its result`;
-    if ([...texts, ...plainTexts(input, true)].some((text) => runtime.redact(text) !== text || text.includes('<secret:'))) return `${name} was given or returned a secret`;
+  private toolCode(name: string, given: ToolInput, output: unknown, texts: readonly string[]): Compiled {
+    const { runtime } = this.options;
+    if ('why' in given) return given;
+    const { input } = given;
+    if (typeof output === 'object' && output !== null && Symbol.asyncIterator in output) return { why: `${name} streams its result` };
+    if ([...texts, ...plainTexts(input, true)].some((text) => runtime.redact(text) !== text || text.includes('<secret:'))) return { why: `${name} was given or returned a secret` };
     const words = [...plainTexts(input)].filter((word) => !/^-?\d+$/u.test(word) || Math.abs(Number(word)) >= SMALL_NUMBER);
-    return this.derived(`it gave ${name} a value`, words);
+    const why = this.derived(`it gave ${name} a value`, words);
+    return why === undefined ? { code: compileTool(name, input, this.spell) } : { why };
   }
 
   private derived(what: string, values: readonly string[]): string | undefined {
@@ -331,8 +365,10 @@ function typedBy(action: RecordableAction): FillSource | undefined {
   return undefined;
 }
 
+const KEEPS_TYPED_RUN: ReadonlySet<RecordableAction['name']> = new Set(['tap', 'tapAt', 'hover', 'hoverAt', 'scrollTo']);
+
 function keepsTypedRun(action: RecordableAction): boolean {
-  if (action.name === 'tap' || action.name === 'tapAt') return true;
+  if (KEEPS_TYPED_RUN.has(action.name)) return true;
   return (action.name === 'press' || action.name === 'pressKey') && action.key === 'Tab';
 }
 

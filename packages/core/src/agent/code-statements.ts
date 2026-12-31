@@ -58,7 +58,7 @@ function leavesFunction(code: string, { start }: Token): boolean {
 
 const ACTING_MEMBERS: ReadonlySet<string> = new Set([
   'tap', 'click', 'doubleTap', 'dblclick', 'secondaryTap', 'longPress', 'hover', 'fill', 'clear', 'type', 'press', 'pressSequentially', 'check', 'uncheck',
-  'selectOption', 'setInputFiles', 'dragTo', 'scrollIntoView', 'swipe', 'tapAt', 'doubleTapAt', 'navigate', 'back', 'dismiss',
+  'selectOption', 'setInputFiles', 'dragTo', 'scrollIntoView', 'scrollTo', 'scrollUntilVisible', 'swipe', 'tapAt', 'doubleTapAt', 'navigate', 'back', 'dismiss',
   'resize', 'switchTab', 'closeTab',
 ] satisfies readonly (keyof Keyboard | keyof Locator | keyof Screen | 'dismiss' | 'resize' | 'switchTab' | 'closeTab')[]);
 

@@ -191,9 +191,12 @@ describe('e2e cache clear', () => {
     const directory = path.join(root, CACHE_DIR);
     mkdirSync(directory, { recursive: true });
     writeFileSync(path.join(directory, 'notes.md'), 'keep me', 'utf8');
+    mkdirSync(path.join(directory, '.locks'));
+    writeFileSync(path.join(directory, '.locks', 'deploy.lock'), 'keep me', 'utf8');
     await invoke('cache', 'clear');
     expect(written(stderrSpy)).toContain('notes.md');
-    expect(readdirSync(directory).toSorted()).toEqual(['notes.md']);
+    expect(readdirSync(directory).toSorted()).toEqual(['.locks', 'notes.md']);
+    expect(readdirSync(path.join(directory, '.locks'))).toEqual(['deploy.lock']);
   });
 
   it('clears the rest and exits 2 when a file cannot be deleted', async () => {

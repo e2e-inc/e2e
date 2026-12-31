@@ -6,10 +6,16 @@ import { z } from 'zod';
 import type { ServedTool, ToolResult } from './mcp.ts';
 import { encodeImage, message } from './turns.ts';
 
+const SENT_INPUT = Symbol.for('e2e.tool-input.v1');
+
+interface SentInput {
+  readonly input: unknown;
+}
+
 interface SdkTool {
   readonly description?: string;
   readonly inputSchema: unknown;
-  readonly execute?: (input: unknown, options: { toolCallId: string; messages: [] }) => unknown;
+  readonly execute?: (input: unknown, options: { toolCallId: string; messages: []; [SENT_INPUT]?: SentInput }) => unknown;
   readonly toModelOutput?: (options: { toolCallId: string; input: unknown; output: unknown }) => unknown;
 }
 type SdkTools = Readonly<Record<string, SdkTool>>;
@@ -72,10 +78,10 @@ function stopped(active: ActiveStep): boolean {
 
 const STEP_ENDED = 'The step has ended. Wait for the next instruction.';
 
-async function run(tools: SdkTools, name: string, input: unknown): Promise<unknown> {
+async function run(tools: SdkTools, name: string, input: unknown, sent?: SentInput): Promise<unknown> {
   const tool = tools[name];
   if (tool?.execute === undefined) throw new Error(unavailable(name));
-  return tool.execute(input, { toolCallId: name, messages: [] });
+  return tool.execute(input, { toolCallId: name, messages: [], ...(sent === undefined ? {} : { [SENT_INPUT]: sent }) });
 }
 
 async function runAction(tools: SdkTools, name: string, input: unknown): Promise<ScreenOutput> {
@@ -123,7 +129,7 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
       return { text: `${name} failed: ${said.split('\n')[0] ?? ''}`, isError: true };
     }
   };
-  const serve = (name: string, tool: SdkTool, readOnly: boolean, verifies: boolean, answer: (active: ActiveStep, args: unknown) => Promise<ToolResult>): ServedTool => ({
+  const serve = (name: string, tool: SdkTool, readOnly: boolean, verifies: boolean, answer: (active: ActiveStep, args: unknown, sent: SentInput) => Promise<ToolResult>): ServedTool => ({
     name,
     get description() {
       const described = name === 'type_secret' ? TYPE_SECRET : (tool.description ?? name);
@@ -141,7 +147,8 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
           throw new Error('this step only verifies what already ran: read the screen and conclude, do not change it');
         }
         if (active.tools[name] === undefined) throw new Error(unavailable(name));
-        return answer(active, await validated(tool.inputSchema, args));
+        const sent = { input: structuredClone(args) };
+        return answer(active, await validated(tool.inputSchema, args), sent);
       }),
   });
   const widest = widestStep(first);
@@ -161,7 +168,7 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     const unlisted = unlistable(name, tool.inputSchema);
     if (unlisted !== undefined) throw new ConfigurationError('INVALID_CONFIG', `the ${name} tool cannot be listed to an ACP agent: ${unlisted}`);
     const readOnly = !defined.annotations.mutates;
-    tools.push(serve(name, tool, readOnly, readOnly, async (active, input) => projectResult(active, name, input, await run(active.tools, name, input))));
+    tools.push(serve(name, tool, readOnly, readOnly, async (active, input, sent) => projectResult(active, name, input, await run(active.tools, name, input, sent))));
   }
   const conclusion = createVerdictTool('act', { checks: true }).tool as SdkTool;
   tools.push({

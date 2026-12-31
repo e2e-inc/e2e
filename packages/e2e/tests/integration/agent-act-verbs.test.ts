@@ -126,12 +126,13 @@ const FLOWS: readonly Flow[] = [
   },
   {
     title: 'opens a page and comes back',
-    instruction: 'open the about page and come back',
-    check: `await expect(screen.getByRole('heading', { name: 'Gestures' })).toBeVisible();`,
-    verify: [{ role: 'heading', name: 'Gestures', check: 'visible' }],
+    instruction: 'open the about page, come back, and agree to the terms',
+    check: `await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('agreed: true');`,
+    verify: [{ text: 'agreed: true', check: 'visible' }],
     script: (calls, call) => {
       if (calls === 0) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /link "About"/) } }];
       if (calls === 1) return [{ toolName: 'back', input: {} }];
+      if (calls === 2) return [{ toolName: 'check', input: { target: nodeIdFor(call.lastToolResult, /checkbox "Agree to terms"/), checked: true } }];
       return undefined;
     },
   },
@@ -341,7 +342,7 @@ describe('agent.act grammar verbs', () => {
   it('goes back through the engine session and reports the screen it returned to', () => {
     expect(resultByTitle(outcome, 'opens a page and comes back').status).toBe('passed');
     const actions = engineEvents('opens a page and comes back');
-    expect(actions.map((event) => event.name)).toEqual(['tap', 'back']);
+    expect(actions.map((event) => event.name)).toEqual(['tap', 'back', 'check']);
     expect(actions[1]!.detail).toBe('navigate back');
     const [, second, third] = turnsOf('open the about page');
     expect(second!.lastToolResult).toMatch(/heading "About"/);

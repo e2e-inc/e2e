@@ -5,9 +5,10 @@ import { compileAction, compileTool, spellWithParams } from '../../src/agent/com
 const spell = spellWithParams([
   { pointer: '/order/item name', value: 'Acme 42' },
   { pointer: '/rows/0', value: 'zofia-9f3a1c' },
+  { pointer: '/codes/9007199254740993', value: 'proj-868ed294' },
 ]);
 const viewport = { width: 400, height: 800 };
-const field = { code: "screen.getByLabel('Note')", positional: false };
+const field = { code: "screen.getByLabel('Note')" };
 
 function lineOf(action: unknown): string {
   const compiled = compileAction(action as RecordableAction, spell);
@@ -22,6 +23,7 @@ describe('compileAction', () => {
     [{ name: 'typeSecret', locator: field, secret: 'admin.password' }, "await screen.getByLabel('Note').fill(secrets['admin.password']);"],
     [{ name: 'type', locator: field, source: { kind: 'param', pointer: '/order/item name' } }, "await screen.getByLabel('Note').fill(params.order['item name']);"],
     [{ name: 'type', locator: field, source: { kind: 'literal', value: 'Hi zofia-9f3a1c, `${x}`' } }, "await screen.getByLabel('Note').fill(`Hi ${params.rows[0]}, \\`\\${x}\\``);"],
+    [{ name: 'type', locator: field, source: { kind: 'literal', value: 'zofia-9f3a1c / proj-868ed294' } }, "await screen.getByLabel('Note').fill(`${params.rows[0]} / ${params.codes['9007199254740993']}`);"],
     [{ name: 'upload', locator: field, paths: ['a.png', 'b.png'] }, "await screen.getByLabel('Note').setInputFiles(['a.png', 'b.png']);"],
   ])('writes %o as a line of test code', (action, code) => {
     expect(lineOf(action)).toBe(code);
@@ -32,6 +34,7 @@ describe('compileAction', () => {
     [{ name: 'typeText', replace: true, source: { kind: 'literal', value: 'x' } }, 'replaced the value'],
     [{ name: 'hoverAt', point: { x: 1, y: 1 }, viewport }, 'bare point'],
     [{ name: 'tap', locator: { reason: 'two controls match' } }, 'two controls match'],
+    [{ name: 'drag', locator: field, destination: {} }, 'not in the accessibility tree'],
   ])('refuses %o, which no line repeats', (action, why) => {
     expect(lineOf(action)).toMatch(/^not recorded: /u);
     expect(lineOf(action)).toContain(why);

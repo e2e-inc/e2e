@@ -49,7 +49,8 @@ export function quoteText(text: string): string {
 
 export function memberOf(key: string): string {
   if (/^[A-Za-z_$][\w$]*$/u.test(key)) return `.${key}`;
-  return `[${/^(?:0|[1-9]\d*)$/u.test(key) ? key : quoteText(key)}]`;
+  const index = Number(key);
+  return `[${Number.isSafeInteger(index) && String(index) === key ? key : quoteText(key)}]`;
 }
 
 export function paramExpression(pointer: string): string {

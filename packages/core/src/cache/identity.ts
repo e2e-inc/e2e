@@ -5,7 +5,7 @@ import { REPLAY_FORMAT } from './replay-file.ts';
 
 export type ReplayKind = 'act';
 
-const REPLAY_POLICY_VERSION = 'code-1';
+const REPLAY_POLICY_VERSION = 'code-2';
 
 interface ReplayKey extends KeyContext {
   readonly testId: string;

@@ -53,7 +53,7 @@ function resultsOf(messages: readonly Message[]): string[] {
 }
 
 function instructionOf(prompt: string): string {
-  const found = /^(?:Execute this test step|Judge, without acting, whether this test step took effect): (.*)$/mu.exec(prompt)?.[1] ?? /<instruction[^>]*>\n([\s\S]*?)\n<\/instruction>/u.exec(prompt)?.[1];
+  const found = /^(?:Execute this test step|Judge, without acting, whether this test step took effect|Judge whether this assertion holds): (.*)$/mu.exec(prompt)?.[1] ?? /<instruction[^>]*>\n([\s\S]*?)\n<\/instruction>/u.exec(prompt)?.[1];
   if (found === undefined) throw new Error(`no instruction in the model prompt:\n${prompt.slice(0, 500)}`);
   return found.split('\nParameters: ')[0]!.trim();
 }

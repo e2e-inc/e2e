@@ -175,9 +175,14 @@ function stats(contents: CacheContents): number {
   return 0;
 }
 
+const LOCK_FILE = /^[0-9a-f]{64}\.lock$/;
+
 async function clear(contents: CacheContents): Promise<number> {
   const { LOCK_DIRECTORY } = await import('@e2e-dev/core/lib/cache/store');
-  await rm(path.join(contents.directory, LOCK_DIRECTORY), { recursive: true, force: true }).catch(() => undefined);
+  const locks = path.join(contents.directory, LOCK_DIRECTORY);
+  const names = await readdir(locks).catch(() => []);
+  await Promise.all(names.filter((name) => LOCK_FILE.test(name)).map((name) => rm(path.join(locks, name), { force: true }).catch(() => undefined)));
+  await rmdir(locks).catch(() => undefined);
   const removed = new Set<string>();
   const kept: string[] = [];
   for (const name of contents.removable) {

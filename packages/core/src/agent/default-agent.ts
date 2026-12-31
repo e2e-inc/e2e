@@ -10,7 +10,7 @@ import { grammarTools } from './primitives.ts';
 import { ScreenPresenter } from './screen-update.ts';
 import { compactScreenHistory, compactScreenshotHistory } from './transcript-compaction.ts';
 import { createToolLoopExecutor, type ToolLoopHelpers } from './tool-loop.ts';
-import { executeProjectTool, toolAppliesTo } from './tool.ts';
+import { executeProjectTool, sentToolInputs, toolAppliesTo } from './tool.ts';
 import { runProjectTool } from './step-execution.ts';
 import { RECORDED_BY_HARNESS } from './action-names.ts';
 import { boundToolResult } from './tool-output.ts';
@@ -217,7 +217,7 @@ export function createProjectTools(
     if ((context.step.kind === 'assert' || context.verifyOnly === true) && mutates) continue;
     const execute = async (input: unknown, executionOptions: ToolExecutionOptions<unknown>) => {
       const run = async () => executeProjectTool(defined, input, executionOptions, context);
-      const result = await runProjectTool(context.budgets, { name, mutates, input }, run);
+      const result = await runProjectTool(context.budgets, { name, mutates, input, sent: sentToolInputs.get(executionOptions) }, run);
       const json = tool.toModelOutput !== undefined || typeof result === 'string' ? undefined : JSON.stringify(result);
       const serialized = json === undefined ? result : (JSON.parse(json) as unknown);
       const redacted = redactToolResult(context, serialized, { numbers: tool.toModelOutput === undefined });

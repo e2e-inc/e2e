@@ -50,7 +50,7 @@ describe('decision executor through the built CLI and real Chromium', () => {
         return;
       }
       const login = url.startsWith('/login');
-      response.end(`<!doctype html><html><body><h1>${login ? 'Login' : 'Todos'}</h1>${login ? '' : '<label>New todo<input id="name"></label>'}${login ? '<label>Name<input id="name"></label><label>Password<input id="password" type="password"></label>' : ''}<button id="save">${login ? 'Sign in' : 'Add'}</button><ul id="list"></ul><p role="status" id="status"></p><script>document.getElementById("save").onclick = () => {${login ? `const valid = document.getElementById("password").value === decodeURIComponent("${encodeURIComponent(password)}");` : 'const name = document.getElementById("name").value;'}${login ? 'document.getElementById("status").textContent = valid ? "Saved Ada" : "Invalid password";' : 'const li = document.createElement("li"); li.textContent = name; document.getElementById("list").appendChild(li);'}};</script></body></html>`);
+      response.end(`<!doctype html><html><body><h1>${login ? 'Login' : 'Todos'}</h1>${login ? '' : '<label>New todo<input id="name"></label>'}${login ? '<label>Name<input id="name"></label><label>Password<input id="password" type="password"></label>' : ''}<button id="save">${login ? 'Sign in' : 'Add'}</button><ul id="list"></ul><p role="status" id="status"></p><script>document.getElementById("save").onclick = () => {${login ? `const valid = document.getElementById("password").value === decodeURIComponent("${encodeURIComponent(password)}");` : 'const name = document.getElementById("name").value;'}${login ? 'document.getElementById("status").textContent = valid ? "Saved Ada" : "Invalid password";' : 'const li = document.createElement("li"); li.textContent = name; document.getElementById("list").appendChild(li); document.getElementById("status").textContent = "Added " + name;'}};</script></body></html>`);
     });
     const appUrl = await listen(app);
     directory = await mkdtemp(join(tmpdir(), 'e2e-decision-cli-'));
@@ -82,6 +82,10 @@ describe('decision executor through the built CLI and real Chromium', () => {
       'function pickTarget(id: string, instructions: string, criteria: Record<string, any>, goal: string): string {',
       '  const entries = Object.entries(criteria);',
       '  const labelOf = (value: any): string => typeof value === "string" ? value : String(value.element ?? "");',
+      '  if (id === "result") {',
+      '    const said = entries.find((entry) => ["Buy milk", "Saved Ada", "picked 5"].some((outcome) => labelOf(entry[1]).indexOf(outcome) !== -1));',
+      '    if (said !== undefined) return said[0];',
+      '  }',
       '  if (goal.indexOf("target 5") !== -1) {',
       '    const hit = entries.find((entry) => labelOf(entry[1]).indexOf("target 5") !== -1);',
       '    if (hit !== undefined) return hit[0];',
