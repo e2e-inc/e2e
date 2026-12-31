@@ -2,7 +2,7 @@ import CoreLocation
 import XCTest
 
 /// Turns each request into XCTest calls. The client owns every decision, such as which node, which point, and when to
-/// wait, so nothing here outlives a request except the private paths found to be missing.
+/// wait, so nothing here outlives a request except the private paths found to be missing, and the elements last read.
 final class Device {
   private static let springboard = "com.apple.springboard"
   /// The apps that draw a screen of theirs inside the app in front, and are never in front themselves. This one draws the
@@ -14,6 +14,8 @@ final class Device {
   private var apps: [String: XCUIApplication] = [:]
   /// The apps a request named, the latest last: where to look for the one in front without the private call for it.
   private var named: [String] = []
+  /// The elements of the app in front as they were last read, which one of them can be asked about by.
+  private var kept: [XCUIElementSnapshot] = []
   private let fingers = Fingers()
   private var recorder: Recorder?
 
@@ -40,6 +42,9 @@ final class Device {
       return foregroundApp(behind: r["app"] as? String)
     case "elements_at":
       return elementsAt(r["points"] as? [NSNumber] ?? [])
+    case "activation_point":
+      let frame = CGRect(x: n("x"), y: n("y"), width: n("width"), height: n("height"))
+      return activationPoint(frame: frame, identifier: r["identifier"] as? String ?? "", label: r["label"] as? String ?? "")
     case "screenshot":
       return Response(json: "null", blob: try screenshot(jpeg: (r["jpeg"] as? NSNumber)?.doubleValue))
 
@@ -399,7 +404,7 @@ final class Device {
     if named == nil, !behind, let opened, fast.contains("snapshot"), bundle(front) != opened, Self.runs(app(opened)) {
       left = try? tree(app(opened), named: opened, levels: levels, behind: false, within: 1)
     }
-    var out = try tree(front, named: named, levels: levels, behind: behind, within: 0)
+    var out = try tree(front, named: named, levels: levels, behind: behind, within: 0, keeps: named == nil)
     var over: String?
     // A service is in the foreground only while it draws.
     if named == nil, !behind, let service = Self.services.first(where: { app($0).state == .runningForeground }) {
@@ -422,8 +427,8 @@ final class Device {
   /// 8 heading, 16 scroller overflows its bounds, 32 link, 64 takes text, 128 text view. A very deep tree makes
   /// accessibility fail, so the depth steps down until it answers. `behind` asks also for what a modal view hides from
   /// VoiceOver, which the private path alone can give. `within` is how many seconds an app that stops answering is
-  /// waited for, or 0 for as long as XCTest waits.
-  private func tree(_ front: XCUIApplication, named: String?, levels: Int, behind: Bool, within: TimeInterval) throws -> String {
+  /// waited for, or 0 for as long as XCTest waits. A tree that it `keeps` is the one that `activation_point` looks in.
+  private func tree(_ front: XCUIApplication, named: String?, levels: Int, behind: Bool, within: TimeInterval, keeps: Bool = false) throws -> String {
     let deepest = levels > 0 ? levels : 56
     let steps = [deepest] + [40, 24, 12].filter { $0 < deepest }
     var limit = deepest
@@ -456,6 +461,7 @@ final class Device {
       for child in node.children { visit(child, depth + 1) }
     }
     visit(root, 0)
+    if keeps { kept = captured.map(\.node) }
 
     if fast.contains("snapshot") {
       Self.markOverflowScrollers(&captured)
@@ -514,6 +520,27 @@ final class Device {
       rows.text += "]"
     }
     return Response(json: "[\(rows.text)]")
+  }
+
+  /// Where the app says that a tap is for the element that was last read with this frame and these names, as `[x, y]`, or
+  /// null where it does not say. It says so for one element at a time, in some 2 ms, so a read of a screen leaves it out.
+  private func activationPoint(frame: CGRect, identifier: String, label: String) -> Response {
+    // The client has the frame as it was sent, with two decimals.
+    func isSame(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 0.02 }
+    let asked = kept.first { node in
+      let read = node.frame
+      return isSame(read.minX, frame.minX) && isSame(read.minY, frame.minY) && isSame(read.width, frame.width) && isSame(read.height, frame.height)
+        && node.identifier == identifier && node.label == label
+    }
+    guard let asked, let point = E2EPrivate.activationPoint(of: asked, before: Date(timeIntervalSinceNow: 0.5))?.cgPointValue,
+          point.x.isFinite, point.y.isFinite else { return Response(json: "null") }
+    var out = JSON()
+    out.text = "["
+    out.number(point.x)
+    out.text += ","
+    out.number(point.y)
+    out.text += "]"
+    return Response(json: out.text)
   }
 
   private struct Captured {

@@ -648,6 +648,7 @@ impl State {
                 Ok(Some((app, elements)))
             },
         )?;
+        tree::aim_at_dates(&mut elements.list);
         if is_home(app.pid) {
             tree::face_user(&mut elements.list, orientation, self.size);
         } else if let Some(banner) = self.banner(drawn, orientation, call)? {

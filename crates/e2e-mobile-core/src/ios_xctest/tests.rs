@@ -818,6 +818,67 @@ fn a_tap_goes_where_accessibility_finds_the_node() {
     assert_eq!(hidden, ["box-outside"], "a box where nothing is found is under a view that is no element, and shows as far as that tells");
 }
 
+/// Rows of a SwiftUI form on an iPhone. The menu of a picker opens only by its value, on the right.
+fn wide_controls() -> Vec<Value> {
+    vec![
+        json!([2, 9, 0, 16, 300, 361, 52, "plan-picker", "Plan, Pro"]),
+        json!([3, 48, 0, 307, 315, 34, 22, "", "Pro"]),
+        json!([3, 48, 0, 36, 315, 33, 22, "", "Plan"]),
+        json!([2, 33, 0, 16, 400, 361, 52, "volume", "Volume", "50%"]),
+        json!([2, 51, 0, 63, 501, 310, 34, "due-date"]),
+        json!([3, 9, 0, 63, 501, 310, 34, "", "Date Picker", "Jan 1, 2026"]),
+    ]
+}
+
+/// The app answers for each control with a point that is right for the picker of a plan alone: the thumb of the slider,
+/// which a tap does not move, and the middle of the date picker, where no date is.
+#[test]
+fn a_tap_goes_where_the_app_says_it_is_for_the_control_and_the_control_shows() {
+    let tapped = |target: NodeTarget, said: Value, cover: Option<[f64; 4]>| {
+        let runner = Runner::start(move |request, _| match request["op"].as_str() {
+            Some("snapshot") => {
+                let mut rows = wide_controls();
+                rows.extend(cover.map(|[x, y, width, height]| json!([2, 1, 0, x, y, width, height, "cover", "Cover"])));
+                Answer::Json(screen("com.example.shop", rows))
+            }
+            Some("activation_point") => Answer::Json(said.clone()),
+            Some("elements_at") => {
+                let rect = |[x, y, width, height]: [f64; 4]| Rect { x, y, width, height };
+                let found = |point: &[Value]| {
+                    let point = Point { x: point[0].as_f64().unwrap(), y: point[1].as_f64().unwrap() };
+                    match cover {
+                        Some(frame) if rect(frame).contains(point) => json!([1, frame[0], frame[1], frame[2], frame[3], "cover", "Cover"]),
+                        _ if point.y < 400.0 => json!([9, 16, 300, 361, 52, "plan-picker", "Plan, Pro"]),
+                        _ if point.y < 500.0 => json!([33, 16, 400, 361, 52, "volume", "Volume"]),
+                        _ => json!([9, 63, 501, 310, 34, "", "Date Picker"]),
+                    }
+                };
+                Answer::Json(request["points"].as_array().unwrap().chunks(2).map(found).collect())
+            }
+            _ => Answer::Json(Value::Null),
+        });
+        runner.session().tap(&TapParams { point: target.rect.center(), target: Some(target) }, &call(5000)).unwrap();
+        let requests = runner.requests();
+        let asked = requests.iter().filter(|request| request["op"] == "activation_point").count();
+        let tap = requests.last().unwrap();
+        ((tap["x"].as_f64().unwrap(), tap["y"].as_f64().unwrap()), asked)
+    };
+    let row = Rect { x: 16.0, y: 300.0, width: 361.0, height: 52.0 };
+    let plan = || NodeTarget { label: Some("Plan, Pro".into()), ..target("Button", "plan-picker", row) };
+    let (value, middle) = ((330.5, 326.0), (196.5, 326.0));
+    assert_eq!(tapped(plan(), json!([330.5, 326]), None), (value, 1));
+    for said in [Value::Null, json!([null, null]), json!([-1, -1]), json!([0, 0]), json!([330.5, 380])] {
+        assert_eq!(tapped(plan(), said.clone(), None).0, middle, "{said} is no point of the picker");
+    }
+    assert_eq!(tapped(plan(), json!([330.5, 326]), Some([300.0, 290.0, 90.0, 70.0])).0, middle, "something lies over the value");
+
+    let volume = NodeTarget { label: Some("Volume".into()), ..target("Slider", "volume", Rect { y: 400.0, ..row }) };
+    assert_eq!(tapped(volume, json!([60, 426]), None), ((196.5, 426.0), 0), "the thumb of a slider");
+    let date =
+        NodeTarget { identifier: None, label: Some("Date Picker".into()), ..target("Button", "", Rect { x: 63.0, y: 501.0, width: 310.0, height: 34.0 }) };
+    assert_eq!(tapped(date, json!([218, 518]), None), ((333.0, 518.0), 0), "the date at the end of its picker");
+}
+
 /// The runner gives the points of one request two seconds between them, and answers nothing when they run out. Five points
 /// found the cover by then, so the 25 that went unanswered do not say that the node is clear.
 #[test]

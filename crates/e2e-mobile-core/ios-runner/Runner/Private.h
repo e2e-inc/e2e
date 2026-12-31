@@ -73,6 +73,10 @@ typedef struct {
 /// Sets `timedOut` if the accessibility server did not reply in time.
 + (nullable NSValue *)visiblePointOf:(id<XCUIElementSnapshot>)node before:(NSDate *)deadline timedOut:(BOOL *)timedOut;
 
+/// Where the app says that a tap is for the element, read now and not when the snapshot was taken. Nil when accessibility
+/// does not report it by `deadline`, or this Xcode cannot ask.
++ (nullable NSValue *)activationPointOf:(id<XCUIElementSnapshot>)node before:(NSDate *)deadline;
+
 /// What accessibility finds at each of `points` of the screen, as VoiceOver does for a finger there: the element, read
 /// alone, `NSNull` where there is none, or `@NO` where the accessibility server did not answer by `deadline`, or where an
 /// element that it found could not be read.

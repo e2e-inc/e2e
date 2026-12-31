@@ -532,6 +532,7 @@ fn scroll_bar(node: &RawNode) -> Option<ScrollBar> {
 fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, keyboard: KeyboardInfo, behind_popover: &Range<usize>) {
     let alert = alert(nodes).map(|at| at..ends[at]);
     let bars: Vec<Bar> = (0..nodes.len()).filter_map(|at| Bar::at(nodes, ends, at, viewport)).collect();
+    let pills = ios_tree::date_pills(nodes);
     // The scrollers around the current node.
     let mut around: Vec<Scroller> = Vec::new();
     for at in 0..nodes.len() {
@@ -540,7 +541,7 @@ fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, 
             around.pop();
         }
         let shown = shown_part(node.rect, viewport, &around);
-        let tap = shown.map_or(node.rect.center(), |shown| shown.center());
+        let tap = pill_of(&pills, at, viewport, &around).unwrap_or(shown.unwrap_or(node.rect).center());
         let under = is_under(node, at, !around.is_empty(), tap, keyboard, &bars);
         let behind_alert = alert.as_ref().is_some_and(|alert| !alert.contains(&at));
         let hittable = node.enabled && shown.is_some() && !under && !behind_alert && !behind_popover.contains(&at);
@@ -590,6 +591,11 @@ fn shown_through(viewport: ViewportSize, around: &[Scroller]) -> Rect {
     around.iter().filter(|(.., clips)| *clips).fold(viewport.rect(), |clip, (_, frame, _)| clip.clip(frame))
 }
 
+/// Where the date is on the node at `at`, when it is a compact date picker or its button and that part of it shows.
+fn pill_of(pills: &[(usize, Point)], at: usize, viewport: ViewportSize, around: &[Scroller]) -> Option<Point> {
+    pills.iter().find(|(place, _)| *place == at).map(|(_, pill)| *pill).filter(|pill| shown_through(viewport, around).contains(*pill))
+}
+
 /// Whether the keyboard takes a tap at `tap` that is meant for the node at `at`, or a bar that the node slides under in
 /// its scroller does.
 fn is_under(node: &RawNode, at: usize, in_scroller: bool, tap: Point, keyboard: KeyboardInfo, bars: &[Bar]) -> bool {
@@ -620,7 +626,26 @@ pub fn shown_rect(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Rect 
 
 /// Where a tap on the node at `at` goes, which is where `mark_hittable` found that one reaches it.
 pub fn tap_point(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Point {
-    shown_part(nodes[at].rect, viewport, &scrollers_around(nodes, at, viewport)).unwrap_or(nodes[at].rect).center()
+    let around = scrollers_around(nodes, at, viewport);
+    let pill = pill_of(&ios_tree::date_pills(nodes), at, viewport, &around);
+    pill.unwrap_or_else(|| shown_part(nodes[at].rect, viewport, &around).unwrap_or(nodes[at].rect).center())
+}
+
+/// Whether the app is asked where a tap is for the node at `at`, which is on the control of a form's row and may be nowhere
+/// else. A slider says where its thumb is, and a tap there does not move it. A date picker says its middle, also where the
+/// date is not. What `reached` leaves as it is takes its tap where it did.
+pub fn says_where(nodes: &[RawNode], at: usize) -> bool {
+    let node = &nodes[at];
+    let ends = subtree_ends(nodes);
+    let in_page = (0..at).any(|holder| nodes[holder].role == "WebView" && ends[holder] > at);
+    let has_pill = || ios_tree::date_pills(nodes).iter().any(|(place, _)| *place == at);
+    is_named(node) && node.role != "Slider" && !(node.on_keyboard || in_page || node.bundle_id.is_some()) && !has_pill()
+}
+
+/// Whether a tap for the node at `at` can go to `said`, which its app says is the point for it: one on the part of the node
+/// that shows, with no keyboard or bar over it. An element that has no such point says that it is at zero.
+pub fn takes_said_point(screen: &RawSnapshot, at: usize, said: Point) -> bool {
+    said != Point::default() && screen.nodes[at].rect.contains(said) && takes_tap_at(screen, at, said)
 }
 
 /// Whether a tap at `point` goes to the node at `at` of a screen, by what `mark_hittable` goes by at the point it marks:
