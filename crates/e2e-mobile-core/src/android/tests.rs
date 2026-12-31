@@ -4,7 +4,7 @@ use super::protocol::tests::Wire;
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[test]
@@ -91,6 +91,11 @@ fn served(
     refusing(|_| None, serial, service, serve)
 }
 
+/// The width, height, density, rotation, and gesture strip of the display.
+fn display(values: [i32; 5]) -> Vec<u8> {
+    values.into_iter().fold(Wire::default(), Wire::int).0
+}
+
 /// The same behind an ADB server that takes no command `refuse` has a reason for.
 fn refusing(
     refuse: impl Fn(&str) -> Option<&'static str> + Send + Sync + 'static,
@@ -110,6 +115,9 @@ fn refusing(
                 }
                 if status == 0 && operation == Operation::HasCrashed as u8 && answer.is_empty() {
                     answer = vec![0];
+                }
+                if status == 0 && operation == Operation::Display as u8 && answer.is_empty() {
+                    answer = display([1080, 2400, 420, 0, 0]);
                 }
                 server::answer(stream, id, status, false, &answer);
             }
@@ -1931,6 +1939,9 @@ fn no_finger_goes_down_by_itself_where_android_takes_it_for_a_gesture() {
                 if operation == Operation::Settle as u8 {
                     return Wire::default().byte(1).int(1).0;
                 }
+                if operation == Operation::Display as u8 {
+                    return display([1080, 2400, 420, 0, strip]);
+                }
                 let mut tree = screen(420, &[("Buy", [0, 2280, 1080, 2400])]);
                 tree[16..20].copy_from_slice(&i32::to_be_bytes(strip));
                 if operation == Operation::Tree as u8 { tree } else { Vec::new() }
@@ -1973,6 +1984,34 @@ fn no_finger_goes_down_by_itself_where_android_takes_it_for_a_gesture() {
         assert_eq!((refused.code, refused.delivered), (DriverErrorCode::ElementNotActionable, false));
         assert!(refused.hint.as_deref().is_some_and(|hint| hint.contains("above y = 882")), "{refused:?}");
         assert_eq!((sent(Operation::Touch), sent(Operation::Drag)), (vec![2298, 2350], vec![2298, 2314]));
+    }
+}
+
+#[test]
+fn a_swipe_after_a_turn_starts_above_the_strip_of_the_display_as_it_is_now() {
+    let (portrait, landscape) = ([1080, 2400, 420, 0, 84], [2400, 1080, 420, 1, 84]);
+    for (before, now, y, goes) in [(portrait, landscape, 1020.0, false), (landscape, portrait, 1020.0, true)] {
+        let drags = Arc::new(AtomicU32::new(0));
+        let sent = drags.clone();
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| match operation {
+                _ if operation == Operation::Tree as u8 => {
+                    let mut tree = screen(420, &[]);
+                    tree[..20].copy_from_slice(&display(before));
+                    tree
+                }
+                _ if operation == Operation::Display as u8 => display(now),
+                _ => {
+                    sent.fetch_add(u32::from(operation == Operation::Drag as u8), Ordering::SeqCst);
+                    Vec::new()
+                }
+            },
+        );
+        session.read_tree(&call(5000)).unwrap();
+        let [from, to] = [y, 300.0].map(|y| session.geometry.units(Point { x: 540.0, y }));
+        let swiped = session.swipe(&SwipeParams { from, to, duration_ms: 300 }, &call(5000));
+        assert_eq!((swiped.is_ok(), drags.load(Ordering::SeqCst)), (goes, u32::from(goes)), "{swiped:?}");
     }
 }
 

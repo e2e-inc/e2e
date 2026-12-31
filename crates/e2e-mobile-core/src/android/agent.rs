@@ -87,7 +87,7 @@ impl Operation {
         use Operation::*;
         match self {
             Hello | Tree | Shot | Settle | ReadClipboard | LockState | ReadLocale | Foreground | App | Apps | Permissions | Keyboard | NewestApp | Bind
-            | HasCrashed => false,
+            | HasCrashed | Display => false,
             Touch | Drag | Hover | Key | Type | Focus | SetText | Paste | WriteClipboard | WriteLocale => true,
         }
     }

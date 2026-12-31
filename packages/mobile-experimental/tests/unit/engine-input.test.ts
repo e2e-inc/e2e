@@ -3011,23 +3011,39 @@ describe('a covered target', () => {
     expect(h.fake.lastArgs('swipe')).toMatchObject({ from: { y: 812 } });
   });
 
-  it.each(['test', 'agent'] as const)('scrolls a row out of the strip of the Android gestures before a tap on it, and taps no lookalike that took its place, for %s', async (origin) => {
+  it.each([
+    ['test', 3, 'tapped', [{ target: { rect: { y: 760 } } }]],
+    ['agent', 3, 'tapped', [{ target: { rect: { y: 760 } } }]],
+    ['test', 4, 'NODE_STALE', []],
+    ['agent', 4, 'NODE_STALE', []],
+  ] as const)('scrolls a row out of the strip of the Android gestures before a tap on it, and taps no other view that took its place, for %s and view %d', async (origin, viewAfter, outcome, taps) => {
     const h = harness({ platform: 'android', transition: 0 });
     await openHandle(h);
     const list: NodeFixture = { depth: 1, role: 'android.widget.ScrollView', identifier: 'list', scrollable: true, hiddenBelow: true, rect: { x: 0, y: 100, width: 390, height: 744 } };
     const row = (viewId: number, y: number): NodeFixture => ({ depth: 2, role: 'android.widget.Button', label: 'Delete', viewId, hittable: y < 812, rect: { x: 0, y, width: 390, height: Math.min(48, 844 - y) } });
     h.fake.respond('snapshot', () => {
-      const by = h.fake.of('swipe').length === 0 ? 0 : 60;
-      return { ...ANDROID_ID_SNAPSHOT, gestureTop: 812, nodes: [ANDROID_ID_NODES[0]!, list, row(1, 700 - by), row(2, 760 - by), row(3, 820 - by)] };
+      const [by, view] = h.fake.of('swipe').length === 0 ? [0, 3] : [60, viewAfter];
+      return { ...ANDROID_ID_SNAPSHOT, gestureTop: 812, nodes: [ANDROID_ID_NODES[0]!, list, row(1, 700 - by), row(2, 760 - by), row(view, 820 - by)] };
     });
     const deletes: LocatorExpression = { kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Delete', exact: true } } };
     const last = (await h.handle.locate!(deletes, operation())).at(-1)!;
 
-    await h.handle.perform!(last.ref, { kind: 'tap' }, { ...test(), origin });
+    const tapped = h.handle.perform!(last.ref, { kind: 'tap' }, { ...test(), origin });
 
+    expect(await tapped.then(() => 'tapped', (cause: EngineError) => cause.code)).toBe(outcome);
     expect(h.fake.of('swipe')).toHaveLength(1);
-    expect(h.fake.of('tap')).toHaveLength(1);
-    expect(h.fake.lastArgs('tap')).toMatchObject({ target: { rect: { y: 760 } } });
+    expect(h.fake.of('tap')).toMatchObject(taps);
+  });
+
+  it('starts a sideways swipe in the clear part of a pager above the strip of the Android gestures, not on the carousel in it', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    const sideways = (depth: number, identifier: string, y: number, height: number): NodeFixture => ({ depth, role: 'android.widget.HorizontalScrollView', identifier, scrollable: true, rect: { x: 0, y, width: 390, height } });
+    h.fake.respond('snapshot', () => ({ ...ANDROID_ID_SNAPSHOT, gestureTop: 812, nodes: [ANDROID_ID_NODES[0]!, sideways(1, 'pager', 700, 144), sideways(2, 'carousel', 720, 95)] }));
+
+    await h.handle.perform!((await located(h, testIdQuery('pager'))).ref, { kind: 'swipe', direction: 'right', distance: 0.5, durationMs: 400 }, test());
+
+    expect(h.fake.lastArgs('swipe')).toMatchObject({ from: { y: 710 } });
   });
 
   it('names the app that another one is in front of over a target in it, and counts the target as out of the viewport', async () => {

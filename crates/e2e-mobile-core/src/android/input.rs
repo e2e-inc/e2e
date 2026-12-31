@@ -550,6 +550,9 @@ impl AndroidSession {
     }
 
     fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
+        // The device may have turned since the last tree, and the strip then starts at another height.
+        let display = self.agent.request(Operation::Display, &Arguments::default(), call)?;
+        self.measure(Reader::new(&display).display()?);
         if let Some(top) = self.geometry.gesture_top().filter(|top| self.geometry.units(from).y >= *top) {
             return Err(DriverFailure::new(
                 DriverErrorCode::ElementNotActionable,

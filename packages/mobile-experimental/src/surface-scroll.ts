@@ -47,6 +47,11 @@ function edgeBounds(entry: NodeBinding, { index, read }: Screen, recheck: boolea
   return found.node.rect;
 }
 
+function clearStarts(drag: Drag, region: Rect, scroller: ProjectedNode | undefined, { index, read: { gestureTop } }: Pick<Screen, 'index' | 'read'>, what: string): Drag[] {
+  const start = startAboveGestures(drag, region, gestureTop, what);
+  return scroller === undefined ? [start] : startClear(start, above(region, gestureTop), scroller, index);
+}
+
 interface Centring {
   readonly region: Rect;
   readonly drags: readonly Drag[];
@@ -85,20 +90,18 @@ export class SurfaceScroll {
     const container = scrollBoxAt(screen.index, { x: bounds.width / 2, y: bounds.height / 2 }, action.direction);
     const region = scrollRegion(container ?? bounds, screen.viewport, screen.read, 'the screen');
     const drags = swipeDrags(region, action.direction, action.distance);
-    const clear = container === undefined ? drags : drags.flatMap((drag) => (drag.dy === 0 ? [drag] : startClear(drag, region, container.entry, screen.index)));
-    return clear.map((drag) => startAboveGestures(drag, region, screen.read.gestureTop, 'the screen'));
+    return drags.flatMap((drag) => clearStarts(drag, region, drag.dy === 0 ? undefined : container?.entry, screen, 'the screen'));
   }
 
   async swipeNode(target: NodeBinding, action: SwipeAction, input: InputBudget, signal: AbortSignal): Promise<void> {
     const { rect } = target.node;
     if (rect === undefined) throw notActionable(`node ${target.id} has no bounds to swipe within`);
     const region = scrollRegion(rect, target.viewport, target.read, `node ${target.id}`);
-    const index = this.host.rest.reusable?.index;
-    const scroller = index === undefined ? undefined : refind(target, index);
+    const index = this.host.rest.reusable?.index ?? [];
+    const scroller = refind(target, index);
     const drags = swipeDrags(region, action.direction, action.distance);
-    const clear = index === undefined || scroller === undefined ? drags : drags.flatMap((drag) => startClear(drag, region, scroller, index));
-    const started = clear.map((drag) => startAboveGestures(drag, region, target.read.gestureTop, `node ${target.id}`));
-    await this.pan(started, action.durationMs, input, signal);
+    const clear = drags.flatMap((drag) => clearStarts(drag, region, scroller, { index, read: target.read }, `node ${target.id}`));
+    await this.pan(clear, action.durationMs, input, signal);
   }
 
   async pan(drags: readonly Drag[], durationMs: number, input: InputBudget, signal: AbortSignal): Promise<void> {
@@ -182,7 +185,8 @@ export class SurfaceScroll {
 
   onlyPlaceOf(entry: NodeBinding, index: readonly ProjectedNode[]): ProjectedNode | undefined {
     const places = this.placesOf(entry, { index });
-    return places.length === 1 ? places[0] : undefined;
+    const views = entry.viewId === undefined ? places : index.filter((candidate) => candidate.raw.viewId === entry.viewId && looksLike(entry, candidate));
+    return places.length === 1 && views.length === 1 && views[0] === places[0] ? places[0] : undefined;
   }
 
   private placesOf(entry: NodeBinding, { index }: Pick<Screen, 'index'>): readonly ProjectedNode[] {
@@ -211,8 +215,7 @@ export class SurfaceScroll {
     const androidUnit = measuresInDp(options) ? 'dp' : 'px';
     const covered = container.hittable && bindNode(found, screen).aim?.blocked === 'covered';
     const drags = centringDrags(rect, visible, options.platform === 'ios' ? 'points' : androidUnit, covered);
-    const clear = drags.flatMap((drag) => startClear(drag, region, container.entry, screen.index));
-    return { region, drags: clear.map((drag) => startAboveGestures(drag, region, screen.read.gestureTop, 'the container of the node')) };
+    return { region, drags: drags.flatMap((drag) => clearStarts(drag, region, container.entry, screen, 'the container of the node')) };
   }
 
   async toEdge(entry: NodeBinding | undefined, edge: ScrollEdge, operation: EngineCall, input: InputBudget, recheck = false): Promise<void> {
@@ -227,8 +230,8 @@ export class SurfaceScroll {
     const drag = dragWithin(region, direction, 0.5);
     const scroller = entry === undefined ? scrollBoxAt(first.index, drag, direction)?.entry : refind(entry, first.index);
     const shownPart = scroller?.node.rect === undefined ? region : above(clipTo(scroller.node.rect, first.viewport), first.read.keyboardTop);
-    const [clear = drag] = scroller === undefined ? [] : startClear(drag, shownPart, scroller, first.index);
-    const { x, y, dx, dy } = startAboveGestures(clear, shownPart, first.read.gestureTop, entry === undefined ? 'the screen' : `node ${entry.id}`);
+    const [clear = drag] = clearStarts(drag, shownPart, scroller, first, entry === undefined ? 'the screen' : `node ${entry.id}`);
+    const { x, y, dx, dy } = clear;
     const { seesFrames } = link;
     const { durationMs, gapMs } = seesFrames ? EDGE_DRAG[platform] : SLOW_EDGE_DRAG;
     const swipe = { from: { x, y }, to: { x: x + dx, y: y + dy }, durationMs };

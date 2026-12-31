@@ -32,6 +32,7 @@ pub enum Operation {
     NewestApp = 23,
     Bind = 24,
     HasCrashed = 25,
+    Display = 26,
 }
 
 /// The status of a refusal, when it is one the driver acts on.
@@ -381,7 +382,7 @@ impl<'a> Reader<'a> {
         Ok(self.text()?.filter(|text| !text.is_empty()))
     }
 
-    fn display(&mut self) -> Outcome<Display> {
+    pub fn display(&mut self) -> Outcome<Display> {
         Ok(Display { width: self.int()?, height: self.int()?, density_dpi: self.int()?, rotation: self.int()?, gesture_strip: self.int()? })
     }
 
