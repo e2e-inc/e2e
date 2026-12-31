@@ -274,3 +274,43 @@ describe('mixed states inside a closed shadow root', () => {
     expect(await names(withStates('button', { pressed: true }))).toEqual([]);
   });
 });
+
+describe('closed roots whose host moved between the page and a same-origin frame', () => {
+  let app: FixtureApp;
+  let booted: BootedWorker;
+  let handle: AnySurface;
+  const op = call({ timeoutMs: 30_000 });
+
+  beforeAll(async () => {
+    app = await startFixtureApp();
+    booted = await bootWorker(app.url);
+    ({ opened: { handle } } = booted);
+    await handle.navigate({ url: `${app.url}/closed-order` }, op);
+    await (await testPage(handle)).evaluate(async () => {
+      document.body.innerHTML = '<div id="page"></div><iframe srcdoc="<div id=slot></div>"></iframe><div id="shell"></div>';
+      const shell = document.getElementById('shell')!.attachShadow({ mode: 'open' });
+      shell.innerHTML = '<iframe srcdoc="<div id=slot></div>"></iframe>';
+      const [frame, shelled] = [document.querySelector('iframe')!, shell.querySelector('iframe')!];
+      await Promise.all([frame, shelled].map((each) => new Promise((resolve) => each.addEventListener('load', resolve, { once: true }))));
+      const [inner, shelledInner] = [frame.contentDocument!, shelled.contentDocument!];
+      const widget = (owner: Document, label: string) => {
+        const host = owner.createElement('div');
+        host.attachShadow({ mode: 'closed' }).innerHTML = `<button>${label}</button>`;
+        return host;
+      };
+      shelledInner.getElementById('slot')!.append(widget(shelledInner, 'Frame in a shadow root'));
+      inner.getElementById('slot')!.append(widget(inner, 'Own frame'), widget(document, 'Into frame'));
+      document.getElementById('page')!.append(widget(inner, 'Out of frame'));
+    });
+  });
+
+  afterAll(async () => {
+    await shutdownWorker(booted);
+    await app.close();
+  });
+
+  it('reads each root in the document its host is in now', async () => {
+    const observed = [...walk((await handle.observe({}, op)).root)].filter((node) => node.role === 'button');
+    expect(observed.map((node) => node.name)).toEqual(['Out of frame', 'Own frame', 'Into frame', 'Frame in a shadow root']);
+  });
+});
