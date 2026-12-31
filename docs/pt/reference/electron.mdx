@@ -390,10 +390,15 @@ Todo membro assíncrono é um passo registrado chamado `app.<method>`. A
 
 #### `open`
 
-Inicia o app quando ele não está rodando, com argumentos e variáveis do
-próprio teste somados aos do alvo. A engine espera uma janela carregar. Um
-app que está rodando fica como está; `restart: true` encerra o app e o
-inicia do zero no mesmo diretório de dados do usuário.
+Inicia o app quando ele não está rodando, com argumentos e variáveis do próprio
+teste somados aos do alvo. A engine espera uma janela carregar. Um app que está
+rodando fica como está; `restart: true` encerra o app e o inicia do zero no
+mesmo diretório de dados do usuário. Um app que está se encerrando conta como
+fechado: se o processo principal abriu o próprio inspector, `app.open()` espera
+o app se encerrar e o inicia de novo. Quando o app chama
+`event.preventDefault()` em um encerramento, por exemplo para fazer uma limpeza
+antes, `app.open()` espera até 3 segundos depois dessa chamada para o app se
+encerrar e, se isso não acontecer, deixa o app rodando.
 
 ```ts
 open(options?: ElectronAppOpenOptions): Promise<void>;
@@ -818,10 +823,13 @@ await screen.mouse.up();
   janela desenhando durante esse gesto. O limite de taxa de quadros do Chromium
   continua valendo.
 - `button` é `'left'`, `'right'` ou `'middle'`. Padrão: `'left'`.
+- Pressionar `Escape` durante um arrasto HTML cancela o arrasto, como acontece
+  com um usuário: a página recebe `dragend` e nenhum `keydown`, e `up` não solta
+  nenhum elemento na página.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | `move` ou `wheel` recebe qualquer coisa além de dois números finitos, ou `button` não é um dos três nomes. |
+| `INVALID_ARGUMENT` | `move` ou `wheel` recebe qualquer coisa além de dois números finitos, `button` não é um dos três nomes, ou `down` ou `up` recebe uma opção diferente de `button`, como o `clickCount` do Playwright. |
 
 #### `waitForURL`
 
