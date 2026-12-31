@@ -263,6 +263,7 @@ describe('ManagedProcess stall diagnostics', () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const log = path.join('out', 'services.log');
@@ -368,6 +369,31 @@ describe('ManagedProcess stall diagnostics', () => {
       'service "compose" was not reachable at http://127.0.0.1:1/ within 1000 ms\nset log on this server() to keep its output',
     );
     expect(fs.existsSync(path.join(dir, 'out'))).toBe(false);
+  });
+
+  it.each([
+    { name: 'names the status of a server that keeps answering outside 200-499', probes: [500], reason: 'did not become ready within 500 ms. Last response from http://localhost/ was HTTP 500 (expected 200-499)' },
+    { name: 'names the latest status when the last probe times out', probes: [503, 500, 'hang'], reason: 'did not become ready within 500 ms. Last response from http://localhost/ was HTTP 500 (expected 200-499)' },
+    { name: 'drops an earlier status once the server refuses connections', probes: [503, 'refuse'], reason: 'was not reachable at http://localhost/ within 500 ms' },
+  ] as const)('$name', async ({ probes, reason }) => {
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+    const refused = new TypeError('fetch failed');
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(refused).mockImplementation((_url, init) => {
+      const probe = probes[Math.min(fetch.mock.calls.length - 2, probes.length - 1)];
+      if (typeof probe === 'number') return Promise.resolve(new Response(null, { status: probe }));
+      if (probe === 'refuse') return Promise.reject(refused);
+      return new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
+    });
+    const app = new ManagedProcess('service "app"', stalled('setInterval(() => {}, 1000)', { startupTimeout: 500 }), dir, 'http://localhost/');
+    try {
+      expect((await failureOf(app)).message).toBe(`service "app" ${reason}\nset log on this server() to keep its output`);
+    } finally {
+      await app.stop();
+    }
   });
 
   it('narrates once at half the budget while the wait goes on', async () => {

@@ -86,15 +86,21 @@ function describeExit(exit: ExitStatus): string {
   return exit.code === null ? `was terminated by ${exit.signal}` : `exited with code ${exit.code}`;
 }
 
-async function answers(url: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+type ProbeResult = number | 'timeout' | 'unreachable';
+
+async function probe(url: string, timeoutMs: number, signal?: AbortSignal): Promise<ProbeResult> {
   try {
     const timeout = AbortSignal.timeout(timeoutMs);
     const response = await fetch(url, { redirect: 'manual', signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]) });
     void response.body?.cancel().catch(() => undefined);
-    return response.status >= 200 && response.status <= 499;
-  } catch {
-    return false;
+    return response.status;
+  } catch (cause) {
+    return cause instanceof Error && cause.name === 'TimeoutError' ? 'timeout' : 'unreachable';
   }
+}
+
+function isReady(result: ProbeResult): boolean {
+  return typeof result === 'number' && result >= 200 && result <= 499;
 }
 
 interface ManagedProcessHooks {
@@ -128,7 +134,7 @@ export class ManagedProcess {
     if (this.command.reuseExisting === true && !reuse) {
       this.hooks.notice?.('reuseExisting is ignored in CI, starting the server', 'warning');
     }
-    if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal)) {
+    if (isReady(await probe(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal))) {
       if (reuse) {
         this.hooks.notice?.(`reusing the process already serving ${displayUrl}`);
         return 'reused';
@@ -182,9 +188,10 @@ export class ManagedProcess {
       });
     });
 
-    const half = startupTimeout / 2;
+    const half = Math.floor(startupTimeout / 2);
     let noticed = half < PROGRESS_NOTICE_MIN_MS;
     let pollMs = READY_POLL_MIN_MS;
+    let lastStatus: number | undefined;
     for (;;) {
       if (aborted()) {
         await this.stop(force);
@@ -203,7 +210,10 @@ export class ManagedProcess {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         await this.stop(force);
-        throw this.unreachable(`${this.label} was not reachable at ${displayUrl} within ${startupTimeout} ms`, logOffset);
+        const message = lastStatus === undefined
+          ? `${this.label} was not reachable at ${displayUrl} within ${startupTimeout} ms`
+          : `${this.label} did not become ready within ${startupTimeout} ms. Last response from ${displayUrl} was HTTP ${lastStatus} (expected 200-499)`;
+        throw this.unreachable(message, logOffset);
       }
       if (!noticed && remaining <= half) {
         noticed = true;
@@ -213,11 +223,13 @@ export class ManagedProcess {
         );
       }
       const untilHalf = noticed ? Number.POSITIVE_INFINITY : Math.max(READY_POLL_MIN_MS, remaining - half);
-      if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, remaining, untilHalf), signal)) {
+      const result = await probe(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, remaining, untilHalf), signal);
+      if (isReady(result)) {
         if (exit !== undefined || aborted()) continue;
         this.watching = true;
         return;
       }
+      if (result !== 'timeout') lastStatus = result === 'unreachable' ? undefined : result;
       await Promise.race([
         sleep(Math.min(pollMs, untilHalf, Math.max(0, deadline - Date.now())), signal).catch(() => undefined),
         exited,
