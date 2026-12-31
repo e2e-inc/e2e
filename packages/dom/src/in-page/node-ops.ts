@@ -1200,20 +1200,25 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const caretToEnd = !resetSelection && !wasFocused;
       const caretAfterFocus = caretToEnd && (isInput(target) || isTextArea(target)) && fieldCaretToEnd(target);
       let took = false;
+      let pageSelected = false;
       const onFocus = (event: Event): void => {
         if (event.target === target) took = true;
       };
+      const onFocusIn = (event: Event): void => {
+        if (event.target === target) pageSelected = (ownerDocOf(target).getSelection()?.toString() ?? '') !== '';
+      };
       prevRoot.addEventListener('focus', onFocus, true);
+      prevRoot.addEventListener('focusin', onFocusIn);
       if (isHtmlSvgOrMathEl(target)) {
         callFocusMethod(target, 'focus');
         callFocusMethod(target, 'focus');
       }
       prevRoot.removeEventListener('focus', onFocus, true);
+      prevRoot.removeEventListener('focusin', onFocusIn);
       if (window.closed) return 'closed';
       if (holdsFocus(target)) {
         focusFrameOf(target);
-        const fieldSelection = caretAfterFocus ? ownerDocOf(target).getSelection() : null;
-        if (fieldSelection !== null && fieldSelection.toString() === '') fieldSelection.modify('move', 'forward', 'documentboundary');
+        if (caretAfterFocus && !pageSelected) ownerDocOf(target).getSelection()?.modify('move', 'forward', 'documentboundary');
         if (resetSelection && !wasFocused && isInput(target)) {
           try {
             target.setSelectionRange(0, 0);
