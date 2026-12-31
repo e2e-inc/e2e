@@ -335,6 +335,8 @@ describe('urlMatches', () => {
     expect(urlMatches('http://localhost:3000/a', 'http://localhost:3000/a/../a', base.href)).toBe(true);
     expect(urlMatches('http://localhost:3000/a?x=1', '/a', base.href)).toBe(false);
     expect(urlMatches('http://localhost:3000/beta/board', /beta/, base.href)).toBe(true);
+    expect(urlMatches('http://localhost:3000/tags/a%7Cb', '/tags/a|b', base.href)).toBe(true);
+    expect(urlMatches('http://localhost:3000/tags/a|b', '/tags/a|b', base.href)).toBe(true);
   });
 
   it('ignoreCase folds a string comparison and sets or clears the i flag of a regexp', () => {

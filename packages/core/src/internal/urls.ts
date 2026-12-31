@@ -272,7 +272,8 @@ export function sameSite(url: string | URL, site: string): boolean {
 /**
  * Compares a current URL to an expected string/regexp.
  * Relative expected strings resolve against the base URL; string comparison is
- * exact after WHATWG serialization; regexps test the complete serialized URL.
+ * exact after WHATWG serialization, where a `|` in the path also matches its
+ * `%7C` spelling; regexps test the complete serialized URL.
  * Anything else is `INVALID_ARGUMENT`, the `toTextPattern` rule.
  * `ignoreCase` is Playwright's: `true` compares a string case-insensitively
  * and adds the `i` flag to a regexp, `false` removes it.
@@ -294,9 +295,10 @@ export function urlMatches(
     return false;
   }
   const actual = serializeForComparison(current);
-  return ignoreCase === true
-    ? actual.toLowerCase() === expectedUrl.href.toLowerCase()
-    : actual === expectedUrl.href;
+  const spellings = [expectedUrl.href];
+  expectedUrl.pathname = expectedUrl.pathname.replaceAll('|', '%7C');
+  spellings.push(expectedUrl.href);
+  return spellings.some((href) => (ignoreCase === true ? actual.toLowerCase() === href.toLowerCase() : actual === href));
 }
 
 function serializeForComparison(url: string): string {
