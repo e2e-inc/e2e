@@ -1212,7 +1212,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (window.closed) return 'closed';
       if (holdsFocus(target)) {
         focusFrameOf(target);
-        if (caretAfterFocus) ownerDocOf(target).getSelection()?.modify('move', 'forward', 'documentboundary');
+        const fieldSelection = caretAfterFocus ? ownerDocOf(target).getSelection() : null;
+        if (fieldSelection !== null && fieldSelection.toString() === '') fieldSelection.modify('move', 'forward', 'documentboundary');
         if (resetSelection && !wasFocused && isInput(target)) {
           try {
             target.setSelectionRange(0, 0);

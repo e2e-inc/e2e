@@ -74,6 +74,7 @@ test.describe('forms', { tags: ['forms'] }, () => {
       '<label for="town">Town</label><input id="town" value="War">',
       '<label tabindex="0" for="pick">Pick a file</label><input type="file" id="pick" hidden>',
       '<input type="number" aria-label="Count" value="12"><input type="email" aria-label="Mail" value="ada@example.co">',
+      '<input type="number" aria-label="Total" value="10" onfocus="this.select()">',
       '<div contenteditable role="textbox" aria-label="Card"><p>Hello</p><div contenteditable="false">report.pdf</div></div>',
       '<label for="face">Face</label><x-face id="face"></x-face>',
       '<script>customElements.define("x-face", class extends HTMLElement { static formAssociated = true; constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = "<input aria-label=Inner>"; } focus() { this.shadowRoot.querySelector("input").focus(); } })</script>',
@@ -93,6 +94,7 @@ test.describe('forms', { tags: ['forms'] }, () => {
     await rich.pressSequentially('saw');
     await lines.pressSequentially('saw');
     await amount.pressSequentially('25');
+    await screen.getByRole('spinbutton', 'Total').pressSequentially('25');
     await draft.pressSequentially('saw');
     await inline.pressSequentially('saw');
     await screen.getByText('Town').pressSequentially('saw');
@@ -106,6 +108,7 @@ test.describe('forms', { tags: ['forms'] }, () => {
     await expect(screen.locator('[aria-label="Rich"] [contenteditable="true"]')).toHaveText('Nested');
     await expect(screen.locator('[aria-label="Lines"] p:last-child')).toHaveText('saw');
     await expect(amount).toHaveValue('25');
+    await expect(screen.getByRole('spinbutton', 'Total')).toHaveValue('25');
     await expect(draft).toHaveText('saw');
     await expect(inline).toHaveValue('Hellosaw');
     await expect(screen.getByRole('textbox', 'Town')).toHaveValue('Warsaw');
