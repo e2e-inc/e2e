@@ -151,6 +151,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     'next-route-announcer',
   ];
   const OPAQUE_TAGS = ['svg', 'math', 'canvas', 'video', 'audio'];
+  const UNPAINTED_CONTENT_TAGS = ['canvas', 'video', 'audio', 'iframe', 'progress', 'meter'];
   const SVG_LISTED = `a, text, foreignObject, [role], [tabindex], [aria-label], [aria-labelledby], [${CSS.escape(options.testIdAttribute)}]`;
   const NON_HOST_TAGS = [...OPAQUE_TAGS, 'iframe', 'img', 'hr', 'br', 'wbr', 'area', 'a', 'button', 'input', 'textarea', 'select'];
   const MAX_SELECT_OPTIONS = 60;
@@ -1778,8 +1779,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const directTextOf = memoized((el: Element): string => {
     if (localOf(el) === 'textarea' && isHtml(el)) return '';
-    const tag = tagOf(el).toLowerCase();
-    if (OPAQUE_TAGS.indexOf(tag) !== -1 && tag !== 'svg' && tag !== 'math') return '';
+    if (UNPAINTED_CONTENT_TAGS.indexOf(tagOf(el).toLowerCase()) !== -1) return '';
     if (skipsContents(el, styleOf(el)) || (isA(el, HTMLSlotElement) && el.assignedNodes().length > 0 && flowsInLine(el))) return '';
     return textNodesOf(el, renderedChildrenOf(el)).replace(/\s+/g, ' ').trim();
   });
@@ -1794,7 +1794,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return out;
   };
 
-  const LINE_BREAKING_TAGS = [...SKIP_TAGS, ...OPAQUE_TAGS, 'iframe', 'img', 'input', 'select', 'textarea', 'br'];
+  const LINE_BREAKING_TAGS = [...SKIP_TAGS, ...OPAQUE_TAGS, 'iframe', 'progress', 'meter', 'img', 'input', 'select', 'textarea', 'br'];
 
   const flowsInLine = memoized((el: Element): boolean => {
     if (LINE_BREAKING_TAGS.indexOf(tagOf(el).toLowerCase()) !== -1 || isEditingHost(el)) return false;
@@ -3185,6 +3185,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       return;
     }
     if (OPAQUE_TAGS.indexOf(tag) !== -1 && (tag !== 'svg' || el.querySelector(SVG_LISTED) === null)) return;
+    if (UNPAINTED_CONTENT_TAGS.indexOf(tag) !== -1) return;
     if (skipsContents(el, style)) return;
     const shadow = shadowRootOf(el);
     for (const child of shadow !== null ? childrenOf(shadow) : slottedChildrenOf(el) ?? childrenOf(el)) walk(child, nextParent);
