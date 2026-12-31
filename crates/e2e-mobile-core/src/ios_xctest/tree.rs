@@ -569,8 +569,9 @@ fn above_pinned_bar(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Rec
     let is_track = |part: &&RawNode| part.depth == scroller.depth + 1 && scroll_bar(part).is_some_and(|bar| bar.vertical);
     let Some(track) = inside.clone().find(is_track) else { return frame };
     let (top, end) = (track.rect.y + track.rect.height, frame.y + frame.height);
+    let overlaps_x = bar.rect.x < frame.x + frame.width && bar.rect.x + bar.rect.width > frame.x;
     // The track of a scroller that ends above a bar ends with it, give or take what rounding leaves.
-    let is_pinned = end - top >= 1.0 && (top - 1.0..end).contains(&bar.rect.y);
+    let is_pinned = overlaps_x && end - top >= 1.0 && (top - 1.0..end).contains(&bar.rect.y);
     if is_pinned { Rect { height: (top - frame.y).max(0.0), ..frame } } else { frame }
 }
 
@@ -687,7 +688,8 @@ where
     let in_page = nodes[..at].iter().zip(&ends).any(|(holder, end)| *end > at && holder.role == "WebView");
     let asked = if is_named(node) { Some(at) } else { holder.filter(|holder| is_named(&nodes[*holder])) };
     let Some(asked) = asked.filter(|_| !(node.on_keyboard || in_page || node.bundle_id.is_some())) else { return Ok(Some(tap)) };
-    ios_tree::reached(viewport.rect().clip(&node.rect), tap, &mut Asking { nodes, ends, at: asked, hit })
+    let shown = shown_through(viewport, &scrollers_around(nodes, at, viewport)).clip(&node.rect);
+    ios_tree::reached(shown, tap, &mut Asking { nodes, ends, at: asked, hit })
 }
 
 /// Asks the runner about the node at `at`.
@@ -1532,6 +1534,46 @@ mod tests {
             ]),
         );
         assert_eq!(hittable(&read), ["Clear", "Vertical scroll bar, 2 pages", "On the bar"]);
+
+        // An unnamed sibling beside the scroller (no horizontal overlap) is not a pinned bar over the list.
+        let beside = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800],
+                [1, 4, 0, 0, 0, 400, 800],
+                [2, 47, 0, 0, 0, 200, 800],
+                [3, 9, 0, 10, 720, 180, 40, "", "Row"],
+                [3, 1, 0, 180, 100, 20, 600, "", "Vertical scroll bar, 2 pages", "0%"],
+                [2, 1, 0, 250, 708, 120, 40],
+                [3, 48, 0, 250, 708, 120, 40, "", "Side note"]
+            ]),
+        );
+        assert_eq!(hittable(&beside), ["Row", "Vertical scroll bar, 2 pages", "Side note"]);
+
+        // Fallback probes during `reached()` stay inside the scroller clip above the pinned bar.
+        let clipped = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800],
+                [1, 4, 0, 0, 0, 400, 800],
+                [2, 47, 0, 0, 0, 400, 800],
+                [3, 9, 0, 10, 680, 360, 100, "part-row", "Part"],
+                [3, 1, 0, 380, 100, 20, 600, "", "Vertical scroll bar, 2 pages", "0%"],
+                [2, 1, 0, 16, 708, 270, 40],
+                [3, 48, 0, 16, 708, 270, 40, "", "Pinned"]
+            ]),
+        );
+        let mut probed = Vec::new();
+        let mut cover = RawNode::new(0, 0, "Other");
+        cover.label = Some("Badge".into());
+        cover.rect = Rect { x: 10.0, y: 680.0, width: 360.0, height: 20.0 };
+        let _ = reached(&clipped.nodes, 3, None, Point { x: 190.0, y: 690.0 }, clipped.viewport, |points| {
+            probed.extend_from_slice(points);
+            Ok(points.iter().map(|_| Some(Some(cover.clone()))).collect())
+        })
+        .unwrap();
+        assert!(!probed.is_empty());
+        assert!(probed.iter().all(|point| point.y <= 700.0), "probed behind the pinned bar: {probed:?}");
     }
 
     /// A read marks what a tap reaches at the point it goes to. A node that never stops is touched ahead of that, and all
