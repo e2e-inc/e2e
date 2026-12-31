@@ -3185,10 +3185,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       return;
     }
     if (OPAQUE_TAGS.indexOf(tag) !== -1 && (tag !== 'svg' || el.querySelector(SVG_LISTED) === null)) return;
-    if (UNPAINTED_CONTENT_TAGS.indexOf(tag) !== -1) return;
-    if (skipsContents(el, style)) return;
-    const shadow = shadowRootOf(el);
-    for (const child of shadow !== null ? childrenOf(shadow) : slottedChildrenOf(el) ?? childrenOf(el)) walk(child, nextParent);
+    if (tag === 'iframe' || tag === 'progress' || skipsContents(el, style)) return;
+    if (UNPAINTED_CONTENT_TAGS.indexOf(tag) === -1) {
+      const shadow = shadowRootOf(el);
+      for (const child of shadow !== null ? childrenOf(shadow) : slottedChildrenOf(el) ?? childrenOf(el)) walk(child, nextParent);
+    }
     for (const target of owned) {
       if (!walked.has(target) && !isDroppedAbove(target)) walk(target, nextParent);
     }
