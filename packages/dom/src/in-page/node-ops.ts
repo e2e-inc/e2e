@@ -1107,6 +1107,22 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (!SET_VALUE_TYPES.has(type)) return { ok: false, reason: `Input of type ${JSON.stringify(type)} cannot be filled`, final: true };
     return { ok: true, value: value.trim() };
   };
+  const fieldCaretToEnd = (field: HTMLInputElement | HTMLTextAreaElement): void => {
+    if (field.selectionStart !== null) {
+      const end = field.value.length;
+      if (field.selectionStart !== end || field.selectionEnd !== end) field.setSelectionRange(end, end);
+      return;
+    }
+    const value = field.value;
+    if (!isInput(field) || field.multiple || !TEXT_INPUT_TYPES.has(typeOf(field)) || value === '') return;
+    const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    for (const next of ['', value]) {
+      if (nativeSet !== undefined) nativeSet.call(field, next);
+      else field.value = next;
+    }
+  };
+  const holdsInlineCaret = (at: Node): boolean =>
+    at.nodeType === Node.TEXT_NODE || tagOf(at as Element) === 'BR' || getComputedStyle(at as Element).display.startsWith('inline');
   const ops: NodeOps = {
     followLabel() {
       const control = labelled();
@@ -1166,7 +1182,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       scroll(target, block);
     },
     focus(resetSelection = false) {
-      const target = live();
+      const matched = live();
+      const target = isLabel(matched) ? (matched.control ?? matched) : matched;
       const wasFocused = holdsFocus(target);
       const prevRoot = rootNodeOf(target);
       const prevActive = isDocument(prevRoot) || isShadowRoot(prevRoot) ? prevRoot.activeElement : ownerDocOf(target).activeElement;
@@ -1177,10 +1194,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
       }
       const caretToEnd = !resetSelection && !wasFocused;
-      if (caretToEnd && (isInput(target) || isTextArea(target)) && target.selectionStart !== null) {
-        const end = target.value.length;
-        if (target.selectionStart !== end || target.selectionEnd !== end) target.setSelectionRange(end, end);
-      }
+      if (caretToEnd && (isInput(target) || isTextArea(target))) fieldCaretToEnd(target);
       let took = false;
       const onFocus = (event: Event): void => {
         if (event.target === target) took = true;
@@ -1212,7 +1226,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
             },
           });
           let last: Node | null = null;
-          for (let at = walker.nextNode(); at !== null; at = walker.nextNode()) last = at;
+          let inline: Node | null = null;
+          for (let at = walker.nextNode(); at !== null; at = walker.nextNode()) {
+            last = at;
+            if (holdsInlineCaret(at)) inline = at;
+          }
+          last = inline ?? last;
           const parent = last?.parentNode ?? null;
           if (last === null || parent === null) {
             selection.selectAllChildren(target);
