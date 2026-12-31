@@ -195,7 +195,7 @@ export class AppProcess {
       opened = true;
       const left = (): number => Math.max(1, budget.waits.remaining());
       await raceAbort(() => Promise.race([this.setUp(app, setup, left), quitEarly]), operation.signal, 'setting up the app');
-      const settled = (page: PageTarget): Promise<PageTarget> => raceAbort(() => Promise.race([windowPage(app, page, open, deadline), quitEarly]), operation.signal, 'waiting for the first window to load');
+      const settled = (page: PageTarget): Promise<PageTarget> => raceAbort(() => Promise.race([windowPage(app, page, open, deadline, operation.signal), quitEarly]), operation.signal, 'waiting for the first window to load');
       first = await settled(first);
       do {
         while (first.isClosed()) first = await settled(await window());
@@ -634,18 +634,22 @@ async function loaded(app: RunningApp, pages: () => PageTarget[], deadline: Dead
   }
 }
 
-async function windowPage(app: RunningApp, view: PageTarget, open: () => PageTarget[], launch: Deadline): Promise<PageTarget> {
+async function windowPage(app: RunningApp, view: PageTarget, open: () => PageTarget[], launch: Deadline, signal: AbortSignal): Promise<PageTarget> {
   const deadline = new Deadline(Math.min(WINDOW_PAGE_MS, launch.remaining()));
   const main = await answerWithin(app.main, Math.min(ANSWER_MS, deadline.remaining()));
   if (main === undefined) return view;
   try {
-    while (!deadline.expired()) {
+    while (!signal.aborted && !deadline.expired() && app.process.ended === undefined) {
       const changed = new Promise<void>((resolve) => {
         app.wakeLaunch = resolve;
       });
+      const settle = (): Promise<void | undefined> => answerWithin(changed, Math.min(100, deadline.remaining()));
       const own = await answerWithin(main.evaluate(windowPageOf, { view: view.targetId, candidates: [...app.pages.keys()] }), Math.min(ANSWER_MS, deadline.remaining()));
       if (own === null) return view;
-      if (own === undefined) continue;
+      if (own === undefined) {
+        await settle();
+        continue;
+      }
       const page = own.targetId === undefined ? undefined : app.pages.get(own.targetId);
       if (page?.isClosed() === true || page?.unreachableUrl !== undefined) return view;
       const shown = open();
@@ -654,8 +658,8 @@ async function windowPage(app: RunningApp, view: PageTarget, open: () => PageTar
         const ready = !each.isClosed() && (await parsed(each, app.process.browser.root, new Deadline(Math.min(ANSWER_MS, deadline.remaining()))));
         if (ready && !each.isClosed() && each.unreachableUrl === undefined) return each;
       }
-      if (!own.loading) return view;
-      await answerWithin(changed, Math.min(100, deadline.remaining()));
+      if (!own.loading && (page === undefined || shown.includes(page))) return view;
+      await settle();
     }
     return view;
   } finally {
