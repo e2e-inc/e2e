@@ -139,6 +139,7 @@ export class ManagedProcess {
     const { readyUrl } = this;
     const displayUrl = printableUrl(readyUrl);
     const startupTimeout = this.command.startupTimeout ?? DEFAULT_STARTUP_TIMEOUT_MS;
+    const startedAt = Date.now();
     const reuse = this.command.reuseExisting === true && this.hooks.ci !== true;
     if (this.command.reuseExisting === true && !reuse) {
       this.hooks.notice?.('reuseExisting is ignored in CI, starting the server', 'warning');
@@ -158,13 +159,14 @@ export class ManagedProcess {
       );
     }
     if (aborted()) return;
+    const readinessBudget = startupTimeout - (Date.now() - startedAt);
     const { env, forwarded } = await childEnv(this.command, this.hooks);
     if (aborted()) return;
     const unusable = forwarded.find(([, value]) => value.includes('\0'));
     if (unusable !== undefined) {
       throw new InfrastructureError('APP_UNREACHABLE', `${this.label} failed to start "${this.command.executable}": env.${unusable[0]} contains a null byte`);
     }
-    const deadline = Date.now() + startupTimeout;
+    const deadline = Date.now() + readinessBudget;
     if (this.command.log !== undefined) {
       this.envSecrets = forwarded.filter(([name, value]) =>
         value.length >= REDACTED_ENV_MIN_LENGTH && !(this.command.env?.[name] === value && PLAIN_SERVER_SETTING.test(`${name}=${value}`)),
