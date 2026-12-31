@@ -53,6 +53,7 @@ export function selectorExpression(selector: string): CustomLocatorExpression {
 function expressionSelectors(expression: LocatorExpression, found = new Set<string>()): readonly string[] {
   switch (expression.kind) {
     case 'query':
+      if (expression.query.kind === 'text') found.add('svg title');
       if (expression.scope !== undefined) expressionSelectors(expression.scope, found);
       break;
     case 'filter':
