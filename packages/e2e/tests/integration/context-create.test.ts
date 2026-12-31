@@ -7,12 +7,12 @@ import type { RunOutcome } from '../../src/run/runner.ts';
 import { defineService } from '../../src/index.ts';
 import { TestError } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, FAKE_APP_URL, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
-import { runRecorded } from '../helpers/core-shop.ts';
-import { replayFiles } from '../helpers/replay-files.ts';
+import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { gate } from '../helpers/gate.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, resultByTitle, runExisting, runProject, type FixtureProject } from '../helpers/run-project.ts';
+import { replayFiles } from '../helpers/replay-files.ts';
 
 const SETUP = `import { test } from 'e2e';
 
@@ -172,14 +172,13 @@ function incrementExecutor(calls: { count: number }): StepExecutor {
     version: 'test',
     async runStep(context: StepExecutorContext) {
       calls.count += 1;
-      const shown = async () => Number(/"Count" text="(\d+)"/u.exec((await context.observe()).text)![1]);
-      const expected = await shown() + 1;
-      return runRecorded(
-        context,
-        "await screen.getByRole('button', 'Increment').tap();",
-        `await expect(screen.getByRole('status', 'Count')).toHaveText('${String(expected)}');`,
-        'incremented',
-      );
+      if ((context.replayedPrefix?.replayedActions.length ?? 0) === 0) {
+        const observation = await context.observe();
+        await context.actions.tap({ id: nodeIdFor(observation.text, /button "Increment"/) });
+      }
+      const { text } = await context.observe();
+      const expected = /"Count" text="(\d+)"/u.exec(text)![1]!;
+      return { status: 'passed', summary: 'incremented', verify: [{ role: 'status', name: 'Count', check: 'exact', expected }] };
     },
   };
 }

@@ -52,7 +52,7 @@ async function act(options: {
   });
   const tools = Object.fromEntries(Object.entries(options.tools ?? {}).map(([name, definition]) => [
     name,
-    defineTool({ ...definition, execute: async (input: unknown) => { ran.push([name, input]); return 'ran'; }, toModelOutput: ({ output }: { readonly output: unknown }) => ({ type: 'text', value: String(output) }) } as never, { mutates: false }),
+    defineTool({ ...definition, execute: async (input: unknown) => { ran.push([name, input]); return 'ran'; } } as never, { mutates: false }),
   ]));
   const engine = options.fullGrammar === true
     ? createFakeEngine().engine
@@ -193,14 +193,14 @@ describe('the rest of a definition', () => {
     expect(run.ran).toEqual([['inspect', { tree: { label: 'root', children: [] } }]]);
   });
 
-  it.each(['screenshot', 'status', 'passed', 'run_code'])('keeps the names and schemas of the whole grammar when the value is "%s"', async (word) => {
+  it.each(['observe', 'status', 'passed', 'type_secret'])('keeps the names and schemas of the whole grammar when the value is "%s"', async (word) => {
     const reference = await act({ secret: VALUE, fullGrammar: true });
     const run = await act({ secret: word, fullGrammar: true });
     const contract = (sent: Run) => sent.requests[0]!.map(({ name, inputSchema }) => [name, stripDescriptions(inputSchema)]);
 
     expect(run.outcome).toEqual({ summary: 'done' });
     expect(contract(run)).toEqual(contract(reference));
-    expect(contract(run).map(([name]) => name)).toEqual(expect.arrayContaining(['screenshot', 'run_code', 'complete_step']));
+    expect(contract(run).map(([name]) => name)).toEqual(expect.arrayContaining(['observe', 'type_secret', 'complete_step']));
   });
 
   it('keeps the grammar an executor offers beside its own tools', async () => {

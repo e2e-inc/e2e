@@ -166,19 +166,5 @@ export const EXTRACT_REQUEST = [
   'the shape the instruction implies. Rejections list the errors and the required field paths.',
 ].join('\n');
 
-const RECORDING_RULES = [
-  'It is the body of an async function with screen and expect in scope. It can only read the screen, and it runs on later runs without you, against fresh data.',
-  'Find nodes with screen.getByRole(role, name), getByLabel(text), getByText(text), or getByTestId(id), as the observation lists them, and scope one with .filter({ hasText }), .first(), or .nth(i). A string matches the whole text; a regular expression matches part of it. Code cannot use node ids.',
-  'Read with await locator.textContent(), inputValue(), allTextContents(), count(), or isVisible(), after an await expect(locator).toBeVisible() so that the value is there. expect(locator) also has toHaveText, toContainText, toHaveValue, toBeChecked, toHaveCount, and .not; expect(value) has toBe, toEqual, toContain, and toBeCloseTo.',
-  'Compute what the instruction asks to compare or add up from what the screen shows.',
-];
-
-export const RECORD_EXTRACTION = [
-  EXTRACT_REQUEST,
-  'Also include "code" in that object: when found is true, JavaScript that reads the same value from the screen again and returns it in the shape of "value".',
-  ...RECORDING_RULES,
-  'Never spell an extracted value out in the code. Use null when found is false or when code cannot read the value.',
-].join('\n');
-
 export const EXTRACT_REPAIR_OUTLET =
   'Correct a misread or a wrong shape. When the data the observation shows cannot satisfy the errors, respond with "found": false and say why in "missing" rather than change a value to fit.';

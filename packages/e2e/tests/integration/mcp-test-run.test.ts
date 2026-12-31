@@ -5,10 +5,10 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { E2EConfig } from '../../src/index.ts';
-import { codingModel } from '../helpers/coding-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { createProject, runExisting, webTarget, type FixtureProject } from '../helpers/run-project.ts';
 import { replayFiles } from '../helpers/replay-files.ts';
+import { stepModel, tap } from '../helpers/step-model.ts';
 
 const sessionModule = new URL('../../dist/session/host.js', import.meta.url).href;
 const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/session/host.ts');
@@ -282,10 +282,10 @@ test('increments the counter', async ({ agent, screen }) => {
 });
 `;
 
-const counterModel = () => codingModel({
+const counterModel = () => stepModel({
   'increment the counter twice': {
-    code: ["const increment = screen.getByRole('button', 'Increment');\nawait increment.tap();\nawait increment.tap();"],
-    check: "await expect(screen.getByRole('status', 'Counter')).toHaveText('2');",
+    turns: [[tap(/button "Increment"/u), tap(/button "Increment"/u)]],
+    verify: [{ role: 'status', name: 'Counter', check: 'exact', expected: '2' }],
   },
 });
 

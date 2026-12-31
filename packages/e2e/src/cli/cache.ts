@@ -17,7 +17,6 @@ interface CacheOptions {
 interface CacheEntrySummary {
   readonly name: string;
   readonly bytes: number;
-  readonly kind: string;
   readonly actions: number;
   readonly edited: boolean;
   readonly testId: string;
@@ -117,8 +116,8 @@ async function readContents(directory: string): Promise<CacheContents> {
       unreadable.push(`${name}: ${read.reason}`);
       continue;
     }
-    const { kind, actions, test, target } = read.recording;
-    entries.push({ name, bytes, kind, actions, edited: read.edited, testId: test, targetId: target });
+    const { actions, test, target } = read.recording;
+    entries.push({ name, bytes, actions, edited: read.edited, testId: test, targetId: target });
   }
   return { directory, entries, unreadable, legacy, foreign, removable };
 }
@@ -139,11 +138,10 @@ function list(contents: CacheContents): number {
     .map((entry) => [
       entry.testId,
       entry.targetId,
-      entry.kind,
       String(entry.actions),
       `${entry.name}${entry.edited ? ' (edited)' : ''}`,
     ]);
-  const header = ['TEST', 'TARGET', 'STEP', 'ACTIONS', 'FILE'];
+  const header = ['TEST', 'TARGET', 'ACTIONS', 'FILE'];
   const widths = header.map((title, column) =>
     Math.max(visibleWidth(title), ...rows.map((row) => visibleWidth(row[column]!))),
   );

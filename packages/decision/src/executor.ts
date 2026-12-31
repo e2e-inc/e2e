@@ -13,6 +13,7 @@ import { assertionRequest, completionRequest, operationRequest, targetRequest, t
 import { askText, DRAWN_FIELD, PATHS, TARGET, TARGET_WITH_KEYBOARD, TEXT, TEXT_WITH_INPUTS, withoutSentenceStop, type Ask, type FieldInput } from './text.ts';
 import type { DecisionExecutorOptions } from './types.ts';
 const RUNTIME_CODES = new Set(['STEP_BUDGET_EXHAUSTED', 'STEP_TIMEOUT', 'CANCELLED']);
+const SECRET_FILL = /^fill secret "(?:[^"\\]|\\.)*"/;
 /** Builds a step executor that acts through a decision model and an optional text model. */
 export function decisionExecutor(options: DecisionExecutorOptions): StepExecutor {
   if (typeof options !== 'object' || options === null) {
@@ -31,7 +32,7 @@ export function decisionExecutor(options: DecisionExecutorOptions): StepExecutor
   return {
     name: 'decision',
     version: '2',
-    cache: 'off',
+    cache: 'inherit',
     ...(textModel === undefined ? {} : { model: textModel }),
     ...(options.vision === true ? { vision: true } : {}),
     async runStep(ctx) {
@@ -62,7 +63,7 @@ class Step {
   private calls = 0;
   private readonly turns: StepTurn[] = [];
   private readonly transcript: string[] = [];
-  private readonly history: HistoryEntry[] = [];
+  private readonly history: HistoryEntry[];
   private readonly language: Exclude<LanguageModel, string> | undefined;
   private readonly canType: boolean;
   private readonly vision: boolean;
@@ -79,6 +80,7 @@ class Step {
     private readonly options: DecisionExecutorOptions,
     private readonly gates: Gates,
   ) {
+    this.history = seedHistory(ctx);
     this.language = ctx.model as Exclude<LanguageModel, string> | undefined;
     this.canType = this.language !== undefined && ctx.target.verbs.has('type');
     this.vision = ctx.step.vision === false ? false : options.vision === true;
@@ -153,6 +155,7 @@ class Step {
     return inconclusive(`The screen does not settle the assertion (${evidence}).`);
   }
   private async act(): Promise<StepVerdict> {
+    if (this.ctx.verifyOnly === true) return this.verify();
     for (;;) {
       const view = await this.view(this.canType);
       this.origin ??= view.path;
@@ -179,6 +182,13 @@ class Step {
       }
       await this.take(next, op);
     }
+  }
+  private async verify(): Promise<StepVerdict> {
+    const first = await this.completion();
+    const settled = typeof first === 'string' ? await this.completion() : first;
+    if (typeof settled !== 'string') return settled;
+    if (settled === 'incomplete observation') return blocked('A complete semantic observation is required.');
+    return { status: 'failed', errorCode: 'ACTION_FAILED', summary: `The screen does not show that the step took effect (check: ${settled}).` };
   }
   private async settle({ space, screenshot }: Acting): Promise<void> {
     const first = this.previousFingerprint === undefined;
@@ -313,7 +323,13 @@ class Step {
     const evidence = describe(need(answers.verdict, 'verdict'));
     const settled = verdictOf(answers.verdict, this.gates);
     if (claim !== 'failed' && settled === 'holds') {
-      return { status: 'passed', summary: `The screen shows the step is done (${evidence}).` };
+      const answer = answers.result;
+      const result = answer?.choice && gated(answer, this.gates) ? space.results.get(answer.choice) : undefined;
+      const checks = result && this.ctx.recordChecks?.([{ ...result, check: 'exact' }]);
+      return {
+        status: 'passed', summary: `The screen shows the step is done (${evidence}).`,
+        ...(checks && typeof checks !== 'string' && { verify: checks }),
+      };
     }
     if (claim !== 'done' && settled === 'fails') {
       return { status: 'failed', errorCode: 'ACTION_FAILED', summary: `The screen shows the step failed (${evidence}).` };
@@ -357,6 +373,16 @@ function callLabel(element: Element | undefined, operation: Operation, target: T
 function transcriptLine(request: DecisionRequest): string {
   const { screenshot, ...rest } = request;
   return JSON.stringify(screenshot === undefined ? rest : { ...rest, screenshot: `${screenshot.width}x${screenshot.height}` });
+}
+function seedHistory(ctx: StepExecutorContext): HistoryEntry[] {
+  const prefix = ctx.replayedPrefix;
+  if (prefix === undefined) return [];
+  const redact = (summary: string): string => summary.replace(SECRET_FILL, 'fill secret <secret>');
+  const seeded: HistoryEntry[] = prefix.replayedActions.map((action) => ({ action: redact(action), replayed: true as const }));
+  if (prefix.uncertainAction !== undefined) {
+    seeded.push({ action: redact(prefix.uncertainAction), replayed: true, uncertain: true });
+  }
+  return seeded;
 }
 function stalled(history: readonly HistoryEntry[]): boolean {
   if (history.length < 3) return false;

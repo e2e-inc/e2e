@@ -310,8 +310,8 @@ const executor = acp({ command: 'my-agent', args: ['--acp'] });
 </Tabs>
   </Step>
   <Step title="Wire it into e2e.config.ts and run">
-Set `agents: { default: { executor } }` in `e2e.config.ts` and run a test with
-an [agent step](/quickstart#add-an-agent-step):
+Set `agents: { default: { executor } }` in `e2e.config.ts` and test an
+[agent step](/quickstart#add-an-agent-step) with `--no-cache`:
 
 ```ts title="e2e.config.ts"
 import { defineConfig } from 'e2e';
@@ -324,15 +324,15 @@ export default defineConfig({
 
 <CodeGroup>
 ```bash npm
-npx e2e run tests/agent.e2e.ts
+npx e2e run --no-cache tests/agent.e2e.ts
 ```
 
 ```bash pnpm
-pnpm exec e2e run tests/agent.e2e.ts
+pnpm exec e2e run --no-cache tests/agent.e2e.ts
 ```
 
 ```bash bun
-bunx e2e run tests/agent.e2e.ts
+bunx e2e run --no-cache tests/agent.e2e.ts
 ```
 </CodeGroup>
   </Step>
@@ -348,8 +348,6 @@ bunx e2e run tests/agent.e2e.ts
 | `system`, `name` | Extra first-step instructions, and the executor label in reports. |
 | `mode`, `sessionMeta` | ACP session mode ID and metadata (`acp()` only). |
 
-- The [replay cache](/cache) never records a coding agent's steps, so each one
-  runs the agent every time and fails under `--strict-cache`.
 - One ACP session serves one test attempt. Define any per-step
   [`defineTool`](/tools#pass-a-tool-to-one-call) once (each `z.object()`
   `inputSchema`) and pass it on `agent.act` (entries with `executor` don't

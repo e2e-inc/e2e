@@ -45,14 +45,13 @@ on a commit. e2e can run that suite with no model call:
 
 - Your coding agent writes tests with exact locators and assertions. They
   need no model and no key. On the web, they drive browsers directly over CDP.
-- When an `agent.act` step passes, e2e saves the code the agent wrote for it as
-  a small JavaScript file in `.e2e/cache/`. Commit the recordings and CI
-  replays them with no model call. With `npx e2e run --strict-cache`, a step
-  with no recording, or one that no longer works, fails instead of calling a
-  model.
-- `expect(locator)` calls no model. `agent.assert` and `agent.extract` replay
-  from recordings too, and call the model when one gives no passing answer.
-  `agent.waitFor` always calls the model.
+- When an `agent.act` step passes, e2e turns the agent's actions into a small
+  JavaScript file in `.e2e/cache/`, ending with the checks that proved the step
+  worked. Commit the recordings and CI replays them with no model call. With
+  `npx e2e run --strict-cache`, `agent.act` never calls a model: a step with no
+  recording, or one that no longer works, fails.
+- `expect(locator)` calls no model. `agent.assert`, `agent.waitFor`, and
+  `agent.extract` always call the model.
 
 See [Caching](https://e2e.com/docs/cache) for what replays and when.
 

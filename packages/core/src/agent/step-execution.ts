@@ -1,11 +1,13 @@
 import { writeScreenshot } from '../run/artifacts.ts';
-import { ActionDispatcher, type ActionDispatcherOptions } from './action-dispatcher.ts';
+import { ActionDispatcher, type ActionDispatcherOptions, type ProjectToolCall } from './action-dispatcher.ts';
 import { ActionHooks, type ActionHookOptions } from './action-hooks.ts';
-import type { StepExecutorContext } from './executor.ts';
+import type { ExecutorBudgets, StepExecutorContext } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
 import { tokenUpperBound } from './model/adapter.ts';
+import { realmSlot } from '../internal/realm-slot.ts';
 import { ObservationFeed, type ObservationFeedOptions } from './observation-feed.ts';
 import { OperationQueue } from '../internal/operation-queue.ts';
+import { ranItself } from './step-recording.ts';
 import { StepAccounting, type StepAccountingOptions } from './step-accounting.ts';
 
 type StepExecutionOptions = {
@@ -16,6 +18,17 @@ type StepExecutionOptions = {
 };
 
 export type StepExecutionBindings = Pick<StepExecutorContext, 'budgets' | 'observe' | 'actions' | 'attachScreenshot'>;
+
+type ToolRunner = <T>(call: ProjectToolCall, body: () => Promise<T>) => Promise<T>;
+
+const toolRunners = realmSlot<ToolRunner>('e2e.tool-runner.v2');
+
+export function runProjectTool<T>(budgets: Pick<ExecutorBudgets, 'runTool'>, call: ProjectToolCall, body: () => Promise<T>): Promise<T> {
+  const runTool = toolRunners.get(budgets);
+  return runTool === undefined ? budgets.runTool({ name: call.name, mutates: call.mutates }, body) : runTool(call, body);
+}
+
+export const toolGaps = realmSlot<(name: string) => void>('e2e.tool-gap.v1');
 
 export type StepExecution = {
   accounting: StepAccounting;
@@ -42,7 +55,7 @@ export function createStepExecution(runtime: AgentContext, options: StepExecutio
       actionsUsed: () => accounting.metrics.actionSteps,
       remainingMs: () => accounting.remainingMs(),
       recordModelCall: (usage) => accounting.recordModelCall(usage),
-      runTool: (call, body) => dispatcher.runTool(call, body),
+      runTool: ({ name, mutates }, body) => dispatcher.runTool({ name, mutates }, body),
     },
     observe: (observeOptions) => feed.observe(observeOptions),
     actions: dispatcher.actions,
@@ -53,5 +66,7 @@ export function createStepExecution(runtime: AgentContext, options: StepExecutio
       return id;
     },
   };
+  toolRunners.set(bindings.budgets, (call, body) => dispatcher.runTool(call, body));
+  toolGaps.set(bindings.budgets, (name) => options.actions.recording?.().refuse(ranItself(name)));
   return { accounting, feed, bindings, hooks };
 }

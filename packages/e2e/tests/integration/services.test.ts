@@ -12,7 +12,7 @@ import { ConfigurationError, InfrastructureError, TestError } from '@e2e-dev/cor
 import { credentials, defineService, secrets, server } from '../../src/index.ts';
 import type { AgentToolEntry, E2EConfig, RunEvent, RunEventOf, ServerOptions, Service, ServiceNeeds } from '../../src/index.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
-import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
+import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { gate } from '../helpers/gate.ts';
 import { createProject, listProject, resultByTitle, runExisting, runExistingWithConfigFile, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
@@ -232,8 +232,8 @@ import { logged } from './services.ts';
 
 const model = installFakeLoopModel((call) =>
   call.toolResults.length === 0
-    ? [{ toolName: 'run_code', input: { code: "return await tools.record({ what: 'from the agent' });" } }]
-    : [{ toolName: 'complete_step', input: { status: call.lastToolResult.includes('http://alpha.test 14') ? 'passed' : 'failed', summary: call.lastToolResult } }]);
+    ? [{ toolName: 'record', input: { what: 'from the agent' } }]
+    : [{ toolName: 'complete_step', input: { status: call.lastToolResult === 'http://alpha.test 14' ? 'passed' : 'failed', summary: call.lastToolResult } }]);
 
 export default defineConfig({
   workers: 1,
@@ -2166,7 +2166,7 @@ test('reads both servers', async ({ services }) => {
     let builds = 0;
     const model = installFakeLoopModel((call) =>
       call.toolResults.length === 0
-        ? [{ toolName: 'run_code', input: { code: 'return await tools.read_build();' } }]
+        ? [{ toolName: 'read_build', input: {} }]
         : [{ toolName: 'complete_step', input: { status: 'passed', summary: /build \d+/u.exec(call.toolResults.join('\n'))?.[0] ?? 'nothing read' } }],
     );
     const readBuild: AgentToolEntry = () => {
@@ -2200,7 +2200,6 @@ test('reads both servers', async ({ services }) => {
 
   it('replays a step whole, calling again the tool passed to the call in place of a configured factory tool of its name', async () => {
     let serviceReads = 0;
-    const submitted: string[] = [];
     const factory: AgentToolEntry = ({ services }) =>
       defineTool({ inputSchema: z.object({}), execute: async () => (services['inbox'] as { read(): Promise<string> }).read() }, { mutates: false });
     const inbox = defineService({
@@ -2215,22 +2214,19 @@ test('reads both servers', async ({ services }) => {
       },
     });
     const model = installFakeLoopModel((call) => {
-      if (call.toolResults.length === 0) {
-        return [{ toolName: 'run_code', input: { code: "await screen.getByRole('textbox', 'Note').fill(await tools.read_inbox());\nawait screen.getByRole('button', 'Finish').tap();" } }];
-      }
+      const turn = call.toolResults.length;
+      if (turn === 0) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Start"/) } }];
+      if (turn === 1) return [{ toolName: 'read_inbox', input: {} }];
+      if (turn === 2) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Finish"/) } }];
 
-      return [
-        { toolName: 'run_code', input: { code: "await expect(screen.getByRole('status', 'Progress')).toHaveText('Done');" } },
-        { toolName: 'complete_step', input: { status: 'passed', summary: 'finished with the note' } },
-      ];
+      return [{ toolName: 'complete_step', input: { status: 'passed', verify: [{ role: 'status', name: 'Progress', check: 'exact', expected: 'Done' }], summary: call.toolResults.find((result) => result.includes('from the call')) ?? 'nothing read' } }];
     });
     const scene = (): ScriptedNode[] => {
-      const note: ScriptedNode = { id: 'note', role: 'textbox', name: 'Note', value: '' };
       const status: ScriptedNode = { id: 'status', role: 'status', name: 'Progress', text: 'Waiting' };
 
       return [
-        note,
-        { id: 'finish', role: 'button', name: 'Finish', on: () => { submitted.push(String(note.value)); status.text = 'Done'; } },
+        { id: 'start', role: 'button', name: 'Start', on: () => { status.text = 'Started'; } },
+        { id: 'finish', role: 'button', name: 'Finish', on: () => { status.text = 'Done'; } },
         status,
       ];
     };
@@ -2261,13 +2257,12 @@ test('reads the inbox the call passes', async ({ agent, screen }) => {
 
     const recorded = await runExisting(project, { config });
 
-    expect(actStep(recorded)?.status).toBe('passed');
+    expect(actStep(recorded)?.explanation).toBe('from the call');
 
     const replayed = await runExisting(project, { config });
 
     expect(actStep(replayed)?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2, totalActions: 2 });
     expect(actStep(replayed)?.metrics?.modelCalls).toBe(0);
-    expect(submitted).toEqual(['from the call', 'from the call']);
     expect(serviceReads).toBe(0);
   });
 

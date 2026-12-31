@@ -1,6 +1,7 @@
-import { diagnosticCall, EngineError } from '../engine/surface.ts';
+import { diagnosticCall, EngineError, type SemanticNode } from '../engine/surface.ts';
 import { withAbort } from '../internal/time.ts';
 import { TestError } from '../internal/errors.ts';
+import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
@@ -28,6 +29,7 @@ import { HELD_STILL_MS, type SettleMode } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
 
 const MAX_RECENT_OBSERVATIONS = 8;
+const MAX_SHOWN_TEXTS = 4_096;
 type PastScreen = Pick<SemanticAgentObservation, 'nodes' | 'parents' | 'viewport'>;
 
 export interface Resolved {
@@ -56,6 +58,8 @@ export class ObservationFeed {
   private pixelsDecided: string | undefined;
   private visionDegraded: VisionDegradation | undefined;
   private pixelsSent = false;
+  private readonly shown = new Set<string>();
+  private oneTimeCodeSeen = false;
   private observationTruncated = false;
 
   constructor(
@@ -71,6 +75,14 @@ export class ObservationFeed {
 
   get pixelsShown(): boolean {
     return this.pixelsSent;
+  }
+
+  get shownTexts(): Iterable<string> {
+    return this.shown;
+  }
+
+  get oneTimeCodeShown(): boolean {
+    return this.oneTimeCodeSeen;
   }
 
   requireLatest(): AgentObservation {
@@ -257,9 +269,24 @@ export class ObservationFeed {
     if (observation.kind === 'pixels') this.recent.length = 0;
     else this.recent.push({ nodes: observation.nodes, parents: observation.parents, viewport: observation.viewport });
     if (this.recent.length > MAX_RECENT_OBSERVATIONS) this.recent.shift();
+    if (observation.kind === 'semantic') this.noteShown(observation);
     const metrics = this.accounting.metrics;
     metrics.observationBytes = Math.max(metrics.observationBytes, observation.bytes);
     this.runtime.steps.attachAgentDetails({ observationRevision: observation.revision });
+  }
+
+  private noteShown(observation: SemanticAgentObservation): void {
+    for (const node of observation.nodes.values()) {
+      if (node.inputPurpose === 'one-time-code') this.oneTimeCodeSeen = true;
+      if (echoesInput(node) || (node.children ?? []).some(echoesInput)) continue;
+      for (const text of [node.name, node.text]) {
+        if (text !== undefined && text !== '') this.shown.add(text);
+      }
+    }
+    for (const oldest of this.shown) {
+      if (this.shown.size <= MAX_SHOWN_TEXTS) break;
+      this.shown.delete(oldest);
+    }
   }
 
   private async capture(pixels: boolean, diagnostic = false, clock?: SettleClock): Promise<AgentObservation> {
@@ -326,6 +353,10 @@ export class ObservationFeed {
     return earlier && findAgain([earlier], latest);
   }
 
+}
+
+function echoesInput(node: SemanticNode): boolean {
+  return takesText(node) || node.value !== undefined;
 }
 
 export function nodeGone(id: string, latest: SemanticAgentObservation): AgentError {

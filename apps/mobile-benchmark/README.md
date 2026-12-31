@@ -65,10 +65,9 @@ the recordings committed under `.e2e/cache/` and calls the model for a step
 with none. Both platforms' entries are recorded on a Mac with `test:agent`
 (below), an iPhone 17 Pro simulator on the pinned iOS runtime and a Pixel 7
 API 36 emulator, and committed in the same pull request as the scenario
-change. Android runs with `--strict-cache`, so `agent.act` and
-`agent.extract` never call the model: a recording that no longer replays fails
-its step as `REPLAY_STALE`, and a step with none, or an `agent.assert`, as
-`REPLAY_MISSING`.
+change. Android runs with `--strict-cache`, so `agent.act` never
+calls the model: a recording that no longer replays fails its step as
+`REPLAY_STALE`, and a step with none as `REPLAY_MISSING`.
 The scenarios tagged `live` need the model, so the strict pass leaves them
 out and a second pass runs them. iOS replays leniently.
 

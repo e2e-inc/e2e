@@ -45,7 +45,7 @@ const changingBigScreen = (variant: () => number) =>
 
 const OVERFLOW = 'prompt is too long: 300000 tokens > 200000 maximum';
 
-const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked', toModelOutput: ({ output }) => ({ type: 'text' as const, value: String(output) }) }, { mutates: false });
+const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
 
 describe('tool loop context overflow', () => {
   it.each(['act', 'assert'] as const)('shrinks overflow history for a %s loop unless inconclusiveOnOverflow is set', async kind => {

@@ -83,7 +83,7 @@ function isLabel(value: string | undefined): value is string {
 }
 
 function isKind(value: unknown): value is ReplayKind {
-  return value === 'act' || value === 'extract';
+  return value === 'act';
 }
 
 function readHeader(lines: readonly string[]): ReadonlyMap<string, string> {

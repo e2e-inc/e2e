@@ -26,6 +26,7 @@ import { fillWithKeyboardRecovery } from './fill.ts';
 import { authorizeSecretFill } from './secrets.ts';
 import { HELD_STILL_MS, SETTLE_AFTER } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
+import type { StepRecording } from './step-recording.ts';
 import type { ParamTemplate } from './step-params.ts';
 import { authorizeUploadPaths } from './upload-paths.ts';
 
@@ -65,6 +66,8 @@ function requireScrollDirection(direction: unknown): asserts direction is Scroll
   }
 }
 
+type PagedList = Pick<Extract<RecordableAction, { name: 'scrollUntil' }>, 'node' | 'spans' | 'locator' | 'within'>;
+
 export interface ActionDispatcherOptions {
   readonly readOnly?: boolean;
   readonly instruction: string;
@@ -72,10 +75,13 @@ export interface ActionDispatcherOptions {
   readonly secrets: ReadonlyMap<string, Secret>;
   readonly templates?: readonly ParamTemplate[];
   readonly locked?: () => boolean;
-  readonly mutate?: <T>(name: string, body: () => Promise<T>) => Promise<T>;
-  readonly onCommitted?: (name: string) => void;
-  readonly onUnconfirmed?: () => void;
-  readonly onDirectTool?: (name: string) => void;
+  readonly recording?: () => StepRecording;
+}
+
+export interface ProjectToolCall {
+  readonly name: string;
+  readonly mutates: boolean;
+  readonly input?: unknown;
 }
 
 export class ActionDispatcher {
@@ -116,19 +122,20 @@ export class ActionDispatcher {
       dragAt: (from, to) => this.pointPath('dragAt', from, to),
       swipeAt: (from, to) => this.pointPath('swipeAt', from, to),
       hitTest: (point) => this.hitTest(point),
-      typeText: (value, typing) => this.typeText(value, typing?.replace === true),
+      typeText: (value, typing) => this.typeText({ kind: 'literal', value }, typing?.replace === true),
       pressKey: (key) => this.pressKey(key),
       dismissKeyboard: () => this.dismissKeyboard(),
     };
   }
 
-  private typeText(value: string, replace: boolean): Promise<void> {
+  private typeText(source: Exclude<FillSource, { readonly kind: 'secret' }>, replace: boolean): Promise<void> {
+    const { value } = source;
     if (typeof value !== 'string') {
       throw new TestError('INVALID_ARGUMENT', 'typeText value must be a string');
     }
     return this.runAction('typeText', async () => {
       await this.send((session) => session.keyboard.type(value, { replace }, this.accounting.actionOperation()));
-      return { name: 'typeText', value, replace };
+      return { name: 'typeText', source, replace };
     });
   }
 
@@ -271,15 +278,22 @@ export class ActionDispatcher {
     });
   }
 
-  runTool<T>(call: { readonly name: string; readonly mutates: boolean }, body: () => Promise<T>): Promise<T> {
+  runTool<T>(call: ProjectToolCall, body: () => Promise<T>): Promise<T> {
     const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}` as const;
     const run = async (): Promise<T> => {
       this.accounting.checkpoint();
       if (this.accounting.closed) throw new AgentError('CANCELLED', 'the step has ended');
-      this.options.onDirectTool?.(call.name);
-      if (call.mutates && this.options.mutate !== undefined) return this.options.mutate(call.name, body);
       if (call.mutates) await this.admit('tool');
-      const value = await instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
+      const recording = this.options.recording?.();
+      const instrumented = () => instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
+      let value: T;
+      try {
+        value = call.mutates && recording !== undefined ? await recording.dispatch('tools', call.name, instrumented, () => false) : await instrumented();
+      } catch (cause) {
+        recording?.toolFailed(cause);
+        throw cause;
+      }
+      recording?.ranTool(call, value);
       if (call.mutates) {
         this.feed.armChange(SETTLE_AFTER.tool.changeWaitMs);
         await this.hooks.after(() => this.feed.settleNow(SETTLE_AFTER.tool.look), (fields) => ({ ...fields, action: name, summary: `ran ${call.name}` }));
@@ -296,12 +310,9 @@ export class ActionDispatcher {
 
   private async send(run: (session: TargetSession) => Promise<void>, unsentOnTimeout = true): Promise<void> {
     const { session } = this;
-    try {
-      await run(session);
-    } catch (cause) {
-      if (!isUnsent(cause, unsentOnTimeout)) this.options.onUnconfirmed?.();
-      throw cause;
-    }
+    const recording = this.options.recording?.();
+    if (recording === undefined) return run(session);
+    return recording.dispatch('screen', 'input', () => run(session), (cause) => isUnsent(cause, unsentOnTimeout));
   }
 
   private get verbs() {
@@ -333,8 +344,9 @@ export class ActionDispatcher {
 
   private async dragOnto(node: RedactedNode, destination: ExecutorTarget): Promise<RecordableAction> {
     const dropped = this.feed.resolve(destination);
+    const placed = await this.placementOf(dropped);
     await this.send((session) => session.perform(node.ref, { kind: 'dragTo', target: dropped.node.ref }, this.accounting.actionOperation()));
-    return { name: 'drag', node, destination: { node: dropped.node, ...this.placementOf(dropped) } };
+    return { name: 'drag', node, destination: { node: dropped.node, ...placed } };
   }
 
   private upload(target: ExecutorTarget, paths: readonly string[]): Promise<void> {
@@ -384,10 +396,9 @@ export class ActionDispatcher {
   private typeParam(target: ExecutorTarget, path: string): Promise<'filled' | 'keyboard'> {
     const input = this.options.templates?.find(({ pointer }) => pointer === path);
     if (input === undefined) throw new TestError('INVALID_ARGUMENT', 'typeParam requires a JSON Pointer listed in step.inputParams');
-    return fillWithKeyboardRecovery(
-      () => this.fill(target, { kind: 'param', ...input }),
-      this.actions, target, input.value, this.verbs.has('typeText'),
-    );
+    const source = { kind: 'param', ...input } as const;
+    const actions = { ...this.actions, typeText: () => this.typeText(source, false) };
+    return fillWithKeyboardRecovery(() => this.fill(target, source), actions, target, input.value, this.verbs.has('typeText'));
   }
 
   private fill(target: ExecutorTarget, source: FillSource): Promise<void> {
@@ -449,15 +460,21 @@ export class ActionDispatcher {
     requireScrollDirection(direction);
     const needle = normalizeReading(text);
     const notFound = (why: string) => new TestError('LOCATOR_NOT_FOUND', `nothing reading ${JSON.stringify(text)} came into view ${why}`);
+    const recording = this.options.recording?.();
     await this.runAction('scrollUntil', async () => {
       let observation = this.feed.requireLatest();
-      let paged: Pick<Extract<RecordableAction, { name: 'scrollUntil' }>, 'node' | 'spans'> = {};
+      let paged: PagedList = {};
       let previous: PageReading | undefined;
       let still = 0;
       let stale = 0;
       let intoViewGaveUp = false;
       let within = list;
       let screens = 0;
+      const reached = async ({ ref }: SemanticNode, seen: AgentObservation): Promise<RecordableAction> => {
+        const node = seen.kind === 'semantic' ? seen.nodes.get(ref.id) : undefined;
+        const found = node === undefined || seen.kind !== 'semantic' ? undefined : await recording?.locate({ node, observation: seen });
+        return { name: 'scrollUntil', text, direction, screens, ...paged, found };
+      };
       const readFound = (seen: AgentObservation) => {
         if (seen.kind !== 'semantic') return undefined;
         const scope = within === undefined ? undefined : this.scrollTargetOrLost(within)?.node;
@@ -467,7 +484,7 @@ export class ActionDispatcher {
         const found = readFound(observation);
         if (found !== undefined) {
           if (!this.verbs.has('scrollTo') || intoViewGaveUp) {
-            if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
+            if (isInViewport(found.rect, observation.viewport)) return reached(found, observation);
           } else {
             const operation = this.accounting.actionOperation();
             try {
@@ -486,10 +503,10 @@ export class ActionDispatcher {
               this.accounting.checkpoint();
               continue;
             }
-            if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
+            if (isInViewport(found.rect, observation.viewport)) return reached(found, observation);
             observation = await this.feed.look('raw');
             const again = readFound(observation);
-            if (again !== undefined && isInViewport(again.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
+            if (again !== undefined && isInViewport(again.rect, observation.viewport)) return reached(again, observation);
           }
         }
         if (screens >= MAX_SCROLL_UNTIL_SCREENS) throw notFound(`within ${String(MAX_SCROLL_UNTIL_SCREENS)} screens ${direction}`);
@@ -529,7 +546,7 @@ export class ActionDispatcher {
   private async page(
     direction: ScrollDirection,
     list: ExecutorTarget | undefined,
-  ): Promise<{ paged: Pick<Extract<RecordableAction, { name: 'scrollUntil' }>, 'node' | 'spans'>; within: ExecutorTarget | undefined }> {
+  ): Promise<{ paged: PagedList; within: ExecutorTarget | undefined }> {
     const resolved = list === undefined ? undefined : this.scrollTargetOrLost(list);
     const swipe = { kind: 'swipe', direction, ...SCROLL_STEP } as const;
     if (resolved === undefined) {
@@ -537,8 +554,9 @@ export class ActionDispatcher {
       return { paged: {}, within: undefined };
     }
     const { node, observation } = resolved;
+    const placed = await this.placementOf(resolved);
     await this.session.perform(node.ref, swipe, this.accounting.actionOperation());
-    return { paged: { node, ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }) }, within: list };
+    return { paged: { node, ...placed, ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }) }, within: list };
   }
 
   private scrollTargetOrLost(list: ExecutorTarget): Resolved | undefined {
@@ -611,12 +629,11 @@ export class ActionDispatcher {
         (committed) => ({ detail: describeAction(committed, redact) }),
       );
     } catch (cause) {
-      this.options.onCommitted?.(name);
-      if (mayHaveCommitted(cause)) this.options.onUnconfirmed?.();
+      if (mayHaveCommitted(cause)) this.options.recording?.().unconfirmed();
       this.accounting.checkpoint(cause);
       throw cause;
     }
-    this.options.onCommitted?.(name);
+    this.options.recording?.().acted(action);
     const { changeWaitMs, look } = SETTLE_AFTER[action.name];
     if (action.name !== 'scrollUntil' || this.verbs.has('scrollTo')) this.feed.armChange(changeWaitMs);
     await this.hooks.after(() => this.feed.settleNow(look), (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redact) }));
@@ -639,7 +656,8 @@ export class ActionDispatcher {
     const sightings: [Resolved, ...Resolved[]] = [resolved];
     for (let relocations = 0; ; relocations += 1) {
       try {
-        return { ...(await perform(node, observation)), ...this.placementOf({ node, observation }) };
+        const placed = await this.placementOf({ node, observation });
+        return { ...(await perform(node, observation)), ...placed };
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (engineError?.code !== 'NODE_STALE' || !engineError.retryable) throw cause;
@@ -653,14 +671,17 @@ export class ActionDispatcher {
     }
   }
 
-  private placementOf({ node, observation }: Resolved): Placement {
+  private async placementOf(resolved: Resolved): Promise<Placement> {
+    const { node, observation } = resolved;
     const within = containerKey(node.ref.id, observation.nodes, observation.parents);
-    return within === undefined ? {} : { within };
+    const locator = await this.options.recording?.().locate(resolved);
+    return { ...(within === undefined ? {} : { within }), ...(locator === undefined ? {} : { locator }) };
   }
 
   private pointHandle(observation: AgentObservation, under: RedactedNode | undefined): Omit<PlacedPoint, 'point'> {
     if (under === undefined || observation.kind !== 'semantic' || under.ref.id === observation.tree.ref.id) return {};
-    return { under, ...this.placementOf({ node: under, observation }) };
+    const within = containerKey(under.ref.id, observation.nodes, observation.parents);
+    return { under, ...(within === undefined ? {} : { within }) };
   }
 
   private policyHost() {

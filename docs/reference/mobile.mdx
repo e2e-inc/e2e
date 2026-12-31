@@ -364,9 +364,8 @@ not turn off the 2-second checks after Android launch or gestures below.
   `click({ position })`, or locator screenshots when they scrolled the target
   into view. `screen.scrollTo()` and `locator.scrollTo()` don't trigger this
   check.
-- The built-in agent's code uses the same `transition` waits as a test, live and
-  replayed. Agents that use the
-  [action tools](/reference/agent#action-tools) use [`settle`](#settle).
+- Model-driven agent steps use [`settle`](#settle). Replayed actions use the same
+  `transition` waits as test actions.
 - A screen swipe in a test waits out the remaining budget. Repeat swipes in
   `screen.scrollUntilVisible()` cap that wait at 500 ms. Swipes on a specific list and later taps still use `transition`.
 - A test's action at a screen point (`screen.tapAt`, `screen.doubleTapAt`,
@@ -1678,9 +1677,8 @@ iPhone without permission changes and on a simulator when setting permissions.
 These checks give `TEST_SETUP_FAILED` if the model omits `app` and
 `INVALID_ARGUMENT` if it supplies `app`.
 
-Taps, typing, and scrolling need no tool pack. The built-in agent calls
-[`screen` and its locators](/reference/agent#what-the-agent-can-call). Agents
-that use the [action tools](/reference/agent#action-tools) get:
+The grammar verbs need no tool pack. The engine's declared actions give the
+agent:
 
 - `tap`, `double_tap`, `long_press`, `hover`, `type`, `press`, `check`,
   `scroll`, `drag`, `scroll_to` by `text` (paging a list until a matching row
@@ -1935,7 +1933,7 @@ keep them replaying:
 - Declare `app.bundleId`, so each test launches the app fresh and steps
   start on the same screen.
 - Wait for the starting screen before a step, such as with
-  `locator.waitFor()`. A recording runs its code on whatever screen shows.
+  `locator.waitFor()`. A recording runs on whatever screen shows.
 - Taps by coordinates are stored as shares of the screen, so they can miss on
   another screen size.
 - To replay a recording on a build with another bundle id, such as

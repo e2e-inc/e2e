@@ -31,8 +31,8 @@ Inventory, and the harder ones listed under "Harder scenarios" below.
   the deterministic config. CI runs it in two passes. The strict replay pass
   uses the committed `.e2e/cache/` recordings without a model key and fails
   on a missing recording. Tag tests with `LIVE` from
-  `tests-agent/recordings.ts` if they use `agent.assert`, `agent.waitFor`,
-  `vision`, or an `agent.act` that is not recorded. CI runs those tests in the required live pass
+  `tests-agent/recordings.ts` if they use `agent.assert` or an `agent.act`
+  that cannot replay in full. CI runs those tests in the required live pass
   with `E2E_API_KEY` or `AI_GATEWAY_API_KEY`. Fork and Dependabot pull
   requests skip the agentic job. When you change a recorded step, run
   `test:agent` with a key and commit the updated recordings in the same pull

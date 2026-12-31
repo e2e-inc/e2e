@@ -1,0 +1,138 @@
+import type { ReplayCheck } from '../cache/checks.ts';
+import { normalizeText } from '../internal/text.ts';
+import type { Compiled } from './compile-replay.ts';
+import type { SeenScreen } from './find-again.ts';
+import { cleanText, isNamedByContent, isRole, nodeQueries, queryCode, seenTarget, type FoundLocator, type LineQuery, type SeenTarget, type Spell } from './locator-code.ts';
+import type { RedactedNode } from './observation.ts';
+
+export type Locate = (target: SeenTarget, queries: readonly LineQuery[]) => Promise<FoundLocator>;
+
+export function provesPresence({ check, expected }: ReplayCheck): boolean {
+  return check !== 'hidden' && !(check === 'count' && expected === '0');
+}
+
+export function checkMismatch(check: ReplayCheck, screen: SeenScreen): string | undefined {
+  const matches = matchesOf(check, screen);
+  if (check.node !== undefined && matches.length === 0) return 'names a node that is not on the current screen';
+  if (matches.some((node) => node.states?.secure === true)) return 'names a secure field, which a recording cannot check';
+  if (check.check === 'hidden') return matches.length === 0 ? undefined : 'does not hold: the node is still shown';
+  if (check.check === 'count') return String(matches.length) === check.expected ? undefined : `does not hold: ${String(matches.length)} nodes match`;
+  const [node, twin] = matches;
+  if (node === undefined) return 'finds no node on the current screen';
+  if (twin !== undefined) return `finds ${String(matches.length)} nodes; name one by its node id`;
+  return holds(check, node) ? undefined : `does not hold on the current screen, where the node reads ${JSON.stringify(shown(node, check.check).slice(0, 80))}`;
+}
+
+function holds({ check, expected = '' }: ReplayCheck, node: RedactedNode): boolean {
+  switch (check) {
+    case 'checked':
+      return node.states?.checked === true;
+    case 'unchecked':
+      return node.states?.checked === false;
+    case 'value':
+      return node.value === expected;
+    case 'exact':
+      return normalizeText(shown(node, check)) === normalizeText(expected);
+    case 'contains':
+      return normalizeText(shown(node, check)).includes(normalizeText(expected));
+    default:
+      return true;
+  }
+}
+
+function shown(node: RedactedNode, check: ReplayCheck['check']): string {
+  if (check === 'value') return node.value ?? '';
+  return textOf(node) || (node.name ?? '');
+}
+
+function textOf(node: RedactedNode): string {
+  if (node.states?.hidden === true) return '';
+  return cleanText(node.text) ?? (node.children ?? []).map(textOf).filter((text) => text !== '').join(' ');
+}
+
+function matchesOf(check: ReplayCheck, { nodes }: SeenScreen): readonly RedactedNode[] {
+  const visible = [...nodes.values()].filter((node) => node.states?.hidden !== true);
+  if (check.node !== undefined) return visible.filter(({ ref }) => ref.id === check.node?.replace(/^#/u, ''));
+  const scoped = check.withinTestId === undefined ? visible : visible.filter(({ testId }) => testId === check.withinTestId).flatMap(descendants);
+  return scoped.filter((node) => {
+    if (check.testId !== undefined) return node.testId === check.testId;
+    if (check.text !== undefined) return normalizeText(node.text ?? '') === normalizeText(check.text);
+    return node.role === check.role && (check.name === undefined || normalizeText(node.name ?? '') === normalizeText(check.name));
+  });
+}
+
+function descendants(node: RedactedNode): readonly RedactedNode[] {
+  return (node.children ?? []).flatMap((child) => [child, ...descendants(child)]);
+}
+
+export async function compileCheck(check: ReplayCheck, screen: SeenScreen, locate: Locate, spell: Spell, withExpect: boolean): Promise<Compiled> {
+  const assertion = withExpect ? expectation : waiting;
+  const id = check.node?.replace(/^#/u, '') ?? contentNamed(check, screen);
+  if (id === undefined) {
+    const byName: LineQuery = check.text === undefined ? { role: check.role, name: check.name } : { text: check.text };
+    const query = check.testId === undefined ? byName : { testId: check.testId };
+    if (query.role !== undefined && !isRole(query.role)) return { why: `its check names ${JSON.stringify(query.role)}, which is not a role getByRole takes` };
+    const { code } = queryCode(query, { spell });
+    return assertion(check.withinTestId === undefined ? code : `${queryCode({ testId: check.withinTestId }, { spell }).code}${code.replace(/^screen/u, '')}`, check, spell);
+  }
+  const target = seenTarget(id, screen);
+  if (target === undefined) return { why: 'the node of its check left the screen' };
+  const { node } = target;
+  const visible = (found: FoundLocator): Compiled =>
+    'reason' in found ? { why: `no locator finds the node of its check: ${found.reason}` } : assertion(found.code, { check: 'visible' }, spell);
+  const readsText = check.check === 'exact' || check.check === 'contains';
+  const byText = nodeQueries(node);
+  const stable = [...(node.testId === undefined ? [] : [{ testId: node.testId }]), ...(isRole(node.role) ? [{ role: node.role }] : [])];
+  const told = (query: LineQuery): boolean => readsText && [query.name, query.text, query.label].some((text) => text !== undefined && normalizeText(text).includes(normalizeText(check.expected ?? '')));
+  if (check.check === 'visible' || (readsText && textOf(node) === '')) return visible(await locate(target, [...byText, ...stable]));
+  const found = await locate(target, [...stable, ...byText.filter((query) => !told(query))]);
+  if (!('reason' in found) && !found.positional) return assertion(found.code, check, spell);
+  if (readsText) return visible(await locate(target, byText));
+  return 'reason' in found ? { why: `no locator finds the node of its check: ${found.reason}` } : assertion(found.code, check, spell);
+}
+
+function contentNamed(check: ReplayCheck, screen: SeenScreen): string | undefined {
+  if (!isNamedByContent(check) || check.check === 'hidden' || check.check === 'count') return undefined;
+  const [node, twin] = matchesOf(check, screen);
+  return twin === undefined ? node?.ref.id : undefined;
+}
+
+type Asserted = Pick<ReplayCheck, 'check' | 'expected'>;
+
+function expectation(locator: string, check: Asserted, spell: Spell): Compiled {
+  return { code: `await expect(${locator})${matcherOf(check, spell)};` };
+}
+
+function waiting(locator: string, { check, expected = '' }: Asserted, spell: Spell): Compiled {
+  switch (check) {
+    case 'visible':
+      return { code: `await ${locator}.waitFor();` };
+    case 'hidden':
+      return { code: `await ${locator}.waitFor({ state: 'hidden' });` };
+    case 'contains':
+      return { code: `await ${locator}.filter({ hasText: ${spell(expected)} }).waitFor();` };
+    default:
+      return { why: `a ${check} check needs expect, which the e2e package brings` };
+  }
+}
+
+function matcherOf({ check, expected = '' }: Asserted, spell: Spell): string {
+  switch (check) {
+    case 'visible':
+      return '.toBeVisible()';
+    case 'hidden':
+      return '.toBeHidden()';
+    case 'checked':
+      return '.toBeChecked()';
+    case 'unchecked':
+      return '.not.toBeChecked()';
+    case 'exact':
+      return `.toHaveText(${spell(expected)})`;
+    case 'contains':
+      return `.toContainText(${spell(expected)})`;
+    case 'value':
+      return `.toHaveValue(${spell(expected)})`;
+    case 'count':
+      return `.toHaveCount(${expected})`;
+  }
+}

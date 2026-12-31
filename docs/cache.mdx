@@ -8,10 +8,10 @@ keywords: [replay cache, cost, speed]
 
 import { VideoCard } from './snippets/video-card.jsx';
 
-The first time an `agent.act()` step passes, e2e saves the code the agent
-wrote for it as a small `.replay.md` file. Later runs execute that file with
-zero model calls. If the UI changed and the code no longer works, the agent
-takes over from the current screen. See [Self-healing tests](/self-healing).
+The first time an `agent.act()` step passes, e2e turns the agent's actions into
+a small `.replay.md` file of test code. Later runs execute that file with zero
+model calls. If the UI changed and the code no longer works, the agent takes
+over from the current screen. See [Self-healing tests](/self-healing).
 
 <VideoCard
   id="FHTMtH0v4SI"
@@ -29,8 +29,8 @@ The run summary shows how often e2e reused a recording:
 `not saved` counts steps that passed without writing a recording. The step's
 cache detail in the [trace page](/debugging#traces) says why.
 
-A recording holds the code the agent ran, ending with the check that proved the
-step worked:
+A recording holds one line of code per action, ending with the check that
+proved the step worked:
 
 ````md title=".e2e/cache/cart-adds-an-item.3f9c2a1b7d40e5a6.replay.md (excerpt)"
 ```js
@@ -40,9 +40,7 @@ await expect(screen.getByRole('status')).toHaveText('1 item');
 ```
 ````
 
-Because the code reads what it needs while it runs, a step can use an order
-number from the page or a one-time code from a [project tool](/tools#cached-runs)
-and still replay with a different one next time. See
+e2e writes this code itself. The model never writes code that runs. See
 [Recording format](/reference/config#recording-format).
 
 ## How a replay works
@@ -56,8 +54,8 @@ When the code fails, what the agent may do depends on what already ran:
 
 - **Nothing was sent yet:** the agent takes the whole step.
 - **Every action so far went through, and more were recorded:** the agent does
-  the rest of the step from the current screen. e2e then saves the code that ran
-  together with the agent's new code.
+  the rest of the step from the current screen. e2e then saves the lines that
+  ran together with the agent's new actions.
 - **Anything else,** such as a `Pay` tap that timed out or a failed final check:
   the agent can only look, and the step fails. An action that may have gone
   through is never repeated.
@@ -69,10 +67,11 @@ rules.
 
 ## When a recording is written
 
-The agent ends an `agent.act` step with an `expect` for what the step changed.
-That check is part of the recorded code, so every replay proves the outcome
-again. A step with no passing `expect` after its last action
-[isn't saved](/reference/config#limits-and-gaps).
+When `agent.act()` finishes, the agent names up to six checks that prove the
+step worked, such as a confirmation banner or a checked box. e2e writes them as
+`expect` lines and runs them on the final screen right away. Every replay runs
+them again, so it proves the outcome too. A step whose checks are missing or
+fail [isn't saved](/reference/config#limits-and-gaps).
 
 In `read-write` mode, e2e saves the recording under `.e2e/cache/` when the test
 passes:
@@ -101,32 +100,11 @@ test('adds an item', async ({ agent, screen }) => {
   showed on screen. For critical flows like payments, check the order
   reference or use [`onAction`](/reference/config#verify-payments-during-replay).
 
-## Extractions
-
 <span id="assertion-checks" />
 
-`agent.extract()` is recorded too. The model can write code that reads the same
-data, and e2e saves it only if it returns exactly what the model read:
-
-```js title="recorded from agent.extract('the order total in dollars', { schema: z.number() })"
-const total = screen.getByTestId('total');
-await expect(total).toBeVisible();
-return Number((await total.textContent()).replace(/[^\d.]/g, ''));
-```
-
-On the next run, the code reads the new number from the screen. If your schema
-rejects it, the model reads the screen itself.
-
-`agent.assert()`, `agent.waitFor()`, and extractions with `vision` are never
-recorded, so they call the model on every run. For a check that costs no model
-call, use [`expect`](/reference/expect), or extract the values and compare them:
-
-```ts
-const cart = await agent.extract('the line prices, shipping, and total in cents', {
-  schema: z.object({ prices: z.array(z.number()), shipping: z.number(), total: z.number() }),
-});
-expect(cart.prices.reduce((sum, price) => sum + price, cart.shipping)).toBe(cart.total);
-```
+Only `agent.act()` is recorded. `agent.assert()`, `agent.waitFor()`, and
+`agent.extract()` call the model on every run. For a check that costs no model
+call, use [`expect`](/reference/expect).
 
 ## What must match
 
@@ -144,7 +122,7 @@ Switching models or upgrading the engine does **not** invalidate your cache.
 Use `--no-cache` to test how a new model performs.
 
 Dynamic values like timestamps or generated emails miss on every run. Wrap them
-in `unique()` to leave them out of the key. The recorded code reads them from
+in `unique()` to leave them out of the key. The recording reads them from
 `params`:
 
 ```ts
@@ -230,9 +208,8 @@ longer replay. See [Replace older recordings](/reference/config#replace-older-re
 
 By default, if a committed recording stops matching the app, the agent takes
 over and CI pays for model calls until someone updates the cache. Pass
-`--strict-cache` (or set `cache: { strict: true }`) and no agent step calls a
-model. `agent.act` and `agent.extract` replay or fail, and calls that are never
-recorded always fail:
+`--strict-cache` (or set `cache: { strict: true }`) and `agent.act` never calls
+a model. It replays or fails:
 
 <CodeGroup>
 ```bash npm
@@ -253,7 +230,7 @@ CI=1 bunx e2e run --strict-cache
 | Replays whole | Passes, no model call. |
 | Fails, its cache key changed, or the file is invalid | Fails with `REPLAY_STALE`. |
 | Doesn't exist, or the store can't be read | Fails with `REPLAY_MISSING`. |
-| Can't exist: `agent.assert`, `agent.waitFor`, `agent.extract` with `vision`, or an executor with `cache: 'off'` | Fails with `REPLAY_MISSING`. |
+| Can't exist, because the [executor](/executors#replay-cache) sets `cache: 'off'` | Fails with `REPLAY_MISSING`. |
 
 Both failures exit 2 without a retry, and strict mode never writes or deletes
 cache files. Actions that ran before the failure still affect the app. To
@@ -262,10 +239,9 @@ without `--strict-cache` (turn `cache.strict` off if your config sets it) and
 commit the updated `.replay.md` file.
 
 <Note>
-For CI with no model key, replace `agent.assert` with an `expect` or
-[`agent.extract` and an `expect`](#extractions), and `agent.waitFor` with
-`locator.waitFor()`. To keep some `agent.assert` calls, tag their tests and run
-those in a second pass without `--strict-cache`.
+Strict mode applies to `agent.act`. `agent.assert`, `agent.waitFor`, and
+`agent.extract` still call the model. For CI with no model key, use recorded
+`agent.act` steps and `expect()` locator assertions.
 </Note>
 
 ## Rerun a test while you fix it
@@ -287,21 +263,21 @@ confirmed setup steps replay with no model calls:
 
 <CodeGroup>
 ```bash npm
-npx e2e cache ls      # one row per entry: test, target, step, actions, file
+npx e2e cache ls      # one row per entry: test, target, actions, file
 npx e2e cache stats   # entry count and size
 npx e2e cache clear   # delete every entry
 npx e2e run --no-cache  # rule out the cache for one run
 ```
 
 ```bash pnpm
-pnpm exec e2e cache ls      # one row per entry: test, target, step, actions, file
+pnpm exec e2e cache ls      # one row per entry: test, target, actions, file
 pnpm exec e2e cache stats   # entry count and size
 pnpm exec e2e cache clear   # delete every entry
 pnpm exec e2e run --no-cache  # rule out the cache for one run
 ```
 
 ```bash bun
-bunx e2e cache ls      # one row per entry: test, target, step, actions, file
+bunx e2e cache ls      # one row per entry: test, target, actions, file
 bunx e2e cache stats   # entry count and size
 bunx e2e cache clear   # delete every entry
 bunx e2e run --no-cache  # rule out the cache for one run

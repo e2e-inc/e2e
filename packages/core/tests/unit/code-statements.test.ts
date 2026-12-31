@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TurnScope, type CodeScope } from '../../src/agent/code-source.ts';
+import { compileStatements, type CodeScope } from '../../src/agent/code-source.ts';
 import { actsFrom, statementsOf } from '../../src/agent/code-statements.ts';
 
 const piecesOf = (code: string): string[] => statementsOf(code).map((statement) => statement.code.trim());
@@ -27,7 +27,7 @@ describe('statementsOf', () => {
     expect(piecesOf(code)).toEqual([code]);
   });
 
-  it('runs the same line by line as whole, and knows the line of each', async () => {
+  it('runs the same line by line as whole, and says how many statements passed', async () => {
     const code = `const seen = [];
 const add = (value) => { seen.push(value); return total(); };
 
@@ -35,19 +35,16 @@ const { a, b = 2 } = { a: 1 }; let n = a + b;
 n += add(n);
 function total() { return seen.length; }
 await screen.see([seen, n]);`;
-    const run = async (pieces: readonly string[]): Promise<unknown[]> => {
+    const run = async (pieces: readonly string[]): Promise<{ readonly seen: readonly unknown[]; readonly passed: readonly number[] }> => {
       const seen: unknown[] = [];
-      const step = new TurnScope();
-      for (const piece of pieces) {
-        const turn = step.compile(piece, () => undefined);
-        await turn.run({ screen: { see: async (value: unknown) => seen.push(value) } } as unknown as CodeScope);
-        turn.keep();
-      }
-      return seen;
+      const passed: number[] = [];
+      const scope = { screen: { see: async (value: unknown) => seen.push(value) } } as unknown as CodeScope;
+      await compileStatements(pieces, () => undefined)(scope, (count) => passed.push(count));
+      return { seen, passed };
     };
-    const statements = statementsOf(code);
-    expect(statements.map(({ line }) => line)).toEqual([1, 1, 6]);
-    expect(await run(statements.map((statement) => statement.code))).toEqual(await run([code]));
+    const { seen, passed } = await run(statementsOf(code).map((statement) => statement.code));
+    expect(passed).toEqual([1, 2]);
+    expect(seen).toEqual((await run([code])).seen);
   });
 });
 
@@ -62,7 +59,7 @@ describe('actsFrom', () => {
     ['a call of a tool that only reads', ['await tools.look({});'], false],
     ['a check that reads what an action returned', ["const paid = await screen.getByText('Pay').tap();", "await expect(screen.getByText('tap')).toBeChecked(paid);"], false],
   ])('looks for %s', (_what, codes, found) => {
-    const statements = codes.map((code) => ({ code, line: 1 }));
+    const statements = codes.map((code) => ({ code }));
     expect(actsFrom(statements, codes.length - 1, (tool) => tool === 'refund')).toBe(found);
   });
 });

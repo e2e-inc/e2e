@@ -25,6 +25,7 @@ async function makeStore({ maxBytes = MAX_CACHE_WIRE_BYTES, writable = true } = 
   return { directory, store: new FileCacheStore({ directory, maxBytes, writable }) };
 }
 
+const recordingsIn = async (directory: string): Promise<string[]> => (await readdir(directory)).filter((name) => name !== '.locks');
 const lockOf = (directory: string): string => path.join(directory, '.locks', `${KEY}.lock`);
 
 async function versionOf(store: FileCacheStore): Promise<string> {
@@ -37,7 +38,7 @@ describe('FileCacheStore', () => {
   it('stores the module as one file named for its test and key', async () => {
     const { directory, store } = await makeStore();
     expect(await store.write(KEY, entry(), NEW)).toBe(true);
-    expect(await readdir(directory)).toEqual([FILE]);
+    expect(await recordingsIn(directory)).toEqual([FILE]);
     expect(await readFile(path.join(directory, FILE), 'utf8')).toBe(entry().source);
     expect(await store.read(KEY)).toMatchObject({ status: 'hit', source: entry().source });
   });
@@ -69,7 +70,8 @@ describe('FileCacheStore', () => {
       const written = await Promise.all(workers.map((worker, index) => worker.write(KEY, entry(`round ${String(round)} by ${String(index)}`), { expectedVersion })));
       expect(written.filter(Boolean)).toHaveLength(1);
     }
-    expect(await readdir(directory)).toEqual([FILE]);
+    expect(await recordingsIn(directory)).toEqual([FILE]);
+    expect(await readdir(path.dirname(lock))).toEqual([]);
   });
 
   it.each([
@@ -102,7 +104,7 @@ describe('FileCacheStore', () => {
       syncBuiltinESMExports();
     }
     expect(suspended).toBe(true);
-    expect(await readdir(directory)).toEqual([FILE]);
+    expect(await recordingsIn(directory)).toEqual([FILE]);
     expect(await store.read(KEY)).toMatchObject({ source: entry('newer').source });
   });
 
@@ -176,7 +178,7 @@ describe('FileCacheStore', () => {
     expect((await store.read('../escape')).status).toBe('invalid');
     expect(await store.write('../escape', entry(), NEW)).toBe(false);
     expect(await store.delete('../escape', { expectedVersion: 'any' })).toBe(false);
-    expect(await readdir(directory)).toEqual([]);
+    expect(await recordingsIn(directory)).toEqual([]);
   });
 
   it('never replays, overwrites, or evicts while two files share the key', async () => {
@@ -189,7 +191,7 @@ describe('FileCacheStore', () => {
     expect((await store.recordings()).map(({ read }) => read.status)).toEqual(['invalid', 'invalid']);
     expect(await store.write(KEY, entry('again'), { expectedVersion })).toBe(false);
     expect(await store.delete(KEY, { expectedVersion })).toBe(false);
-    expect((await readdir(directory)).toSorted()).toEqual([`another-${FILE}`, FILE]);
+    expect((await recordingsIn(directory)).toSorted()).toEqual([`another-${FILE}`, FILE]);
   });
 
   it('keeps the stored recording when replacing it fails', async () => {
@@ -204,7 +206,7 @@ describe('FileCacheStore', () => {
       rename.mockRestore();
       syncBuiltinESMExports();
     }
-    expect(await readdir(directory)).toEqual([FILE]);
+    expect(await recordingsIn(directory)).toEqual([FILE]);
     expect(await store.read(KEY)).toMatchObject({ source: entry('kept').source });
   });
 
@@ -226,7 +228,7 @@ describe('FileCacheStore', () => {
     expect(await store.write(KEY, entry(), NEW)).toBe(false);
     await writeFile(path.join(directory, FILE), entry().source);
     expect(await store.delete(KEY, { expectedVersion: await versionOf(store) })).toBe(false);
-    expect(await readdir(directory)).toEqual([FILE]);
+    expect(await recordingsIn(directory)).toEqual([FILE]);
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('rejects, rather than reports an eviction, when the directory denies deletion', async () => {
@@ -236,7 +238,7 @@ describe('FileCacheStore', () => {
     await chmod(directory, 0o500);
     try {
       await expect(store.delete(KEY, { expectedVersion })).rejects.toThrow('EACCES');
-      expect(await readdir(directory)).toEqual([FILE]);
+      expect(await recordingsIn(directory)).toEqual([FILE]);
     } finally {
       await chmod(directory, 0o700);
     }

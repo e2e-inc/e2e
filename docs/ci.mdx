@@ -60,9 +60,10 @@ Point your CI provider's test-report view at `.e2e/junit.xml`. On GitLab,
 Pass the API key your provider expects, such as `AI_GATEWAY_API_KEY` (see
 [Models](/models)). Locator-only suites don't need any model key.
 
-You can omit the key if every agent step replays from the
-[committed cache](/cache#commit-the-replay-cache).
-A missing or stale recording and `agent.waitFor` need an explicit `model`. Without one, the call fails with
+You can omit the key if every `agent.act` replays from the
+[committed cache](/cache#commit-the-replay-cache) and all checks use locators.
+A missing or stale recording, `agent.assert`, `agent.waitFor`, and
+`agent.extract` need an explicit `model`. Without one, the call fails with
 `MODEL_UNAVAILABLE`. With `--no-cache`, the built-in agent checks for a model
 before the first step.
 
@@ -197,8 +198,8 @@ To keep PR checks fast and predictable:
 - Give each `agent.act` the steps toward one [goal](/core-concepts#goals),
   followed by a locator assertion or `agent.assert`.
 - [Commit the replay cache](/cache#commit-the-replay-cache) so recorded
-  steps replay with zero model calls. (Cache misses, hand-offs,
-  `agent.assert`, and `agent.waitFor` still call the model.)
+  `agent.act` steps replay with zero model calls. (Cache misses, hand-offs,
+  and agent judgments still call the model.)
 - Watch for flaky tests: e2e flags any test that only passes on a retry as
   flaky.
 - Use `--max-failures <n>` to bail out early on a broken deploy instead of

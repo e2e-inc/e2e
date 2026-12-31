@@ -1,11 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
-import type { ReplayKind } from '../cache/identity.ts';
 
 export type ReplayPort = 'screen' | 'tools';
 
 export interface ReplayState {
-  readonly stepKind: ReplayKind;
   readonly strict: boolean;
   readonly edited: boolean;
   readonly phase: 'lookup' | 'executing' | 'live' | 'verifyOnly' | 'passed' | 'failed';
@@ -44,9 +42,8 @@ interface MachineState extends ReplayState {
 
 type Change = Partial<MachineState>;
 
-function initialState(kind: ReplayState['stepKind'], strict: boolean): MachineState {
+function initialState(strict: boolean): MachineState {
   return {
-    stepKind: kind,
     strict,
     edited: false,
     phase: 'lookup',
@@ -112,8 +109,7 @@ function completed(state: MachineState, ok: boolean): Change {
     const staged = state.source === 'live' && !state.strict && !state.edited && !state.partial;
     return { completed: true, verified: true, replayHit: state.source === 'replay', phase: 'passed', ...(staged ? { staged } : {}) };
   }
-  if (state.stepKind === 'act') return { completed: true, ...readOnly(state) };
-  return state.source === 'live' ? { phase: 'failed' } : miss(state);
+  return { completed: true, ...readOnly(state) };
 }
 
 function settled(state: MachineState, passingAttempt: boolean): Change | undefined {
@@ -132,7 +128,7 @@ function transition(state: MachineState, event: ReplayEvent): Change | undefined
     case 'runCode':
       return phase === 'live' ? { modelCalls: state.modelCalls + 1, source: 'live', phase: 'executing' } : undefined;
     case 'arm':
-      if (!running || state.stepKind !== 'act' || state.effect === 'unknown') return undefined;
+      if (!running || state.effect === 'unknown') return undefined;
       return { port: event[1], settledEffect: state.effect === 'confirmed' ? 'confirmed' : 'none', effect: 'inFlight', pending: 'armed' };
     case 'dispatch':
       if (phase !== 'executing' || pending !== 'armed' || event[1] !== state.port) return undefined;
@@ -164,9 +160,9 @@ function transition(state: MachineState, event: ReplayEvent): Change | undefined
     case 'takeOver':
       return running && handsOver(state) ? { phase: 'live' } : undefined;
     case 'lock':
-      return running && state.stepKind === 'act' ? locked(state) : undefined;
+      return running ? locked(state) : undefined;
     case 'complete':
-      return running && (state.stepKind !== 'act' || state.effect === 'confirmed') ? completed(state, event[1]) : undefined;
+      return running && state.effect === 'confirmed' ? completed(state, event[1]) : undefined;
     case 'adjudicate':
       if (phase !== 'verifyOnly') return undefined;
       return { adjudicated: event[1], phase: event[1] && state.completed && state.effect === 'confirmed' ? 'passed' : 'failed' };
@@ -185,8 +181,8 @@ export class ReplayMachine {
   private readonly id = randomUUID();
   private current: MachineState;
 
-  constructor(kind: ReplayState['stepKind'], strict: boolean) {
-    this.current = initialState(kind, strict);
+  constructor(strict: boolean) {
+    this.current = initialState(strict);
   }
 
   get state(): ReplayState {

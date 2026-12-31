@@ -429,10 +429,10 @@ describe('agent.extract', () => {
 });
 
 describe('project tool dispatch', () => {
-  it('reserves the only action slot before parallel tool calls in code can mutate', async () => {
+  it('reserves the only action slot before parallel model tool calls can mutate', async () => {
     let started = 0;
     const model = installFakeLoopModel(({ turn }) => turn === 1
-      ? [{ toolName: 'run_code', input: { code: 'await Promise.all([tools.mutate(), tools.mutate()]);' } }]
+      ? [{ toolName: 'mutate', input: {} }, { toolName: 'mutate', input: {} }]
       : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'finished' } }]);
     const tools = {
       mutate: defineTool({ inputSchema: z.object({}), execute: async () => {
@@ -483,7 +483,7 @@ describe('project tool dispatch', () => {
       observe: async () => snapshot([], { location: 'app://device/settings/general' }),
     });
     const model = installFakeLoopModel(({ turn }) => turn === 1
-      ? [{ toolName: 'run_code', input: { code: 'return tools.inspect();' } }]
+      ? [{ toolName: 'inspect', input: {} }]
       : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'looked' } }]);
     const tools = {
       inspect: defineTool({ inputSchema: z.object({}), execute: async (_input, options) => {

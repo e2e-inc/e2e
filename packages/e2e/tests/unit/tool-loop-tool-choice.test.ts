@@ -24,7 +24,7 @@ const REJECTION = Object.assign(new Error('tool_choice: type "tool" and "any" ar
   statusCode: 400,
 });
 
-const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked', toModelOutput: ({ output }) => ({ type: 'text' as const, value: String(output) }) }, { mutates: false });
+const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
 
 const conclude = { toolName: 'complete_step', input: { status: 'passed', summary: 'done' } };
 

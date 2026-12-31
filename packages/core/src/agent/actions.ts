@@ -3,6 +3,7 @@ import { enclosingRow, firstLeafText, ownLabel, rowLabel, rowTitle, sectionHeadi
 import { redactNode, type RedactedNode } from './observation.ts';
 import { normalizeReading } from './reading.ts';
 import { isNodeAction, type NodeActionName, type PointActionName, type PointPathActionName } from './action-names.ts';
+import type { FoundLocator } from './locator-code.ts';
 import type { ParamTemplate } from './step-params.ts';
 import { targetLabel, type LabeledTarget } from '../internal/target-label.ts';
 import { sanitizeText } from '../internal/errors.ts';
@@ -42,13 +43,14 @@ export type RecordableAction =
       readonly node?: RedactedNode;
       readonly spans?: number;
       readonly screens: number;
+      readonly found?: FoundLocator | undefined;
     } & Placement)
   | { readonly name: 'navigate'; readonly url: string }
   | { readonly name: 'back' }
   | { readonly name: 'resize'; readonly size: ViewportSize }
   | { readonly name: 'switchTab'; readonly tab: number }
   | { readonly name: 'closeTab'; readonly tab: number }
-  | { readonly name: 'typeText'; readonly value: string; readonly replace: boolean }
+  | { readonly name: 'typeText'; readonly source: TextFill; readonly replace: boolean }
   | { readonly name: 'pressKey'; readonly key: string }
   | { readonly name: 'dismissKeyboard' }
   | ({ readonly name: PointActionName; readonly viewport: ViewportSize } & PlacedPoint)
@@ -56,6 +58,7 @@ export type RecordableAction =
 
 export interface Placement {
   readonly within?: string;
+  readonly locator?: FoundLocator;
 }
 
 export interface PlacedPoint extends Placement {
@@ -228,7 +231,7 @@ export function describeAction(action: RecordableAction, redact: (text: string) 
       case 'closeTab':
         return `close tab ${String(action.tab + 1)}`;
       case 'typeText':
-        return `type ${safe(action.value)} into the focused field${action.replace ? ', replacing its value' : ''}`;
+        return `type ${action.source.kind === 'literal' ? safe(action.source.value) : `param ${safe(action.source.pointer)}`} into the focused field${action.replace ? ', replacing its value' : ''}`;
       case 'pressKey':
         return `press ${safe(action.key)} on the focused field`;
       case 'dismissKeyboard':

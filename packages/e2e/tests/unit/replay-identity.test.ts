@@ -76,7 +76,6 @@ describe('replayKeyHash', () => {
     ['target', { target: { ...target, targetId: 'web-b' } }],
     ['engine name', { target: { ...target, engineName: 'other' } }],
     ['project', { projectId: 'other-app' }],
-    ['kind', { signature: callSignature('extract', 'open billing', undefined) }],
     ['agent', { agent: { ...parts.agent, name: 'admin' } }],
     ['agent context', { agent: { ...parts.agent, context: 'The billing period is Daily.' } }],
     ['agent context, to none', { agent: { name: 'default', context: undefined } }],

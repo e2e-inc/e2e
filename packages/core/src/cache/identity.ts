@@ -3,7 +3,7 @@ import type { JsonValue } from '../types.ts';
 import { KEY_CONTEXT_FIELDS, type KeyContext } from './provenance.ts';
 import { REPLAY_FORMAT } from './replay-file.ts';
 
-export type ReplayKind = 'act' | 'extract';
+export type ReplayKind = 'act';
 
 const REPLAY_POLICY_VERSION = 'code-1';
 

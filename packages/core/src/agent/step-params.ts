@@ -42,9 +42,14 @@ export function codeParams(params: Params | undefined, secrets: ReadonlyMap<stri
   });
 }
 
+export function quoteText(text: string): string {
+  const quoted = JSON.stringify(text);
+  return text.includes("'") ? quoted : `'${quoted.slice(1, -1).replaceAll('\\"', '"')}'`;
+}
+
 export function memberOf(key: string): string {
   if (/^[A-Za-z_$][\w$]*$/u.test(key)) return `.${key}`;
-  return `[${/^(?:0|[1-9]\d*)$/u.test(key) ? key : JSON.stringify(key)}]`;
+  return `[${/^(?:0|[1-9]\d*)$/u.test(key) ? key : quoteText(key)}]`;
 }
 
 export function paramExpression(pointer: string): string {

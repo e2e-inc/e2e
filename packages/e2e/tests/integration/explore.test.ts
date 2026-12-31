@@ -10,7 +10,7 @@ import type { ExploreOptions, ExploreOutcome } from '../../src/explore/index.ts'
 import { APP_LOG_TOOL_NAME, FINDING_TOOL_NAME } from '../../src/explore/executor.ts';
 import { defineService, type RunEvent } from '../../src/index.ts';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
-import { installFakeLoopModel, loopCalls, type LoopCall, type LoopToolCall } from '../helpers/fake-loop-model.ts';
+import { installFakeLoopModel, loopCalls, nodeIdFor, type LoopCall, type LoopToolCall } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, type FakeCall } from '../helpers/fake-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
@@ -169,8 +169,8 @@ describe('e2e explore', () => {
           ? { decision: 'step', title: 'Profile', instruction: 'Save the profile' }
           : { decision: 'finish', summary: 'The profile save fails behind a success message.' },
       loop: (call) => {
-        if (call.turn === 1) return [{ toolName: 'run_code', input: { code: "await screen.navigate('/profile');" } }];
-        if (call.turn === 2) return [{ toolName: 'run_code', input: { code: "await screen.getByRole('button', 'Save').tap();" } }];
+        if (call.turn === 1) return [{ toolName: 'navigate', input: { url: `${app.url}/profile` } }];
+        if (call.turn === 2) return [{ toolName: 'tap', input: { target: nodeIdFor(call.lastToolResult, /button "Save"/) } }];
         if (!call.toolResults.some((result) => result.includes('"Saved"'))) return [{ toolName: 'observe', input: {} }];
         if (reading) reads.push(call.lastToolResult);
         reading = false;
@@ -249,7 +249,7 @@ describe('e2e explore', () => {
         return { decision: 'finish', summary: 'The counter works but says nothing about what it counts.' };
       },
       loop: (call) => {
-        if (call.turn === 1) return [{ toolName: 'run_code', input: { code: "await screen.getByRole('button', 'Increment').tap();" } }];
+        if (call.turn === 1) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Increment"/) } }];
         if (call.turn === 2) return [{ toolName: FINDING_TOOL_NAME, input: COUNTER_FINDING }];
         return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Counter went to 1' } }];
       },
@@ -438,7 +438,7 @@ describe('e2e explore', () => {
       },
       loop: (call) =>
         call.toolResults.length === 0
-          ? [{ toolName: 'run_code', input: { code: 'return await tools.read_inbox();' } }]
+          ? [{ toolName: 'read_inbox', input: {} }]
           : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read it' } }],
     });
 
@@ -468,7 +468,7 @@ describe('e2e explore', () => {
     });
 
     expect(outcome.report.run.errors).toEqual([]);
-    expect(loopCalls.at(-1)!.lastToolResult).toContain('code for ada');
+    expect(loopCalls.at(-1)!.toolResults).toContain('code for ada');
   }, 120_000);
 
   it('redacts a registered secret value the goal spells out from the title, artifact names, report, and model input', async () => {
@@ -691,13 +691,15 @@ describe('e2e explore', () => {
 
   it('runs as the agent --agent names, built from it, keeps the other agents, and rejects an unknown name before anything starts', async () => {
     let plans = 0;
+    const seen: string[][] = [];
     const model = installExploreModel({
       plan: () => {
         plans += 1;
         return plans === 1 ? { decision: 'step', title: 'Look', instruction: 'Look around' } : { decision: 'finish', summary: 'Seen everything there was.' };
       },
       loop: (call) => {
-        if (call.turn === 1) return [{ toolName: 'run_code', input: { code: 'return await tools.ping();' } }];
+        seen.push([...call.toolNames]);
+        if (call.turn === 1) return [{ toolName: 'ping', input: {} }];
         return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'looked' } }];
       },
     });
@@ -720,9 +722,9 @@ describe('e2e explore', () => {
     const steps = outcome.report.run.results[0]!.attempts[0]!.steps.filter((step) => step.api.startsWith('agent.'));
     expect(steps.length).toBeGreaterThan(0);
     expect(steps.map((step) => step.agent)).toEqual(steps.map(() => 'ux'));
-    expect(loopCalls[0]!.prompt).toContain('tools.ping(input): answers pong');
-    expect(loopCalls[0]!.toolNames).toContain(FINDING_TOOL_NAME);
-    expect(loopCalls.at(-1)!.lastToolResult).toContain('pong');
+    expect(seen[0]).toContain('ping');
+    expect(seen[0]).toContain(FINDING_TOOL_NAME);
+    expect(loopCalls.at(-1)!.toolResults).toContain('pong');
 
     await expect(
       explore({ cwd: project.dir, rawConfig: { targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never, agents: { default: { model } } }, agent: 'nope' }),
@@ -827,7 +829,7 @@ describe('e2e explore', () => {
     });
   }, 60_000);
 
-  it('lets the explorer sign in with a configured credential, never seeing the password', async () => {
+  it('lets the explorer sign in with a configured credential through type_secret, never seeing the password', async () => {
     const planPrompts: string[] = [];
     let fillResult: string | undefined;
     const model = installExploreModel({
@@ -836,7 +838,7 @@ describe('e2e explore', () => {
         return planPrompts.length === 1 ? { decision: 'step', title: 'Sign in', instruction: 'Fill the password for the ada account' } : { decision: 'finish', summary: 'The password field takes the credential.' };
       },
       loop: (call) => {
-        if (call.turn === 1) return [{ toolName: 'run_code', input: { code: "await screen.getByLabel('Password').fill(secrets['ada.password']);" } }];
+        if (call.turn === 1) return [{ toolName: 'type_secret', input: { target: nodeIdFor(call.prompt, /textbox "Password"/), name: 'ada.password' } }];
         fillResult = call.lastToolResult;
         return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Filled the password' } }];
       },
@@ -855,8 +857,9 @@ describe('e2e explore', () => {
     expect(outcome.report.run.errors).toEqual([]);
     expect(outcome.status).toBe('passed');
     expect(planPrompts[0]).toContain('- ada (username: ada@example.test)');
-    expect(loopCalls[0]!.prompt).toContain('secrets["ada.password"] (password)');
-    expect(fillResult).toContain('The code ran to its end.');
+    expect(loopCalls[0]!.toolNames).toContain('type_secret');
+    expect(loopCalls[0]!.prompt).toContain('"kind":"secret","name":"ada.password"');
+    expect(fillResult).toContain('Filled secret "ada.password"');
     expect(planPrompts.join('\n')).not.toContain('bookworm');
     expect(loopCalls.map((call) => call.prompt).join('\n')).not.toContain('bookworm');
   }, 120_000);
@@ -946,7 +949,7 @@ test('never runs under explore', async () => {
           : { decision: 'finish', summary: 'The restored marker is shown.' };
       },
       loop: (call) => {
-        if (call.turn === 1) return [{ toolName: 'run_code', input: { code: "await screen.navigate('/storage');" } }];
+        if (call.turn === 1) return [{ toolName: 'navigate', input: { url: `${app.url}/storage` } }];
         if (call.turn === 2) {
           storageScreen = call.lastToolResult;
           return [{ toolName: FINDING_TOOL_NAME, input: COUNTER_FINDING }];
@@ -1005,7 +1008,7 @@ test('never runs under explore', async () => {
         setupCalls.push(call);
         if (setupCalls.length === 1) {
           return [
-            { toolName: 'run_code', input: { code: "await screen.getByRole('button', 'Save marker').tap();" } },
+            { toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Save marker"/) } },
             { toolName: FINDING_TOOL_NAME, input: COUNTER_FINDING },
           ];
         }

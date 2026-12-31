@@ -59,11 +59,6 @@ export function requireLiveModel(agent: AgentSelection, api: string): void {
   throw markUnservedModel(error, error.message);
 }
 
-export function refuseUnrecorded(runtime: Pick<AgentContext, 'cache'>, what: string): void {
-  if (runtime.cache === undefined || runtime.cache.strict === false) return;
-  throw new AgentError('REPLAY_MISSING', `${what} is never recorded, and cache.strict hands no step to the agent; run it without cache.strict`);
-}
-
 export interface CodeSurface {
   readonly screen: Screen;
   readonly app: object;
@@ -136,7 +131,6 @@ export class Invocation {
   private readonly systemBytes: number;
   private readonly instructionBytes: number;
   readonly agent: AgentSelection;
-  private readonly failureListeners: ((cause: unknown) => void)[] = [];
 
   constructor(
     private readonly runtime: AgentContext,
@@ -348,14 +342,6 @@ export class Invocation {
 
   note(details: { explanation?: string }): void {
     if (details.explanation !== undefined) this.explanation = details.explanation;
-  }
-
-  onFailure(listener: (cause: unknown) => void): void {
-    this.failureListeners.push(listener);
-  }
-
-  failed(cause: unknown): void {
-    for (const listener of this.failureListeners) listener(cause);
   }
 
   finish(): void {

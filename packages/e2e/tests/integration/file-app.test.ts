@@ -107,7 +107,7 @@ describe('the agent on a file app', () => {
   it('gets the screenshot it asks for, and is refused a file outside the directory by URL', async () => {
     const model = installFakeLoopModel((call) => {
       if (call.turn === 1) return [{ toolName: 'screenshot', input: {} }];
-      if (call.turn === 2) return [{ toolName: 'run_code', input: { code: "await screen.navigate('../secret.html');" } }];
+      if (call.turn === 2) return [{ toolName: 'navigate', input: { url: '../secret.html' } }];
       return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read the notes' } }];
     });
     const project = createProject({ 'tests/agent.e2e.ts': AGENT_SUITE, ...SITE });

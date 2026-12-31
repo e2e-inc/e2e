@@ -1,4 +1,4 @@
-import { GRAMMAR_ACTION_NAMES, GRAMMAR_TOOL_NAMES, HARNESS_TOOL_NAMES, MCP_SESSION_SURFACE, PROJECT_TOOL_EVENT_PREFIX, RUN_CODE } from '@e2e-dev/core/lib/agent/action-names';
+import { GRAMMAR_ACTION_NAMES, GRAMMAR_TOOL_NAMES, HARNESS_TOOL_NAMES, MCP_SESSION_SURFACE, PROJECT_TOOL_EVENT_PREFIX } from '@e2e-dev/core/lib/agent/action-names';
 import { compareStrings } from '@e2e-dev/core/lib/internal/ids';
 import { modelLabel } from '@e2e-dev/core/lib/config/agent';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
@@ -414,7 +414,6 @@ export function runCompletedEvent(report: Report1Document, context: RunContext):
 
 const SESSION_TOOLS: ReadonlySet<string> = new Set([
   ...GRAMMAR_TOOL_NAMES,
-  RUN_CODE,
   ...[...HARNESS_TOOL_NAMES].flatMap(([name, surface]) => (surface === MCP_SESSION_SURFACE ? [name] : [])),
 ]);
 

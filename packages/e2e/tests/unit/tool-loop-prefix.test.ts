@@ -47,7 +47,7 @@ interface Body {
 
 type Reply = (accepted: number) => { readonly name: string; readonly input: Record<string, unknown> };
 
-const lookAgain = { name: 'screenshot', input: {} };
+const observe = { name: 'observe', input: {} };
 const conclude = { name: 'complete_step', input: { status: 'passed', summary: 'done' } };
 
 function capturingModel(reply: Reply): { model: ModelInstance; requests: Body[] } {
@@ -123,7 +123,7 @@ describe('the request prefix of an agent step on Anthropic', () => {
     let variant = 1;
     const { model, requests } = capturingModel((n) => {
       variant = n + 1;
-      return n <= 3 ? lookAgain : conclude;
+      return n <= 3 ? observe : conclude;
     });
     const { fixtures, steps } = await attemptFixtures(changingScreen(20, () => variant), {
       config: { agents: { default: { model: downgradingForcedToolChoice(model) } } },
@@ -137,36 +137,40 @@ describe('the request prefix of an agent step on Anthropic', () => {
     const [first] = requests as [Body];
     expect(JSON.stringify(first.system)).toContain('Reply with tool calls only');
     expect(requests.map((body) => JSON.stringify(body.system))).toEqual(Array<string>(4).fill(JSON.stringify(first.system)));
-    expect(requests.map((body) => body.tools!.map((entry) => entry.name).join(','))).toEqual(Array<string>(4).fill('run_code,screenshot,complete_step'));
+    expect(requests.map((body) => body.tools!.map((entry) => entry.name).join(','))).toEqual(Array<string>(4).fill('observe,screenshot,complete_step'));
     expect(replayedThinking(requests[3]!)).toEqual(['messages.1.content.0=sig-1', 'messages.3.content.0=sig-2', 'messages.5.content.0=sig-3']);
   });
 
-  it('drops signed thinking when an uncertain action leaves only observation tools', async () => {
-    let uncertain = false;
-    const { context } = fakeExecutorContext({ run: () => { uncertain = true; } });
+  it('drops signed thinking when a rejected replay check leaves only observation tools', async () => {
+    const { context } = fakeExecutorContext({ verbs: ['tap'] });
     const { model, requests } = capturingModel((n) => n === 1
-      ? { name: 'run_code', input: { code: "await screen.getByRole('button', 'Pay').tap()" } }
+      ? { name: 'complete_step', input: { ...conclude.input, verify: [{ node: 'n1', check: 'exact' }] } }
       : conclude);
+    let correcting = false;
     await createBuiltInAgent().runStep({
       ...context,
       model,
       observe: async () => ({ revision: '1', text: '#n1 button "Pay"', truncated: false, viewport: { width: 800, height: 600 } }),
-      get verifyOnly() { return uncertain; },
+      recordChecks: () => {
+        correcting = true;
+        return 'Payment not observed';
+      },
+      get verifyOnly() { return correcting; },
     });
-    expect(requests[0]!.tools?.some((entry) => entry.name === 'run_code')).toBe(true);
-    expect(requests[1]!.tools?.some((entry) => entry.name === 'run_code')).toBe(false);
+    expect(requests[0]!.tools?.some((entry) => entry.name === 'tap')).toBe(true);
+    expect(requests[1]!.tools?.some((entry) => entry.name === 'tap')).toBe(false);
     expect(replayedThinking(requests[1]!)).toEqual([]);
   });
 
   it('leaves out earlier thinking when the model-call budget forces a conclusion', async () => {
-    const { model, requests } = capturingModel((n) => (n <= 2 ? lookAgain : conclude));
+    const { model, requests } = capturingModel((n) => (n <= 2 ? observe : conclude));
     const { fixtures, steps } = await attemptFixtures(changingScreen(20, () => 1), { config: { agents: { default: { model } } } });
 
     await fixtures.agent.act('look around twice, then conclude', { maxModelCalls: 4 });
 
     expect(steps.all()[0]!.status).toBe('passed');
     expect(requests).toHaveLength(3);
-    expect(requests[1]!.tools!.map((entry) => entry.name)).toEqual(['run_code', 'screenshot', 'complete_step']);
+    expect(requests[1]!.tools!.map((entry) => entry.name)).toEqual(['observe', 'screenshot', 'complete_step']);
     expect(replayedThinking(requests[1]!)).toEqual(['messages.1.content.0=sig-1']);
     expect(requests[2]!.tools!.map((entry) => entry.name)).toEqual(['complete_step']);
     expect(replayedThinking(requests[2]!)).toEqual([]);
@@ -175,7 +179,7 @@ describe('the request prefix of an agent step on Anthropic', () => {
 
   it('keeps the forced reply thinking on a repaired conclusion', async () => {
     const { model, requests } = capturingModel((n) => {
-      if (n <= 2) return lookAgain;
+      if (n <= 2) return observe;
       if (n === 3) return { name: 'complete_step', input: { status: 'blocked', summary: 'could not tell' } };
       return conclude;
     });
@@ -193,7 +197,7 @@ describe('the request prefix of an agent step on Anthropic', () => {
     let variant = 1;
     const { model, requests } = capturingModel((n) => {
       if (n === 1) variant = 2;
-      return n <= 2 ? lookAgain : conclude;
+      return n <= 2 ? observe : conclude;
     });
     const { fixtures, steps } = await attemptFixtures(changingScreen(600, () => variant), { config: { agents: { default: { model } } } });
 
@@ -294,7 +298,7 @@ describe('the request prefix of an agent step on other providers', () => {
       variant = turn + 1;
       return {
         reasoning: `thought ${String(turn)}`,
-        toolCalls: turn <= 2 ? [{ toolName: 'screenshot', input: {} }] : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }],
+        toolCalls: turn <= 2 ? [{ toolName: 'observe', input: {} }] : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }],
       };
     });
     const { fixtures, steps } = await attemptFixtures(changingScreen(600, () => variant), { config: { agents: { default: { model } } } });
@@ -310,7 +314,7 @@ describe('the request prefix of an agent step on other providers', () => {
   it('replays reasoning when the model-call budget forces a conclusion', async () => {
     const model = installFakeLoopModel(({ turn }) => ({
       reasoning: `thought ${String(turn)}`,
-      toolCalls: turn <= 2 ? [{ toolName: 'screenshot', input: {} }] : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }],
+      toolCalls: turn <= 2 ? [{ toolName: 'observe', input: {} }] : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }],
     }));
     const { fixtures, steps } = await attemptFixtures(changingScreen(20, () => 1), { config: { agents: { default: { model } } } });
 
@@ -318,7 +322,7 @@ describe('the request prefix of an agent step on other providers', () => {
 
     expect(steps.all()[0]!.status).toBe('passed');
     expect(loopCalls).toHaveLength(3);
-    expect(loopCalls[1]!.toolNames).toEqual(['complete_step', 'run_code', 'screenshot']);
+    expect(loopCalls[1]!.toolNames).toEqual(['complete_step', 'observe', 'screenshot']);
     expect(loopCalls[2]!.toolNames).toEqual(['complete_step']);
     expect(loopCalls.map((call) => call.reasoningParts)).toEqual([0, 1, 2]);
   });

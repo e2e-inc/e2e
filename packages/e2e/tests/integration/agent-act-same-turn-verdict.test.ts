@@ -2,9 +2,9 @@ import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
-import { grammarAgent } from '../helpers/grammar-agent.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { onlyReplay, replayFiles } from '../helpers/replay-files.ts';
 import { resultByTitle, runProject } from '../helpers/run-project.ts';
 
 function counterSuite(count: number): string {
@@ -77,7 +77,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/counter.e2e.ts': COUNTER_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'increments the counter');
@@ -89,6 +89,51 @@ describe('a verdict sent in the same turn as the last action', () => {
       expect(step.metrics!.modelCalls).toBe(1);
       expect(loopCalls).toHaveLength(1);
       expect(loopCalls[0]!.system).toContain('send that action and then complete_step with status "passed" in one reply');
+    } finally {
+      project.cleanup();
+    }
+  }, 120_000);
+
+  it('rejects a wrong result and records a corrected node check without repeating the tap', async () => {
+    let node = '';
+    const model = installFakeLoopModel((call) => {
+      if (call.turn === 1) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Increment"/) } }];
+      if (call.turn === 2) node = nodeIdFor(call.lastToolResult, /status/);
+      const expected = call.turn === 2 ? '2' : '1';
+      return [{ toolName: 'complete_step', input: { ...PASSED, verify: [{ node, check: 'exact', expected }] } }];
+    });
+    const { outcome, project } = await runProject(
+      { 'tests/counter.e2e.ts': COUNTER_SUITE },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } }, cache: 'read-write' } },
+    );
+    try {
+      const result = resultByTitle(outcome, 'increments the counter');
+      expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
+      expect(loopCalls[2]?.lastToolResult).toContain('Rejected: verify[0] does not hold');
+      expect(loopCalls[2]?.toolNames).toEqual(['complete_step', 'observe', 'screenshot']);
+      expect(loopCalls).toHaveLength(3);
+      expect(onlyReplay(project).header).toMatchObject({
+        actions: 1,
+        body: "await screen.getByRole('button', 'Increment').tap();\nawait expect(screen.getByRole('status')).toHaveText('1');",
+      });
+    } finally {
+      project.cleanup();
+    }
+  }, 120_000);
+
+  it('does not cache a guessed result even when the guess happens to match', async () => {
+    const model = installFakeLoopModel((call) => [
+      { toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Increment"/) } },
+      { toolName: 'complete_step', input: { ...PASSED, verify: [{ role: 'status', check: 'exact', expected: '1' }] } },
+    ]);
+    const { outcome, project } = await runProject(
+      { 'tests/counter.e2e.ts': COUNTER_SUITE },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } }, cache: 'read-write' } },
+    );
+    try {
+      expect(resultByTitle(outcome, 'increments the counter').status).toBe('passed');
+      expect(loopCalls).toHaveLength(1);
+      expect(replayFiles(project)).toEqual([]);
     } finally {
       project.cleanup();
     }
@@ -106,7 +151,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/dead-end.e2e.ts': DEAD_END_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'taps the dead end button');
@@ -133,7 +178,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/continue.e2e.ts': CONTINUE_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'taps through to the second view');
@@ -162,7 +207,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/counter.e2e.ts': COUNTER_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'increments the counter');
@@ -193,7 +238,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/counter.e2e.ts': COUNTER_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'increments the counter');
@@ -218,7 +263,7 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/counter.e2e.ts': counterSuite(0) },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'off', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'increments the counter');

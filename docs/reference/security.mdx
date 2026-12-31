@@ -18,12 +18,12 @@ handles, navigation and upload limits, and credential scoping are boundaries.
 | Section | Covers |
 | --- | --- |
 | [Model input](#model-input) | What the model reads in each step |
-| [Agent code](#agent-code) | `run_code`, built-in and project tools |
+| [Tool calls](#tool-calls) | Built-in and project tools, node ids |
 | [Policy denials](#policy-denials) | Calls that fail with `POLICY_DENIED` |
 | [Navigation](#navigation) | URL schemes per entry point |
 | [Request credentials](#request-credentials) | `headers`, `app.basicAuth` |
 | [Site check](#site-check) | Child frames |
-| [Secret fills](#secret-fills) | `fill(secret)` |
+| [Secret fills](#secret-fills) | `type_secret`, `fill(secret)` |
 | [Screenshots after a secret fill](#screenshots-after-a-secret-fill) | What an image can show |
 | [Secrets in `app.basicAuth`](#secrets-in-app-basicauth) | The app's HTTP Basic password |
 | [Redaction](#redaction) | Model input, reports, downloads, output |
@@ -38,7 +38,8 @@ handles, navigation and upload limits, and credential scoping are boundaries.
 ### Model input
 
 The model reads app content as quoted evidence, kept apart from runner policy
-and trusted project context. App content can't add tools or raise a budget. [How agent steps work](/agent-steps) explains a step in full.
+and trusted project context. App content can't grant tools, credentials, or a
+larger budget. [How agent steps work](/agent-steps) explains a step in full.
 
 | In the prompt | Form |
 | --- | --- |
@@ -48,29 +49,11 @@ and trusted project context. App content can't add tools or raise a budget. [How
 | A screenshot | When needed or requested. It isn't masked: see [screenshots after a secret fill](#screenshots-after-a-secret-fill). |
 | Prior steps | `agent.act` receives bounded records from the same test or serial group. Judgments use only the current screen, its location, the instruction and its params, and the agent's context. |
 
-### Agent code
+### Tool calls
 
-<span id="tool-calls" />
-
-In an `agent.act` step, the built-in agent acts through `run_code`. e2e runs
-the JavaScript it writes in the runner process, with `screen`, `app`,
-`context`, `services`, `expect`, `params`, `secrets`, and `tools` in scope. An extraction can add code too, which
-e2e runs to [record it](/cache#extractions).
-
-| Rule | Detail |
-| --- | --- |
-| Sandbox | None. The code has the authority of a test file: it can reach files, the network, and environment variables, provider keys and configured secrets included. Your container, VM, or CI job is the boundary. |
-| Unconfirmed actions | Before an action is sent, e2e marks the step. If the action may have gone through without confirming, or a `run_code` call acted and then failed, every later action and mutating tool in that step is refused. A replay that stops follows the same rule per statement: the agent continues only [when it's safe](/cache#how-a-replay-works). A mutating tool that throws counts as unconfirmed. |
-| Read-only code | The code of extractions can't act, scroll, or swipe, or call a mutating tool. |
-| Services | `services` are the objects your config yields, with nothing in between. e2e doesn't check what code does through them, or count it as an action. |
-| Cookies and storage | Code can read what `context` offers a test, such as cookies. |
-| Secrets | `secrets['name']` is a handle that only `locator.fill` accepts. The value isn't reachable from `screen` or a locator: e2e looks it up as it types. What code returns, logs, or throws is redacted before the model reads it. |
-| Page scripts | `evaluate`, `webMcp`, `addInitScript`, and `unstable_raw` are left out of `screen`, `app`, and `context` here. This keeps the code to checked actions; it isn't a sandbox. |
-| Network requests | `context.route`, `trackRequests`, `waitForRequest`, and `waitForResponse` are left out too: a request body or header can hold a password the code just submitted. |
-| Calls left running | A call the code didn't await fails the code. Once the code ends, calls it left behind are refused, even while later code runs. |
-
-- Built-in tools have closed schemas. A tool that declares fields rejects a
-  key it doesn't declare. A tool with no fields drops extra keys and runs.
+- Built-in tools have closed schemas and appear only when the engine
+  supports them. A tool that declares fields rejects a key it does not
+  declare. A tool with no fields drops extra keys and runs.
 - Project tools must use `defineTool` with an `execute` and can't replace a
   built-in name. A project tool keeps the schema given to `defineTool`, so
   whether it strips or rejects an undeclared key is up to that schema.
@@ -78,8 +61,11 @@ e2e runs to [record it](/cache#extractions).
 - A call to a tool the step doesn't offer, or with an undeclared argument
   on a built-in tool that declares fields, never runs. The model reads the refusal
   as the call's result and tries again.
-- [`run_code`](/reference/mcp#run_code) in `e2e mcp` and `e2e session` is a
-  separate tool. It runs a coding agent's JavaScript in the MCP server, detached session daemon, or held test worker process, unconfined, with the authority of a test
+- The runner never evaluates model text as code, selectors, shell commands,
+  or config. A [recording](#cache-trust) is code e2e generates from the tool
+  calls that ran. The one exception is
+  [`run_code`](/reference/mcp#run_code) in `e2e mcp` and `e2e session`: it runs a coding agent's JavaScript
+  in the MCP server, detached session daemon, or held test worker process, unconfined, with the authority of a test
   file. What `run_code` returns has the exact value of each configured
   secret redacted. That is not a boundary: the code can read every
   configured secret and credential, from the config file, the environment, or
@@ -111,10 +97,9 @@ These calls fail with `POLICY_DENIED`.
 | A malformed URL | Nothing is repaired. |
 | A `Secret` reaching a JSON sink | Handles carry no value, and no value may be serialized. |
 | Reading a value, text, or the `value` attribute from a secure field, with a getter or a `toHaveValue`, `toHaveText`, `toContainText`, `toBeEmpty`, or `toHaveAttribute` matcher | Assert the outcome, not the secret. A withheld value is redacted, not empty or absent. |
-| Agent code filling a secret the step didn't declare | Only the handles in the step's params can be filled, even when the config has more. |
-| Agent code filling a secret into a disabled or non-editable node | Sinks are `textbox`, `searchbox`, and `combobox`. |
-| A password into a field that isn't a password field | Purpose must match. A generic secret fills any editable input. MCP `run_code` is not held to this. |
-| Agent code, or a tool, acting after an action that may have gone through | Repeating it could charge or submit twice. |
+| `type_secret` with an undeclared name | Only secrets in the step's params can be filled. |
+| `type_secret` into a disabled or non-editable node | Sinks are `textbox`, `searchbox`, and `combobox`. |
+| A password into a field that isn't a password field | Purpose must match. A generic secret fills any editable input. `run_code`'s code is not held to this. |
 | A mutating project tool requesting an observation | Observe in a separate call. |
 | `vision: 'only'` when there are no pixels | There is nothing to fall back to. |
 | `context.setCookies` with a cookie URL that isn't `http:` or `https:` | Only a web origin holds cookies. |
@@ -126,11 +111,11 @@ These calls fail with `POLICY_DENIED`.
 
 | Entry point | Accepts | Refuses |
 | --- | --- | --- |
-| `screen.navigate` on a browser target, in tests and in agent code | `http:`, `https:`, and the exact `about:blank`; for the agent, with no credentials in the URL. The engine enforces it | Every other scheme |
+| `screen.navigate`, the agent's `navigate` verb on a browser target | `http:`, `https:`, and the exact `about:blank`; for the agent, with no credentials in the URL. The engine enforces it | Every other scheme |
 | The [`request`](/reference/request) fixture | `http:` and `https:`, with no credentials in the URL | Every other scheme, `about:blank` included |
-| `screen.navigate` in agent code on a device target with `app.linkBase` | The joined link, or an absolute link on `http:`, `https:`, or the link base's own scheme, with no credentials in it | Every other scheme (`tel:`, `sms:`, another app's scheme) |
-| `screen.navigate` in agent code on a device target without `app.linkBase` | `http:` and `https:`, with no credentials in the URL | Every other scheme and a relative path |
-| `screen.navigate` in a test on a device target | A path joined to `app.linkBase`, or any absolute URL: an app's custom scheme, or `http:` and `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:`, `content:` |
+| The agent's `navigate` verb on a device target with `app.linkBase` | The joined link, or an absolute link on `http:`, `https:`, or the link base's own scheme, with no credentials in it | Every other scheme (`tel:`, `sms:`, another app's scheme) |
+| The agent's `navigate` verb on a device target without `app.linkBase` | `http:` and `https:`, with no credentials in the URL | Every other scheme and a relative path |
+| `screen.navigate` on a device target | A path joined to `app.linkBase`, or any absolute URL: an app's custom scheme, or `http:` and `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:`, `content:` |
 | `app.open({ app })` on a device, the `open_app` tool | An app id | A link |
 | The browser `e2e login` opens | `http:` and `https:` | Every other scheme; the link is printed instead, for you to open yourself |
 
@@ -203,15 +188,10 @@ test('connect Stripe', async ({ app, screen, agent }) => {
 
 | Fill | Checks before the value resolves |
 | --- | --- |
-| Agent code, `fill(secrets['name'])` | The step declared the secret. The secret is configured. The target is an enabled, editable input on the newest observation. A password goes into a password field. Replay repeats these checks. |
+| Model-directed (`type_secret`) | The step declared the secret. The secret is configured. The target is an enabled, editable input on the newest observation. A password goes into a password field. Replay repeats these checks. |
 | Deterministic `fill(secret)` | None on the field: test code chose it. The value is still registered for redaction. |
 
-e2e doesn't hand the value to the model or the agent's code, and never writes it
-to a recording. The page has it, though. e2e refuses to read a password field
-back, but a generic secret can go into a plain text field, and anything that
-reads the screen can read a value the page shows. Text sent to the model has the
-exact value redacted, but code can change it first. Pass a step only the secrets
-it needs.
+The model never sees or picks the value.
 
 ### Screenshots after a secret fill
 
@@ -285,7 +265,7 @@ agent's `system`, and an `e2e explore` goal.
 | --- | --- |
 | Forms matched | The whole value: as written, JSON-escaped, or URL-encoded. The match is case-sensitive. |
 | When | Text is redacted once, as it's captured, with the values known by then. A value a secret provider returns later isn't masked in text already recorded. |
-| Observed screen | Every string (names, text, values, test ids, attributes, selectors, frame paths) is redacted once, before the model or an executor's tree reads it. |
+| Observed screen | Every string (names, text, values, test ids, attributes, selectors, frame paths) is redacted once, before the model, an executor's tree, or a recording reads it. |
 | Titles | Redacted when the runner collects the test file. The test id, `--grep`, reporters, and artifact and failure-page file names see `<secret:name>`. Two titles that differ only in a secret value are a duplicate title path. |
 | Tags | `--tag` and `--exclude-tag` match the original tags. Listings, reports, custom test filters, and tag diagnostics mask registered values. Marker commas appear as `%2C`. If the resulting tag contains a registered secret, the whole tag is replaced with `…`. |
 | Executors | A custom executor's `ctx.step` and the built-in agent's prompt carry the marker, so only a handle can type the real value. |
@@ -456,12 +436,13 @@ A recording is JavaScript that runs without a model. It isn't signed.
 | Rule | Detail |
 | --- | --- |
 | Authority | A recording runs in the runner process with your permissions, like a test file. Anyone who can change `.e2e/cache/` or your `cache.store` can run code in your job. Review changes to `.replay.md` files like test code. |
-| Same rules as live code | The names it gets apply the [agent code](#agent-code) checks again on every replay. |
+| Who writes the code | e2e writes it from the tool calls that ran and the checks that passed, never from text the model wrote as code. |
+| Step rules | On every replay, a password only goes into a password field, only secrets the step declares can be filled, `screen.navigate` applies the agent's URL rules, and uploads stay inside the project. `screen`, `app`, and `context` have no `evaluate`, `webMcp`, `addInitScript`, or `unstable_raw`, and none of the members that read network requests. This isn't a sandbox for code someone edited in. |
 | Validation | The header must match the step's key and kind, and the code must parse. Anything else is a miss. |
 | Checksum | Detects hand edits, so e2e never overwrites or deletes an edited file. It's no proof of who wrote the file. |
-| Contents | The code the agent ran, a redacted summary, and the test's name. Text the agent typed is stored as written. Prompts and page contents are not stored. |
+| Contents | The code, a redacted summary, and the test's name. Text the agent typed is stored as written. Prompts and page contents are not stored. |
 | Secrets | Code that holds a secret value known at that point is never saved. A value that becomes a secret later in the run can remain in the file. |
-| Project tools | Recorded code calls your tools again, mutating ones included. Inputs are checked against the tool's schema first. |
+| Project tools | A replay calls your tools again, mutating ones included. Inputs are checked against the tool's schema first. A step isn't recorded when a tool's input or output held a secret. |
 | Agent | An entry recorded by one agent never replays for another. The agent's context is stored only as a hash of its redacted text. |
 | Concurrent runs | A write or delete applies only if the file hasn't changed since the run read it. |
 | CI | A cache mode you didn't set becomes `read-only`, unless you configure a `cache.store`. |

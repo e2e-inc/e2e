@@ -42,18 +42,18 @@ export const PROJECT_TOOL_EVENT_PREFIX = 'tool:';
 
 export const MCP_SESSION_SURFACE = 'an e2e mcp session';
 
-export const RUN_CODE = 'run_code';
-
 export const HARNESS_TOOL_NAMES: ReadonlyMap<string, string> = new Map([
   ['complete_step', 'every agent step'],
   ['locate', MCP_SESSION_SURFACE],
-  [RUN_CODE, 'an agent step and an e2e mcp session'],
+  ['run_code', MCP_SESSION_SURFACE],
   ['test_lines', MCP_SESSION_SURFACE],
   ['start_recording', MCP_SESSION_SURFACE],
   ['stop_recording', MCP_SESSION_SURFACE],
   ['report_finding', 'e2e explore'],
   ['read_app_log', 'e2e explore'],
 ]);
+
+export const RECORDED_BY_HARNESS = Symbol.for('e2e.recorded-by-harness.v1');
 
 export const GRAMMAR_TOOL_NAMES: ReadonlySet<string> = new Set([
   'observe',

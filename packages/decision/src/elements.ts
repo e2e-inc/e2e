@@ -58,6 +58,7 @@ export interface ActionSpace {
   readonly omitted: number;
   readonly pageText: string;
   readonly statuses: readonly string[];
+  readonly results: ReadonlyMap<string, { node: string; expected: string }>;
   readonly fingerprint: string;
 }
 
@@ -81,6 +82,9 @@ const keyboardRoles = new Set(['keyboard', 'key']);
 const liveRegions = new Set(['status', 'alert', 'log']);
 const MAX_STATUSES = 20;
 const MAX_STATUS_LENGTH = 300;
+const MAX_RESULT_LENGTH = 240;
+const MAX_SHOWN_RESULTS = 10;
+const MAX_SHOWN_RESULT_LENGTH = 120;
 const passiveRoles = new Set([
   '',
   'listitem',
@@ -120,12 +124,24 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
   const rows: Row[] = [];
   const pageText: string[] = [];
   const statuses: string[] = [];
+  const results = new Map<string, { node: string; expected: string }>();
+  const shown = new Map<string, string>();
   const collectText = (node: ExecutorNode, role: string, checkedRadio: boolean): void => {
     const line = pageLine(node);
     if (line !== '') pageText.push(checkedRadio ? `${line} (checked)` : line);
     const text = (node.text ?? '').replace(/\s+/g, ' ').trim();
-    if (!liveRegions.has(role) || text === '' || statuses.length >= MAX_STATUSES) return;
-    statuses.push(clip(`${(node.name ?? '').trim() || role}: ${text}`, MAX_STATUS_LENGTH));
+    const recordable = ctx.recordChecks !== undefined && node.states?.secure !== true;
+    if (liveRegions.has(role)) {
+      if (text === '' || statuses.length >= MAX_STATUSES) return;
+      statuses.push(clip(`${(node.name ?? '').trim() || role}: ${text}`, MAX_STATUS_LENGTH));
+      if (recordable && text.length <= MAX_RESULT_LENGTH) {
+        results.set(String(statuses.length), { node: node.id, expected: text });
+      }
+      return;
+    }
+    const label = role === 'heading' && text === '' ? (node.name ?? '').replace(/\s+/g, ' ').trim() : text;
+    if (!recordable || (role !== 'heading' && node.testId === undefined)) return;
+    if (/\p{L}/u.test(label) && label.length <= MAX_SHOWN_RESULT_LENGTH && !shown.has(label)) shown.set(label, node.id);
   };
   const visit = (node: ExecutorNode, underNativeSelect: boolean): void => {
     if (node.states?.disabled !== true && node.states?.hidden !== true) {
@@ -170,6 +186,11 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
     for (const child of node.children ?? []) visit(child, underNativeSelect || node.role === 'combobox');
   };
   visit(observation.tree, false);
+  const reportedTexts = new Set([...results.values()].map(({ expected }) => expected));
+  const shownResults = [...shown].filter(([text]) => !reportedTexts.has(text)).slice(0, MAX_SHOWN_RESULTS);
+  for (const [position, [expected, node]] of shownResults.entries()) {
+    results.set(String(statuses.length + position + 1), { node, expected });
+  }
   const ordered = rows.toSorted((a, b) =>
     Number(a.passive) - Number(b.passive) || Number(b.inViewport) - Number(a.inViewport),
   );
@@ -251,6 +272,7 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
     omitted,
     pageText: clip(pageText.join('\n'), 6000),
     statuses,
+    results,
     fingerprint: fingerprint(observation),
   };
 }

@@ -71,7 +71,7 @@ afterEach(() => {
 });
 
 describe('e2e cache ls', () => {
-  it('prints the test, target, kind, action count, and file of every entry', async () => {
+  it('prints the test, target, action count, and file of every entry', async () => {
     await seed([
       { key: 'a'.repeat(64), test: 'tests/signup.e2e.ts::signs up', actions: 3 },
       { key: 'b'.repeat(64), test: 'tests/billing.e2e.ts::upgrades', target: 'safari' },
@@ -79,9 +79,9 @@ describe('e2e cache ls', () => {
     await invoke('cache', 'ls');
     const lines = written(stdoutSpy).trimEnd().split('\n');
     expect(process.exitCode).toBe(0);
-    expect(lines[0]).toMatch(/^TEST +TARGET +STEP +ACTIONS +FILE$/);
-    expect(lines[1]).toMatch(/^tests\/billing\.e2e\.ts::upgrades +safari +act +1 +billing-upgrades\.b{16}\.replay\.md$/);
-    expect(lines[2]).toMatch(/^tests\/signup\.e2e\.ts::signs up +web +act +3 +signup-signs-up\.a{16}\.replay\.md$/);
+    expect(lines[0]).toMatch(/^TEST +TARGET +ACTIONS +FILE$/);
+    expect(lines[1]).toMatch(/^tests\/billing\.e2e\.ts::upgrades +safari +1 +billing-upgrades\.b{16}\.replay\.md$/);
+    expect(lines[2]).toMatch(/^tests\/signup\.e2e\.ts::signs up +web +3 +signup-signs-up\.a{16}\.replay\.md$/);
   });
 
   it('marks a recording changed by hand', async () => {
@@ -107,10 +107,10 @@ describe('e2e cache ls', () => {
     expect(process.exitCode).toBe(0);
     expect(lines).toHaveLength(3);
     expect(lines.find((line) => line.startsWith(asciiId))).toBe(
-      `${asciiId}${' '.repeat(asciiPadding)}web     act   1        a-passes.${'a'.repeat(16)}.replay.md`,
+      `${asciiId}${' '.repeat(asciiPadding)}web     1        a-passes.${'a'.repeat(16)}.replay.md`,
     );
     expect(lines.find((line) => line.startsWith(testId))).toBe(
-      `${testId}${' '.repeat(padding)}web     act   1        ${slug}.${'b'.repeat(16)}.replay.md`,
+      `${testId}${' '.repeat(padding)}web     1        ${slug}.${'b'.repeat(16)}.replay.md`,
     );
   });
 
@@ -179,7 +179,7 @@ describe('e2e cache clear', () => {
     writeFileSync(path.join(directory, recordingName('step', 'c'.repeat(64))), 'torn', 'utf8');
     writeFileSync(path.join(directory, `${'c'.repeat(64)}.json`), '{}', 'utf8');
     writeFileSync(path.join(directory, `${recordingName('step', 'd'.repeat(64))}.0123456789abcdef.tmp`), '', 'utf8');
-    mkdirSync(path.join(directory, '.locks'));
+    mkdirSync(path.join(directory, '.locks'), { recursive: true });
     writeFileSync(path.join(directory, '.locks', `${'d'.repeat(64)}.lock`), 'crashed', 'utf8');
     await invoke('cache', 'clear');
     expect(written(stderrSpy)).not.toContain('.locks');

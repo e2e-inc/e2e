@@ -6,7 +6,7 @@ description: "Learn how self-healing tests work in e2e, where the agent takes a 
 A self-healing test keeps working when the UI changes under a recorded
 `agent.act()` step. When the recorded code no longer fits the screen, the
 agent finishes the step from the goal you wrote. In `read-write` mode, e2e
-saves its new code once the test passes.
+saves its new actions once the test passes.
 
 The run summary counts the steps that didn't replay:
 
@@ -33,7 +33,7 @@ test('applies the saved discount', async ({ agent, screen }) => {
 2. Nothing in the app was changed yet, so the agent gets the whole step. It
    reads the screen and taps `Redeem`.
 3. The agent's own check passes and so does the `expect` in the test. At the end of
-   the attempt, e2e saves the new code in place of the old.
+   the attempt, e2e saves the new recording in place of the old.
 4. The next run replays the step without a model call.
 
 Replay never guesses. A locator that matches nothing, or more than one
@@ -45,7 +45,7 @@ Suppose the recording fills in a card, and the `Pay` button after it was
 renamed. The card is already in the form when the replay stops. e2e knows that
 the fill went through and that nothing was sent to `Pay`, so the agent
 continues from there: it presses the renamed button and checks the result. e2e
-then saves the recorded fill together with the agent's new code.
+then saves the recorded fill together with the agent's new actions.
 
 The agent can't continue when a payment may already be on its way. If `Pay`
 timed out, or it was the last recorded action and its confirmation is slow or
@@ -55,11 +55,10 @@ look at the screen and report what it shows.
 | Where the replay stopped | What the agent may do | Result |
 | --- | --- | --- |
 | Before any action | Everything | The step heals in the same run. |
-| At its end, with no check after the last action | Look only | The step passes if the agent sees the outcome. |
 | After actions that went through, with recorded actions left | The rest of the step | The step heals in the same run. |
 | At a check after the last action | Look only | The step fails. |
-| At an action that may or may not have gone through, or partway through a loop that acted | Look only | The step fails. |
-| After the code used `services`, or after an action of a file you edited | Look only | The step fails. |
+| At an action that may or may not have gone through | Look only | The step fails. |
+| After an action of a file you edited | Look only | The step fails. |
 
 [When a replay stops](/reference/config#when-a-replay-stops) has the exact
 rules. When a step fails this way, e2e deletes the recording in `read-write`
@@ -83,12 +82,11 @@ When a replay stops after it acted, the agent's first prompt says what
 already ran:
 
 ```text
-The step's recorded code ran before you, without a model, and stopped (action-failed): …
+A recording of this step ran before you, without a model, and stopped (action-failed): …
 It stopped at this line, which sent no action: await screen.getByRole('button', 'Pay').tap();
 These actions of it went through. Never repeat them:
 1. locator.fill getByLabel("Card number")
-run_code still has these names of it in scope, so use them instead of declaring them again: total
-Do only the rest of the step, from the CURRENT screen shown below. Your code is saved after the lines that ran.
+Do only the rest of the step, from the CURRENT screen shown below.
 ```
 
 When it can only look, the last line says so instead.
@@ -102,7 +100,7 @@ deadline.
 
 ## How the recording repairs itself
 
-In `read-write` mode, a healed step saves its new code when its check and the
+In `read-write` mode, a healed step is saved again when its check and the
 test pass. If the step fails, the old recording is deleted. A recording you
 [edited by hand](/reference/config#review-and-edit-recordings) is never
 overwritten or deleted.

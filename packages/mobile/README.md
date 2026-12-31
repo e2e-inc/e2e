@@ -201,7 +201,7 @@ This API can change in any release, like `context.unstable_raw`
 
 ## Secrets
 
-The agent and `screen.getByLabel(...).fill(secret)` fill declared secrets
+`type_secret` and `screen.getByLabel(...).fill(secret)` fill declared secrets
 on a device: a credential's password into a secure field, a `secrets` entry
 into any editable input. The model never sees the value in text. Screenshots aren't
 masked, so they show whatever the app shows.

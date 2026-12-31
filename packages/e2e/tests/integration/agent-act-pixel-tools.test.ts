@@ -3,7 +3,6 @@ import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { defineEngine, type LocatorAction, type NodeRef } from '@e2e-dev/core/lib/engine/index';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, type LoopCall } from '../helpers/fake-loop-model.ts';
-import { grammarAgent } from '../helpers/grammar-agent.ts';
 import { resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';
 import type { RunOutcome } from '../helpers/run-project.ts';
 import { startWith } from '../helpers/fake-engine.ts';
@@ -227,7 +226,7 @@ describe('agent.act pixel verbs', () => {
         appUrl: app.url,
         config: {
           tests: 'tests/**/*.e2e.ts',
-          agents: { default: grammarAgent(model) },
+          agents: { default: { model } },
           credentials: { member: { username: 'ada', password: 'hunter2-secret' } },
         },
       },

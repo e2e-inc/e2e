@@ -74,15 +74,14 @@ retries once before failing (set `inconclusiveOnOverflow: true` for
 assertion loops that should end as inconclusive instead). `guard()` blocks
 new tool calls once the step is wrapping up and surfaces errors back to the
 model as text. Actions run through `ctx.actions` are authorized, budgeted,
-and reported, and work on any engine that supports them. Steps that act this
-way call your executor on every run. To replay them from the cache, act
-through [`ctx.code`](#replay-cache) instead.
+and recorded so they work with the [replay cache](/cache) across any engine
+that supports them.
 
-To keep a full set of actions beside your own tools, spread
-`createGrammarTools(ctx, { guard })` into the toolset. It returns one
-[action tool](/reference/agent#action-tools) per verb the target's engine
-supports, and each result reports what changed on screen. `BASE_RULES` is the
-guidance for those tools; start your `system` with it.
+To keep the built-in actions beside your own tools, spread
+`createGrammarTools(ctx, { guard })` into the toolset. It returns the
+built-in agent's action tools for the verbs the target's engine supports,
+and each result reports what changed on screen. `BASE_RULES` is the
+built-in agent's guidance for those tools; start your `system` with it.
 
 ```ts
 import { BASE_RULES, createGrammarTools, createToolLoopExecutor } from 'e2e/agent';
@@ -151,8 +150,8 @@ export default {
 | `ctx.actions` | Checked and recorded actions: `tap`, `doubleTap`, `longPress`, `secondaryTap`, `hover`, `type`, `typeSecret`, `press`, `select`, `check`, `drag`, `scrollTo`, `scrollUntil`, `upload`, `scroll`, `navigate`, `back`, `resize`, `switchTab`, `closeTab`, and the point and keyboard actions below |
 | `ctx.target` | The target's `name`, `platform`, and `verbs`, the actions its engine supports. Offer only these to the model. `tapModifiers` is true when `tap`, `doubleTap`, and `secondaryTap` take `{ modifiers }` |
 | `ctx.signal` | Aborts on cancellation, at the step deadline, or on any other hard stop. The deadline can't stop work that ignores it |
-| `ctx.code` | Runs JavaScript against the app on `act` steps, which is what the cache records. See [Replay cache](#replay-cache) |
 | `ctx.replayedPrefix` | Set when a cache replay acted and then stopped. See [Replay cache](#replay-cache) |
+| `ctx.recordChecks(proposal)` | Set when the step can be recorded. Turns the checks your model proposes into [`verify`](#the-verdict) entries, or returns a string that says why it rejected them |
 | `ctx.verifyOnly` | `true` when the step may only read the screen and return [a verdict](#the-verdict). Every action is refused. It can turn `true` in the middle of a step, so read it again after an action fails |
 | `ctx.model`, `ctx.providerOptions` | The agent's configured model and `providerOptions`, when set |
 | `ctx.agentContext` | The agent's `context` plus the test's `agentContext` |
@@ -201,8 +200,8 @@ The `tools` of an `act` call follow the same
 rule: they arrive as `ctx.step.tools` only when the executor declares
 `tools: true`. Offer them to your model with
 `createProjectTools(ctx, ctx.step.tools ?? {})`, which runs them under the
-step's accounting. Code run through `ctx.code` can call them too, as
-`tools.<name>()`. When a returned
+step's accounting and [records them](/tools#cached-runs) as for the built-in
+agent. When a returned
 tool has a `toModelOutput`, call it to render the result your model reads.
 
 `waitFor` and `extract` use the built-in judgments, on the agent's `judge`
@@ -242,62 +241,68 @@ refuses any other use, and a passed verdict with a code, with
 `MODEL_OUTPUT_INVALID`.
 
 For a model your executor drives itself,
-`createVerdictTool(ctx.step.kind, { code: ctx.code })`
+`createVerdictTool(ctx.step.kind, { checks: ctx.recordChecks ?? false })`
 from `e2e/agent` is the built-in agent's `complete_step`. Give the model its
 `tool` and `VERDICT_RULES`, then return `verdict()`. On an `act` step it drops
 `ASSERTION_INCONCLUSIVE` from a failed verdict.
 
+A passed `act` verdict can include `verify`, one to six checks of the final
+screen that prove the step worked. e2e writes them as `expect` lines at the end
+of the recording and runs them right away. A step whose checks are missing or
+don't pass isn't recorded.
+
+```ts
+return {
+  status: 'passed',
+  summary: 'Added the mug',
+  verify: [{ role: 'status', check: 'exact', expected: '1 item' }],
+};
+```
+
+| Field | Meaning |
+| --- | --- |
+| `node`, `testId`, `role`, or `text` | How to find the element. Use exactly one. `node` is an id from the last observation, and e2e builds a locator for it. |
+| `name` | Accessible name, only with `role`. |
+| `withinTestId` | Test ID of a container to search in. Not valid with `node`. |
+| `check` | `visible`, `hidden`, `checked`, `unchecked`, `exact`, `contains`, `value`, or `count`. `hidden` and `count` don't take a `node`. |
+| `expected` | Text for `exact` and `contains`, the field value for `value`, or a whole number in quotes for `count`. |
+
+At least one check has to show something on the screen, since a blank screen
+also passes `hidden` and a `count` of 0.
+
+Pass your model's proposal through `ctx.recordChecks(proposal)` first. It
+returns the checks, or a string that says what's wrong with them so the model
+can correct them. `createVerdictTool` does this for you. After a rejected check
+the agent can look at the screen again but can't act.
+
 When `ctx.verifyOnly` is true, inspect the current screen and return a verdict
 without acting. Either a replay stopped where the rest of the step can't safely
-run, or one of your own actions may have gone through without confirming, or
-your code failed after one did.
+run, or one of your own actions may have gone through without confirming.
 
 ## Replay cache
 
-e2e records an `act` step of a custom executor only when the executor acts
-through `ctx.code`:
+`cache` on a `StepExecutor` sets how its `act` steps use the
+[replay cache](/cache). Custom executors always run their own `assert`
+steps.
 
-| Member | What it does |
-| --- | --- |
-| `ctx.code.run(code)` | Runs the body of an async function with the fixtures and `tools` in scope, as the [built-in agent](/reference/agent#what-the-agent-can-call) does. Top-level variables, functions, and classes of a call that succeeded carry over to the next one. Resolves with `{ ok, acted, output }`, where `output` is redacted text for your model. |
-| `ctx.code.records` | `true` while the step can still be saved. |
-| `ctx.code.needsCheck` | `true` when the step has acted and no `expect` has passed since, so it wouldn't be saved. |
-| `ctx.code.members` | The names the code can call on `screen`, `app`, `context`, `services`, and `tools`. |
+`'inherit'`, the default, follows the configured cache mode: a recorded step
+replays without calling `runStep`. `'off'` never replays or records. Use it
+when the executor's own history or memory is the source of truth.
 
-```ts
-async runStep(ctx) {
-  const ran = await ctx.code!.run("await screen.getByRole('button', 'Save').tap();");
-  if (!ran.ok) return { status: 'failed', errorCode: 'ACTION_FAILED', summary: ran.output };
-  const saved = await ctx.code!.run("await expect(screen.getByRole('status')).toHaveText('Saved');");
-  return { status: saved.ok ? 'passed' : 'failed', summary: saved.output };
-}
-```
-
-The calls that acted or checked something become the step's
-[recording](/reference/config#recording-format), in order. `createVerdictTool` with
-`code: ctx.code` asks your model once for a missing check.
-
-A step isn't recorded when no `expect` passed after its last action, or when
-anything acted
-through `ctx.actions` or a mutating tool outside the code. The decision
-executor and the `@e2e-dev/acp` executors, such as `claudeCode()` and
-`codex()`, act that way, so their steps call the model on every run and fail
-with `REPLAY_MISSING` under `--strict-cache`.
-
-`cache` on a `StepExecutor` sets how its steps use the cache. `'inherit'`, the
-default, follows the configured mode. `'off'` never replays or records.
-Custom executors always run their own `assert` steps, which fail with
-`REPLAY_MISSING` under `--strict-cache`.
+e2e records what your executor does through `ctx.actions` (including tools
+from `createGrammarTools`) and `createProjectTools(ctx, ctx.step.tools ?? {})`.
+That covers `decisionExecutor()` and the `@e2e-dev/acp` executors, such as
+`claudeCode()` and `codex()`. A step isn't recorded when it called a tool the
+runner can't call again on a replay: one from `extend({ tools })`, a plain
+`ctx.budgets.runTool` call, or any other tool you added to
+`createToolLoopExecutor`. [Limits and gaps](/reference/config#limits-and-gaps)
+lists the rest.
 
 When a replay acts and then stops, e2e calls `runStep` with
-`ctx.replayedPrefix`, which lists the actions that ran and why the replay
-stopped. Check `ctx.verifyOnly` next:
-
-- When it's `true`, only judge the screen.
-- When it isn't, do the rest of the step without repeating
-  `replayedActions`. `failedCode` is the line that stopped, and `variables` are
-  the names your next `ctx.code.run()` can use. What you run there is saved
-  after the recorded lines that ran.
+`ctx.replayedPrefix`. It lists the actions that ran in `replayedActions`, the
+line that stopped in `failedCode`, and why in `stopReason` and `detail`. Unless
+`ctx.verifyOnly` is `true`, do the rest of the step without repeating those
+actions. e2e saves your new actions after the recorded lines that ran.
 
 When a replay stops before acting, `runStep` gets the step as if nothing was
 recorded.

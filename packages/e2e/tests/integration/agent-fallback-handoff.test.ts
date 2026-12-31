@@ -2,7 +2,6 @@ import { encodeSync } from '@swc/anyfiles-image';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { defineEngine, EngineError, type EngineObserveOptions, type EngineSnapshot } from '@e2e-dev/core/lib/engine/index';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
-import { grammarAgent } from '../helpers/grammar-agent.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 import { fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { resultByTitle, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
@@ -77,7 +76,7 @@ describe('semantic fallback in an act step', () => {
       : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'typed into the drawn field' } }]);
     const { project, outcome } = await runProject({ 'tests/fallback.e2e.ts': SUITE }, {
       appUrl: 'https://fixture.test',
-      config: { tests: 'tests/**/*.e2e.ts', cache: 'read-write', targets: [{ name: 'fixture', engine }], agents: { default: grammarAgent(model) } },
+      config: { tests: 'tests/**/*.e2e.ts', cache: 'read-write', targets: [{ name: 'fixture', engine }], agents: { default: { model } } },
     });
     try {
       expect(outcome.report.run.errors).toEqual([]);
@@ -151,7 +150,7 @@ describe('semantic fallback in an act step', () => {
     });
     const { project, outcome } = await runProject({ 'tests/fallback.e2e.ts': SUITE }, {
       appUrl: 'https://fixture.test',
-      config: { tests: 'tests/**/*.e2e.ts', cache: 'off', targets: [{ name: 'fixture', engine }], agents: { default: grammarAgent(model) } },
+      config: { tests: 'tests/**/*.e2e.ts', cache: 'off', targets: [{ name: 'fixture', engine }], agents: { default: { model } } },
     });
     try {
       expect(outcome.report.run.errors).toEqual([]);

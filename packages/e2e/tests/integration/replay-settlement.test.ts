@@ -2,8 +2,9 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { launch, prepare } from '@e2e-dev/core';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
-import { runRecorded, scripted, shop } from '../helpers/core-shop.ts';
+import { scripted, shop } from '../helpers/core-shop.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
+import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { gate } from '../helpers/gate.ts';
 import { counterTarget, createProject, resultByTitle, runExisting } from '../helpers/run-project.ts';
 import { replayFiles } from '../helpers/replay-files.ts';
@@ -15,7 +16,9 @@ function counter() {
     version: 'test',
     async runStep(context) {
       calls.count += 1;
-      return runRecorded(context, "await screen.getByRole('button', 'Increment').tap();", "await expect(screen.getByRole('status', 'Counter')).toHaveText('1');", 'incremented');
+      const observation = await context.observe();
+      await context.actions.tap({ id: nodeIdFor(observation.text, /button "Increment"/) });
+      return { status: 'passed', summary: 'incremented', verify: [{ role: 'status', name: 'Counter', check: 'exact', expected: '1' }] };
     },
   };
   return { config: { targets: [counterTarget('fake')], agents: { default: { executor } }, cache: 'read-write' as const }, calls };

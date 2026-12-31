@@ -14,8 +14,8 @@ export interface ToolAnnotations {
   /**
    * Whether executing the tool can change application state. A mutating tool
    * consumes an action-budget slot, and a call that throws ends the step's
-   * actions, since the change may have gone through. A replay calls the tool
-   * again, so code that types what it returned types this run's value.
+   * actions, since the change may have gone through. A replay of the step
+   * calls the tool again with the recorded input.
    */
   readonly mutates: boolean;
   /**
@@ -104,9 +104,9 @@ const refuseAppLog: AgentAppLogReader = () => {
   throw new AgentError('POLICY_DENIED', 'only read-only tools may read the app log');
 };
 
-export function runsInCode(name: string, defined: AgentTool): boolean {
+export function replaysAsCode(name: string, defined: AgentTool): boolean {
   const tool = defined.tool as Tool;
-  return !HARNESS_TOOL_NAMES.has(name) && (tool.needsApproval === undefined || tool.needsApproval === false) && tool.toModelOutput === undefined;
+  return !HARNESS_TOOL_NAMES.has(name) && (tool.needsApproval === undefined || tool.needsApproval === false);
 }
 
 export async function parseToolInput(name: string, defined: AgentTool, input: unknown): Promise<unknown> {

@@ -6,9 +6,10 @@ export type {
   WaitForOptions,
 } from '../types.ts';
 export type {
-  ExecutorActions, ExecutorAnswer, ExecutorAttempt, ExecutorBudgets, ExecutorCode, ExecutorCodeResult, ExecutorExtension, ExecutorImage, ExecutorModelCall, ExecutorNode, ExecutorObservation, ExecutorObserveOptions,
+  ExecutorActions, ExecutorAnswer, ExecutorAttempt, ExecutorBudgets, ExecutorExtension, ExecutorImage, ExecutorModelCall, ExecutorNode, ExecutorObservation, ExecutorObserveOptions,
   ExecutorPixels, ExecutorQuestion, ExecutorStep, ExecutorTarget, ExecutorVerb, PointDragResult, PointHit,
   PointTapResult, ReplayedPrefix, ReplayHandOffReason, StepExecutor, StepExecutorContext, StepVerdict, StepVerdictStatus,
 } from '../agent/executor.ts';
+export type { ReplayCheck } from '../cache/checks.ts';
 export type { StepCacheInfo } from '../run/steps.ts';
 export * from '../agent/public.ts';

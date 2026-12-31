@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { link, mkdir, open, readdir, readFile, rename, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { link, mkdir, open, readdir, readFile, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { placeFile } from '../internal/atomic-write.ts';
 import { errorMessage } from '../internal/errors.ts';
@@ -248,7 +248,6 @@ async function acquire(lock: string): Promise<HeldLock> {
         },
         release: async () => {
           if (await owns()) await unlink(lock).catch(() => undefined);
-          await rmdir(dirname(lock)).catch(() => undefined);
         },
       };
     } catch (cause) {

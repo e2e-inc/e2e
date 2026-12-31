@@ -49,13 +49,9 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 await expect(screen.getByText('Order confirmed')).toBeVisible();
 ```
 
-The agent calls the tool from the [code it writes](/agent-steps#what-the-model-may-do),
-as `await tools.seedCart({ sku: params.sku })`, so it can use the result in
-the same code. e2e checks the input against `inputSchema` first.
-
-The agent reads at most 400 lines or 16 KiB of what its code returns and is
-told what was cut. A tool with `toModelOutput` or `needsApproval` is called
-on its own instead of from code.
+The agent reads at most 400 lines or 16 KiB of a tool's result and is told
+what was cut. A larger object result reaches it as JSON text cut at 16 KiB,
+unless the tool's `toModelOutput` renders it.
 
 <Note>
 Avoid naming a custom tool after built-in actions (`tap`, `screenshot`,
@@ -102,17 +98,14 @@ They run again in [cached runs](#cached-runs), like configured tools.
 
 ## Cached runs
 
-When a step replays from the [cache](/cache), its recorded code runs again and
-calls your tools for real, `mutates: true` tools included. The code uses what
-the tool returns this time:
+When a step replays from the [cache](/cache), it calls your tools again with
+the recorded input, `mutates: true` tools included:
 
-```js
-const { code } = await tools.readCode({ address: params.email });
-await screen.getByLabel('Code').fill(code);
+```js title="recorded from a step that seeds a cart"
+await tools.seedCart({ sku: params.sku });
+await screen.getByRole('button', 'Check out').tap();
+await expect(screen.getByRole('status')).toHaveText('Order confirmed');
 ```
-
-A one-time code or a new order id is different on every run and the step still
-replays.
 
 - **Make mutating tools safe to repeat.** They run on every run, replayed or
   not. Seed or reset data instead of adding to it.
@@ -120,33 +113,18 @@ replays.
   a tool that reads another system must wait for the data that action
   triggered.
 - **Keep names and inputs stable.** If a tool was renamed or removed, or its
-  schema rejects the recorded input, the replay stops there. The agent takes
-  the step if nothing was changed yet.
-- **Avoid `toModelOutput` and `needsApproval`.** The code can't call such a
-  tool, so a replay leaves the call out. When the tool also has
-  `mutates: true`, the step isn't recorded.
+  schema rejects the recorded input, the replay stops there. The agent
+  continues if every action before it went through.
+- **Fill one-time codes in the test.** A step isn't recorded when the agent
+  types a value that a tool returned, since the value would be stale on the next
+  run. Read the code in the test and pass it with
+  [`unique()`](/reference/agent#unique), or use a locator for that field.
+
+e2e also doesn't record a step that called a tool with `needsApproval`, one
+whose input or output held a configured secret, or one that streams its
+result. The step's cache detail says which.
 
 During a replay, `execute` gets an empty `messages` array.
-
-<Accordion title="Example: waiting for a one-time code">
-```ts
-const readCode = defineTool(
-  tool({
-    description: 'Read the sign-in code last sent to an address',
-    inputSchema: z.object({ address: z.string() }),
-    execute: async ({ address }) => {
-      const message = await inbox.waitForCodeSince(address, inbox.lastSendTime(address));
-      return { code: message.code };
-    },
-  }),
-  { mutates: false },
-);
-```
-
-This inbox service records when it sent the last code and waits for a message
-received after that. A tool that returns the newest email it finds can return
-the previous code instead.
-</Accordion>
 
 ## Use a service from a tool
 

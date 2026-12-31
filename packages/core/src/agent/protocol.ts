@@ -28,14 +28,6 @@ export const JUDGMENT_SCHEMA: JSONSchema7 = {
   },
 };
 
-const CODE_FIELD = { type: ['string', 'null'], description: 'JavaScript that repeats this answer on a later run, or null' } as const;
-
-function codeOf(value: unknown): { readonly code?: string } | undefined {
-  if (value === undefined || value === null) return {};
-  if (typeof value !== 'string') return undefined;
-  return value.trim() === '' ? {} : { code: value };
-}
-
 export function validateJudgmentResponse(value: unknown): ProtocolValidation<JudgmentResponse> {
   const record = asClosedRecord(value, ['protocolVersion', 'verdict', 'explanation']);
   if (record === null) return fail('response is not an agent-judgment-2 object');
@@ -59,12 +51,12 @@ export const EXPLORE_PLAN = Symbol.for('e2e.explore.plan.v1');
 export const EXTRACT_SCHEMA_NAME = 'agent-extract-2';
 
 type ExtractResponse =
-  | { readonly found: true; readonly value: unknown; readonly code?: string }
+  | { readonly found: true; readonly value: unknown }
   | { readonly found: false; readonly missing: string | undefined };
 
 const EXTRACT_VALUE_DEFINITION = 'extractValue';
 
-export function extractSchema(shape: JSONSchema7, record: boolean): JSONSchema7 {
+export function extractSchema(shape: JSONSchema7): JSONSchema7 {
   const { definitions, $defs, ...value } = shape;
   const selfReferencing = refersToRoot(value) || Object.values({ ...definitions, ...$defs }).some(refersToRoot);
   const name = freeName(EXTRACT_VALUE_DEFINITION, new Set([...Object.keys(definitions ?? {}), ...Object.keys($defs ?? {})]));
@@ -77,12 +69,11 @@ export function extractSchema(shape: JSONSchema7, record: boolean): JSONSchema7 
   return {
     type: 'object',
     additionalProperties: false,
-    required: ['found', 'value', 'missing', ...(record ? ['code'] : [])],
+    required: ['found', 'value', 'missing'],
     properties: {
       found: { type: 'boolean', description: 'false only when the observation cannot answer the instruction' },
       value: { anyOf: [selfReferencing ? { $ref: target } : value, { type: 'null' }], description: 'the extracted data; null when not found' },
       missing: { type: ['string', 'null'], description: 'when not found, what the observation lacks; null otherwise' },
-      ...(record ? { code: { ...CODE_FIELD, type: [...CODE_FIELD.type] } } : {}),
     },
     ...(Object.keys(hoisted).length === 0 ? {} : { definitions: hoisted }),
     ...($defs === undefined ? {} : { $defs: moved($defs) }),
@@ -116,11 +107,9 @@ function retargetRootRefs<Schema>(schema: Schema, target: string): Schema {
 }
 
 export function validateExtractResponse(value: unknown): ProtocolValidation<ExtractResponse> {
-  const record = asClosedRecord(value, ['found', 'value', 'missing', 'code']);
+  const record = asClosedRecord(value, ['found', 'value', 'missing']);
   if (record === null) return fail('response is not an agent-extract-2 object with found, value, and missing');
-  const code = codeOf(record['code']);
-  if (code === undefined) return fail('code must be a string or null');
-  if (record['found'] === true) return { ok: true, value: { found: true, value: record['value'], ...code } };
+  if (record['found'] === true) return { ok: true, value: { found: true, value: record['value'] } };
   if (record['found'] !== false) return fail('found must be true or false');
   const missing = record['missing'];
   if (missing === null || missing === undefined) return { ok: true, value: { found: false, missing: undefined } };

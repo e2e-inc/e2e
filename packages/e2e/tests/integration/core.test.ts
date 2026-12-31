@@ -13,13 +13,13 @@ import { localArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { launchSession, type SessionOutputOptions } from '@e2e-dev/core/lib/run/automation-session';
 import { startHost } from '@e2e-dev/core/lib/run/standalone';
 import { resolveProjectConfig } from '../../src/config/project.ts';
-import { codingModel, conclude, runCode } from '../helpers/coding-model.ts';
 import { createFakeEngine, FAKE_APP, FAKE_STORAGE, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 
 type FakeContext = Context<FakeEngineHandle['engine']>;
 import { gate } from '../helpers/gate.ts';
 import { scripted, shop } from '../helpers/core-shop.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
+import { stepModel, use } from '../helpers/step-model.ts';
 
 const recordings = (directory: string): string[] => existsSync(directory) ? readdirSync(directory).filter((file) => file.endsWith('.replay.md')) : [];
 
@@ -544,7 +544,7 @@ test('needs db', async () => {});
 
   describe('context.agent', () => {
     it('never shows the model a secret a tool returned as a number', async () => {
-      const { calls, model } = codingModel({ 'read the pin': ({ results }) => [results.length === 0 ? runCode('return tools.pin({});') : conclude('passed', 'read it')] });
+      const { calls, model } = stepModel({ 'read the pin': { turns: [[use('pin')]] } });
       await using session = await host(createFakeEngine({ scene: shop }).engine, { agents: { default: { model } }, secrets: { pin: '481516' } });
       await session.screen.navigate('/');
       await session.agent.act('read the pin', { tools: { pin: defineTool({ inputSchema: z.object({}), execute: async () => ({ pin: 481516 }) }, { mutates: false }) } });

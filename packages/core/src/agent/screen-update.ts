@@ -80,7 +80,6 @@ export function reportsScreenChange(text: string): boolean {
 }
 
 export interface ScreenPresenterOptions {
-  readonly code?: boolean | undefined;
   readonly fold?: { readonly more: string } | undefined;
 }
 
@@ -88,7 +87,6 @@ const MAX_EARLIER_SCREENS = 7;
 
 export class ScreenPresenter {
   private readonly fold: ScreenPresenterOptions['fold'];
-  private readonly code: boolean;
   private shown: ShownScreen | undefined;
   private readonly earlier: ShownScreen[] = [];
   private screenshot: ShownScreenshot | undefined;
@@ -98,7 +96,6 @@ export class ScreenPresenter {
 
   constructor(options: ScreenPresenterOptions = {}) {
     this.fold = options.fold;
-    this.code = options.code === true;
   }
 
   get showingPixels(): boolean {
@@ -130,7 +127,7 @@ export class ScreenPresenter {
 
   private movedSinceSeen(observation: ExecutorObservation): string {
     if (this.seen === undefined) return '';
-    const tabs = tabNote(this.seen.tabs, observation.tabs, this.code);
+    const tabs = tabNote(this.seen.tabs, observation.tabs);
     const moved = tabs?.moved !== true && this.newLocation(observation.path);
     return `${tabs === undefined ? '' : `${tabs.note} `}${moved ? `${LOCATION_CHANGED}${observation.path ?? 'none'}. ` : ''}`;
   }
@@ -184,7 +181,7 @@ export class ScreenPresenter {
     const located = this.newLocation(next.path);
     this.seen = { tabs: next.tabs, path: next.path ?? this.seen?.path };
     const closed = options.keyboardNote === false || options.lead === undefined ? '' : keyboardClosedNote(previous, next);
-    const tabs = tabNote(previous.tabs, next.tabs, this.code);
+    const tabs = tabNote(previous.tabs, next.tabs);
     if (tabs?.moved === true) return `${lead}${tabs.note} ${this.full(observation)}${closed}`;
     const diff = diffScreens(previous, next);
     const changes = diff.length;
@@ -239,14 +236,13 @@ export class ScreenPresenter {
 
   private withScreenshot(observation: ExecutorObservation, text: string): ScreenOutput {
     const { pixels } = observation;
-    if (pixels !== undefined) return { text: `${text}\n\n${screenshotNote(pixels, this.code)}`, pixels };
+    if (pixels !== undefined) return { text: `${text}\n\n${screenshotNote(pixels)}`, pixels };
     if (observation.pixelsWithheld === undefined) return text;
     return `${text}\n\nNo screenshot: this engine captures no pixels (UNSUPPORTED_CAPABILITY). Work from the tree and tap listed nodes by id.`;
   }
 }
 
-function screenshotNote(pixels: Pick<ExecutorPixels, 'width' | 'height' | 'scale'>, code: boolean): string {
-  if (code) return `Screenshot attached: ${String(pixels.width)} by ${String(pixels.height)} pixels. Give screen.tapAt a point as shares of this image: { x: '50%', y: '25%' } is its middle, a quarter of the way down.`;
+function screenshotNote(pixels: Pick<ExecutorPixels, 'width' | 'height' | 'scale'>): string {
   return `Screenshot attached: ${String(pixels.width)} by ${String(pixels.height)} pixels${
     pixels.scale === 1 ? '' : ` (${String(pixels.scale)} per CSS pixel)`
   }. Point coordinates (tap_at and the other _at verbs) are pixels of this image: x from the left edge, y from the top edge.`;
@@ -304,7 +300,7 @@ function describeLocation(observation: ExecutorObservation): string {
   return `${path}${tabs}`;
 }
 
-function tabNote(previous: ShownScreen['tabs'], next: ShownScreen['tabs'], code: boolean): { readonly note: string; readonly moved: boolean } | undefined {
+function tabNote(previous: ShownScreen['tabs'], next: ShownScreen['tabs']): { readonly note: string; readonly moved: boolean } | undefined {
   const before = previous ?? { count: 1, active: 1 };
   const after = next ?? { count: 1, active: 1 };
   if (before.count === after.count && before.active === after.active) return undefined;
@@ -314,7 +310,7 @@ function tabNote(previous: ShownScreen['tabs'], next: ShownScreen['tabs'], code:
     const opened = added === 1
       ? `a new tab (tab ${total} of ${total})`
       : `${String(added)} new tabs (tabs ${String(before.count + 1)} to ${total} of ${total})`;
-    return { note: `${TAB_OPENED}${opened}. The screen still shows tab ${String(after.active)}; ${code ? 'screen.switchTab(n) shows' : 'use switch_tab to see'} ${added === 1 ? 'it' : 'one'}.`, moved: false };
+    return { note: `${TAB_OPENED}${opened}. The screen still shows tab ${String(after.active)}; use switch_tab to see ${added === 1 ? 'it' : 'one'}.`, moved: false };
   }
   if (next === undefined) return { note: `${TABS_CLOSED}${before.count > 2 ? 's' : ''} closed; the screen shows the one tab still open.`, moved: true };
   return { note: `${TAB_SHOWN}${String(after.active)} of ${String(after.count)} now.`, moved: true };

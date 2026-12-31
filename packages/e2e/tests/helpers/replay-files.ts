@@ -32,6 +32,13 @@ export function editReplay(project: FixtureProject, from: string, to: string): v
   writeFileSync(file, source.replace(from, to));
 }
 
+export function rewriteReplay(project: FixtureProject, change: (recording: ReplayRecording) => ReplayRecording): void {
+  const { file, source } = onlyReplay(project);
+  const read = parseReplay(source);
+  if (read.status !== 'hit') throw new Error(`cannot read ${file}: ${JSON.stringify(read)}`);
+  writeFileSync(file, serializeReplay(change(read.recording)));
+}
+
 const DIGEST = '0'.repeat(8);
 
 export function replaySource(recording: Partial<ReplayRecording> = {}): string {

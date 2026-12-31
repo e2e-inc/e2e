@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { codingModel } from '../helpers/coding-model.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
-import { createProject, resultByTitle, runExisting, runProject, type RunOutcome } from '../helpers/run-project.ts';
-import { replayFiles } from '../helpers/replay-files.ts';
+import { createProject, resultByTitle, runExisting, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
+import { onlyReplay, replayFiles, rewriteReplay, type ReplayFile } from '../helpers/replay-files.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 
@@ -33,6 +32,21 @@ test('checks only inside the hook', async ({ app, agent, screen }) => {
       await expect(screen.getByRole('status')).toHaveText(String(index));
     },
   });
+});
+`;
+
+const THROW_AFTER_HAND_OFF_SUITE = `import { test, expect } from 'e2e';
+
+test('throws after a hand-off', async ({ app, agent, screen }) => {
+  await app.open();
+  let replayed = false;
+  await agent.act('increment the counter twice', {
+    onAction: ({ source }) => {
+      if (source === 'replay') replayed = true;
+      else if (replayed) throw new Error('hook broke after the hand-off');
+    },
+  });
+  await expect(screen.getByRole('status')).toHaveText('2');
 });
 `;
 
@@ -71,11 +85,24 @@ test('a throwing hook fails the step', async ({ app, agent }) => {
 });
 `;
 
-const INCREMENT = "await screen.getByRole('button', 'Increment').tap();";
+interface ExecutorRecord {
+  calls: number;
+}
 
-const twoTaps = () => codingModel({
-  'increment the counter twice': { code: [INCREMENT, INCREMENT], check: "await expect(screen.getByRole('status')).toHaveText('2');" },
-});
+function twoTapExecutor(record: ExecutorRecord = { calls: 0 }): StepExecutor {
+  return {
+    name: 'two-tap-executor',
+    version: 'test',
+    async runStep(context: StepExecutorContext) {
+      record.calls += 1;
+      for (let tap = context.replayedPrefix?.replayedActions.length ?? 0; tap < 2; tap += 1) {
+        const observation = await context.observe();
+        await context.actions.tap({ id: nodeIdFor(observation.text, /button "Increment"/) });
+      }
+      return { status: 'passed' as const, summary: 'tapped Increment twice', verify: [{ role: 'status', name: 'Counter', check: 'exact', expected: '2' }] };
+    },
+  };
+}
 
 const continueExecutor: StepExecutor = {
   name: 'continue-executor',
@@ -99,19 +126,26 @@ function screenshotLabels(outcome: RunOutcome, title: string): string[] {
   return attempt.steps.filter((step) => step.api === 'screen.screenshot').map((step) => step.label);
 }
 
-async function recordThenReplay(app: FixtureApp, suite: string, script = twoTaps) {
+async function recordThenReplay(app: FixtureApp, suite: string, between?: (project: FixtureProject) => Promise<void>): Promise<{
+  project: FixtureProject;
+  recorded: RunOutcome;
+  replayed: RunOutcome;
+  second: ExecutorRecord;
+}> {
   const project = createProject({ 'tests/act.e2e.ts': suite });
-  const run = async () => {
-    const { calls, model } = script();
-    const outcome = await runExisting(project, {
-      appUrl: app.url,
-      config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } }, cache: 'read-write' },
-    });
-    return { calls, outcome };
-  };
-  const { outcome: recorded } = await run();
-  const { calls, outcome: replayed } = await run();
-  return { project, recorded, replayed, calls };
+  const options = (record: ExecutorRecord) => ({
+    appUrl: app.url,
+    config: {
+      tests: 'tests/**/*.e2e.ts',
+      agents: { default: { executor: twoTapExecutor(record) } },
+      cache: 'read-write' as const,
+    },
+  });
+  const recorded = await runExisting(project, options({ calls: 0 }));
+  await between?.(project);
+  const second: ExecutorRecord = { calls: 0 };
+  const replayed = await runExisting(project, options(second));
+  return { project, recorded, replayed, second };
 }
 
 describe('agent.act onAction', () => {
@@ -126,7 +160,7 @@ describe('agent.act onAction', () => {
   });
 
   it('runs after each model action, then for each replayed one, marked as the replay', async () => {
-    const { project, recorded, replayed, calls } = await recordThenReplay(app, SUITE);
+    const { project, recorded, replayed, second } = await recordThenReplay(app, SUITE);
     try {
       expect(resultByTitle(recorded, TITLE).status).toBe('passed');
       expect(screenshotLabels(recorded, TITLE)).toEqual([
@@ -138,7 +172,7 @@ describe('agent.act onAction', () => {
         expect(step.artifacts).toHaveLength(1);
       }
       expect(resultByTitle(replayed, TITLE).status).toBe('passed');
-      expect(calls).toEqual([]);
+      expect(second.calls).toBe(0);
       expect(screenshotLabels(replayed, TITLE)).toEqual([
         expect.stringMatching(/^1 replay tap: /),
         expect.stringMatching(/^2 replay tap: /),
@@ -149,12 +183,23 @@ describe('agent.act onAction', () => {
   }, 240_000);
 
   it('exposes dispatched viewport points and isolates hook mutations from replay', async () => {
-    const suite = `import { test, expect } from 'e2e';
+    let calls = 0;
+    const executor: StepExecutor = {
+      name: 'point-executor',
+      async runStep(context) {
+        calls += 1;
+        await context.observe();
+        await context.actions.tapAt({ x: 300.4, y: 60.4 });
+        await context.actions.swipeAt({ x: 300.4, y: 60.4 }, { x: 200.4, y: 100.4 });
+        return { status: 'passed', summary: 'tapped and swiped the pin', verify: [{ role: 'status', name: 'Hit', check: 'exact', expected: 'moved red to 200,100' }] };
+      },
+    };
+    const project = createProject({ 'tests/points.e2e.ts': `import { test, expect } from 'e2e';
 
 test('captures point geometry', async ({ agent, screen }) => {
   await screen.navigate('/canvas');
   const events = [];
-  await agent.act('tap the red pin and swipe it to 200,100', {
+  await agent.act('tap the red pin and swipe it to the middle', {
     onAction: (event) => {
       events.push(structuredClone(event));
       for (const point of [event.point, event.from, event.to]) {
@@ -165,34 +210,38 @@ test('captures point geometry', async ({ agent, screen }) => {
   expect(events.map(({ action, point, from, to }) => ({ action, point, from, to }))).toEqual([
     { action: 'tapAt', point: { x: 300, y: 60 }, from: undefined, to: undefined },
     { action: 'swipeAt', point: undefined, from: { x: 300, y: 60 }, to: { x: 200, y: 100 } },
-    { action: 'tapAt', point: { x: 1279, y: 30 }, from: undefined, to: undefined },
   ]);
   await expect(screen.getByRole('status')).toHaveText('moved red to 200,100');
 });
-`;
-    const { project, recorded, replayed, calls } = await withAcceleratedClock(() => recordThenReplay(app, suite, () => codingModel({
-      'tap the red pin and swipe it to 200,100': {
-        code: [`await screen.tapAt({ x: 300, y: 60 });
-await screen.swipe({ from: { x: 300, y: 60 }, to: { x: 200, y: 100 } });
-await screen.tapAt({ x: 1280, y: 30 });`],
-        check: "await expect(screen.getByRole('status')).toHaveText('moved red to 200,100');",
+` });
+    const options = {
+      appUrl: app.url,
+      config: {
+        tests: 'tests/**/*.e2e.ts',
+        agents: { default: { executor } },
+        cache: 'read-write' as const,
       },
-    })));
+    };
     try {
-      for (const outcome of [recorded, replayed]) expect(resultByTitle(outcome, 'captures point geometry').attempts.at(-1)?.error).toBeUndefined();
-      expect(calls).toEqual([]);
+      const recorded = await withAcceleratedClock(() => runExisting(project, options));
+      expect(resultByTitle(recorded, 'captures point geometry').attempts.at(-1)?.error).toBeUndefined();
+      expect(resultByTitle(recorded, 'captures point geometry').status).toBe('passed');
+      const replayed = await withAcceleratedClock(() => runExisting(project, options));
+      expect(resultByTitle(replayed, 'captures point geometry').attempts.at(-1)?.error).toBeUndefined();
+      expect(resultByTitle(replayed, 'captures point geometry').status).toBe('passed');
+      expect(calls).toBe(1);
     } finally {
       project.cleanup();
     }
   }, 240_000);
 
   it('replays a verified step when the only assertions run inside the hook', async () => {
-    const { project, recorded, replayed, calls } = await recordThenReplay(app, IN_HOOK_CHECK_SUITE);
+    const { project, recorded, replayed, second } = await recordThenReplay(app, IN_HOOK_CHECK_SUITE);
     try {
       expect(resultByTitle(recorded, 'checks only inside the hook').status).toBe('passed');
       expect(resultByTitle(replayed, 'checks only inside the hook').status).toBe('passed');
       expect(replayFiles(project)).toHaveLength(1);
-      expect(calls).toEqual([]);
+      expect(second.calls).toBe(0);
     } finally {
       project.cleanup();
     }
@@ -210,17 +259,35 @@ test('checks the committed count', async ({ app, agent, screen }) => {
     },
   });
 });`;
-    const { project, recorded, replayed, calls } = await recordThenReplay(app, suite);
+    const { project, recorded, replayed, second } = await recordThenReplay(app, suite);
     try {
       expect(recorded.exitCode).toBe(0);
       const result = resultByTitle(replayed, 'checks the committed count');
       expect(result.status).toBe('failed');
       expect(result.attempts[0]?.error?.message).toContain('Server committed three increments');
-      expect(calls).toEqual([]);
+      expect(second.calls).toBe(0);
     } finally {
       project.cleanup();
     }
   });
+
+  it('keeps the recording when it throws after a replay handed the step over', async () => {
+    let stored: ReplayFile | undefined;
+    const { project, replayed } = await withAcceleratedClock(() => recordThenReplay(app, THROW_AFTER_HAND_OFF_SUITE, async (recorded) => {
+      rewriteReplay(recorded, (recording) => {
+        const [first, second, ...rest] = recording.body.split('\n');
+        return { ...recording, body: [first, second!.replace('Increment', 'No Such Button'), ...rest].join('\n') };
+      });
+      stored = onlyReplay(recorded);
+    }));
+    try {
+      const attempt = resultByTitle(replayed, 'throws after a hand-off').attempts.at(-1)!;
+      expect(attempt.error?.message).toContain('agent.act onAction failed: hook broke after the hand-off');
+      expect(onlyReplay(project)).toEqual(stored);
+    } finally {
+      project.cleanup();
+    }
+  }, 240_000);
 
   it('waits for the screen the action left before calling the hook', async () => {
     const { outcome, project } = await runProject(
@@ -249,7 +316,7 @@ test('checks the committed count', async ({ app, agent, screen }) => {
   it('fails the step with the hook error after the first action', async () => {
     const { outcome, project } = await runProject(
       { 'tests/throwing.e2e.ts': THROWING_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model: twoTaps().model } } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor: twoTapExecutor() } } } },
     );
     try {
       const attempt = resultByTitle(outcome, 'a throwing hook fails the step').attempts.at(-1)!;

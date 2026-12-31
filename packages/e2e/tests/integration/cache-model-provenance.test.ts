@@ -3,10 +3,11 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
-import { codingModel } from '../helpers/coding-model.ts';
+import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { onlyReplay, type ReplayFile } from '../helpers/replay-files.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { contentsUnder, counterTarget, createProject, runExisting, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
+import { stepModel, tap } from '../helpers/step-model.ts';
 import { ListReporter } from '../../src/report/list.ts';
 
 const SUITE = `import { test, expect } from 'e2e';
@@ -16,12 +17,11 @@ test('model provenance', async ({ app, agent, screen }) => {
   await expect(screen.getByRole('status', 'Counter')).toHaveText('2');
 });
 `;
-const INCREMENT = "const increment = screen.getByRole('button', 'Increment');\nawait increment.tap();\nawait increment.tap();";
-const VERIFY = "await screen.getByRole('status', 'Counter').filter({ hasText: '2' }).waitFor();";
+const INCREMENT = /button "Increment"/u;
+const SHOWS_TWO = [{ role: 'status', name: 'Counter', check: 'exact', expected: '2' }] as const;
 
 function counterModel(modelId: string): { readonly model: ModelInstance; readonly calls: readonly unknown[] } {
-  const { model, calls } = codingModel({ 'increment the counter twice': { code: [INCREMENT], check: VERIFY } });
-  return { model: { ...model, modelId }, calls };
+  return stepModel({ 'increment the counter twice': { turns: [[tap(INCREMENT)], [tap(INCREMENT)]], verify: SHOWS_TWO } }, modelId);
 }
 
 function actStep(outcome: RunOutcome) {
@@ -98,13 +98,13 @@ it.each([true, false])('attributes an executor to its configured model only, con
   const executor: StepExecutor = {
     name: 'mixed-model', version: '1', cache: 'inherit',
     ...(configured ? { model: counterModel('text-model').model } : {}),
-    async runStep({ budgets, code }) {
+    async runStep({ budgets, actions, observe }) {
       runs += 1;
       budgets.recordModelCall(configured ? { provider: 'scripted', modelId: 'text-model' } : undefined);
-      await code!.run(INCREMENT);
+      await actions.tap({ id: nodeIdFor((await observe()).text, INCREMENT) });
       budgets.recordModelCall(configured ? { provider: 'decision-provider', modelId: 'decision-model' } : undefined);
-      await code!.run(VERIFY);
-      return { status: 'passed', summary: 'the counter shows 2' };
+      await actions.tap({ id: nodeIdFor((await observe()).text, INCREMENT) });
+      return { status: 'passed', summary: 'the counter shows 2', verify: SHOWS_TWO };
     },
   };
   const lines: string[] = [];

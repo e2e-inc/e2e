@@ -10,13 +10,10 @@ import { redactParams, requireInstruction, validateParams } from './act-validati
 import { AgentError, isAgentError, toAgentError } from './error.ts';
 import { isUnservedModelError, unservedModelError } from './model/sdk.ts';
 import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
-import { JudgmentReplay } from './judgment-replay.ts';
 import { runActStep, runAssertStep } from './act.ts';
-import { expectLines } from './code-rules.ts';
 import { judgmentShape, type AgentObservation } from './observation.ts';
 import {
   Invocation,
-  refuseUnrecorded,
   type AgentContext,
   type InvocationOptions,
 } from './invocation.ts';
@@ -30,12 +27,12 @@ import {
   validateExtractResponse,
   validateJudgmentResponse,
 } from './protocol.ts';
-import { EXTRACT_REPAIR_OUTLET, EXTRACT_REQUEST, JUDGMENT_REQUEST, PLAN_REQUEST, RECORD_EXTRACTION } from './prompts.ts';
+import { EXTRACT_REPAIR_OUTLET, EXTRACT_REQUEST, JUDGMENT_REQUEST, PLAN_REQUEST } from './prompts.ts';
 import { deriveJsonSchema } from './model/schema.ts';
 
 const EXTRACTION = {
   task: 'extract structured data from the observation',
-  request: (record: boolean) => (record ? [RECORD_EXTRACTION, ...expectLines()].join('\n') : EXTRACT_REQUEST),
+  request: EXTRACT_REQUEST,
   schemaName: EXTRACT_SCHEMA_NAME,
   validate: validateExtractResponse,
   wrapSchema: extractSchema,
@@ -46,7 +43,7 @@ const EXTRACTION = {
 
 const PLANNING = {
   task: 'plan an exploratory test run',
-  request: () => PLAN_REQUEST,
+  request: PLAN_REQUEST,
   schemaName: 'explore-plan-1',
   validate: planResponse,
   wrapSchema: undefined,
@@ -102,7 +99,6 @@ export function createAgentFixture(runtime: AgentContext): Agent {
         } catch (cause) {
           const error = unservedModelError(cause) ?? toAgentError(cause);
           if (isUnservedModelError(error)) runtime.reportUnservedModel(error);
-          invocation.failed(error);
           throw error;
         } finally {
           invocation.finish();
@@ -145,7 +141,6 @@ export function createAgentFixture(runtime: AgentContext): Agent {
         },
         condition,
         async (invocation) => {
-          refuseUnrecorded(runtime, 'agent.waitFor');
           let observation = await invocation.observe();
           const screen: ScreenChanges = { changedAt: undefined, observedAt: Date.now() };
           for (let round = 1; ; round += 1) {
@@ -184,22 +179,9 @@ export function createAgentFixture(runtime: AgentContext): Agent {
         },
         instruction,
         async (invocation) => {
-          if (protocol === EXTRACTION && vision !== false) refuseUnrecorded(runtime, 'agent.extract with vision');
           const shape = await deriveJsonSchema(schema);
-          const replay = protocol === PLANNING || vision !== false ? undefined : JudgmentReplay.open({
-            runtime, invocation, instruction, shape,
-            read: async (value) => {
-              const validation = await schema['~standard'].validate(value);
-              return validation.issues === undefined
-                ? { value: validation.value }
-                : { problem: `the code returned a value the schema rejects: ${validation.issues.map(describeIssue).join('; ')}` };
-            },
-          });
-          const replayed = await replay?.replay();
-          if (replayed !== undefined) return replayed.value;
-          const record = replay?.records === true;
           const observation = await invocation.observe();
-          const responseSchema = shape === undefined || protocol.wrapSchema === undefined ? shape : protocol.wrapSchema(shape, record);
+          const responseSchema = shape === undefined || protocol.wrapSchema === undefined ? shape : protocol.wrapSchema(shape);
           let repair: PromptInput['repair'];
           for (;;) {
             const answer = await invocation.ask({
@@ -207,7 +189,7 @@ export function createAgentFixture(runtime: AgentContext): Agent {
               schema: responseSchema,
               validate: protocol.validate,
               prompt: {
-                request: protocol.request(record),
+                request: protocol.request,
                 instruction,
                 observation,
                 ...(repair === undefined ? {} : { repair }),
@@ -222,10 +204,7 @@ export function createAgentFixture(runtime: AgentContext): Agent {
               );
             }
             const validation = await schema['~standard'].validate(answer.value);
-            if (validation.issues === undefined) {
-              await replay?.record(answer.code, validation.value);
-              return validation.value;
-            }
+            if (validation.issues === undefined) return validation.value;
             const issue = validation.issues.map(describeIssue).join('; ');
             invocation.recordSchemaRejection(protocol.schemaName);
             if (!invocation.canAsk()) {
@@ -271,7 +250,6 @@ export function createAgentFixture(runtime: AgentContext): Agent {
         },
         assertion,
         async (invocation) => {
-          refuseUnrecorded(runtime, 'agent.assert');
           const judgment = await askJudgment(invocation, assertion, await invocation.observe());
           invocation.note({ explanation: judgment.explanation });
           const screenshot = options?.screenshot === false ? undefined : await captureEvidence(invocation);

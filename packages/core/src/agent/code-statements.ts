@@ -1,26 +1,18 @@
 import { isMark, isMemberDot, tokensOf, type Token } from '../internal/code-tokens.ts';
 import type { Keyboard, Locator, Screen } from '../types.ts';
-import { JOINS_LINES, leavesTurn } from './code-compose.ts';
 import { declaredNames, inserted, mentionedNames, parses, SPARE_NAME } from './code-syntax.ts';
 
 export interface Statement {
   readonly code: string;
-  readonly line: number;
 }
 
+const JOINS_LINES = /^[([`/+\-*.,]/u;
 const PROBE = ` const ${SPARE_NAME} = 0;`;
 
 export function statementsOf(code: string): readonly Statement[] {
   const pieces = split(code);
-  if (!pieces.every((piece) => parses(piece))) return [{ code, line: 1 }];
-  const statements: Statement[] = [];
-  let start = 0;
-  for (const [first, last] of groups(pieces)) {
-    const text = pieces.slice(first, last + 1).join('');
-    statements.push({ code: text, line: code.slice(0, start).split('\n').length });
-    start += text.length;
-  }
-  return statements;
+  if (!pieces.every((piece) => parses(piece))) return [{ code }];
+  return groups(pieces).map(([first, last]) => ({ code: pieces.slice(first, last + 1).join('') }));
 }
 
 function split(code: string): readonly string[] {
@@ -57,13 +49,18 @@ function groups(pieces: readonly string[]): readonly (readonly [first: number, l
 
 function returns(code: string): boolean {
   const tokens = tokensOf(code);
-  return tokens.some((token, index) => token.kind === 'word' && token.value === 'return' && !isMemberDot(tokens[index - 1]) && leavesTurn(code, token));
+  return tokens.some((token, index) => token.kind === 'word' && token.value === 'return' && !isMemberDot(tokens[index - 1]) && leavesFunction(code, token));
+}
+
+function leavesFunction(code: string, { start }: Token): boolean {
+  return !parses(`{\n${code}\n}`) || parses(`${SPARE_NAME}: {\n${inserted(code, start, `if (0) break ${SPARE_NAME}; else `)}\n}`);
 }
 
 const ACTING_MEMBERS: ReadonlySet<string> = new Set([
   'tap', 'click', 'doubleTap', 'dblclick', 'secondaryTap', 'longPress', 'hover', 'fill', 'clear', 'type', 'press', 'pressSequentially', 'check', 'uncheck',
-  'selectOption', 'setInputFiles', 'dragTo', 'scrollIntoView', 'swipe', 'tapAt', 'doubleTapAt', 'navigate', 'back',
-] satisfies readonly (keyof Keyboard | keyof Locator | keyof Screen)[]);
+  'selectOption', 'setInputFiles', 'dragTo', 'scrollIntoView', 'swipe', 'tapAt', 'doubleTapAt', 'navigate', 'back', 'dismiss',
+  'resize', 'switchTab', 'closeTab',
+] satisfies readonly (keyof Keyboard | keyof Locator | keyof Screen | 'dismiss' | 'resize' | 'switchTab' | 'closeTab')[]);
 
 export function actsFrom(statements: readonly Statement[], from: number, mutates: (tool: string) => boolean): boolean {
   const helpers = new Set<string>();

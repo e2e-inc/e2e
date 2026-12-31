@@ -5,17 +5,17 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/contract';
-import { codingModel, conclude, runCode } from '../helpers/coding-model.ts';
-import { grammarAgent } from '../helpers/grammar-agent.ts';
+import { conclude, stepModel, use } from '../helpers/step-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
 import type { FakeCall } from '../helpers/fake-model.ts';
+import { replayFiles } from '../helpers/replay-files.ts';
 import { createProject, resultByTitle, runExisting, runProject, type FixtureProject } from '../helpers/run-project.ts';
 import type { RunOutcome } from '../helpers/run-project.ts';
-import type { AgentConfig } from '@e2e-dev/core/lib/types';
 import type { SdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { ExecutorExtension, StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import { resolveExpression } from '@e2e-dev/core/lib/engine/resolve';
 import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { APP_LOG_TOOL_NAME } from '../../src/explore/executor.ts';
 import { builtExplore } from '../helpers/built-explore.ts';
@@ -257,7 +257,7 @@ describe('tool calls outside the vocabulary', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/vocabulary.e2e.ts': VOCABULARY_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
@@ -293,7 +293,7 @@ describe('tool calls outside the vocabulary', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/vocabulary.e2e.ts': VOCABULARY_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
@@ -325,7 +325,7 @@ describe('tool calls outside the vocabulary', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/vocabulary.e2e.ts': VOCABULARY_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
@@ -354,7 +354,7 @@ describe('tool calls outside the vocabulary', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/vocabulary.e2e.ts': VOCABULARY_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
@@ -383,7 +383,7 @@ describe('tool calls outside the vocabulary', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/vocabulary.e2e.ts': VOCABULARY_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: grammarAgent(model) } } },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
     );
     try {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
@@ -409,7 +409,7 @@ describe('a secret the observed screen shows', () => {
     const shownName = `Reveal ${phrase}`;
     const shownText = `Output revealed ${lead}\n\t${tail}`;
     const children: SemanticNode[] = [
-      { ref: { id: 'go', revision: '' }, role: 'button', name: shownName, testId: probe, selector: `[data-testid="${probe}"]` },
+      { ref: { id: 'go', revision: '' }, role: 'button', name: 'Reveal', testId: probe, selector: `[data-testid="${probe}"]` },
       {
         ref: { id: 'frame', revision: '' },
         role: 'iframe',
@@ -423,7 +423,7 @@ describe('a secret the observed screen shows', () => {
       onOpen: () => {
         children.splice(2);
       },
-      locate: (expression) => children.filter(({ ref, text }) => (expression.kind === 'query' && expression.query.kind === 'text' ? text === 'Revealed' : ref.id === 'go')),
+      locate: (expression) => resolveExpression(expression, children),
       perform: (ref) => {
         if (ref.id === 'go' && !children.includes(revealed)) children.push(revealed, { ref: { id: 'done', revision: '' }, role: 'heading', text: 'Revealed' });
       },
@@ -437,7 +437,7 @@ describe('a secret the observed screen shows', () => {
         await context.actions.tap({ id: nodeIdFor(before.text, /button "/) });
         const after = await context.observe({ tree: true });
         seen.push(before.text, JSON.stringify(before.tree), after.text, JSON.stringify(after.tree));
-        return { status: 'passed', summary: 'revealed' };
+        return { status: 'passed', summary: 'revealed', verify: [{ role: 'status', check: 'contains', expected: 'Output revealed' }, { text: 'Revealed', check: 'visible' }] };
       },
     };
     const suite = `import { test, expect } from 'e2e';
@@ -445,37 +445,30 @@ describe('a secret the observed screen shows', () => {
 test('reveals the output', async ({ app, agent, screen }) => {
   await app.open();
   await agent.act('reveal the {field} for ${probe} and wait for Revealed', { params: { field: 'private-output-name' } });
-  await expect(screen.getByText('Revealed')).toBeVisible();
+  await expect(screen.getByRole('status')).toBeVisible();
 });
 `;
-    const coder = codingModel({ 'reveal the {field} for <secret:probe> and wait for Revealed': {
-      code: ["await screen.getByRole('button', /^Reveal/).tap(); return screen.tree();"],
-      check: "await expect(screen.getByText('Revealed', { exact: true })).toBeVisible();",
-      summary: 'revealed it',
-    } });
     const project = createProject({ 'tests/screen.e2e.ts': suite });
-    const options = (agent: AgentConfig) => ({
+    const options = {
       appUrl: FAKE_APP_URL,
       config: {
         targets: [{ name: 'fake', engine: fake.engine }],
-        agents: { default: agent },
+        agents: { default: { executor } },
         secrets: { probe, phrase },
         cache: 'read-write' as const,
       },
-    });
+    };
     try {
-      const read = await runExisting(project, options({ executor }));
-      expect(resultByTitle(read, 'reveals the output').status).toBe('passed');
-      const recorded = await runExisting(project, options({ model: coder.model }));
-      const replayed = await runExisting(project, options({ model: coder.model }));
+      const recorded = await runExisting(project, options);
+      const replayed = await runExisting(project, options);
       expect(resultByTitle(recorded, 'reveals the output').status).toBe('passed');
       const replay = resultByTitle(replayed, 'reveals the output').attempts[0]?.steps.find((step) => step.api === 'agent.act');
       expect(replay?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1 });
-      const cacheDir = path.join(project.dir, '.e2e', 'cache');
-      const entries = readdirSync(cacheDir).map((file) => readFileSync(path.join(cacheDir, file), 'utf8'));
+      const entries = replayFiles(project).map(({ source }) => source);
       expect(entries).toHaveLength(1);
       expect(entries[0]).not.toContain('private-output-name');
-      const written = [...seen, JSON.stringify(coder.calls), ...entries, JSON.stringify(read), readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8'), JSON.stringify(recorded), JSON.stringify(replayed)];
+      expect(entries[0]).toContain("await screen.getByRole('button', 'Reveal').tap();");
+      const written = [...seen, ...entries, readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8'), JSON.stringify(recorded), JSON.stringify(replayed)];
       expect(seen.join('\n')).toContain('<secret:probe>');
       for (const fragment of [probe, lead, tail]) {
         for (const text of written) expect(text).not.toContain(fragment);
@@ -566,7 +559,7 @@ describe('tool output sent to the model', () => {
     }, { config: {
       targets: [{ name: 'fake', engine: fake.engine }],
       secrets: { key: token }, cache: 'off',
-      agents: { default: grammarAgent(model, {
+      agents: { default: { model, tools: {
         lookup: defineTool({ description: 'lookup', inputSchema: z.object({}), execute: async () => `row ${token}` }, { mutates: false }),
         dictionary: defineTool({ description: 'dictionary', inputSchema: z.object({}), execute: async () => Object.assign(Object.create(null) as Record<string, string>, { value: token }) }, { mutates: false }),
         serialized: defineTool({ description: 'serialized', inputSchema: z.object({}), execute: async () => new URL(`https://example.test/?key=${token}`) }, { mutates: false }),
@@ -575,7 +568,7 @@ describe('tool output sent to the model', () => {
         structured: defineTool({ description: 'structured', inputSchema: z.object({}), execute: async () => ({ [token]: [token] }) }, { mutates: false }),
         boom: defineTool({ description: 'boom', inputSchema: z.object({}), execute: async () => { throw new Error(`tool rejected ${token}`); } }, { mutates: false }),
         customBoom: defineTool({ description: 'custom boom', inputSchema: z.object({}), execute: async (): Promise<URL> => { throw new Error(`rendered tool rejected ${token}`); }, toModelOutput: ({ output }) => ({ type: 'text', value: `custom ${output.searchParams.get('key')}` }) }, { mutates: false }),
-      }) },
+      } } },
     } });
     try {
       expect(resultByTitle(outcome, 'tool redaction').status).toBe('failed');
@@ -600,16 +593,17 @@ describe('tool output sent to the model', () => {
     } finally { project.cleanup(); }
   });
 
-  it('opens a link from step code as the agent, live and replayed, and never with credentials in it', async () => {
+  it('opens a link as the agent, live and replayed, and never with credentials in it', async () => {
     let page = '';
     const fake = createFakeEngine({
       onOpen: () => { page = 'Home'; },
       onNavigate: () => { page = 'Cart'; },
       scene: () => [{ id: 'title', role: 'heading', get name() { return page; } }],
     });
-    const { calls, model } = codingModel({ 'open the cart': { code: ["await screen.navigate('/cart');"], check: "await expect(screen.getByRole('heading', 'Cart')).toBeVisible();" }, 'open the admin page': (call) => [
-      call.results.length === 0 ? runCode("await screen.navigate('https://ada:synthetic-pass@admin.example.test/');") : conclude('failed', 'refused'),
-    ] });
+    const { calls, model } = stepModel({
+      'open the cart': { turns: [[use('navigate', { url: '/cart' })]], verify: [{ role: 'heading', name: 'Cart', check: 'visible' }] },
+      'open the admin page': ({ results }) => [results.length === 0 ? use('navigate', { url: 'https://ada:synthetic-pass@admin.example.test/' }) : conclude('failed', 'refused')],
+    });
     const project = createProject({
       'tests/links.e2e.ts': `import { test } from 'e2e';
 test('cart', async ({ agent }) => { await agent.act('open the cart'); });
@@ -627,35 +621,6 @@ test('admin', async ({ agent }) => { await agent.act('open the admin page'); });
     } finally { project.cleanup(); }
   });
 
-  it('redacts what run_code returns, throws, and reads through a tool', async () => {
-    const token = 'synthetic-model-token-314159';
-    const fake = createFakeEngine({ perform: () => { throw new Error(`engine rejected ${token}`); } });
-    const lookup = defineTool({ inputSchema: z.object({}), execute: async () => ({ [token]: `row ${token}` }) }, { mutates: false });
-    const boom = defineTool({ inputSchema: z.object({}), execute: async () => { throw new Error(`tool rejected ${token}`); } }, { mutates: false });
-    const { calls, model } = codingModel({ 'try the tools': (call) => [
-      [runCode('return tools.lookup({});')],
-      [runCode('return tools.boom({});')],
-      [runCode("throw new Error(Object.keys(await tools.lookup({})).join());")],
-      [runCode("await screen.getByRole('button').first().tap();")],
-    ][call.results.length] ?? [conclude('failed', 'checked')] });
-    const { outcome, project } = await runProject({
-      'tests/redact.e2e.ts': `import { test } from 'e2e'; test('code redaction', async ({ agent }) => { await agent.act('try the tools'); });`,
-    }, { config: {
-      targets: [{ name: 'fake', engine: fake.engine }],
-      secrets: { key: token }, cache: 'off',
-      agents: { default: { model, tools: { lookup, boom } } },
-    } });
-    try {
-      const results = calls.at(-1)!.results;
-      expect(results).toHaveLength(4);
-      expect(results[0]).toContain('{"<secret:key>":"row <secret:key>"}');
-      expect(results[1]).toContain('tool rejected <secret:key>');
-      expect(results[2]).toContain('Error: <secret:key>');
-      expect(results[3]).toContain('engine rejected <secret:key>');
-      expect(JSON.stringify([calls, outcome.report])).not.toContain(token);
-    } finally { project.cleanup(); }
-  });
-
   it('cuts an object result over 16 KiB to its JSON text, and leaves a tool with toModelOutput its object', async () => {
     const rows = () => ({ rows: Array.from({ length: 2_000 }, (_, id) => ({ id, name: `row ${String(id)}` })) });
     const fake = createFakeEngine({ tree: { ref: { id: 'root', revision: '' }, role: 'document' } });
@@ -667,10 +632,10 @@ test('admin', async ({ agent }) => { await agent.act('open the admin page'); });
     }, { config: {
       targets: [{ name: 'fake', engine: fake.engine }],
       cache: 'off',
-      agents: { default: grammarAgent(model, {
+      agents: { default: { model, tools: {
         large: defineTool({ description: 'large', inputSchema: z.object({}), execute: async () => rows() }, { mutates: false }),
         rendered: defineTool({ description: 'rendered', inputSchema: z.object({}), execute: async () => rows(), toModelOutput: ({ output }) => ({ type: 'text', value: `${String(output.rows.length)} rows` }) }, { mutates: false }),
-      }) },
+      } } },
     } });
     try {
       expect(resultByTitle(outcome, 'large results').status).toBe('passed');

@@ -6,15 +6,15 @@ description: "Learn how an agent step runs in e2e, from what the AI model sees a
 ---
 
 An agent step is one `agent.act`, `agent.assert`, `agent.waitFor`, or
-`agent.extract` call. The model reads the redacted screen, asks for actions
-that the runner performs, and finishes with a verdict within the step's
-timeout and model-call budget.
+`agent.extract` call. The model reads the redacted screen, requests actions
+that the runner authorizes and performs, and finishes with a verdict within the
+step's timeout and model-call budget.
 
 ## What the model sees
 
 - **`agent.act`** sees the instruction, params, completed steps, and a redacted
   text snapshot of the screen (roles, names, text, states; no raw HTML,
-  cookies, headers, or env vars). After its code runs, it receives what changed.
+  cookies, headers, or env vars). After each action, it receives what changed.
 - **`agent.assert`, `agent.waitFor`, and `agent.extract`** see only the
   instruction, the current screen and location, and the agent's `context` (not
   earlier steps). They can use a separate [judge model](/models#a-judge-of-its-own);
@@ -27,38 +27,19 @@ timeout and model-call budget.
 
 ## What the model may do
 
-To act, the model writes a few lines of JavaScript with the same
-[`screen`](/reference/screen) and [`expect`](/reference/expect) you use in
-tests, and e2e runs them:
+The agent gets the action tools your engine supports (`tap`, `type`, `press`,
+`select`, `scroll`, `navigate`, keyboard input, and pixel actions when the tree
+isn't enough; see [tools](/reference/agent#pixel-tools-screenshot-and-the-point-verbs)),
+plus any [project tools](/tools) you add. Targeted actions time out after 15
+seconds.
 
-```js
-await screen.getByLabel('Email').fill(params.email);
-await screen.getByLabel('Password').fill(secrets['member.password']);
-await screen.getByRole('button', 'Sign in').tap();
-```
-
-One turn can fill a whole form and press its button. The model can also take a
-screenshot, tap a point on it when the screen tree isn't enough, and call your
-[project tools](/tools). See
-[what the agent can call](/reference/agent#what-the-agent-can-call).
-
-<Warning>
-This code runs in the e2e process with your permissions. Run e2e in CI or a
-container when the app under test shows content you don't trust. See
-[Agent code](/reference/security#agent-code).
-</Warning>
-
-- **Secrets:** for a `Secret` param, the code gets a handle that only `fill()`
-  accepts. e2e checks the field and types the real value itself.
-- **Uncertain actions:** each call waits up to 15 seconds for its control. If an
-  action may have gone through without confirming, or code fails after one of its
-  actions went through, e2e refuses every further action and the step fails. It
-  never guesses what's left to do.
-- **Submit buttons:** the agent is told never to press Save or Submit twice
-  before it checks the first one. For a silent save with no banner, tell the
-  agent how to verify it (e.g., `"save the product, then confirm it appears in
-  the list"`).
-- **Loop guard:** if the agent stalls or repeats failing calls, e2e prompts
+- **Secrets:** for a `Secret` param, the model calls `type_secret` by name only
+  and the runner validates the field and types the real value itself.
+- **Submit buttons:** to avoid duplicate submissions, the built-in agent taps
+  Save/Submit once unless the screen clearly shows it didn't go through. For a
+  silent save with no banner, tell the agent how to verify it (e.g., `"save the
+  product, then confirm it appears in the list"`).
+- **Loop guard:** if the agent stalls or repeats failing actions, e2e prompts
   it to finish with a verdict before burning its budget.
 
 ## How a step ends
@@ -89,8 +70,8 @@ Each call has a timeout and model-call budget ([budgets](/reference/agent#budget
 - `waitFor` skips model calls while the screen hasn't changed.
 - Screenshots add input tokens; `act` only asks for one when the text tree
   isn't enough.
-- The [replay cache](/cache) replays passing `agent.act` and `agent.extract`
-  steps with zero model calls. `agent.assert` and `agent.waitFor` are never
+- The [replay cache](/cache) replays passing `agent.act` steps with zero model
+  calls. `agent.assert`, `agent.waitFor`, and `agent.extract` are never
   recorded, so use `expect()` for exact checks.
 
 ## Split a long flow into goals

@@ -1,3 +1,4 @@
+import type { ReplayCheck } from '../cache/checks.ts';
 import type { ScreenPixels, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import type { StepTurn } from '../run/steps.ts';
 import type {
@@ -406,8 +407,8 @@ export interface ExecutorBudgets {
    * a mutating tool reserves an action-budget slot before its body runs and
    * may throw `STEP_BUDGET_EXHAUSTED`; mutations are serialized with grammar
    * actions; every call (mutating or read-only) is recorded as a step event.
-   * A call made here, rather than through `context.code`, leaves the step out
-   * of the replay cache.
+   * The runner does not know the input of a call made here, so it leaves the
+   * step out of the replay cache; tools from `createProjectTools` are recorded.
    */
   runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T>;
 }
@@ -425,8 +426,8 @@ export type ReplayHandOffReason = 'action-failed' | 'action-uncertain' | 'end-mi
  * against the live app under the step's own budgets. With `verifyOnly` set,
  * the executor only judges the screen they left and the runner refuses every
  * further action. Without it, the executor does the rest of the step from the
- * current screen: it must not repeat `replayedActions`, and what it runs
- * through `code` is saved after the recorded lines that ran.
+ * current screen: it must not repeat `replayedActions`, and its own actions are
+ * saved after the recorded lines that ran.
  */
 export interface ReplayedPrefix {
   /** The calls the replay performed, in order, secrets redacted. */
@@ -440,37 +441,6 @@ export interface ReplayedPrefix {
   readonly uncertainAction?: string;
   /** The recorded line that failed, when the executor takes the step over. */
   readonly failedCode?: string;
-  /** Variables, functions, and classes of the recorded lines that ran, still in scope for `code.run()` when the executor takes the step over. */
-  readonly variables?: readonly string[];
-}
-
-/** What one piece of step code did. */
-export interface ExecutorCodeResult {
-  /** False when the code did not run, threw, or left an action unconfirmed. */
-  readonly ok: boolean;
-  /** True when a call that changes or moves the app went through, or may have. */
-  readonly acted: boolean;
-  /** Text for a model: what the code returned and logged, or what failed and which calls went through before it. Redacted and bounded. */
-  readonly output: string;
-}
-
-/**
- * Runs JavaScript against the live app for an `act` step, and is what the
- * replay cache records: the calls that acted or checked become the step's
- * `.replay.md` file, in order. The code is an async function body with `screen`,
- * `app`, `context`, `services`, `expect`, `params`, `secrets`, and `tools` in
- * scope, as in a test. What a call declares at its top level carries over to
- * the next one, unless the call throws.
- */
-export interface ExecutorCode {
-  /** The member names of what the code can call. A project tool is called as `tools.<name>(input)`. */
-  readonly members: Readonly<Record<'screen' | 'app' | 'context' | 'services' | 'tools', readonly string[]>>;
-  /** True while the step can still be saved for replay, which takes an `expect` that passed after its last action. */
-  readonly records: boolean;
-  /** True when the step has acted and no `expect` has passed since, so it would not be saved. */
-  readonly needsCheck: boolean;
-  /** Runs code that may act. */
-  run(code: string): Promise<ExecutorCodeResult>;
 }
 
 /** One verb of the action grammar. */
@@ -498,8 +468,13 @@ export interface StepExecutorContext {
    * miss or when caching is off.
    */
   readonly replayedPrefix?: ReplayedPrefix;
-  /** Runs step code. Present on `act` steps; an executor that never uses it leaves its steps out of the replay cache. */
-  readonly code?: ExecutorCode;
+  /**
+   * Present while the step is recorded for replay. Checks what the executor
+   * would send as `StepVerdict.verify` against the current screen, and returns
+   * the checks, or a sentence that says what is wrong with them so the
+   * executor can correct them.
+   */
+  readonly recordChecks?: (proposal: unknown) => readonly ReplayCheck[] | string;
   /**
    * True once an action of this step may have gone through without being
    * confirmed, or a cached replay stopped where the rest of the step cannot
@@ -584,6 +559,13 @@ export interface StepVerdict {
   readonly status: StepVerdictStatus;
   readonly summary: string;
   readonly errorCode?: AgentErrorCode;
+  /**
+   * Passed `act` verdicts on a step with `recordChecks` only: up to six checks
+   * of the screen the step ended on. They become the `expect` lines at the end
+   * of the step's recording. The runner runs them once right away, and records
+   * nothing when they are missing or do not hold; the verdict stands either way.
+   */
+  readonly verify?: readonly ReplayCheck[];
 }
 
 /**
@@ -635,9 +617,9 @@ export interface StepExecutor {
   readonly version?: string;
   /**
    * Replay-cache participation for this executor's steps. `inherit` (the
-   * default) follows the configured cache mode and records the steps that act
-   * through `context.code`; `off` never replays the executor's steps and
-   * records none, so every step reaches `runStep`: for a brain whose own
+   * default) follows the configured cache mode and records the actions of a
+   * passed step whose verdict carries `verify`; `off` never replays the
+   * executor's steps and records none, so every step reaches `runStep`: for a brain whose own
    * history or memory is the source of truth, or one that must see every step
    * run. Under `cache.strict` its `act` steps fail with `REPLAY_MISSING`
    * instead of reaching `runStep`.

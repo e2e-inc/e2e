@@ -7,7 +7,6 @@ import type { AgentTool, JsonValue, Secret } from '../types.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { recordPolicyEvent } from './phases.ts';
 import { AgentError } from './error.ts';
-import type { ExecutorCode } from './executor.ts';
 import type { AgentContext, CodeSurface } from './invocation.ts';
 import { lazily } from '../run/screen-lifecycle.ts';
 import { CodeFence, type CodeAccess, type CodeBlock, type FenceHost } from './code-fence.ts';
@@ -36,7 +35,6 @@ export interface CodeTimeouts {
 
 export interface CodeRun {
   readonly block: CodeBlock;
-  readonly value: unknown;
   readonly thrown: { readonly cause: unknown } | undefined;
 }
 
@@ -129,16 +127,6 @@ export class CodeRunner {
     });
   }
 
-  get members(): ExecutorCode['members'] {
-    const { screen, app, context, services } = this.surface();
-    const names = (of: object): string[] => Object.keys(Object.getOwnPropertyDescriptors(of));
-    return { screen: names(screen), app: names(app), context: names(context), services: names(services), tools: Object.keys(this.options.tools) };
-  }
-
-  async tool<T>(name: string, body: () => Promise<T>, capMs: number): Promise<CodeRun> {
-    return this.within('act', undefined, capMs, () => this.fence.tool(name, true, body, `ran ${name}`));
-  }
-
   async run(code: (scope: CodeScope, block: CodeBlock) => Promise<unknown>, access: CodeAccess, timeouts: CodeTimeouts, capMs: number): Promise<CodeRun> {
     const apart = stepExpect.get(globalThis);
     return this.within(access, timeouts, capMs, (block) => {
@@ -150,15 +138,14 @@ export class CodeRunner {
     });
   }
 
-  private async within(access: CodeAccess, timeouts: CodeTimeouts | undefined, capMs: number, code: (block: CodeBlock) => Promise<unknown>): Promise<CodeRun> {
+  private async within(access: CodeAccess, timeouts: CodeTimeouts, capMs: number, code: (block: CodeBlock) => Promise<unknown>): Promise<CodeRun> {
     const { block, abort } = this.fence.open(access, capMs);
     const late = new TestError('ACTION_FAILED', `the code did not finish within ${String(capMs)} ms`);
     const timer = setTimeout(() => abort.abort(late), capMs);
-    const restore = timeouts === undefined ? undefined : this.surface().engine.setDefaultTimeouts(timeouts);
-    let value: unknown;
+    const restore = this.surface().engine.setDefaultTimeouts(timeouts);
     let thrown: CodeRun['thrown'];
     try {
-      value = await withAbort(() => this.fence.within(block, () => code(block)), block.signal, cancelledError);
+      await withAbort(() => this.fence.within(block, () => code(block)), block.signal, cancelledError);
       await tick();
       const unawaited = await withAbort(() => this.fence.drain(block), block.signal, cancelledError);
       if (unawaited > 0) throw new TestError('INVALID_ARGUMENT', `${String(unawaited)} call(s) were not awaited when the code ended; await every call so they run in order`);
@@ -168,10 +155,10 @@ export class CodeRunner {
       await withTimeout(this.fence.drain(block), DRAIN_MS, () => late).catch(() => undefined);
     } finally {
       clearTimeout(timer);
-      restore?.();
+      restore();
       this.fence.close(block);
     }
-    return { block, value, thrown };
+    return { block, thrown };
   }
 
   private callableTools(): Record<string, (input?: unknown) => Promise<unknown>> {

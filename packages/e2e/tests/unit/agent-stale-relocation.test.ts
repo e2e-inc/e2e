@@ -59,7 +59,7 @@ function listRow(
   gen: number,
   key: string,
   label: string,
-  button: { readonly name?: string | null; readonly testId?: string } = {},
+  button: { readonly name?: string; readonly testId?: string } = {},
 ): SemanticNode {
   return {
     ref: { id: `row-${key}-${gen}`, revision: '' },
@@ -69,7 +69,7 @@ function listRow(
       {
         ref: { id: `btn-${key}-${gen}`, revision: '' },
         role: 'button',
-        ...(button.name === null ? {} : { name: button.name ?? 'Open' }),
+        name: button.name ?? 'Open',
         ...(button.testId === undefined ? {} : { testId: button.testId }),
       },
     ],
@@ -119,64 +119,6 @@ describe('agent action on a stale node', () => {
     expect(result.counts.perform).toBe(2);
     expect(result.performedIds).toEqual([result.tappedId, `btn-B-${result.counts.observe}`]);
     expect(result.performedIds[1]).not.toBe(result.performedIds[0]);
-  });
-
-  it.each([
-    ['the same row', 'Invoice A', undefined, 2],
-    ['the row of another invoice', 'Invoice B', expect.objectContaining({ code: 'LOCATOR_NOT_FOUND' }), 1],
-  ] as const)('after a stale tap on an unnamed icon button, retries by row and finds %s', async (_where, shown, failure, performs) => {
-    const result = await runStaleTap({
-      observe: (gen, performed) => [listRow(gen, 'icon', performed > 0 ? shown : 'Invoice A', { name: null })],
-      targetId: (gen) => `btn-icon-${gen}`,
-    });
-    expect(result.failure).toEqual(failure);
-    expect(result.counts.perform).toBe(performs);
-  });
-
-  it('tells rows that share a testId apart by their label after they reorder', async () => {
-    const row = (gen: number, key: string): SemanticNode => listRow(gen, key, `Offer ${key}`, { name: 'Reserve now', testId: 'reserve-btn' });
-    const result = await runStaleTap({
-      observe: (gen, performs) => (performs > 0 ? ['C', 'B', 'A'] : ['A', 'B', 'C']).map((key) => row(gen, key)),
-      targetId: (gen) => `btn-B-${gen}`,
-    });
-    expect(result.failure).toBeUndefined();
-    expect(result.performedIds).toEqual([result.tappedId, `btn-B-${result.counts.observe}`]);
-  });
-
-  it('never resolves an id from an earlier look to the twin in another row', async () => {
-    let looks = 0;
-    const performed: string[] = [];
-    const engine = defineEngine({
-      name: 'fake',
-      version: '1',
-      platform: 'custom',
-      appIdentity: () => 'fake',
-      start: startWith({
-        observe: async () => {
-          looks += 1;
-          return snapshot(looks === 1 ? [listRow(1, 'A', 'Offer A'), listRow(1, 'B', 'Offer B')] : [listRow(looks, 'A', 'Offer A')]);
-        },
-        actions: { kinds: LOCATOR_ACTION_KINDS },
-        perform: async (ref) => void performed.push(ref.id),
-      }),
-    });
-    let failure: unknown;
-    const executor: StepExecutor = {
-      name: 'test',
-      async runStep(context) {
-        await context.observe();
-        await context.observe();
-        await context.actions.tap({ id: 'btn-B-1' }).catch((cause: unknown) => {
-          failure = cause;
-        });
-        return { status: 'passed', summary: 'tapped' };
-      },
-    };
-    const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
-    await fixtures.agent.act('tap control');
-    expect(looks).toBeGreaterThan(1);
-    expect(failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    expect(performed).toEqual([]);
   });
 
   it('fails closed when twins cannot be uniquely identified, with duplicate container labels or uncontained', async () => {

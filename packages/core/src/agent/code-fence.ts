@@ -34,7 +34,6 @@ interface CommitOptions {
 interface CodeCall {
   readonly name: string;
   readonly api: string;
-  readonly summary: string;
   readonly commits: OperationQueue;
   turn?: Promise<() => void>;
   reserved: boolean;
@@ -167,7 +166,7 @@ export class CodeFence {
   }
 
   open(access: CodeAccess, timeoutMs: number): { readonly block: CodeBlock; readonly abort: AbortController } {
-    if (this.block !== undefined) throw new TestError('INVALID_ARGUMENT', 'step code is already running; send one run_code call at a time');
+    if (this.block !== undefined) throw new TestError('INVALID_ARGUMENT', 'step code is already running');
     const abort = this.budget.enter(this.host.signal, Math.min(timeoutMs, this.host.deadline.remaining()));
     const block: CodeBlock = {
       access, signal: this.budget.signal, pending: new Set(), unawaited: new Set(), performed: [], closed: false, sent: 0, moves: 0, checks: 0, servicesUsed: false, toolsUsed: false, outcome: { looks: 0, checks: 0 },
@@ -232,12 +231,12 @@ export class CodeFence {
     return WatchedPromise.of(running, () => void block.unawaited.delete(running));
   }
 
-  tool<T>(name: string, mutates: boolean, body: () => Promise<T>, summary?: string): Promise<T> {
+  tool<T>(name: string, mutates: boolean, body: () => Promise<T>): Promise<T> {
     const reported = (): Promise<T> => this.reported(`tool:${name}`, body);
     return this.runCall('agent', `tools.${name}`, '', () => {
       this.active.toolsUsed = true;
       return mutates ? this.commit('tools', { action: `tool:${name}` }, reported) : reported();
-    }, summary === undefined ? {} : { summary });
+    });
   }
 
   private get searching(): boolean {
@@ -250,7 +249,7 @@ export class CodeFence {
     return block;
   }
 
-  private runCall<T>(_kind: string, api: string, label: string, body: () => Promise<T>, options: { readonly verifies?: boolean; readonly summary?: string } = {}): Promise<T> {
+  private runCall<T>(_kind: string, api: string, label: string, body: () => Promise<T>, options: { readonly verifies?: boolean } = {}): Promise<T> {
     let block: CodeBlock;
     try {
       block = this.active;
@@ -261,7 +260,7 @@ export class CodeFence {
     const around = this.calls.getStore();
     if (around?.ended === false && (around.turn !== undefined || this.committing.getStore() === true)) return body();
     const name = this.runtime.redact(label === '' ? api : `${api} ${label}`);
-    const call: CodeCall = { api, name, summary: options.summary ?? name, commits: new OperationQueue(), reserved: false, ended: false };
+    const call: CodeCall = { api, name, commits: new OperationQueue(), reserved: false, ended: false };
     const running = this.calls.run(call, async () => {
       try {
         const value = await body();
@@ -287,7 +286,7 @@ export class CodeFence {
     if (dispatched === undefined) return;
     delete call.dispatched;
     block.performed.push(call.name);
-    await this.host.committed((fields) => ({ ...fields, action: dispatched.action, summary: call.summary, ...dispatched.details }) as ActionEvent);
+    await this.host.committed((fields) => ({ ...fields, action: dispatched.action, summary: call.name, ...dispatched.details }) as ActionEvent);
   }
 
   private look<T>(body: () => Promise<T>): Promise<T> {

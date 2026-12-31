@@ -377,10 +377,8 @@ harness fails the step with `ENGINE_FAILURE` on an answer outside this shape.
 
 #### Agent verbs
 
-The built-in agent acts through [the test APIs](#test-apis), so it can do what
-a test can. Agents that use the
-[action tools](/reference/agent#action-tools) get only the verbs the handle's
-declarations unlock. An undeclared verb is absent from the toolset.
+The agent offers the model only the verbs the handle's declarations unlock.
+An undeclared verb is absent from the toolset.
 
 | Verb | Needs |
 | --- | --- |
@@ -2512,9 +2510,9 @@ export interface EngineStepOptions<Args extends unknown[]> {
   unchanged.
 - A wait may set `verifies` as well.
 - Set `reads: true` on a step that changes nothing, such as a listing or a wait
-  for a download. An [agent's code](/reference/agent#what-the-agent-can-call)
-  can then call it while it may only look, and it takes no action slot. Any other
-  step counts as an action there.
+  for a download. A [recording](/reference/config#recording-format) you edit to
+  call it then takes no action slot for the call. Any other step counts as an
+  action there.
 
 #### Context and screen members
 

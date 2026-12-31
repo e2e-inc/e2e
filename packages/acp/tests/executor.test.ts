@@ -868,6 +868,36 @@ describe('acp', () => {
     expect(result).not.toContain('482910');
   });
 
+  it('tells the agent a cached replay stopped before any recorded action completed, naming the action that may have committed', async () => {
+    const { executor, log } = scripted([[pass]]);
+    const step = context();
+    cleanups.push(step.end);
+    Object.assign(step.ctx, { replayedPrefix: { replayedActions: [], totalActions: 1, stopReason: 'action-uncertain', uncertainAction: 'tap button "Go"' } });
+    await executor.runStep(step.ctx);
+    const prompt = String(log().find((entry) => 'prompt' in entry)?.['prompt']);
+    expect(prompt).toContain('A cached replay started this step, and no recorded action completed. It stopped because the next recorded action failed, and it may still have taken effect.');
+    expect(prompt).toContain('This replayed action may have taken effect although it failed: tap button "Go".');
+    expect(prompt).not.toContain('already performed these actions');
+  });
+
+  it('tells a step that only verifies which tools work and why the replay stopped, and asks a recorded one for verify', async () => {
+    const verify = [{ role: 'button', name: 'Add', check: 'visible' }] as const;
+    const { executor, log } = scripted([[{ call: 'complete_step', args: { status: 'passed', summary: 'added', verify } }]]);
+    const step = context({ verbs: ['tap', 'type', 'navigate', 'scroll', 'scrollTo'] });
+    cleanups.push(step.end);
+    Object.assign(step.ctx, {
+      verifyOnly: true,
+      recordChecks: () => verify,
+      replayedPrefix: { replayedActions: ['tap button "Add"'], totalActions: 1, stopReason: 'end-mismatch' },
+    });
+    await expect(executor.runStep(step.ctx)).resolves.toEqual({ status: 'passed', summary: 'added', verify });
+    const prompt = String(log().find((entry) => 'prompt' in entry)?.['prompt']);
+    expect(prompt).toContain('Only these tools work in this step: observe, screenshot, complete_step.');
+    expect(prompt).not.toContain('Not offered in this step');
+    expect(prompt).toContain('tap button "Add". Every recorded line ran, but the runner could not confirm the recorded outcome. Judge the current screen; do not act.');
+    expect(prompt).toContain('This step is recorded for replay: with a passed verdict, send verify as complete_step describes it, written from the current screen.');
+  });
+
   it('launches the agent from the project directory and opens the session in an empty one', async () => {
     const { executor, log } = scripted([[pass]], { args: [relative(process.cwd(), AGENT)] });
     const step = context();

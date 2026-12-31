@@ -1176,14 +1176,13 @@ export interface CacheConfig {
   /** File store directory, resolved against the project root. `--cache-dir` and `E2E_CACHE_DIR` replace it. */
   dir?: string;
   /**
-   * Agent steps replay or fail, and never call a model. A recording that no longer replays (its code
-   * failed, its check did not pass, an unreadable entry) fails with
-   * `REPLAY_STALE`. A step with no recording, or a store that cannot be
-   * read, fails with `REPLAY_MISSING`. So does one that is never recorded,
-   * such as `agent.waitFor` or an assertion with `vision` or `explore`.
-   * Retries replay too, and the run never writes or deletes an entry,
-   * whatever the mode. `--strict-cache` sets it for one run. Default
-   * `false`.
+   * `agent.act` replays or fails, and never calls a model. A recording
+   * that no longer replays (its code failed, its check did not pass, an
+   * unreadable entry) fails with `REPLAY_STALE`. A step with no recording,
+   * or a store that cannot be read, fails with `REPLAY_MISSING`. Retries
+   * replay too, and the run never writes or deletes an entry, whatever the
+   * mode. `agent.assert`, `agent.waitFor`, and `agent.extract` still call
+   * their model. `--strict-cache` sets it for one run. Default `false`.
    */
   strict?: boolean;
 }

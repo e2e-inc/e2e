@@ -3,23 +3,24 @@ import type { ModelMessage, Tool, ToolExecutionOptions, ToolSet } from 'ai';
 
 import { BUILT_IN_AGENT, BUILT_IN_CAPABILITIES, withOwnTools } from './agent-brand.ts';
 import { AgentError } from './error.ts';
-import { TestError } from '../internal/errors.ts';
-import type { ActionContext, ExecutorCode, ExecutorObservation, ExecutorObserveOptions, ReplayedPrefix, StepExecutor, StepExecutorContext } from './executor.ts';
+import type { ActionContext, ExecutorObservation, ExecutorObserveOptions, ReplayedPrefix, StepExecutor, StepExecutorContext } from './executor.ts';
 import { interactiveNodeCount } from './observation.ts';
 import { testTitleLine } from './prompts.ts';
-import { codeTools, grammarTools } from './primitives.ts';
+import { grammarTools } from './primitives.ts';
 import { ScreenPresenter } from './screen-update.ts';
 import { compactScreenHistory, compactScreenshotHistory } from './transcript-compaction.ts';
 import { createToolLoopExecutor, type ToolLoopHelpers } from './tool-loop.ts';
-import { CODE_RULES, codeInputs, scopeLines, toolLines } from './code-rules.ts';
-import { executeProjectTool, runsInCode, toolAppliesTo } from './tool.ts';
+import { executeProjectTool, toolAppliesTo } from './tool.ts';
+import { runProjectTool } from './step-execution.ts';
+import { RECORDED_BY_HARNESS } from './action-names.ts';
 import { boundToolResult } from './tool-output.ts';
 import type { AgentTool } from '../types.ts';
 
 /**
- * Rules for the action tools of `createGrammarTools`: how to read the screen
- * and its changes, when to batch actions, and when a step has passed. For an
- * executor that offers those tools to a model of its own.
+ * The built-in agent's rules for its action tools (`createGrammarTools`): how
+ * to read the screen and its changes, when to batch actions, and when a step
+ * has passed. Exported for an executor that offers the same tools to a
+ * model of its own.
  */
 export const BASE_RULES = `You are an autonomous end-to-end testing agent executing exactly one test step against a real application.
 
@@ -46,7 +47,7 @@ const ASSERT_RULES = `You are judging exactly one assertion against the current 
 
 const VERIFY_ONLY_RULES =
   'Verify only: this step\'s actions may already have run, and the runner could not confirm their outcome. ' +
-  'Do not act: no tap, type, press, scroll, navigation, or tool that changes anything. ' +
+  'Do not act: no tap, type, press, scroll, navigation, or tool that changes anything; only observe and screenshot are offered. ' +
   'Judge from the current screen alone whether it shows the outcome the step asks for: call complete_step with passed when it does, and failed when it does not or when you cannot tell.';
 
 const presenters = new WeakMap<StepExecutorContext, ScreenPresenter>();
@@ -54,7 +55,7 @@ const presenters = new WeakMap<StepExecutorContext, ScreenPresenter>();
 function presenterFor(context: StepExecutorContext): ScreenPresenter {
   let presenter = presenters.get(context);
   if (presenter === undefined) {
-    presenter = new ScreenPresenter({ code: context.step.kind === 'act' });
+    presenter = new ScreenPresenter();
     presenters.set(context, presenter);
   }
   return presenter;
@@ -83,9 +84,9 @@ export function createBuiltInAgent(options: BuiltInAgentOptions = {}): StepExecu
 function createActLoop(options: BuiltInAgentOptions): StepExecutor {
   return createToolLoopExecutor({
     ...BUILT_IN_AGENT,
-    system: rules(CODE_RULES, options.system),
+    system: rules(BASE_RULES, options.system),
     prepareMessages: (messages) => compactScreenshotHistory(compactScreenHistory(messages)),
-    tools: (context, helpers) => actTools(context, helpers, options.tools),
+    tools: (context, helpers) => loopTools(context, helpers, options.tools),
     buildPrompt: async (context) => {
       let observation = await context.observe();
       if (observation.pixels === undefined && interactiveNodeCount(observation) === 0) {
@@ -93,12 +94,15 @@ function createActLoop(options: BuiltInAgentOptions): StepExecutor {
       }
       const extra: string[] = [];
       const verifyOnly = context.verifyOnly === true;
+      const secrets = verifyOnly ? undefined : secretsLine(context);
+      const { inputParams } = context.step;
+      if (!verifyOnly && inputParams?.length && context.target.verbs.has('type')) {
+        extra.push(`For listed fields, use type_param with the exact JSON Pointer as param for these fresh inputs: ${JSON.stringify(inputParams)}.`);
+      }
+      if (secrets !== undefined) extra.push(secrets);
       if (verifyOnly) {
         extra.push(VERIFY_ONLY_RULES);
-      } else {
-        const code = stepCode(context);
-        const tools = await toolLines(context, code, { ...options.tools, ...context.step.tools });
-        extra.push(...codeInputs(context), ...scopeLines(code, context.target.verbs), ...(tools === undefined ? [] : [tools]));
+        if (!context.replayedPrefix) extra.push('No action ran in this step. Fail if the goal requires a new action or a fresh result.');
       }
       if (context.replayedPrefix !== undefined) extra.push(formatReplayedPrefix(context.replayedPrefix, verifyOnly));
       if (context.ledger !== '') extra.push(`Previously completed steps:\n${context.ledger}`);
@@ -138,23 +142,6 @@ function rules(base: string, system: string | undefined): string {
   return system === undefined || system.trim() === '' ? base : `${base}\n\n${system}`;
 }
 
-function stepCode(context: StepExecutorContext): ExecutorCode {
-  if (context.code === undefined) throw new TestError('UNSUPPORTED_CAPABILITY', 'the built-in agent runs an act step through context.code, which this context lacks');
-  return context.code;
-}
-
-function actTools(
-  context: StepExecutorContext,
-  helpers: ToolLoopHelpers,
-  tools: Readonly<Record<string, AgentTool>> = {},
-): ToolSet {
-  const direct = Object.fromEntries(Object.entries({ ...tools, ...context.step.tools }).filter(([name, tool]) => !runsInCode(name, tool)));
-  return {
-    ...guardedTools(helpers, createProjectTools(context, direct)),
-    ...codeTools(context, stepCode(context), { guard: helpers.guard.bind(helpers), screen: presenterFor(context) }),
-  };
-}
-
 function loopTools(
   context: StepExecutorContext,
   helpers: ToolLoopHelpers,
@@ -162,8 +149,13 @@ function loopTools(
 ): ToolSet {
   return {
     ...guardedTools(helpers, createProjectTools(context, { ...tools, ...context.step.tools })),
-    ...grammarTools(context, { guard: helpers.guard.bind(helpers), screen: presenterFor(context) }),
+    ...grammarTools(context, { guard: helpers.guard.bind(helpers), screen: presenterFor(context), secretsListedByCaller: true }),
   };
+}
+
+function secretsLine(context: StepExecutorContext): string | undefined {
+  if (!context.target.verbs.has('typeSecret') || context.step.secrets.length === 0) return undefined;
+  return `Secrets to fill with type_secret, by name: ${context.step.secrets.map((secret) => `"${secret.name}" (${secret.purpose})`).join(', ')}.`;
 }
 
 function openingPrompt(
@@ -193,16 +185,14 @@ function openingPrompt(
 }
 
 function formatReplayedPrefix(prefix: ReplayedPrefix, verifyOnly: boolean): string {
-  const { variables = [] } = prefix;
   return [
-    `The step's recorded code ran before you, without a model, and stopped (${prefix.stopReason})${prefix.detail === undefined ? '' : `: ${prefix.detail}`}`,
+    `A recording of this step ran before you, without a model, and stopped (${prefix.stopReason})${prefix.detail === undefined ? '' : `: ${prefix.detail}`}`,
     ...(prefix.failedCode === undefined ? [] : [`It stopped at this line, which sent no action: ${prefix.failedCode}`]),
     ...(prefix.replayedActions.length === 0 ? [] : [`These actions of it went through${verifyOnly ? '' : '. Never repeat them'}:`, ...prefix.replayedActions.map((action, index) => `${String(index + 1)}. ${action}`)]),
     ...(prefix.uncertainAction === undefined ? [] : [`This action may or may not have gone through: ${prefix.uncertainAction}`]),
-    ...(variables.length === 0 ? [] : [`run_code still has these names of it in scope, so use them instead of declaring them again: ${variables.join(', ')}`]),
     verifyOnly
       ? 'Judge the CURRENT screen state shown below, without acting.'
-      : 'Do only the rest of the step, from the CURRENT screen shown below. Your code is saved after the lines that ran.',
+      : 'Do only the rest of the step, from the CURRENT screen shown below.',
   ].join('\n');
 }
 
@@ -227,14 +217,14 @@ export function createProjectTools(
     if ((context.step.kind === 'assert' || context.verifyOnly === true) && mutates) continue;
     const execute = async (input: unknown, executionOptions: ToolExecutionOptions<unknown>) => {
       const run = async () => executeProjectTool(defined, input, executionOptions, context);
-      const result = await context.budgets.runTool({ name, mutates }, run);
+      const result = await runProjectTool(context.budgets, { name, mutates, input }, run);
       const json = tool.toModelOutput !== undefined || typeof result === 'string' ? undefined : JSON.stringify(result);
       const serialized = json === undefined ? result : (JSON.parse(json) as unknown);
       const redacted = redactToolResult(context, serialized, { numbers: tool.toModelOutput === undefined });
       if (typeof redacted !== 'string' && tool.toModelOutput !== undefined) return redacted;
       return boundToolResult(redacted);
     };
-    wrapped[name] = { ...tool, execute } as ToolSet[string];
+    wrapped[name] = Object.assign({ ...tool, execute } as ToolSet[string], { [RECORDED_BY_HARNESS]: execute });
   }
   return wrapped;
 }
@@ -253,7 +243,8 @@ function guardedTools(helpers: ToolLoopHelpers, tools: ToolSet): ToolSet {
       if (!ran && tool.toModelOutput !== undefined) throw new Error(String(result));
       return result;
     };
-    guarded[name] = { ...tool, execute } as ToolSet[string];
+    const records = (tool as { readonly [RECORDED_BY_HARNESS]?: unknown })[RECORDED_BY_HARNESS] === tool.execute;
+    guarded[name] = { ...tool, execute, ...(records ? { [RECORDED_BY_HARNESS]: execute } : {}) } as ToolSet[string];
   }
   return guarded;
 }

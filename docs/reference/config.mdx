@@ -2135,7 +2135,7 @@ export default defineConfig({
 
 Replay cache mode or options. In `read-write` mode the replay cache records an
 `agent.act()` that [proved its outcome](/cache#when-a-recording-is-written),
-and passing `agent.extract()` calls, once the test passes.
+once the test passes.
 
 ```ts
 cache: { mode: 'read-write', dir: '.e2e/cache', strict: true },
@@ -2244,9 +2244,9 @@ cache: { dir: '.cache/e2e' }, // default: '.e2e/cache'
 
 #### `strict`
 
-`agent.act` and `agent.extract` replay their recording or fail, and never
-call a model. A recording that no longer replays fails with
-`REPLAY_STALE`, and a step with no recording fails with `REPLAY_MISSING`.
+`agent.act` replays its recording or fails, and never calls a model. A
+recording that no longer replays fails with `REPLAY_STALE`, and a step with no
+recording fails with `REPLAY_MISSING`.
 
 ```ts
 cache: { strict: true }, // default: false
@@ -2256,13 +2256,13 @@ cache: { strict: true }, // default: false
 - The run then never writes the cache.
 - With `mode: 'off'` it is `INVALID_CONFIG`. `--no-cache` still overrides a
   config that sets it.
-- Calls that are never recorded fail with `REPLAY_MISSING` before any model
-  runs: `agent.assert`, `agent.waitFor`, and `agent.extract` with `vision`.
+- `agent.assert`, `agent.waitFor`, and `agent.extract` are never recorded, and
+  always call their model.
 - It applies where the cache does: `e2e explore` and `e2e mcp` sessions
   (except [`open_session {test}`](/reference/mcp#running-a-test)) don't use
   the cache, so `agent.act` still calls the model there.
-- An [executor](/executors#replay-cache) with `cache: 'off'`, such as a coding
-  agent, fails its `act` steps with `REPLAY_MISSING`.
+- An [executor](/executors#replay-cache) with `cache: 'off'` fails its `act`
+  steps with `REPLAY_MISSING`.
 
 See [Fail on a stale recording](/cache#fail-on-a-stale-recording).
 
@@ -2467,9 +2467,8 @@ This section covers the replay cache's stop reasons, report fields, limits, and
 
 ### Why a step was not replayed
 
-Each recorded step includes cache details in the
-[trace page](/debugging#traces). `agent.act` also returns them as
-`result.cache`.
+Each `act` step includes cache details in the
+[trace page](/debugging#traces) and on `result.cache`.
 
 | Run summary | `step.cache.mode` | Meaning |
 | --- | --- | --- |
@@ -2484,7 +2483,7 @@ Each recorded step includes cache details in the
 | `invalid-entry` | The file can't be read, doesn't parse, or belongs to another step. | Check the step detail. Fix the file or delete it. |
 | `action-failed` | The code failed, for example because a control is gone, a locator matches several, or its check didn't pass. | If the UI changed, the next passing run updates the recording. |
 | `action-uncertain` | An action failed and may have taken effect. | Check the app. |
-| `end-mismatch` | The code ran to its end, but no `expect` passed after its last action. For an extraction, your schema rejected what it read. | Check for a real regression, or a check that's too strict. |
+| `end-mismatch` | The code ran to its end, but no `expect` passed after its last action. | Check for a real regression, or a check that's too strict. |
 
 In the JSON report, `step.cache.write` records what happened to the file:
 
@@ -2502,7 +2501,7 @@ In the JSON report, `step.cache.write` records what happened to the file:
 
 If the recorded code fails before it sent anything, the agent takes the whole
 step. If every action so far went through and more were recorded, the agent does
-the rest of the step and can use the variables of the code that ran.
+the rest of the step.
 
 Otherwise the agent can look at the screen and explain what it sees, but e2e
 refuses every further action and the step fails. `read-write` mode evicts the
@@ -2510,21 +2509,15 @@ recording, so the next run records the step again. That happens when:
 
 - an action may or may not have gone through, or a tool with `mutates: true`
   threw,
-- the statement that failed had already sent an action, for example partway
-  through a loop,
-- as many actions ran as were recorded, or no action is left to run, so what
-  failed is the check of the outcome,
-- the code used [`services`](/services), since e2e can't tell what they
-  changed,
+- as many actions ran as were recorded, so what failed is the check of the
+  outcome,
 - an action went through and you [edited the file](#review-and-edit-recordings)
-  by hand.
+  by hand,
+- code you added failed partway through a statement that had already acted, such
+  as a loop, or used [`services`](/services).
 
-The step passes on the agent's word only when the code ran to its end but
-checked nothing after its last action.
-
-While the agent works without a recording, one `run_code` call counts as a
-statement: once it fails after an action went through, or an action may have
-gone through without confirming, that step can't act again.
+The same rule holds while the agent works without a recording: once an action
+may have gone through without confirming, that step can't act again.
 
 Scrolling to find something doesn't count as an action, but a swipe does: it
 can delete a row or refresh a list.
@@ -2533,24 +2526,25 @@ can delete a row or refresh a list.
 
 A step that passes isn't saved when:
 
-- no `expect` passed after its last action,
-- the agent took no action, or acted without running code,
-- the agent called a tool with `needsApproval` or `toModelOutput` itself,
-- the code holds a secret value or spells out a `unique()` value,
-- its turns can't be joined into one script that does the same, for example
-  because a later turn uses a variable declared after an early `return`,
+- the agent named no check of the outcome, or a check failed on the final
+  screen,
+- it typed or passed on a value that was made during the run, such as an order
+  number on the screen, a code a tool returned, or text from a screenshot. Read
+  that value in the test and pass it with [`unique()`](/reference/agent#unique),
+- no locator finds a control again, for example because only a generated name
+  or a secret tells it apart,
+- it hovered or dragged at bare points, or uploaded a `sample:` file,
+- it called a [project tool](/tools#cached-runs) that can't run again,
+- it took no action,
 - you [edited the file](#review-and-edit-recordings) by hand.
 
-Some recorded values and tools limit a replay:
+The step's cache detail names the reason. Things that limit a replay:
 
-- The agent is told to read generated values, such as an order number, in the
-  code that uses them. If it types one out anyway, e2e refuses the code
-  once and explains why. If the agent insists, the value is recorded as
-  written and the replay fails when it changes.
 - A tap at a point, for something the screen tree doesn't list, is recorded as
   a share of the viewport. It can miss at another viewport size.
-- A step can't replay when a project tool it needs has `needsApproval` or
-  `toModelOutput`. The agent calls those itself, outside the code.
+- Replayed actions wait up to 15 seconds for their control. A replay doesn't
+  repeat other waits the agent did between two actions, so split a step that
+  waits for slow work, or wait in the test.
 - Compute dates like "tomorrow" in the test and pass them in `params`, so a
   new date records again instead of replaying the old one.
 - Under `--strict-cache`, only the built-in file store can tell a changed cache
@@ -2584,16 +2578,14 @@ await expect(screen.getByRole('status')).toHaveText('1 item');
 ```
 ````
 
-The block holds the code the agent ran, one statement per line, ending with
-the check that proved the step worked. When the agent took several turns, their
-code follows in order, and a later turn can use the variables of an earlier
-one. A turn goes into a `{ … }` block when another turn uses the same variable
-name, or into `await (async () => { … })();` when it returned early. The code is
-plain JavaScript with the fixtures of a test in scope:
+e2e writes the block from the actions that ran, one statement per action, and
+ends it with the checks that proved the step worked. The code is plain
+JavaScript with the fixtures of a test in scope, and a file you edit can use all
+of them:
 
 | Name | What it is |
 | --- | --- |
-| `screen`, `app`, `context` | The [`screen`](/reference/screen), [`app`](/reference/app), and [`context`](/reference/context) fixtures, without the members that [run code in the page or read network requests](/reference/security#agent-code). |
+| `screen`, `app`, `context` | The [`screen`](/reference/screen), [`app`](/reference/app), and [`context`](/reference/context) fixtures, without the members that [run code in the page or read network requests](/reference/security#cache-trust). On the web `screen` also has `resize({ width, height })`, `switchTab(number)`, and `closeTab(number)`. |
 | `services` | Your [services](/services). |
 | `expect` | The same [`expect`](/reference/expect) as in a test. |
 | `params` | This run's params, `unique()` values included. |
