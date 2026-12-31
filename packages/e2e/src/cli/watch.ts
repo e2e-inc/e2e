@@ -64,21 +64,22 @@ export interface WatchScope {
   readonly tests: readonly (readonly string[])[];
   readonly written: readonly string[];
   readonly writtenFiles: readonly string[];
+  readonly reportFiles: ReadonlySet<string>;
 }
 
-function scopeOf(config: RunOutcome['config'], cwd: string, base: RunOptions): WatchScope {
+function scopeOf(config: RunOutcome['config'], cwd: string, base: RunOptions, reportFiles: ReadonlySet<string>): WatchScope {
   const { configPath, timings } = base;
   const timingsFile = (projectRoot: string): string[] => (timings === undefined ? [] : [path.resolve(projectRoot, timings)]);
   if (config !== undefined) {
     const { projectRoot, configPath: loadedPath, targets, output, cache } = config;
     const tests = targetGlobLists(targets).map((list) => list.tests);
-    return { projectRoot, configPath: loadedPath, tests, written: [path.resolve(projectRoot, output), cache.dir], writtenFiles: timingsFile(projectRoot) };
+    return { projectRoot, configPath: loadedPath, tests, written: [path.resolve(projectRoot, output), cache.dir], writtenFiles: timingsFile(projectRoot), reportFiles };
   }
   try {
     const discovered = discoverConfig(cwd, configPath);
-    return { projectRoot: discovered.projectRoot, configPath: discovered.configPath, tests: [], written: [], writtenFiles: timingsFile(discovered.projectRoot) };
+    return { projectRoot: discovered.projectRoot, configPath: discovered.configPath, tests: [], written: [], writtenFiles: timingsFile(discovered.projectRoot), reportFiles };
   } catch {
-    return { projectRoot: cwd, configPath: undefined, tests: [], written: [], writtenFiles: [] };
+    return { projectRoot: cwd, configPath: undefined, tests: [], written: [], writtenFiles: [], reportFiles };
   }
 }
 
@@ -105,7 +106,7 @@ export function classifyChange(
 ): WatchChange | undefined {
   if (scope.configPath !== undefined && path.resolve(absolutePath) === scope.configPath) return { kind: 'config' };
   if (scope.written.some((dir) => isInside(dir, absolutePath))) return undefined;
-  if (scope.writtenFiles.includes(path.resolve(absolutePath))) return undefined;
+  if (scope.writtenFiles.includes(path.resolve(absolutePath)) || scope.reportFiles.has(path.resolve(absolutePath))) return undefined;
   const relative = path.relative(scope.projectRoot, absolutePath);
   if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) return undefined;
   const segments = relative.split(path.sep);
@@ -379,6 +380,7 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
   let pending: WatchTrigger | undefined;
   let count = 0;
   let scope: WatchScope | undefined;
+  const reportFiles = new Set<string>();
   let watcher: ChangeWatcher | undefined;
   let running: RunCancel | undefined;
   let wake: ((value: Wake) => void) | undefined;
@@ -454,7 +456,7 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
   };
 
   try {
-    rescope(scopeOf(undefined, options.cwd, options.base));
+    rescope(scopeOf(undefined, options.cwd, options.base, reportFiles));
     for (;;) {
       const interrupt = new AbortController();
       const force = new AbortController();
@@ -474,7 +476,7 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
       if (trigger.kind !== 'start') {
         options.write(`${options.clear ? CLEAR_SCREEN : '\n'}${bannerText(pc, trigger, filters, count)}`);
       }
-      const outcome = await options.run(planRun(options.base, filters, trigger), cancel, keyboard);
+      const outcome = await options.run({ ...planRun(options.base, filters, trigger), onReportFile: (file) => reportFiles.add(file) }, cancel, keyboard);
       running = undefined;
       if (signals.interruptSignal.aborted) {
         exitCode = outcome.exitCode;
@@ -487,7 +489,7 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
         return 2;
       }
 
-      const changed = rescope(scopeOf(outcome.config, options.cwd, options.base));
+      const changed = rescope(scopeOf(outcome.config, options.cwd, options.base, reportFiles));
       if ((changed || count === 1) && watched.length === 0) {
         if (keyboard === undefined) {
           options.write(`${pc.yellow('nothing to watch')}: no test directory or config file to watch, and no terminal for the keys\n`);

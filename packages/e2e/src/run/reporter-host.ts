@@ -17,6 +17,7 @@ interface HostOptions {
   readonly quiet: boolean;
   readonly redact: (text: string) => string;
   readonly onEvent: RunEventSink | undefined;
+  readonly onReportFile?: ((file: string) => void) | undefined;
   readonly timeoutMs: number;
   readonly force: AbortSignal;
 }
@@ -96,7 +97,7 @@ function plainView(showsRun: () => boolean, { processOutput, quiet, redact }: Ho
 
 const FORCED_GRACE_MS = 5_000;
 
-export async function finishReporters(reporters: readonly Reporter[], finished: FinishedRun, { timeoutMs, force, processOutput }: Pick<HostOptions, 'timeoutMs' | 'force' | 'processOutput'>): Promise<void> {
+export async function finishReporters(reporters: readonly Reporter[], finished: FinishedRun, { timeoutMs, force, processOutput, onReportFile }: Pick<HostOptions, 'timeoutMs' | 'force' | 'processOutput' | 'onReportFile'>): Promise<void> {
   const say = (reporter: Reporter, detail: string): void => {
     process.stderr.write(`e2e: reporter "${reporter.name}" ${detail}\n`);
   };
@@ -140,7 +141,7 @@ export async function finishReporters(reporters: readonly Reporter[], finished: 
         say(reporter, 'returned something other than report files; wrote none');
         return [];
       }
-      return writeReportFiles(reporter, files, finished, say);
+      return writeReportFiles(reporter, files, finished, say, onReportFile);
     }),
   );
 
@@ -185,6 +186,7 @@ async function writeReportFiles(
   files: readonly ReportFile[],
   finished: FinishedRun,
   say: (reporter: Reporter, detail: string) => void,
+  onReportFile: ((file: string) => void) | undefined,
 ): Promise<ReporterSummary> {
   const rows: { label: string; text: string }[] = [];
   for (const file of files) {
@@ -193,6 +195,7 @@ async function writeReportFiles(
       say(reporter, `cannot write ${file.path}: it is the run's report`);
       continue;
     }
+    onReportFile?.(target);
     try {
       await writeTextReport(target, file.content);
     } catch (cause) {
