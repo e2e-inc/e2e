@@ -34,7 +34,7 @@ afterAll(async () => {
 it('captures a frame that navigated cross-origin as soon as it scrolls back into view', async () => {
   await using client = await launch(web({ browser: 'chromium', app: { url: `http://127.0.0.1:${port}` } }));
   const { screen } = client;
-  await screen.navigate('/');
+  await screen.navigate('/', { waitUntil: 'load' });
   const centers: string[] = [];
   for (let shot = 0; shot < 3; shot += 1) {
     await screen.evaluate(() => new Promise<null>((resolve) => {

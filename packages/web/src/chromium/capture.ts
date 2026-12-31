@@ -155,7 +155,7 @@ async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'devic
   const { signal } = budget.call;
   const children = childFrames(page);
   const childMs = Math.min(FRAME_TIMEOUT_MS, budget.deadline.remaining() / 2);
-  if (children.length > 0) {
+  if (page.browser === 'chromium' && children.length > 0) {
     await raceAbort(inFrame(page, page.mainFrame, FRAMES_PAINTED, Math.min(PAINT_TIMEOUT_MS, childMs)).catch(() => undefined), signal, 'screenshot');
     budget.check();
   }
