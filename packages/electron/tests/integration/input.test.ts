@@ -132,6 +132,33 @@ describe('HTML drag through dragTo', () => {
     await expect(screen.getByRole('status')).toHaveText('dropped payload');
   });
 
+  it('drops a pointer drag from a handle smaller than the activation distance', async () => {
+    await using context = await launchApp(oneWindow(`<title>Sort</title><body style="margin:0">
+  <ul style="margin:0;padding:0;list-style:none;user-select:none"><li style="height:48px"><i style="display:inline-block;width:16px;height:16px">=</i>Draft</li><li style="height:48px">Review</li><li style="height:48px">Done</li></ul>
+  <output></output>
+  <script>
+    let start = null;
+    let active = false;
+    let over = null;
+    document.querySelector('ul').addEventListener('pointerdown', (event) => { start = { x: event.clientX, y: event.clientY }; });
+    addEventListener('pointermove', (event) => {
+      if (start === null) return;
+      if (!active) {
+        active = Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8;
+        return;
+      }
+      over = document.elementFromPoint(event.clientX, event.clientY);
+    });
+    addEventListener('pointerup', () => { document.querySelector('output').textContent = active ? over?.textContent : 'not dragged'; start = null; });
+  </script></body>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByText('=').dragTo(screen.getByText('Done'), { timeout: 5_000 });
+
+    await expect(screen.getByRole('status')).toHaveText('Done');
+  });
+
   it('presses nothing on the source when the drop target stays covered', async () => {
     await using context = await launchApp(oneWindow(dropPage(100, "addEventListener('mousedown', () => { output.textContent = 'pressed'; }); document.getElementById('board').insertAdjacentHTML('beforeend', '<div style=\"position:relative;top:-100px;height:100px;background:white\">Cover</div>');")));
     await context.app.open();

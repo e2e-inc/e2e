@@ -942,6 +942,7 @@ async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, targ
       if (first !== undefined) await budget.send(() => mouse.move(first.x, first.y, budget));
       const confirmed = await locator.confirm();
       await budget.send(() => mouse.move(confirmed.x, confirmed.y, budget));
+      await budget.send(() => mouse.move(confirmed.x, confirmed.y, budget));
       reached = true;
       return;
     }
