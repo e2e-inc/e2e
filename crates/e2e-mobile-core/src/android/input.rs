@@ -549,10 +549,14 @@ impl AndroidSession {
         self.agent.request(Operation::Hover, &Arguments::default().float(at.x).float(at.y), call).map(drop)
     }
 
-    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
-        // The device may have turned since the last tree, and the strip then starts at another height.
+    fn refresh_display(&mut self, call: &Call) -> Outcome<()> {
+        // The device may have turned or changed density since the last tree, and the strip then starts at another height.
         let display = self.agent.request(Operation::Display, &Arguments::default(), call)?;
         self.measure(Reader::new(&display).display()?);
+        Ok(())
+    }
+
+    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
         if let Some(top) = self.geometry.gesture_top().filter(|top| self.geometry.units(from).y >= *top) {
             return Err(DriverFailure::new(
                 DriverErrorCode::ElementNotActionable,
@@ -567,14 +571,21 @@ impl AndroidSession {
     }
 
     pub(super) fn swipe_between(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
-        let from = self.current_geometry(call)?.pixels(params.from);
+        self.refresh_display(call)?;
+        let from = self.geometry.pixels(params.from);
         let is_step = params.duration_ms == STEP_MS;
         let duration = if is_step { STEP_PACE_MS } else { params.duration_ms };
         self.move_finger(from, params.to, [0, duration, 0], is_step, 0.0, call)
     }
 
     pub(super) fn drag_between(&mut self, params: &DragParams, call: &Call) -> Outcome<()> {
-        let from = self.aim(params.from, params.target.as_ref(), call)?;
+        let from = match params.target.as_ref() {
+            Some(target) => self.aim(params.from, Some(target), call)?,
+            None => {
+                self.refresh_display(call)?;
+                self.geometry.pixels(params.from)
+            }
+        };
         self.move_finger(from, params.to, [params.hold_ms, params.duration_ms, REST_BEFORE_DROP_MS], false, PAST_DROP, call)
     }
 
