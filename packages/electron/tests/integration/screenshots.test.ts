@@ -201,11 +201,11 @@ describe('whole-page screenshots', () => {
     expect(await context.screen.evaluate(() => scrollY)).toBe(500);
   });
 
-  it('leaves a page with both scrollbars where it was scrolled after a whole-page screenshot', async () => {
-    await using context = await pageApp('<body style="margin:0;width:1600px;height:2000px"></body>', { width: 300, height: 200, scale: 1 });
+  it('leaves a smooth-scrolling page with both scrollbars where it was scrolled after a whole-page screenshot', async () => {
+    await using context = await pageApp('<html style="scroll-behavior:smooth"><body style="margin:0;width:1600px;height:2000px"></body></html>', { width: 300, height: 200, scale: 1 });
     await context.app.open();
     const end = await context.screen.evaluate(() => {
-      scrollTo(document.documentElement.scrollWidth, document.documentElement.scrollHeight);
+      scrollTo({ left: document.documentElement.scrollWidth, top: document.documentElement.scrollHeight, behavior: 'instant' });
       return [scrollX, scrollY];
     });
 

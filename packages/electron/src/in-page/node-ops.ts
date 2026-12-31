@@ -297,7 +297,7 @@ export function scrollPosition(): { readonly x: number; readonly y: number } {
 }
 
 export function scrollBack(x: number, y: number): void {
-  if (scrollX !== x || scrollY !== y) scrollTo(x, y);
+  if (scrollX !== x || scrollY !== y) scrollTo({ left: x, top: y, behavior: 'instant' });
 }
 
 export function pixelRatio(): number {
