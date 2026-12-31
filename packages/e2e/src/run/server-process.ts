@@ -45,7 +45,7 @@ export async function* runServer(
     notice,
     unexpectedExit: fail,
     resolveSecret: (secret) => {
-      if (secrets === undefined) throw new ConfigurationError('SECRET_UNAVAILABLE', 'server() env needs the active config to resolve secrets.get()');
+      if (secrets === undefined) throw new ConfigurationError('SECRET_UNAVAILABLE', 'server() env can use secrets.get() only when the server() result, or a copy that keeps its start, is an entry in services');
       return withTimeout(
         withAbort(() => resolveSecretValue(secret, secrets, processSecrets), signal, cancelledError),
         Math.max(deadline - Date.now(), 0),
