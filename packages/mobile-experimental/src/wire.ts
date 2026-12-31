@@ -153,6 +153,11 @@ hiddenBelow: boolean,
  */
 hittable: boolean,
 /**
+ * A tap would reach the node if the strip in which a touch starts a gesture of Android did not keep it away. Not so of
+ * one that something else covers as well.
+ */
+underGestures?: boolean,
+/**
  * Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
  */
 touchable?: boolean,

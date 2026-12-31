@@ -259,8 +259,9 @@ fn nodes(tree: &Tree, geometry: &Geometry, taps: &[Option<(i32, i32)>]) -> Vec<R
             nodes.push(raw(node, window, app, nodes.len() as u32, geometry));
         }
     }
-    for (node, tap) in nodes.iter_mut().zip(taps) {
+    for ((node, tap), under_gestures) in nodes.iter_mut().zip(taps).zip(under_gestures(tree, taps)) {
         node.hittable = tap.is_some();
+        node.under_gestures = under_gestures;
     }
     nodes
 }
@@ -518,6 +519,21 @@ fn taps(tree: &Tree) -> Vec<Option<(i32, i32)>> {
     for window in back_to_front(tree) {
         let front = Front::of_touches(tree, window);
         answers.extend((0..window.nodes.len()).map(|at| front.tap(at, &screen).filter(|&point| contains(&window.touchable, point))));
+    }
+    answers
+}
+
+/// Whether the strip where Android's gestures start is all that keeps a tap from each node, in the order of `nodes`.
+fn under_gestures(tree: &Tree, taps: &[Option<(i32, i32)>]) -> Vec<bool> {
+    let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
+    let Some(strip) = tree.display.gestures() else { return vec![false; taps.len()] };
+    let mut taps = taps.iter();
+    let mut answers = Vec::with_capacity(taps.len());
+    for window in back_to_front(tree) {
+        let front = Front::of(tree, window, |_| true);
+        answers.extend(window.nodes.iter().enumerate().zip(taps.by_ref()).map(|((at, node), tap)| {
+            tap.is_none() && node.bounds.bottom > strip.top && front.tap(at, &screen).is_some_and(|point| contains(&window.touchable, point))
+        }));
     }
     answers
 }

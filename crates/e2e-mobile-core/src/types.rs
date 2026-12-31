@@ -302,6 +302,11 @@ pub struct RawNode {
     /// or to the middle of the part that shows: of a node that an edge cuts off there, and on Android and an iOS simulator
     /// also of one that has something over its center.
     pub hittable: bool,
+    /// A tap would reach the node if the strip in which a touch starts a gesture of Android did not keep it away. Not so of
+    /// one that something else covers as well.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub under_gestures: bool,
     /// Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub touchable: Option<bool>,

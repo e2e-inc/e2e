@@ -313,7 +313,7 @@ function aimAt(entry: ProjectedNode, { index, viewport, keyboard, read: { gestur
     target: obj({ ...targetIdentity(entry), rect: { ...rect }, parent, bundleId: entry.app, content: hasOwnTestId(entry, index) ? undefined : entry.content, byIdentifier: byIdentifier || undefined }),
     blocked,
     ...(under ? { underAlert: { title: alert.title } } : {}),
-    ...(blocked === 'covered' && startsGesture(point, gestureTop) ? { inGestureStrip: true } : {}),
+    ...(blocked === 'covered' && raw.underGestures === true && startsGesture(point, gestureTop) ? { inGestureStrip: true } : {}),
   };
 }
 
