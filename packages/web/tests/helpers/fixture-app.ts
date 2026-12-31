@@ -490,6 +490,11 @@ export function startFixtureApp(): Promise<FixtureApp> {
       request.on('close', () => clearTimeout(timer));
       return;
     }
+    if (url.pathname === '/shared-worker.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      response.end(`onconnect = (event) => fetch(${JSON.stringify(url.searchParams.get('fetch'))}).then((r) => r.text()).then((text) => event.ports[0].postMessage(text));`);
+      return;
+    }
     if (url.pathname === '/sw.js') {
       response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
       response.end("self.addEventListener('fetch', () => {});");

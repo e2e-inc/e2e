@@ -121,6 +121,21 @@ describe('app.headers and app.basicAuth', () => {
     });
   });
 
+  it('sends the headers on a shared worker request and tracks it', async () => {
+    await withContext({ headers: { 'x-fixture-header': 'from-shared-worker' } }, app, async (context) => {
+      await context.handle.navigate({ url: app.url }, operation());
+      const tracker = await driverOf(context.handle).trackRequests(`${app.url}/headers`);
+      const page = await testPage(context.handle);
+      const body = await page.evaluate(() => new Promise<string>((resolve) => {
+        const shared = new SharedWorker('/shared-worker.js?fetch=/headers');
+        shared.port.addEventListener('message', ({ data }) => resolve(data as string));
+        shared.port.start();
+      }));
+      expect(body).toContain('>from-shared-worker<');
+      await expect.poll(() => tracker.requests().map((entry) => entry.url)).toEqual([`${app.url}/headers`]);
+    });
+  });
+
   it('keeps the headers on a request a test route lets through', async () => {
     await withContext({ headers: { 'x-fixture-header': 'through-the-route' } }, app, async (context) => {
       let routed = 0;

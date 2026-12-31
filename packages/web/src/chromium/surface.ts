@@ -626,7 +626,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     if (targetInfo.type === 'service_worker' || targetInfo.type === 'shared_worker') {
       const { connection } = binding.browser;
       const session = connection.session(sessionId);
-      if (targetInfo.type === 'service_worker') {
+      if (targetInfo.type === 'shared_worker') {
+        this.requestFeed.watch(session, () => false, (requestId) => binding.network.fulfilledBody(requestId));
+      } else {
         installCdpAppLog(session, targetInfo.targetId, (entry) => {
           if (entry.type === 'console') this.emit(entry);
         }, this.pageLogs, { browser: binding.browser.browser, ownNavigation: () => false, testPage: () => undefined });
@@ -635,7 +637,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       if (override !== undefined) void session.send('Emulation.setUserAgentOverride', override).catch(() => undefined);
       const { timezoneId } = this.settings;
       if (timezoneId !== undefined) void session.send('Emulation.setTimezoneOverride', { timezoneId }).catch(() => undefined);
-      void binding.network.attachServiceWorker(session).catch(() => releaseTarget(connection, sessionId));
+      void binding.network.attachWorkerTarget(session, targetInfo.type).catch(() => releaseTarget(connection, sessionId));
       return;
     }
     const { targetId } = targetInfo;
