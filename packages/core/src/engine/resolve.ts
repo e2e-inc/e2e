@@ -217,12 +217,10 @@ function resolve(
       const emptyRange: Range = { start: within.start, end: within.start };
       const resolveInner = (inner: LocatorExpression): SemanticNode[] => {
         if (scopeMatches === undefined) return resolve(inner, within, tree, options, owner);
-        const perScope = scopeMatches
-          .map((match) => ({ match, range: descendantRange(match, tree) }))
-          .filter(({ range }) => range.start < range.end);
-        if (perScope.length === 0) return resolve(inner, emptyRange, tree, options);
-        if (perScope.length === 1) return resolve(inner, perScope[0]!.range, tree, options, perScope[0]!.match);
-        const matches = perScope.flatMap(({ match, range }) => resolve(inner, range, tree, options, match));
+        if (scopeMatches.length === 0) return resolve(inner, emptyRange, tree, options);
+        const [only] = scopeMatches;
+        if (scopeMatches.length === 1 && only !== undefined) return resolve(inner, descendantRange(only, tree), tree, options, only);
+        const matches = scopeMatches.flatMap((match) => resolve(inner, descendantRange(match, tree), tree, options, match));
         return orderedUnique(matches, tree);
       };
       return [

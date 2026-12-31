@@ -343,6 +343,17 @@ describe('resolveExpression', () => {
     expect(scopesSeen.slice(2)).toEqual([['a'], ['a1'], ['b'], []]);
     resolveExpression(native('*'), items, { custom: all });
     expect(scopesSeen.at(-1)).toBeUndefined();
+    const wrapper = (
+      part: CustomLocatorExpression,
+      candidates: readonly SemanticNode[],
+      resolveInner: (inner: LocatorExpression) => readonly SemanticNode[],
+      scopes: readonly SemanticNode[] | undefined,
+    ): readonly SemanticNode[] => {
+      if (part.source !== undefined) return resolveInner(part.source);
+      return part.value === 'self' ? (scopes ?? []) : candidates;
+    };
+    const wrapped: LocatorExpression = { ...native('wrap'), source: native('self'), scope: query('role', 'listitem') };
+    expect(resolveExpression(wrapped, items, { custom: wrapper }).map((match) => match.ref.id)).toEqual(['a', 'b']);
   });
 
   it('orders an or() inside has by the tree, so the filtered node itself comes first', () => {
