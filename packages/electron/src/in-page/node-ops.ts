@@ -292,6 +292,14 @@ export function scrollTarget(
   return { extent, start: best, hasContainer, inFrame, blocked };
 }
 
+export function scrollPosition(): { readonly x: number; readonly y: number } {
+  return { x: scrollX, y: scrollY };
+}
+
+export function scrollBack(x: number, y: number): void {
+  if (scrollX !== x || scrollY !== y) scrollTo(x, y);
+}
+
 export function pixelRatio(): number {
   return devicePixelRatio;
 }

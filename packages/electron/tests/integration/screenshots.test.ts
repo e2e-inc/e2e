@@ -201,6 +201,19 @@ describe('whole-page screenshots', () => {
     expect(await context.screen.evaluate(() => scrollY)).toBe(500);
   });
 
+  it('leaves a page with both scrollbars where it was scrolled after a whole-page screenshot', async () => {
+    await using context = await pageApp('<body style="margin:0;width:1600px;height:2000px"></body>', { width: 300, height: 200, scale: 1 });
+    await context.app.open();
+    const end = await context.screen.evaluate(() => {
+      scrollTo(document.documentElement.scrollWidth, document.documentElement.scrollHeight);
+      return [scrollX, scrollY];
+    });
+
+    await context.screen.screenshot({ fullPage: true });
+
+    expect(await context.screen.evaluate(() => [scrollX, scrollY])).toEqual(end);
+  });
+
   it('captures the whole page and a clip of it at the window\'s zoom', async () => {
     await using context = await pageApp(`<body style="margin:0;background:white"><div style="height:900px"></div>${PASSWORD}<div style="height:640px"></div></body>`, { width: 300, height: 200, scale: 1 });
     await context.app.open();

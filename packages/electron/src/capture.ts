@@ -3,7 +3,7 @@ import { ConfigurationError, TestError, type Deadline, type EngineScreenshotOpti
 import { emulateTouch, touchEmulationError } from './devtools.ts';
 import { closedWindow } from './errors.ts';
 import { placeMasks, removeMasks } from '@e2e-dev/dom';
-import { pixelRatio, viewportSize } from './in-page/node-ops.ts';
+import { pixelRatio, scrollBack, scrollPosition, viewportSize } from './in-page/node-ops.ts';
 import { inDocument, type WindowRead } from './locate.ts';
 import type { PageTarget } from './page.ts';
 import type { AppWindow } from './windows.ts';
@@ -31,11 +31,13 @@ async function captureStill(window: AppWindow, scale: 'css' | 'device', region: 
   if (region === undefined && scale === 'device' && page.navigating) return captureViewport(window, scale);
   if (region === undefined) return await masked(page, () => captureViewport(window, scale));
   const shown = await page.session.send('Page.getLayoutMetrics');
+  const scrolled = await page.evaluate(scrollPosition);
   try {
     await hideScrollbars(page, true);
     return await masked(page, () => capturePage(window, scale, region, shown));
   } finally {
     await hideScrollbars(page, false).catch(() => undefined);
+    await page.evaluate(scrollBack, scrolled.x, scrolled.y).catch(() => undefined);
   }
 }
 
