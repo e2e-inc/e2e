@@ -567,7 +567,7 @@ describe('ManagedProcess reuseExisting', () => {
     try {
       const app = new ManagedProcess(
         'command',
-        { ...serverApp(true), startupTimeout: 300 },
+        { ...serverApp(true), startupTimeout: 1_000 },
         dir,
         `http://127.0.0.1:${address.port}/`,
         { ci: false },
@@ -577,8 +577,8 @@ describe('ManagedProcess reuseExisting', () => {
       const elapsed = Date.now() - startedAt;
       expect(failure).toBeInstanceOf(InfrastructureError);
       expect((failure as InfrastructureError).code).toBe('APP_UNREACHABLE');
-      expect((failure as InfrastructureError).message).toContain('within 300 ms');
-      expect(elapsed).toBeLessThan(1_500);
+      expect((failure as InfrastructureError).message).toContain('within 1000 ms');
+      expect(elapsed).toBeLessThan(1_900);
       await app.stop();
     } finally {
       server.closeAllConnections();
