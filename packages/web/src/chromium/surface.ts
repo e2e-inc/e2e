@@ -1829,9 +1829,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         await performOnNode(tab.page, tab.refs, ref, action, current, {
           remote: this.worker.remote,
           touchscreen: this.worker.settings.touchscreen,
+          focusLanded: () => {
+            tab.tab.focused = true;
+          },
           ...(uploads === undefined ? {} : { stageUpload: (paths) => uploads.stage(paths) }),
         });
-        if (action.kind === 'focus') tab.tab.focused = true;
       } catch (cause) {
         if (action.kind === 'check' || action.kind === 'uncheck') throw cause;
         if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;

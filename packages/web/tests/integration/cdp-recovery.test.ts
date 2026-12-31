@@ -653,7 +653,9 @@ describe('CDP session recovery', () => {
       field.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') document.body.dataset['enters'] = String(Number(document.body.dataset['enters'] ?? 0) + 1);
       });
-      document.body.append(field);
+      const note = document.createElement('h2');
+      note.textContent = 'Note';
+      document.body.append(note, field);
       field.focus();
       field.setSelectionRange(field.value.length, field.value.length);
     });
@@ -670,6 +672,9 @@ describe('CDP session recovery', () => {
     expect(await value()).toBe('original direct');
     expect(await fixture.shown.evaluate(() => document.body.dataset['enters'] ?? '0')).toBe('1');
     await expect(handle.keyboard.press({ key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
+    const [note] = await handle.locate({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Note', exact: true } } }, operation());
+    await handle.perform(note!.ref, { kind: 'focus' }, operation());
+    await expect(handle.keyboard.type({ text: '?', replace: false }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
     const [target] = await handle.locate({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Target', exact: true } } }, operation());
     await handle.perform(target!.ref, { kind: 'focus' }, operation());
     await handle.keyboard.type({ text: '!', replace: false }, operation());
