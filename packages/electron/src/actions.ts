@@ -412,29 +412,28 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
             if (renamed === want) return true;
             throw notActionable(`clicking the element did not ${kind} it: the control its label names now is ${want ? 'unchecked' : 'checked'}`);
           }
-          if (!read && left === null) {
-            if (watch?.reported() === want || window.page.generation !== generation) return true;
-            let replacement: Replacement | undefined;
-            try {
-              replacement = await replacementOf(step, current, earlier);
-            } catch (later) {
-              const closedLater = await closedAfter(later);
-              if (closedLater !== undefined) return closedLater;
-              if (tornDown(later)) return true;
-              throw later;
-            }
-            if (replacement === undefined) return true;
-            current = replacement.control;
-            return replacement.checked === want;
-          }
           if (!read) {
-            if (left === want) return true;
+            if (left === null && (watch?.reported() === want || window.page.generation !== generation)) return true;
+            let replacement: Replacement | undefined;
+            if (left === null || earlier === undefined) {
+              try {
+                replacement = await replacementOf(step, current, earlier);
+              } catch (later) {
+                const closedLater = await closedAfter(later);
+                if (closedLater !== undefined) return closedLater;
+                if (!tornDown(later)) throw later;
+              }
+            }
+            if (replacement !== undefined) {
+              current = replacement.control;
+              return replacement.checked === want;
+            }
+            if (left === null || left === want) return true;
             throw notActionable(`clicking the element did not ${kind} it: ${control.backendNodeId === step.backendNodeId ? 'it' : 'the control its label names'} left the page ${want ? 'unchecked' : 'checked'}`);
           }
-          if (current !== control) throw notActionable(`clicking the element did not ${kind} it before the control was replaced`);
           throw cause;
         }
-        read = true;
+        read = current === control;
         return state === want;
       },
       onTimeout: () => notActionable(`clicking the element did not ${kind} it`),
