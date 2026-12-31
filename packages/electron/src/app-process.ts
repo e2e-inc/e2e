@@ -539,19 +539,33 @@ export class AppProcess {
   async closeWindow(page: PageTarget): Promise<void> {
     const app = this.app;
     if (app === undefined) throw this.notRunning();
-    const gone = page.isClosed() ? Promise.resolve() : page.next('close');
     const main = await answerWithin(app.main, ANSWER_MS);
     const guest = page.isGuest();
     const closed = await main
-      ?.evaluate(async ({ webContents }, { targetId, webview }) => {
+      ?.evaluate(async ({ BrowserWindow, webContents }, { targetId, webview }): Promise<boolean | 'kept'> => {
         const contents = webContents.fromDevToolsTargetId(targetId);
         if (contents === undefined || contents.isDestroyed()) return webview;
+        const window = BrowserWindow.fromWebContents(contents);
+        if (window !== null && window.webContents === contents && window.isClosable()) {
+          return await new Promise<true | 'kept'>((resolve) => {
+            window.once('close', (event) => {
+              if (!event.defaultPrevented) {
+                contents.removeAllListeners('will-prevent-unload');
+                contents.on('will-prevent-unload', (unload) => unload.preventDefault());
+              }
+              setImmediate(() => resolve(event.defaultPrevented && !contents.isDestroyed() ? 'kept' : true));
+            });
+            window.close();
+          });
+        }
         const destroyed = new Promise<void>((resolve) => contents.once('destroyed', () => resolve()));
         contents.close({ waitForBeforeUnload: false });
         if (webview) await destroyed;
         return true;
       }, { targetId: page.targetId, webview: guest })
       .catch(() => false);
+    if (closed === 'kept') return;
+    const gone = page.isClosed() ? Promise.resolve() : page.next('close');
     if (closed !== true) await app.process.browser.root.send('Target.closeTarget', { targetId: page.targetId });
     else if (guest) page.emit('close');
     await gone;

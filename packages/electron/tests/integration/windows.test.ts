@@ -23,10 +23,31 @@ describe('windows', () => {
     expect(closing).toBe('held');
     expect(await guarded.isClosed()).toBe(false);
 
+    await context.app.evaluate(({ BrowserWindow }, url) => {
+      const window = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL() === url);
+      window?.webContents.on('will-prevent-unload', () => Reflect.set(globalThis, 'prompted', true));
+    }, dataUrl(GUARDED));
     await guarded.close();
 
     expect(await guarded.isClosed()).toBe(true);
+    expect(await context.app.evaluate(() => Reflect.get(globalThis, 'prompted') ?? false)).toBe(false);
     expect(await context.screens()).toHaveLength(1);
+  });
+
+  it('runs the app close handler, which can keep the window open', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => {
+      ${LOADED};
+      const tray = new BrowserWindow({ show: false });
+      tray.loadURL(${JSON.stringify(dataUrl('<title>Tray</title>'))});
+      tray.on('close', (event) => { event.preventDefault(); tray.hide(); globalThis.hidden = true; });
+    });`);
+    await context.app.open();
+    const tray = await context.waitForScreen({ title: 'Tray' });
+
+    await tray.close();
+
+    expect(await context.app.evaluate(() => (globalThis as { hidden?: boolean }).hidden)).toBe(true);
+    expect(await tray.isClosed()).toBe(false);
   });
 
   it('keeps the page and its state when a beforeunload handler blocks a reload', async () => {

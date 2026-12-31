@@ -911,8 +911,11 @@ await settings.reload();
   not load, for example when the server drops the connection. A `beforeunload`
   guard that cancels the unload is not bypassed, and `reload()` times out
   with `ACTION_FAILED`.
-- `close()` closes the window past any `beforeunload` guard, the app's last
-  window too. Closing a window that already closed does nothing.
+- `close()` closes the window as its close button does, past any
+  `beforeunload` guard, the app's last window too. The window's `close`
+  event runs first: if the app's handler calls `event.preventDefault()`,
+  for example to hide the window, `close()` returns and the window stays
+  open. Closing a window that already closed does nothing.
 - When the active window closes, the window that opened it is active again,
   else the one active before it that is still open, else the newest.
 - `click()`, `dblclick()`, `tapAt()`, locator `press()`, and
