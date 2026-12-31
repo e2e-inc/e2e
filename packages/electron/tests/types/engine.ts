@@ -59,6 +59,7 @@ test('the app is on app, its windows on screens, dialogs and downloads on contex
   context.platform satisfies 'electron';
   context.metadata.version satisfies string | undefined;
   await expect(screen.locator('body')).toHaveClass('home');
+  await expect(screen.locator('.price', { within: screen.getByRole('row') })).toHaveCount(1);
   // @ts-expect-error toHaveClass moved to expect(locator)
   await expect(screen).toHaveClass(screen.locator('body'), 'home');
   // @ts-expect-error window assertions belong to a screen

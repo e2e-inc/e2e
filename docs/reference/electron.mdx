@@ -681,22 +681,28 @@ Each screen of an Electron target, `screen` and every window from
 #### `locator`
 
 ```ts
-locator(selector: string): Locator;
+locator(selector: string, options?: { within?: Locator }): Locator;
 ```
 
 ```ts
 await screen.locator('.toolbar [data-action="export"]').tap();
+await expect(screen.locator('td.price', { within: screen.getByRole('row', { name: /Ada/ }) })).toHaveText('$12');
 ```
 
 - The selector matches in the window: in its document and in each shadow
   root, one root at a time: an open one, or a closed one a script attached.
   It never enters a frame.
 - Use it for an element no role, label, text, or test id names.
+- With `within`, and inside `filter({ has, hasNot })`, the selector runs from
+  each element it is scoped to, as on `web()`: `:scope` is that element, and
+  the rest of the selector matches inside it, so `#cart .tag` under a list
+  item does not reach a `#cart` around the item.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | `selector` is not a string, or is blank. |
 | `INVALID_LOCATOR` | The selector is not valid CSS. Thrown when the locator is used. |
+| `INVALID_LOCATOR` | `within` is not an e2e locator of this screen, or the options have another key. |
 
 #### `keyboard`
 

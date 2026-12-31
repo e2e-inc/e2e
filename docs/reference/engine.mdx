@@ -1823,6 +1823,7 @@ export interface ResolveExpressionOptions {
     expression: CustomLocatorExpression,
     candidates: readonly SemanticNode[],
     resolve: (expression: LocatorExpression) => readonly SemanticNode[],
+    scopes: readonly SemanticNode[] | undefined,
   ) => readonly SemanticNode[];
   readonly textQuery?: 'nameOrText' | 'text';
   readonly offTree?: (node: SemanticNode) => boolean;
@@ -1876,7 +1877,10 @@ async locate(expression) {
   matches, in one call, or the whole range without one. `resolve` resolves
   another expression, such as the node's `source`, within each scope match
   on its own, merged in document order (or over the whole range without a
-  scope). Without the option, a custom node is `UNSUPPORTED_CAPABILITY`.
+  scope). `scopes` are the nodes the custom node runs from, for a selector
+  that reads `:scope`: what its `scope` matches, or, inside a filter's `has`
+  or `hasNot`, the node that filter tests. It is `undefined` at the top
+  level. Without the option, a custom node is `UNSUPPORTED_CAPABILITY`.
 - A `union` expression matches either branch in document order, without duplicate nodes.
 
 #### Custom locator nodes

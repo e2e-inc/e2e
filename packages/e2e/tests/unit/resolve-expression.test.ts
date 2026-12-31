@@ -325,16 +325,33 @@ describe('resolveExpression', () => {
     expect(ids({ kind: 'union', left: query('role', 'button'), right: query('role', 'cell') }, table)).toEqual(['c1', 'c2', 'b2', 'c3']);
   });
 
-  it('hands a custom node inside has only the descendants of each candidate', () => {
+  it('hands a custom node inside has only the descendants of each candidate, and the candidate as its scope', () => {
     const seen: string[][] = [];
-    const all = (_expression: CustomLocatorExpression, candidates: readonly SemanticNode[]): readonly SemanticNode[] => {
+    const scopesSeen: (string[] | undefined)[] = [];
+    const all = (_expression: CustomLocatorExpression, candidates: readonly SemanticNode[], _resolve: unknown, scopes: readonly SemanticNode[] | undefined): readonly SemanticNode[] => {
       seen.push(candidates.map((candidate) => candidate.ref.id));
+      scopesSeen.push(scopes?.map((scope) => scope.ref.id));
       return candidates;
     };
     const items = [node('a', { role: 'listitem', children: [node('a1', {})] }), node('b', { role: 'listitem' })];
     const expression: LocatorExpression = { kind: 'filter', source: query('role', 'listitem'), has: native('*') };
     expect(resolveExpression(expression, items, { custom: all }).map((match) => match.ref.id)).toEqual(['a']);
     expect(seen).toEqual([['a1'], []]);
+    expect(scopesSeen).toEqual([['a'], ['b']]);
+    const withinFirst: LocatorExpression = { kind: 'filter', source: query('role', 'listitem'), has: { ...native('*'), scope: { kind: 'index', source: native('*'), index: 'first' } } };
+    resolveExpression(withinFirst, items, { custom: all });
+    expect(scopesSeen.slice(2)).toEqual([['a'], ['a1'], ['b'], []]);
+    resolveExpression(native('*'), items, { custom: all });
+    expect(scopesSeen.at(-1)).toBeUndefined();
+  });
+
+  it('orders an or() inside has by the tree, so the filtered node itself comes first', () => {
+    const pick = (expression: CustomLocatorExpression, candidates: readonly SemanticNode[], _resolve: unknown, scopes: readonly SemanticNode[] | undefined): readonly SemanticNode[] =>
+      expression.value === 'self' ? (scopes ?? []) : candidates;
+    const items = [node('a', { role: 'listitem', children: [node('a1', {}), node('a2', { role: 'button' })] })];
+    const first: LocatorExpression = { kind: 'index', source: { kind: 'union', left: native('*'), right: native('self') }, index: 'first' };
+    const expression: LocatorExpression = { kind: 'filter', source: query('role', 'listitem'), has: { kind: 'query', query: { kind: 'role', value: exact('button') }, scope: first } };
+    expect(resolveExpression(expression, items, { custom: pick }).map((match) => match.ref.id)).toEqual(['a']);
   });
 
   it('hands a scoped custom node the descendants of every scope match in one call, and refuses before resolving the scope without a hook', () => {

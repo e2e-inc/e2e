@@ -19,7 +19,7 @@ export function createScreenMembers(surface: ElectronSurface, screen: ScreenScop
       { name: 'screen.waitForURL', verifies: true, label: (url: string | RegExp) => String(url), timeout: (_url, options?: { readonly timeout?: number }) => timeoutOption(options) ?? 'test' },
       (call, url: string | RegExp, options?: { readonly timeout?: number }) => waitForURL(surface, url, options, call),
     ),
-    locator: (selector) => selectorLocator(screen, selector),
+    locator: (selector, options) => selectorLocator(screen, selector, options),
     evaluate: <R, A>(fn: (arg: A) => R | Promise<R>, arg?: A): Promise<R> => evaluate(fn as (arg: unknown) => unknown, arg) as Promise<R>,
     reload: step<[options?: ActionOptions], void>({ name: 'screen.reload', timeout: (options) => timeoutOption(options) ?? 'navigation' }, async (call, options) => {
       rejectUnknownOptions('screen.reload', options, ['timeout']);

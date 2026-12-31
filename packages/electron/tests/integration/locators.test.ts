@@ -204,6 +204,43 @@ describe('locators', () => {
     await expect(screen.getByText('Delete', { visible: true })).toHaveCount(0);
   });
 
+  it('runs a CSS selector in has, hasNot, and within from each element it is scoped to, as the web engine does', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <ul id="cart"><li>Alpha <span class="tag">new</span></li><li>Beta <div><span class="tag">old</span></div></li><li class="done">Gamma</li></ul>
+      <section id="draft"><span class="price">$1</span></section><section id="paid"><span class="price">$2</span></section>
+      <div class="pair"><p class="wrapper"><button>One</button></p></div><div class="pair"><p class="wrapper"><button>Two</button></p></div><div class="pair"><button>Three</button></div>
+      <article><article><b class="direct">Inner</b></article><b class="direct">Outer</b></article>
+      <div class="row">R1</div><div class="details"><button>Open</button></div><div class="row">R2</div><div class="details">None</div>
+      <div class="card" id="sealed"></div><div class="card" id="nested"></div><div class="card"><button class="shadow">Plain</button></div><div class="card"></div>
+      <script>
+        document.getElementById('sealed').attachShadow({ mode: 'closed' }).innerHTML = '<button class="shadow">In</button>';
+        const open = document.getElementById('nested').attachShadow({ mode: 'open' });
+        open.innerHTML = '<span></span>';
+        open.querySelector('span').attachShadow({ mode: 'closed' }).innerHTML = '<button class="shadow">Deep</button>';
+      </script>`));
+    await context.app.open();
+    const { screen } = context;
+    const items = screen.getByRole('listitem');
+
+    await expect(items.filter({ has: screen.locator(':scope > .tag') })).toHaveText(['Alpha new']);
+    await expect(items.filter({ hasNot: screen.locator(':scope > .tag') })).toHaveText(['Beta old', 'Gamma']);
+    await expect(items.filter({ has: screen.locator('#cart .tag') })).toHaveCount(0);
+    await expect(items.filter({ has: screen.locator('.tag') })).toHaveCount(2);
+    await expect(screen.locator('.price', { within: screen.locator('#draft') })).toHaveText(['$1']);
+    await expect(screen.locator(':scope > .tag', { within: items })).toHaveText(['new']);
+    await expect(items.filter({ has: screen.locator(':is(#cart .tag)') })).toHaveCount(0);
+    await expect(items.filter({ has: screen.locator(':scope.done') })).toHaveText(['Gamma']);
+    const wrapped = screen.locator('button', { within: screen.locator(':scope > .wrapper') });
+    await expect(screen.locator('.pair').filter({ has: wrapped })).toHaveText(['One', 'Two']);
+    await expect(screen.locator('.pair').filter({ hasNot: wrapped })).toHaveText(['Three']);
+    await expect(screen.locator(':scope > .direct', { within: screen.locator('article') }).first()).toHaveText('Outer');
+    await expect(items.filter({ has: screen.locator(':scope.done').or(screen.locator('.tag')) })).toHaveCount(3);
+    await expect(screen.locator('.row').filter({ has: screen.locator(':scope + .details').getByRole('button') })).toHaveText(['R1']);
+    await expect(screen.locator('.card').filter({ has: screen.locator('.shadow') })).toHaveCount(3);
+    await expect(screen.locator('.card').filter({ hasNot: screen.locator('.shadow') })).toHaveCount(1);
+    await expect(screen.locator('.shadow', { within: screen.locator('.card') })).toHaveText(['In', 'Deep', 'Plain']);
+  });
+
   it('reports how much of an element a clipping scroller leaves in the viewport', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <body style="margin: 0">

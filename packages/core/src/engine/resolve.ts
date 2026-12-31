@@ -10,11 +10,15 @@ import {
 export interface ResolveExpressionOptions {
   /**
    * Answers a `custom` expression, the engine's own kind of node (a
-   * platform selector, say): the nodes it addresses among `candidates`, in
-   * document order. `candidates` are the descendants of what the node's
-   * `scope` matches, or the whole range without one; `resolve` resolves
-   * another expression (the node's `source`, say) over the same candidates,
-   * within each scope match on its own, merged in document order.
+   * platform selector, say): the nodes it addresses among `candidates` and
+   * `scopes`, in document order unless the engine's own query orders them
+   * otherwise. `candidates` are the descendants of what the node's `scope`
+   * matches, or the whole range without one; `resolve` resolves another
+   * expression (the node's `source`, say) over the same candidates, within
+   * each scope match on its own, merged in document order. `scopes` are the
+   * elements the node runs from: what its `scope` matches, or, inside a
+   * `filter`'s `has` or `hasNot`, the node that filter tests; it is
+   * `undefined` when the node runs from the whole tree.
    * Without it a custom node is `UNSUPPORTED_CAPABILITY`, since a semantic
    * tree knows no engine's own kinds.
    */
@@ -22,6 +26,7 @@ export interface ResolveExpressionOptions {
     expression: CustomLocatorExpression,
     candidates: readonly SemanticNode[],
     resolve: (expression: LocatorExpression) => readonly SemanticNode[],
+    scopes: readonly SemanticNode[] | undefined,
   ) => readonly SemanticNode[];
   /**
    * What a `text` query reads. `'nameOrText'`, the default, matches what a
@@ -151,19 +156,19 @@ function resolve(
   within: Range,
   tree: TreeIndex,
   options: ResolveExpressionOptions,
+  owner?: SemanticNode,
 ): SemanticNode[] {
   switch (expression.kind) {
     case 'union': {
-      const left = resolve(expression.left, within, tree, options);
-      const right = resolve(expression.right, within, tree, options);
+      const left = resolve(expression.left, within, tree, options, owner);
+      const right = resolve(expression.right, within, tree, options, owner);
       if (left.length === 0 && right.length === 0) return [];
-      const matches = new Set([...left, ...right]);
-      return tree.all.slice(within.start, within.end).filter((node) => matches.has(node));
+      return orderedUnique([...left, ...right], tree);
     }
     case 'query': {
       const textQuery = options.textQuery ?? 'nameOrText';
-      const scope = expression.scope === undefined ? undefined : resolve(expression.scope, within, tree, options);
-      const pool = scope === undefined ? [within] : descendantRanges(scope, within, tree);
+      const scope = expression.scope === undefined ? undefined : resolve(expression.scope, within, tree, options, owner);
+      const pool = scope === undefined ? [within] : descendantRanges(scope, tree);
       const { matchesQuery, innermost } = compileQueryMatcher(expression.query, options);
       const inside: SemanticNode[] = [];
       for (const { start, end } of pool) {
@@ -173,26 +178,26 @@ function resolve(
         }
       }
       const own = textQuery === 'text' && expression.query.kind === 'text' ? (scope ?? []).filter(matchesQuery) : [];
-      const matches = own.length === 0 ? inside : inDocumentOrder([...own, ...inside], within, tree);
+      const matches = own.length === 0 ? inside : orderedUnique([...own, ...inside], tree);
       return innermost ? innermostOnly(matches, tree) : matches;
     }
     case 'filter': {
-      const source = resolve(expression.source, within, tree, options);
+      const source = resolve(expression.source, within, tree, options, owner);
       const hasText = expression.hasText === undefined ? undefined : compileTextMatcher(expression.hasText);
       const hasNotText = expression.hasNotText === undefined ? undefined : compileTextMatcher(expression.hasNotText);
       return source.filter((node) => {
-        if (hasText !== undefined && !subtreeHasText(node, within, tree, hasText)) return false;
-        if (hasNotText !== undefined && subtreeHasText(node, within, tree, hasNotText)) return false;
+        if (hasText !== undefined && !subtreeHasText(node, tree, hasText)) return false;
+        if (hasNotText !== undefined && subtreeHasText(node, tree, hasNotText)) return false;
         if (expression.has !== undefined || expression.hasNot !== undefined) {
-          const inside = descendantRange(node, within, tree);
-          if (expression.has !== undefined && resolve(expression.has, inside, tree, options).length === 0) return false;
-          if (expression.hasNot !== undefined && resolve(expression.hasNot, inside, tree, options).length > 0) return false;
+          const inside = descendantRange(node, tree);
+          if (expression.has !== undefined && resolve(expression.has, inside, tree, options, node).length === 0) return false;
+          if (expression.hasNot !== undefined && resolve(expression.hasNot, inside, tree, options, node).length > 0) return false;
         }
         return true;
       });
     }
     case 'index': {
-      const source = resolve(expression.source, within, tree, options);
+      const source = resolve(expression.source, within, tree, options, owner);
       const { index } = expression;
       if (index === 'first') return source.slice(0, 1);
       if (index === 'last') return source.slice(-1);
@@ -207,44 +212,34 @@ function resolve(
           { retryable: false },
         );
       }
-      const scopeMatches = expression.scope === undefined ? undefined : resolve(expression.scope, within, tree, options);
-      const ranges = scopeMatches === undefined ? [within] : descendantRanges(scopeMatches, within, tree);
+      const scopeMatches = expression.scope === undefined ? undefined : resolve(expression.scope, within, tree, options, owner);
+      const ranges = scopeMatches === undefined ? [within] : descendantRanges(scopeMatches, tree);
       const emptyRange: Range = { start: within.start, end: within.start };
       const resolveInner = (inner: LocatorExpression): SemanticNode[] => {
-        if (scopeMatches === undefined) return resolve(inner, within, tree, options);
+        if (scopeMatches === undefined) return resolve(inner, within, tree, options, owner);
         const perScope = scopeMatches
-          .map((match) => descendantRange(match, within, tree))
-          .filter(({ start, end }) => start < end);
+          .map((match) => ({ match, range: descendantRange(match, tree) }))
+          .filter(({ range }) => range.start < range.end);
         if (perScope.length === 0) return resolve(inner, emptyRange, tree, options);
-        if (perScope.length === 1) return resolve(inner, perScope[0]!, tree, options);
-        const matches = perScope.flatMap((range) => resolve(inner, range, tree, options));
-        return orderedUnique(matches, within, tree);
+        if (perScope.length === 1) return resolve(inner, perScope[0]!.range, tree, options, perScope[0]!.match);
+        const matches = perScope.flatMap(({ match, range }) => resolve(inner, range, tree, options, match));
+        return orderedUnique(matches, tree);
       };
       return [
         ...options.custom(
           expression,
           ranges.flatMap(({ start, end }) => tree.all.slice(start, end)),
           resolveInner,
+          scopeMatches ?? (owner === undefined ? undefined : [owner]),
         ),
       ];
     }
   }
 }
 
-function inDocumentOrder(nodes: readonly SemanticNode[], within: Range, tree: TreeIndex): SemanticNode[] {
-  const wanted = new Set(nodes);
-  return tree.all.slice(within.start, within.end).filter((node) => wanted.has(node));
-}
-
-function orderedUnique(nodes: readonly SemanticNode[], within: Range, tree: TreeIndex): SemanticNode[] {
-  const ordered = inDocumentOrder(nodes, within, tree);
-  const seen = new Set<SemanticNode>(ordered);
-  for (const node of nodes) {
-    if (seen.has(node)) continue;
-    seen.add(node);
-    ordered.push(node);
-  }
-  return ordered;
+function orderedUnique(nodes: readonly SemanticNode[], tree: TreeIndex): SemanticNode[] {
+  const at = (node: SemanticNode): number => tree.subtrees.get(node)?.enter ?? tree.all.length;
+  return [...new Set(nodes)].toSorted((a, b) => at(a) - at(b));
 }
 
 const INNERMOST_KINDS: ReadonlySet<SemanticQuery['kind']> = new Set(['text', 'label']);
@@ -262,16 +257,14 @@ function contains(ancestor: SemanticNode, node: SemanticNode, tree: TreeIndex): 
   return outer !== undefined && inner !== undefined && inner.enter >= outer.start && inner.enter < outer.end;
 }
 
-function descendantRange(ancestor: SemanticNode, within: Range, tree: TreeIndex): Range {
+function descendantRange(ancestor: SemanticNode, tree: TreeIndex): Range {
   const subtree = tree.subtrees.get(ancestor);
-  if (subtree === undefined) return { start: within.end, end: within.end };
-  const start = Math.max(within.start, subtree.start);
-  return { start, end: Math.max(start, Math.min(within.end, subtree.end)) };
+  return subtree === undefined ? { start: 0, end: 0 } : { start: subtree.start, end: subtree.end };
 }
 
-function descendantRanges(ancestors: readonly SemanticNode[], within: Range, tree: TreeIndex): Range[] {
+function descendantRanges(ancestors: readonly SemanticNode[], tree: TreeIndex): Range[] {
   const ranges = ancestors
-    .map((ancestor) => descendantRange(ancestor, within, tree))
+    .map((ancestor) => descendantRange(ancestor, tree))
     .filter(({ start, end }) => start < end)
     .toSorted((a, b) => a.start - b.start);
   const merged: Range[] = [];
@@ -288,7 +281,6 @@ function descendantRanges(ancestors: readonly SemanticNode[], within: Range, tre
 
 function subtreeHasText(
   node: SemanticNode,
-  within: Range,
   tree: TreeIndex,
   matches: (text: string) => boolean,
 ): boolean {
@@ -297,7 +289,7 @@ function subtreeHasText(
     (entry.text !== undefined && matches(entry.text)) ||
     (entry.value !== undefined && matches(entry.value));
   if (matchesAny(node)) return true;
-  const { start, end } = descendantRange(node, within, tree);
+  const { start, end } = descendantRange(node, tree);
   for (let index = start; index < end; index += 1) {
     if (matchesAny(tree.all[index]!)) return true;
   }

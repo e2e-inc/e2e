@@ -181,9 +181,11 @@ export interface ElectronScreen extends WindowScreen {
    * A locator for a CSS selector in this window, for an element no role,
    * label, text, or test id names. It matches in the window's document and
    * in each shadow root (an open one, or a closed one a script attached),
-   * one root at a time, and never enters a frame.
+   * one root at a time, and never enters a frame. With `within`, the
+   * selector runs from each element `within` matches, as the web engine's
+   * `screen.locator(selector, { within })` does.
    */
-  locator(selector: string): Locator;
+  locator(selector: string, options?: { readonly within?: Locator }): Locator;
   /**
    * Runs `fn` in the window's page, with the app's own globals, and returns
    * what it returns as plain data: JSON, or `undefined` when it returns

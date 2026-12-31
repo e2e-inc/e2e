@@ -17,6 +17,7 @@ import { nodeId, ROOT_ID, type AppWindow } from './windows.ts';
 
 const MAX_OBSERVED_NODES = 3_000;
 const MAX_LOCATE_NODES = 50_000;
+const MAX_SCOPED_ROUNDS = 16;
 
 export interface WindowRead {
   readonly window: AppWindow;
@@ -245,6 +246,26 @@ export function snapshotOf(read: WindowRead, open: readonly AppWindow[]): Engine
   };
 }
 
+interface ScopedAsk {
+  readonly ids: readonly string[];
+  readonly selector: string;
+}
+
+function adjustRoles(node: SemanticNode, ariaReads: ReadonlyMap<string, AriaRead>): SemanticNode {
+  const aria = ariaReads.get(node.ref.id);
+  const children = node.children?.map((child) => adjustRoles(child, ariaReads));
+  if (aria === undefined) return children === undefined ? node : { ...node, children };
+  const { role: _oldRole, name: _oldName, level: _oldLevel, ...rest } = node;
+  return {
+    ...rest,
+    ...(aria.role === null ? {} : { role: aria.role }),
+    ...(aria.name === null ? {} : { name: aria.name }),
+    ...(aria.level === null ? {} : { level: aria.level }),
+    ...(aria.states === undefined ? {} : { states: { ...node.states, ...aria.states } }),
+    ...(children === undefined ? {} : { children }),
+  };
+}
+
 export async function locateIn(
   devtools: DevTools,
   window: AppWindow,
@@ -276,12 +297,20 @@ export async function locateIn(
     roleMarks.set(key, ids);
     return { kind: 'custom', type: ROLE_MARK, value: key };
   };
+  const nodeById = new Map<string, SemanticNode>();
+  const index = (node: SemanticNode): void => {
+    nodeById.set(node.ref.id, node);
+    for (const child of node.children ?? []) index(child);
+  };
+  index(read.root);
+  const scoped = new Map<string, readonly string[]>();
+  const wanted = new Map<string, ScopedAsk>();
   const resolveOptions = {
     textQuery: 'text' as const,
     roleHidden: (node: SemanticNode) => read.ariaHidden.has(node.ref.id),
     mixed: (node: SemanticNode) => read.mixed.has(node.ref.id),
     labels: (node: SemanticNode) => read.labels.get(node.ref.id),
-    custom: (node: CustomLocatorExpression, candidates: readonly SemanticNode[], resolveInner: (inner: LocatorExpression) => readonly SemanticNode[]) => {
+    custom: (node: CustomLocatorExpression, candidates: readonly SemanticNode[], resolveInner: (inner: LocatorExpression) => readonly SemanticNode[], scopes: readonly SemanticNode[] | undefined) => {
       if (node.type === VALUED_TYPE && node.source !== undefined) return resolveInner(node.source).filter((candidate) => read.valued.has(candidate.ref.id));
       if (node.type === SHOWN_TYPE && node.source !== undefined) return resolveInner(node.source).filter((candidate) => candidate.states?.hidden !== true);
       if (node.type === ROLE_MARK && typeof node.value === 'string') {
@@ -291,91 +320,60 @@ export async function locateIn(
       if (node.type !== SELECTOR_TYPE || typeof node.value !== 'string') {
         throw new EngineError('UNSUPPORTED_CAPABILITY', `an electron() target resolves no custom locator of type ${JSON.stringify(node.type)}`, { retryable: false });
       }
-      const matched = read.selected.get(node.value);
-      return matched === undefined ? [] : candidates.filter((candidate) => matched.has(candidate.ref.id));
+      if (scopes === undefined) {
+        const matched = read.selected.get(node.value);
+        return matched === undefined ? [] : candidates.filter((candidate) => matched.has(candidate.ref.id));
+      }
+      if (scopes.length === 0) return [];
+      const ids = scopes.map((scope) => scope.ref.id);
+      const key = JSON.stringify([ids, node.value]);
+      const answer = scoped.get(key);
+      if (answer === undefined) {
+        wanted.set(key, { ids, selector: node.value });
+        return [];
+      }
+      return answer.flatMap((id) => nodeById.get(id) ?? []);
     },
   };
   const queries = markShownText(valueQueries);
-  let resolvedExpression = queries;
-  if (applyAria) {
-    const roleById = new Map<string, SemanticNode>();
-    const adjust = (node: SemanticNode): SemanticNode => {
-      const aria = read.ariaReads.get(node.ref.id);
-      const children = node.children?.map(adjust);
-      let adjusted: SemanticNode;
-      if (aria !== undefined) {
-        const { role: _oldRole, name: _oldName, level: _oldLevel, ...rest } = node;
-        adjusted = {
-          ...rest,
-          ...(aria.role === null ? {} : { role: aria.role }),
-          ...(aria.name === null ? {} : { name: aria.name }),
-          ...(aria.level === null ? {} : { level: aria.level }),
-          ...(aria.states === undefined ? {} : { states: { ...node.states, ...aria.states } }),
-          ...(children === undefined ? {} : { children }),
+  const roleRoot = applyAria ? adjustRoles(read.root, read.ariaReads) : read.root;
+  const rewriteRoles = (part: LocatorExpression): LocatorExpression => {
+    switch (part.kind) {
+      case 'query': {
+        const scope = part.scope === undefined ? undefined : rewriteRoles(part.scope);
+        if (part.query.kind !== 'role') return scope === undefined ? part : { ...part, scope };
+        const mark = markOf(new Set(resolveExpression({ kind: 'query', query: part.query }, [roleRoot], resolveOptions).map((node) => node.ref.id)));
+        return scope === undefined ? mark : { ...mark, scope };
+      }
+      case 'filter':
+        return {
+          ...part,
+          source: rewriteRoles(part.source),
+          ...(part.has === undefined ? {} : { has: rewriteRoles(part.has) }),
+          ...(part.hasNot === undefined ? {} : { hasNot: rewriteRoles(part.hasNot) }),
         };
-      } else {
-        adjusted = children === undefined ? node : { ...node, children };
-      }
-      roleById.set(adjusted.ref.id, adjusted);
-      return adjusted;
-    };
-    adjust(read.root);
-    const rewriteRoles = (part: LocatorExpression, roots: readonly SemanticNode[]): LocatorExpression => {
-      switch (part.kind) {
-        case 'query': {
-          if (part.query.kind !== 'role') {
-            return part.scope === undefined ? part : { ...part, scope: rewriteRoles(part.scope, roots) };
-          }
-          if (part.scope === undefined) {
-            const roleRoots = roots.map((root) => roleById.get(root.ref.id) ?? root);
-            const matched = resolveExpression(part, roleRoots, resolveOptions);
-            return markOf(new Set(matched.map((node) => node.ref.id)));
-          }
-          const scopes = resolveExpression(rewriteRoles(part.scope, roots), roots, resolveOptions);
-          const ids = new Set<string>();
-          for (const scope of scopes) {
-            const roleScope = roleById.get(scope.ref.id) ?? scope;
-            for (const match of resolveExpression({ kind: 'query', query: part.query }, roleScope.children ?? [], resolveOptions)) ids.add(match.ref.id);
-          }
-          return markOf(ids);
-        }
-        case 'filter': {
-          const source = rewriteRoles(part.source, roots);
-          const hasRole = part.has !== undefined && hasRoleQuery(part.has);
-          const hasNotRole = part.hasNot !== undefined && hasRoleQuery(part.hasNot);
-          if (!hasRole && !hasNotRole) return { ...part, source };
-          const textFiltered: LocatorExpression = part.hasText === undefined && part.hasNotText === undefined
-            ? source
-            : {
-                kind: 'filter',
-                source,
-                ...(part.hasText === undefined ? {} : { hasText: part.hasText }),
-                ...(part.hasNotText === undefined ? {} : { hasNotText: part.hasNotText }),
-              };
-          const candidates = resolveExpression(textFiltered, roots, resolveOptions);
-          const ids = new Set<string>();
-          for (const candidate of candidates) {
-            const children = candidate.children ?? [];
-            if (part.has !== undefined && resolveExpression(rewriteRoles(part.has, children), children, resolveOptions).length === 0) continue;
-            if (part.hasNot !== undefined && resolveExpression(rewriteRoles(part.hasNot, children), children, resolveOptions).length > 0) continue;
-            ids.add(candidate.ref.id);
-          }
-          return markOf(ids);
-        }
-        case 'index':
-          return { ...part, source: rewriteRoles(part.source, roots) };
-        case 'union':
-          return { ...part, left: rewriteRoles(part.left, roots), right: rewriteRoles(part.right, roots) };
-        case 'custom':
-          return {
-            ...part,
-            ...(part.source === undefined ? {} : { source: rewriteRoles(part.source, roots) }),
-            ...(part.scope === undefined ? {} : { scope: rewriteRoles(part.scope, roots) }),
-          };
-      }
-    };
-    resolvedExpression = rewriteRoles(queries, [read.root]);
+      case 'index':
+        return { ...part, source: rewriteRoles(part.source) };
+      case 'union':
+        return { ...part, left: rewriteRoles(part.left), right: rewriteRoles(part.right) };
+      case 'custom':
+        return {
+          ...part,
+          ...(part.source === undefined ? {} : { source: rewriteRoles(part.source) }),
+          ...(part.scope === undefined ? {} : { scope: rewriteRoles(part.scope) }),
+        };
+    }
+  };
+  const resolved = applyAria ? rewriteRoles(queries) : queries;
+  const prefix = nodeId(window, read.generation, '');
+  for (let round = 0; ; round += 1) {
+    wanted.clear();
+    const nodes = resolveExpression(resolved, [read.root], resolveOptions);
+    if (wanted.size === 0) return { nodes, screen: read.screen };
+    if (round === MAX_SCOPED_ROUNDS) throw new EngineError('ENGINE_FAILURE', `the locator nests selectors in has, hasNot, or within more than ${MAX_SCOPED_ROUNDS} levels deep`, { retryable: false });
+    const asks = [...wanted.entries()];
+    const answer = await inDocument(window, read.generation, () => devtools.scopedQuery(window.page, asks.map(([, ask]) => ({ ids: ask.ids.map((id) => id.slice(prefix.length)), selector: ask.selector }))));
+    if (answer === null) throw stale('the window changed while it was read: an element a selector runs from left the document');
+    for (const [at, [key]] of asks.entries()) scoped.set(key, (answer[at] ?? []).map((id) => `${prefix}${id}`));
   }
-  const nodes = resolveExpression(resolvedExpression, [read.root], resolveOptions);
-  return { nodes, screen: read.screen };
 }

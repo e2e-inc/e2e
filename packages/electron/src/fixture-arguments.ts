@@ -1,9 +1,10 @@
-import { customLocator, isSecret, TestError, type Locator, type ScreenScope } from '@e2e-dev/core/engine';
+import { customLocator, isSecret, rejectUnknownOptions, TestError, type Locator, type ScreenScope } from '@e2e-dev/core/engine';
 import { selectorExpression } from './locate.ts';
 
-export function selectorLocator(screen: ScreenScope, selector: string): Locator {
+export function selectorLocator(screen: ScreenScope, selector: string, options?: { readonly within?: Locator }): Locator {
   if (typeof selector !== 'string' || selector.trim() === '') throw new TestError('INVALID_ARGUMENT', 'screen.locator() takes a CSS selector string');
-  return customLocator(screen, selectorExpression(selector));
+  rejectUnknownOptions('screen.locator', options, ['within'], 'INVALID_LOCATOR');
+  return customLocator(screen, selectorExpression(selector), { within: options?.within, api: 'screen.locator({ within })' });
 }
 
 export function holdsSecret(value: unknown, seen = new Set<unknown>()): boolean {

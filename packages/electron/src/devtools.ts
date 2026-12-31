@@ -5,10 +5,13 @@ import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
 import {
   activeUnder,
+  CLOSED_SHADOW_ROOTS_KEY,
   decodeJsonTransfer,
   encodeJsonTransfer,
   mayAffectGeometry,
   nodeOp,
+  querySelectorAllDeep,
+  queryXPath,
   READER_INIT_SCRIPTS,
   readSemanticsFunction,
   REGISTRY_KEY,
@@ -127,6 +130,52 @@ const PAGE_READ = `(options, selectors, screen, valued) => {
     });
   }
   return encodeJsonTransfer(data, true);
+}`;
+
+const SCOPED_QUERY = `(asks) => {
+  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
+  const queryXPath = ${queryXPath.toString()};
+  const REF_KEY = Symbol.for('e2e.observation.ref');
+  const refs = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
+  const closed = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
+  const closedRootsUnder = (scope) => {
+    const roots = [];
+    if (!closed?.count) return roots;
+    const visit = (root, viaClosed) => {
+      for (const element of root.querySelectorAll('*')) enter(element, viaClosed);
+    };
+    const enter = (host, viaClosed) => {
+      const open = Reflect.get(Element.prototype, 'shadowRoot', host);
+      if (open !== null) {
+        if (viaClosed) roots.push(open);
+        visit(open, viaClosed);
+      }
+      const shadow = closed.get(host);
+      if (shadow !== undefined) {
+        roots.push(shadow);
+        visit(shadow, true);
+      }
+    };
+    enter(scope, false);
+    visit(scope, false);
+    return roots;
+  };
+  const answers = [];
+  for (const { ids, selector } of asks) {
+    const scopes = [];
+    for (const id of ids) {
+      const element = refs?.get(id)?.deref();
+      if (element === undefined || !element.isConnected) return null;
+      scopes.push(element);
+    }
+    const found = new Set();
+    for (const scope of scopes) {
+      for (const element of querySelectorAllDeep(scope, selector, queryXPath)) found.add(element);
+      for (const root of closedRootsUnder(scope)) for (const element of root.querySelectorAll(selector)) found.add(element);
+    }
+    answers.push([...found].map((element) => element[REF_KEY]).filter((ref) => typeof ref === 'string'));
+  }
+  return answers;
 }`;
 
 export interface FirstWindowsHold {
@@ -384,6 +433,17 @@ export class DevTools {
     });
     if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
     return decodeJsonTransfer(result.value as JsonTransfer<PageRead>);
+  }
+
+  async scopedQuery(page: PageTarget, asks: readonly { readonly ids: readonly string[]; readonly selector: string }[]): Promise<string[][] | null> {
+    const { result, exceptionDetails } = await page.session.send('Runtime.callFunctionOn', {
+      objectId: await page.script(SCOPED_QUERY),
+      functionDeclaration: CALL,
+      arguments: [{ value: asks }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
+    return result.value as string[][] | null;
   }
 
   async backendNodeOf(page: PageTarget, id: string): Promise<number> {
