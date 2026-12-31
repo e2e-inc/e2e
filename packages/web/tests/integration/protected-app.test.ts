@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { web, type WebAppBaseOptions, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { PROTECTED_CREDENTIAL, startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { driverOf, testPage, call, openHandle, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { chromiumOf, driverOf, testPage, call, openHandle, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
@@ -232,7 +232,12 @@ describe('app.headers and app.basicAuth', () => {
         shared.port.start();
       }));
       expect(inSharedWorker).toBe('Mozilla/5.0 e2e-probe agent');
-      expect(await (await testPage(context.handle)).evaluate(() => [outerWidth, outerHeight])).toEqual([1000, 700]);
+      const { root } = (await chromiumOf(context.handle).worker.acquireBrowser(operation().signal)).connection;
+      const { targetInfos } = await root.send('Target.getTargets');
+      const page = targetInfos.find((info) => info.type === 'page' && info.url.startsWith(app.url));
+      const { windowId } = await root.send('Browser.getWindowForTarget', { targetId: page!.targetId });
+      const { bounds } = await root.send('Browser.getWindowBounds', { windowId });
+      expect([bounds.width, bounds.height]).toEqual([1000, 700]);
       await context.handle.reset(operation());
       await context.handle.navigate({ url: app.url }, operation());
       expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe agent');
