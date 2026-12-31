@@ -1107,21 +1107,23 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (!SET_VALUE_TYPES.has(type)) return { ok: false, reason: `Input of type ${JSON.stringify(type)} cannot be filled`, final: true };
     return { ok: true, value: value.trim() };
   };
-  const fieldCaretToEnd = (field: HTMLInputElement | HTMLTextAreaElement): void => {
+  const fieldCaretToEnd = (field: HTMLInputElement | HTMLTextAreaElement): boolean => {
     if (field.selectionStart !== null) {
       const end = field.value.length;
       if (field.selectionStart !== end || field.selectionEnd !== end) field.setSelectionRange(end, end);
-      return;
+      return false;
     }
     const value = field.value;
-    if (!isInput(field) || !TEXT_INPUT_TYPES.has(typeOf(field)) || value === '') return;
+    if (!isInput(field) || !TEXT_INPUT_TYPES.has(typeOf(field)) || value === '') return false;
+    if (!globalThis.CSS.supports('-moz-appearance', 'none')) return true;
     const keepsUserEditState = field.multiple || field.minLength >= 0 || field.maxLength >= 0;
-    if (keepsUserEditState) return;
+    if (keepsUserEditState) return false;
     const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
     for (const next of ['', value]) {
       if (nativeSet !== undefined) nativeSet.call(field, next);
       else field.value = next;
     }
+    return false;
   };
   const holdsInlineCaret = (at: Node): boolean =>
     at.nodeType === Node.TEXT_NODE || tagOf(at as Element) === 'BR' || getComputedStyle(at as Element).display.startsWith('inline');
@@ -1196,7 +1198,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
       }
       const caretToEnd = !resetSelection && !wasFocused;
-      if (caretToEnd && (isInput(target) || isTextArea(target))) fieldCaretToEnd(target);
+      const caretAfterFocus = caretToEnd && (isInput(target) || isTextArea(target)) && fieldCaretToEnd(target);
       let took = false;
       const onFocus = (event: Event): void => {
         if (event.target === target) took = true;
@@ -1210,6 +1212,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (window.closed) return 'closed';
       if (holdsFocus(target)) {
         focusFrameOf(target);
+        if (caretAfterFocus) ownerDocOf(target).getSelection()?.modify('move', 'forward', 'documentboundary');
         if (resetSelection && !wasFocused && isInput(target)) {
           try {
             target.setSelectionRange(0, 0);
