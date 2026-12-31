@@ -220,11 +220,19 @@ describe('app.headers and app.basicAuth', () => {
     }, PROTECTED_CREDENTIAL);
   });
 
-  it('reports the configured user agent to the page, after a context reset too', async () => {
-    await withContext({ userAgent: 'Mozilla/5.0 e2e-probe agent' }, app, async (context) => {
+  it('reports the configured user agent to the page and its shared worker, after a context reset too', async () => {
+    await withContext({ userAgent: 'Mozilla/5.0 e2e-probe agent', viewport: { width: 1000, height: 700 } }, app, async (context) => {
       await context.handle.navigate({ url: app.url }, operation());
       const userAgent = async () => (await testPage(context.handle)).evaluate(() => navigator.userAgent);
       expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe agent');
+      const inSharedWorker = await (await testPage(context.handle)).evaluate(() => new Promise<string>((resolve) => {
+        const source = 'onconnect = (event) => event.ports[0].postMessage(navigator.userAgent)';
+        const shared = new SharedWorker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+        shared.port.addEventListener('message', ({ data }) => resolve(data as string));
+        shared.port.start();
+      }));
+      expect(inSharedWorker).toBe('Mozilla/5.0 e2e-probe agent');
+      expect(await (await testPage(context.handle)).evaluate(() => [outerWidth, outerHeight])).toEqual([1000, 700]);
       await context.handle.reset(operation());
       await context.handle.navigate({ url: app.url }, operation());
       expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe agent');

@@ -26,6 +26,7 @@ import { cancelled, isClassified, message } from '../support.ts';
 import type { WebSettings } from '../worker.ts';
 import { translateCdpError } from './errors.ts';
 import { connectChromium, launchChromium, type LaunchedChromium } from './launch.ts';
+import { knowLaunchedBrowser } from './page.ts';
 import { ChromiumConnection } from './shared-browser.ts';
 import { ChromiumSurface } from './surface.ts';
 import { SpareContext } from './targets.ts';
@@ -238,18 +239,21 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
     }
   }
 
-  private launchLocal({ viewport }: ChromiumConnection, signal: AbortSignal): Promise<LaunchedChromium> {
+  private async launchLocal({ viewport }: ChromiumConnection, signal: AbortSignal): Promise<LaunchedChromium> {
     const { settings } = this;
-    return launchChromium({
+    const browser = await launchChromium({
       browserName: settings.browserName,
       projectRoot: this.projectRoot,
       headed: this.headed,
       chromiumSandbox: settings.chromiumSandbox,
       deviceScaleFactor: viewport === null ? undefined : (settings.deviceScaleFactor ?? 1),
+      userAgent: settings.userAgent,
       launch: settings.launch,
       timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS,
       signal,
     });
+    if (settings.userAgent !== undefined && browser.browser === 'chromium') knowLaunchedBrowser(browser.connection, !this.headed);
+    return browser;
   }
 
   private async connectRemote(source: EndpointSource, signal: AbortSignal): Promise<LaunchedChromium> {

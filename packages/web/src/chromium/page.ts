@@ -517,21 +517,35 @@ export function usesIsolatedEngine(version: object): boolean {
   return !('moliVersion' in version);
 }
 
+interface BrowserHost {
+  readonly isMac: boolean;
+  readonly isWindows: boolean;
+  readonly headless: boolean;
+}
+
+function readBrowserInfo(connection: Connection, host?: BrowserHost): Promise<BrowserPlatformInfo> {
+  return connection.root.send('Browser.getVersion').then((version) => {
+    const { userAgent } = version;
+    const { isMac, isWindows, headless } = host ?? { isMac: userAgent.includes('Macintosh'), isWindows: userAgent.includes('Windows'), headless: userAgent.includes('HeadlessChrome') };
+    const browser = browserOfProduct(version.product);
+    const isolatedEngine = usesIsolatedEngine(version);
+    if (!headless) return { browser, fonts: undefined, isMac, headless, isolatedEngine };
+    if (isWindows) return { browser, fonts: PLATFORM_FONTS.win, isMac, headless, isolatedEngine };
+    return { browser, fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac, headless, isolatedEngine };
+  }, () => ({ browser: 'chromium', fonts: undefined, isMac: process.platform === 'darwin', headless: false, isolatedEngine: true }));
+}
+
 function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
   let info = browserPlatformInfo.get(connection);
   if (info === undefined) {
-    info = connection.root.send('Browser.getVersion').then((version) => {
-      const { userAgent } = version;
-      const browser = browserOfProduct(version.product);
-      const isMac = userAgent.includes('Macintosh');
-      const isolatedEngine = usesIsolatedEngine(version);
-      if (!userAgent.includes('HeadlessChrome')) return { browser, fonts: undefined, isMac, headless: false, isolatedEngine };
-      if (userAgent.includes('Windows')) return { browser, fonts: PLATFORM_FONTS.win, isMac, headless: true, isolatedEngine };
-      return { browser, fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac, headless: true, isolatedEngine };
-    }, () => ({ browser: 'chromium', fonts: undefined, isMac: process.platform === 'darwin', headless: false, isolatedEngine: true }));
+    info = readBrowserInfo(connection);
     browserPlatformInfo.set(connection, info);
   }
   return info;
+}
+
+export function knowLaunchedBrowser(connection: Connection, headless: boolean): void {
+  browserPlatformInfo.set(connection, readBrowserInfo(connection, { isMac: process.platform === 'darwin', isWindows: process.platform === 'win32', headless }));
 }
 
 let objectGroups = 0;
