@@ -47,6 +47,8 @@ export interface LaunchSetup {
 
 const ANSWER_MS = 500;
 
+const WINDOW_PAGE_MS = 5_000;
+
 const QUIT_POLL_MS = 100;
 
 const QUIT_SETTLE_MS = 3_000;
@@ -193,8 +195,10 @@ export class AppProcess {
       opened = true;
       const left = (): number => Math.max(1, budget.waits.remaining());
       await raceAbort(() => Promise.race([this.setUp(app, setup, left), quitEarly]), operation.signal, 'setting up the app');
+      const settled = (page: PageTarget): Promise<PageTarget> => raceAbort(() => Promise.race([windowPage(app, page, open, deadline), quitEarly]), operation.signal, 'waiting for the first window to load');
+      first = await settled(first);
       do {
-        while (first.isClosed()) first = await window();
+        while (first.isClosed()) first = await settled(await window());
         const shown = first;
         await raceAbort(() => Promise.race([inputReady(shown, deadline, left), quitEarly]), operation.signal, 'waiting for the first window to run its scripts and draw');
       } while (first.isClosed());
@@ -628,6 +632,48 @@ async function loaded(app: RunningApp, pages: () => PageTarget[], deadline: Dead
   } finally {
     delete app.wakeLaunch;
   }
+}
+
+async function windowPage(app: RunningApp, view: PageTarget, open: () => PageTarget[], launch: Deadline): Promise<PageTarget> {
+  const deadline = new Deadline(Math.min(WINDOW_PAGE_MS, launch.remaining()));
+  const main = await answerWithin(app.main, Math.min(ANSWER_MS, deadline.remaining()));
+  if (main === undefined) return view;
+  try {
+    while (!deadline.expired()) {
+      const changed = new Promise<void>((resolve) => {
+        app.wakeLaunch = resolve;
+      });
+      const own = await answerWithin(main.evaluate(windowPageOf, { view: view.targetId, candidates: [...app.pages.keys()] }), Math.min(ANSWER_MS, deadline.remaining()));
+      if (own === null) return view;
+      if (own === undefined) continue;
+      const page = own.targetId === undefined ? undefined : app.pages.get(own.targetId);
+      if (page?.isClosed() === true || page?.unreachableUrl !== undefined) return view;
+      const shown = open();
+      const pages = [page, ...own.windows.map((id) => app.pages.get(id))].filter((each): each is PageTarget => each !== undefined && each.unreachableUrl === undefined && shown.includes(each));
+      for (const each of pages) {
+        const ready = !each.isClosed() && (await parsed(each, app.process.browser.root, new Deadline(Math.min(ANSWER_MS, deadline.remaining()))));
+        if (ready && !each.isClosed() && each.unreachableUrl === undefined) return each;
+      }
+      if (!own.loading) return view;
+      await answerWithin(changed, Math.min(100, deadline.remaining()));
+    }
+    return view;
+  } finally {
+    delete app.wakeLaunch;
+  }
+}
+
+function windowPageOf({ BrowserWindow, webContents }: ElectronMainModule, { view, candidates }: { readonly view: string; readonly candidates: readonly string[] }): { readonly targetId: string | undefined; readonly loading: boolean; readonly windows: readonly string[] } | null {
+  const contents = webContents.fromDevToolsTargetId(view);
+  const window = contents === undefined ? null : BrowserWindow.fromWebContents(contents);
+  if (!(window instanceof BrowserWindow) || window.webContents === contents || window.webContents.isDestroyed()) return null;
+  const own = window.webContents;
+  if (own.getURL() === '' && !own.isLoading()) return null;
+  const windows = candidates.filter((id) => {
+    const each = webContents.fromDevToolsTargetId(id);
+    return each !== undefined && each !== own && !each.isDestroyed() && BrowserWindow.fromWebContents(each)?.webContents === each;
+  });
+  return { targetId: candidates.find((id) => webContents.fromDevToolsTargetId(id) === own), loading: own.isLoading(), windows };
 }
 
 async function parsed(page: PageTarget, root: Session, deadline: Deadline): Promise<boolean> {

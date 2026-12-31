@@ -255,9 +255,10 @@ export default {
   such as `--lang=en-US`.
 - Nothing launches the app on its own: a test calls [`app.open()`](#open)
   first. The engine waits for a window to load. Any window counts, so a
-  splash screen may close first. `screen` then reads the window that
-  loaded, and stays on it for the whole test. Set up `userDataDir` and
-  `onDialog` before the launch.
+  splash screen may close first. A `WebContentsView` of a window does not
+  count while the window's own page is still loading, for up to 5 seconds.
+  `screen` then reads the window that loaded, and stays on it for the whole
+  test. Set up `userDataDir` and `onDialog` before the launch.
 - Every test starts on an empty user-data directory of its own and ends with
   the app quit. [`app.open({ restart: true })`](#open) relaunches on the
   same data, and `context.storage.clear()` empties it and leaves the app
