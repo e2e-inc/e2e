@@ -47,6 +47,8 @@ const HAS_ONCLICK_KEY = 'e2e.hasOnclick';
 
 const HAS_CUSTOM_FOCUS_KEY = 'e2e.hasCustomFocus';
 
+const INTERNALS_CHECKED_KEY = 'e2e.internalsChecked';
+
 const ISOLATED_READER_KEY = 'e2e.isolatedReader';
 
 /**
@@ -239,17 +241,20 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
   });
   const hasOnclick = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':onclick', { cancelable: true, relatedTarget: el }));
   const hasCustomFocus = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':custom-focus', { cancelable: true, relatedTarget: el }));
+  const internalsSay = (state, el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':internals-' + state, { cancelable: true, relatedTarget: el }));
+  const internalsChecked = (el) => (internalsSay('checked', el) ? true : internalsSay('unchecked', el) ? false : null);
   on(':ready', () => {
     publish(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, roots);
     publish(${JSON.stringify(HAS_ONCLICK_KEY)}, hasOnclick);
     publish(${JSON.stringify(HAS_CUSTOM_FOCUS_KEY)}, hasCustomFocus);
+    publish(${JSON.stringify(INTERNALS_CHECKED_KEY)}, internalsChecked);
     if (typeof HTMLDialogElement === 'function' && typeof HTMLDialogElement.prototype.showModal === 'function') {
       publish(${JSON.stringify(MODAL_ORDER_KEY)}, order);
     }
   });
 })(${JSON.stringify(channel)});`,
     hook: `((channel) => {
-  const { visualViewport, FocusEvent, Element, ShadowRoot, HTMLElement, HTMLDialogElement, EventTarget, Event, Reflect, Object } = globalThis;
+  const { visualViewport, FocusEvent, Element, ShadowRoot, HTMLElement, HTMLDialogElement, ElementInternals, EventTarget, Event, Reflect, Object, WeakMap } = globalThis;
   const { apply, getPrototypeOf } = Reflect;
   const { getOwnPropertyDescriptor } = Object;
   const { addEventListener, dispatchEvent } = EventTarget.prototype;
@@ -299,6 +304,27 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
       }
     } catch {}
   }]);
+  const { attachInternals } = htmlProto;
+  const ariaCheckedOf = typeof ElementInternals === 'function' ? getOwnPropertyDescriptor(ElementInternals.prototype, 'ariaChecked')?.get : undefined;
+  if (typeof attachInternals === 'function' && ariaCheckedOf !== undefined) {
+    const { get: internalsGet, set: internalsSet } = WeakMap.prototype;
+    const internalsOf = new WeakMap();
+    htmlProto.attachInternals = function () {
+      const internals = apply(attachInternals, this, arguments);
+      apply(internalsSet, internalsOf, [this, internals]);
+      return internals;
+    };
+    const answer = (state, matches) => apply(addEventListener, visualViewport, [channel + ':internals-' + state, (event) => {
+      const target = apply(relatedTargetOf, event, []);
+      const internals = target === null ? undefined : apply(internalsGet, internalsOf, [target]);
+      if (internals === undefined) return;
+      try {
+        if (matches(apply(ariaCheckedOf, internals, []))) apply(preventDefault, event, []);
+      } catch {}
+    }]);
+    answer('checked', (aria) => aria === 'true');
+    answer('unchecked', (aria) => aria === 'false' || aria === 'mixed');
+  }
   const { attachShadow } = Element.prototype;
   const modeOf = getOwnPropertyDescriptor(ShadowRoot.prototype, 'mode').get;
   Element.prototype.attachShadow = function (init) {
