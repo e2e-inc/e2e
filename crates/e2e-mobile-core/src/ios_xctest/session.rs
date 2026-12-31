@@ -556,12 +556,15 @@ impl Session {
         if !asks_about(screen) {
             return Ok(Some(tap));
         }
-        // Where something is over the point that the app says, the tap goes where it would without one.
+        // Where something is over the point that the app says, the tap goes where it would without one. What was found over the
+        // node then holds for that tap too, so a question that is left open does not send it there.
+        let mut under = under;
         let is_elsewhere = |said: &Point| (said.x - tap.x).hypot(said.y - tap.y) >= 1.0;
-        if let Some(said) = self.said_point(screen, at, call)?.filter(is_elsewhere)
-            && self.reached_at(target, screen, at, said, under, call)? == Some(said)
-        {
-            return Ok(Some(said));
+        if let Some(said) = self.said_point(screen, at, call)?.filter(is_elsewhere) {
+            if self.reached_at(target, screen, at, said, under, call)? == Some(said) {
+                return Ok(Some(said));
+            }
+            under = true;
         }
         self.reached_at(target, screen, at, tap, under, call)
     }
@@ -572,7 +575,10 @@ impl Session {
             return Ok(None);
         }
         let RawNode { rect: Rect { x, y, width, height }, identifier, label, .. } = &screen.nodes[at];
-        let request = json!({ "op": "activation_point", "x": x, "y": y, "width": width, "height": height, "identifier": identifier, "label": label });
+        let types = tree::listed_types(&screen.nodes[at]);
+        let request = json!({
+            "op": "activation_point", "types": types, "x": x, "y": y, "width": width, "height": height, "identifier": identifier, "label": label,
+        });
         // A runner that fails to answer leaves the tap where it goes without one.
         let said = match self.read::<Option<(f64, f64)>>(request, call) {
             Err(failure) if failure.code != DriverErrorCode::EngineFailure => return Err(failure),

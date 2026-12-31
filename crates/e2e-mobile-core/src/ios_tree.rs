@@ -36,6 +36,10 @@ element_types! {
 }
 
 impl ElementType {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|kind| kind.name() == name).copied()
+    }
+
     /// `Other` for a value that XCTest has no name for.
     pub fn from_raw(raw: u32) -> Self {
         usize::try_from(raw).ok().and_then(|raw| Self::ALL.get(raw)).copied().unwrap_or(Self::Other)
@@ -200,24 +204,18 @@ fn date_pill<T: Drawn>(nodes: &[T], picker: usize) -> Option<Point> {
 }
 
 /// Whether the row of a control is laid out from right to left, which no element says: the text beside the control is then
-/// on its right alone. The closest view that holds such a text is the row.
+/// on its right alone. The row is the view that holds the control itself. A text further out may be of another column.
 fn is_right_to_left<T: Drawn>(nodes: &[T], control: usize) -> bool {
-    let frame = nodes[control].frame();
-    let mut holder = control;
-    while let Some(around) = nodes[..holder].iter().rposition(|node| node.depth() < nodes[holder].depth()) {
-        holder = around;
-        let parts = nodes[holder + 1..].iter().take_while(|part| part.depth() > nodes[holder].depth());
-        let texts = parts.filter(|part| part.role() == ElementType::StaticText.name()).map(Drawn::frame);
-        let (mut left, mut right) = (false, false);
-        for text in texts.filter(|text| !text.is_empty() && (frame.y..frame.y + frame.height).contains(&text.center().y)) {
-            left |= text.x + text.width <= frame.x + 1.0;
-            right |= text.x >= frame.x + frame.width - 1.0;
-        }
-        if left || right {
-            return !left;
-        }
+    let (frame, depth) = (nodes[control].frame(), nodes[control].depth());
+    let row = nodes[..control].iter().rposition(|node| node.depth() < depth).map_or(0, |holder| holder + 1);
+    let held = nodes[row..].iter().take_while(|part| part.depth() >= depth).filter(|part| part.depth() == depth);
+    let texts = held.filter(|part| part.role() == ElementType::StaticText.name()).map(Drawn::frame);
+    let (mut left, mut right) = (false, false);
+    for text in texts.filter(|text| !text.is_empty() && (frame.y..frame.y + frame.height).contains(&text.center().y)) {
+        left |= text.x + text.width <= frame.x + 1.0;
+        right |= text.x >= frame.x + frame.width - 1.0;
     }
-    false
+    right && !left
 }
 
 /// Leaves the identifier of a view to the part of it that has the same one and the same frame, and its label too when that
@@ -449,6 +447,19 @@ mod tests {
         assert_eq!(date_pills(&row(left, "Other", wide)), pill(333.0), "its calendar is open");
         assert_eq!(date_pills(&row(right, "Button", [20.0, 501.0, 310.0, 34.0])), pill(60.0), "from right to left");
         assert_eq!(date_pills(&row([342.0, 560.0, 31.0, 20.0], "Button", wide)), pill(333.0), "a text of another row says nothing");
+
+        // Two columns of an iPad. The label of the picker is above it, and a label of the other column is as high as it is.
+        let columns = vec![
+            part(0, "Other", "", [0.0, 0.0, 1024.0, 768.0]),
+            part(1, "Other", "", [20.0, 470.0, 400.0, 70.0]),
+            part(2, "StaticText", "", [20.0, 470.0, 31.0, 20.0]),
+            part(2, "DatePicker", "", [20.0, 501.0, 400.0, 34.0]),
+            part(3, "Button", "Jan 1, 2026", [20.0, 501.0, 400.0, 34.0]),
+            part(1, "Other", "", [520.0, 470.0, 400.0, 70.0]),
+            part(2, "StaticText", "", [520.0, 508.0, 80.0, 20.0]),
+        ];
+        let date = Point { x: 380.0, y: 518.0 };
+        assert_eq!(date_pills(&columns), [(3, date), (4, date)], "a text beside its column says nothing");
 
         let is_left = |nodes: Vec<RawNode>, why: &str| assert_eq!(date_pills(&nodes), [], "{why}");
         is_left(row(left, "Button", [239.0, 501.0, 134.0, 34.0]), "no wider than its date");

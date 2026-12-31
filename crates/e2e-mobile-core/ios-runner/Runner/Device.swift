@@ -44,7 +44,8 @@ final class Device {
       return elementsAt(r["points"] as? [NSNumber] ?? [])
     case "activation_point":
       let frame = CGRect(x: n("x"), y: n("y"), width: n("width"), height: n("height"))
-      return activationPoint(frame: frame, identifier: r["identifier"] as? String ?? "", label: r["label"] as? String ?? "")
+      let types = (r["types"] as? [NSNumber] ?? []).map(\.uintValue)
+      return activationPoint(types: types, frame: frame, identifier: r["identifier"] as? String ?? "", label: r["label"] as? String ?? "")
     case "screenshot":
       return Response(json: "null", blob: try screenshot(jpeg: (r["jpeg"] as? NSNumber)?.doubleValue))
 
@@ -522,15 +523,17 @@ final class Device {
     return Response(json: "[\(rows.text)]")
   }
 
-  /// Where the app says that a tap is for the element that was last read with this frame and these names, as `[x, y]`, or
-  /// null where it does not say. It says so for one element at a time, in some 2 ms, so a read of a screen leaves it out.
-  private func activationPoint(frame: CGRect, identifier: String, label: String) -> Response {
+  /// Where the app says that a tap is for the element that was last read with one of these types, this frame, and these
+  /// names, as `[x, y]`, or null where it does not say. It says so for one element at a time, in some 2 ms, so a read of a
+  /// screen leaves it out. SwiftUI lists a view around a button with the frame and the names of that button. The type tells
+  /// the two apart, and of two views of one type the client leaves the names to the inner one, which comes last.
+  private func activationPoint(types: [UInt], frame: CGRect, identifier: String, label: String) -> Response {
     // The client has the frame as it was sent, with two decimals.
     func isSame(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 0.02 }
-    let asked = kept.first { node in
+    let asked = kept.last { node in
       let read = node.frame
       return isSame(read.minX, frame.minX) && isSame(read.minY, frame.minY) && isSame(read.width, frame.width) && isSame(read.height, frame.height)
-        && node.identifier == identifier && node.label == label
+        && types.contains(node.elementType.rawValue) && node.identifier == identifier && node.label == label
     }
     guard let asked, let point = E2EPrivate.activationPoint(of: asked, before: Date(timeIntervalSinceNow: 0.5))?.cgPointValue,
           point.x.isFinite, point.y.isFinite else { return Response(json: "null") }

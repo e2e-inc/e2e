@@ -642,6 +642,17 @@ pub fn says_where(nodes: &[RawNode], at: usize) -> bool {
     is_named(node) && node.role != "Slider" && !(node.on_keyboard || in_page || node.bundle_id.is_some()) && !has_pill()
 }
 
+/// The types that the runner may know a node by: `node` and `type_menu_buttons` give some of them another role.
+pub fn listed_types(node: &RawNode) -> Vec<u16> {
+    let own = ElementType::from_name(&node.role);
+    let listed = match own {
+        Some(ElementType::Link) => Some(ElementType::StaticText),
+        Some(ElementType::PopUpButton) => Some(ElementType::Button),
+        _ => None,
+    };
+    own.into_iter().chain(listed).map(|kind| kind as u16).collect()
+}
+
 /// Whether a tap for the node at `at` can go to `said`, which its app says is the point for it: one on the part of the node
 /// that shows, with no keyboard or bar over it. An element that has no such point says that it is at zero.
 pub fn takes_said_point(screen: &RawSnapshot, at: usize, said: Point) -> bool {

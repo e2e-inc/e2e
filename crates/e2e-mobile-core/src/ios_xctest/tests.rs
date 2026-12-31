@@ -967,30 +967,62 @@ fn a_node_is_hidden_only_once_each_one_that_was_asked_about_has_an_answer() {
 }
 
 /// Both questions of the first look found the cover all over the node. A question that goes unanswered after that, for
-/// a read that failed or ran out of time, does not say that the cover has gone.
+/// a read that failed or ran out of time, does not say that the cover has gone. The questions may have been about the point
+/// that the app says a tap is for, and the one without an answer about the middle.
 #[test]
 fn a_question_that_goes_unanswered_leaves_a_node_under_what_was_found_all_over_it() {
-    let mut asked = 0;
-    let runner = Runner::start(move |request, _| match request["op"].as_str() {
-        Some("snapshot") => {
-            let rows = vec![json!([2, 9, 0, 290, 170, 80, 80, "box-under", "under"]), json!([2, 1, 0, 280, 160, 100, 100, "cover", "Cover"])];
-            Answer::Json(screen("com.example.shop", rows))
-        }
-        Some("elements_at") => {
-            asked += 1;
-            if asked > 2 {
-                return Answer::Json(Value::Null);
+    for said in [Value::Null, json!([350, 230])] {
+        let (mut asked, answer) = (0, said.clone());
+        let runner = Runner::start(move |request, _| match request["op"].as_str() {
+            Some("snapshot") => {
+                let rows = vec![json!([2, 9, 0, 290, 170, 80, 80, "box-under", "under"]), json!([2, 1, 0, 280, 160, 100, 100, "cover", "Cover"])];
+                Answer::Json(screen("com.example.shop", rows))
             }
-            Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| json!([1, 280, 160, 100, 100, "cover", "Cover"])).collect())
-        }
-        _ => Answer::Json(Value::Null),
-    });
-    let under = NodeTarget { label: Some("under".into()), ..target("Button", "box-under", Rect { x: 290.0, y: 170.0, width: 80.0, height: 80.0 }) };
-    let tapped = runner.session().tap(&TapParams { point: Point { x: 330.0, y: 210.0 }, target: Some(under) }, &call(600));
-    let requests = runner.requests();
-    let sent: Vec<&Value> = requests.iter().filter(|request| request["op"] == "tap").collect();
-    assert_eq!((tapped.map_err(|failure| failure.message), sent), (Err("tap: something covers the element".to_owned()), vec![]));
-    assert!(requests.iter().filter(|request| request["op"] == "elements_at").count() > 2, "it was asked again");
+            Some("activation_point") => Answer::Json(answer.clone()),
+            Some("elements_at") => {
+                asked += 1;
+                if asked > 2 {
+                    return Answer::Json(Value::Null);
+                }
+                Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| json!([1, 280, 160, 100, 100, "cover", "Cover"])).collect())
+            }
+            _ => Answer::Json(Value::Null),
+        });
+        let under = NodeTarget { label: Some("under".into()), ..target("Button", "box-under", Rect { x: 290.0, y: 170.0, width: 80.0, height: 80.0 }) };
+        let tapped = runner.session().tap(&TapParams { point: Point { x: 330.0, y: 210.0 }, target: Some(under) }, &call(600));
+        let requests = runner.requests();
+        let sent: Vec<&Value> = requests.iter().filter(|request| request["op"] == "tap").collect();
+        assert_eq!((tapped.map_err(|failure| failure.message), sent), (Err("tap: something covers the element".to_owned()), vec![]), "said {said}");
+        assert!(requests.iter().filter(|request| request["op"] == "elements_at").count() > 2, "it was asked again");
+    }
+}
+
+/// SwiftUI on iOS 26 lists a view around a button of its toolbar with the frame and the names of that button, and it says a
+/// point of its own. The runner knows the button by its type, also when the driver types it as something else.
+#[test]
+fn the_app_is_asked_about_the_button_and_not_about_the_view_around_it_that_has_its_names() {
+    let menu = json!([4, 9, 0, 16, 300, 361, 52]);
+    for (held, role) in [(vec![], "Button"), (vec![menu], "PopUpButton")] {
+        let mut rows = vec![json!([2, 1, 0, 16, 300, 361, 52, "plan", "Plan"]), json!([3, 9, 0, 16, 300, 361, 52, "plan", "Plan"])];
+        rows.extend(held);
+        let runner = Runner::start(move |request, _| match request["op"].as_str() {
+            Some("snapshot") => Answer::Json(screen("com.example.shop", rows.clone())),
+            // The first of its rows that the request fits.
+            Some("activation_point") => {
+                let is_meant =
+                    |row: &&Value| request["types"].as_array().unwrap().contains(&row[1]) && row[7] == request["identifier"] && row[8] == request["label"];
+                Answer::Json(if rows.iter().find(is_meant).unwrap()[1] == 9 { json!([330.5, 326]) } else { json!([40, 326]) })
+            }
+            Some("elements_at") => {
+                Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| json!([9, 16, 300, 361, 52, "plan", "Plan"])).collect())
+            }
+            _ => Answer::Json(Value::Null),
+        });
+        let rect = Rect { x: 16.0, y: 300.0, width: 361.0, height: 52.0 };
+        let plan = NodeTarget { label: Some("Plan".into()), ..target(role, "plan", rect) };
+        runner.session().tap(&TapParams { point: rect.center(), target: Some(plan) }, &call(5000)).unwrap();
+        assert_eq!(taps(&runner), [(330.5, 326.0)], "{role}");
+    }
 }
 
 /// A point is asked about as the app has it, which is as the screen has it only while the phone stands upright, and the
