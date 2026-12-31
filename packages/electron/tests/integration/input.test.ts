@@ -104,6 +104,35 @@ describe('HTML drag through screen.mouse', () => {
   });
 });
 
+const dropPage = (gap: number, script: string) => `<title>Drop</title><body style="margin:0">
+  <div id="source" draggable="true" style="width:100px;height:100px">Source</div>
+  <div id="board" style="margin-top:${gap}px"><div style="width:100px;height:100px">Zone</div></div>
+  <output></output>
+  <script>
+    const source = document.getElementById('source');
+    const output = document.querySelector('output');
+    source.addEventListener('dragstart', (event) => event.dataTransfer.setData('text/plain', 'payload'));
+    document.addEventListener('dragover', (event) => { if (event.target.textContent === 'Zone') event.preventDefault(); });
+    document.addEventListener('drop', (event) => { event.preventDefault(); output.textContent = 'dropped ' + event.dataTransfer.getData('text/plain'); });
+    ${script}
+  </script></body>`;
+
+describe('HTML drag through dragTo', () => {
+  it.each([
+    ['must be scrolled into view', dropPage(1500, '')],
+    ['moves when the drag starts', dropPage(100, "source.addEventListener('dragstart', () => setTimeout(() => { source.style.display = 'none'; }));")],
+    ['is replaced when the source is pressed', dropPage(100, "source.addEventListener('pointerdown', () => { document.getElementById('board').innerHTML = '<div style=\"width:100px;height:100px\">Zone</div>'; });")],
+  ])('drops on a zone that %s', async (_name, page) => {
+    await using context = await launchApp(oneWindow(page));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByText('Source').dragTo(screen.getByText('Zone'), { timeout: 5_000 });
+
+    await expect(screen.getByRole('status')).toHaveText('dropped payload');
+  });
+});
+
 describe('keyboard input to a new window', () => {
   it('types into the autofocused field right after open', async () => {
     await using context = await launchApp(oneWindow('<title>Login</title><input autofocus aria-label="Login">'));

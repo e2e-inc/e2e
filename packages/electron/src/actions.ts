@@ -22,8 +22,8 @@ import { actionablePoint, checkStable, contentBox, hitTest, waitReady, whole, ty
 import { answerWithin, type Budget } from './budget.ts';
 import { hasKey, type MouseButton } from './cdp/input.ts';
 import type { DevTools } from './devtools.ts';
-import { closedWindow, invalidState, lostFocus, nodeGone, notActionable, tornDown, unsupported } from './errors.ts';
-import { nextFrame, scrollTarget, viewportSize } from './in-page/node-ops.ts';
+import { closedWindow, invalidState, lostFocus, nodeGone, notActionable, stale, tornDown, unsupported } from './errors.ts';
+import { nextFrame, scrollTarget, viewportSize, type NodeOps } from './in-page/node-ops.ts';
 import { MAX_TIMER_MS, type PageTarget } from './page.ts';
 import { closedScreen, screenId, type AppWindow, type Windows } from './windows.ts';
 
@@ -62,6 +62,7 @@ export interface ActionContext {
   readonly screen: string | undefined;
   readonly touchscreen: boolean;
   readonly chromiumMajor: number | undefined;
+  readonly locate?: (expression: LocatorExpression) => Promise<readonly NodeRef[]>;
   readonly located?: Located;
 }
 
@@ -83,6 +84,10 @@ type CheckedWatch = { readonly reported: () => boolean | undefined; readonly sto
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
 type SwipePath = { readonly from: ViewportPoint; readonly to: ViewportPoint };
+
+type DropTarget = { readonly node: Step; readonly point: ViewportPoint; readonly box: Box | null };
+
+type DragLocator = { readonly start: (to: ViewportPoint) => ViewportPoint | undefined; readonly confirm: () => Promise<ViewportPoint> };
 
 type Touch = (at: ViewportPoint, held?: (going: () => void) => Promise<void>, startAt?: number) => Promise<void>;
 
@@ -558,28 +563,163 @@ function isGone(cause: unknown): boolean {
   return (cause instanceof EngineError && cause.code === 'NODE_STALE') || nodeGone(cause);
 }
 
-async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
-  const target = await step.devtools.backendNodeOf(step.window.page, step.context.windows.bind(action.target, step.context.screen).node);
-  if (step.context.touchscreen) return touchDragTo(step, target);
-  await drag(step.budget, step.window, await actionablePoint(step, true), () =>
-    actionablePoint({ ...step, backendNodeId: target }, false).catch((cause: unknown) => {
-      if (cause instanceof EngineError && cause.code === 'NOT_ACTIONABLE') {
-        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `the drop target ${cause.message.replace(/^the element /, '')}, and the source was already pressed`, { retryable: false, cause });
+async function untilDropMatched<T>(step: Step, ref: NodeRef, use: (target: Step) => Promise<T>): Promise<T> {
+  const { devtools, window, context } = step;
+  const { windows, screen, locate } = context;
+  const expression = locate === undefined ? undefined : windows.locatorOf(ref);
+  if (expression === undefined || locate === undefined) return use({ ...step, backendNodeId: await devtools.backendNodeOf(window.page, windows.bind(ref, screen).node) });
+  let result: { readonly value: T } | undefined;
+  let reason = 'the located element changed before the action ran';
+  await pollCondition({
+    deadline: step.deadline,
+    signal: step.operation.signal,
+    negated: false,
+    evaluate: async () => {
+      const matches = await locate(expression);
+      if (matches.length > 1) throw stale('the locator now matches more than one element');
+      const match = matches[0];
+      if (match === undefined) return false;
+      try {
+        result = { value: await use({ ...step, backendNodeId: await devtools.backendNodeOf(window.page, windows.bind(match, screen).node) }) };
+        return true;
+      } catch (cause) {
+        if (!isGone(cause) || tornDown(cause)) throw cause;
+        if (cause instanceof EngineError) reason = cause.message;
+        return false;
       }
-      throw cause;
-    }),
+    },
+    onTimeout: () => stale(reason),
+  });
+  if (result === undefined) throw stale(reason);
+  return result.value;
+}
+
+function dropFailure(step: Step, cause: unknown): unknown {
+  if (!(cause instanceof EngineError) || (cause.code !== 'NOT_ACTIONABLE' && cause.code !== 'NODE_STALE')) return cause;
+  const reason = `the drop target ${cause.message.replace(/^the element /, '')}`;
+  if (step.budget.sent) return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${reason}, and the source was already pressed`, { retryable: false, cause });
+  return cause.code === 'NOT_ACTIONABLE' ? new EngineError('NOT_ACTIONABLE', reason, { retryable: false, cause }) : cause;
+}
+
+async function dropTarget(step: Step, ref: NodeRef): Promise<DropTarget> {
+  try {
+    return await untilDropMatched(step, ref, async (node) => {
+      const point = await actionablePoint(node, false);
+      return { node, point, box: await node.devtools.callOn(node.window.page, node.backendNodeId, 'box') };
+    });
+  } catch (cause) {
+    throw dropFailure(step, cause);
+  }
+}
+
+async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
+  step.context.windows.bind(action.target, step.context.screen);
+  if (step.context.touchscreen) return touchDragTo(step, action.target);
+  const { devtools, window, budget, backendNodeId } = step;
+  const from = await actionablePoint(step, true);
+  const sourceBox = await devtools.callOn(window.page, backendNodeId, 'box');
+  let before: DropTarget | undefined;
+  const target = async (): Promise<ViewportPoint> => {
+    before = await dropTarget(step, action.target);
+    return before.point;
+  };
+  let scrolled = false;
+  let htmlDrag = true;
+  let started = false;
+  let unscrolled: ViewportPoint | undefined;
+  await drag(
+    budget,
+    window,
+    from,
+    async () => {
+      let preview: Awaited<ReturnType<NodeOps['dragTargetPreview']>>;
+      try {
+        preview = await untilDropMatched(step, action.target, async (node) => {
+          await waitReady(node, 'checkVisible');
+          return devtools.callOn(window.page, node.backendNodeId, 'dragTargetPreview');
+        });
+      } catch (cause) {
+        throw dropFailure(step, cause);
+      }
+      const { box } = preview;
+      scrolled = preview.view.ratio < 1;
+      unscrolled = box === null ? undefined : { x: box.x + box.width / 2 - from.x, y: box.y + box.height / 2 - from.y };
+      htmlDrag = await devtools.callOn(window.page, backendNodeId, 'startsHtmlDrag', from.x, from.y).catch(() => true);
+      if (scrolled && htmlDrag) {
+        const start = await dragStart(window, from, unscrolled);
+        await budget.send(() => window.page.mouse.move(start.x, start.y, budget));
+        started = true;
+      }
+      return target();
+    },
+    undefined,
+    {
+      start: (to) => {
+        if (started) return undefined;
+        if (!scrolled) return insideToward(from, to, sourceBox);
+        if (before === undefined) return undefined;
+        const toward = unscrolled === undefined || Math.hypot(to.x - from.x, to.y - from.y) >= 20 ? from : { x: to.x + unscrolled.x, y: to.y + unscrolled.y };
+        return insideToward(to, toward, before.box);
+      },
+      confirm: async () => {
+        if (before === undefined) return target();
+        if (!htmlDrag) return before.point;
+        const { node, point, box } = before;
+        const still = await hitTest(node, point.x, point.y).catch(() => undefined);
+        if (still === undefined) return target();
+        if (still.ok) return point;
+        const now = await devtools.callOn(window.page, node.backendNodeId, 'box').catch(() => null);
+        return now !== null && box !== null && sameBox(now, box) ? point : target();
+      },
+    },
   );
 }
 
-async function touchDragTo(step: Step, target: number): Promise<void> {
+async function dragStart(window: AppWindow, from: ViewportPoint, toward: ViewportPoint | undefined): Promise<ViewportPoint> {
+  const viewport = await window.page.evaluate(viewportSize);
+  const stepToward = (origin: number, delta: number, limit: number): number => {
+    const away = origin >= 10 ? -1 : 1;
+    const dir = delta === 0 ? away : Math.sign(delta);
+    const candidate = origin + dir * 10;
+    return candidate >= 0 && candidate < limit ? candidate : origin - dir * 10;
+  };
+  if (toward === undefined) return whole({ x: stepToward(from.x, 1, viewport.width), y: from.y });
+  return Math.abs(toward.x) >= Math.abs(toward.y)
+    ? whole({ x: stepToward(from.x, toward.x, viewport.width), y: from.y })
+    : whole({ x: from.x, y: stepToward(from.y, toward.y, viewport.height) });
+}
+
+function insideToward(from: ViewportPoint, to: ViewportPoint, box: Box | null): ViewportPoint | undefined {
+  const length = Math.hypot(to.x - from.x, to.y - from.y);
+  if (box === null || length === 0) return undefined;
+  const unitX = (to.x - from.x) / length;
+  const unitY = (to.y - from.y) / length;
+  const room = (unit: number, at: number, low: number, high: number): number => {
+    if (unit > 0) return (high - 1 - at) / unit;
+    if (unit < 0) return (low + 1 - at) / unit;
+    return length;
+  };
+  const reach = Math.min(length / 2, room(unitX, from.x, box.x, box.x + box.width), room(unitY, from.y, box.y, box.y + box.height));
+  return reach < 1 ? undefined : whole({ x: from.x + unitX * reach, y: from.y + unitY * reach });
+}
+
+function sameBox(a: Box, b: Box): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+async function touchDragTo(step: Step, ref: NodeRef): Promise<void> {
   const { devtools, window, backendNodeId } = step;
-  const dropPoint = (): Promise<ViewportPoint> =>
-    actionablePoint({ ...step, backendNodeId: target }, false, { scroll: false, stable: true }).catch((cause: unknown) => {
-      if (!(cause instanceof EngineError) || cause.code !== 'NOT_ACTIONABLE') throw cause;
+  const dropPoint = async (): Promise<DropTarget> => {
+    try {
+      return await untilDropMatched(step, ref, async (node) => ({ node, point: await actionablePoint(node, false, { scroll: false, stable: true }), box: null }));
+    } catch (cause) {
+      if (!(cause instanceof EngineError) || (cause.code !== 'NOT_ACTIONABLE' && cause.code !== 'NODE_STALE')) throw cause;
       const reason = `the drop target ${cause.message.replace(/^the element /, '')}`;
       if (step.budget.sent) throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `${reason}, and the source was already pressed`, { retryable: false, cause });
+      if (cause.code === 'NODE_STALE') throw cause;
       throw new EngineError('NOT_ACTIONABLE', `${reason}; a touch dragTo does not scroll to its target, so bring the target into view first`, { retryable: false, cause });
-    });
+    }
+  };
   let reason: string | undefined;
   let route: SwipePath | undefined;
   await pollCondition({
@@ -588,13 +728,13 @@ async function touchDragTo(step: Step, target: number): Promise<void> {
     negated: false,
     evaluate: async () => {
       const from = await actionablePoint(step, true, { stable: true });
-      const to = await dropPoint();
+      const { node, point: to } = await dropPoint();
       const settled = await checkStable(step, reason);
       if (!settled.ok) {
         reason = settled.reason === reason ? reason : `the source moved while its target was waited on: ${settled.reason}`;
         return false;
       }
-      const dropped = await hitTest({ devtools, window, backendNodeId: target }, to.x, to.y);
+      const dropped = await hitTest(node, to.x, to.y);
       if (!dropped.ok) {
         reason = `the target is covered: ${dropped.reason}`;
         return false;
@@ -619,10 +759,13 @@ async function touchDragTo(step: Step, target: number): Promise<void> {
   await touchDrag(step.context, step.budget, window, route, {
     holdMs: DRAG_HOLD_MS,
     target: () =>
-      dropPoint().catch((cause: unknown) => {
-        if (window.page.isClosed()) return before;
-        throw cause;
-      }),
+      dropPoint().then(
+        ({ point }) => point,
+        (cause: unknown) => {
+          if (window.page.isClosed()) return before;
+          throw cause;
+        },
+      ),
   });
 }
 
@@ -795,13 +938,21 @@ async function longPress(budget: Budget, window: AppWindow, at: ViewportPoint, d
   if (held < durationMs) throw new EngineError('OPERATION_TIMEOUT', `the press was released after ${Math.round(held)}ms of ${durationMs}ms: the step's timeout ran out`, { retryable: false });
 }
 
-async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number): Promise<void> {
+async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, locator?: DragLocator): Promise<void> {
   const { mouse } = window.page;
   await budget.send(() => mouse.move(from.x, from.y, budget));
   await budget.send(() => mouse.down('left', 1, { local: true }));
   let reached = false;
   try {
     const to = await target();
+    if (locator !== undefined) {
+      const first = locator.start(to);
+      if (first !== undefined) await budget.send(() => mouse.move(first.x, first.y, budget));
+      const confirmed = await locator.confirm();
+      await budget.send(() => mouse.move(confirmed.x, confirmed.y, budget));
+      reached = true;
+      return;
+    }
     const steps = durationMs === undefined ? 2 : Math.max(2, Math.round(durationMs / FRAME_MS));
     for (let step = 1; step <= steps; step += 1) {
       await budget.send(() => mouse.move(Math.round(from.x + ((to.x - from.x) * step) / steps), Math.round(from.y + ((to.y - from.y) * step) / steps), budget));
