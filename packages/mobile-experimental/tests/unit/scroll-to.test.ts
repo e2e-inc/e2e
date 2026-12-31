@@ -131,6 +131,36 @@ describe('scrollTo on the device surface', () => {
     expect(swipes).toEqual(swipes.map(() => ({ from: { x: 195, y: 633 }, to: { x: 195, y: 211 }, durationMs })));
   });
 
+  it.each([
+    ['android', 'bottom', 'y', 633, 101.28],
+    ['android', 'top', 'y', 211, 742.72],
+    ['android', 'right', 'x', 292.5, 97.5],
+    ['ios', 'bottom', 'y', 633, 211],
+  ] as const)('drags the physical %s screen towards the %s', async (platform, edge, axis, start, end) => {
+    const h = harness({ platform, transition: 0 });
+    h.fake.respond('openSession', () => ({ kind: 'device' }));
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge }, operation());
+    const swipe = h.fake.lastArgs('swipe');
+    expect(swipe.from[axis]).toBe(start);
+    expect(swipe.to[axis]).toBeCloseTo(end);
+    expect(swipe.durationMs).toBe(300);
+  });
+
+  it('keeps the shorter stroke when a bar moves the start on a physical Android device', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    h.fake.respond('openSession', () => ({ kind: 'device' }));
+    await openHandle(h);
+    screens(h, [{ nodes: [
+      { role: 'ScrollView', scrollable: true, rect: { x: 0, y: 0, ...PHONE } },
+      { role: 'Toolbar', rect: { x: 0, y: 520, width: PHONE.width, height: 120 } },
+    ] }]);
+    const { root } = await h.handle.observe!({}, operation());
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    expect(h.fake.lastArgs('swipe')).toEqual({ from: { x: 195, y: 512 }, to: { x: 195, y: 90 }, durationMs: 300 });
+  });
+
   it('waits out the bounce at the edge, so reads that catch it at different heights still end the scroll', async () => {
     const h = await opened();
     const { root } = await h.handle.observe!({}, operation());
