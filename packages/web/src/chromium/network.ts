@@ -413,7 +413,7 @@ function forgetRequest(state: SessionState, id: string): void {
   state.fetchIds.delete(id);
 }
 
-const REQUEST_KEPT = new Set(['origin', 'referer', 'access-control-request-headers', 'access-control-request-method']);
+const REQUEST_KEPT = new Set(['origin', 'access-control-request-headers', 'access-control-request-method']);
 
 const BODY_HEADERS = ['content-type', 'content-encoding', 'content-language', 'content-location'];
 

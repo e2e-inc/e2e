@@ -105,6 +105,17 @@ describe('app.headers and app.basicAuth', () => {
     });
   });
 
+  it('leaves the Referer to the referrer policy when a request redirects to another origin', async () => {
+    app.redirects.set('/away-with-referer', `${otherSite}/headers?name=referer`);
+    await withContext({ headers: { 'x-fixture-header': 'referrer' } }, app, async (context) => {
+      await context.handle.navigate({ url: `${app.url}/headers?token=SECRET` }, operation());
+      const page = await testPage(context.handle);
+      const fetched = (url: string) => page.evaluate((target) => fetch(target).then((response) => response.text()), url);
+      expect(await fetched('/headers?name=referer')).toContain(`>${app.url}/headers?token=SECRET<`);
+      expect(await fetched('/away-with-referer')).toContain(`>${app.url}/<`);
+    });
+  });
+
   it('scopes the headers to each redirect hop of a web worker request too', async () => {
     app.redirects.set('/to-listed', `${otherPort}/headers`);
     app.redirects.set('/to-unlisted', `${otherSite}/headers`);
