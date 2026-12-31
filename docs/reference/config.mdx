@@ -1990,7 +1990,7 @@ export default defineConfig({
 | `SECRET_UNAVAILABLE` | A secret used in `env` is missing, its provider throws, or the provider returns an invalid value. |
 | `INVALID_CONFIG` | When the service starts: a `log` outside the project root, or an `args` or `env` function throws or returns the wrong shape. |
 | `APP_ALREADY_RUNNING` | Without `reuseExisting`, `readyPath` already answers. |
-| `APP_UNREACHABLE` | The server fails to spawn, its `log` cannot be opened, `startupTimeout` expires, it exits before readiness, it exits unexpectedly during `e2e run`, an `args` or `env` function doesn't return within `startupTimeout`, a secret provider used in `env` doesn't settle within it, or an `env` value contains a null byte. |
+| `APP_UNREACHABLE` | The server fails to spawn, its `log` cannot be opened, `startupTimeout` expires, it exits before readiness, it exits unexpectedly during `e2e run`, or an `args` or `env` function, or a secret provider used in `env`, doesn't settle within `startupTimeout`. |
 
 <Warning>
 `log` holds the raw, unredacted output. Keep it in an ignored directory.
