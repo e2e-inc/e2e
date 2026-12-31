@@ -979,7 +979,7 @@ describe('context apps and settings', () => {
     expect(labelOf('context.setClipboard', '482913')).toBe('6 chars');
   });
 
-  describe('device session recovery before app.open()', () => {
+  describe('device session recovery', () => {
     const noActiveSession = (session = 'e2e-ios-0'): AppError =>
       new AppError(
         'SESSION_NOT_FOUND',
@@ -1118,22 +1118,32 @@ describe('context apps and settings', () => {
       expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.appState']);
     });
 
-    it('does not auto-open a device session after app.close() on the same handle', async () => {
+    it('recovers a device-only session after app.close() while app calls still need app.open()', async () => {
       const h = harness({ device: 'iPhone 16e' });
       statefulSession(h);
       await openHandle(h);
       await h.handle.closeApp!(operation());
+      const device = contextFor(h);
       const before = h.fake.calls.length;
 
-      await expect(contextFor(h).isLocked()).rejects.toMatchObject({ code: 'INVALID_STATE' });
-      await expect(contextFor(h).setOrientation('portrait')).rejects.toMatchObject({ code: 'INVALID_STATE' });
-      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([
+      await expect(device.isLocked()).resolves.toBe(false);
+      await device.setOrientation('portrait');
+      await expect(device.foregroundApp()).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      await expect(h.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      await h.handle.closeApp!(operation());
+
+      const recorded = h.fake.calls.slice(before);
+      expect(recorded.map((call) => call.method)).toEqual([
+        'command.lockScreen',
+        'apps.open',
         'command.lockScreen',
         'command.orientation',
+        'sessions.close',
       ]);
+      expect(recorded[1]!.args).toEqual({ platform: 'ios', device: 'iPhone 16e', snapshot: false });
 
       await h.handle.openApp!(undefined, operation());
-      await expect(contextFor(h).isLocked()).resolves.toBe(false);
+      await expect(h.handle.observe!({}, operation())).resolves.toMatchObject({ viewport: { width: 390, height: 844 } });
     });
 
     it('serializes concurrent device calls before app.open() so apps.open runs only once', async () => {
@@ -1284,23 +1294,6 @@ describe('context apps and settings', () => {
       expect(h2.fake.methods()).not.toContain('sessions.close');
     });
 
-    it('closes a device-only recovered session on app.close() and suppresses further recovery on the handle', async () => {
-      const h = harness({ device: 'iPhone 16e' });
-      statefulSession(h);
-      await h.start();
-      await h.open();
-      const device = contextFor(h);
-
-      await device.setOrientation('portrait');
-      const beforeClose = h.fake.calls.length;
-      await h.handle.closeApp!(operation());
-      expect(h.fake.calls.slice(beforeClose).map((call) => call.method)).toEqual(['sessions.close']);
-
-      const afterClose = h.fake.calls.length;
-      await expect(device.setOrientation('landscape-left')).rejects.toMatchObject({ code: 'INVALID_STATE' });
-      expect(h.fake.calls.slice(afterClose).map((call) => call.method)).toEqual(['command.orientation']);
-    });
-
     it('propagates missing-session errors instead of opening an app-less session when an app is already open on the handle', async () => {
       const h = harness({ device: 'iPhone 16e' });
       await openHandle(h);
@@ -1335,19 +1328,52 @@ describe('context apps and settings', () => {
       expect(h.fake.calls.slice(beforeClose).map((call) => call.method)).toEqual(['sessions.close']);
     });
 
-    it('marks appClosed when app.close() is called on a fresh handle so subsequent device commands do not auto-open a session', async () => {
+    it('does not recover a device session while app.close() is in flight', async () => {
       const h = harness({ device: 'iPhone 16e' });
-      statefulSession(h);
+      let active = false;
+      const openGate = deferred();
+      const closeGate = deferred();
+      const needsSession = (): object => {
+        if (!active) throw noActiveSession();
+        return {};
+      };
+      h.fake.respond('command.orientation', needsSession);
+      h.fake.respond('command.home', needsSession);
+      h.fake.respond('apps.open', async () => {
+        await openGate.promise;
+        active = true;
+        return { session: 's', identifiers: {} };
+      });
+      h.fake.respond('sessions.close', async () => {
+        active = false;
+        await closeGate.promise;
+        return {};
+      });
       await h.start();
       await h.open();
-      await h.handle.closeApp!(operation());
-
+      const device = contextFor(h);
       const before = h.fake.calls.length;
-      await expect(contextFor(h).setOrientation('portrait')).rejects.toMatchObject({ code: 'INVALID_STATE' });
-      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.orientation']);
+
+      const rotated = expect(device.setOrientation('portrait')).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      await vi.waitFor(() => expect(h.fake.methods()).toContain('apps.open'));
+      const closed = h.handle.closeApp!(operation());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      openGate.resolve();
+      await rotated;
+
+      await vi.waitFor(() => expect(h.fake.methods()).toContain('sessions.close'));
+      await expect(device.home()).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      closeGate.resolve();
+      await closed;
+      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([
+        'command.orientation',
+        'apps.open',
+        'sessions.close',
+        'command.home',
+      ]);
     });
 
-    it('does not leave appClosed set when app.close() aborts while waiting for an in-flight recovery open', async () => {
+    it('still recovers when app.close() aborts while waiting for an in-flight recovery open', async () => {
       const h = harness({ device: 'iPhone 16e' });
       const openGate = deferred<object>();
       let hasSession = false;
