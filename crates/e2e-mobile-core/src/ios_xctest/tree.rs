@@ -1541,7 +1541,7 @@ mod tests {
             json!([
                 [0, 2, 0, 0, 0, 400, 800],
                 [1, 4, 0, 0, 0, 400, 800],
-                [2, 47, 0, 0, 0, 200, 800],
+                [2, 46, 0, 0, 0, 200, 800],
                 [3, 9, 0, 10, 720, 180, 40, "", "Row"],
                 [3, 1, 0, 180, 100, 20, 600, "", "Vertical scroll bar, 2 pages", "0%"],
                 [2, 1, 0, 250, 708, 120, 40],
@@ -1556,7 +1556,7 @@ mod tests {
             json!([
                 [0, 2, 0, 0, 0, 400, 800],
                 [1, 4, 0, 0, 0, 400, 800],
-                [2, 47, 0, 0, 0, 400, 800],
+                [2, 46, 0, 0, 0, 400, 800],
                 [3, 9, 0, 10, 680, 360, 100, "part-row", "Part"],
                 [3, 1, 0, 380, 100, 20, 600, "", "Vertical scroll bar, 2 pages", "0%"],
                 [2, 1, 0, 16, 708, 270, 40],
@@ -1564,15 +1564,14 @@ mod tests {
             ]),
         );
         let mut probed = Vec::new();
-        let mut cover = RawNode::new(0, 0, "Other");
-        cover.label = Some("Badge".into());
-        cover.rect = Rect { x: 10.0, y: 680.0, width: 360.0, height: 20.0 };
+        let mut batches = 0;
         let _ = reached(&clipped.nodes, 3, None, Point { x: 190.0, y: 690.0 }, clipped.viewport, |points| {
+            batches += 1;
             probed.extend_from_slice(points);
-            Ok(points.iter().map(|_| Some(Some(cover.clone()))).collect())
+            Ok(points.iter().map(|_| Some(None)).collect())
         })
         .unwrap();
-        assert!(!probed.is_empty());
+        assert!(batches >= 2 && probed.len() > 5, "expected fallback grid sampling, got {batches} batch(es) / {} points", probed.len());
         assert!(probed.iter().all(|point| point.y <= 700.0), "probed behind the pinned bar: {probed:?}");
     }
 
