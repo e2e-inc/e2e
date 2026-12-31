@@ -193,6 +193,20 @@ describe('locators', () => {
     await expect(screen.locator('#host .hit')).toHaveCount(0);
   });
 
+  it('filters by the text an element shows and by its own text in has and hasNot, as the web engine does', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <ul><li>Paid</li><li><span>Paid</span> <button>Undo</button></li><li>Due <button aria-label="Mark as Paid">x</button> <input value="Paid"></li></ul>`));
+    await context.app.open();
+    const { screen } = context;
+    const items = screen.getByRole('listitem');
+
+    await expect(items.filter({ hasText: 'Paid' })).toHaveText(['Paid', 'Paid Undo']);
+    await expect(items.filter({ hasNotText: 'Paid' })).toHaveText(['Due x']);
+    await expect(items.filter({ has: screen.getByText('Paid') })).toHaveCount(2);
+    await expect(items.filter({ has: screen.getByText('Paid'), hasNot: screen.getByRole('button') })).toHaveText(['Paid']);
+    await expect(screen.getByRole('button').filter({ has: screen.getByText('Undo') })).toHaveCount(1);
+  });
+
   it('reports how much of an element a clipping scroller leaves in the viewport', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <body style="margin: 0">

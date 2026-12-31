@@ -275,6 +275,7 @@ describe('resolveExpression', () => {
     expect(resolveRows({ has: query('text', 'Paid') })).toEqual(['own', 'child']);
     expect(resolveRows({ hasNot: query('text', 'Paid') })).toEqual(['by-value', 'by-name']);
     expect(resolveRows({ has: query('role', 'row') })).toEqual([]);
+    expect(resolveRows({ has: { kind: 'query', query: { kind: 'text', value: exact('Paid') }, scope: query('text', 'Paid') } })).toEqual(['own', 'child']);
   });
 
   it('hands a custom node to the engine hook, and refuses one without it', () => {

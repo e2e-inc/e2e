@@ -156,12 +156,13 @@ function resolve(
   options: ResolveExpressionOptions,
   owner?: SemanticNode,
 ): SemanticNode[] {
+  const reach = owner === undefined ? within : subtreeRange(owner, tree);
   switch (expression.kind) {
     case 'union': {
       const left = resolve(expression.left, within, tree, options, owner);
       const right = resolve(expression.right, within, tree, options, owner);
       if (left.length === 0 && right.length === 0) return [];
-      return inDocumentOrder([...left, ...right], owner === undefined ? within : subtreeRange(owner, tree), tree);
+      return inDocumentOrder([...left, ...right], reach, tree);
     }
     case 'query': {
       const textQuery = options.textQuery ?? 'nameOrText';
@@ -177,7 +178,7 @@ function resolve(
       }
       const holders = scope ?? (owner === undefined ? [] : [owner]);
       const own = textQuery === 'text' && expression.query.kind === 'text' ? holders.filter(matchesQuery) : [];
-      const matches = own.length === 0 ? inside : inDocumentOrder([...own, ...inside], scope === undefined && owner !== undefined ? subtreeRange(owner, tree) : within, tree);
+      const matches = own.length === 0 ? inside : inDocumentOrder([...own, ...inside], reach, tree);
       return innermost ? innermostOnly(matches, tree) : matches;
     }
     case 'filter': {

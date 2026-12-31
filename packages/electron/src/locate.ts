@@ -336,9 +336,13 @@ export async function locateIn(
           const ids = new Set<string>();
           for (const candidate of candidates) {
             const children = candidate.children ?? [];
-            if (part.has !== undefined && resolveExpression(rewriteRoles(part.has, children), children, resolveOptions).length === 0) continue;
-            if (part.hasNot !== undefined && resolveExpression(rewriteRoles(part.hasNot, children), children, resolveOptions).length > 0) continue;
-            ids.add(candidate.ref.id);
+            const check: LocatorExpression = {
+              kind: 'filter',
+              source: markOf(new Set([candidate.ref.id])),
+              ...(part.has === undefined ? {} : { has: rewriteRoles(part.has, children) }),
+              ...(part.hasNot === undefined ? {} : { hasNot: rewriteRoles(part.hasNot, children) }),
+            };
+            if (resolveExpression(check, [candidate], resolveOptions).length > 0) ids.add(candidate.ref.id);
           }
           return markOf(ids);
         }

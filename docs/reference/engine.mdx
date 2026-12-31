@@ -1847,7 +1847,9 @@ async locate(expression) {
   a descendant's text.
 - With `textQuery: 'text'` a `text` query matches the `text` alone, as a
   browser does, for a tree that carries every element's text. A scoped text
-  query then also answers with the scope element when the text is its own.
+  query then also answers with the scope element when the text is its own, a
+  text query in a `filter`'s `has` or `hasNot` with the filtered node, and
+  `hasText` reads the `text` alone.
 - With `offTree`, a `role` query leaves out each node the option answers
   `true` for in addition to nodes with `states.hidden === true`. Other query
   kinds keep such a node.
