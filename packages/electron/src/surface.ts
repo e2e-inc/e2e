@@ -35,7 +35,7 @@ import { menuItems, pressMenuPath } from './menu.ts';
 import { nativeCombo } from './native-keys.ts';
 import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
 import { checkLaunchOptions, type ElectronAppOptions, type LaunchExtra, type ResolvedElectronOptions } from './options.ts';
-import { retryWhileCommitting } from './page.ts';
+import { retryWhileCommitting, type PageTarget } from './page.ts';
 import { Recorder } from './video.ts';
 import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
 
@@ -44,11 +44,14 @@ const FRAME_INPUT = new Set(['mouse.move', 'mouse.wheel', 'hover', 'longPress', 
 const TOUCH_FRAME_INPUT = new Set(['tap', 'doubleTap', 'multiTap', 'check', 'uncheck', 'setInputFiles', 'setInputFilePayloads']);
 
 const KEYBOARD_INPUT = new Set(['fill', 'clear', 'press', 'keyboard.type', 'keyboard.press', 'keyboard.insertText', 'keyboard.down', 'keyboard.up']);
+const FOCUSED_KEYBOARD_INPUT = new Set(['keyboard.type', 'keyboard.press', 'keyboard.insertText', 'keyboard.down', 'keyboard.up']);
 
 const CRASH_RELOAD_WAIT_MS = 2_000;
 const WINDOW_POLL_MS = 50;
 
 const TRACE_READ_MS = 1_000;
+
+const DRAW_MS = 1_000;
 
 const TITLE_MS = 1_000;
 const TITLE_FLOOR_MS = 100;
@@ -109,6 +112,7 @@ export class ElectronSurface {
   private disposed: Promise<void> | undefined;
   private readonly devtools = new DevTools();
   private readonly windowList = new Windows();
+  private readonly drawnFrames = new WeakMap<PageTarget, string>();
   private readonly dialogs: DialogRouter;
   private readonly app: AppProcess;
   private readonly events: AppEvents;
@@ -324,6 +328,7 @@ export class ElectronSurface {
       const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) => locateIn(this.devtools, window, expression, this.readContext(), traced), operation.signal);
       if (located === undefined) throw invalidState('the app has no open window');
       if (traced && located.screen !== undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
+      this.windowList.rememberLocator(located.nodes.map((node) => node.ref), expression);
       return located.nodes;
     });
   }
@@ -363,7 +368,7 @@ export class ElectronSurface {
     return where.window;
   }
 
-  private async act(operation: EngineCall, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>): Promise<void> {
+  private async act(operation: EngineCall, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>, native = false): Promise<void> {
     const { page } = window;
     let release: (() => void) | undefined;
     try {
@@ -377,6 +382,10 @@ export class ElectronSurface {
         }
         if (KEYBOARD_INPUT.has(label)) {
           await page.takeKeyboard(() => budget.check());
+          budget.check();
+        }
+        if (!native && FOCUSED_KEYBOARD_INPUT.has(label)) {
+          await this.app.refocusWebview(page, () => budget.check());
           budget.check();
         }
         await input(budget);
@@ -407,13 +416,26 @@ export class ElectronSurface {
     const { window, node } = this.windowList.bind(ref, operation.screenId);
     await this.act(operation, action.kind, window, async (budget) => {
       this.windowList.bind(ref, operation.screenId);
-      return await performOnNode(this.actions(operation), window, await this.devtools.backendNodeOf(window.page, node), action, budget);
+      const expression = this.windowList.locatorOf(ref);
+      const located = expression === undefined ? undefined : { ref, expression, locate: async (part: LocatorExpression) => (await locateIn(this.devtools, window, part, this.readContext())).nodes.map((each) => each.ref) };
+      return await performOnNode({ ...this.actions(operation), ...(located === undefined ? {} : { located }) }, window, await this.devtools.backendNodeOf(window.page, node), action, budget);
     });
   }
 
   async performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
-    await this.act(operation, action.kind, window, (budget) => performAtPoint(this.actions(operation), window, point, action, budget));
+    await this.act(operation, action.kind, window, async (budget) => {
+      const { page } = window;
+      const { generation } = page;
+      const drawn = `${generation} ${page.childFrameNavigations}`;
+      if (this.drawnFrames.get(page) !== drawn) {
+        await page.captured(() => answerWithin(page.session.send('Page.captureScreenshot', { format: 'jpeg', quality: 1 }), Math.min(DRAW_MS, budget.deadline.remaining() / 2)));
+        if (page.isCrashed()) throw crashed();
+        if (page.generation !== generation) throw notActionable(`the window loaded another document before ${action.kind} was sent, so nothing was sent`);
+        this.drawnFrames.set(page, drawn);
+      }
+      await performAtPoint(this.actions(operation), window, point, action, budget);
+    });
   }
 
   async typeText(text: string, options: { readonly replace: boolean }, operation: EngineCall): Promise<void> {
@@ -438,7 +460,7 @@ export class ElectronSurface {
       await driverCall(driver, budget, true, (call) => driver.press({ pid, windowId, combo, physical: false, ...call }));
       const pressed = parseKey(key)?.key;
       if (pressed !== undefined) window.page.keyboard.forget(pressed.kind === 'named' ? pressed.name : pressed.char);
-    });
+    }, true);
   }
 
   async menuItems(operation: EngineCall): Promise<readonly ElectronMenuItem[]> {
@@ -677,7 +699,7 @@ export class ElectronSurface {
   async screenshot(options: EngineScreenshotOptions, operation: EngineCall): Promise<Blob> {
     const window = this.requireWindow(operation);
     const region = options.fullPage === true || options.clip !== undefined ? options : undefined;
-    const png = await withBudget(operation, 'screenshot', () => screenshotBytes(window, region));
+    const png = await withBudget(operation, 'screenshot', (budget) => screenshotBytes(window, region, budget.deadline));
     return new Blob([png], { type: 'image/png' });
   }
 

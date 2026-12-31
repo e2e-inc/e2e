@@ -27,6 +27,16 @@ function startCountingServer(hits: Map<string, number>): Promise<{ server: Serve
       response.end();
       return;
     }
+    if (pathname === '/unicode') {
+      response.writeHead(200, {
+        'set-cookie': Buffer.from('name=José').toString('latin1'),
+        'x-received': request.headers.cookie ?? '',
+        'x-disposition-bytes': Buffer.from(request.headers['content-disposition'] ?? '', 'latin1').toString('hex'),
+        'x-latin1': 'caf\u00e9',
+      });
+      response.end();
+      return;
+    }
     if (pathname === '/binary') {
       response.writeHead(200, { 'content-type': 'application/octet-stream' });
       response.end(ALL_BYTES);
@@ -39,6 +49,21 @@ function startCountingServer(hits: Map<string, number>): Promise<{ server: Serve
         'content-length': '4096',
       });
       response.write(Buffer.alloc(1024, 'x'));
+      return;
+    }
+    if (pathname === '/loading-links') {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<!doctype html><title>Reports</title><a href="/report.csv">Download report</a><a href="/no-content">Ping</a><a href="e2e-test:compose">Compose</a><img src="/stalled-nav" alt="">');
+      return;
+    }
+    if (pathname === '/report.csv') {
+      response.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report.csv"' });
+      response.end('a,b\n');
+      return;
+    }
+    if (pathname === '/no-content') {
+      response.writeHead(204);
+      response.end();
       return;
     }
     if (pathname === '/stalled-nav') {
@@ -179,6 +204,35 @@ describe('browser route and waitForResponse decisions', () => {
       expect(hits.get('/echo')).toBe(1);
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it.each(['the built-in', 'a patched'])('fetches and fulfills headers beyond ASCII as UTF-8 with %s global fetch', async (transport) => {
+    const fetch = globalThis.fetch;
+    const spy = transport === 'a patched' ? vi.spyOn(globalThis, 'fetch').mockImplementation((...args) => fetch(...args)) : undefined;
+    try {
+      const cookies = async () => (await browser.cookies()).map(({ name, value }) => `${name}=${value}`).toSorted();
+      const disposition = Buffer.from('attachment; filename="東京.txt"');
+      let headers: Readonly<Record<string, string>> = {};
+      let stored: string[] = [];
+      await browser.route('**/unicode', async (route) => {
+        ({ headers } = await route.fetch());
+        stored = await cookies();
+        await route.fulfill({ headers, body: '' });
+      });
+      await page.evaluate(() => { document.cookie = 'city=東京'; });
+      const received = await page.evaluate(async ([url, value]) => {
+        const reply = await window.fetch(url!, { method: 'POST', headers: { 'Content-Disposition': value! }, body: 'file' });
+        return [...reply.headers.get('x-received')!].map((byte) => byte.charCodeAt(0));
+      }, [`${origin}/unicode`, disposition.toString('latin1')] as const);
+      expect(headers).toMatchObject({
+        'x-received': 'city=東京', 'x-disposition-bytes': disposition.toString('hex'), 'x-latin1': 'café', 'set-cookie': 'name=José',
+      });
+      expect(stored).toEqual(['city=東京', 'name=José']);
+      expect(received).toEqual([...Buffer.from('city=東京')]);
+      expect(await cookies()).toEqual(stored);
+    } finally {
+      spy?.mockRestore();
     }
   });
 
@@ -473,6 +527,49 @@ describe('browser route and waitForResponse decisions', () => {
       expect(await browser.shown.title()).toBe('Draft');
     } finally {
       await off();
+    }
+  });
+
+  it('completes a tap on a download, 204, or external-scheme link while the page is still loading', async () => {
+    try {
+      await surface.navigate({ url: '/loading-links', options: { waitUntil: 'domcontentloaded' } }, call({ timeoutMs: 5_000 }));
+      for (const name of ['Download report', 'Ping', 'Compose']) {
+        const [link] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'link', exact: true }, name: { kind: 'string', value: name, exact: true } } }, call({ timeoutMs: 5_000 }));
+        await surface.perform(link!.ref, { kind: 'tap' }, call({ timeoutMs: 5_000 }));
+        expect(await browser.shown.url(), name).toBe(`${origin}/loading-links`);
+      }
+    } finally {
+      server.closeAllConnections();
+    }
+  });
+
+  it('keeps waiting after a tap on a still-loading page when the link navigation replaces the one its click handler started', async () => {
+    const tab = chromiumOf(surface).target(undefined).page;
+    let aborted = (): void => undefined;
+    const linkAborted = new Promise<void>((resolve) => {
+      aborted = resolve;
+    });
+    const offFailed = tab.session.on('Network.loadingFailed', ({ errorText }) => {
+      if (errorText === 'net::ERR_ABORTED') aborted();
+    });
+    await browser.route('**/next', async (route) => {
+      await linkAborted;
+      await route.fulfill({ contentType: 'text/html', body: '<title>Next</title>' });
+    });
+    try {
+      await surface.navigate({ url: '/loading-links', options: { waitUntil: 'domcontentloaded' } }, call({ timeoutMs: 5_000 }));
+      await tab.afterAction(() => page.evaluate(() => {
+        const link = document.createElement('a');
+        link.href = '/next';
+        link.addEventListener('click', () => location.assign('/stalled-nav'));
+        document.body.append(link);
+        link.click();
+      }), 5_000, new AbortController().signal);
+      expect(tab.url()).toBe(`${origin}/next`);
+    } finally {
+      offFailed();
+      aborted();
+      server.closeAllConnections();
     }
   });
 

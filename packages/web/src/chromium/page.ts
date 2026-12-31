@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, navigationLabel, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
-import { isolatedReaderScripts, mayAffectGeometry, nodeOp, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
-import { ProtocolError, type Connection, type Session } from '@e2e-dev/dom/cdp';
+import { isolatedReaderScripts, mayAffectGeometry, nodeOp, querySelectorAllDeep, queryXPath, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
+import { ARM_DRAG_PROBE, CLEANUP_DRAG_PROBE, ProtocolError, type Connection, type DragProbe, type Session } from '@e2e-dev/dom/cdp';
 import type { ClockCall } from '../clock.ts';
 import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import { browserOfProduct, type BrowserName } from '../browser-connection.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
-import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
+import { HeldInput, Keyboard, Mouse, Touchscreen } from './cdp/input.ts';
 import { downloadCancelSignal } from './downloads.ts';
 import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { clockControl } from './in-page/clock.ts';
+import { LOCATE_UNCHANGED } from './locate-watch.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import { connectionProblem } from './reachability.ts';
 
@@ -25,6 +26,8 @@ export type WaitUntil = 'commit' | 'domcontentloaded' | 'load' | 'networkidle';
 
 const NETWORK_IDLE_MS = 500;
 
+const NETWORK_BUFFERS = { maxTotalBufferSize: 200_000_000, enableDurableMessages: true };
+
 const CONTEXT_WAIT_MS = 10_000;
 
 const TITLE_TIMEOUT_MS = 250;
@@ -36,33 +39,8 @@ const UNSPECIFIED_FAILURE = 'Navigation failed';
 const CONNECTION_PROBE_MS = 2_000;
 const REPLACEMENT_PROBE_MS = 500;
 
-const COMMITTING_PAGE = /Not attached to an active page/;
+export const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
-
-const ARM_DRAG_PROBE = `function () {
-  if (typeof window.__e2eCleanupDrag === 'function') void window.__e2eCleanupDrag(false);
-  let dragEvent = null;
-  let didStartDrag = Promise.resolve(false);
-  const onDragStart = (event) => { dragEvent = event; };
-  const onMouseMove = () => {
-    didStartDrag = new Promise((resolve) => {
-      setTimeout(() => resolve(dragEvent !== null && !dragEvent.defaultPrevented), 0);
-    });
-  };
-  window.addEventListener('dragstart', onDragStart, { once: true, capture: true });
-  window.addEventListener('mousemove', onMouseMove, { once: true, capture: true });
-  window.__e2eCleanupDrag = async (inspect) => {
-    const started = inspect ? await didStartDrag : false;
-    window.removeEventListener('mousemove', onMouseMove, { capture: true });
-    window.removeEventListener('dragstart', onDragStart, { capture: true });
-    delete window.__e2eCleanupDrag;
-    return inspect && (started || (dragEvent !== null && !dragEvent.defaultPrevented));
-  };
-}`;
-
-const CLEANUP_DRAG_PROBE = `function (inspect) {
-  return typeof window.__e2eCleanupDrag === 'function' ? window.__e2eCleanupDrag(inspect) : false;
-}`;
 
 function settleScripts(): Promise<void> | undefined {
   if (document.hidden || !document.querySelector('script[async][src]')) return;
@@ -87,6 +65,14 @@ const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillV
 
 const READ_SEMANTICS_SOURCE = readSemanticsFunction.toString();
 
+const QUERY_ALL_SOURCE = `(() => {
+  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
+  const queryXPath = ${queryXPath.toString()};
+  return (roots, selector) => querySelectorAllDeep(roots, selector, queryXPath);
+})()`;
+
+const HELPER_SOURCES = { readSemantics: READ_SEMANTICS_SOURCE, queryAll: QUERY_ALL_SOURCE };
+
 const NODE_OP_BIND = withOwnBuiltins(`function () {
   const readSemanticsFunction = this;
   const mayAffectGeometry = ${mayAffectGeometry.toString()};
@@ -108,8 +94,14 @@ const CALL_PRESSABLE = withOwnBuiltins(`function (id, x, y, checkEnabled) {
   }
   return this(element, 'hitTest', [x, y]);
 }`);
+const CALL_GUARD_PRESSABLE = withOwnBuiltins(`function (id, x, y) {
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  const hit = this(element, 'hitTest', [x, y]);
+  return hit.ok ? this(element, 'guardPress', []) : hit.reason;
+}`);
 
-const CALL_FOLLOW_LABEL = withOwnBuiltins(`function (id) {
+const FOLLOW_LABEL = `function (id) {
   const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
   const element = registry?.get(id)?.deref();
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
@@ -125,7 +117,29 @@ const CALL_FOLLOW_LABEL = withOwnBuiltins(`function (id) {
   control[LABEL_REF_KEY] = next;
   registry.set(next, new WeakRef(control));
   return next;
+}`;
+const CALL_FOLLOW_LABEL = withOwnBuiltins(FOLLOW_LABEL);
+
+const CALL_STABLE_UNCHANGED = withOwnBuiltins(`async function (id, watch) {
+  if (!(${LOCATE_UNCHANGED})(watch)) return { kind: 'changed' };
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  const { box, moving } = await this(element, 'stableBox', []);
+  return { kind: 'stable', box, moving };
 }`);
+
+const CALL_PREPARE_FILL = withOwnBuiltins(`function (id) {
+  const controlId = (${FOLLOW_LABEL}).call(this, id);
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})].get(id).deref();
+  const ready = this(element, 'checkEditable', []);
+  return ready.ok ? { ok: true, controlId } : ready;
+}`);
+
+type StableUnchanged =
+  | { readonly kind: 'changed' }
+  | ({ readonly kind: 'stable' } & Awaited<ReturnType<NodeOps['stableBox']>>);
+
+type FillReadiness = { readonly ok: true; readonly controlId: string | null } | Extract<Readiness, { readonly ok: false }>;
 
 const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   const mayAffectGeometry = ${mayAffectGeometry.toString()};
@@ -813,6 +827,10 @@ export class CdpPage {
     return this.openDialogs.some((dialog) => dialog.open);
   }
 
+  get navigating(): boolean {
+    return this.mainFrameNavigating;
+  }
+
   get mainFrame(): string {
     return this.mainFrameId;
   }
@@ -1218,6 +1236,46 @@ export class CdpPage {
     return (result.value as string | null) ?? null;
   }
 
+  async stableUnchanged(watch: number, registryId: string): Promise<StableUnchanged> {
+    const frame = this.live(this.mainFrame);
+    const contextId = await this.engineWorld(this.mainFrame);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_STABLE_UNCHANGED,
+      arguments: [{ value: registryId }, { value: watch }],
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as StableUnchanged;
+  }
+
+  async prepareFill(frameId: string, registryId: string): Promise<FillReadiness> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_PREPARE_FILL,
+      arguments: [{ value: registryId }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as FillReadiness;
+  }
+
+  async guardPressable(frameId: string, registryId: string, x: number, y: number, objectGroup: string): Promise<{ readonly objectId: string } | { readonly missed: string }> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_GUARD_PRESSABLE,
+      arguments: [{ value: registryId }, { value: x }, { value: y }],
+      objectGroup,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.objectId === undefined ? { missed: String(result.value) } : { objectId: result.objectId };
+  }
+
   async callNodeOpForObject(
     frameId: string,
     node: string | { readonly registryId: string },
@@ -1241,17 +1299,18 @@ export class CdpPage {
     frameId: string,
     source: string,
     args: readonly Protocol.Runtime.CallArgument[],
-    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly readSemantics?: boolean } = {},
+    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly helpers?: readonly (keyof typeof HELPER_SOURCES | null)[] } = {},
   ): Promise<Protocol.Runtime.RemoteObject> {
     const frame = this.live(frameId);
     const contextId = await this.engineWorld(frameId);
-    const [objectId, readSemanticsId] = options.readSemantics === true
-      ? await Promise.all([this.installed(frame, contextId, source), this.installedReadSemantics(frame, contextId)])
-      : [await this.installed(frame, contextId, source), undefined];
+    const [objectId, ...helpers] = await Promise.all([
+      this.installed(frame, contextId, source),
+      ...(options.helpers ?? []).map(async (helper) => (helper === null ? { value: null } : { objectId: await this.installed(frame, contextId, HELPER_SOURCES[helper]) })),
+    ]);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
       objectId,
       functionDeclaration: CALL_SELF,
-      arguments: readSemanticsId === undefined ? [...args] : [{ objectId: readSemanticsId }, ...args],
+      arguments: [...helpers, ...args],
       returnByValue: options.returnByValue ?? true,
       awaitPromise: true,
       ...(options.objectGroup === undefined ? {} : { objectGroup: options.objectGroup }),
@@ -1472,6 +1531,35 @@ export class CdpPage {
     return { ok: true };
   }
 
+  async frameViewShare(frameId: string): Promise<Parameters<NodeOps['frameViewShare']>[0] | null> {
+    const chain: FrameState[] = [];
+    let frame = this.frameStates.get(frameId);
+    while (frame?.parentId !== undefined) {
+      chain.unshift(frame);
+      frame = this.frameStates.get(frame.parentId);
+    }
+    if (frame === undefined || frame.frameId !== this.mainFrameId) throw stale('the frame the element is in went away');
+    let shown: Parameters<NodeOps['frameViewShare']>[0] = { left: 0, top: 0, right: 1, bottom: 1 };
+    for (const child of chain) {
+      const parent = this.live(frame.frameId);
+      const objectGroup = newObjectGroup();
+      try {
+        const { backendNodeId } = await parent.session.send('DOM.getFrameOwner', { frameId: child.frameId });
+        const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
+        const next = await this.callNodeOp(parent.frameId, owner, 'frameViewShare', [shown]);
+        if (next === null) return null;
+        shown = next;
+      } catch (cause) {
+        if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) throw stale('the frame the element is in went away', cause);
+        throw cause;
+      } finally {
+        this.releaseGroup(parent.frameId, objectGroup);
+      }
+      frame = child;
+    }
+    return shown;
+  }
+
   private async settle(
     before: string | undefined,
     waitUntil: WaitUntil,
@@ -1549,6 +1637,8 @@ export class CdpPage {
     const offStarted = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
       if (frameId === this.mainFrameId) started = true;
     });
+    let documentRequest: string | undefined;
+    let done = false;
     const offRequested = this.session.on('Page.frameRequestedNavigation', ({ frameId, disposition }) => {
       if (frameId === this.mainFrameId && disposition === 'currentTab') started = true;
     });
@@ -1560,6 +1650,19 @@ export class CdpPage {
     };
     const offStopped = this.session.on('Page.frameStoppedLoading', landed);
     const offWithin = this.session.on('Page.navigatedWithinDocument', landed);
+    const offDocument = this.session.on('Network.requestWillBeSent', ({ type, frameId, requestId }) => {
+      if (type === 'Document' && frameId === this.mainFrameId) documentRequest = requestId;
+    });
+    const offAborted = this.session.on('Network.loadingFailed', ({ requestId, errorText }) => {
+      if (errorText !== 'net::ERR_ABORTED' || documentRequest !== requestId) return;
+      void this.session.send('Runtime.evaluate', { expression: '0' })
+        .catch(() => undefined)
+        .then(() => this.session.send('Page.getNavigationHistory'))
+        .catch(() => undefined)
+        .then(() => {
+          if (!done && documentRequest === requestId) landed({ frameId: this.mainFrameId });
+        });
+    });
     const offDialogOpened = this.session.on('Page.javascriptDialogOpening', ({ type }) => {
       beforeUnload = type === 'beforeunload';
       if (this.openDialogs.at(-1)?.decided === false) endFlush();
@@ -1602,10 +1705,13 @@ export class CdpPage {
       }, left, 'navigation after action', waitSignal);
       return result;
     } finally {
+      done = true;
       offStarted();
       offRequested();
       offStopped();
       offWithin();
+      offDocument();
+      offAborted();
       offDialogOpened();
       offDialogClosed();
     }
@@ -2189,7 +2295,7 @@ export class CdpPage {
       session.send('Page.setLifecycleEventsEnabled', { enabled: true }),
       session.send('Runtime.enable'),
       session.send('Log.enable').catch(() => undefined),
-      session.send('Network.enable'),
+      session.send('Network.enable', NETWORK_BUFFERS),
       ...(this.chooserWaits.length > 0 ? [session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)] : []),
       session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }),
       ...(main ? [session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)] : []),

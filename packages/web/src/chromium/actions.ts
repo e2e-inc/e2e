@@ -5,7 +5,7 @@ import { BROWSER_TITLES } from '../browser-connection.ts';
 import { scrollTimeout } from '../scroll-to.ts';
 import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
-import { CLOSED_SHADOW_ROOTS_KEY, nextFrame, reportChecked, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, nextFrame, reportChecked, RETRY_ALIGNS, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
 import {
   CallBudget,
   EngineError,
@@ -23,7 +23,6 @@ import {
   type EngineTypeOptions,
   type KeyModifier,
   type LocatorAction,
-  type LocatorExpression,
   type NodeRef,
   type PointerAction,
   type ScrollDirection,
@@ -32,7 +31,7 @@ import {
   withTimeout,
 } from '@e2e-dev/core/engine';
 import { checkedInAxTree, type Session } from '@e2e-dev/dom/cdp';
-import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
+import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, toPage, waitFrames, waitFillable, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type LocatedCheck, type NodeTarget } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale, translateCdpError } from './errors.ts';
 import { locate } from './locate.ts';
@@ -57,6 +56,8 @@ const TOUCH_REST_MS = 60;
 const MAX_DRAG_SHARE = 0.65;
 const FRAME_SHOWN_ACTIONS: ReadonlySet<LocatorAction['kind']> = new Set(['tap', 'doubleTap', 'secondaryTap', 'multiTap', 'longPress', 'hover', 'check', 'uncheck', 'dragTo']);
 
+const TAP_ACTIONS: ReadonlySet<LocatorAction['kind']> = new Set(['tap', 'doubleTap', 'secondaryTap', 'multiTap']);
+
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
 type SwipePath = { readonly from: ViewportPoint; readonly to: ViewportPoint };
@@ -72,6 +73,8 @@ interface Step extends NodeTarget {
   readonly remote: boolean;
   readonly touchscreen: boolean;
   readonly stageUpload: StageUpload | undefined;
+  readonly focusLanded: (() => void) | undefined;
+  readonly located?: LocatedCheck;
 }
 
 function gesture(budget: CallBudget): { readonly signal: AbortSignal; readonly check: () => void } {
@@ -124,21 +127,27 @@ async function matchOf(page: CdpPage, registry: CdpRefRegistry, home: RefHome, d
 async function verifyUnique(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<void> {
   const watch = home.unique?.watch;
   if (watch !== undefined && (await unchangedSinceLocate(page, home.frameId, watch))) return;
+  await confirmMatch(page, registry, home, deadline, signal);
+}
+
+async function confirmMatch(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<void> {
   const match = await currentMatch(page, registry, home, deadline, signal);
   if (match.frameId !== home.frameId || match.registryId !== home.registryId) throw stale('the located element changed before the action ran');
 }
 
-export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean; readonly stageUpload?: StageUpload }): Promise<void> {
+export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean; readonly stageUpload?: StageUpload; readonly focusLanded?: () => void }): Promise<void> {
   const budget = new TabBudget(page, call, action.kind, (cause, _label, committed) => classifyCdpActionError(cause, action, committed));
   const touchscreen = options?.touchscreen === true;
   return budget.run(async () => {
     if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) return touchscreen ? touchSwipePage(page, budget, action) : swipeViewport(page, budget, action);
     const home = registry.lookup(ref);
-    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen, stageUpload: options?.stageUpload };
+    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen, stageUpload: options?.stageUpload, focusLanded: options?.focusLanded };
     if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) return scrollTo(step, action, true);
     if (FRAME_SHOWN_ACTIONS.has(action.kind) && home.frameId !== page.mainFrame) {
       await waitFrameShown(step, () => verifyUnique(page, registry, home, budget.waits, budget.call.signal));
     }
+    const watch = home.frameId === page.mainFrame && TAP_ACTIONS.has(action.kind) ? home.unique?.watch : undefined;
+    if (watch !== undefined) return act({ ...step, located: { watch, confirm: () => confirmMatch(page, registry, home, budget.waits, budget.call.signal) } }, action);
     await verifyUnique(page, registry, home, budget.waits, budget.call.signal);
     return act(step, action);
   });
@@ -282,7 +291,7 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
   const clickCount = action.kind === 'doubleTap' ? 2 : taps;
   const { modifiers } = action;
   if (step.touchscreen && action.kind !== 'secondaryTap' && action.pointer !== 'mouse') return touchTapNode(step, clickCount, modifiers);
-  await clickNode(step, await actionableTarget(step, true, { followFrame: true }), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
+  await clickNode(step, await actionableTarget(step, true, { followFrame: true, located: step.located }), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
 }
 
 async function primaryTap(step: Step, skip?: () => Promise<boolean>): Promise<void> {
@@ -304,12 +313,18 @@ const FOCUS_CUSTOM_ELEMENT = `function (resetSelection) {
   if (resetSelection && typeof this.setSelectionRange === 'function') {
     try { this.setSelectionRange(0, 0); } catch {}
   }
+  return this.matches(':focus-within');
 }`;
 
 async function focusNode(step: Step, resetSelection: boolean): Promise<void> {
   const outcome = await sendFocusOp(step, 'focus', resetSelection);
+  if (outcome === 'held') step.focusLanded?.();
   if (outcome !== 'custom' && outcome !== 'customReset') return;
-  await withHandle(step, (objectId) => step.page.callOnMainWorldNode(step.frameId, objectId, FOCUS_CUSTOM_ELEMENT, [outcome === 'customReset'], (send) => step.budget.send(send), { userGesture: true }));
+  let landed = false;
+  await withHandle(step, async (objectId) => {
+    landed = await step.page.callOnMainWorldNode<boolean>(step.frameId, objectId, FOCUS_CUSTOM_ELEMENT, [outcome === 'customReset'], (send) => step.budget.send(send), { userGesture: true }) === true;
+  });
+  if (landed) step.focusLanded?.();
 }
 
 async function sendFocusOp<K extends 'focus' | 'fillValue'>(step: Step, name: K, ...args: Parameters<NodeOps[K]>): Promise<Awaited<ReturnType<NodeOps[K]>>> {
@@ -366,8 +381,7 @@ async function scrollIntoView(step: Step): Promise<void> {
 }
 
 async function fill(label: Step, value: string): Promise<void> {
-  await waitReady(label, 'checkEditable');
-  const step = await followLabel(label);
+  const step = await waitFillable(label);
   const { budget, page } = step;
   const inSubframe = step.frameId !== page.mainFrame;
   const first = !budget.sent;
@@ -585,31 +599,6 @@ async function noticeTabClosed({ page, frameId }: Step, cause: unknown): Promise
   await page.session.send('Runtime.evaluate', { expression: '0', returnByValue: true }).catch(() => undefined);
 }
 
-function withoutIndexes(expression: LocatorExpression): LocatorExpression {
-  switch (expression.kind) {
-    case 'index':
-      return withoutIndexes(expression.source);
-    case 'query': {
-      const scope = expression.scope === undefined ? undefined : withoutIndexes(expression.scope);
-      return scope === undefined || scope === expression.scope ? expression : { ...expression, scope };
-    }
-    case 'filter': {
-      const source = withoutIndexes(expression.source);
-      return source === expression.source ? expression : { ...expression, source };
-    }
-    case 'custom': {
-      const source = expression.source === undefined ? undefined : withoutIndexes(expression.source);
-      const scope = expression.scope === undefined ? undefined : withoutIndexes(expression.scope);
-      return source === expression.source && scope === expression.scope ? expression : { ...expression, ...(source === undefined ? {} : { source }), ...(scope === undefined ? {} : { scope }) };
-    }
-    case 'union': {
-      const left = withoutIndexes(expression.left);
-      const right = withoutIndexes(expression.right);
-      return left === expression.left && right === expression.right ? expression : { ...expression, left, right };
-    }
-  }
-}
-
 const homeKey = ({ frameId, registryId }: Pick<RefHome, 'frameId' | 'registryId'>): string => `${frameId}\n${registryId}`;
 
 async function matchesBefore(step: Step): Promise<ReadonlySet<string> | undefined> {
@@ -792,6 +781,8 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
       step.call.signal,
     );
   }
+  await waitReady(step, 'checkFileInput');
+  if (target !== step) target = await followLabel(step);
   await withHandle(target, (objectId) => attach(step.budget, { page: target.page, frameId: target.frameId, objectId }, upload, true));
 }
 
@@ -1013,7 +1004,9 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const found = await actionableTarget(step, { swipe: action.direction });
   const box: Box | null = found.ownBox;
   if (box === null) throw notActionable('the element has no box on screen to swipe');
-  await wheel(step.page, step.budget, action.direction === 'up' || action.direction === 'down' ? box.height : box.width, action, found.point);
+  const { snaps } = await step.page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(step.frameId, scrollExtent, [{ direction: action.direction, at: found.local, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
+  step.budget.check();
+  await wheel(step.page, step.budget, { extent: action.direction === 'up' || action.direction === 'down' ? box.height : box.width, snaps }, action, found.point);
 }
 
 async function scrollTo(step: Step, action: ActionOf<'scrollTo'>, page: boolean): Promise<void> {
@@ -1080,11 +1073,16 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
     const inMainFrame = step.frameId === page.mainFrame;
     let at = target;
     for (;;) {
-      let missed = inMainFrame || page.mouse.isAt(at.point.x, at.point.y) ? undefined : await moveOnto(step, at);
-      missed ??= await missedUnderPointer(step, at, false, true);
-      if (missed === undefined) {
-        const settledBefore = page.mouse.pressInputsSettled;
-        const guarded = await guardPress(step);
+      let missed: string | undefined;
+      if (!inMainFrame) {
+        if (!page.mouse.isAt(at.point.x, at.point.y)) missed = await moveOnto(step, at);
+        missed ??= await missedUnderPointer(step, at, false, true);
+      }
+      const settledBefore = page.mouse.pressInputsSettled;
+      const guarded = missed ?? await guardPress(step, inMainFrame ? at.point : undefined);
+      if (typeof guarded === 'string') {
+        missed = guarded;
+      } else {
         const first = !budget.sent;
         const inputs = 2 * (options.clickCount ?? 1);
         let verdict: PressVerdict = { ok: true, blocked: 0 };
@@ -1113,21 +1111,31 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
   await page.keyboard.withModifiers(modifiers, gesture(budget), run, true);
 }
 
-async function guardPress(step: Step): Promise<() => Promise<PressVerdict>> {
+async function guardPress(step: Step, at: ViewportPoint | undefined): Promise<string | (() => Promise<PressVerdict>)> {
+  const { page, frameId, registryId } = step;
   const group = newObjectGroup();
-  const release = (): void => step.page.releaseGroup(step.frameId, group);
-  const objectId = await step.page.callNodeOpForObject(step.frameId, { registryId: step.registryId }, 'guardPress', group).catch((cause: unknown) => {
+  const release = (): void => page.releaseGroup(frameId, group);
+  const install = async (): Promise<string | { readonly objectId: string }> => {
+    if (at !== undefined) {
+      const guard = await page.guardPressable(frameId, registryId, at.x, at.y, group);
+      return 'missed' in guard ? `the element moved, was covered, or stopped taking the action as the pointer reached it: ${guard.missed}` : guard;
+    }
+    const objectId = await page.callNodeOpForObject(frameId, { registryId }, 'guardPress', group);
+    if (objectId === null) throw stale('the element left the document before the press');
+    return { objectId };
+  };
+  const guard = await install().catch((cause: unknown) => {
     release();
     throw cause;
   });
-  if (objectId === null) {
+  if (typeof guard === 'string') {
     release();
-    throw stale('the element left the document before the press');
+    return guard;
   }
-  const guarded = { page: step.page, frameId: step.frameId, objectId };
+  const guarded = { page, frameId, objectId: guard.objectId };
   return () => {
     const read = op(guarded, 'pressGuarded').catch((): PressVerdict => ({ ok: true, blocked: 0 })).finally(release);
-    return step.page.hasOpenDialog() ? Promise.resolve({ ok: true, blocked: 0 }) : read;
+    return page.hasOpenDialog() ? Promise.resolve({ ok: true, blocked: 0 }) : read;
   };
 }
 
@@ -1346,14 +1354,16 @@ async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, 
   if (!(action.continuation === true && page.mouse.isAt(point.x, point.y) && page.mouse.pressed().length === 0)) {
     await budget.send(() => page.mouse.move(point.x, point.y));
   }
-  const { extent } = await page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
+  const scroller = await page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
   budget.check();
-  await wheel(page, budget, extent, action, point);
+  await wheel(page, budget, scroller, action, point);
 }
 
-async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
+const SNAP_TIE_MARGIN = 0.05;
+
+async function wheel(page: CdpPage, budget: CallBudget, { extent, snaps = false }: { readonly extent: number; readonly snaps?: boolean | undefined }, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
   const { direction } = action;
-  const distance = Math.max(1, Math.round(extent * action.distance));
+  const distance = Math.max(1, Math.round(extent * action.distance)) + (snaps ? Math.max(1, Math.round(extent * SNAP_TIE_MARGIN)) : 0);
   const [deltaX, deltaY] = scrollDelta(direction, distance);
   await budget.send(() => page.mouse.wheelAt(point.x, point.y, deltaX, deltaY));
   await page.evaluateEngineWorld<void>(page.mainFrame, nextFrame).catch(() => undefined);
@@ -1448,7 +1458,7 @@ async function touchTapNode(step: Step, count: number, modifiers: readonly KeyMo
   const group = newObjectGroup();
   let watch: TouchWatch | undefined;
   try {
-    const target = await actionableTarget(step, true);
+    const target = await actionableTarget(step, true, { located: step.located });
     if (skip !== undefined && (await skip())) return;
     await touchGesture(page, budget, modifiers, async (touch) => {
       await confirmUnderPointer(step, target);

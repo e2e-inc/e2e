@@ -26,19 +26,11 @@ import { thrown, WORLD_NAME, type PageTarget } from './page.ts';
 
 const CALL = 'function (...args) { return this(...args); }';
 const OWN_OPS: Record<keyof OwnNodeOps, true> = {
-  checkConnected: true,
-  checkEnabled: true,
-  hitTest: true,
-  checkStable: true,
-  scrollIntoView: true,
-  blur: true,
+  ownTreePoint: true,
+  ownTreeHit: true,
   checkEditable: true,
   setValue: true,
   selectContents: true,
-  followLabel: true,
-  checkControlEnabled: true,
-  readCheckedAsLeft: true,
-  checkFileInput: true,
 };
 const NODE_OP = `(() => {
   const readSemanticsFunction = ${readSemanticsFunction.toString()};

@@ -322,7 +322,7 @@ fica fora do relatório e da ocultação de segredos.
 | `bstack:options.local`, `lt:options.tunnel` | Aponte o app para um backend que o dispositivo hospedado consiga acessar |
 | `appium:appActivity`, `appWaitActivity`, `startActivity()` | `screen.navigate(url)`, ou `client.apps.open` pelo [`unstable_raw`](/reference/mobile#unstable_raw) |
 | `appium:processArguments.env` | Passe um argumento de inicialização e leia-o no app |
-| `appium:language`, `appium:locale`, `mobile: configureLocalization` em um dispositivo local | Em um simulador iOS ou dispositivo Android, `context.setLocale('fr-FR')` antes de o app ser iniciado. Em um iPhone físico, `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`. Veja [Rode o app em outro idioma](/mobile#run-the-app-in-another-language) |
+| `appium:language`, `appium:locale`, `mobile: configureLocalization` em um dispositivo local | Em um simulador iOS ou dispositivo Android, `context.setLocale('fr-FR')` antes de o app ser iniciado. Em um iPhone físico, `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`. Veja [Rode o app em outro idioma](/reference/mobile#setlocale) |
 | `appium:disableWindowAnimation`, `reduceMotion` | No Android, `client.settings.update` pelo [`unstable_raw`](/reference/mobile#unstable_raw) |
 
 </Accordion>
@@ -380,7 +380,7 @@ fica fora do relatório e da ocultação de segredos.
 | Arquivos de feature do Gherkin | Um teste por cenário. Um passo pode ser um objetivo `agent.act` |
 | Sessões salvas, `test.setup` e `{ session }` | Funcionam em simuladores iOS locais, emuladores e dispositivos Android locais, e `DeviceProvider`s que implementam `storage`. Dispositivos iOS físicos e provedores sem `storage` fazem login em cada teste, veja [O que muda em relação à web](/mobile#what-differs-from-the-web) |
 | Um grid ou hub de dispositivos, outras nuvens de dispositivos | Um provedor hospedado, ou um `DeviceProvider` que você escreve |
-| `sauce:options` | Escreva um [`DeviceProvider`](/mobile#hosted-devices) |
+| `sauce:options` | Escreva um [`DeviceProvider`](/reference/mobile#hosted-devices) |
 | Appium Inspector | `screen.debug()`, ou [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) para a sessão ao vivo de um agente de código |
 | `driver.updateSettings()`, `appium:settings[...]` | `snapshot`, `settle` e `transition` em [`mobile()`](/reference/mobile#engine) |
 | `.getAttribute('clickable')`, `.isClickable()` | Aja sobre o elemento. A ação espera até que o elemento possa ser acionado |

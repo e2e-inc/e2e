@@ -1,4 +1,4 @@
-import { ConfigurationError, TestError, type EngineScreenshotOptions, type EngineSnapshot, type ObservationPixels } from '@e2e-dev/core/engine';
+import { ConfigurationError, TestError, type Deadline, type EngineScreenshotOptions, type EngineSnapshot, type ObservationPixels } from '@e2e-dev/core/engine';
 import { emulateTouch, touchEmulationError } from './devtools.ts';
 import { closedWindow } from './errors.ts';
 import { placeMasks, removeMasks } from '@e2e-dev/dom';
@@ -15,6 +15,8 @@ interface Shot {
   readonly scroll?: { readonly x: number; readonly y: number };
 }
 
+const PENDING_NAVIGATION_MS = 2_000;
+
 const captures = new WeakMap<PageTarget, Promise<unknown>>();
 
 function capture(window: AppWindow, scale: 'css' | 'device', region: Region): Promise<Shot> {
@@ -25,6 +27,7 @@ function capture(window: AppWindow, scale: 'css' | 'device', region: Region): Pr
 
 async function captureStill(window: AppWindow, scale: 'css' | 'device', region: Region): Promise<Shot> {
   const { page } = window;
+  if (region === undefined && scale === 'device' && page.navigating) return captureViewport(window, scale);
   await page.evaluate(placeMasks);
   try {
     return region === undefined ? await captureViewport(window, scale) : await capturePage(window, scale, region);
@@ -38,10 +41,11 @@ async function captureViewport(window: AppWindow, scale: 'css' | 'device'): Prom
   let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
   let logicalWidth: number | undefined;
   if (scale === 'css') {
-    const [{ cssVisualViewport: scrolled }, { width, height }, ratio] = await Promise.all([page.session.send('Page.getLayoutMetrics'), page.evaluate(viewportSize), page.evaluate(pixelRatio)]);
+    const [{ cssVisualViewport: scrolled, cssLayoutViewport: layout, cssContentSize: content }, { width, height }, ratio] = await Promise.all([page.session.send('Page.getLayoutMetrics'), page.evaluate(viewportSize), page.evaluate(pixelRatio)]);
     logicalWidth = width;
     const zoom = scrolled.zoom ?? 1;
-    if (ratio !== 1) clip = { x: scrolled.pageX * zoom, y: scrolled.pageY * zoom, width: width * zoom, height: height * zoom, scale: 1 / ratio };
+    const x = layout.pageX - scrolled.pageX >= 1 ? scrolled.pageX + content.width - scrolled.clientWidth : scrolled.pageX;
+    if (ratio !== 1) clip = { x: x * zoom, y: scrolled.pageY * zoom, width: width * zoom, height: height * zoom, scale: 1 / ratio };
   }
   const { data } = await page.captured(() => page.session.send('Page.captureScreenshot', { format: 'png', ...(clip === undefined ? {} : { clip }) }));
   return { image: Buffer.from(data, 'base64'), ...(logicalWidth === undefined ? {} : { logicalWidth }) };
@@ -108,7 +112,8 @@ export async function withPixels(
   return { ...snapshot, pixels };
 }
 
-export async function screenshotBytes(window: AppWindow, region?: Region): Promise<Uint8Array<ArrayBuffer>> {
+export async function screenshotBytes(window: AppWindow, region?: Region, deadline?: Deadline): Promise<Uint8Array<ArrayBuffer>> {
+  if (region === undefined && deadline !== undefined) await window.page.pendingNavigationEnd(Math.min(PENDING_NAVIGATION_MS, deadline.remaining() / 2));
   const generation = window.page.generation;
   const { image } = await capture(window, 'device', region);
   if (window.page.generation !== generation) throw new ConfigurationError('POLICY_DENIED', 'the window loaded another document while the screenshot was taken, so the screenshot is withheld');

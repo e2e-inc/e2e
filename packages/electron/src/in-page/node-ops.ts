@@ -1,19 +1,11 @@
 import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
 
 export interface OwnNodeOps {
-  checkConnected(): Readiness;
-  checkEnabled(enabled: boolean): Readiness;
-  hitTest(x: number, y: number): Readiness;
-  checkStable(): Promise<Readiness>;
-  scrollIntoView(): void;
-  blur(): void;
+  ownTreePoint(box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): { readonly x: number; readonly y: number } | null;
+  ownTreeHit(x: number, y: number): boolean;
   checkEditable(): Readiness;
   setValue(value: string): Readiness | null;
   selectContents(): 'selected' | 'empty' | 'moved';
-  followLabel(): Element | null;
-  checkControlEnabled(): Readiness;
-  readCheckedAsLeft(): boolean | null;
-  checkFileInput(): Readiness;
 }
 
 export type NodeOps = Omit<SharedNodeOps, keyof OwnNodeOps> & OwnNodeOps;
@@ -23,35 +15,11 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
   const TEXT_INPUT_TYPES = new Set(['', 'text', 'password', 'email', 'search', 'tel', 'url', 'number']);
   const SET_VALUE_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range']);
   const INTERACTIVE = 'a,button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"]';
-  const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=radio]';
   const live = (): Element => {
     if (owner === null || !Reflect.get(Node.prototype, 'isConnected', owner)) throw new Error('Node is detached: it is no longer in the document');
     return owner;
   };
-  const drawnBox = (element: Element): DOMRect => {
-    if (getComputedStyle(element).display !== 'contents') return Element.prototype.getBoundingClientRect.call(element);
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    return range.getBoundingClientRect();
-  };
-  const drawingLabel = (element: Element): HTMLLabelElement | null => {
-    if (!(element instanceof HTMLInputElement) || (element.type !== 'checkbox' && element.type !== 'radio')) return null;
-    const own = element.getBoundingClientRect();
-    if (own.width > 0 && own.height > 0) return null;
-    for (const label of element.labels ?? []) {
-      if (!label.checkVisibility({ visibilityProperty: true })) continue;
-      const box = label.getBoundingClientRect();
-      if (box.width > 0 && box.height > 0) return label;
-    }
-    return null;
-  };
   const isContentEditable = (element: Element): boolean => element instanceof HTMLElement && Reflect.get(HTMLElement.prototype, 'isContentEditable', element);
-  const labelled = (): Element => {
-    const element = live();
-    if (Element.prototype.matches.call(element, FOLLOW_LABEL_STOPS) || isContentEditable(element)) return element;
-    const label = Element.prototype.closest.call(element, 'label');
-    return label instanceof HTMLLabelElement ? (label.control ?? element) : element;
-  };
   const editingHost = (target: Element): Element => {
     if (!isContentEditable(target)) return target;
     let host = target;
@@ -98,63 +66,33 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
     target.dispatchEvent(new Event('change', { bubbles: true }));
   };
 
+  const ownTreeHit = (x: number, y: number): boolean => {
+    const element = live();
+    const root = Node.prototype.getRootNode.call(element);
+    const hit = (root instanceof ShadowRoot ? root : document).elementFromPoint(x, y);
+    if (hit === null) return false;
+    for (let at: Node | null = hit; at !== null; ) {
+      if (at === element) return true;
+      const slot: HTMLSlotElement | null = at instanceof Element ? Reflect.get(Element.prototype, 'assignedSlot', at) : null;
+      at = slot ?? Reflect.get(Node.prototype, 'parentNode', at) ?? (at instanceof ShadowRoot ? at.host : null);
+    }
+    const label = Element.prototype.closest.call(hit, 'label');
+    return label instanceof HTMLLabelElement && label.control === element && !label.contains(Element.prototype.closest.call(hit, INTERACTIVE));
+  };
+
   const ops: OwnNodeOps = {
-    checkConnected() {
-      live();
-      return { ok: true };
+    ownTreePoint(box) {
+      const view = document.scrollingElement;
+      const left = Math.max(0, box.x);
+      const top = Math.max(0, box.y);
+      const right = Math.min(view?.clientWidth ?? innerWidth, box.x + box.width);
+      const bottom = Math.min(view?.clientHeight ?? innerHeight, box.y + box.height);
+      if (right <= left || bottom <= top) return null;
+      const point = { x: left + (right - left) / 2, y: top + (bottom - top) / 2 };
+      return ownTreeHit(point.x, point.y) ? point : null;
     },
-    checkEnabled(enabled) {
-      const element = live();
-      if (enabled && isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      if (getComputedStyle(element).visibility !== 'visible') return { ok: false, reason: 'it is not visible' };
-      return { ok: true };
-    },
-    hitTest(x, y) {
-      const element = live();
-      const root = Node.prototype.getRootNode.call(element);
-      const hit = (root instanceof ShadowRoot ? root : document).elementFromPoint(x, y);
-      if (hit === null) return { ok: false, reason: 'its centre is outside the window' };
-      let at: Node | null = hit;
-      while (at !== null) {
-        if (at === element) return { ok: true };
-        const slot: HTMLSlotElement | null = at instanceof Element ? Reflect.get(Element.prototype, 'assignedSlot', at) : null;
-        at = slot ?? Reflect.get(Node.prototype, 'parentNode', at) ?? (at instanceof ShadowRoot ? at.host : null);
-      }
-      const label = Element.prototype.closest.call(hit, 'label');
-      if (label instanceof HTMLLabelElement && label.control === element && !label.contains(Element.prototype.closest.call(hit, INTERACTIVE))) return { ok: true };
-      const tag = Reflect.get(Element.prototype, 'tagName', hit).toLowerCase();
-      const id = Reflect.get(Element.prototype, 'id', hit);
-      return { ok: false, reason: `another element (${tag}${id === '' ? '' : `#${id}`}) would receive the click` };
-    },
-    async checkStable() {
-      const target = live();
-      const element = drawingLabel(target) ?? target;
-      const box = (): string => {
-        const { x, y, width, height } = drawnBox(element);
-        return `${x} ${y} ${width} ${height}`;
-      };
-      const frame = (): Promise<string> =>
-        new Promise((resolve) => (document.visibilityState === 'hidden' ? setTimeout(() => resolve(box()), 16) : requestAnimationFrame(() => resolve(box()))));
-      const starting = (): boolean => {
-        if (document.visibilityState === 'hidden') return false;
-        const { timeline } = Reflect.get(Element.prototype, 'ownerDocument', element);
-        for (let at: Element | null = element; at !== null; at = parentOf(at)) {
-          if (Element.prototype.getAnimations.call(at).some((animation) => animation.pending && animation.timeline === timeline)) return true;
-        }
-        return false;
-      };
-      const before = await frame();
-      if ((await frame()) !== before) return { ok: false, reason: 'it is not stable (it is still moving)' };
-      return starting() ? { ok: false, reason: 'it is not stable (an animation on it has yet to start)' } : { ok: true };
-    },
-    scrollIntoView() {
-      Element.prototype.scrollIntoView.call(live(), { block: 'center', inline: 'center', behavior: 'instant' });
-    },
-    blur() {
-      const target = live();
-      if (target instanceof HTMLElement) HTMLElement.prototype.blur.call(target);
-      else if (target instanceof SVGElement) target.blur();
+    ownTreeHit(x, y) {
+      return ownTreeHit(x, y);
     },
     checkEditable() {
       const element = live();
@@ -208,23 +146,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
       selection?.addRange(range);
       if (Reflect.get(Node.prototype, 'textContent', target) === '' && Reflect.get(Element.prototype, 'firstElementChild', target) === null) return 'empty';
       return selection?.isCollapsed === false ? 'selected' : 'empty';
-    },
-    followLabel() {
-      const control = labelled();
-      return control === owner ? null : control;
-    },
-    checkControlEnabled() {
-      return isDisabled(live()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
-    },
-    readCheckedAsLeft() {
-      return owner instanceof HTMLInputElement && (owner.type === 'checkbox' || owner.type === 'radio') ? owner.checked : null;
-    },
-    checkFileInput() {
-      const element = live();
-      if (!(element instanceof HTMLInputElement) || element.type !== 'file') return { ok: false, reason: 'it is not a file input' };
-      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      return { ok: true };
     },
   };
   const run = ops[name] as (...values: Parameters<OwnNodeOps[K]>) => ReturnType<OwnNodeOps[K]>;
@@ -287,6 +208,12 @@ export function scrollTarget(
     if (tokens.includes('auto') || tokens.includes('manipulation')) return false;
     return !tokens.includes(vertical ? 'pan-y' : 'pan-x') && !tokens.includes(`pan-${direction}`);
   };
+  const startsAtFarEdge = (style: CSSStyleDeclaration): boolean => {
+    const inline = vertical !== style.writingMode.startsWith('horizontal');
+    const far = inline ? (style.direction === 'rtl') !== (style.writingMode === 'sideways-lr') : style.writingMode.endsWith('-rl');
+    const flexDirection = style.display.includes('flex') ? style.flexDirection : '';
+    return far !== (flexDirection === (inline ? 'row-reverse' : 'column-reverse'));
+  };
   const targetAt = (x: number, y: number): { readonly container: Element | null; readonly blocked: boolean; readonly frame: Element | null } => {
     let node = hitAt(x, y);
     const tag = node === null ? null : Reflect.get(Element.prototype, 'tagName', node);
@@ -299,8 +226,9 @@ export function scrollTarget(
       const scrollSize = Reflect.get(Element.prototype, vertical ? 'scrollHeight' : 'scrollWidth', node);
       const scrolls = !(node === document.body && bodyScrollsViewport) && /auto|scroll|overlay/.test(style[axis]);
       if (scrollSize > clientExtent && scrolls && clientExtent > 0) {
-        const offset = Math.abs(Reflect.get(Element.prototype, vertical ? 'scrollTop' : 'scrollLeft', node));
-        const towardEnd = (direction === 'down' || direction === 'right') !== (!vertical && style.direction === 'rtl');
+        const position = Reflect.get(Element.prototype, vertical ? 'scrollTop' : 'scrollLeft', node);
+        const offset = Math.abs(position);
+        const towardEnd = (direction === 'down' || direction === 'right') !== (position === 0 ? startsAtFarEdge(style) : position < 0);
         const room = towardEnd ? scrollSize - clientExtent - offset : offset;
         if (room > 1 || style[vertical ? 'overscrollBehaviorY' : 'overscrollBehaviorX'] !== 'auto') return { container: node, blocked, frame };
       }

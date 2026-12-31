@@ -1,6 +1,7 @@
 import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
+import { withoutIndexes } from '@e2e-dev/dom';
 import { checkedInAxTree } from '@e2e-dev/dom/cdp';
 import {
   EngineError,
@@ -10,16 +11,18 @@ import {
   pollCondition,
   withTimeout,
   type LocatorAction,
+  type LocatorExpression,
+  type NodeRef,
   type PointerAction,
   type ScrollDirection,
   type SwipeAction,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { actionablePoint, checkStable, contentBox, waitReady, whole, type Box, type WaitTarget } from './actionability.ts';
+import { actionablePoint, checkStable, contentBox, hitTest, waitReady, whole, type Box, type WaitTarget } from './actionability.ts';
 import { answerWithin, type Budget } from './budget.ts';
 import { hasKey, type MouseButton } from './cdp/input.ts';
 import type { DevTools } from './devtools.ts';
-import { closedWindow, GONE, invalidState, lostFocus, notActionable, tornDown, unsupported } from './errors.ts';
+import { closedWindow, invalidState, lostFocus, nodeGone, notActionable, tornDown, unsupported } from './errors.ts';
 import { nextFrame, scrollTarget, viewportSize } from './in-page/node-ops.ts';
 import { MAX_TIMER_MS, type PageTarget } from './page.ts';
 import { closedScreen, screenId, type AppWindow, type Windows } from './windows.ts';
@@ -59,12 +62,21 @@ export interface ActionContext {
   readonly screen: string | undefined;
   readonly touchscreen: boolean;
   readonly chromiumMajor: number | undefined;
+  readonly located?: Located;
+}
+
+export interface Located {
+  readonly ref: NodeRef;
+  readonly expression: LocatorExpression;
+  readonly locate: (expression: LocatorExpression) => Promise<readonly NodeRef[]>;
 }
 
 interface Step extends WaitTarget {
   readonly context: ActionContext;
   readonly budget: Budget;
 }
+
+type Replacement = { readonly control: Step; readonly checked?: boolean };
 
 type CheckedWatch = { readonly reported: () => boolean | undefined; readonly stop: () => void };
 
@@ -148,14 +160,15 @@ export async function performAtPoint(context: ActionContext, window: AppWindow, 
     }
     case 'swipe':
       if (touch) return touchSwipeWindow(context, budget, window, action, at);
-      return swipe(budget, window, at, await window.page.evaluate(viewportSize), action);
+      return swipe(budget, window, at, (await window.page.evaluate(scrollTarget, action.direction, at, null)).extent, action);
   }
 }
 
 export async function swipeWindow(context: ActionContext, window: AppWindow, action: ActionOf<'swipe'>, budget: Budget): Promise<void> {
   if (context.touchscreen) return touchSwipeWindow(context, budget, window, action);
   const size = await window.page.evaluate(viewportSize);
-  await swipe(budget, window, whole({ x: size.width / 2, y: size.height / 2 }), size, action);
+  const at = whole({ x: size.width / 2, y: size.height / 2 });
+  await swipe(budget, window, at, (await window.page.evaluate(scrollTarget, action.direction, at, null)).extent, action);
 }
 
 export async function typeText(context: ActionContext, window: AppWindow, text: string, replace: boolean, budget: Budget): Promise<void> {
@@ -196,7 +209,7 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
 }
 
 function primaryTap(step: Step, at: ViewportPoint): Promise<void> {
-  return step.context.touchscreen ? touchTap(step.budget, step.window, () => Promise.resolve(at), 1, []) : step.budget.send(() => step.window.page.mouse.click(at.x, at.y, 'left', 1));
+  return step.context.touchscreen ? touchTap(step.budget, step.window, () => Promise.resolve(at), 1, []) : step.budget.send(() => step.window.page.mouse.click(at.x, at.y, 'left', 1, step.budget));
 }
 
 async function focus(step: Step): Promise<void> {
@@ -302,6 +315,41 @@ async function watchChecked(control: Step): Promise<CheckedWatch> {
   return { reported: () => reported, stop };
 }
 
+async function matchesBefore({ context: { located } }: Step): Promise<ReadonlySet<string> | undefined> {
+  if (located === undefined) return undefined;
+  const broad = withoutIndexes(located.expression);
+  if (broad === located.expression) return undefined;
+  try {
+    return new Set((await located.locate(broad)).map((ref) => ref.id));
+  } catch (cause) {
+    if (cause instanceof EngineError) return undefined;
+    throw cause;
+  }
+}
+
+async function replacementOf(step: Step, current: Step, earlier: ReadonlySet<string> | undefined): Promise<Replacement | undefined> {
+  const { located, windows, screen } = step.context;
+  if (located === undefined) return undefined;
+  let matches: readonly NodeRef[];
+  try {
+    matches = await located.locate(located.expression);
+  } catch (cause) {
+    if (cause instanceof EngineError && cause.code === 'NODE_STALE') return undefined;
+    throw cause;
+  }
+  const match = matches.length === 1 ? matches[0] : undefined;
+  if (match === undefined || (earlier?.has(match.id) === true && match.id !== located.ref.id)) return undefined;
+  try {
+    const found = await step.devtools.backendNodeOf(step.window.page, windows.bind(match, screen).node);
+    const control = { ...step, backendNodeId: await step.devtools.followLabel(step.window.page, found) };
+    const checked = await readChecked(control);
+    return checked === null ? undefined : { control, checked };
+  } catch (cause) {
+    if (isGone(cause) && !tornDown(cause)) return { control: current };
+    throw cause;
+  }
+}
+
 async function setChecked(step: Step, want: boolean): Promise<void> {
   const { devtools, window } = step;
   const kind = want ? 'check' : 'uncheck';
@@ -323,12 +371,15 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
     if (window.page.isClosed() || closedWindow(cause)) throw cause;
     return undefined;
   };
+  let current = control;
   try {
+    const earlier = await matchesBefore(step);
     const at = await actionablePoint(step, true, {
       stable: step.context.touchscreen,
       ...(step.context.touchscreen && control.backendNodeId !== step.backendNodeId ? { control: control.backendNodeId } : {}),
     });
     if ((await readChecked(control)) === want) return;
+    const generation = window.page.generation;
     try {
       await primaryTap(step, at);
     } catch (cause) {
@@ -342,7 +393,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       evaluate: async () => {
         let state: boolean | null;
         try {
-          state = await readChecked(control);
+          state = await readChecked(current);
         } catch (cause) {
           const closed = await closedAfter(cause);
           if (closed !== undefined) return closed;
@@ -350,8 +401,8 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
           let renamed: boolean | null = null;
           let left: boolean | null = null;
           try {
-            renamed = await checkedNamedNow(step, control);
-            if (renamed === null && !read) left = await leftChecked(control);
+            renamed = await checkedNamedNow(step, current);
+            if (renamed === null && !read) left = await leftChecked(current);
           } catch (later) {
             const closedLater = await closedAfter(later);
             if (closedLater !== undefined) return closedLater;
@@ -362,12 +413,28 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
             throw notActionable(`clicking the element did not ${kind} it: the control its label names now is ${want ? 'unchecked' : 'checked'}`);
           }
           if (!read) {
-            if (left !== !want) return true;
+            if (left === null && (watch?.reported() === want || window.page.generation !== generation)) return true;
+            let replacement: Replacement | undefined;
+            if (left === null || earlier === undefined) {
+              try {
+                replacement = await replacementOf(step, current, earlier);
+              } catch (later) {
+                const closedLater = await closedAfter(later);
+                if (closedLater !== undefined) return closedLater;
+                if (!tornDown(later)) throw later;
+              }
+            }
+            if (replacement !== undefined) {
+              current = replacement.control;
+              return replacement.checked === want;
+            }
+            if (left === null || left === want) return true;
             throw notActionable(`clicking the element did not ${kind} it: ${control.backendNodeId === step.backendNodeId ? 'it' : 'the control its label names'} left the page ${want ? 'unchecked' : 'checked'}`);
           }
-          throw cause;
+          if (tornDown(cause) || window.page.generation !== generation) throw cause;
+          throw notActionable(`clicking the element did not ${kind} it before the control was replaced`);
         }
-        read = true;
+        read = current === control;
         return state === want;
       },
       onTimeout: () => notActionable(`clicking the element did not ${kind} it`),
@@ -488,7 +555,7 @@ async function chooseFiles(step: Step, count: number, attach: (backendNodeId: nu
 }
 
 function isGone(cause: unknown): boolean {
-  return (cause instanceof EngineError && cause.code === 'NODE_STALE') || GONE.test(cause instanceof Error ? cause.message : String(cause));
+  return (cause instanceof EngineError && cause.code === 'NODE_STALE') || nodeGone(cause);
 }
 
 async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
@@ -527,12 +594,12 @@ async function touchDragTo(step: Step, target: number): Promise<void> {
         reason = settled.reason === reason ? reason : `the source moved while its target was waited on: ${settled.reason}`;
         return false;
       }
-      const dropped = await devtools.callOn(window.page, target, 'hitTest', to.x, to.y);
+      const dropped = await hitTest({ devtools, window, backendNodeId: target }, to.x, to.y);
       if (!dropped.ok) {
         reason = `the target is covered: ${dropped.reason}`;
         return false;
       }
-      const still = await devtools.callOn(window.page, backendNodeId, 'hitTest', from.x, from.y);
+      const still = await hitTest(step, from.x, from.y);
       if (!still.ok) {
         reason = `the source is covered or moved while its target was waited on: ${still.reason}`;
         return false;
@@ -561,10 +628,12 @@ async function touchDragTo(step: Step, target: number): Promise<void> {
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   if (step.context.touchscreen) return touchSwipeNode(step, action);
-  const point = await actionablePoint(step, false);
+  const centre = await actionablePoint(step, false);
   const box = await contentBox(step);
   if (box === undefined) throw notActionable('the element has no box on screen to swipe');
-  await swipe(step.budget, step.window, point, box, action);
+  const vertical = action.direction === 'up' || action.direction === 'down';
+  const aimed = await step.devtools.callOn(step.window.page, step.backendNodeId, 'swipeBox', vertical);
+  await swipe(step.budget, step.window, aimed.ok ? whole(aimed.point) : centre, vertical ? box.height : box.width, action);
 }
 
 async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
@@ -610,7 +679,7 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
         reason = `it has too little room on screen to swipe ${action.direction}`;
         return false;
       }
-      const hit = await devtools.callOn(window.page, backendNodeId, 'hitTest', split.route.from.x, split.route.from.y);
+      const hit = await hitTest(step, split.route.from.x, split.route.from.y);
       covered = !hit.ok;
       if (!hit.ok) reason = `the swipe cannot start on it: ${hit.reason}`;
       return hit.ok;
@@ -625,7 +694,7 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
       const shown = await devtools.visibleBox(window.page, backendNodeId);
       const next = box === undefined || shown === null ? undefined : touchSwipePath(shown, totalOf(box) / drags, action.direction, viewport, zoom);
       if (next === undefined) return undefined;
-      return (await devtools.callOn(window.page, backendNodeId, 'hitTest', next.from.x, next.from.y)).ok ? next : undefined;
+      return (await hitTest(step, next.from.x, next.from.y)).ok ? next : undefined;
     } catch (cause) {
       if (isGone(cause) && !tornDown(cause)) return undefined;
       throw cause;
@@ -635,7 +704,7 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
 
 async function click(budget: Budget, window: AppWindow, at: ViewportPoint, options: { readonly clickCount?: number; readonly button?: MouseButton; readonly modifiers?: readonly string[] }): Promise<void> {
   const { clickCount = 1, button = 'left', modifiers = [] } = options;
-  await closingOwnWindow(budget, window, () => withModifiers(budget, window, modifiers, () => budget.send(() => window.page.mouse.click(at.x, at.y, button, clickCount))));
+  await closingOwnWindow(budget, window, () => withModifiers(budget, window, modifiers, () => budget.send(() => window.page.mouse.click(at.x, at.y, button, clickCount, budget))));
 }
 
 async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => Promise<void>): Promise<void> {
@@ -709,12 +778,12 @@ export async function closedAlone(page: PageTarget, budget: Budget, navigations:
 }
 
 async function hover(budget: Budget, window: AppWindow, at: ViewportPoint): Promise<void> {
-  await budget.send(() => window.page.mouse.move(at.x, at.y));
+  await budget.send(() => window.page.mouse.move(at.x, at.y, budget));
 }
 
 async function longPress(budget: Budget, window: AppWindow, at: ViewportPoint, durationMs = LONG_PRESS_MS): Promise<void> {
   const { mouse } = window.page;
-  await budget.send(() => mouse.move(at.x, at.y));
+  await budget.send(() => mouse.move(at.x, at.y, budget));
   await budget.send(() => mouse.down('left', 1, { local: true }));
   const held = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
   try {
@@ -728,30 +797,31 @@ async function longPress(budget: Budget, window: AppWindow, at: ViewportPoint, d
 
 async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number): Promise<void> {
   const { mouse } = window.page;
-  await budget.send(() => mouse.move(from.x, from.y));
+  await budget.send(() => mouse.move(from.x, from.y, budget));
   await budget.send(() => mouse.down('left', 1, { local: true }));
+  let reached = false;
   try {
     const to = await target();
     const steps = durationMs === undefined ? 2 : Math.max(2, Math.round(durationMs / FRAME_MS));
     for (let step = 1; step <= steps; step += 1) {
-      await budget.send(() => mouse.move(Math.round(from.x + ((to.x - from.x) * step) / steps), Math.round(from.y + ((to.y - from.y) * step) / steps)));
+      await budget.send(() => mouse.move(Math.round(from.x + ((to.x - from.x) * step) / steps), Math.round(from.y + ((to.y - from.y) * step) / steps), budget));
       if (durationMs !== undefined) await sleep(durationMs / steps, budget.call.signal);
     }
-    await budget.send(() => mouse.move(to.x, to.y));
+    await budget.send(() => mouse.move(to.x, to.y, budget));
+    reached = true;
   } finally {
-    await mouse.up('left', 1, { local: true });
+    await mouse.up('left', 1, { local: true, cancel: !reached });
   }
 }
 
-async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: Size, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
+async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
   const { direction } = action;
   const vertical = direction === 'up' || direction === 'down';
-  const extent = vertical ? box.height : box.width;
   const distance = Math.max(1, Math.round(extent * action.distance * (await zoomOf(window))));
   const delta = direction === 'up' || direction === 'left' ? -distance : distance;
   const deltaX = vertical ? 0 : delta;
   const deltaY = vertical ? delta : 0;
-  await budget.send(() => window.page.mouse.move(at.x, at.y));
+  await budget.send(() => window.page.mouse.move(at.x, at.y, budget));
   await sendWheel(budget, window, deltaX, deltaY);
 }
 

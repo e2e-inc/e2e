@@ -156,6 +156,76 @@ describe('web engine lifecycle', () => {
     }
   });
 
+  it('opens the next handle on a tab prepared behind the running one, isolated and in the foreground', async () => {
+    const worker = await startOn(web({ app: { url: app.url } }));
+    const presence = () => [document.visibilityState, document.hasFocus(), localStorage.getItem('token')];
+    try {
+      await (await openHandle(worker)).close();
+      const running = await openHandle(worker);
+      const { root, browserContextId } = chromiumOf(running.handle).cookieJar();
+      await chromiumOf(running.handle).addInitScript(`for (const name of ['blur', 'visibilitychange']) addEventListener(name, () => localStorage.setItem('token', name), true)`);
+      const others = async () => (await root.send('Target.getBrowserContexts')).browserContextIds.filter((id) => id !== browserContextId);
+      await running.handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
+      const page = await testPage(running.handle);
+      const tabs = async () => (await root.send('Target.getTargets')).targetInfos.filter(({ type }) => type === 'page').map((tab) => tab.browserContextId);
+      const [prepared] = await vi.waitFor(async () => {
+        const ids = await others();
+        expect(ids).toHaveLength(1);
+        expect(await tabs()).toContain(ids[0]);
+        return ids;
+      });
+      expect(await page.evaluate(presence)).toEqual(['visible', true, 'kept']);
+      await running.close();
+
+      const next = await openHandle(worker, { overrides: { viewport: { width: 500, height: 400 } } });
+      try {
+        const surface = chromiumOf(next.handle);
+        expect(surface.cookieJar().browserContextId).toBe(prepared);
+        await surface.addInitScript('window.early = (window.early ?? 0) + 1');
+        await next.handle.navigate({ url: `${app.url}/state` }, operation());
+        const claimed = await testPage(next.handle);
+        expect(await claimed.evaluate(presence)).toEqual(['visible', true, null]);
+        expect(await claimed.evaluate('[window.early, innerWidth, innerHeight]')).toEqual([1, 500, 400]);
+        expect(surface.openTabs()).toHaveLength(1);
+      } finally {
+        await next.close();
+      }
+    } finally {
+      await worker.dispose(cleanup());
+    }
+  });
+
+  it.each(['before', 'after'] as const)('opens a new tab when the prepared one crashed %s the next handle took it', async (crash) => {
+    const engine = web({ app: { url: app.url } });
+    const worker = await startOn(engine);
+    try {
+      await (await openHandle(worker)).close();
+      const running = await openHandle(worker);
+      const { connection } = (await chromiumOf(running.handle).targetOf(operation(), { openPage: true })).page;
+      const preparing = connection.root.once('Target.attachedToTarget', ({ targetInfo }) => targetInfo.type === 'page');
+      await openHome(engine, running.handle, app);
+      const { sessionId, targetInfo } = await preparing;
+      const killRenderers = async () => {
+        const crashed = connection.session(sessionId).once('Inspector.targetCrashed');
+        const { processInfo } = await connection.root.send('SystemInfo.getProcessInfo');
+        for (const { id, type } of processInfo) if (type === 'renderer') process.kill(id, 'SIGKILL');
+        await crashed;
+      };
+      if (crash === 'before') await killRenderers();
+      await running.close();
+      const next = await openHandle(worker);
+      try {
+        expect(chromiumOf(next.handle).cookieJar().browserContextId === targetInfo.browserContextId).toBe(crash === 'after');
+        if (crash === 'after') await killRenderers();
+        expect(await openHome(engine, next.handle, app)).toBe('Home');
+      } finally {
+        await next.close();
+      }
+    } finally {
+      await worker.dispose(cleanup());
+    }
+  });
+
   it('starts a fresh worker after dispose and stays idempotent', async () => {
     const engine = web({ app: { url: app.url } });
     const worker = await startOn(engine);
@@ -1031,6 +1101,23 @@ describe('web engine lifecycle', () => {
       await handle.reset(operation());
       await handle.openApp(undefined, operation());
       expect((await handle.locate(byRole('heading'), operation())).map(({ name }) => name)).toEqual(['Home']);
+    });
+  }, 60_000);
+
+  it('fails screen calls, popup calls, and the screen list with ENGINE_FAILURE after Chromium closes gracefully', async () => {
+    const engine = web({ app: { url: app.url } });
+    await withHandle(engine, async (handle) => {
+      await handle.openApp(undefined, operation());
+      const popup = await handle.screens.open!(operation());
+      const browser = await chromiumOf(handle).worker.acquireBrowser(operation().signal);
+      const disconnected = new Promise<void>((resolve) => browser.onDisconnect(resolve));
+      await browser.connection.root.send('Browser.close').catch(() => undefined);
+      await disconnected;
+
+      const lost = { code: 'ENGINE_FAILURE', message: expect.stringContaining('CDP transport disconnected') };
+      await expect(handle.locate(byRole('heading'), operation())).rejects.toMatchObject(lost);
+      await expect(handle.locate(byRole('heading'), { ...operation(), screenId: popup.id })).rejects.toMatchObject(lost);
+      await expect(handle.screens.list(operation())).rejects.toMatchObject(lost);
     });
   }, 60_000);
 

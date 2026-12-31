@@ -1,5 +1,5 @@
 import { EngineError, sleep, TestError, type Deadline } from '@e2e-dev/core/engine';
-import { ProtocolError, type Session } from '@e2e-dev/dom/cdp';
+import { ARM_DRAG_PROBE, CLEANUP_DRAG_PROBE, ProtocolError, type DragProbe, type Session } from '@e2e-dev/dom/cdp';
 import { HeldInput, Keyboard, Mouse, Touchscreen, type InputTarget } from './cdp/input.ts';
 import { callForPlainData } from './evaluate.ts';
 
@@ -43,7 +43,7 @@ export async function retryWhileCommitting<T>(
   }
 }
 
-type PageEvent = 'close' | 'crash' | 'load' | 'document' | 'navigate';
+type PageEvent = 'close' | 'crash' | 'load' | 'document' | 'navigate' | 'arrive';
 
 export function thrown(details: { readonly text: string; readonly exception?: { readonly description?: string } }): string {
   return details.exception?.description ?? details.text;
@@ -69,6 +69,7 @@ export class PageTarget implements InputTarget {
   private withinDocument = 0;
   private inChildFrames = 0;
   private loaded = false;
+  private pendingNavigation = false;
   private failedUrl: string | undefined;
   private gestures: Promise<unknown> = Promise.resolve();
   private keyboardFocus: ((check: () => void) => Promise<void>) | undefined;
@@ -85,7 +86,7 @@ export class PageTarget implements InputTarget {
     this.address = url;
     this.held = held;
     this.keyboard = new Keyboard(this, held);
-    this.mouse = new Mouse(this, this.keyboard, held);
+    this.mouse = new Mouse(this, this.keyboard, held, this.dragProbe());
     this.touchscreen = new Touchscreen(this, this.keyboard);
   }
 
@@ -95,6 +96,10 @@ export class PageTarget implements InputTarget {
 
   navigated(url: string): void {
     this.address = url;
+  }
+
+  targetNavigated(url: string): void {
+    if (url !== this.failedUrl) this.address = url;
   }
 
   focusKeyboardWith(focus: ((check: () => void) => Promise<void>) | undefined): void {
@@ -198,6 +203,10 @@ export class PageTarget implements InputTarget {
     return this.failedUrl === undefined ? undefined : new TestError('ACTION_FAILED', `navigation failed: the window could not load ${this.failedUrl}`);
   }
 
+  get unreachableUrl(): string | undefined {
+    return this.failedUrl;
+  }
+
   navigatedToDocument(unreachableUrl?: string): void {
     this.failedUrl = unreachableUrl;
     this.toDocument += 1;
@@ -218,6 +227,30 @@ export class PageTarget implements InputTarget {
 
   navigatedInChildFrame(): void {
     this.inChildFrames += 1;
+  }
+
+  get navigating(): boolean {
+    return this.pendingNavigation;
+  }
+
+  navigationPending(pending: boolean): void {
+    const arrived = this.pendingNavigation && !pending;
+    this.pendingNavigation = pending;
+    if (arrived) this.emit('arrive');
+  }
+
+  pendingNavigationEnd(timeoutMs: number): Promise<void> {
+    if (!this.pendingNavigation) return Promise.resolve();
+    return new Promise((resolve) => {
+      const end = (): void => {
+        clearTimeout(timer);
+        stop();
+        resolve();
+      };
+      const timer = setTimeout(end, timeoutMs);
+      timer.unref();
+      const stop = this.on('arrive', end);
+    });
   }
 
   get hasLoaded(): boolean {
@@ -243,6 +276,7 @@ export class PageTarget implements InputTarget {
     this.documentChanged();
     this.bindings.clear();
     this.rendererCrashed = true;
+    this.navigationPending(false);
     this.gestures = Promise.resolve();
     this.keyboard.reset();
     this.mouse.reset();
@@ -315,6 +349,35 @@ export class PageTarget implements InputTarget {
     return this.isolated;
   }
 
+  private dragProbe(): DragProbe {
+    let armed: number | undefined;
+    const cleanup = async (inspect: boolean): Promise<boolean> => {
+      const world = armed;
+      armed = undefined;
+      if (world === undefined) return false;
+      const { result } = await this.session.send('Runtime.callFunctionOn', {
+        functionDeclaration: CLEANUP_DRAG_PROBE,
+        executionContextId: world,
+        arguments: [{ value: inspect }],
+        awaitPromise: true,
+        returnByValue: true,
+      }).catch(() => ({ result: { value: false } }));
+      return result.value === true;
+    };
+    return {
+      arm: async () => {
+        const world = await this.world().catch(() => undefined);
+        if (world === undefined) return;
+        armed = world;
+        await this.session.send('Runtime.callFunctionOn', { functionDeclaration: ARM_DRAG_PROBE, executionContextId: world }).catch(() => undefined);
+      },
+      finish: () => cleanup(true),
+      cancel: async () => {
+        await cleanup(false);
+      },
+    };
+  }
+
   currentWorld(): Promise<number> | undefined {
     return this.isolated;
   }
@@ -354,7 +417,7 @@ export class PageTarget implements InputTarget {
     const { result: scope } = await session.send('Runtime.evaluate', { expression: 'globalThis' });
     if (scope.objectId === undefined) throw new Error('the page has no global object to run code on');
     try {
-      return await callForPlainData(session, { objectId: scope.objectId, source, arg, userGesture: true });
+      return await callForPlainData(session, { api: 'screen.evaluate', objectId: scope.objectId, source, arg, userGesture: true });
     } finally {
       void session.send('Runtime.releaseObject', { objectId: scope.objectId }).catch(() => undefined);
     }

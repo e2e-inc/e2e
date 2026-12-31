@@ -25,6 +25,8 @@ type TouchLanding = 'unseen' | 'touched' | 'missed' | 'clicked' | 'clickMissed';
 
 export type ScrollAlign = 'start' | 'center' | 'end' | 'nearest';
 
+export const RETRY_ALIGNS: readonly ScrollAlign[] = ['end', 'center', 'start'];
+
 type ActionableProbe =
   | {
       readonly ok: true;
@@ -42,6 +44,8 @@ type ActionableProbe =
     };
 
 type Rect = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+
+type ViewShare = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
 
 type SwipeArea = { readonly ok: true; readonly box: Rect; readonly shown: Rect } | { readonly ok: false; readonly reason: string; readonly final?: true };
 
@@ -99,7 +103,8 @@ export interface NodeOps {
   clearFiles(inDocument?: boolean): void;
   isNativeRadio(): boolean;
   takesText(replacing: boolean): boolean;
-  viewportIntersection(): { readonly intersects: boolean; readonly ratio: number };
+  viewportIntersection(shown: ViewShare): { readonly intersects: boolean; readonly ratio: number };
+  frameViewShare(shown: ViewShare): ViewShare | null;
   dragTargetPreview(): {
     readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
     readonly view: { readonly intersects: boolean; readonly ratio: number };
@@ -130,6 +135,7 @@ export interface NodeOps {
   watchUpload(): void;
   uploadSettled(): Promise<void>;
   unwatchUpload(): void;
+  checkFileInput(): Readiness;
 }
 
 export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> {
@@ -432,6 +438,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return kind;
   };
+  const mirrored = (element: Element): boolean => {
+    for (let at: Element | null = element; at !== null; at = flatParent(at)) {
+      const style = getComputedStyle(at);
+      const matrix = /^matrix\(([^,]+), [^,]+, [^,]+, ([^,]+),/.exec(style.transform);
+      if (matrix !== null && (Number(matrix[1]) < 0 || Number(matrix[2]) < 0)) return true;
+      if (style.scale !== 'none' && style.scale.split(' ').some((value) => Number.parseFloat(value) < 0)) return true;
+    }
+    return false;
+  };
   const scrollScale = (
     at: Element,
     bounds: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } | null,
@@ -715,8 +730,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     target.dispatchEvent(new NativeEvent('input', { bubbles: true, composed: true }));
     target.dispatchEvent(new NativeEvent('change', { bubbles: true }));
   };
+  const transitionCovers = (doc: Document): boolean => {
+    const root = doc.documentElement;
+    if (!('activeViewTransition' in doc) || doc.activeViewTransition === null || root === null) return false;
+    return getComputedStyle(root, '::view-transition').width === 'auto';
+  };
   const hitTestFor = (element: Element, x: number, y: number): Readiness => {
-    const hit = deepAt(ownerDocOf(element), x, y);
+    const doc = ownerDocOf(element);
+    const hit = transitionCovers(doc) ? doc.documentElement : deepAt(doc, x, y);
     if (hit === null) return { ok: false, reason: 'its centre is outside the window' };
     const control = elMatches(element, 'input, textarea, select') || isEditableEl(element) ? element : (elClosest(element, 'button, [role=button], a, [role=link]') ?? element);
     for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
@@ -917,12 +938,25 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return root === null ? chain : [...chain, root];
   };
+  const shownIn = (
+    rect: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
+    shown: ViewShare | undefined,
+  ): { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } => {
+    if (shown === undefined) return rect;
+    return {
+      left: Math.max(rect.left, shown.left * innerWidth),
+      top: Math.max(rect.top, shown.top * innerHeight),
+      right: Math.min(rect.right, shown.right * innerWidth),
+      bottom: Math.min(rect.bottom, shown.bottom * innerHeight),
+    };
+  };
   const intersection = (
     target: Element,
     box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number; readonly width: number; readonly height: number } = elRect(target),
+    shown?: ViewShare,
   ): { readonly intersects: boolean; readonly ratio: number } => {
     if (box.width <= 0 || box.height <= 0) return { intersects: false, ratio: 0 };
-    const { left, top, right, bottom } = clippedRect(target, box);
+    const { left, top, right, bottom } = shownIn(clippedRect(target, box), shown);
     const inside = Math.max(0, right - left) * Math.max(0, bottom - top);
     const ratio = Math.min(1, inside / (box.width * box.height));
     return { intersects: inside > 0, ratio };
@@ -958,6 +992,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const box = elRect(element);
     return box.width > 0 && box.height > 0;
   };
+  const overflowScrolls = (element: Element, overflow: string): boolean =>
+    overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay' || (isTextArea(element) && overflow !== 'hidden' && overflow !== 'clip');
   const scrollContainer = (start: Element, vertical: boolean, fromCenter: boolean): Element | null => {
     const doc = ownerDocOf(start);
     const view = doc.defaultView ?? window;
@@ -976,8 +1012,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (room < 1) return false;
       if (element === scrolling) return viewportScrolls();
       if (element === doc.body && bodyGives) return false;
-      const overflow = overflowOf(view.getComputedStyle(element));
-      return overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay';
+      return overflowScrolls(element, overflowOf(view.getComputedStyle(element)));
     };
     let from: Element | null = start;
     if (fromCenter && scrolls(scrolling)) return scrolling;
@@ -1034,7 +1069,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const range = vertical ? at.scrollHeight - at.clientHeight : at.scrollWidth - at.clientWidth;
       if (range < 1) return false;
       const style = getComputedStyle(at);
-      return /auto|scroll|overlay/.test(vertical ? style.overflowY : style.overflowX);
+      return overflowScrolls(at, vertical ? style.overflowY : style.overflowX);
     };
     const doc = ownerDocOf(element);
     if (element === doc.scrollingElement || !scrollsAlong(element)) return aimed;
@@ -1057,8 +1092,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     };
     const offCentre = (x: number, y: number): number =>
       Math.hypot((x - (left + right) / 2) / (right - left), (y - (top + bottom) / 2) / (bottom - top));
-    const candidates = along(left, right).flatMap((x) => along(top, bottom).map((y) => ({ x, y })))
-      .toSorted((a, b) => offCentre(a.x, a.y) - offCentre(b.x, b.y));
+    const candidates = along(left, right).flatMap((x) => along(top, bottom).map((y) => ({ x, y })));
+    candidates.sort((a, b) => offCentre(a.x, a.y) - offCentre(b.x, b.y));
     for (const point of candidates) {
       if (reaches(point.x, point.y)) return { ...aimed, point };
     }
@@ -1214,7 +1249,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (field !== undefined ? readOnlyOf(field) : readOnly(element)) return { ok: false, reason: 'it is read-only' };
       if (!visible(element)) return { ok: false, reason: 'it is not visible' };
       if (isInput(element) && field === undefined) return { ok: false, reason: `Input of type ${JSON.stringify(type)} cannot be filled`, final: true };
-      if (field === undefined && !isEditableEl(element)) return { ok: false, reason: 'Element is not an <input>, <textarea> or [contenteditable] element', final: true };
+      if (field === undefined && !isEditableEl(element)) {
+        const notText = 'Element is not an <input>, <textarea> or [contenteditable] element';
+        return { ok: false, reason: isSelect(element) ? `${notText}: it is a <select>, so select one of its options instead` : notText, final: true };
+      }
       return { ok: true };
     },
     selectContents(allowUnfocusable) {
@@ -1259,7 +1297,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!CHECKED_ROLES.has(role)) return null;
       const aria = elGetAttr(target, 'aria-checked')?.toLowerCase();
       if (aria === 'true') return true;
-      return aria === 'false' || aria === 'mixed' ? false : 'unstated';
+      if (aria === 'false' || aria === 'mixed') return false;
+      const internalsChecked = (globalThis as Record<symbol, ((el: Element) => boolean) | undefined>)[Symbol.for('e2e.internalsChecked')];
+      return internalsChecked?.(target) === true ? true : 'unstated';
     },
     checkSelect(wanted) {
       const matched = live();
@@ -1358,8 +1398,31 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = live();
       return isInput(target) && typeOf(target) === 'radio';
     },
-    viewportIntersection() {
-      return intersection(live());
+    viewportIntersection(shown) {
+      const element = live();
+      return intersection(element, elRect(element), shown);
+    },
+    frameViewShare(shown) {
+      const frame = live();
+      if (!isHtmlEl(frame) || frame.offsetWidth <= 0 || frame.offsetHeight <= 0) return null;
+      const rect = elRect(frame);
+      if (transformOf(frame) === 'turned' || mirrored(frame)) {
+        const drawn = shownIn(clippedRect(frame, rect), shown);
+        return drawn.right <= drawn.left || drawn.bottom <= drawn.top ? null : { left: 0, top: 0, right: 1, bottom: 1 };
+      }
+      const style = getComputedStyle(frame);
+      const scaleX = rect.width / frame.offsetWidth;
+      const scaleY = rect.height / frame.offsetHeight;
+      const padLeft = Number.parseFloat(style.paddingLeft) || 0;
+      const padTop = Number.parseFloat(style.paddingTop) || 0;
+      const left = rect.left + (frame.clientLeft + padLeft) * scaleX;
+      const top = rect.top + (frame.clientTop + padTop) * scaleY;
+      const width = (frame.clientWidth - padLeft - (Number.parseFloat(style.paddingRight) || 0)) * scaleX;
+      const height = (frame.clientHeight - padTop - (Number.parseFloat(style.paddingBottom) || 0)) * scaleY;
+      if (width <= 0 || height <= 0) return null;
+      const seen = shownIn(clippedRect(frame, { left, top, right: left + width, bottom: top + height }), shown);
+      if (seen.right <= seen.left || seen.bottom <= seen.top) return null;
+      return { left: (seen.left - left) / width, top: (seen.top - top) / height, right: (seen.right - left) / width, bottom: (seen.bottom - top) / height };
     },
     box() {
       return firstContentArea(live());
@@ -1959,6 +2022,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!(element instanceof HTMLInputElement) || element.type !== 'file') return { kind: 'chooser' };
       if (count > 1 && !element.multiple && !element.webkitdirectory) return { kind: 'invalid', reason: `the file input takes one file, not ${count}: it has no multiple attribute` };
       return { kind: 'ready' };
+    },
+    checkFileInput() {
+      const element = labelled();
+      if (!isInput(element) || typeOf(element) !== 'file') return { ok: false, reason: 'it is not a file input' };
+      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
+      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
+      return { ok: true };
     },
   };
   const run = ops[name] as (...values: Parameters<NodeOps[K]>) => ReturnType<NodeOps[K]>;
