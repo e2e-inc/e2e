@@ -1823,6 +1823,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
           touchscreen: this.worker.settings.touchscreen,
           ...(uploads === undefined ? {} : { stageUpload: (paths) => uploads.stage(paths) }),
         });
+        if (action.kind === 'focus') tab.tab.observed = true;
       } catch (cause) {
         if (action.kind === 'check' || action.kind === 'uncheck') throw cause;
         if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
