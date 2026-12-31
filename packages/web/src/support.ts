@@ -175,7 +175,8 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
     const snapStyle = getComputedStyle(container ?? document.scrollingElement ?? document.documentElement);
     const snapAxis = snapStyle.scrollSnapType.split(' ')[0];
     const logicalAxis = vertical === snapStyle.writingMode.startsWith('horizontal') ? 'block' : 'inline';
-    const snaps = snapAxis === 'both' || snapAxis === (vertical ? 'y' : 'x') || snapAxis === logicalAxis;
+    const snapsHere = snapAxis === 'both' || snapAxis === (vertical ? 'y' : 'x') || snapAxis === logicalAxis;
+    const snaps = snapsHere && centre?.tagName !== 'IFRAME';
     return box === undefined ? { extent, snaps } : { extent, box, snaps };
   }
 
