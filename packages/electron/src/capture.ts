@@ -28,9 +28,37 @@ function capture(window: AppWindow, scale: 'css' | 'device', region: Region): Pr
 async function captureStill(window: AppWindow, scale: 'css' | 'device', region: Region): Promise<Shot> {
   const { page } = window;
   if (region === undefined && scale === 'device' && page.navigating) return captureViewport(window, scale);
+  if (region === undefined) return await masked(page, () => captureViewport(window, scale));
+  try {
+    await hideScrollbars(page, true);
+    return await masked(page, () => capturePage(window, scale, region));
+  } finally {
+    await hideScrollbars(page, false).catch(() => undefined);
+  }
+}
+
+async function hideScrollbars(page: PageTarget, hidden: boolean): Promise<void> {
+  await page.session.send('Emulation.setScrollbarsHidden', { hidden });
+  await beyondViewport(page, { x: 0, y: 0, width: 1, height: 1, scale: 1 });
+}
+
+async function beyondViewport(page: PageTarget, clip: { readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly scale: number }): Promise<string> {
+  try {
+    const { data } = await page.captured(() => page.session.send('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true }));
+    return data;
+  } finally {
+    if (page.emulatesTouch && !page.isClosed()) {
+      await emulateTouch(page.session).catch((cause: unknown) => {
+        if (!closedWindow(cause) && !page.isClosed()) page.failTouchEmulation('window', touchEmulationError('window', cause));
+      });
+    }
+  }
+}
+
+async function masked<T>(page: PageTarget, take: () => Promise<T>): Promise<T> {
   await page.evaluate(placeMasks);
   try {
-    return region === undefined ? await captureViewport(window, scale) : await capturePage(window, scale, region);
+    return await take();
   } finally {
     await page.evaluate(removeMasks).catch(() => undefined);
   }
@@ -72,16 +100,8 @@ async function capturePage(window: AppWindow, scale: 'css' | 'device', region: E
   const zoom = visual.zoom ?? 1;
   const extent = content.width - visual.clientWidth;
   const clip = { x: kept.x * zoom, y: kept.y * zoom, width: kept.width * zoom, height: kept.height * zoom, scale: scale === 'css' ? 1 / ratio : 1 };
-  try {
-    const { data } = await page.captured(() => page.session.send('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true }));
-    return { image: Buffer.from(data, 'base64'), logicalWidth: kept.width, scroll: { x: layout.pageX - visual.pageX >= 1 ? visual.pageX + extent : visual.pageX, y: visual.pageY } };
-  } finally {
-    if (page.emulatesTouch && !page.isClosed()) {
-      await emulateTouch(page.session).catch((cause: unknown) => {
-        if (!closedWindow(cause) && !page.isClosed()) page.failTouchEmulation('window', touchEmulationError('window', cause));
-      });
-    }
-  }
+  const data = await beyondViewport(page, clip);
+  return { image: Buffer.from(data, 'base64'), logicalWidth: kept.width, scroll: { x: layout.pageX - visual.pageX >= 1 ? visual.pageX + extent : visual.pageX, y: visual.pageY } };
 }
 
 const MAX_CAPTURE_PIXELS = 16_384;

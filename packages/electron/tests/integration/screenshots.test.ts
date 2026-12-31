@@ -79,10 +79,10 @@ describe('the part of the page captured', () => {
 
     const whole = inspectFile(await screen.screenshot({ fullPage: true }));
 
-    expect([whole.width, whole.height]).toEqual([size.page * 2, 8000]);
+    expect([whole.width, whole.height]).toEqual([size.viewport * 2, 8000]);
     expect(whole.at(10, 20)).toEqual([255, 0, 0]);
     expect(whole.at(10, 7980)).toEqual([0, 128, 0]);
-    expect(await screen.evaluate(() => scrollY)).toBe(2500);
+    expect(await screen.evaluate(() => [scrollY, document.documentElement.clientWidth])).toEqual([2500, size.page]);
   });
 
   it('shows the agent the part of a right-to-left page that overflows to the left that a scrolled, zoomed window shows, one image pixel per CSS pixel, on a dense display', async () => {
