@@ -128,12 +128,16 @@ export function repeatSuffix(result: Result): string {
   return result.repeat === undefined || result.repeat === 0 ? '' : ` (repeat #${result.repeat})`;
 }
 
+const UNSPACED_SCRIPTS = ['Han', 'Hiragana', 'Katakana', 'Thai', 'Lao', 'Khmer', 'Myanmar'].map((script) => `\\p{scx=${script}}`).join('');
+const SPACED_CHAR = `[[\\p{L}\\p{N}]--[${UNSPACED_SCRIPTS}]]`;
+const WORD_START = `(?:(?<!${SPACED_CHAR})|(?!${SPACED_CHAR}))`;
+
 export function matchesSearch(result: Result, search: string): boolean {
   const words = search.toLowerCase().split(/\s+/u).filter((word) => word !== '');
   if (words.length === 0) return true;
   const agent = result.agent === 'default' ? [] : [result.agent];
   const haystack = [testTitle(result), result.file, result.targetId, ...agent, ...result.tags].join(' ').toLowerCase();
-  return words.every((word) => new RegExp(`(?:^|[^\\p{L}\\p{N}])${word.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&')}`, 'u').test(haystack));
+  return words.every((word) => new RegExp(`${WORD_START}${word.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&')}`, 'v').test(haystack));
 }
 
 export function onTarget(results: readonly Result[], target: string | undefined): readonly Result[] {
