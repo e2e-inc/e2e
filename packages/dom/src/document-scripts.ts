@@ -145,7 +145,10 @@ export interface IsolatedReaderScripts {
  * place never runs, so it is not handed an element from a closed root. A
  * `focus()` the page defines on an element or its class is hidden the same way,
  * so `receiver` publishes a second function that asks `hook` whether there is
- * one, and `hook` looks for the property without reading it.
+ * one, and `hook` looks for the property without reading it. `hook` also wraps
+ * `attachInternals` to keep each element's `ElementInternals`, which no other
+ * world can reach, and a third function asks it whether their `ariaChecked` is
+ * `"true"`.
  *
  * An event is the one thing that carries a node between worlds: `hook`
  * dispatches a `FocusEvent` whose `relatedTarget` is that node.
@@ -241,8 +244,7 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
   });
   const hasOnclick = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':onclick', { cancelable: true, relatedTarget: el }));
   const hasCustomFocus = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':custom-focus', { cancelable: true, relatedTarget: el }));
-  const internalsSay = (state, el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':internals-' + state, { cancelable: true, relatedTarget: el }));
-  const internalsChecked = (el) => (internalsSay('checked', el) ? true : internalsSay('unchecked', el) ? false : null);
+  const internalsChecked = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':internals-checked', { cancelable: true, relatedTarget: el }));
   on(':ready', () => {
     publish(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, roots);
     publish(${JSON.stringify(HAS_ONCLICK_KEY)}, hasOnclick);
@@ -314,16 +316,11 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
       apply(internalsSet, internalsOf, [this, internals]);
       return internals;
     };
-    const answer = (state, matches) => apply(addEventListener, visualViewport, [channel + ':internals-' + state, (event) => {
+    apply(addEventListener, visualViewport, [channel + ':internals-checked', (event) => {
       const target = apply(relatedTargetOf, event, []);
       const internals = target === null ? undefined : apply(internalsGet, internalsOf, [target]);
-      if (internals === undefined) return;
-      try {
-        if (matches(apply(ariaCheckedOf, internals, []))) apply(preventDefault, event, []);
-      } catch {}
+      if (internals !== undefined && apply(ariaCheckedOf, internals, []) === 'true') apply(preventDefault, event, []);
     }]);
-    answer('checked', (aria) => aria === 'true');
-    answer('unchecked', (aria) => aria === 'false' || aria === 'mixed');
   }
   const { attachShadow } = Element.prototype;
   const modeOf = getOwnPropertyDescriptor(ShadowRoot.prototype, 'mode').get;
