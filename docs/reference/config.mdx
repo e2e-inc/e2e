@@ -1188,7 +1188,7 @@ share one directory.
 
 | Artifact | When |
 | --- | --- |
-| Screenshots | A failed attempt captures one when the engine can. The built-in `agent.assert` captures one after either verdict, unless `screenshot: false`. `screen.screenshot('label')` captures one on request, and `locator.screenshot('label')` one element. They aren't masked. See [screenshots after a secret fill](/reference/security#screenshots-after-a-secret-fill). |
+| Screenshots | A failed attempt captures one when the engine can. The built-in `agent.assert` captures one after either verdict, unless `screenshot: false`. A [file app](#a-file-as-the-app) gets neither. `screen.screenshot('label')` captures one on request, and `locator.screenshot('label')` one element. They aren't masked. See [screenshots after a secret fill](/reference/security#screenshots-after-a-secret-fill). |
 | Downloads | Files saved through `context.waitForDownload`, kind `download`, as the app served them. [Downloads](/reference/security#downloads) says when the runner masks secrets in them. |
 | Videos | When a [`video`](#video) mode records the attempt. Videos mask nothing. See [where redaction stops](/reference/security#where-redaction-stops). |
 | Agent transcripts | With [`--debug`](/reference/cli#debug-output), one per planned agent step. |
@@ -1990,7 +1990,7 @@ export default defineConfig({
 | `SECRET_UNAVAILABLE` | A secret used in `env` is missing, its provider throws, or the provider returns an invalid value. |
 | `INVALID_CONFIG` | When the service starts: a `log` outside the project root, or an `args` or `env` function throws or returns the wrong shape. |
 | `APP_ALREADY_RUNNING` | Without `reuseExisting`, `readyPath` already answers. |
-| `APP_UNREACHABLE` | The server fails to spawn, its `log` cannot be opened, `startupTimeout` expires, it exits before readiness, it exits unexpectedly during `e2e run`, or an `args` or `env` function doesn't return within `startupTimeout`. |
+| `APP_UNREACHABLE` | The server fails to spawn, its `log` cannot be opened, `startupTimeout` expires, it exits before readiness, it exits unexpectedly during `e2e run`, or an `args` or `env` function, or a secret provider used in `env`, doesn't settle within `startupTimeout`. |
 
 <Warning>
 `log` holds the raw, unredacted output. Keep it in an ignored directory.

@@ -117,7 +117,9 @@ unless overridden via [env vars](#override-a-value-per-run).
 <Accordion title="Fetch passwords lazily from a vault">
 
 To keep a secret out of `process.env`, pass a function to `password` (or a
-`secrets` entry). e2e calls it only when filling an authorized field:
+`secrets` entry). e2e calls it only when filling an authorized field, or, for
+a `secrets` entry used in [`server()`](/reference/config#server) `env`, when
+starting that server:
 
 ```ts title="e2e.config.ts"
 import { defineConfig } from 'e2e';
