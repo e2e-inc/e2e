@@ -553,10 +553,15 @@ fn center(Bounds { left, top, right, bottom }: &Bounds) -> (i32, i32) {
     (left + (right - left) / 2, top + (bottom - top) / 2)
 }
 
-/// Whether a view takes the touches that land on it. One that a screen reader stops at or that scrolls does so as well as
-/// one that acts on a tap: a sheet that rests over a list is read out as one thing and presses nothing under it.
+/// Whether a view acts on a tap or holds text of its own.
 fn takes_touches(node: &Node) -> bool {
-    node.has(bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE | bits::FOCUSABLE | bits::SCROLLABLE)
+    node.has(bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE)
+}
+
+/// Whether a view blocks touches from reaching what lies under it. One that a screen reader stops at or that scrolls does so
+/// as well as one that acts on a tap: a sheet that rests over a list is read out as one thing and presses nothing under it.
+fn blocks_touches(node: &Node) -> bool {
+    takes_touches(node) || node.has(bits::FOCUSABLE | bits::SCROLLABLE)
 }
 
 /// The smallest side, in pixels, of a part of a view that a tap aims at.
@@ -591,7 +596,7 @@ impl<'a> Front<'a> {
         Self {
             nodes,
             parents: parents(nodes),
-            touched: (0..nodes.len()).filter(|at| takes_touches(&nodes[*at]) && nodes[*at].has(bits::VISIBLE)).collect(),
+            touched: (0..nodes.len()).filter(|at| blocks_touches(&nodes[*at]) && nodes[*at].has(bits::VISIBLE)).collect(),
             above: tree.windows.iter().filter(|other| other.layer > window.layer && counts(other)).collect(),
         }
     }
