@@ -1346,8 +1346,8 @@ await context.unrouteAll();
 #### `waitForResponse`
 
 Waits for a response in any tab of the browser matching a [`route`](#route)
-pattern or a predicate. It hears page requests only, not a service worker's
-own fetches.
+pattern or a predicate. It hears page, frame, and worker requests, not a
+service worker's own fetches.
 
 ```ts
 const [created] = await Promise.all([
@@ -1424,8 +1424,8 @@ Upgrade `@e2e-dev/web` with `e2e`. Older engines may omit `ok` and `statusText`.
 
 Waits for a request from any tab of the browser matching a [`route`](#route)
 pattern or a predicate. It resolves when the page sends the request, before
-any response arrives. It hears page requests only, not a service worker's own
-fetches.
+any response arrives. It hears page, frame, and worker requests, not a service
+worker's own fetches.
 
 ```ts
 const [order] = await Promise.all([
