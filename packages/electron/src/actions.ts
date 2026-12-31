@@ -25,6 +25,7 @@ import type { DevTools } from './devtools.ts';
 import { closedWindow, invalidState, lostFocus, nodeGone, notActionable, stale, tornDown, unsupported } from './errors.ts';
 import { nextFrame, scrollTarget, viewportSize, type NodeOps } from './in-page/node-ops.ts';
 import { MAX_TIMER_MS, type PageTarget } from './page.ts';
+import { blockedAt, HIDDEN_VIEW } from './views.ts';
 import { closedScreen, screenId, type AppWindow, type Windows } from './windows.ts';
 
 const LONG_PRESS_MS = 800;
@@ -140,6 +141,7 @@ export function performOnNode(context: ActionContext, window: AppWindow, backend
 
 export async function performAtPoint(context: ActionContext, window: AppWindow, point: ViewportPoint, action: PointerAction, budget: Budget): Promise<void> {
   const at = whole(point);
+  await shownAt(window, action.kind === 'dragTo' || action.kind === 'swipeTo' ? [at, whole(action.target)] : [at]);
   const touch = context.touchscreen;
   switch (action.kind) {
     case 'tap':
@@ -169,10 +171,19 @@ export async function performAtPoint(context: ActionContext, window: AppWindow, 
   }
 }
 
+async function shownAt(window: AppWindow, points: readonly ViewportPoint[]): Promise<void> {
+  const placement = await window.page.placement();
+  for (const point of points) {
+    const refusal = blockedAt(placement, point);
+    if (refusal !== undefined) throw notActionable(`the point (${point.x}, ${point.y}) cannot take the action: ${refusal}`);
+  }
+}
+
 export async function swipeWindow(context: ActionContext, window: AppWindow, action: ActionOf<'swipe'>, budget: Budget): Promise<void> {
-  if (context.touchscreen) return touchSwipeWindow(context, budget, window, action);
   const size = await window.page.evaluate(viewportSize);
   const at = whole({ x: size.width / 2, y: size.height / 2 });
+  await shownAt(window, [at]);
+  if (context.touchscreen) return touchSwipeWindow(context, budget, window, action);
   await swipe(budget, window, at, (await window.page.evaluate(scrollTarget, action.direction, at, null)).extent, action);
 }
 
@@ -768,7 +779,9 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   if (box === undefined) throw notActionable('the element has no box on screen to swipe');
   const vertical = action.direction === 'up' || action.direction === 'down';
   const aimed = await step.devtools.callOn(step.window.page, step.backendNodeId, 'swipeBox', vertical);
-  await swipe(step.budget, step.window, aimed.ok ? whole(aimed.point) : centre, vertical ? box.height : box.width, action);
+  const at = aimed.ok ? whole(aimed.point) : centre;
+  await shownAt(step.window, [at]);
+  await swipe(step.budget, step.window, at, vertical ? box.height : box.width, action);
 }
 
 async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
@@ -814,8 +827,9 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
         reason = `it has too little room on screen to swipe ${action.direction}`;
         return false;
       }
-      const hit = await hitTest(step, split.route.from.x, split.route.from.y);
-      covered = !hit.ok;
+      const refusal = blockedAt(await window.page.placement(), split.route.from);
+      const hit = refusal === undefined ? await hitTest(step, split.route.from.x, split.route.from.y) : { ok: false as const, reason: refusal };
+      covered = !hit.ok && refusal !== HIDDEN_VIEW;
       if (!hit.ok) reason = `the swipe cannot start on it: ${hit.reason}`;
       return hit.ok;
     },
@@ -1224,6 +1238,7 @@ async function touchSwipe(context: ActionContext, budget: Budget, window: AppWin
     const short = new EngineError('OPERATION_TIMEOUT', `the swipe's drags take ${needed} ms, but only ${Math.max(0, Math.floor(left))} ms of its timeout remain`, { retryable: false });
     throw new EngineError('OPERATION_TIMEOUT', `${short.message}. Nothing was sent.`, { retryable: false, cause: short });
   }
+  await shownAt(window, [route.from]);
 
   const navigations = page.documentNavigations;
   const navigated = (): boolean => !page.isClosed() && !page.isCrashed() && page.generation !== generation;

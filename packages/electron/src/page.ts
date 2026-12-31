@@ -2,6 +2,7 @@ import { EngineError, sleep, TestError, type Deadline } from '@e2e-dev/core/engi
 import { ARM_DRAG_PROBE, CLEANUP_DRAG_PROBE, ProtocolError, type DragProbe, type Session } from '@e2e-dev/dom/cdp';
 import { HeldInput, Keyboard, Mouse, Touchscreen, type InputTarget } from './cdp/input.ts';
 import { callForPlainData } from './evaluate.ts';
+import type { Placement } from './views.ts';
 
 const RELEASE_MS = 1_000;
 
@@ -73,6 +74,7 @@ export class PageTarget implements InputTarget {
   private failedUrl: string | undefined;
   private gestures: Promise<unknown> = Promise.resolve();
   private keyboardFocus: ((check: () => void) => Promise<void>) | undefined;
+  private placer: (() => Promise<Placement | undefined>) | undefined;
   private readonly handlers = new Map<PageEvent, Set<() => void>>();
 
   constructor(
@@ -104,6 +106,14 @@ export class PageTarget implements InputTarget {
 
   focusKeyboardWith(focus: ((check: () => void) => Promise<void>) | undefined): void {
     this.keyboardFocus = focus;
+  }
+
+  placeWith(placer: () => Promise<Placement | undefined>): void {
+    this.placer = placer;
+  }
+
+  async placement(): Promise<Placement | undefined> {
+    return await this.placer?.();
   }
 
   async takeKeyboard(check: () => void): Promise<void> {

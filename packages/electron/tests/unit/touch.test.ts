@@ -95,6 +95,7 @@ function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; re
     mouse: new Mouse(target, keyboard, held),
     touchscreen: new Touchscreen(target, keyboard),
     isClosed: () => closed,
+    placement: () => Promise.resolve(undefined),
     documentNavigations: 0,
     closedAlone: () => Promise.resolve(destroyed),
     isCrashed: () => crashed,

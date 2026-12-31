@@ -15,6 +15,7 @@ import { EvaluateError } from './evaluate.ts';
 import { MainProcess } from './main-process.ts';
 import { REFUSED_ENV, type ElectronAppOptions, type LaunchExtra, type ResolvedElectronOptions } from './options.ts';
 import { PageTarget, retryWhileCommitting } from './page.ts';
+import { placementOf, rolesOf, type PageRole, type Placement } from './views.ts';
 import { screenId, type AppWindow, type Windows } from './windows.ts';
 
 const HELD_LOG_LIMIT = 500;
@@ -69,6 +70,8 @@ const VISIBILITY_MS = 25;
 
 const TITLE_MS = 1_000;
 
+const PLACEMENT_MS = 250;
+
 const FIRST_FRAME_MS = 1_000;
 
 const INSPECTOR_CONNECT_MS = 5_000;
@@ -84,6 +87,7 @@ interface RunningApp {
   readonly main: Promise<MainProcess | undefined>;
   readonly withoutMain: () => void;
   readonly pages: Map<string, PageTarget>;
+  readonly roles: Map<string, PageRole>;
   wakeLaunch?: () => void;
   readonly held: HeldInput;
   quitting: boolean;
@@ -261,7 +265,7 @@ export class AppProcess {
     const main = Promise.race([connected, none]);
     process.onWaitingForInspector(() => void connected.then((client) => client?.release(ANSWER_MS)));
     void process.exited.then(() => connected.then((client) => client?.close()));
-    const app: RunningApp = { process, main, withoutMain, pages: new Map(), held: new HeldInput(), quitting: false, settledAt: 0 };
+    const app: RunningApp = { process, main, withoutMain, pages: new Map(), roles: new Map(), held: new HeldInput(), quitting: false, settledAt: 0 };
     const watched = this.watch(app, setup.events, hold?.release);
     return { app, launched: watched.launched, attached: watched.attached };
   }
@@ -320,6 +324,7 @@ export class AppProcess {
       }
       const page = new PageTarget(info.targetId, session, info.url, info.openerId === undefined ? undefined : app.pages.get(info.openerId), app.held, this.options.touchscreen);
       app.pages.set(info.targetId, page);
+      page.placeWith(() => placement(app, page));
       if (current()) this.windows.attach(page);
       let window: AppWindow | undefined;
       try {
@@ -346,6 +351,7 @@ export class AppProcess {
     root.on('Target.targetDestroyed', ({ targetId }) => {
       app.pages.get(targetId)?.destroyed(() => staysOpen(app));
       app.pages.delete(targetId);
+      app.roles.delete(targetId);
     });
     void root.send('Target.setDiscoverTargets', { discover: true }).catch(() => undefined);
     const attached = holdNewWindows(root, releaseFile);
@@ -697,6 +703,18 @@ function windowPageOf({ BrowserWindow, webContents }: ElectronMainModule, { view
     return each !== undefined && each !== own && !each.isDestroyed() && BrowserWindow.fromWebContents(each)?.webContents === each;
   });
   return { targetId: candidates.find((id) => webContents.fromDevToolsTargetId(id) === own), loading: own.isLoading(), windows };
+}
+
+async function placement(app: RunningApp, page: PageTarget): Promise<Placement | undefined> {
+  const main = await answerWithin(app.main, PLACEMENT_MS);
+  if (main === undefined) return undefined;
+  const unknown = [...app.pages.keys()].filter((id) => !app.roles.has(id));
+  if (unknown.length > 0) {
+    const roles = await answerWithin(main.evaluate(rolesOf, unknown), PLACEMENT_MS);
+    for (const [id, role] of Object.entries(roles ?? {})) app.roles.set(id, role);
+  }
+  if (![...app.pages.keys()].some((id) => app.roles.get(id) === 'view')) return undefined;
+  return (await answerWithin(main.evaluate(placementOf, page.targetId), PLACEMENT_MS)) ?? undefined;
 }
 
 async function parsed(page: PageTarget, root: Session, deadline: Deadline): Promise<boolean> {
