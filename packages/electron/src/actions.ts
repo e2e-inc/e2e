@@ -431,7 +431,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
             if (left === null || left === want) return true;
             throw notActionable(`clicking the element did not ${kind} it: ${control.backendNodeId === step.backendNodeId ? 'it' : 'the control its label names'} left the page ${want ? 'unchecked' : 'checked'}`);
           }
-          throw cause;
+          throw notActionable(`clicking the element did not ${kind} it before the control was replaced`);
         }
         read = current === control;
         return state === want;
