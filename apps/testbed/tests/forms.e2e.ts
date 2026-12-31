@@ -72,6 +72,7 @@ test.describe('forms', { tags: ['forms'] }, () => {
       '<div contenteditable role="textbox" aria-label="Draft" onfocus="getSelection().selectAllChildren(this)">Hello</div>',
       '<div contenteditable><input aria-label="Inline" value="Hello"></div>',
       '<label for="town">Town</label><input id="town" value="War">',
+      '<label tabindex="0" for="pick">Pick a file</label><input type="file" id="pick" hidden>',
       '<input type="number" aria-label="Count" value="12"><input type="email" aria-label="Mail" value="ada@example.co">',
       '<div contenteditable role="textbox" aria-label="Card"><p>Hello</p><div contenteditable="false">report.pdf</div></div>',
     ].join('')));
@@ -108,5 +109,7 @@ test.describe('forms', { tags: ['forms'] }, () => {
     await expect(count).toHaveValue('123');
     await expect(mail).toHaveValue('ada@example.com');
     await expect(screen.locator('[aria-label="Card"] p')).toHaveText('Hello saw');
+    await screen.getByText('Pick a file').focus();
+    await expect(screen.getByText('Pick a file')).toBeFocused();
   });
 });

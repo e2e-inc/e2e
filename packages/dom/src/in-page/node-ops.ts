@@ -1114,7 +1114,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return;
     }
     const value = field.value;
-    if (!isInput(field) || field.multiple || !TEXT_INPUT_TYPES.has(typeOf(field)) || value === '') return;
+    if (!isInput(field) || !TEXT_INPUT_TYPES.has(typeOf(field)) || value === '') return;
+    const keepsUserEditState = field.multiple || field.minLength >= 0 || field.maxLength >= 0;
+    if (keepsUserEditState) return;
     const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
     for (const next of ['', value]) {
       if (nativeSet !== undefined) nativeSet.call(field, next);
@@ -1183,7 +1185,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     focus(resetSelection = false) {
       const matched = live();
-      const target = isLabel(matched) ? (matched.control ?? matched) : matched;
+      const target = isLabel(matched) && !elHasAttr(matched, 'tabindex') && !matched.isContentEditable ? (matched.control ?? matched) : matched;
       const wasFocused = holdsFocus(target);
       const prevRoot = rootNodeOf(target);
       const prevActive = isDocument(prevRoot) || isShadowRoot(prevRoot) ? prevRoot.activeElement : ownerDocOf(target).activeElement;
