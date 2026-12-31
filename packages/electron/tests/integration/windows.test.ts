@@ -34,6 +34,24 @@ describe('windows', () => {
     expect(await context.screens()).toHaveLength(1);
   });
 
+  it('closes a window whose beforeunload handler never returns or whose app close handler throws', async () => {
+    const hung = '<script>onbeforeunload = () => { while (true) {} }</script><title>Hung</title>';
+    await using context = await launchApp(`app.whenReady().then(() => {
+      ${LOADED};
+      process.on('uncaughtException', () => undefined);
+      new BrowserWindow({ show: false }).loadURL(${JSON.stringify(dataUrl(hung))});
+      const failing = new BrowserWindow({ show: false });
+      failing.loadURL(${JSON.stringify(dataUrl('<title>Failing</title>'))});
+      failing.on('close', () => { throw new Error('close handler failed'); });
+    });`);
+    await context.app.open();
+    const windows = [await context.waitForScreen({ title: 'Hung' }), await context.waitForScreen({ title: 'Failing' })];
+
+    for (const window of windows) await window.close();
+
+    expect(await Promise.all(windows.map((window) => window.isClosed()))).toEqual([true, true]);
+  });
+
   it('runs the app close handler, which can keep the window open', async () => {
     await using context = await launchApp(`app.whenReady().then(() => {
       ${LOADED};
