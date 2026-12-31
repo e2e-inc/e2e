@@ -261,6 +261,22 @@ describe('resolveExpression', () => {
     expect(ids({ kind: 'filter', source: query('role', 'row'), hasText: exact('draft') }, rows)).toEqual(['by-value', 'by-name']);
   });
 
+  it('reads the text alone for hasText, and the filtered node itself for a text query in has, when the engine asks', () => {
+    const rows = [
+      node('by-value', { role: 'row', children: [node('field', { role: 'textbox', value: 'Paid' })] }),
+      node('by-name', { role: 'row', name: 'Paid' }),
+      node('own', { role: 'row', text: 'Paid' }),
+      node('child', { role: 'row', text: 'Paid', children: [node('span', { text: 'Paid' })] }),
+    ];
+    const resolveRows = (filter: Omit<Extract<LocatorExpression, { kind: 'filter' }>, 'kind' | 'source'>): string[] =>
+      resolveExpression({ kind: 'filter', source: query('role', 'row'), ...filter }, rows, { textQuery: 'text' }).map((found) => found.ref.id);
+    expect(resolveRows({ hasText: exact('Paid') })).toEqual(['own', 'child']);
+    expect(resolveRows({ hasNotText: exact('Paid') })).toEqual(['by-value', 'by-name']);
+    expect(resolveRows({ has: query('text', 'Paid') })).toEqual(['own', 'child']);
+    expect(resolveRows({ hasNot: query('text', 'Paid') })).toEqual(['by-value', 'by-name']);
+    expect(resolveRows({ has: query('role', 'row') })).toEqual([]);
+  });
+
   it('hands a custom node to the engine hook, and refuses one without it', () => {
     const byTestId = (expression: CustomLocatorExpression, candidates: readonly SemanticNode[]): SemanticNode[] =>
       candidates.filter((candidate) => `id=${candidate.testId ?? ''}` === expression.value);
