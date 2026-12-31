@@ -29,12 +29,16 @@ function capture(window: AppWindow, scale: 'css' | 'device', region: Region): Pr
 async function captureStill(window: AppWindow, scale: 'css' | 'device', region: Region): Promise<Shot> {
   const { page } = window;
   if (region === undefined && scale === 'device' && page.navigating) return captureViewport(window, scale);
-  if (region === undefined) return await masked(page, () => captureViewport(window, scale));
+  return await masked(page, () => (region === undefined ? captureViewport(window, scale) : withoutScrollbars(window, scale, region)));
+}
+
+async function withoutScrollbars(window: AppWindow, scale: 'css' | 'device', region: EngineScreenshotOptions): Promise<Shot> {
+  const { page } = window;
   const shown = await page.session.send('Page.getLayoutMetrics');
   const scrolled = await page.evaluate(scrollPosition);
   try {
     await hideScrollbars(page, true);
-    return await masked(page, () => capturePage(window, scale, region, shown));
+    return await capturePage(window, scale, region, shown);
   } finally {
     await hideScrollbars(page, false).catch(() => undefined);
     await page.evaluate(scrollBack, scrolled.x, scrolled.y).catch(() => undefined);
