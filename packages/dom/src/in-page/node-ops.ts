@@ -733,7 +733,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const transitionCovers = (doc: Document): boolean => {
     const root = doc.documentElement;
     if (!('activeViewTransition' in doc) || doc.activeViewTransition === null || root === null) return false;
-    return getComputedStyle(root, '::view-transition').pointerEvents !== 'none';
+    return getComputedStyle(root, '::view-transition').width === 'auto';
   };
   const hitTestFor = (element: Element, x: number, y: number): Readiness => {
     const doc = ownerDocOf(element);
