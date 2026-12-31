@@ -35,6 +35,34 @@ function smallWindow(html: string) {
   return launchApp(`app.whenReady().then(() => new BrowserWindow({ show: ${SHOWN}, width: 300, height: 200 }).loadURL(${JSON.stringify(dataUrl(html))}));`);
 }
 
+function screenshotModel(images: Uint8Array[]) {
+  return scriptedModel<ToolResultPart>(({ prompt }) => {
+    const results = prompt.filter((message) => message.role === 'tool').flatMap((message) => (typeof message.content === 'string' ? [] : message.content));
+    const [result] = results;
+
+    if (result === undefined) {
+      return toolCall('1', 'screenshot', {});
+    }
+
+    const value = result.output?.value ?? [];
+    const files = (typeof value === 'string' ? [] : value).filter((part) => part.type === 'file');
+
+    if (files.length === 0) {
+      throw new Error(`the screenshot tool answered with no image: ${JSON.stringify(result.output)}`);
+    }
+
+    for (const file of files) {
+      const data = file.data?.data;
+
+      if (typeof data === 'string') {
+        images.push(Buffer.from(data, 'base64'));
+      }
+    }
+
+    return toolCall('2', 'complete_step', { status: 'passed', summary: 'Looked at the window.' });
+  });
+}
+
 function inspect(png: Uint8Array): Inspected {
   const { width, height, data } = decodeSync(png);
   const channels = data.length / (width * height);
@@ -87,31 +115,7 @@ describe('the part of the page captured', () => {
 
   it('shows the agent the part of a right-to-left page that overflows to the left that a scrolled, zoomed window shows, one image pixel per CSS pixel, on a dense display', async () => {
     const images: Uint8Array[] = [];
-    const model = scriptedModel<ToolResultPart>(({ prompt }) => {
-      const results = prompt.filter((message) => message.role === 'tool').flatMap((message) => (typeof message.content === 'string' ? [] : message.content));
-      const [result] = results;
-
-      if (result === undefined) {
-        return toolCall('1', 'screenshot', {});
-      }
-
-      const value = result.output?.value ?? [];
-      const files = (typeof value === 'string' ? [] : value).filter((part) => part.type === 'file');
-
-      if (files.length === 0) {
-        throw new Error(`the screenshot tool answered with no image: ${JSON.stringify(result.output)}`);
-      }
-
-      for (const file of files) {
-        const data = file.data?.data;
-
-        if (typeof data === 'string') {
-          images.push(Buffer.from(data, 'base64'));
-        }
-      }
-
-      return toolCall('2', 'complete_step', { status: 'passed', summary: 'Looked at the window.' });
-    });
+    const model = screenshotModel(images);
 
     await using context = await pageApp(LEFT_OVERFLOW, { width: 400, height: 300, scale: 2 }, { agents: { default: { model } } });
     await context.app.open();
@@ -185,6 +189,45 @@ describe('the part of the page captured', () => {
     await submit('/pending');
 
     expect(inspectFile(await context.screen.screenshot()).at(150, 100)).toEqual([0, 128, 0]);
+  });
+});
+
+describe('views of the window', () => {
+  it('draws the views the window shows over its page, and leaves out a view the app hid, at device and CSS scale on a dense display', async () => {
+    const images: Uint8Array[] = [];
+    await using context = await pageApp('<body style="margin:0;background:white"><title>Main</title></body>', { width: 300, height: 200, scale: 2 }, { agents: { default: { model: screenshotModel(images) } } });
+    await context.app.open();
+    await context.app.evaluate(({ BrowserWindow, WebContentsView }, urls) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      for (const [index, url] of urls.entries()) {
+        const view = new WebContentsView();
+        window?.contentView.addChildView(view);
+        view.setBounds({ x: 0, y: index * 50, width: 300, height: 50 });
+        view.setVisible(index === 0);
+        void view.webContents.loadURL(url);
+      }
+    }, [dataUrl('<title>Shown</title><body style="margin:0;background:rgb(255,0,0)">'), dataUrl('<title>Hidden</title><body style="margin:0;background:rgb(0,0,255)">')]);
+    await context.waitForScreen({ title: 'Shown' });
+    await context.waitForScreen({ title: 'Hidden' });
+
+    const device = inspectFile(await context.screen.screenshot());
+    await context.agent.act('Look at the window');
+    const [css] = images.map(inspect);
+
+    expect([device.at(300, 50), device.at(300, 150), device.at(300, 300)]).toEqual([[255, 0, 0], [255, 255, 255], [255, 255, 255]]);
+    expect([css?.at(150, 25), css?.at(150, 75), css?.at(150, 150)]).toEqual([[255, 0, 0], [255, 255, 255], [255, 255, 255]]);
+
+    await context.app.evaluate(({ BrowserWindow }) => {
+      const server = process.getBuiltinModule('node:http').createServer(() => undefined);
+      const view = BrowserWindow.getAllWindows()[0]?.contentView.children[0] as Electron.WebContentsView | undefined;
+      server.listen(0, '127.0.0.1', () => {
+        const address = server.address();
+        void view?.webContents.loadURL(`http://127.0.0.1:${typeof address === 'object' && address !== null ? address.port : 0}/`);
+      });
+    });
+    await expect.poll(() => context.app.evaluate(({ BrowserWindow }) => (BrowserWindow.getAllWindows()[0]?.contentView.children[0] as Electron.WebContentsView | undefined)?.webContents.isLoading())).toBe(true);
+
+    expect(inspectFile(await context.screen.screenshot()).at(300, 150)).toEqual([255, 255, 255]);
   });
 });
 

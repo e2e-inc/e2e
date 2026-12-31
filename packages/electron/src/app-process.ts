@@ -714,7 +714,8 @@ async function placement(app: RunningApp, page: PageTarget): Promise<Placement |
     for (const [id, role] of Object.entries(roles ?? {})) app.roles.set(id, role);
   }
   if (![...app.pages.keys()].some((id) => app.roles.get(id) === 'view')) return undefined;
-  return (await answerWithin(main.evaluate(placementOf, page.targetId), PLACEMENT_MS)) ?? undefined;
+  const answer = await answerWithin(main.evaluate(placementOf, { target: page.targetId, candidates: [...app.pages.keys()] }), PLACEMENT_MS);
+  return answer === undefined || answer === null ? undefined : { ...answer, above: answer.above.map((layer) => ({ ...layer, view: layer.view === undefined ? undefined : app.pages.get(layer.view) })) };
 }
 
 async function parsed(page: PageTarget, root: Session, deadline: Deadline): Promise<boolean> {

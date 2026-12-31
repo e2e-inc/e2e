@@ -1,20 +1,31 @@
 import type { ViewportPoint } from '@e2e-dev/core/engine';
 import type { ElectronMainModule } from './fixtures.ts';
+import type { PageTarget } from './page.ts';
 
-interface Rect {
+export interface Rect {
   readonly x: number;
   readonly y: number;
   readonly width: number;
   readonly height: number;
 }
 
-export interface Placement {
+interface Layer<View> {
+  readonly rect: Rect;
+  readonly bounds: Rect;
+  readonly view: View;
+}
+
+interface Placed<View> {
   readonly shown: boolean;
   readonly rect: Rect;
-  readonly offset: { readonly x: number; readonly y: number };
+  readonly bounds: Rect;
   readonly zoom: number;
-  readonly above: readonly Rect[];
+  readonly above: readonly Layer<View>[];
 }
+
+export type PlacementAnswer = Placed<string | undefined>;
+
+export type Placement = Placed<PageTarget | undefined>;
 
 export type PageRole = 'window' | 'view' | 'other';
 
@@ -27,10 +38,10 @@ const OUTSIDE_VIEW = 'it is outside the part of its view that the window shows';
 export function blockedAt(placement: Placement | undefined, point: ViewportPoint): string | undefined {
   if (placement === undefined) return undefined;
   if (!placement.shown) return HIDDEN_VIEW;
-  const x = placement.offset.x + point.x * placement.zoom;
-  const y = placement.offset.y + point.y * placement.zoom;
-  const inside = (rect: Rect): boolean => x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
-  if (!inside(placement.rect)) return OUTSIDE_VIEW;
+  const x = placement.bounds.x + point.x * placement.zoom;
+  const y = placement.bounds.y + point.y * placement.zoom;
+  const inside = ({ rect }: { readonly rect: Rect }): boolean => x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+  if (!inside(placement)) return OUTSIDE_VIEW;
   return placement.above.some(inside) ? COVERED_BY_VIEW : undefined;
 }
 
@@ -45,8 +56,8 @@ export function rolesOf({ BrowserWindow, webContents }: ElectronMainModule, targ
   return roles;
 }
 
-export function placementOf({ BaseWindow, BrowserWindow, WebContentsView, webContents }: ElectronMainModule, targetId: string): Placement | null {
-  const contents = webContents.fromDevToolsTargetId(targetId);
+export function placementOf({ BaseWindow, BrowserWindow, WebContentsView, webContents }: ElectronMainModule, { target, candidates }: { readonly target: string; readonly candidates: readonly string[] }): PlacementAnswer | null {
+  const contents = webContents.fromDevToolsTargetId(target);
   if (contents === undefined || contents.getType() === 'webview') return null;
   const clip = (rect: Rect, bounds: Rect): Rect => {
     const x = Math.max(rect.x, bounds.x);
@@ -58,27 +69,30 @@ export function placementOf({ BaseWindow, BrowserWindow, WebContentsView, webCon
   for (const window of BaseWindow.getAllWindows()) {
     const { width, height } = window.getContentBounds();
     const whole = { x: 0, y: 0, width, height };
-    const layers: { readonly contents: Electron.WebContents; readonly rect: Rect; readonly origin: { x: number; y: number }; readonly shown: boolean }[] = [];
-    if (window instanceof BrowserWindow) layers.push({ contents: window.webContents, rect: whole, origin: { x: 0, y: 0 }, shown: true });
-    const walk = (view: Electron.View, origin: { x: number; y: number }, bounds: Rect, shown: boolean): void => {
+    const layers: { readonly contents: Electron.WebContents; readonly rect: Rect; readonly bounds: Rect; readonly shown: boolean }[] = [];
+    if (window instanceof BrowserWindow) layers.push({ contents: window.webContents, rect: whole, bounds: whole, shown: true });
+    const walk = (view: Electron.View, origin: { x: number; y: number }, within: Rect, shown: boolean): void => {
       for (const child of view.children) {
         const own = child.getBounds();
-        const at = { x: origin.x + own.x, y: origin.y + own.y };
-        const rect = clip({ ...at, width: own.width, height: own.height }, bounds);
+        const bounds = { x: origin.x + own.x, y: origin.y + own.y, width: own.width, height: own.height };
+        const rect = clip(bounds, within);
         const visible = shown && visibleView(child);
-        if (child instanceof WebContentsView) layers.push({ contents: child.webContents, rect, origin: at, shown: visible });
-        walk(child, at, rect, visible);
+        if (child instanceof WebContentsView) layers.push({ contents: child.webContents, rect, bounds, shown: visible });
+        walk(child, bounds, rect, visible);
       }
     };
     const root = window.contentView;
     const rootShown = visibleView(root);
-    if (root instanceof WebContentsView) layers.push({ contents: root.webContents, rect: whole, origin: { x: 0, y: 0 }, shown: rootShown });
+    if (root instanceof WebContentsView) layers.push({ contents: root.webContents, rect: whole, bounds: whole, shown: rootShown });
     walk(root, { x: 0, y: 0 }, whole, rootShown);
     const index = layers.findIndex((layer) => layer.contents === contents);
     const layer = layers[index];
     if (layer === undefined) continue;
-    const above = layers.slice(index + 1).filter((each) => each.shown && drawn(each.rect)).map((each) => each.rect);
-    return { shown: layer.shown && drawn(layer.rect), rect: layer.rect, offset: layer.origin, zoom: contents.getZoomFactor(), above };
+    const above = layers
+      .slice(index + 1)
+      .filter((each) => each.shown && drawn(each.rect))
+      .map((each) => ({ rect: each.rect, bounds: each.bounds, view: candidates.find((id) => webContents.fromDevToolsTargetId(id) === each.contents) }));
+    return { shown: layer.shown && drawn(layer.rect), rect: layer.rect, bounds: layer.bounds, zoom: contents.getZoomFactor(), above };
   }
-  return { shown: false, rect: { x: 0, y: 0, width: 0, height: 0 }, offset: { x: 0, y: 0 }, zoom: 1, above: [] };
+  return { shown: false, rect: { x: 0, y: 0, width: 0, height: 0 }, bounds: { x: 0, y: 0, width: 0, height: 0 }, zoom: 1, above: [] };
 }

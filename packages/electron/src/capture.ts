@@ -1,11 +1,13 @@
 import type { Protocol } from 'devtools-protocol';
-import { ConfigurationError, TestError, type Deadline, type EngineScreenshotOptions, type EngineSnapshot, type ObservationPixels } from '@e2e-dev/core/engine';
+import { ConfigurationError, Deadline, TestError, type EngineScreenshotOptions, type EngineSnapshot, type ObservationPixels } from '@e2e-dev/core/engine';
 import { emulateTouch, touchEmulationError } from './devtools.ts';
 import { closedWindow } from './errors.ts';
 import { placeMasks, removeMasks } from '@e2e-dev/dom';
 import { pixelRatio, scrollBack, scrollPosition, viewportSize } from './in-page/node-ops.ts';
+import { answerWithin } from './budget.ts';
 import { inDocument, type WindowRead } from './locate.ts';
 import type { PageTarget } from './page.ts';
+import type { Rect } from './views.ts';
 import type { AppWindow } from './windows.ts';
 
 type Region = EngineScreenshotOptions | undefined;
@@ -18,11 +20,18 @@ interface Shot {
 
 const PENDING_NAVIGATION_MS = 2_000;
 
+const VIEW_CAPTURE_MS = 2_000;
+
 const captures = new WeakMap<PageTarget, Promise<unknown>>();
 
-function capture(window: AppWindow, scale: 'css' | 'device', region: Region): Promise<Shot> {
-  const turn = (captures.get(window.page) ?? Promise.resolve()).then(() => captureStill(window, scale, region));
-  captures.set(window.page, turn.catch(() => undefined));
+async function capture(window: AppWindow, scale: 'css' | 'device', region: Region): Promise<Shot> {
+  const shot = await queued(window.page, () => captureStill(window, scale, region));
+  return region === undefined ? { ...shot, image: await withViews(window.page, shot.image) } : shot;
+}
+
+function queued<T>(page: PageTarget, take: () => Promise<T>): Promise<T> {
+  const turn = (captures.get(page) ?? Promise.resolve()).then(take);
+  captures.set(page, turn.catch(() => undefined));
   return turn;
 }
 
@@ -85,6 +94,68 @@ async function captureViewport(window: AppWindow, scale: 'css' | 'device'): Prom
   }
   const { data } = await page.captured(() => page.session.send('Page.captureScreenshot', { format: 'png', ...(clip === undefined ? {} : { clip }) }));
   return { image: Buffer.from(data, 'base64'), ...(logicalWidth === undefined ? {} : { logicalWidth }) };
+}
+
+type ImageModule = typeof import('@swc/anyfiles-image');
+
+let imageModule: Promise<ImageModule> | undefined;
+
+interface Rgba {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8Array;
+}
+
+async function decoded(png: Buffer): Promise<Rgba> {
+  const { decode } = await (imageModule ??= import('@swc/anyfiles-image'));
+  return await decode(png, { formats: ['png'], orientation: 'ignore' });
+}
+
+async function withViews(page: PageTarget, image: Buffer): Promise<Buffer> {
+  const placed = await page.placement();
+  const views = placed?.above.flatMap(({ rect, bounds, view }) => (view === undefined || view.isClosed() ? [] : [{ rect, bounds, view }])) ?? [];
+  if (placed === undefined || !placed.shown || views.length === 0 || placed.bounds.width <= 0) return image;
+  const base = await decoded(image);
+  const scale = base.width / placed.bounds.width;
+  const limit = new Deadline(VIEW_CAPTURE_MS);
+  const shots = await Promise.all(views.map(async ({ bounds, view }) => (bounds.width > 0 && bounds.height > 0 ? await viewImage(view, limit) : undefined)));
+  for (const [index, { rect, bounds }] of views.entries()) {
+    const shot = shots[index];
+    if (shot !== undefined) paint(base, await decoded(Buffer.from(shot, 'base64')), { rect, bounds }, placed.bounds, scale);
+  }
+  const { encode } = await (imageModule ??= import('@swc/anyfiles-image'));
+  return await encode(base, { format: 'png', filter: 'adaptive' });
+}
+
+async function viewImage(view: PageTarget, limit: Deadline): Promise<string | undefined> {
+  if (view.isClosed() || view.isCrashed()) return undefined;
+  const take = async (): Promise<string> => (await view.captured(() => view.session.send('Page.captureScreenshot', { format: 'png' }))).data;
+  return await answerWithin(queued(view, () => (view.navigating ? take() : masked(view, take))), limit.remaining());
+}
+
+function paint(base: Rgba, top: Rgba, { rect, bounds }: { readonly rect: Rect; readonly bounds: Rect }, under: Rect, scale: number): void {
+  const edge = (at: number): number => Math.ceil(at * scale - 0.5);
+  const left = Math.max(0, edge(rect.x - under.x));
+  const right = Math.min(base.width, edge(rect.x + rect.width - under.x));
+  const upper = Math.max(0, edge(rect.y - under.y));
+  const lower = Math.min(base.height, edge(rect.y + rect.height - under.y));
+  const across = top.width / bounds.width;
+  const down = top.height / bounds.height;
+  for (let y = upper; y < lower; y += 1) {
+    const sy = Math.floor(((y + 0.5) / scale + under.y - bounds.y) * down);
+    if (sy < 0 || sy >= top.height) continue;
+    for (let x = left; x < right; x += 1) {
+      const sx = Math.floor(((x + 0.5) / scale + under.x - bounds.x) * across);
+      if (sx < 0 || sx >= top.width) continue;
+      const from = (sy * top.width + sx) * 4;
+      const to = (y * base.width + x) * 4;
+      const alpha = (top.data[from + 3] ?? 255) / 255;
+      const below = ((base.data[to + 3] ?? 255) / 255) * (1 - alpha);
+      const out = alpha + below;
+      for (let channel = 0; channel < 3; channel += 1) base.data[to + channel] = out === 0 ? 0 : Math.round(((top.data[from + channel] ?? 0) * alpha + (base.data[to + channel] ?? 0) * below) / out);
+      base.data[to + 3] = Math.round(out * 255);
+    }
+  }
 }
 
 async function capturePage(window: AppWindow, scale: 'css' | 'device', region: EngineScreenshotOptions, shown: Protocol.Page.GetLayoutMetricsResponse): Promise<Shot> {
