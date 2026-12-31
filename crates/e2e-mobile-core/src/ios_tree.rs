@@ -208,7 +208,13 @@ fn date_pill<T: Drawn>(nodes: &[T], picker: usize) -> Option<Point> {
 fn is_right_to_left<T: Drawn>(nodes: &[T], control: usize) -> bool {
     let (frame, depth) = (nodes[control].frame(), nodes[control].depth());
     let row = nodes[..control].iter().rposition(|node| node.depth() < depth).map_or(0, |holder| holder + 1);
-    let held = nodes[row..].iter().take_while(|part| part.depth() >= depth).filter(|part| part.depth() == depth);
+    let end = control + 1 + nodes[control + 1..].iter().take_while(|part| part.depth() > depth).count();
+    let held = nodes[row..]
+        .iter()
+        .enumerate()
+        .take_while(|(_, part)| part.depth() >= depth)
+        .filter(|(offset, _)| !(control..end).contains(&(row + offset)))
+        .map(|(_, part)| part);
     let texts = held.filter(|part| part.role() == ElementType::StaticText.name()).map(Drawn::frame);
     let (mut left, mut right) = (false, false);
     for text in texts.filter(|text| !text.is_empty() && (frame.y..frame.y + frame.height).contains(&text.center().y)) {
@@ -460,6 +466,17 @@ mod tests {
         ];
         let date = Point { x: 380.0, y: 518.0 };
         assert_eq!(date_pills(&columns), [(3, date), (4, date)], "a text beside its column says nothing");
+
+        // An RTL row whose label sits inside a sibling wrapper beside the picker.
+        let wrapped_rtl = vec![
+            part(0, "Other", "", [0.0, 490.0, 393.0, 60.0]),
+            part(1, "DatePicker", "", [20.0, 501.0, 180.0, 34.0]),
+            part(2, "Button", "Jan 1, 2026", [20.0, 501.0, 180.0, 34.0]),
+            part(1, "Other", "", [220.0, 501.0, 150.0, 34.0]),
+            part(2, "StaticText", "", [220.0, 508.0, 80.0, 20.0]),
+        ];
+        let rtl_date = Point { x: 60.0, y: 518.0 };
+        assert_eq!(date_pills(&wrapped_rtl), [(1, rtl_date), (2, rtl_date)], "a wrapped sibling label in the row still marks RTL");
 
         let is_left = |nodes: Vec<RawNode>, why: &str| assert_eq!(date_pills(&nodes), [], "{why}");
         is_left(row(left, "Button", [239.0, 501.0, 134.0, 34.0]), "no wider than its date");
