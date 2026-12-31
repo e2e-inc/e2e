@@ -201,6 +201,7 @@ describe('locators', () => {
 
     await expect(screen.getByText('Delete')).toHaveCount(1);
     await expect(screen.getByText('Delete')).toBeHidden();
+    await expect(screen.getByText('Delete', { visible: true })).toHaveCount(0);
   });
 
   it('reports how much of an element a clipping scroller leaves in the viewport', async () => {
