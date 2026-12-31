@@ -121,18 +121,38 @@ describe('app.headers and app.basicAuth', () => {
     });
   });
 
-  it('sends the headers on a shared worker request and tracks it', async () => {
+  it('sends the headers on a shared worker request to the app origin only, and tracks it', async () => {
+    app.redirects.set('/to-unlisted', `${otherSite}/headers`);
     await withContext({ headers: { 'x-fixture-header': 'from-shared-worker' } }, app, async (context) => {
       await context.handle.navigate({ url: app.url }, operation());
       const tracker = await driverOf(context.handle).trackRequests(`${app.url}/headers`);
       const page = await testPage(context.handle);
-      const body = await page.evaluate(() => new Promise<string>((resolve) => {
-        const shared = new SharedWorker('/shared-worker.js?fetch=/headers');
+      const fetched = (target: string) => page.evaluate((path) => new Promise<string>((resolve) => {
+        const shared = new SharedWorker(`/shared-worker.js?fetch=${path}`);
         shared.port.addEventListener('message', ({ data }) => resolve(data as string));
         shared.port.start();
-      }));
-      expect(body).toContain('>from-shared-worker<');
+      }), target);
+      expect(await fetched('/headers')).toContain('>from-shared-worker<');
+      expect(await fetched('/to-unlisted')).toContain('>none<');
       await expect.poll(() => tracker.requests().map((entry) => entry.url)).toEqual([`${app.url}/headers`]);
+    });
+  });
+
+  it('hears the requests of a shared worker that started before the first route', async () => {
+    await withContext({}, app, async (context) => {
+      await context.handle.navigate({ url: app.url }, operation());
+      const driver = driverOf(context.handle);
+      const page = await testPage(context.handle);
+      const held = `${app.url}/late-font?ms=60000`;
+      const fetchesHeld = () => driver.waitForRequest((request) => request.url === held, { timeout: 10_000 });
+      const connect = () => page.evaluate(() => {
+        const shared = new SharedWorker('/shared-worker.js?fetch=/late-font?ms=60000');
+        shared.port.start();
+      });
+      await Promise.all([fetchesHeld(), connect()]);
+      await driver.route('**/never', (route) => route.continue());
+      const [heard] = await Promise.all([fetchesHeld(), connect()]);
+      expect(heard.url).toBe(held);
     });
   });
 

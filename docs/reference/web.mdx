@@ -1222,6 +1222,9 @@ unless the configured headers set one. Its `body()` is decoded, while
 - A route answers requests made after it is registered, also on an open
   page. Register it before the page opens to answer a request the page
   makes as it loads.
+- On Chromium, a shared worker that started before the first route, with no
+  [`headers`](#headers) or `basicAuth` configured, keeps sending its
+  requests to the network. `waitForRequest` and `trackRequests` still see them.
 - A route survives `app.close()`, `app.open({ restart: true })`,
   `context.storage.clear()`, and session restore.
 - Routes run newest first.
