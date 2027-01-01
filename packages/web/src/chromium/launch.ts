@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
+import { createInterface, type Interface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { ConfigurationError, EngineError, raceAbort, withTimeout } from '@e2e-dev/core/engine';
 import { Connection, pipeTransport } from '@e2e-dev/dom/cdp';
@@ -66,6 +66,10 @@ const CHROMIUM_ARGS = [
   '--no-service-autorun',
   '--disable-search-engine-choice-screen',
   '--disable-infobars',
+  '--disable-sync',
+  '--disable-stack-profiler',
+  '--optimization-guide-performance-class=8',
+  '--disable-gpu-shader-disk-cache',
   `--disable-features=${[
     'AvoidUnnecessaryBeforeUnloadCheckSync',
     'DestroyProfileOnBrowserClose',
@@ -83,8 +87,9 @@ const CHROMIUM_ARGS = [
     'OptimizationHints',
     'NetworkTimeServiceQuerying',
     'AimEnabled',
+    'PreconnectToSearch',
   ].join(',')}`,
-  '--enable-features=CDPScreenshotNewSurface',
+  '--enable-features=CDPScreenshotNewSurface,SkipListAccountsWithoutGaiaCookies',
   '--enable-unsafe-swiftshader',
 ];
 
@@ -110,7 +115,10 @@ function chromiumArgs(profile: string, options: LaunchOptions, fullBuild: boolea
       '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4');
   }
   args.push(`--enable-features=${[...enabled].join(',')}`, `--disable-features=${[...disabled].join(',')}`);
-  return [...args, '--remote-debugging-pipe=cbor', `--user-data-dir=${profile}`, 'about:blank'];
+  const startup: string[] = [];
+  if (options.headed) startup.push('about:blank');
+  else if (fullBuild) startup.push('--no-startup-window');
+  return [...args, '--remote-debugging-pipe=cbor', `--user-data-dir=${profile}`, ...startup];
 }
 
 function connectSignal({ timeoutMs, signal }: ConnectOptions): AbortSignal {
@@ -155,28 +163,46 @@ export async function connectChromium(target: CdpTarget, options: ConnectOptions
   }
 }
 
-function launchFailure(child: ChildProcess, title: string, sandbox: boolean): Promise<never> {
-  return new Promise((_, reject) => {
+function launchFailure(child: ChildProcess, lines: Interface, title: string, sandbox: boolean): { readonly promise: Promise<never>; stop(): void } {
+  let stop = (): void => undefined;
+  const promise = new Promise<never>((_, reject) => {
     let tail = '';
-    const lines = createInterface({ input: child.stderr! });
-    lines.on('line', (line) => {
+    const onLine = (line: string): void => {
       tail = `${tail}${line}\n`.slice(-8000);
       if (sandbox && CHROMIUM_SANDBOX_FAILURE.test(line)) {
         reject(new EngineError('ENGINE_FAILURE', CHROMIUM_SANDBOX_PROBLEM, { retryable: false }));
       }
-    });
-    child.once('error', (cause) => reject(new EngineError('ENGINE_FAILURE', `${title} could not start: ${cause.message}`, { retryable: false, cause })));
-    child.once('close', (code, signal) => reject(new EngineError('ENGINE_FAILURE', `${title} exited before it answered (${signal ?? String(code)})\n${tail.trim()}`, { retryable: false })));
+    };
+    const onError = (cause: Error): void => reject(new EngineError('ENGINE_FAILURE', `${title} could not start: ${cause.message}`, { retryable: false, cause }));
+    const onClose = (code: number | null, signal: NodeJS.Signals | null): void => reject(new EngineError('ENGINE_FAILURE', `${title} exited before it answered (${signal ?? String(code)})\n${tail.trim()}`, { retryable: false }));
+    lines.on('line', onLine);
+    child.once('error', onError);
+    child.once('close', onClose);
+    stop = (): void => {
+      lines.off('line', onLine);
+      child.off('error', onError);
+      child.off('close', onClose);
+    };
   });
+  return { promise, stop };
 }
 
-function listeningEndpoint(child: ChildProcess): Promise<string> {
-  return new Promise((resolve) => {
-    createInterface({ input: child.stderr! }).on('line', (line) => {
+function listeningEndpoint(lines: Interface): { readonly promise: Promise<string>; stop(): void } {
+  let stop = (): void => undefined;
+  const promise = new Promise<string>((resolve) => {
+    const onLine = (line: string): void => {
       const endpoint = /DevTools listening on (ws:\/\/\S+)/.exec(line)?.[1];
-      if (endpoint !== undefined) resolve(endpoint);
-    });
+      if (endpoint !== undefined) {
+        stop();
+        resolve(endpoint);
+      }
+    };
+    lines.on('line', onLine);
+    stop = (): void => {
+      lines.off('line', onLine);
+    };
   });
+  return { promise, stop };
 }
 
 interface LaunchCommand {
@@ -267,6 +293,7 @@ export async function launchChromium(options: LaunchOptions): Promise<LaunchedCh
     child = spawn(command.executable, command.args, {
       env: command.env, detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'pipe', ...(command.transport === 'pipe' ? ['pipe', 'pipe'] as const : [])], windowsHide: true,
     });
+    child.on('error', () => undefined);
     const pid = child.pid;
     if (pid !== undefined) {
       watchdog = startWatchdog(pid, command.directory);
@@ -278,22 +305,32 @@ export async function launchChromium(options: LaunchOptions): Promise<LaunchedCh
         });
       });
     }
-    const failure = launchFailure(child, title, browserName === 'chromium' && options.chromiumSandbox);
-    if (command.transport === 'socket') {
-      const socket = listeningEndpoint(child).then((endpoint) => openCdpSocket({ endpoint }, { timeoutMs: options.timeoutMs, signal }));
-      ({ connection } = await raceAbort(Promise.race([socket, failure]), signal, `${title} launch`));
-    } else {
-      connection = new Connection(pipeTransport(child.stdio[4] as Readable, child.stdio[3] as Writable, browserName === 'chromium' ? 'cbor' : 'json'));
+    const stderrLines = createInterface({ input: child.stderr! });
+    const failure = launchFailure(child, stderrLines, title, browserName === 'chromium' && options.chromiumSandbox);
+    let endpointListener: { readonly promise: Promise<string>; stop(): void } | undefined;
+    try {
+      if (command.transport === 'socket') {
+        endpointListener = listeningEndpoint(stderrLines);
+        const socket = endpointListener.promise.then((endpoint) => openCdpSocket({ endpoint }, { timeoutMs: options.timeoutMs, signal }));
+        ({ connection } = await raceAbort(Promise.race([socket, failure.promise]), signal, `${title} launch`));
+      } else {
+        connection = new Connection(pipeTransport(child.stdio[4] as Readable, child.stdio[3] as Writable, browserName === 'chromium' ? 'cbor' : 'json'));
+      }
+      const answer = connection.root.send('Browser.getVersion').catch((cause: unknown) => {
+        if (connection?.isClosed()) return failure.promise;
+        throw cause;
+      });
+      const version = await raceAbort(Promise.race([answer, failure.promise]), signal, `${title} launch`);
+      const answered = browserOfProduct(version.product);
+      if (answered !== browserName) throw new EngineError('ENGINE_FAILURE', `the ${title} launch started ${BROWSER_TITLES[answered]} (${version.product}) instead`, { retryable: false });
+      connection.onClose(() => void close().catch(() => undefined));
+      return browserHandle(connection, version, close, command.downloadRoot, command.windowScale);
+    } finally {
+      endpointListener?.stop();
+      failure.stop();
+      stderrLines.close();
+      child.stderr?.resume();
     }
-    const answer = connection.root.send('Browser.getVersion').catch((cause: unknown) => {
-      if (connection?.isClosed()) return failure;
-      throw cause;
-    });
-    const version = await raceAbort(Promise.race([answer, failure]), signal, `${title} launch`);
-    const answered = browserOfProduct(version.product);
-    if (answered !== browserName) throw new EngineError('ENGINE_FAILURE', `the ${title} launch started ${BROWSER_TITLES[answered]} (${version.product}) instead`, { retryable: false });
-    connection.onClose(() => void close().catch(() => undefined));
-    return browserHandle(connection, version, close, command.downloadRoot, command.windowScale);
   } catch (cause) {
     connection?.close();
     await close();
