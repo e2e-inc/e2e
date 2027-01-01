@@ -63,6 +63,7 @@ export interface AgentCacheContext {
     agent: CacheAgentIdentity,
   ): ClaimedKey;
   readonly staged: StagedReplay[];
+  settledAlerts?: readonly string[];
 }
 
 export interface AttemptSettlement {

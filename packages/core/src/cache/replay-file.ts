@@ -11,6 +11,7 @@ const OPENING_FENCE = /^(`{3,})[ \t]*([^\s`]*)[^`]*$/u;
 const CLOSING_FENCE = /^ {0,3}(`{3,})[ \t]*$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
 const MAX_LABEL_CHARS = 300;
+const ALERT_DIGESTS = /^[a-f0-9]{16}(?: [a-f0-9]{16})*$/u;
 
 export interface ReplayRecording {
   readonly key: string;
@@ -22,6 +23,7 @@ export interface ReplayRecording {
   readonly call: string;
   readonly keyedBy: KeyContext;
   readonly recordedBy?: RecordedModel;
+  readonly alerts?: readonly string[];
   readonly body: string;
 }
 
@@ -58,7 +60,7 @@ function readYamlValue(text: string): string | undefined {
 }
 
 export function serializeReplay(recording: ReplayRecording): string {
-  const { body, summary, actions, test, target, kind, key, call, keyedBy, recordedBy } = recording;
+  const { body, summary, actions, test, target, kind, key, call, keyedBy, recordedBy, alerts = [] } = recording;
   const fields = {
     format: REPLAY_FORMAT,
     test,
@@ -69,6 +71,7 @@ export function serializeReplay(recording: ReplayRecording): string {
     key,
     call,
     'keyed-by': KEY_CONTEXT_FIELDS.map((field) => `${field}=${keyedBy[field]}`).join(' '),
+    ...(alerts.length === 0 ? {} : { alerts: alerts.join(' ') }),
     checksum: checksum(body),
     summary,
   };
@@ -133,13 +136,15 @@ export function parseReplay(source: string): ParsedReplay {
   if (!DIGEST.test(call)) return invalid('invalid header field call');
   const keyedBy = readKeyContext(Object.fromEntries((header.get('keyed-by') ?? '').split(' ').map((field) => field.split('='))));
   if (keyedBy === undefined) return invalid('invalid header field keyed-by');
+  const alerts = header.get('alerts');
+  if (alerts !== undefined && !ALERT_DIGESTS.test(alerts)) return invalid('invalid header field alerts');
   if (body.trim() === '') return invalid('the recording holds no code');
   const [provider, model] = [header.get('provider'), header.get('model')];
   return {
     status: 'hit',
     edited,
     firstLine: block.start + 1 + code.findIndex((line) => line.trim() !== ''),
-    recording: { key, kind, summary, actions, test, target, call, keyedBy, ...(isLabel(provider) && isLabel(model) ? { recordedBy: { provider, model } } : {}), body: normalized(body) },
+    recording: { key, kind, summary, actions, test, target, call, keyedBy, ...(isLabel(provider) && isLabel(model) ? { recordedBy: { provider, model } } : {}), ...(alerts === undefined ? {} : { alerts: alerts.split(' ') }), body: normalized(body) },
   };
 }
 

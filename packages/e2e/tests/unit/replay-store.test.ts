@@ -341,6 +341,7 @@ await expect(row).toHaveText(\`a  \${count + 1}\`);
     ['a code block that never ends', (source: string) => source.replace(/```\n$/u, '')],
     ['a kind it does not know', (source: string) => source.replace('kind: act', 'kind: shell')],
     ['a malformed key', (source: string) => source.replace(KEY, 'a')],
+    ['a malformed alert', (source: string) => source.replace('checksum:', 'alerts: Payment failed\nchecksum:')],
     ['no body', (source: string) => source.replace(/await[\s\S]*;\n/u, '')],
   ])('is refused with %s', (_what, change) => {
     const changed = change(replaySource());

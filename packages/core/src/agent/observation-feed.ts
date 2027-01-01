@@ -3,6 +3,7 @@ import { withAbort } from '../internal/time.ts';
 import { TestError } from '../internal/errors.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
+import { alertsOn } from './alert-watch.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
 import { findAgain, type Sighting } from './find-again.ts';
@@ -61,6 +62,8 @@ export class ObservationFeed {
   private readonly shown = new Set<string>();
   private oneTimeCodeSeen = false;
   private observationTruncated = false;
+  private alertsNow: readonly string[] = [];
+  private readonly alertsSeen = new Set<string>();
 
   constructor(
     private readonly runtime: AgentContext,
@@ -79,6 +82,14 @@ export class ObservationFeed {
 
   get shownTexts(): Iterable<string> {
     return this.shown;
+  }
+
+  get latestAlerts(): readonly string[] {
+    return this.alertsNow;
+  }
+
+  get shownAlerts(): ReadonlySet<string> {
+    return this.alertsSeen;
   }
 
   get oneTimeCodeShown(): boolean {
@@ -102,6 +113,17 @@ export class ObservationFeed {
 
   async settleNow(mode: SettleMode): Promise<void> {
     await this.observeNow(mode, false);
+  }
+
+  async glance(signal: AbortSignal): Promise<readonly string[]> {
+    const observation = await instrumentPhase(
+      this.runtime,
+      { api: this.accounting.api, kind: 'observation', phase: 'agent.observe', name: 'alerts' },
+      () => this.capture(false, true, { remainingMs: () => this.accounting.remainingMs(), signal }),
+      observationDetail,
+    );
+    this.alertsNow = alertsOn(observation);
+    return this.alertsNow;
   }
 
   async observe(options: ExecutorObserveOptions = {}): Promise<ExecutorObservation> {
@@ -263,6 +285,8 @@ export class ObservationFeed {
 
   private publish(observation: AgentObservation): void {
     this.newest = observation;
+    this.alertsNow = alertsOn(observation);
+    for (const text of this.alertsNow) this.alertsSeen.add(text);
     if (observation.kind === 'semantic' && observation.truncated) {
       this.observationTruncated = true;
     }

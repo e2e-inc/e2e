@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { asEngineError, errorMessage } from '../internal/errors.ts';
 import type { AgentTool, JsonValue } from '../types.ts';
+import { alertDigest } from './alert-watch.ts';
 import { readChecks, type ReplayCheck } from '../cache/checks.ts';
 import type { ProjectToolCall } from './action-dispatcher.ts';
 import type { FillSource, RecordableAction } from './actions.ts';
@@ -52,7 +53,7 @@ export interface StepRecordingOptions {
 
 export type ToolInput = { readonly input: unknown } | { readonly why: string };
 
-export type RecordedCode = { readonly body: string; readonly actions: number } | { readonly body?: undefined; readonly why: string };
+export type RecordedCode = { readonly body: string; readonly actions: number; readonly alerts: readonly string[] } | { readonly body?: undefined; readonly why: string };
 
 export class StepRecording {
   private wanted = false;
@@ -68,6 +69,7 @@ export class StepRecording {
   private correcting = false;
   private typed: string[] = [];
   private readonly toolTexts = new Set<string>();
+  private alerts: readonly string[] = [];
   private readonly spell;
 
   constructor(private readonly options: StepRecordingOptions) {
@@ -78,7 +80,8 @@ export class StepRecording {
     this.wanted = wanted;
   }
 
-  resume(prefix: readonly string[], rest: readonly string[], actions: number, moved: boolean): void {
+  resume(prefix: readonly string[], rest: readonly string[], actions: number, moved: boolean, alerts: readonly string[]): void {
+    this.alerts = alerts;
     this.provenChecks = rest.map((code) => code.trim()).filter((code) => CHECK_LINE.test(code));
     this.lines = prefix.map((code) => code.trim()).filter((code) => code !== '');
     this.actions = actions;
@@ -241,7 +244,8 @@ export class StepRecording {
     if (codeContainsSecret(body, runtime.redact)) return { why: 'the code holds a secret value' };
     const spelled = spelledParam(body, templates, 'substring');
     if (spelled !== undefined) return { why: `the code spells out ${paramExpression(spelled.pointer)}` };
-    return { body, actions: this.actions };
+    const shown = [...this.options.feed.shownAlerts].map((text) => alertDigest(text, templates));
+    return { body, actions: this.actions, alerts: [...new Set([...this.alerts, ...shown])].toSorted() };
   }
 
   private note(texts: readonly string[]): void {

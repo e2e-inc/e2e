@@ -6,6 +6,7 @@ import { realmSlot } from '../internal/realm-slot.ts';
 import type { AgentTool, JsonValue, Secret } from '../types.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { recordPolicyEvent } from './phases.ts';
+import type { AlertWatch } from './alert-watch.ts';
 import { AgentError } from './error.ts';
 import type { AgentContext, CodeSurface } from './invocation.ts';
 import { lazily } from '../run/screen-lifecycle.ts';
@@ -128,9 +129,9 @@ export class CodeRunner {
     });
   }
 
-  async run(code: (scope: CodeScope, block: CodeBlock) => Promise<unknown>, access: CodeAccess, timeouts: CodeTimeouts, capMs: number): Promise<CodeRun> {
+  async run(code: (scope: CodeScope, block: CodeBlock) => Promise<unknown>, access: CodeAccess, timeouts: CodeTimeouts, capMs: number, alerts?: AlertWatch): Promise<CodeRun> {
     const apart = stepExpect.get(globalThis);
-    return this.within(access, timeouts, capMs, (block) => {
+    return this.within(access, timeouts, capMs, alerts, (block) => {
       if (apart === undefined) return code(this.scope(), block);
       return apart.run((inAttempt) => {
         this.inAttempt = inAttempt;
@@ -139,8 +140,8 @@ export class CodeRunner {
     });
   }
 
-  private async within(access: CodeAccess, timeouts: CodeTimeouts, capMs: number, code: (block: CodeBlock) => Promise<unknown>): Promise<CodeRun> {
-    const { block, abort } = this.fence.open(access, capMs);
+  private async within(access: CodeAccess, timeouts: CodeTimeouts, capMs: number, alerts: AlertWatch | undefined, code: (block: CodeBlock) => Promise<unknown>): Promise<CodeRun> {
+    const { block, abort } = this.fence.open(access, capMs, alerts);
     const late = new TestError('ACTION_FAILED', `the code did not finish within ${String(capMs)} ms`);
     const timer = setTimeout(() => abort.abort(late), capMs + CHECK_REPORTS_FIRST_MS);
     const restore = this.surface().engine.setDefaultTimeouts(timeouts);

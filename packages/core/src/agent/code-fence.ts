@@ -13,6 +13,7 @@ import { WatchedPromise } from '../internal/watched-promise.ts';
 import { AttemptBudget } from '../run/budget.ts';
 import type { StepRecorder } from '../run/steps.ts';
 import type { ActionDetails, ActionEvent, ActionName } from '../types.ts';
+import type { AlertWatch } from './alert-watch.ts';
 import { AgentError } from './error.ts';
 import type { AgentContext } from './invocation.ts';
 import type { ReplayMachine, ReplayPort } from './replay-machine.ts';
@@ -36,6 +37,7 @@ interface CodeCall {
   readonly name: string;
   readonly api: string;
   readonly commits: OperationQueue;
+  readonly looks: boolean;
   turn?: Promise<() => void>;
   reserved: boolean;
   ended: boolean;
@@ -44,6 +46,7 @@ interface CodeCall {
 
 export interface CodeBlock {
   readonly access: CodeAccess;
+  readonly alerts: AlertWatch | undefined;
   readonly signal: AbortSignal;
   readonly pending: Set<Promise<unknown>>;
   readonly unawaited: Set<Promise<unknown>>;
@@ -168,11 +171,11 @@ export class CodeFence {
     this.budget.end();
   }
 
-  open(access: CodeAccess, timeoutMs: number): { readonly block: CodeBlock; readonly abort: AbortController } {
+  open(access: CodeAccess, timeoutMs: number, alerts?: AlertWatch): { readonly block: CodeBlock; readonly abort: AbortController } {
     if (this.block !== undefined) throw new TestError('INVALID_ARGUMENT', 'step code is already running');
     const abort = this.budget.enter(this.host.signal, Math.min(timeoutMs, this.host.deadline.remaining()));
     const block: CodeBlock = {
-      access, signal: this.budget.signal, pending: new Set(), unawaited: new Set(), performed: [], closed: false, sent: 0, moves: 0, checks: 0, servicesUsed: false, toolsUsed: false, outcome: { looks: 0, checks: 0 },
+      access, alerts, signal: this.budget.signal, pending: new Set(), unawaited: new Set(), performed: [], closed: false, sent: 0, moves: 0, checks: 0, servicesUsed: false, toolsUsed: false, outcome: { looks: 0, checks: 0 },
     };
     this.block = block;
     return { block, abort };
@@ -264,9 +267,11 @@ export class CodeFence {
     const around = this.calls.getStore();
     if (around?.ended === false && (around.turn !== undefined || this.committing.getStore() === true)) return body();
     const name = this.runtime.redact(label === '' ? api : `${api} ${label}`);
-    const call: CodeCall = { api, name, commits: new OperationQueue(), reserved: false, ended: false };
+    const looks = options.verifies === true || this.reading.getStore() === true;
+    const call: CodeCall = { api, name, looks, commits: new OperationQueue(), reserved: false, ended: false };
     const running = this.calls.run(call, async () => {
       try {
+        if (!looks) await block.alerts?.beforeAction(block.signal);
         const value = await body();
         if (options.verifies === true) this.checked();
         if (api === SEARCHES_BY_SCROLLING) block.moves += 1;
@@ -294,9 +299,12 @@ export class CodeFence {
     await this.host.committed((fields) => ({ ...fields, action: dispatched.action, summary: call.name, ...dispatched.details }) as ActionEvent);
   }
 
-  private look<T>(body: () => Promise<T>): Promise<T> {
-    this.active.outcome.looks += 1;
-    return body();
+  private async look<T>(body: () => Promise<T>): Promise<T> {
+    const block = this.active;
+    block.outcome.looks += 1;
+    const seen = await body();
+    if (this.reading.getStore() === true || this.calls.getStore()?.looks === true) await block.alerts?.whileWaiting(block.signal);
+    return seen;
   }
 
   private async inTurn<T>(dispatch: Dispatch, body: (block: CodeBlock, name: string) => Promise<T>, nested: () => Promise<T>): Promise<T> {

@@ -2488,7 +2488,7 @@ Each `act` step includes cache details in the
 | `invalid-entry` | The file can't be read, doesn't parse, or belongs to another step. | Check the step detail. Fix the file or delete it. |
 | `action-failed` | The code failed, for example because a control is gone, a locator matches several, or its check didn't pass. | If the UI changed, the next passing run updates the recording. |
 | `action-uncertain` | An action failed and may have taken effect. | Check the app. |
-| `end-mismatch` | The code ran to its end, but no `expect` passed after its last action. | Check for a real regression, or a check that's too strict. |
+| `end-mismatch` | The code ran to its end, but no `expect` passed after its last action, or an [unexpected alert](#unexpected-alerts) showed. | Check for a real regression, or a check that's too strict. |
 
 In the JSON report, `step.cache.write` records what happened to the file:
 
@@ -2559,10 +2559,27 @@ The step's cache detail names the reason. Things that limit a replay:
   `--strict-cache`, an explicit
   [`timeout` on `agent.act`](/reference/agent#agent-act) replaces it, so a check
   can use the remaining step time.
+- A replay stops on an [alert the recording doesn't know](#unexpected-alerts).
 - Compute dates like "tomorrow" in the test and pass them in `params`, so a
   new date records again instead of replaying the old one.
 - Under `--strict-cache`, only the built-in file store can tell a changed cache
   key (`REPLAY_STALE`) from a missing recording (`REPLAY_MISSING`).
+
+### Unexpected alerts
+
+A replay stops when the screen shows an alert, such as "Payment failed", that
+wasn't there while the step was recorded, even if the recorded checks would
+pass. e2e looks for elements with the `alert` or `alertdialog` role before each
+action, while a check waits, and after the last check.
+
+- An alert the recording saw doesn't stop it, and neither does one the
+  `agent.act` step before it ended on. Numbers in the text can differ, so
+  "Order 12 placed" matches "Order 13 placed".
+- Under `--strict-cache` the step fails with `REPLAY_STALE` and names the alert.
+  Otherwise the agent takes over. If it finishes the remaining actions and the
+  test passes, the new recording accepts the alert.
+- An alert that shows only briefly between two looks can be missed. If a step
+  must never show one, check for it in the test.
 
 ### Recording format
 
@@ -2607,7 +2624,7 @@ of them:
 | `tools` | Your [project tools](/tools), as `await tools.fetchOtp({ email })`. |
 
 The header between the `---` lines holds the cache key, a summary, the number of
-actions, and the model that recorded the step. Recordings never hold prompts,
+actions, the model that recorded the step, and a hash of each alert it saw. Recordings never hold prompts,
 transcripts, screenshots, or page contents.
 
 ### Review and edit recordings

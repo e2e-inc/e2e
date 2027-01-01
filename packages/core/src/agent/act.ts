@@ -246,6 +246,8 @@ class ActDispatch {
     }
     this.replay = new ActReplay({
       runtime, accounting, step,
+      feed,
+      templates: spec.templates,
       entry: new ReplayEntry(cache, claim, 'act', runtime.redact),
       recording: this.recording,
       runner,
@@ -354,6 +356,7 @@ class ActDispatch {
 
   async conclude(outcome: StepOutcome): Promise<void> {
     if (outcome !== 'passed') this.machine?.send([this.runtime.engine.signal.aborted ? 'cancel' : 'deadline']);
+    if (this.spec.kind === 'act' && this.runtime.cache !== undefined) this.runtime.cache.settledAlerts = outcome === 'passed' ? this.feed.latestAlerts : [];
     const model = this.agent.config.model;
     await this.replay?.conclude(outcome, this.explanation, model === undefined ? undefined : { provider: model.provider, model: model.id });
   }

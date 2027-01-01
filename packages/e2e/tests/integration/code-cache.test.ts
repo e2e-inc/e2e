@@ -4,6 +4,7 @@ import path from 'node:path';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { parseReplay, serializeReplay, type ReplayRecording } from '@e2e-dev/core/lib/cache/replay-file';
+import { alertDigest } from '@e2e-dev/core/lib/agent/alert-watch';
 import { EngineError } from '@e2e-dev/core/engine';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import type { StepCacheInfo } from '@e2e-dev/core/lib/run/steps';
@@ -496,6 +497,116 @@ function refunding(rendered = false) {
   }), { mutates: true });
   return { state, tool: refund };
 }
+
+describe('a replay stops on an alert the recording does not know', () => {
+  const ORDER = 'order the mug';
+  const ordering = () => {
+    const state = { onReview: '', beside: '', whileSaving: '', toast: '' };
+    const taps: string[] = [];
+    let showing: ScriptedNode | undefined;
+    let save = (): void => undefined;
+    const { engine } = createFakeEngine({ platform: 'ios', actions: ['tap'],
+      observe: () => {
+        if (showing?.states?.hidden === false && state.whileSaving !== '') setImmediate(() => save());
+      },
+      scene: () => {
+        const alert: ScriptedNode = { id: 'alert', role: 'alert', text: '', states: { hidden: true } };
+        const said: ScriptedNode = { id: 'said', role: 'status', text: 'Draft' };
+        const show = (text: string): void => {
+          alert.text = text;
+          alert.states = { hidden: text === '' };
+        };
+        showing = alert;
+        save = () => {
+          show('');
+          said.text = 'Ordered';
+        };
+        const on = (name: string, act: () => void) => () => {
+          taps.push(name);
+          act();
+        };
+        return [
+          { id: 'review', role: 'button', name: 'Review', on: on('Review', () => show(state.onReview)) },
+          { id: 'order', role: 'button', name: 'Order', on: on('Order', () => {
+            if (state.whileSaving !== '') return show(state.whileSaving);
+            said.text = 'Ordered';
+            show(state.beside || state.toast);
+          }) },
+          alert, said,
+        ];
+      } });
+    return { state, taps, target: { name: 'phone', engine } };
+  };
+  const script: StepScript = { turns: [[press('Review')], [press('Order')]], verify: says('Ordered') };
+
+  beforeEach(() => {
+    project = createProject(suite(`\n  await app.open();\n  await agent.act('${ORDER}');`));
+  });
+
+  it.each([
+    { when: 'between two actions', shows: 'onReview', sent: ['Review'] },
+    { when: 'beside the expected result', shows: 'beside', sent: ['Review', 'Order'] },
+    { when: 'only until the expected result', shows: 'whileSaving', sent: ['Review', 'Order'] },
+  ] as const)('fails under --strict-cache when it shows $when', async ({ shows, sent }) => {
+    const { state, taps, target } = ordering();
+    await record({ [ORDER]: script }, { target });
+    taps.length = 0;
+    state[shows] = 'Payment failed';
+
+    const { calls, outcome } = await run({}, { target, strict: true });
+
+    expect(codeOf(outcome)).toBe('REPLAY_STALE');
+    expect(failureOf(outcome)).toContain('"Payment failed"');
+    expect(taps).toEqual(sent);
+    expect(calls).toEqual([]);
+  });
+
+  it('replays past an alert the recording saw, whatever number it holds', async () => {
+    const { state, target } = ordering();
+    state.toast = 'Order 12 placed';
+    await record({ [ORDER]: script }, { target });
+    state.toast = 'Order 13 placed';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toBeUndefined();
+  });
+
+  it('hands the rest of the step to the agent, and replays once the agent accepted the alert', async () => {
+    const { state, taps, target } = ordering();
+    await record({ [ORDER]: script }, { target });
+    taps.length = 0;
+    state.onReview = 'Prices changed';
+
+    const { calls, outcome } = await run({ [ORDER]: { turns: [[press('Order')]], verify: says('Ordered') } }, { target });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(calls[0]?.prompt).toContain('Prices changed');
+    expect(taps).toEqual(['Review', 'Order']);
+    expect(failureOf((await run({}, { target, strict: true })).outcome)).toBeUndefined();
+  });
+
+  it('accepts an alert the step before it left on the screen', async () => {
+    const { state, target } = ordering();
+    const again = 'order it again';
+    writeFileSync(path.join(project!.dir, 'tests/shop.e2e.ts'), Object.values(suite(`
+  await app.open();
+  await agent.act('${ORDER}');
+  await screen.getByRole('status').waitFor();
+  await agent.act('${again}');`))[0]!);
+    const reviewAgain: StepScript = { turns: [[press('Review')]], verify: [{ role: 'alert', check: 'exact', expected: 'Basket open' }] };
+    state.onReview = 'Basket open';
+    expect(failureOf((await run({ [ORDER]: script, [again]: reviewAgain }, { target })).outcome)).toBeUndefined();
+    for (const { file, source } of replayFiles(project!)) {
+      if (source.includes("'Order'")) writeFileSync(file, source.replace(/^alerts: .*$/mu, (line) => `${line} ${alertDigest('Out of stock soon', [])}`));
+    }
+    state.toast = 'Out of stock soon';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toBeUndefined();
+  });
+});
 
 describe('a replay that goes wrong never repeats an action', () => {
   it('hands the step to the agent when nothing was done yet, and records the new way', async () => {
