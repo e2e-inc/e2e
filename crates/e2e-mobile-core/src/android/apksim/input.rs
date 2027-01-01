@@ -5,7 +5,8 @@ use super::session::ApksimSession;
 use super::tree::{Field, Views};
 use crate::android::CLEANUP;
 use crate::android::input::{
-    CTRL, DOUBLE_TAP_MS, FOCUS, KEYS_AT_ONCE, REST_BEFORE_DROP_MS, Screen, focus_arguments, focused_field, keycode, runs, shown_in, took,
+    CTRL, DOUBLE_TAP_MS, FOCUS, FOCUS_MOVES, KEYS_AT_ONCE, REST_BEFORE_DROP_MS, Screen, check_multi_tap_budget, focus_arguments, focused_field, keycode, runs,
+    shown_in, took,
 };
 use crate::android::protocol::{Arguments, KeyGoal, Operation, Refusal, bits};
 use crate::call::Call;
@@ -132,6 +133,7 @@ impl ApksimSession {
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
         let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
+        check_multi_tap_budget(params.count, call)?;
         let pause = Duration::from_millis(DOUBLE_TAP_MS.into());
         for tap in 0..params.count {
             if tap > 0 {
@@ -538,7 +540,26 @@ impl ApksimSession {
         Ok(())
     }
 
-    pub(super) fn press(&mut self, key: Key, call: &Call) -> Outcome<()> {
+    fn need_focus(&mut self, call: &Call) -> Outcome<()> {
+        let takes_keys = call.until(FOCUS_MOVES, POLL, || {
+            let ime = self.ime(call)?;
+            let is_ready = ime.kind != 0 || ime.requested || focused(&self.look(call)?).is_some();
+            Ok(is_ready.then_some(()))
+        })?;
+        takes_keys.ok_or_else(|| {
+            DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: no field has the focus", call.label()))
+                .with_hint("tap the field first, or fill it")
+        })
+    }
+
+    pub(super) fn press_user_key(&mut self, key: Key, call: &Call) -> Outcome<()> {
+        if key == Key::Backspace {
+            self.need_focus(call)?;
+        }
+        self.press(key, call)
+    }
+
+    fn press(&mut self, key: Key, call: &Call) -> Outcome<()> {
         self.key(key_name(key), call)
     }
 

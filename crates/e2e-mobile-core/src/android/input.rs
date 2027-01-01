@@ -108,7 +108,7 @@ pub(super) const SHOWS: Duration = Duration::from_secs(1);
 pub(super) const KEYS_AT_ONCE: usize = 32;
 
 /// How long an app that redraws may have no focus for.
-const FOCUS_MOVES: Duration = Duration::from_millis(300);
+pub(super) const FOCUS_MOVES: Duration = Duration::from_millis(300);
 const KEYBOARD_OPENS: Duration = Duration::from_secs(5);
 
 const KEYBOARD_CLOSES: Duration = Duration::from_secs(2);
@@ -410,6 +410,14 @@ pub(super) fn focus_arguments(at: Point, followed: Option<Followed>, params: &Fi
     Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).int(view).float(off.x).float(off.y).text(app)
 }
 
+/// Refuses a multi-tap up front when the remaining call budget cannot fit every tap, so no partial count goes out.
+pub(super) fn check_multi_tap_budget(count: u32, call: &Call) -> Outcome<()> {
+    let needs = Duration::from_millis(u64::from(count) * u64::from(DOUBLE_TAP_MS + TAP_TAKES_MS));
+    // A call that is over by now has no time for any count.
+    call.check()?;
+    call.require_budget(needs, format!("{count} taps can take")).map(drop)
+}
+
 /// The notifications on the screen, and when the session first saw each. Android does not say when one came in, and it came
 /// in no later than that.
 #[derive(Default)]
@@ -561,10 +569,7 @@ impl AndroidSession {
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
         let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
-        let needs = Duration::from_millis(u64::from(params.count) * u64::from(DOUBLE_TAP_MS + TAP_TAKES_MS));
-        // A call that is over by now has no time for any count.
-        call.check()?;
-        call.require_budget(needs, format!("{} taps can take", params.count))?;
+        check_multi_tap_budget(params.count, call)?;
         self.touch(at, params.count, DOUBLE_TAP_MS, 0, call)
     }
 

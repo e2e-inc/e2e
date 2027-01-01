@@ -1346,6 +1346,49 @@ fn no_app_gets_a_sensitive_text_and_one_the_session_did_not_start_outlives_it() 
 }
 
 #[test]
+fn multi_tap_refuses_short_timeout_before_sending_any_tap() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => b"ERR no\n".to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let failure = session.multi_tap(&MultiTapParams { point: Point { x: 100.0, y: 100.0 }, count: 200, target: None }, &call(10_000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(failure.hint.as_deref().is_some_and(|hint| hint.contains("raise the timeout")), "{failure:?}");
+    assert!(engine.changes().is_empty(), "no partial taps went out: {:?}", engine.changes());
+}
+
+#[test]
+fn backspace_requires_focus_or_requested_ime_while_enter_does_not() {
+    let ime_reply = Arc::new(Mutex::new(ok(json!({ "startInputs": 0, "editorInputType": "0x0", "imeRequestedVisible": false }).to_string())));
+    let current_ime = ime_reply.clone();
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => current_ime.lock().unwrap().clone(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let failure = session.press_key(&PressKeyParams { key: Key::Backspace }, &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(engine.changes().is_empty(), "no DEL key went out without focus");
+
+    session.press_key(&PressKeyParams { key: Key::Enter }, &call(5000)).unwrap();
+    assert_eq!(engine.changes(), ["input key ENTER"]);
+
+    // An editor with a non-zero inputType receives DEL.
+    *ime_reply.lock().unwrap() = ok(json!({ "startInputs": 1, "editorInputType": "0x1", "imeRequestedVisible": true }).to_string());
+    session.press_key(&PressKeyParams { key: Key::Backspace }, &call(5000)).unwrap();
+    assert_eq!(engine.changes(), ["input key ENTER", "input key DEL"]);
+
+    // A custom editor with inputType 0 that still requested the keyboard also receives DEL.
+    *ime_reply.lock().unwrap() = ok(json!({ "startInputs": 1, "editorInputType": "0x0", "imeRequestedVisible": true }).to_string());
+    session.press_key(&PressKeyParams { key: Key::Backspace }, &call(5000)).unwrap();
+    assert_eq!(engine.changes(), ["input key ENTER", "input key DEL", "input key DEL"]);
+}
+
+#[test]
 fn a_keyboard_that_stays_after_the_focus_moved_is_a_failure_that_changed_something() {
     for (tabs_that_work, delivered) in [(0, false), (1, true)] {
         let mut tabs = 0;

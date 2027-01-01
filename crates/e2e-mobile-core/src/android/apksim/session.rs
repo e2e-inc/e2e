@@ -409,7 +409,7 @@ impl MobileSession for ApksimSession {
     }
 
     fn press_key(&mut self, params: &PressKeyParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.press(params.key, call))
+        self.changing(|session| session.press_user_key(params.key, call))
     }
 
     fn dismiss_keyboard(&mut self, call: &Call) -> Outcome<()> {
