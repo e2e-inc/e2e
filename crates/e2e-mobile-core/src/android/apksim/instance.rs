@@ -93,14 +93,17 @@ impl Instances {
         // All that is open is told at once, so that one command closes it.
         if !open.is_empty() {
             let shown: Vec<String> = open.iter().map(|path| path.display().to_string()).collect();
-            let quoted: Vec<String> = shown.iter().map(|path| crate::android::adb::quote(path)).collect();
+            let fix = match open.iter().map(|path| path.to_str().map(crate::android::adb::quote)).collect::<Option<Vec<_>>>() {
+                Some(quoted) => format!("run `chmod go-w -- {}`", quoted.join(" ")),
+                None => "remove group and other write permission from those directories with `chmod go-w`".to_owned(),
+            };
             return Err(DriverFailure::invalid_config(format!(
                 "{}: other users can write in {}, so {} is not used",
                 call.label(),
                 shown.join(", "),
                 super::id_of(name)
             ))
-            .with_hint(format!("whoever writes there can stand in for the engine and read all that is typed: run `chmod go-w -- {}`", quoted.join(" "))));
+            .with_hint(format!("whoever writes there can stand in for the engine and read all that is typed: {fix}")));
         }
         // A Mac's disk finds `Demo` for `demo`, while the engine keeps the two apart.
         let names = self.names();
