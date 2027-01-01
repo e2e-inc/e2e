@@ -679,7 +679,14 @@ impl AndroidSession {
         if turned.map_err(DriverFailure::delivered)?.is_some() && turns {
             // The display reports its new rotation before the turn is animated, and until that ends a tree has boxes of neither.
             self.changed_at = Instant::now();
-            self.wait_still(&SettleParams { quiet_ms: 100, timeout_ms: 1000 }, call).map_err(DriverFailure::delivered)?;
+            let capped = call.capped(Duration::from_secs(1));
+            match self.wait_still(&SettleParams { quiet_ms: 100, timeout_ms: 1000 }, &capped) {
+                Ok(_) => call.check().map_err(DriverFailure::delivered)?,
+                Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
+                    call.check().map_err(DriverFailure::delivered)?;
+                }
+                Err(failure) => return Err(failure.delivered()),
+            }
         }
         Ok(())
     }
