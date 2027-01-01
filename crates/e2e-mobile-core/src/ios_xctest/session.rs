@@ -2319,17 +2319,7 @@ impl MobileSession for Session {
             let Some(chosen) = named.or_else(|| alert_button_by_place(&frames, action)) else {
                 return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the alert has no button", call.label())));
             };
-            let target = NodeTarget {
-                role: buttons[chosen].role.clone(),
-                identifier: buttons[chosen].identifier.clone(),
-                label: buttons[chosen].label.clone(),
-                rect: buttons[chosen].rect,
-                parent: None,
-                secure: false,
-                bundle_id: None,
-                content: None,
-                by_identifier: false,
-            };
+            let target = NodeTarget::of(buttons[chosen]);
             // An alert grows as it appears, and a tap on its first frame misses the button.
             (Some(self.place(&target, call)?), format!("a tap on \"{}\"", labels[chosen]))
         };

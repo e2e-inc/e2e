@@ -749,7 +749,7 @@ impl AndroidSession {
         Reader::new(&answer).lock_state()
     }
 
-    fn refuse_tv_lock(&self, call: &Call) -> Outcome<()> {
+    pub(super) fn refuse_tv_lock(&self, call: &Call) -> Outcome<()> {
         if self.is_tv() { Err(DriverFailure::unsupported(format!("{}: a TV has no lock screen", call.label()))) } else { Ok(()) }
     }
 

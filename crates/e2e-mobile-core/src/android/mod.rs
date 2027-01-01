@@ -464,6 +464,7 @@ impl MobileSession for AndroidSession {
     }
 
     fn is_locked(&mut self, call: &Call) -> Outcome<bool> {
+        self.refuse_tv_lock(call)?;
         Ok(self.lock_state(call)?.locked)
     }
 

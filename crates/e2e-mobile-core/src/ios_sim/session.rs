@@ -1978,7 +1978,10 @@ impl MobileSession for Session {
     }
 
     fn is_locked(&mut self, call: &Call) -> Outcome<bool> {
-        read!(self, call, |state, _call| state.is_locked())
+        read!(self, call, |state, _call| {
+            state.touch_screen_only("lock")?;
+            state.is_locked()
+        })
     }
 
     fn set_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {

@@ -372,20 +372,7 @@ pub(super) trait Screen {
         let found = call.until(ALERT_APPEARS, POLL, || {
             let tree = self.read_tree(call)?;
             let nodes = shown_nodes(&tree, &self.geometry());
-            Ok(alert_button(&nodes, action).map(|button| {
-                let target = NodeTarget {
-                    role: button.role.clone(),
-                    identifier: button.identifier.clone(),
-                    label: button.label.clone(),
-                    rect: button.rect,
-                    parent: None,
-                    secure: false,
-                    bundle_id: None,
-                    content: None,
-                    by_identifier: false,
-                };
-                (target, prompt_around(&tree, button.index))
-            }))
+            Ok(alert_button(&nodes, action).map(|button| (NodeTarget::of(button), prompt_around(&tree, button.index))))
         })?;
         let (button, prompt) = found.ok_or_else(|| {
             DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: no alert is up", call.label()))

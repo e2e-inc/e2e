@@ -558,6 +558,14 @@ fn a_dismissal_that_the_lock_screen_missed_is_sent_again() {
     assert_eq!(dismissals.load(Ordering::SeqCst), 0, "a PIN is asked for");
 }
 
+#[test]
+fn a_tv_refuses_is_locked_without_querying_the_device() {
+    let (looks, _, _adb, mut tv) = locks("emulator-5556", |_, _| [false, true, false]);
+    tv.info.kind = DeviceKind::Tv;
+    assert_eq!(tv.is_locked(&call(5000)).unwrap_err().code, DriverErrorCode::UnsupportedCapability);
+    assert_eq!(looks.load(Ordering::SeqCst), 0, "a TV is rejected before querying lock state");
+}
+
 /// An emulator's serial, whose console says that it has a hinge.
 fn foldable() -> String {
     let console = TcpListener::bind(("127.0.0.1", 0)).unwrap();

@@ -1272,17 +1272,7 @@ pub fn same_banner(now: &[Element], before: &[Element]) -> bool {
 /// The button in the navigation bar that goes back, as a tap aims for it: the one of the screen in front.
 pub fn back_button(nodes: &[RawNode]) -> Option<NodeTarget> {
     let button = nodes.iter().rfind(|node| node.role == name(BUTTON) && node.identifier.as_deref() == Some("BackButton") && !node.rect.is_empty())?;
-    Some(NodeTarget {
-        role: button.role.clone(),
-        identifier: button.identifier.clone(),
-        label: button.label.clone(),
-        rect: button.rect,
-        parent: None,
-        secure: false,
-        bundle_id: None,
-        content: None,
-        by_identifier: false,
-    })
+    Some(NodeTarget::of(button))
 }
 
 /// Where the alert in front starts: an alert, or the sheet of actions that UIKit and SwiftUI ask a question with.
