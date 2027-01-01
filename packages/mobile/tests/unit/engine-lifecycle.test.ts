@@ -102,17 +102,20 @@ describe('lifecycle', () => {
     await handle.dispose(cleanup());
   });
 
-  it('leaves the app closed after a storage clear, so app.open() launches it fresh again', async () => {
-    const h = harness();
+  it.each([
+    ['ios', 'Settings', { platform: 'ios', setting: 'permission', permission: 'all', state: 'reset', app: 'Settings' }],
+    ['android', 'com.example.app', { platform: 'android', setting: 'clear-app-state', state: 'clear', app: 'com.example.app' }],
+  ] as const)('leaves the app closed after a storage clear on %s, so app.open() launches it fresh again', async (platform, bundleId, lastSetting) => {
+    const h = harness({ platform, bundleId });
     await h.start();
     const handle = await h.open();
     await handle.openApp!(undefined, operation());
     await handle.reset!(operation());
-    expect(h.fake.lastArgs('settings.update')).toEqual({ platform: 'ios', setting: 'permission', permission: 'all', state: 'reset', app: 'Settings' });
+    expect(h.fake.lastArgs('settings.update')).toEqual(lastSetting);
     await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     expect(h.fake.methods().filter((m) => m === 'apps.open')).toHaveLength(1);
     await handle.openApp!(undefined, operation());
-    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', relaunch: true });
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: bundleId, platform, relaunch: true });
   });
 
   it('screen.navigate() starts an app that has launch arguments before it sends the first link', async () => {
