@@ -1,5 +1,6 @@
 //! iPhones and iPads as CoreDevice sees them, through `devicectl`.
 
+use super::installs::{Found, Installs};
 use super::session::Host;
 use super::simctl::{inspect, not_installed};
 use super::tool::{self, Output};
@@ -161,6 +162,7 @@ pub fn is_locked(udid: &str, call: &Call) -> Outcome<bool> {
 
 pub struct Devicectl {
     pub udid: String,
+    pub installs: Installs,
 }
 
 impl Devicectl {
@@ -182,6 +184,43 @@ impl Devicectl {
     fn app(&self, bundle_id: &str, call: &Call) -> Outcome<Option<App>> {
         Ok(self.apps(&["--bundle-id", bundle_id], call)?.into_iter().find(|app| app.info.bundle_id == bundle_id))
     }
+
+    /// An app and its processes. Each question takes devicectl a fifth of a second, so the two go at once.
+    fn find(&self, bundle_id: &str, call: &Call) -> Outcome<Option<Found>> {
+        let (app, running) = std::thread::scope(|scope| {
+            let running = scope.spawn(|| json(&["device", "info", "processes", "--device", &self.udid], call));
+            (self.app(bundle_id, call), running.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        });
+        let (app, running) = (app?, running?);
+        Ok(app.map(|app| Found { pids: processes_of(&running, &app.url), url: app.url }))
+    }
+
+    fn end(&self, pids: &[u64], call: &Call) -> Outcome<()> {
+        for pid in pids {
+            let output = self.attempt(&["device", "process", "terminate", "--kill", "--pid", &pid.to_string()], call)?;
+            if !output.ok && !found_no_process(&output) {
+                return Err(failure(call, &output));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends a build to the phone, and answers the folder iOS put it in.
+    fn send(&self, path: &str, bundle_id: &str, call: &Call) -> Outcome<Option<String>> {
+        let mut command = devicectl(&["--quiet", "--json-output", "/dev/stdout", "device", "install", "app", "--device", &self.udid, path])?;
+        let output = tool::act(&mut command, call)?;
+        if !output.ok {
+            return Err(failure(call, &output));
+        }
+        Ok(serde_json::from_slice(&output.stdout).ok().and_then(|answer| folder_in(&answer, bundle_id)))
+    }
+}
+
+/// The folder that an install put an app in, as `App::url` has it.
+fn folder_in(installed: &Value, bundle_id: &str) -> Option<String> {
+    let apps = installed.pointer("/result/installedApplications")?.as_array()?;
+    let app = apps.iter().find(|app| app["bundleID"] == bundle_id)?;
+    app["installationURL"].as_str().filter(|url| !url.is_empty()).map(str::to_owned)
 }
 
 struct App {
@@ -268,11 +307,16 @@ impl Host for Devicectl {
     fn install(&self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
         let app = inspect(&params.path, call)?;
         let old = params.bundle_id.as_deref().unwrap_or(&app.bundle_id);
-        tool::reinstall(|| Ok(params.reinstall && self.uninstall(old, call)?), || self.act(&["device", "install", "app", &params.path], call))?;
+        let install = || {
+            let (path, id) = (&params.path, &app.bundle_id);
+            self.installs.install(params, id, || self.find(id, call), |pids| self.end(pids, call), || self.send(path, id, call), call)
+        };
+        tool::reinstall(|| Ok(params.reinstall && self.uninstall(old, call)?), install)?;
         Ok(app)
     }
 
     fn uninstall(&self, bundle_id: &str, call: &Call) -> Outcome<bool> {
+        self.installs.forget(bundle_id);
         if self.app(bundle_id, call)?.is_none() {
             return Ok(false);
         }
@@ -412,5 +456,14 @@ mod tests {
         ] } });
         assert_eq!(processes_of(&running, &apps[0].url), [10, 11]);
         assert!(processes_of(&running, "").is_empty());
+    }
+
+    #[test]
+    fn an_install_names_the_folder_as_the_list_of_apps_does() {
+        let url = "file:///private/var/containers/Bundle/Application/1A/Shop.app/";
+        let installed = json!({ "result": { "installedApplications": [{ "bundleID": "com.example.shop", "installationURL": url }] } });
+        let listed = json!({ "result": { "apps": [{ "bundleIdentifier": "com.example.shop", "url": url }] } });
+        assert_eq!(folder_in(&installed, "com.example.shop").as_deref(), Some(apps_in(&listed)[0].url.as_str()));
+        assert_eq!(folder_in(&installed, "com.example.other"), None);
     }
 }

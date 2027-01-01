@@ -2196,7 +2196,12 @@ impl MobileSession for Session {
     }
 
     fn install_app(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
-        self.host.install(params, call)
+        let app = self.host.install(params, call)?;
+        // An install ends the app as `close_app` does, and is over before the device stops naming it when the phone had the
+        // build. What the wait finds takes nothing from an install that worked.
+        self.forget(&app.bundle_id, Ok(()))?;
+        let _ = self.wait_until_left(&app.bundle_id, call);
+        Ok(app)
     }
 
     fn uninstall_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<bool> {

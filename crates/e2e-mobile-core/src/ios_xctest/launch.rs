@@ -6,6 +6,7 @@
 use super::build::{self, Artifact};
 use super::client::{Client, Greeting, Link, Route};
 use super::devicectl;
+use super::installs::Installs;
 use super::signing::{Keys, Signing, explain};
 use super::simctl;
 use super::tool;
@@ -108,6 +109,10 @@ fn free_port() -> Outcome<u16> {
 impl Launcher {
     fn file(&self, udid: &str, extension: &str) -> PathBuf {
         self.root.join("sessions").join(format!("{}.{extension}", udid.to_uppercase()))
+    }
+
+    pub fn installs(&self, udid: &str) -> Installs {
+        Installs { file: self.file(udid, "installs.json") }
     }
 
     fn saved(&self, udid: &str) -> Option<Saved> {

@@ -1705,7 +1705,7 @@ impl Host for Mac {
     }
 
     fn install(&self, _: &AppInstallParams, _: &Call) -> Outcome<InstalledAppInfo> {
-        Err(DriverFailure::engine("no test installs one"))
+        Ok(InstalledAppInfo { bundle_id: "com.example.shop".into(), name: None, version: None, system: false })
     }
 
     fn uninstall(&self, _: &str, _: &Call) -> Outcome<bool> {
@@ -1804,6 +1804,18 @@ fn a_recording_that_nobody_stopped_ends_when_its_session_closes_and_when_the_nex
     let gone = |_: &Call| Err(DriverFailure::engine("it stays gone").retryable());
     Session::open(runner.link(), 3.0, Arc::new(Mac::default()), gone, &call(5000)).unwrap();
     assert_eq!(runner.ops(), ["video_discard"], "a run that was killed closed nothing");
+}
+
+#[test]
+fn an_install_is_over_once_the_device_no_longer_names_the_app_it_ended() {
+    let runner = Runner::start(|request, count| match request["op"].as_str() {
+        Some("foreground_app") if count < 2 => Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 41 })),
+        _ => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 37 })),
+    });
+    let mut session = runner.session();
+    let params = AppInstallParams { path: "/Shop.app".into(), bundle_id: None, reinstall: false };
+    session.install_app(&params, &call(5000)).unwrap();
+    assert_eq!(session.foreground_app(&call(5000)).unwrap(), None);
 }
 
 #[test]
