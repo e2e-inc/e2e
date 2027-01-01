@@ -322,6 +322,36 @@ fn a_connection_that_is_lost_is_made_anew_and_one_that_is_refused_is_not() {
 }
 
 #[test]
+fn a_host_name_that_never_resolves_holds_no_call_past_its_end() {
+    let stalled = || {
+        let (answer, answers) = channel::<()>();
+        let look_up = move || {
+            let _ = answers.recv_timeout(Duration::from_secs(10));
+            Ok(vec![SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT))])
+        };
+        (answer, look_up)
+    };
+    let (_answer, look_up) = stalled();
+    assert_eq!(resolve(look_up, &call(60)).unwrap_err().code, DriverErrorCode::Timeout);
+
+    let token = CancelToken::default();
+    let cancelled = Call::new("test", Duration::from_secs(60), token.clone());
+    let (_answer, look_up) = stalled();
+    thread::scope(|scope| {
+        let resolving = scope.spawn(|| resolve(look_up, &cancelled));
+        token.cancel();
+        assert_eq!(resolving.join().unwrap().unwrap_err().code, DriverErrorCode::Cancelled);
+    });
+}
+
+#[test]
+fn a_server_is_reached_by_the_name_of_its_host() {
+    let adb = FakeAdb::new(|_, stream| stream.write_all(b"00040029").unwrap());
+    let named = Server { host: "localhost".into(), ..adb.server.clone() };
+    assert_eq!(named.version(&call(5000)).unwrap(), "0029");
+}
+
+#[test]
 fn a_port_with_something_else_on_it_is_no_adb_server() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let server = Server { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), may_start: false };

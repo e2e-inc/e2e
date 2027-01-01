@@ -614,6 +614,27 @@ fn a_read_that_a_change_of_the_screen_tore_is_done_again_and_a_gap_that_stays_is
     }
 }
 
+#[test]
+fn only_a_read_for_a_screenshot_asks_whether_a_window_forbids_captures() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let flags = asked.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, arguments| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                flags.lock().unwrap().push(arguments.last().copied());
+                screen(420, &[])
+            }
+            _ if operation == Operation::App as u8 => Wire::default().text("dev.app").text("App").text("1").byte(0).0,
+            _ => Vec::new(),
+        },
+    );
+    for for_screenshot in [None, Some(false), Some(true)] {
+        session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot }, &call(5000)).unwrap();
+    }
+    assert_eq!(*asked.lock().unwrap(), [Some(0), Some(0), Some(1)]);
+}
+
 /// The opcode and the body of every request the device server got.
 type Asked = Arc<Mutex<Vec<(u8, Vec<u8>)>>>;
 
@@ -2509,6 +2530,43 @@ fn a_recording_whose_transfer_failed_is_brought_here_by_the_next_stop() {
     assert_eq!((failure.delivered, failure.retryable), (false, true), "{}", failure.message);
     assert_eq!(session.stop_video(&call(5000)).unwrap().duration_ms, 2500.0);
     assert!(adb.services().last().unwrap().ends_with("rm -f /data/local/tmp/e2e-video-42.mp4"));
+    let _ = std::fs::remove_file(&params.path);
+}
+
+#[test]
+fn a_recording_whose_interrupt_failed_is_interrupted_again_by_the_next_stop() {
+    let (interrupted, interrupts) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let index = [&36u32.to_be_bytes()[..], b"moov", &28u32.to_be_bytes(), b"mvhd", &[0; 12], &1000u32.to_be_bytes(), &2500u32.to_be_bytes()].concat();
+    let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        if asked.contains("kill -INT 42") && interrupts.fetch_add(1, Ordering::SeqCst) == 0 {
+            return stream.write_all(&packet(3, &[1])).is_ok();
+        }
+        recorder(asked, stream, &interrupted, &packet(3, &[0]), || whole.clone())
+    };
+    let (adb, mut session) = phone(service, |_, _| Vec::new());
+    let params = video("interrupt", false);
+    session.start_video(&params, &call(5000)).unwrap();
+    let failure = session.stop_video(&call(3000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered, failure.retryable), (DriverErrorCode::EngineFailure, false, true), "{}", failure.message);
+    assert_eq!(session.stop_video(&call(5000)).unwrap().duration_ms, 2500.0);
+    assert_eq!(adb.services().iter().filter(|service| service.contains("kill -INT 42")).count(), 2);
+    let _ = std::fs::remove_file(&params.path);
+}
+
+#[test]
+fn a_recorder_that_ended_before_its_interrupt_leaves_a_whole_recording() {
+    let interrupted = AtomicBool::new(false);
+    let index = [&36u32.to_be_bytes()[..], b"moov", &28u32.to_be_bytes(), b"mvhd", &[0; 12], &1000u32.to_be_bytes(), &2500u32.to_be_bytes()].concat();
+    let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let handled = recorder(asked, stream, &interrupted, &packet(3, &[0]), || whole.clone());
+        if asked.contains("kill -INT 42") { stream.write_all(&packet(3, &[1])).is_ok() } else { handled }
+    };
+    let (_adb, mut session) = phone(service, |_, _| Vec::new());
+    let params = video("ended", false);
+    session.start_video(&params, &call(5000)).unwrap();
+    assert_eq!(session.stop_video(&call(5000)).unwrap().duration_ms, 2500.0);
     let _ = std::fs::remove_file(&params.path);
 }
 

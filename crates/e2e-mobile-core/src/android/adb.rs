@@ -9,6 +9,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -164,6 +165,35 @@ impl Socket {
     }
 }
 
+/// Looks up the addresses of a host on a thread of its own: the system's lookup takes no limit and cannot be stopped, so a
+/// call that ends first leaves it behind.
+fn resolve(look_up: impl FnOnce() -> std::io::Result<Vec<SocketAddr>> + Send + 'static, call: &Call) -> Outcome<std::io::Result<Vec<SocketAddr>>> {
+    call.check()?;
+    let (answer, answers) = channel();
+    if let Err(error) = std::thread::Builder::new().name("adb-resolve".to_owned()).spawn(move || answer.send(look_up())) {
+        return Ok(Err(error));
+    }
+    loop {
+        match answers.recv_timeout(call.remaining().min(SLICE)) {
+            Ok(addresses) => return Ok(addresses),
+            Err(RecvTimeoutError::Timeout) => call.check()?,
+            Err(RecvTimeoutError::Disconnected) => return Ok(Err(std::io::Error::other("the lookup of the host ended without an answer"))),
+        }
+    }
+}
+
+/// Tries each address of a host in turn, until one takes the connection.
+fn connect_once(addresses: &[SocketAddr], limit: Duration, call: &Call) -> Outcome<std::io::Result<Socket>> {
+    let mut last = Err(std::io::Error::new(ErrorKind::NotFound, "the host has no address"));
+    for address in addresses {
+        last = Socket::connect(*address, limit, call)?;
+        if last.is_ok() {
+            break;
+        }
+    }
+    Ok(last)
+}
+
 /// Connects anew while tries are lost. Any other failure is an answer.
 fn connect_persistently<T>(mut connect: impl FnMut(Duration) -> Outcome<std::io::Result<T>>) -> Outcome<std::io::Result<T>> {
     let [first, others @ ..] = CONNECT_TRIES;
@@ -264,27 +294,24 @@ impl Server {
         DriverFailure::engine(format!("{}: no ADB server answers at {}: {error}", call.label(), self.address())).with_hint(hint).retryable()
     }
 
-    fn try_connect(&self, call: &Call) -> Outcome<std::io::Result<Socket>> {
-        // Windows drops a connection to a closed port of its own instead of refusing it, so one try tells that no server runs.
-        if self.may_start && cfg!(windows) {
-            return self.connect_once(CONNECT_TRIES[0], call);
+    fn addresses(&self, call: &Call) -> Outcome<std::io::Result<Vec<SocketAddr>>> {
+        if let Ok(ip) = self.host.parse::<IpAddr>() {
+            return Ok(Ok(vec![SocketAddr::new(ip, self.port)]));
         }
-        connect_persistently(|limit| self.connect_once(limit, call))
+        let (host, port) = (self.host.clone(), self.port);
+        resolve(move || (host.as_str(), port).to_socket_addrs().map(Iterator::collect), call)
     }
 
-    fn connect_once(&self, limit: Duration, call: &Call) -> Outcome<std::io::Result<Socket>> {
-        let addresses = match (self.host.as_str(), self.port).to_socket_addrs() {
+    fn try_connect(&self, call: &Call) -> Outcome<std::io::Result<Socket>> {
+        let addresses = match self.addresses(call)? {
             Ok(addresses) => addresses,
             Err(error) => return Ok(Err(error)),
         };
-        let mut last = Err(std::io::Error::new(ErrorKind::NotFound, "the host has no address"));
-        for address in addresses {
-            last = Socket::connect(address, limit, call)?;
-            if last.is_ok() {
-                break;
-            }
+        // Windows drops a connection to a closed port of its own instead of refusing it, so one try tells that no server runs.
+        if self.may_start && cfg!(windows) {
+            return connect_once(&addresses, CONNECT_TRIES[0], call);
         }
-        Ok(last)
+        connect_persistently(|limit| connect_once(&addresses, limit, call))
     }
 
     pub fn connect(&self, call: &Call) -> Outcome<Socket> {
