@@ -53,9 +53,8 @@ impl Raises {
         match (capitals(screen), last) {
             (Some(false), None) if empty => Self::Never,
             (Some(false), Some(last)) if self == Self::Unknown && last.is_ascii_alphabetic() => Self::AtStarts,
-            // The keyboard shows a capital that it typed for a moment longer.
-            (Some(true), Some('A'..='Z')) => self,
             (Some(true), Some(' ')) if self == Self::AtStarts => self,
+            // Capitals shown right after a typed capital may be stale; fall back to Unknown so no stream plans from them.
             (Some(true), _) => Self::Unknown,
             _ => self,
         }
@@ -483,8 +482,8 @@ mod tests {
         assert_eq!([new.learn(&small, false, None), new.learn(&small, false, Some('.')), new.learn(&small, false, Some(' '))], [Raises::Unknown; 3]);
         assert_eq!([new.learn(&small, false, Some('G')), new.learn(&capitals, false, Some('G'))], [Raises::AtStarts, Raises::Unknown]);
         assert_eq!(Raises::Never.learn(&small, false, Some('a')), Raises::Never);
-        // The keyboard may be slow to lower a capital. Any other that is up says that the field raises them after all.
-        assert_eq!(['A', 'a', ' '].map(|last| Raises::Never.learn(&capitals, false, Some(last))), [Raises::Never, Raises::Unknown, Raises::Unknown]);
+        // Any capital shown when none was asked for resets to Unknown so no stream plans from a stale uppercase screen.
+        assert_eq!(['A', 'a', ' '].map(|last| Raises::Never.learn(&capitals, false, Some(last))), [Raises::Unknown; 3]);
         assert_eq!(Raises::Never.learn(&capitals, true, None), Raises::Unknown);
         assert_eq!(['a', ' '].map(|last| Raises::AtStarts.learn(&capitals, false, Some(last))), [Raises::Unknown, Raises::AtStarts]);
     }

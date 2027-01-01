@@ -2709,8 +2709,11 @@ fn the_capitals_and_spaces_of_a_secret_are_tapped_one_at_a_time() {
     let (runner, content) = capitalizing(Capitals::Nowhere, "", Meanwhile::Nothing);
     runner.session().fill(&FillParams { sensitive: true, ..fill("Ab Cd") }, &call(30_000)).unwrap();
     assert_eq!(*content.lock().unwrap(), "Ab Cd");
-    assert_eq!(events(&runner), ["shift", "A", "b", "space", "shift", "C", "d"]);
-    assert!(runner.requests().iter().filter(|request| request["op"] == "tap_key").all(|key| key["sensitive"] == true));
+    let requests = runner.requests();
+    let keys: Vec<&str> = requests.iter().filter(|request| request["op"] == "tap_key").filter_map(|key| key["label"].as_str()).collect();
+    assert_eq!(keys, ["shift", "A", "b", "space", "shift", "C", "d"]);
+    assert!(requests.iter().all(|request| request["op"] != "tap_keys"));
+    assert!(requests.iter().filter(|request| request["op"] == "tap_key").all(|key| key["sensitive"] == true));
 }
 
 #[test]
