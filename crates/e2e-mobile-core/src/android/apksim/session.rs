@@ -158,6 +158,27 @@ impl ApksimSession {
         Ok((frames, *since))
     }
 
+    /// Reads a screen again that changed under the read, as `AndroidSession::steady_tree` does: a view that went away while
+    /// its parent still counted it, or a window that is on its way in or out. An app whose views always count wrong shows the
+    /// same gaps again. The engine's own views come in one piece, and what they leave out stays out.
+    fn mended(&mut self, mut views: Views, call: &Call) -> Outcome<Views> {
+        use crate::android::tree::{Gap, gaps};
+        let began = Instant::now();
+        let mut before = Vec::new();
+        while self.server.is_some() {
+            let now = gaps(&views.tree);
+            let is_the_apps_own = now == before && !now.iter().any(|gap| matches!(gap, Gap::Window(_)));
+            if now.is_empty() || is_the_apps_own || began.elapsed() >= crate::android::TEARS {
+                break;
+            }
+            before = now;
+            call.wait(crate::android::FRAME)?;
+            views = self.look(call)?;
+            self.secrets.hide(&mut views);
+        }
+        Ok(views)
+    }
+
     fn picture(&self, call: &Call) -> Outcome<Vec<u8>> {
         const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
         let image = self.control.read("screenshot", call)?;
@@ -365,6 +386,7 @@ impl MobileSession for ApksimSession {
         let started = Instant::now();
         let mut views = self.look(call).map_err(|failure| self.told(failure, call))?;
         self.secrets.hide(&mut views);
+        let mut views = self.mended(views, call).map_err(|failure| self.told(failure, call))?;
         let capture_ms = started.elapsed().as_secs_f64() * 1000.0;
         let mut answer = snapshot(&views.tree, &self.geometry, params, &self.app_names, capture_ms);
         answer.warnings.append(&mut views.warnings);

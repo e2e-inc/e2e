@@ -770,6 +770,62 @@ fn an_answer_that_comes_after_its_call_gave_up_is_not_taken_for_the_next() {
 }
 
 #[test]
+fn snapshot_retries_transient_torn_server_trees_and_stops_on_stable_gaps() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+
+    // Without the in-app server, a PARTIAL WebView in `dump-views` is permanent and must not be re-read.
+    engine.asked.lock().unwrap().clear();
+    let web = session.snapshot(&WHOLE, &call(5000)).unwrap();
+    assert!(web.truncated);
+    assert_eq!(engine.asked.lock().unwrap().iter().filter(|command| *command == "dump-views").count(), 1);
+
+    let socket = engine.home.create("demo").server_socket();
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reads.clone();
+    let torn = |view: i32| {
+        let wire = one_window("dev.app/dev.app.Main", 1);
+        wire_node(
+            wire,
+            bits::VISIBLE | bits::ENABLED | bits::PARTIAL,
+            view,
+            [0, 0, 1080, 2400],
+            [Some("android.widget.FrameLayout"), Some("list"), None, None],
+            0,
+        )
+        .0
+    };
+    serve(&socket, move |operation, _| {
+        if operation != Operation::Tree as u8 {
+            return Vec::new();
+        }
+        match count.fetch_add(1, Ordering::SeqCst) {
+            0 => torn(2),
+            1 => accessible_screen("dev.app/dev.app.Main"),
+            _ => torn(2),
+        }
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+
+    // First snapshot sees a transient PARTIAL node on read 1 and mends it on read 2, still hiding passwords.
+    let clean = session.snapshot(&WHOLE, &call(5000)).unwrap();
+    assert!(!clean.truncated && clean.warnings.is_empty(), "{clean:?}");
+    let password = clean.nodes.iter().find(|node| node.identifier.as_deref() == Some("password-input")).unwrap();
+    assert_eq!((password.secure, password.value.as_deref()), (true, None));
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    // Second snapshot sees the same non-window PARTIAL gap twice and stops after 2 reads rather than waiting TEARS.
+    let persistent = session.snapshot(&WHOLE, &call(5000)).unwrap();
+    assert!(persistent.truncated, "{persistent:?}");
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+}
+
+#[test]
 fn a_request_that_went_out_only_in_part_is_the_last_one_on_its_connection() {
     let home = Home::new();
     let socket = home.create("demo").server_socket();
