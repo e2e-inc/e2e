@@ -2133,6 +2133,58 @@ fn an_older_android_gets_only_commands_it_has() {
     }
 }
 
+/// The display reports its new rotation before Android animates the turn, and until that ends a tree has boxes of neither.
+#[test]
+fn a_turn_ends_once_the_screen_settled_and_no_later_than_its_call() {
+    /// What ends the wait for a screen.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ends {
+        Settled,
+        Cancelled,
+        OutOfTime,
+    }
+    for ends in [Ends::Settled, Ends::Cancelled, Ends::OutOfTime] {
+        let (turned, waits) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+        let (turns, turning, waited) = (turned.clone(), turned.clone(), waits.clone());
+        let token = crate::call::CancelToken::default();
+        let cancel = token.clone();
+        let (_adb, mut session) = phone(
+            move |asked, _| {
+                turns.fetch_or(words(asked).is_some_and(|words| words == "window user-rotation lock 1"), Ordering::SeqCst);
+                false
+            },
+            move |operation, _| match operation {
+                _ if operation == Operation::Tree as u8 => {
+                    let mut tree = screen(420, &[]);
+                    if turning.load(Ordering::SeqCst) {
+                        tree[..20].copy_from_slice(&display([2400, 1080, 420, 1, 0]));
+                    }
+                    tree
+                }
+                _ if operation == Operation::Settle as u8 => {
+                    let looks = waited.fetch_add(1, Ordering::SeqCst) + 1;
+                    if ends == Ends::Cancelled {
+                        cancel.cancel();
+                    }
+                    Wire::default().byte((ends == Ends::Settled && looks == 3).into()).int(1).0
+                }
+                _ => Vec::new(),
+            },
+        );
+        session.hello.sdk = 36;
+        session.set_orientation(Orientation::Portrait, &call(5000)).unwrap();
+        assert_eq!(waits.load(Ordering::SeqCst), 0, "a screen that is that way already does not turn");
+        let limit = Duration::from_millis(if ends == Ends::OutOfTime { 300 } else { 5000 });
+        let outcome = session.set_orientation(Orientation::LandscapeLeft, &Call::new("setOrientation", limit, token));
+        let code = outcome.map_err(|failure| (failure.code, failure.delivered));
+        match ends {
+            Ends::Settled => assert_eq!((code, waits.load(Ordering::SeqCst)), (Ok(()), 3)),
+            Ends::Cancelled => assert_eq!((code, waits.load(Ordering::SeqCst)), (Err((DriverErrorCode::Cancelled, true)), 1)),
+            Ends::OutOfTime => assert_eq!(code, Err((DriverErrorCode::Timeout, true))),
+        }
+    }
+}
+
 #[test]
 fn a_place_that_could_not_be_set_up_leaves_the_phone_as_it_was() {
     for (mode, set_back, enabled) in [

@@ -661,6 +661,7 @@ impl AndroidSession {
 
     pub(super) fn turn(&mut self, orientation: Orientation, call: &Call) -> Outcome<()> {
         self.read_tree(call)?;
+        let turns = self.geometry.orientation() != orientation;
         let rotation = self.geometry.rotation_for(orientation).to_string();
         if self.hello.sdk >= 30 {
             // Android 12 gave the command its shorter name.
@@ -675,7 +676,12 @@ impl AndroidSession {
             self.read_tree(call)?;
             Ok((self.geometry.orientation() == orientation).then_some(()))
         });
-        turned.map(drop).map_err(DriverFailure::delivered)
+        if turned.map_err(DriverFailure::delivered)?.is_some() && turns {
+            // The display reports its new rotation before the turn is animated, and until that ends a tree has boxes of neither.
+            self.changed_at = Instant::now();
+            self.wait_still(&SettleParams { quiet_ms: 100, timeout_ms: 1000 }, call).map_err(DriverFailure::delivered)?;
+        }
+        Ok(())
     }
 
     // Emulator sensors
