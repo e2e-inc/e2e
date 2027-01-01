@@ -798,6 +798,9 @@ describe('screen.aboveKeyboard', () => {
       ...SETTINGS_SNAPSHOT, viewport, keyboard: { kind: 'visible', frame: { x: 0, y: 164, width: 390, height: 680 } },
     }));
     expect(await cell.count()).toBe(1);
-    expect(await label.or(screen.aboveKeyboard(screen.getByTestId('BackButton'))).count()).toBe(2);
+    const back = screen.aboveKeyboard(screen.getByTestId('BackButton'));
+    expect(await screen.getByTestId('ABOUT').filter({ has: back }).count()).toBe(0);
+    expect(await back.filter({ hasText: 'Back' }).count()).toBe(1);
+    expect(await label.or(back).count()).toBe(2);
   });
 });
