@@ -547,6 +547,32 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     await plain.close('done');
   });
 
+  it('preserves dynamic app extension members in lean ad-hoc run_code API summaries', async () => {
+    const fake = createFakeEngine({
+      extend: () => () => ({
+        app: {
+          menu: {
+            items: async () => [],
+            click: async () => undefined,
+          },
+          get pid() {
+            return 1234;
+          },
+        },
+      }),
+    });
+    const sessions = host(() => fake);
+    const opened = await sessions.open({ engine: '@e2e-dev/desktop' });
+    const id = sessionId(opened);
+    try {
+      expect(opened.text).toContain('app: open(), open({ restart: true }), close(); what the engine adds: menu.items(), menu.click(), pid;');
+      const detail = await sessions.catalog(id, 'run_code');
+      expect(detail.text).toContain('what the engine adds: menu.items(), menu.click(), pid;');
+    } finally {
+      await sessions.close('done', id);
+    }
+  });
+
   it('translates factory config-syntax option hints to options JSON patches in ad-hoc engine errors only', async () => {
     const signal = new AbortController().signal;
     const openFail = host(

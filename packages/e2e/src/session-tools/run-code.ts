@@ -62,15 +62,32 @@ interface Ended {
   readonly notes: readonly string[];
 }
 
+const CORE_APP_MEMBERS: ReadonlySet<string> = new Set(['open', 'close', 'logs', 'errors']);
+
+function describeAppMember(name: string, descriptor: PropertyDescriptor): string {
+  if (typeof descriptor.value === 'function') return `${name}()`;
+  if (typeof descriptor.value === 'object' && descriptor.value !== null) {
+    const nested = Object.entries(Object.getOwnPropertyDescriptors(descriptor.value))
+      .filter(([, childDescriptor]) => childDescriptor.enumerable === true)
+      .map(([child, childDescriptor]) => (typeof childDescriptor.value === 'function' ? `${name}.${child}()` : `${name}.${child}`));
+    if (nested.length > 0) return nested.join(', ');
+  }
+  return name;
+}
+
 export function runCodeApi(session: RunCodeSession, options: { readonly gateway?: SessionGateway | undefined; readonly lean?: boolean | undefined } = {}): readonly string[] {
   const hints = sessionHints(options.gateway ?? 'mcp');
   let context: object | undefined;
   let members: readonly string[] = [];
+  let appMembers: readonly string[] = [];
   let screen: readonly string[] = [];
   try {
     const attempt = session.attempt(undefined);
     context = attempt.client.context;
     members = context === undefined ? [] : Object.keys(context).filter((name) => !CORE_CONTEXT_MEMBERS.has(name));
+    appMembers = Object.entries(Object.getOwnPropertyDescriptors(attempt.client.app))
+      .filter(([name, descriptor]) => descriptor.enumerable === true && !CORE_APP_MEMBERS.has(name))
+      .map(([name, descriptor]) => describeAppMember(name, descriptor));
     screen = Object.entries(Object.getOwnPropertyDescriptors(attempt.client.screen))
       .filter(([name]) => (name !== 'navigate' && name !== 'back') || attempt.session.verbs.has(name))
       .map(([name, descriptor]) => SCREEN_HINTS.get(name) ?? (typeof descriptor.value === 'function' ? `${name}()` : name));
@@ -78,17 +95,23 @@ export function runCodeApi(session: RunCodeSession, options: { readonly gateway?
   }
   const windows = ['screens', 'waitForScreen', 'newScreen'].filter((name) => context !== undefined && name in context).map((name) => `${name}()`);
   const core = ['platform', 'metadata', 'app', 'screen', 'storage', ...windows].join(', ');
+  const appExtra = appMembers.length === 0 ? '' : `; what the engine adds: ${appMembers.join(', ')}`;
+  const appLine = `app: open(), open({ restart: true }), close()${appExtra}; logs and errors, where the engine reports them: await app.logs.snapshot() and await app.errors.snapshot() return what the app wrote to its console and the errors it did not catch so far. context: storage.get(), storage.set(blob), storage.clear(); the last two leave the app closed until app.open().`;
   if (options.lean === true) {
     return [
       ...(screen.length === 0 ? [] : [`screen: ${screen.join(', ')}. The getBy* queries return locators.`]),
-      ...LEAN_RUN_CODE_API,
+      LOCATOR_API,
+      appLine,
       `context: ${core}${members.length === 0 ? '' : `; what the engine adds: ${members.join(', ')}`}.`,
     ];
   }
   return [
     'These are the objects an e2e test body gets; there is no page.',
     ...(screen.length === 0 ? [] : [`screen: ${screen.join(', ')}. The getBy* queries return locators.`]),
-    ...RUN_CODE_API,
+    LOCATOR_API,
+    EXPECT_API,
+    appLine,
+    ...EXTENDED_RUN_CODE_API,
     `Secrets: fill(credentials.user('name').password) and fill(secrets.get('name')) fill a configured value; credentials.user('name').username is the username. The names are the ones ${hints.openName} lists.`,
     `context: a test body's context: ${core}${members.length === 0 ? '' : `; what the engine adds: ${members.join(', ')}`}.`,
   ];
@@ -115,18 +138,10 @@ const SCREEN_HINTS = new Map([
 const LOCATOR_API =
   "locator: the same getBy* queries, filter({ has: locator }), or(locator), first(), last(), nth(i); actions tap(), click(), doubleTap(), longPress(), fill(text), pressSequentially(text), clear(), press(key), check(), uncheck(), selectOption(value), hover(), dragTo(locator), scrollIntoView(), swipe({ direction: 'down' }), scrollUntilVisible(locator), scrollTo('bottom'), waitFor(), screenshot(label?); reads textContent(), allTextContents(), count(), inputValue(), getAttribute(name), isVisible(), isHidden(), isEnabled(), isDisabled(), isChecked(), boundingBox().";
 
-const APP_API =
-  'app: open(), open({ restart: true }), close(); logs and errors, where the engine reports them: await app.logs.snapshot() and await app.errors.snapshot() return what the app wrote to its console and the errors it did not catch so far. context: storage.get(), storage.set(blob), storage.clear(); the last two leave the app closed until app.open().';
+const EXPECT_API =
+  'expect(locator): toBeVisible, toBeHidden, toBeEnabled, toBeDisabled, toBeEditable, toBeChecked, toHaveText, toContainText, toHaveValue, toHaveAttribute, toHaveClass, toHaveCount, toHaveAccessibleName, toHaveRole, with .not. expect(screen): toHaveTitle on windows and toHaveURL on browsers. expect(value): toBe, toEqual, toContain, toMatch, toHaveLength, toBeGreaterThan, toBeLessThan, toBeTruthy.';
 
-const LEAN_RUN_CODE_API: readonly string[] = [
-  LOCATOR_API,
-  APP_API,
-];
-
-const RUN_CODE_API: readonly string[] = [
-  LOCATOR_API,
-  'expect(locator): toBeVisible, toBeHidden, toBeEnabled, toBeDisabled, toBeEditable, toBeChecked, toHaveText, toContainText, toHaveValue, toHaveAttribute, toHaveClass, toHaveCount, toHaveAccessibleName, toHaveRole, with .not. expect(screen): toHaveTitle on windows and toHaveURL on browsers. expect(value): toBe, toEqual, toContain, toMatch, toHaveLength, toBeGreaterThan, toBeLessThan, toBeTruthy.',
-  APP_API,
+const EXTENDED_RUN_CODE_API: readonly string[] = [
   "request: get, post, put, patch, delete, head(url, options?) and fetch(url, { method }) send an HTTP call from this process, a path against the app URL, with headers, params, json, body, timeout, redirect, signal and Fetch options. A stream body requires duplex: 'half'. It sends no cookie of the browser's. It returns a Fetch Response at headers unless you set integrity. Read the body once or clone it before reading. Example: const created = await request.post('/api/orders', { json: { sku: 'A1' } }); expect(created).toBeOK(); return await created.json(). The actionTimeout or timeout option bounds the wait for headers and any integrity check.",
   "services: the config's services by name, the same as the services fixture. Their functions are async, so await them: await services.email.sent().",
 ];
