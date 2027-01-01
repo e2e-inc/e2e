@@ -391,3 +391,81 @@ test('sets up twice', async ({ app, agent, screen }) => {
     }
   }, 240_000);
 });
+
+describe('trace cache: a control only its row tells apart', () => {
+  let app: FixtureApp;
+  let project: FixtureProject;
+
+  const rowExecutor: StepExecutor = {
+    name: 'row-executor',
+    version: 'test',
+    async runStep(context: StepExecutorContext) {
+      const { text } = await context.observe();
+      if (context.step.instruction === 'archive the Acme invoice') {
+        const row = text.split(/(?=#\S+ row )/).find((part) => /cell "Acme"|combobox "Plan" value="Free"/.test(part))!;
+        await context.actions.tap({ id: nodeIdFor(row, /button "Archive"/) });
+        return { status: 'passed' as const, summary: 'archived', verify: [{ role: 'status', name: 'Result', check: 'exact', expected: 'Invoice archived' }] };
+      }
+      const id = nodeIdFor(text, /button "Add one"/);
+      await context.actions.tap({ id });
+      await context.actions.tap({ id });
+      return { status: 'passed' as const, summary: 'added two', verify: [{ role: 'status', name: 'Cart', check: 'exact', expected: '4 items' }] };
+    },
+  };
+
+  const run = (strictCache: boolean) =>
+    withAcceleratedClock(() => runExisting(project, {
+      appUrl: app.url,
+      config: { tests: 'tests/**/*.e2e.ts', reporters: ['json'] as const, workers: 1, agents: { default: { executor: rowExecutor } }, cache: 'read-write' as const },
+      runOptions: { strictCache },
+    }));
+
+  beforeAll(async () => {
+    app = await startFixtureApp();
+    project = createProject({
+      'tests/rows.e2e.ts': `import { test, expect } from 'e2e';
+
+for (const layout of ['price', 'status', 'options', 'dated']) {
+  test(layout, async ({ agent, screen }) => {
+    await screen.navigate('/invoice-rows?layout=' + layout);
+    await agent.act('archive the Acme invoice');
+    await expect(screen.getByTestId('customer')).toHaveText('Acme');
+  });
+}
+
+for (const stocked of [0, 1]) {
+  test('cart ' + stocked, async ({ agent, screen }) => {
+    await screen.navigate('/cart-rows?stocked=' + stocked);
+    await agent.act('add two more tees');
+    await expect(screen.getByTestId('added')).toHaveText('TeeTee');
+  });
+}
+`,
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    project?.cleanup();
+    await app?.close();
+  });
+
+  it('never replays on the row that took over the recorded first cell', async () => {
+    expect((await run(false)).exitCode).toBe(0);
+    const targets = await recordedTargets(project);
+    expect(targets['price']?.within).toBe('["$500","Acme"]');
+    expect(targets['status']).toEqual({ role: 'button', name: 'Archive', within: '["Active","Acme"]' });
+    expect(targets['dated']?.within).toBe('Acme');
+
+    app.setVariant('b');
+    const strict = await run(true);
+    const act = (title: string) => resultByTitle(strict, title).attempts.at(-1)!.steps.find((step) => step.api === 'agent.act')!;
+    for (const [title, replayedActions] of [['price', 0], ['options', 0], ['cart 1', 1]] as const) {
+      expect(act(title).error?.code, title).toBe('REPLAY_STALE');
+      expect(act(title).cache, title).toMatchObject({ reason: 'target-not-found', replayedActions });
+    }
+    for (const title of ['status', 'dated', 'cart 0']) {
+      expect(resultByTitle(strict, title).status, title).toBe('passed');
+      expect(act(title).cache, title).toMatchObject({ mode: 'self-finalized' });
+    }
+  }, 240_000);
+});

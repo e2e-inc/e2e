@@ -190,6 +190,7 @@ export function recordingIdScope(
   within: string | undefined,
   nodes: ReadonlyMap<string, RedactedNode>,
   parents: ReadonlyMap<string, string>,
+  title = within,
 ): Placement['idScope'] {
   const testId = stableId(node);
   if (testId === undefined) {
@@ -212,7 +213,7 @@ export function recordingIdScope(
     if (unique && !row && !labelled) continue;
     const withinTestId = stableId(parent);
     if (withinTestId !== undefined && alone({ withinTestId })) {
-      return (row || labelled) && within !== undefined ? { withinTestId, within } : { withinTestId };
+      return (row || labelled) && title !== undefined ? { withinTestId, within: title } : { withinTestId };
     }
     if (row || labelled) {
       needsScope = true;
@@ -220,7 +221,8 @@ export function recordingIdScope(
     }
   }
   if (!needsScope) return {};
-  if (within !== undefined && alone({ within })) return { within };
+  const scope = unique ? title : within;
+  if (scope !== undefined && alone({ within: scope })) return { within: scope };
   const target = describeTarget(node)!;
   return tierMatches({ kind: 'strict', descriptor: target }, nodes, within).length === 1 ? undefined : 'ambiguous';
 }
@@ -309,7 +311,7 @@ function tierMatches(tier: DescriptorTier, nodes: ReadonlyMap<string, RedactedNo
     }
     if (within === undefined) return true;
     parents ??= parentsOf(nodes);
-    return containerKey(candidate.id, nodes, parents) === within;
+    return containerKey(candidate.id, nodes, parents) === within || containerKey(candidate.id, nodes, parents, true) === within;
   });
   if (byId && matches.length === 1 && !fieldsEqual(recorded, matches[0]!.descriptor, fields)) return [];
   return matches.map((candidate) => candidate.id);

@@ -1,3 +1,5 @@
+import { MAX_TRACE_DESCRIPTOR_CHARS } from '../cache/trace.ts';
+import { isValueControl } from '../internal/roles.ts';
 import { collapseText } from '../internal/text.ts';
 import type { RedactedNode } from './observation.ts';
 
@@ -48,11 +50,15 @@ export function sectionHeading(node: RedactedNode, except?: string): string | un
   return undefined;
 }
 
+export function isRow(node: RedactedNode): boolean {
+  return node.role === 'row' || node.role === 'listitem' || node.role === 'article';
+}
+
 export function enclosingRow(id: string, nodes: ReadonlyMap<string, RedactedNode>, parents: ReadonlyMap<string, string>): RedactedNode | undefined {
   for (let key = parents.get(id); key !== undefined; key = parents.get(key)) {
     const parent = nodes.get(key);
     if (!parent || parent.role === 'dialog' || parent.role === 'alert' || parent.role === 'alertdialog') break;
-    if (parent.role === 'row' || parent.role === 'listitem' || parent.role === 'article') return parent;
+    if (isRow(parent)) return parent;
   }
   return undefined;
 }
@@ -90,16 +96,37 @@ export function rowTitle(row: RedactedNode, except?: string): string | undefined
   return heading ?? firstLeafText(row, true, except);
 }
 
-export function rowLabel(row: RedactedNode, except: string | undefined, leaf: string | undefined, groups: readonly string[] = []): string | undefined {
+export function rowTexts(row: RedactedNode): string[] {
+  if (row.role === 'article' && sectionHeading(row) !== undefined) return [];
+  const texts: string[] = [];
+  const visit = (node: RedactedNode) => {
+    if (node.states?.hidden || node.role === 'button' || isRow(node)) return;
+    if (node.role === 'option' && !node.states?.selected) return;
+    const text = node.children?.length || isValueControl(node) ? '' : collapseText(node.text ?? node.name ?? '');
+    if (text !== '') texts.push(text);
+    node.children?.forEach(visit);
+  };
+  row.children?.forEach(visit);
+  return texts;
+}
+
+export function rowLabel(row: RedactedNode, except: string | undefined, leaf: string | undefined, groups: readonly string[] = [], texts: readonly string[] = []): string | undefined {
   const name = groups.length || !leaf ? ownLabel(row) : undefined;
   const buttons = identifyingButtons(rowButtons(row, except));
   const labels = [...groups, ...(identifiedByTitle(row, buttons, except) ? [] : buttons), leaf, name].filter(Boolean);
+  let length = JSON.stringify(labels).length;
+  for (const text of texts) {
+    const added = JSON.stringify(text).length + 1;
+    if (length + added > MAX_TRACE_DESCRIPTOR_CHARS) continue;
+    length += added;
+    labels.push(text);
+  }
   const label = labels.length > 1 ? JSON.stringify(labels) : labels[0];
   return label && collapseText(label);
 }
 
 export function resultScopeLabel(parent: RedactedNode, resultId?: string): string | undefined {
-  if (parent.role === 'row' || parent.role === 'listitem' || parent.role === 'article') {
+  if (isRow(parent)) {
     return rowLabel(parent, resultId, rowTitle(parent, resultId));
   }
   const label = ownLabel(parent);

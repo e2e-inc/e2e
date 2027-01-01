@@ -7,6 +7,7 @@ import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
+import { enclosingRow } from './container-label.ts';
 import { actionEvent, containerKey, describeAction, describeTarget, type FillSource, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
 import { describePosition, hasTwinsWithoutTestId, matchedTierRank, recordingIdScope, relocateDescriptor } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
@@ -124,6 +125,7 @@ export class ActionDispatcher {
   private typedRun: TypedValue[] = [];
 
   private actedFrom: AgentObservation | undefined;
+  private readonly actedRows = new Set<string>();
 
   constructor(
     private readonly runtime: AgentContext,
@@ -727,6 +729,12 @@ export class ActionDispatcher {
       this.accounting.checkpoint(cause);
       throw cause;
     }
+    const look = this.feed.latest;
+    if (look !== this.actedFrom) this.actedRows.clear();
+    if (look?.kind === 'semantic' && 'node' in action && action.node !== undefined) {
+      const row = enclosingRow(action.node.ref.id, look.nodes, look.parents);
+      if (row !== undefined) this.actedRows.add(row.ref.id);
+    }
     if (action.name !== 'scrollUntil' || this.verbs.has('scrollTo')) this.actedFrom = this.feed.latest;
     else if (action.screens > 0) this.actedFrom = undefined;
     this.armAfter(action);
@@ -894,8 +902,14 @@ export class ActionDispatcher {
   }
 
   private placementOf({ node, observation }: Resolved): Placement {
-    const within = containerKey(node.ref.id, observation.nodes, observation.parents);
-    const idScope = recordingIdScope(node, within, observation.nodes, observation.parents);
+    const { nodes, parents } = observation;
+    const row = enclosingRow(node.ref.id, nodes, parents)?.ref.id;
+    const rowChecked = row !== undefined && observation === this.actedFrom && this.actedRows.has(row);
+    const title = containerKey(node.ref.id, nodes, parents);
+    const titleTells = rowChecked && (describePosition(node, title, nodes)?.of ?? 1) === 1;
+    const rowKey = titleTells ? title : containerKey(node.ref.id, nodes, parents, true);
+    const idScope = recordingIdScope(node, rowKey, nodes, parents, title);
+    const within = (idScope === 'ambiguous' ? undefined : idScope?.within) ?? rowKey;
     const position = describePosition(node, within, observation.nodes);
     const twinned = hasTwinsWithoutTestId(node, within, observation.nodes);
     const earlier = (position !== undefined || twinned) && observation === this.actedFrom;

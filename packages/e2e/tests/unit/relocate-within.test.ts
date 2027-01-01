@@ -4,6 +4,7 @@ import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { redacted } from '../helpers/redacted.ts';
 import { containerKey, describeAction, parentsOf } from '@e2e-dev/core/lib/agent/actions';
 import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
+import { MAX_TRACE_DESCRIPTOR_CHARS } from '@e2e-dev/core/lib/cache/trace';
 import { describePosition, recordingIdScope, relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
 
 const identity = (text: string): string => text;
@@ -46,6 +47,15 @@ describe('container keys', () => {
     expect(within).toBe('Budget draft');
     const reordered = new Map([...nodes].toReversed());
     expect(relocateDescriptor({ role: 'button', name: 'Delete', within: within! }, reordered)).toMatchObject({ kind: 'found', id: 'd1' });
+  });
+
+  it('names a row by its short texts when a long one would not fit in a recording', () => {
+    const texts = ['Active', 'x'.repeat(MAX_TRACE_DESCRIPTOR_CHARS), 'Acme'];
+    const cells = texts.map((text, index) => redacted({ ref: { id: 'c' + String(index), revision: 'r' }, role: 'cell', text }));
+    const button = redacted({ ref: { id: 'b', revision: 'r' }, role: 'button', name: 'Archive' });
+    const row = redacted({ ref: { id: 'r', revision: 'r' }, role: 'row', children: [...cells, button] });
+    const nodes = new Map([row, button, ...cells].map((node) => [node.ref.id, node]));
+    expect(containerKey('b', nodes, parentsOf(nodes), true)).toBe('["Active","Acme"]');
   });
 
   it('uses an unlabelled wrapper ID only while it wraps one button', () => {
