@@ -1902,11 +1902,24 @@ impl Filled {
             && adds_hint(empty.label.as_deref(), filled.label.as_deref())
     }
 
+    /// Whether another multiline field on `screen` currently carries the relabelled (placeholder-appended) version of this
+    /// field's label, which can shift `Naming.nth` when focus jumps between same-named multiline fields.
+    fn has_relabelled_sibling(&self, screen: &RawSnapshot) -> bool {
+        let Some(before) = &self.holder else { return false };
+        screen.nodes.iter().any(|other| {
+            other.role == "TextView"
+                && other.bundle_id == before.app
+                && other.identifier == before.identifier
+                && adds_hint(other.label.as_deref(), before.label.as_deref())
+        })
+    }
+
     /// The field on a later screen, and `None` once something else has the focus, or nothing.
     fn find<'a>(&self, screen: &'a RawSnapshot) -> Option<&'a RawNode> {
         let now = Self::of(screen, self.point);
         let same_place = now.lines.as_ref().map(|lines| lines.place) == self.lines.as_ref().map(|lines| lines.place);
-        let same = now.app == self.app && ((now.holder == self.holder && same_place) || now.is_relabelled(self));
+        let exact = now.holder == self.holder && (same_place || !self.has_relabelled_sibling(screen));
+        let same = now.app == self.app && (exact || now.is_relabelled(self));
         if same { active_field(screen, self.point) } else { None }
     }
 }

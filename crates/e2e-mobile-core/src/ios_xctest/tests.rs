@@ -521,12 +521,14 @@ fn a_field_that_adds_its_placeholder_to_its_label_while_it_is_empty_is_still_the
     }
 
     // The app loses the end of what is typed first, which only a look at the field tells.
-    let mut first = true;
+    let dropped = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&dropped);
     let (runner, form) = notes(&[("Story", "Story")], &[""], 0, move |form, keys| {
-        form.values[0].push_str(if std::mem::take(&mut first) { &keys[..1] } else { keys });
+        form.values[0].push_str(if keys.len() > 1 && !seen.swap(true, Ordering::Relaxed) { &keys[..1] } else { keys });
     });
     runner.session().fill(&at(0, "1234"), &call(20_000)).unwrap();
     assert_eq!(form.lock().unwrap().values, ["1234"]);
+    assert!(dropped.load(Ordering::Relaxed), "the fixture must drop part of the first multi-character write");
 
     // The label of the next field is the label of this one with more words behind it.
     let (runner, form) = notes(&[("Address", "Street"), ("Address line 2", "Flat")], &["Once upon a time", ""], 0, |form, _| {
