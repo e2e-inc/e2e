@@ -1,6 +1,6 @@
 //! One open instance. It opens with no app in it, and each engine runs one app, so an app that starts replaces the last one.
 
-use super::cli::Engine;
+use super::cli::{App, Engine};
 use super::instance::{Instance, Report};
 use super::secrets::{Ime, Secrets};
 use super::server::Server;
@@ -44,6 +44,8 @@ pub struct ApksimSession {
     pub(super) server: Option<Server>,
     /// The app the server is installed for, and the activity that app starts with, if it has one.
     pub(super) hosted: Option<(String, Option<String>)>,
+    /// Apps read by the last `install`, reused once by `host` so install + open runs `list` once.
+    pub(super) listed: Option<Vec<App>>,
     /// The crash report there was before it started.
     pub(super) last_report: Report,
     coordinates: AndroidCoordinates,
@@ -70,6 +72,7 @@ impl ApksimSession {
             engine: None,
             server: None,
             hosted: None,
+            listed: None,
             coordinates,
             geometry: Geometry::new(DISPLAY, coordinates),
             changed_at: Instant::now(),

@@ -60,7 +60,7 @@ impl ApksimSession {
             return Err(DriverFailure::unsupported(format!("{}: Android starts an app with no environment of its own; pass launch arguments", call.label())));
         }
         check_extras(&params.arguments, call)?;
-        let front = self.front(call)?.map(|front| front.bundle_id);
+        let front = if params.relaunch && params.bundle_id.is_some() { None } else { self.front(call)?.map(|front| front.bundle_id) };
         let package = params
             .bundle_id
             .clone()
@@ -109,6 +109,7 @@ impl ApksimSession {
             let failure = if failure.code == DriverErrorCode::AppNotOpen && self.has_crashed(call) { self.crashed(package, call) } else { failure };
             self.server = None;
             self.engine = None;
+            self.hosted = None;
             failure.delivered()
         })
     }
@@ -119,7 +120,11 @@ impl ApksimSession {
         if let Some((_, entry)) = self.hosted.as_ref().filter(|(hosted, _)| hosted == package) {
             return Ok(entry.clone());
         }
-        let apps = cli.list(&self.instance, call)?;
+        let apps = match self.listed.take().filter(|apps| apps.iter().any(|app| app.info.bundle_id == package)) {
+            Some(apps) => apps,
+            None => cli.list(&self.instance, call)?,
+        };
+        self.remember_names(&apps);
         let entry = apps.iter().find(|app| app.info.bundle_id == package).and_then(|app| app.entry.clone());
         let server = apps.iter().find(|app| app.info.bundle_id == artifacts::PACKAGE);
         let is_current = |server: &&cli::App| server.version_code == u64::from(artifacts::version_code());
@@ -134,6 +139,11 @@ impl ApksimSession {
         }
         self.hosted = Some((package.to_owned(), entry.clone()));
         Ok(entry)
+    }
+
+    fn remember_names(&mut self, apps: &[cli::App]) {
+        self.app_names =
+            apps.iter().filter(|app| app.info.bundle_id != artifacts::PACKAGE).map(|app| (app.info.bundle_id.clone(), app.info.name.clone())).collect();
     }
 
     fn install_server(&self, cli: &Cli, package: &str, call: &Call) -> Outcome<()> {
@@ -163,8 +173,7 @@ impl ApksimSession {
                     Err(failure) => return Err(failure),
                 }
             }
-            let answers = self.server.is_some() && self.control.answers(call)?;
-            if answers && !has_settings {
+            if !has_settings && self.server.is_some() && self.control.answers(call)? {
                 // Before the first screen, so that a turn does not start it anew.
                 self.restore_settings(call)?;
                 has_settings = true;
@@ -215,10 +224,19 @@ impl ApksimSession {
         // With no package named, a link the app does not take opens in the browser of this machine.
         let mut words = vec!["start", "-W", "-a", "android.intent.action.VIEW", "-c", "android.intent.category.BROWSABLE", "-d", url, "-p", package];
         words.extend(extras.iter().map(String::as_str));
-        let command = format!("am {}", serde_json::Value::from(words));
+        let command = format!("am {}", serde_json::Value::from(words.clone()));
         let refused =
             || DriverFailure::engine(format!("{}: {package} has no screen that takes the link", call.label())).with_hint("check the app's intent filters");
-        self.control.deliver(&command, refused, call).map(drop)
+        let answer = self.control.deliver(&command, refused, call)?;
+        if answer.contains("its current task has been brought to the front") {
+            // A warm link matching the launch intent only brings the task forward unless CLEAR_TOP | SINGLE_TOP delivers it.
+            words.splice(2..2, ["-f", "0x24000000"]);
+            let retry = self.control.deliver(&format!("am {}", serde_json::Value::from(words)), refused, call).map_err(DriverFailure::delivered)?;
+            if retry.contains("its current task has been brought to the front") {
+                return Err(refused().delivered());
+            }
+        }
+        Ok(())
     }
 
     /// Ends the app that runs, whoever started it. True when one did. A call that is over by now leaves it running.
@@ -236,7 +254,18 @@ impl ApksimSession {
     }
 
     pub(super) fn stop_app(&mut self, package: &str, call: &Call) -> Outcome<()> {
-        let front = self.front(call)?;
+        let own = self.engine.as_ref().filter(|engine| !engine.has_ended()).and(self.hosted.as_ref()).map(|(hosted, _)| hosted.clone());
+        let front = if let Some(hosted) = own {
+            match self.front(&call.capped(cli::QUITS)) {
+                Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
+                    call.check()?;
+                    Some(self.about(&hosted))
+                }
+                front => front?,
+            }
+        } else {
+            self.front(call)?
+        };
         // One with no activity in front is about to end, or hangs.
         if front.is_none_or(|front| front.bundle_id == package) {
             self.stop(call)?;
@@ -255,6 +284,7 @@ impl ApksimSession {
         let stopped = self.stop(call)?;
         // An app that is installed anew can start with another activity.
         self.hosted = None;
+        self.listed = None;
         let old = params.bundle_id.as_deref().filter(|package| params.reinstall && self.instance.app(package).is_some());
         let changed = stopped || old.is_some();
         old.map_or(Ok(()), |package| cli.uninstall(package, &self.instance, call)).map_err(|failure| if stopped { failure.delivered() } else { failure })?;
@@ -262,8 +292,11 @@ impl ApksimSession {
         if params.reinstall && old.is_none() {
             self.wipe(&package, call).map_err(DriverFailure::delivered)?;
         }
-        let apps = self.installed_apps(call).map_err(DriverFailure::delivered)?;
-        Ok(apps.into_iter().find(|app| app.bundle_id == package).unwrap_or(InstalledAppInfo { bundle_id: package, name: None, version: None, system: false }))
+        let apps = cli.list(&self.instance, call).map_err(DriverFailure::delivered)?;
+        self.remember_names(&apps);
+        let found = apps.iter().find(|app| app.info.bundle_id == package).map(|app| app.info.clone());
+        self.listed = Some(apps);
+        Ok(found.unwrap_or(InstalledAppInfo { bundle_id: package, name: None, version: None, system: false }))
     }
 
     pub(super) fn remove_app(&mut self, package: &str, call: &Call) -> Outcome<bool> {
@@ -273,6 +306,7 @@ impl ApksimSession {
         let cli = Cli::find(call)?;
         let stopped = self.stop(call)?;
         self.hosted = None;
+        self.listed = None;
         cli.uninstall(package, &self.instance, call).map(|()| true).map_err(|failure| if stopped { failure.delivered() } else { failure })
     }
 
@@ -282,10 +316,9 @@ impl ApksimSession {
             return Ok(Vec::new());
         }
         let apps = Cli::find(call)?.list(&self.instance, call)?;
+        self.remember_names(&apps);
         // This driver's server is no app of the user's.
-        let apps: Vec<InstalledAppInfo> = apps.into_iter().map(|app| app.info).filter(|app| app.bundle_id != artifacts::PACKAGE).collect();
-        self.app_names = apps.iter().map(|app| (app.bundle_id.clone(), app.name.clone())).collect();
-        Ok(apps)
+        Ok(apps.into_iter().map(|app| app.info).filter(|app| app.bundle_id != artifacts::PACKAGE).collect())
     }
 
     /// A call that ended while its app was stopped or installed deletes nothing.
@@ -320,9 +353,12 @@ mod tests {
         // `forgets` has installed or removed an app since.
         let mut asked = |package: &str, server: Option<(u64, &str)>, forgets: bool| {
             let activities = serde_json::json!([{ "name": "dev.app.Main", "main": true, "launcher": true }]);
-            let mut apps = vec![serde_json::json!({ "packageName": "dev.app", "activities": activities }), serde_json::json!({ "packageName": "dev.bare" })];
+            let mut apps = vec![
+                serde_json::json!({ "packageName": "dev.app", "label": "Demo App", "activities": activities }),
+                serde_json::json!({ "packageName": "dev.bare" }),
+            ];
             apps.extend(server.map(|(version, target)| {
-                serde_json::json!({ "packageName": artifacts::PACKAGE, "versionCode": version, "instrumentations": [{ "targetPackage": target }] })
+                serde_json::json!({ "packageName": artifacts::PACKAGE, "label": "Helper", "versionCode": version, "instrumentations": [{ "targetPackage": target }] })
             }));
             std::fs::write(&list, serde_json::Value::from(apps).to_string()).unwrap();
             let _ = std::fs::remove_file(&log);
@@ -345,6 +381,42 @@ mod tests {
         assert_eq!(asked("dev.bare", Some((current, "dev.app")), false), (Err(DriverErrorCode::EngineFailure), "list install".into()));
         std::fs::remove_file(&cut).unwrap();
         assert_eq!(asked("dev.app", Some((current, "dev.bare")), false), (main(), "list install".into()), "the app it was for is looked at anew");
+        assert_eq!(session.app_names.get("dev.app").and_then(|name| name.as_deref()), Some("Demo App"));
+        assert!(!session.app_names.contains_key(artifacts::PACKAGE), "the automation server is not a user app");
+
+        // A cached list from `install` is reused once by `host` when it contains the package, and ignored when it does not.
+        session.hosted = None;
+        session.listed = Some(vec![cli::App {
+            info: InstalledAppInfo { bundle_id: "dev.other".into(), name: Some("Other".into()), version: None, system: false },
+            version_code: 1,
+            entry: Some("dev.other.Main".into()),
+            target: None,
+        }]);
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(session.host(&cli, "dev.app", &call(30_000)).unwrap(), Some("dev.app.Main".into()));
+        assert_eq!(std::fs::read_to_string(&log).unwrap_or_default().split_whitespace().collect::<Vec<_>>(), ["list", "install"]);
+
+        session.hosted = None;
+        session.listed = Some(vec![
+            cli::App {
+                info: InstalledAppInfo { bundle_id: "dev.app".into(), name: Some("Cached App".into()), version: None, system: false },
+                version_code: 1,
+                entry: Some("dev.app.Main".into()),
+                target: None,
+            },
+            cli::App {
+                info: InstalledAppInfo { bundle_id: artifacts::PACKAGE.into(), name: Some("Helper".into()), version: None, system: false },
+                version_code: current,
+                entry: None,
+                target: Some("dev.app".into()),
+            },
+        ]);
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(session.host(&cli, "dev.app", &call(30_000)).unwrap(), Some("dev.app.Main".into()));
+        assert_eq!(std::fs::read_to_string(&log).unwrap_or_default().trim(), "");
+        assert_eq!(session.app_names.get("dev.app").and_then(|name| name.as_deref()), Some("Cached App"));
+        assert!(!session.app_names.contains_key(artifacts::PACKAGE));
+        assert!(session.listed.is_none());
         std::fs::remove_dir_all(directory).unwrap();
     }
 

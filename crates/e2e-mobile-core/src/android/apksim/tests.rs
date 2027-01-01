@@ -331,6 +331,76 @@ fn a_call_that_is_over_ends_no_app() {
 }
 
 #[test]
+fn a_warm_link_brought_to_front_retries_with_clear_and_single_top() {
+    let deliver_retry = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let retry_ok = deliver_retry.clone();
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => SECURE_IME.to_vec(),
+        "dumpsys activity activities" => ok("mResumedActivity: ActivityRecord{1 u0 dev.app/.Main t1}\n"),
+        command if command.starts_with("am ") && command.contains("0x24000000") && retry_ok.load(Ordering::SeqCst) => {
+            ok("Warning: Activity not started, intent has been delivered to currently running top-most instance.\nStatus: ok\n")
+        }
+        command if command.starts_with("am ") => ok("Warning: Activity not started, its current task has been brought to the front\nStatus: ok\n"),
+        _ => ok("ok\n"),
+    });
+    let app_dir = engine.home.create("demo").directory.join("data/app/dev.app-abc");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(app_dir.join("base.apk"), b"").unwrap();
+    let mut session = engine.session();
+    let params = AppOpenParams {
+        bundle_id: Some("dev.app".into()),
+        url: Some("demo://login".into()),
+        relaunch: false,
+        arguments: Vec::new(),
+        environment: Default::default(),
+    };
+    session.open_app(&params, &call(5000)).unwrap();
+    let am: Vec<_> = engine.changes().into_iter().filter(|command| command.starts_with("am ")).collect();
+    assert_eq!(am.len(), 2, "a warm link brought to front retries with CLEAR_TOP | SINGLE_TOP: {am:?}");
+    assert!(!am[0].contains("0x24000000") && am[1].contains("\"-f\",\"0x24000000\""));
+
+    // If the retry still only brings the task forward without delivering the link, fail as delivered.
+    deliver_retry.store(false, Ordering::SeqCst);
+    let refused = session.open_app(&params, &call(5000)).unwrap_err();
+    assert_eq!((refused.code, refused.delivered), (DriverErrorCode::EngineFailure, true));
+}
+
+#[test]
+fn close_app_kills_a_hung_own_engine_only_for_its_own_package() {
+    let home = Home::new();
+    let instance = home.create("demo");
+    let socket = instance.directory.join("control.sock");
+    let mut session = ApksimSession::open(instance, AndroidCoordinates::Px, &call(5000)).unwrap();
+    let (own, pid) = started(&home.0.join("cli"));
+    session.engine = Some(own);
+    session.hosted = Some(("dev.hung".into(), None));
+    // Hold connections open without replying for as long as the fake engine process stays alive.
+    let listener = UnixListener::bind(&socket).unwrap();
+    let holder = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        listener.set_nonblocking(true).unwrap();
+        while unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+            if let Ok((stream, _)) = listener.accept() {
+                held.push(stream);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    // Closing a different package must not kill our hung engine.
+    session.close_app("dev.other", &call(5000)).unwrap();
+    assert!(session.engine.as_ref().is_some_and(|engine| !engine.has_ended()), "hung engine for dev.hung stayed alive");
+
+    // Closing the hung app itself terminates it after QUITS instead of waiting the full call timeout.
+    session.close_app("dev.hung", &call(10_000)).unwrap();
+    assert!(session.engine.is_none());
+    let _ = holder.join();
+}
+
+#[test]
 fn instances_are_found_by_their_sockets_and_only_where_no_other_user_writes() {
     let engine = FakeEngine::replying(|_| ok("pong\n"));
     let home = &engine.home;

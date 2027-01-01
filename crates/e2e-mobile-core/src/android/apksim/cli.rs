@@ -23,7 +23,7 @@ const ARGUMENTS: [&str; 3] = ["--no-metrics", "apksim", "--"];
 const POLL: Duration = Duration::from_millis(10);
 
 /// How long an app gets to end by itself.
-const QUITS: Duration = Duration::from_secs(2);
+pub(super) const QUITS: Duration = Duration::from_secs(2);
 
 /// What a killed process still takes to be gone.
 const DIES: Duration = Duration::from_secs(2);
