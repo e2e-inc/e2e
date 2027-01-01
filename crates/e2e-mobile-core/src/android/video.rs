@@ -7,7 +7,7 @@ use crate::types::{DriverErrorCode, DriverFailure, Outcome, VideoStartParams, Vi
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PID: &str = "e2e-pid=";
 /// Followed by the recorder's process id: two machines may record one device, and neither may touch the other's file.
@@ -26,8 +26,8 @@ const MOST_INDEX: u64 = 64 << 20;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Interrupt {
     Unsent,
-    /// It went out, and its answer was lost.
-    Unsure,
+    /// It went out, and its answer was lost; wait until this deadline before sending another.
+    Unsure(Instant),
     Sent,
 }
 
@@ -176,16 +176,28 @@ impl Recording {
     /// Interrupts the recorder and waits until it ends, or its stream is lost.
     fn end(&mut self, call: &Call) -> Outcome<()> {
         loop {
+            if let Interrupt::Unsure(until) = self.interrupt
+                && Instant::now() >= until
+            {
+                self.interrupt = Interrupt::Unsent;
+            }
             if self.interrupt == Interrupt::Unsent {
                 self.send_interrupt(call)?;
             }
-            let limited = if self.interrupt == Interrupt::Unsure { call.capped(FINISHES) } else { call.clone() };
+            let limited = match self.interrupt {
+                Interrupt::Unsure(until) => call.capped(until.saturating_duration_since(Instant::now())),
+                _ => call.clone(),
+            };
             match self.recorder.wait_end(&limited) {
                 Ok(_) => return Ok(()),
                 // One that goes on for that long never got its interrupt.
                 Err(failure) if matches!(failure.code, DriverErrorCode::Timeout | DriverErrorCode::Cancelled) => {
+                    if let Interrupt::Unsure(until) = self.interrupt
+                        && Instant::now() >= until
+                    {
+                        self.interrupt = Interrupt::Unsent;
+                    }
                     call.check()?;
-                    self.interrupt = Interrupt::Unsent;
                 }
                 Err(_) => {
                     self.lost = true;
@@ -217,7 +229,7 @@ impl Recording {
                     ended.ok_or_else(|| DriverFailure::engine(format!("{}: the recorder took no interrupt and still records", call.label())).retryable())?;
                 }
                 Err(failure) if failure.delivered => {
-                    self.interrupt = Interrupt::Unsure;
+                    self.interrupt = Interrupt::Unsure(Instant::now() + FINISHES);
                     return call.check();
                 }
                 Err(failure) => return Err(failure),
