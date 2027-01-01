@@ -205,15 +205,14 @@ export class ActReplay {
         ran = count;
         if (block.pending.size === 0 && machine.send(['nextStatement'])) settled = { statements: count, actions: block.performed.length, moves: block.moves };
       };
-      try {
-        await code(scope, passed);
-      } catch (cause) {
-        await watch.look(block.signal).catch(() => undefined);
-        throw cause;
-      }
+      await code(scope, passed);
       passed(statements.length);
       await watch.look(block.signal);
     }, 'act', timeouts, this.replayMs, watch);
+    const { signal } = this.options.runtime.engine;
+    if (run.thrown !== undefined && !signal.aborted) {
+      await watch.lookWithin(signal, Math.min(FAILED_LOOK_MS, this.remainingMs / 2)).catch(() => undefined);
+    }
     return { ...run, statements, ran, settled };
   }
 
@@ -281,6 +280,7 @@ export class ActReplay {
   }
 }
 
+const FAILED_LOOK_MS = 5_000;
 const END_WAIT_RESERVE_MS = 250;
 const NOTHING_CHECKED = 'no expect ran after its last action, so nothing shows that the step worked';
 const NO_SUMMARY = 'step passed';

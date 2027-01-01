@@ -67,6 +67,10 @@ export class AlertWatch {
     if (this.found !== undefined) throw new TestError('ACTION_FAILED', unexpectedAlert(this.found));
   }
 
+  async lookWithin(signal: AbortSignal, timeoutMs: number): Promise<void> {
+    await limited(signal, timeoutMs, (limit) => this.look(limit));
+  }
+
   async look(signal: AbortSignal): Promise<void> {
     if (this.found !== undefined) return;
     const unreadable = new Deadline(UNREADABLE_MS);
@@ -81,16 +85,13 @@ export class AlertWatch {
     if (this.found !== undefined || this.polling || Date.now() < this.nextPollAt) return;
     if (budgetMs <= 0 || this.costMs > budgetMs) return;
     this.polling = true;
-    const stop = new AbortController();
-    const timer = setTimeout(() => stop.abort(new Error('the look for alerts took too long')), budgetMs);
     try {
-      const shown = await this.unknown(AbortSignal.any([signal, stop.signal]), false);
+      const shown = await limited(signal, budgetMs, (limit) => this.unknown(limit, false));
       this.confirm([...shown].find(([digest]) => this.suspected.has(digest))?.[1]);
       this.suspected = new Set(shown.keys());
     } catch {
       this.nextPollAt = Date.now() + WAIT_SHARE * budgetMs;
     } finally {
-      clearTimeout(timer);
       this.polling = false;
     }
   }
@@ -116,6 +117,16 @@ export class AlertWatch {
     if (!settled) this.costMs = Date.now() - startedAt;
     this.nextPollAt = Date.now() + Math.max(POLL_EVERY_MS, WAIT_SHARE * this.costMs);
     return new Map(shown.map(({ text }) => [this.options.digest(text), text] as const).filter(([digest]) => !this.options.expected.has(digest)));
+  }
+}
+
+async function limited<T>(signal: AbortSignal, timeoutMs: number, body: (limit: AbortSignal) => Promise<T>): Promise<T> {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(new Error('the look for alerts took too long')), timeoutMs);
+  try {
+    return await body(AbortSignal.any([signal, stop.signal]));
+  } finally {
+    clearTimeout(timer);
   }
 }
 

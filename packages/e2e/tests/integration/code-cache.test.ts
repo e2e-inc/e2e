@@ -632,12 +632,12 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
   });
 
   const slowShop = () => {
-    const state: { onReview: 'alert' | 'unreadable' | 'slow' | 'covered' | 'stale' | 'gone' | '' } = { onReview: '' };
+    const state: { onReview: 'alert' | 'unreadable' | 'slow' | 'covered' | 'stale' | 'gone' | 'unreachable' | '' } = { onReview: '' };
     const taps: string[] = [];
     let after: typeof state.onReview = '';
     let readSince = false;
     const stale = () => new EngineError('NODE_STALE', 'the control changed since it was located', { retryable: true });
-    const { engine } = createFakeEngine({ platform: 'ios', actions: ['tap'],
+    const { engine, callsOf } = createFakeEngine({ platform: 'ios', actions: ['tap', 'swipe', 'scrollIntoView'],
       onLocate: () => { readSince = false; },
       observe: async () => {
         readSince = true;
@@ -650,7 +650,13 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
       scene: (stage) => {
         const alert: ScriptedNode = { id: 'alert', role: 'alert', text: 'Payment failed', states: { hidden: true } };
         const said: ScriptedNode = { id: 'said', role: 'status', text: 'Draft' };
-        const order: ScriptedNode = { id: 'order', role: 'button', name: 'Order', testId: 'order', on: () => {
+        const order: ScriptedNode = { id: 'order', role: 'button', name: 'Order', testId: 'order', on: ({ kind }) => {
+          if (kind === 'scrollIntoView' && after === 'unreachable') {
+            alert.states = { hidden: false };
+            order.states = { hidden: true };
+            throw new EngineError('NOT_ACTIONABLE', 'the control cannot be scrolled into view', { retryable: false });
+          }
+          if (kind !== 'tap') return;
           if (after === 'stale' && readSince) throw stale();
           if (after === 'gone') {
             after = '';
@@ -672,7 +678,8 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
           order.name = 'Order, covered';
         } }, order, alert, said];
       } });
-    return { state, taps, target: { name: 'phone', engine } };
+    const sentInReplay = () => callsOf(1, 'perform').map(({ action }) => action.kind);
+    return { state, taps, sentInReplay, target: { name: 'phone', engine } };
   };
 
   it('does not send an action when the alert came while onBeforeAction ran', async () => {
@@ -767,6 +774,22 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
 
     expect(failureOf(outcome)).toContain('"Payment failed"');
     expect(taps).toEqual(['Review']);
+  });
+
+  it('looks again before the swipe that follows a failed scroll to the control', async () => {
+    const { state, taps, sentInReplay, target } = slowShop();
+    await record({ [ORDER]: script }, { target });
+    withBody(`await screen.getByRole('button', 'Review').tap();
+await screen.scrollUntilVisible(screen.getByTestId('order'), { timeout: 2000 });
+await screen.getByTestId('order').tap();
+await expect(screen.getByRole('status')).toHaveText('Ordered');`);
+    taps.length = 0;
+    state.onReview = 'unreachable';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toContain('"Payment failed"');
+    expect(sentInReplay()).toEqual(['tap', 'scrollIntoView']);
   });
 
   it('sends an action while a check keeps reading the same control', async () => {
