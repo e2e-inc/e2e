@@ -7,7 +7,7 @@ import { type ResolvedConfig } from '../config/project.ts';
 import { resolveConfig } from '../config/resolve-run.ts';
 import { preloadBuiltinReportersIfNeeded } from '../report/builtin.ts';
 import type { ResolvedTarget } from '../config/targets.ts';
-import { selectTargets } from '../collect/select.ts';
+import { selectTargets } from '../collect/select-targets.ts';
 import type { EngineDoctorCheck } from '@e2e-dev/core/lib/engine/index';
 import { classifyError, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { onBun, SUPPORTED_BUN_RANGE, SUPPORTED_NODE_RANGE } from '../internal/runtime.ts';
