@@ -139,6 +139,7 @@ describe('Android state capture and restore', () => {
     mkdirSync(path.dirname(adbPath), { recursive: true });
     writeFileSync(adbPath, '');
 
+    vi.stubEnv('ANDROID_HOME', '');
     vi.stubEnv('ANDROID_SDK_ROOT', fakeSdk);
     const emptyMock = createAndroidRunner({ captureStdout: Buffer.alloc(0) });
     const hEmpty = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner: emptyMock.runner });
@@ -147,6 +148,18 @@ describe('Android state capture and restore', () => {
     vi.unstubAllEnvs();
     expect(emptyMock.executables.every((file) => file === adbPath)).toBe(true);
     expect(emptyMock.getRestoredTar()).toBeUndefined();
+
+    const preferredSdk = makeTempDir('e2e-android-home-');
+    const preferredAdb = path.join(preferredSdk, 'platform-tools', 'adb');
+    mkdirSync(path.dirname(preferredAdb), { recursive: true });
+    writeFileSync(preferredAdb, '');
+    vi.stubEnv('ANDROID_HOME', preferredSdk);
+    vi.stubEnv('ANDROID_SDK_ROOT', fakeSdk);
+    const prefMock = createAndroidRunner({ captureStdout: Buffer.alloc(0) });
+    const hPref = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner: prefMock.runner });
+    await hPref.handle.storage!.get(stateCall());
+    vi.unstubAllEnvs();
+    expect(prefMock.executables.every((file) => file === preferredAdb)).toBe(true);
 
     const hOffline = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner: createAndroidRunner({ offline: true }).runner });
     await expect(hOffline.handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });

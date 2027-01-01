@@ -33,7 +33,7 @@ const ANDROID_CLEAR_BODY =
 function resolveAdbBinary(env: Readonly<Record<string, string | undefined>>, hostPlatform: NodeJS.Platform): string {
   const name = hostPlatform === 'win32' ? 'adb.exe' : 'adb';
   const candidates: string[] = [];
-  for (const key of ['ANDROID_SDK_ROOT', 'ANDROID_HOME'] as const) {
+  for (const key of ['ANDROID_HOME', 'ANDROID_SDK_ROOT'] as const) {
     const sdk = env[key];
     if (sdk !== undefined && sdk.trim() !== '') {
       candidates.push(path.join(sdk, 'platform-tools', name));
