@@ -1,4 +1,4 @@
-import { ancestors, isAgent, isCallback, key, rule, unwrap, type Bindings, type Call, type Node } from './ast.ts';
+import { ancestors, isAgent, isCallback, key, paramTypeName, rule, unwrap, type Bindings, type Call, type Node } from './ast.ts';
 import { isExpect } from './assertions.ts';
 
 const matchers = new Set([
@@ -18,6 +18,7 @@ const actions = new Set([
 ]);
 const asyncCalls = new Set([
   'test.step', 'app.open', 'app.close', 'session.save', 'app.logs.snapshot', 'app.errors.snapshot',
+  'request.fetch', 'request.get', 'request.post', 'request.put', 'request.patch', 'request.delete', 'request.head',
   'screen.pause', 'screen.logs.snapshot', 'screen.errors.snapshot', 'screen.keyboard.type', 'screen.keyboard.press',
   'screen.keyboard.dismiss', 'screen.keyboard.down', 'screen.keyboard.up', 'screen.keyboard.insertText',
   'screen.mouse.move', 'screen.mouse.wheel', 'screen.mouse.down', 'screen.mouse.up',
@@ -42,6 +43,7 @@ function locator(value: Node, bindings: Bindings, depth = 0): boolean {
   }
   if (bindings.path(node) === 'screen') return true;
   if (node.type !== 'Identifier') return false;
+  if (paramTypeName(node, bindings) === 'Locator') return true;
   const init = bindings.init(node);
   return !!init && locator(init, bindings, depth + 1);
 }

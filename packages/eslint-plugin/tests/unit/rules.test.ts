@@ -71,6 +71,7 @@ it('checks dependencies and use across tuple fixtures, hooks and row-based tests
       good: async ({ app }, provide) => provide(app),
       chained: async ({}, use) => { await use(1).finally(cleanup); },
       combined: async ({}, use) => { await Promise.all([use(1)]); },
+      delegated: async ({}, use) => { await withDatabase(use); },
       raced: async ({}, use) => { await Promise.race([use(1), timeout]); },
       missing: async ({}, use) => { await setup(); },
       early: [async ({}, use) => { use(1); }, { auto: true }],
@@ -90,7 +91,7 @@ it('checks dependencies and use across tuple fixtures, hooks and row-based tests
     test.each(rows)('imported %s', (x, y) => expect(x + y));
     test.each([[1], [2, 3]])('ragged %s', (x, y) => expect(x));
     test.each(loadRows())('rest %s', (...args) => expect(args));
-  `)).toEqual([6, 7, 8, 9, 11, 17, 19, 20, 24].map((line) => [line, 'e2e/valid-fixtures']));
+  `)).toEqual([7, 8, 9, 10, 12, 18, 20, 21, 25].map((line) => [line, 'e2e/valid-fixtures']));
 });
 
 it('keeps collection, nested helpers and conditional assertions separate', () => {
@@ -128,9 +129,10 @@ it('applies configured assertions and the conditional skip policy', () => {
 
 it('reports floating e2e promises while allowing synchronous checks and consumed promises', () => {
   expect(lint(`import { test, expect } from 'e2e';
-    test('cart', async ({ screen, app }) => {
+    test('cart', async ({ screen, app, request }) => {
       const cart = screen.getByTestId('cart');
       app.open();
+      request.post('/api/seed');
       cart.click();
       expect.soft(cart).not.toBeVisible();
       expect.poll(read).toEqual(1);
@@ -140,7 +142,7 @@ it('reports floating e2e promises while allowing synchronous checks and consumed
       await Promise.all([cart.tap(), screen.reload()]);
       return expect(cart).toHaveText('done');
     });
-  `)).toEqual([4, 5, 6, 7, 8, 9].map((line) => [line, 'e2e/missing-await']));
+  `)).toEqual([4, 5, 6, 7, 8, 9, 10].map((line) => [line, 'e2e/missing-await']));
 });
 
 it('removes lazy awaits without removing action awaits and recommends a retrying matcher', () => {

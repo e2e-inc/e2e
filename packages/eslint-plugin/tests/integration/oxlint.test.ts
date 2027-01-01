@@ -51,12 +51,13 @@ it('loads the published Oxlint presets and scopes diagnostics to e2e files', () 
         expect(errors).toHaveLength(5);
       }
     }
-    const fixes = `import { test, unique } from 'e2e';
+    const fixes = `import { test, unique, type Locator } from 'e2e';
+      async function submit(button: Locator) { button.click(); }
       test('save', async ({ screen, users, agent }) => {
         await users.getByRole('admin');
         const frame = await screen.frameLocator('#cart');
         const save = await frame.getByText('Save');
-        await save.tap();
+        await submit(save);
         await agent.act('enter {id}', { params: { id: unique('abc').value } });
         await agent.assert('saved');
       });
@@ -65,7 +66,10 @@ it('loads the published Oxlint presets and scopes diagnostics to e2e files', () 
     writeFileSync(file, fixes);
     const result = spawnSync(process.execPath, [cli, '-c', '.oxlintrc.json', '--fix', '-f', 'json', 'save.e2e.ts'], { cwd, encoding: 'utf8' });
     expect(result.status, result.stderr || result.stdout).toBe(1);
-    expect(JSON.parse(result.stdout).diagnostics).toMatchObject([{ code: 'e2e(valid-agent-params)' }]);
+    expect(JSON.parse(result.stdout).diagnostics).toMatchObject([
+      { code: 'e2e(missing-await)' },
+      { code: 'e2e(valid-agent-params)' },
+    ]);
     expect(readFileSync(file, 'utf8')).toBe(fixes.replace('await screen.', 'screen.').replace('await frame.', 'frame.'));
   } finally {
     rmSync(cwd, { recursive: true, force: true });

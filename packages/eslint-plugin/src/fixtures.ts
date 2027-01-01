@@ -101,7 +101,10 @@ function checkUse(context: Context, fn: Callback): void {
   let called = false;
   for (const { identifier } of binding?.references ?? []) {
     const call = identifier.parent;
-    if (call.type !== 'CallExpression' || call.callee !== identifier) continue;
+    if (call.type !== 'CallExpression' || call.callee !== identifier) {
+      called = true;
+      continue;
+    }
     called = true;
     if (settled(call)) continue;
     context.report({ node: call, message: 'Await or return use(value) so teardown waits for the test.' });
