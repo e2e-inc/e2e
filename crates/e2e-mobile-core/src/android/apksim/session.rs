@@ -172,8 +172,9 @@ impl ApksimSession {
         if let Some(location) = self.location {
             self.send_location(location, call)?;
         }
+        let default = Geometry::new(DISPLAY, self.coordinates);
         match self.orientation {
-            Some(orientation) if orientation != Geometry::new(DISPLAY, self.coordinates).orientation() => self.send_orientation(orientation, call),
+            Some(orientation) if orientation != default.orientation() => self.send_orientation(orientation, default, call),
             _ => Ok(()),
         }
     }
@@ -187,8 +188,8 @@ impl ApksimSession {
         self.control.act(&format!("location set {latitude} {longitude}"), call).map(drop).map_err(DriverFailure::delivered)
     }
 
-    fn send_orientation(&mut self, orientation: Orientation, call: &Call) -> Outcome<()> {
-        let rotation = Geometry::new(DISPLAY, self.coordinates).rotation_for(orientation);
+    fn send_orientation(&mut self, orientation: Orientation, geometry: Geometry, call: &Call) -> Outcome<()> {
+        let rotation = geometry.rotation_for(orientation);
         self.control.act(&format!("rotate {}", rotation * 90), call).map(drop)
     }
 
@@ -197,9 +198,31 @@ impl ApksimSession {
         if !self.control.listens() {
             return Ok(());
         }
-        self.send_orientation(orientation, call)?;
+        let (turns, had_window) = match self.look(call) {
+            Ok(views) => (self.geometry.orientation() != orientation, !views.tree.windows.is_empty()),
+            Err(failure) if failure.code == DriverErrorCode::AppNotOpen && !self.control.listens() => return Ok(()),
+            Err(failure) => return Err(failure),
+        };
+        let geometry = self.geometry;
+        self.send_orientation(orientation, geometry, call)?;
         let missing = DriverFailure::engine(format!("{}: the app did not follow the display", call.label()));
-        confirm(call, TURNED, POLL, missing, || Ok(!self.look(call)?.turning && self.geometry.orientation() == orientation))
+        confirm(call, TURNED, POLL, missing, || {
+            let views = self.look(call)?;
+            Ok(!views.turning && (!had_window || !views.tree.windows.is_empty()) && self.geometry.orientation() == orientation)
+        })?;
+        if turns {
+            // The display reports its new rotation before the app finishes laying out its views for the new size.
+            self.changed_at = Instant::now();
+            let capped = call.capped(Duration::from_secs(1));
+            match self.settled(&SettleParams { quiet_ms: 100, timeout_ms: 1000 }, &capped) {
+                Ok(_) => call.check().map_err(DriverFailure::delivered)?,
+                Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
+                    call.check().map_err(DriverFailure::delivered)?;
+                }
+                Err(failure) => return Err(failure.delivered()),
+            }
+        }
+        Ok(())
     }
 
     fn settled(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {

@@ -537,6 +537,126 @@ fn a_screen_is_read_again_until_the_app_followed_a_turn() {
     assert_eq!((screen.app_bundle_id.as_deref(), screen.orientation), (Some("dev.turned"), Orientation::LandscapeLeft));
 }
 
+#[test]
+fn a_turn_waits_for_the_screen_to_settle_and_uses_its_natural_orientation() {
+    let mut rotated = false;
+    let mut post_turn_dumps = 0u32;
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_frames = frames.clone();
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "rotate 270" => {
+            rotated = true;
+            ok("ok\n")
+        }
+        "dump-views" => {
+            let mut dump: Value = serde_json::from_slice(payload(COMPOSE)).unwrap();
+            // A landscape-natural display: rotation 0 is landscape, rotation 270 is portrait.
+            let display = if rotated {
+                post_turn_dumps += 1;
+                json!({ "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 270 })
+            } else {
+                json!({ "width": 2400, "height": 1080, "densityDpi": 420, "rotation": 0 })
+            };
+            dump["display"] = display.clone();
+            if rotated && post_turn_dumps == 1 {
+                // Simulate activity recreate dropping windows for one read.
+                dump["windows"] = json!([]);
+            } else {
+                dump["windows"][0]["appDisplay"] = display;
+            }
+            ok(dump.to_string())
+        }
+        "layers" => {
+            let current = if rotated && post_turn_dumps >= 2 {
+                let n = frames.load(Ordering::SeqCst);
+                if n < 4 {
+                    frames.store(n + 1, Ordering::SeqCst);
+                    n + 1
+                } else {
+                    n
+                }
+            } else {
+                0
+            };
+            ok(json!({ "root": { "id": 0, "buffer": { "frame": current } } }).to_string())
+        }
+        _ => SECURE_IME.to_vec(),
+    });
+    let mut session = engine.session();
+    let started = Instant::now();
+    session.set_orientation(Orientation::Portrait, &call(5000)).unwrap();
+    assert_eq!(seen_frames.load(Ordering::SeqCst), 4, "set_orientation waited for post-turn layout frames");
+    assert!(started.elapsed() >= Duration::from_millis(100), "set_orientation waited for quiet time: {:?}", started.elapsed());
+    assert_eq!(engine.changes(), ["rotate 270"], "a landscape-natural display rotates to 270 degrees for portrait");
+
+    // Turning to the same orientation skips the 100 ms settle wait.
+    let same_start = Instant::now();
+    session.set_orientation(Orientation::Portrait, &call(5000)).unwrap();
+    assert!(same_start.elapsed() < Duration::from_millis(100), "no-op rotation skipped settle: {:?}", same_start.elapsed());
+}
+
+#[test]
+fn a_turn_is_bounded_on_a_drawing_screen_and_works_without_windows() {
+    let mut rotated = false;
+    let mut frame = 0u64;
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "rotate 90" => {
+            rotated = true;
+            ok("ok\n")
+        }
+        "dump-views" => {
+            let mut dump: Value = serde_json::from_slice(payload(COMPOSE)).unwrap();
+            let display = if rotated {
+                json!({ "width": 2400, "height": 1080, "densityDpi": 420, "rotation": 90 })
+            } else {
+                json!({ "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 0 })
+            };
+            dump["display"] = display.clone();
+            dump["windows"][0]["appDisplay"] = display;
+            ok(dump.to_string())
+        }
+        "screenshot" => ok(picture(if frame.is_multiple_of(2) { 0 } else { 255 })),
+        "layers" => {
+            frame += 1;
+            ok(json!({ "root": { "id": 0, "buffer": { "frame": frame } } }).to_string())
+        }
+        _ => SECURE_IME.to_vec(),
+    });
+    let mut session = engine.session();
+    let started = Instant::now();
+    session.set_orientation(Orientation::LandscapeLeft, &call(60_000)).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(900) && started.elapsed() < Duration::from_secs(10), "bounded settle: {:?}", started.elapsed());
+    assert_eq!(engine.changes(), ["rotate 90"]);
+
+    // When the outer call has less than 1 s left, its timeout is returned as delivered.
+    let short = session.set_orientation(Orientation::Portrait, &call(200)).unwrap_err();
+    assert_eq!((short.code, short.delivered), (DriverErrorCode::Timeout, true));
+
+    // A running engine with no windows does not hang waiting for a window that never existed.
+    let mut empty_rotated = false;
+    let empty = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "rotate 90" => {
+            empty_rotated = true;
+            ok("ok\n")
+        }
+        "dump-views" => {
+            let display = if empty_rotated {
+                json!({ "width": 2400, "height": 1080, "densityDpi": 420, "rotation": 90 })
+            } else {
+                json!({ "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 0 })
+            };
+            ok(json!({ "display": display, "windows": [] }).to_string())
+        }
+        "layers" => LAYERS.to_vec(),
+        _ => ok("ok\n"),
+    });
+    empty.session().set_orientation(Orientation::LandscapeLeft, &call(5000)).unwrap();
+    assert_eq!(empty.changes(), ["rotate 90"]);
+}
+
 /// This driver's server in an app: it takes one connection, and answers each operation and its arguments with what `answer`
 /// says of them.
 fn serve(socket: &Path, mut answer: impl FnMut(u8, &[u8]) -> Vec<u8> + Send + 'static) {
