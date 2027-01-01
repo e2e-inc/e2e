@@ -1759,7 +1759,7 @@ pub fn snapshot(request: Request, id: u32) -> Outcome<RawSnapshot> {
                             tree.subtree_truncated = true;
                             break;
                         }
-                        if let Some(node) = walk.node(&menu, 2, false, None, false) {
+                        if let Some(node) = walk.node(&menu, 1, 2, false, None, false) {
                             if let Some(control) = origin {
                                 expanded_origins.push(control);
                             }

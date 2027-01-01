@@ -212,7 +212,7 @@ describe('invokeTool', () => {
       locator: { readAllNow } as never,
       session: {} as never,
       tools: {},
-      redaction: { redact: (text) => text, redactCut: (text) => text },
+      redact: (text) => text,
       projectRoot: '/project',
       recorder: undefined,
       warn: () => undefined,
