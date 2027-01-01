@@ -443,6 +443,7 @@ impl MobileSession for ApksimSession {
     }
 
     fn set_location(&mut self, params: &LocationParams, call: &Call) -> Outcome<()> {
+        params.validate(call.label())?;
         self.location = Some(*params);
         if !self.control.listens() {
             return Ok(());

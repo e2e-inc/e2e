@@ -2343,6 +2343,7 @@ impl MobileSession for Session {
     }
 
     fn set_location(&mut self, params: &LocationParams, call: &Call) -> Outcome<()> {
+        params.validate(call.label())?;
         self.act(json!({ "op": "set_location", "latitude": params.latitude, "longitude": params.longitude }), call).map(drop)
     }
 

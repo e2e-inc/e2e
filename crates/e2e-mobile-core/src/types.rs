@@ -797,6 +797,15 @@ pub struct LocationParams {
     pub longitude: f64,
 }
 
+impl LocationParams {
+    pub fn validate(&self, label: &str) -> Outcome<()> {
+        if !(-90.0..=90.0).contains(&self.latitude) || !(-180.0..=180.0).contains(&self.longitude) {
+            return Err(DriverFailure::invalid_argument(format!("{label}: no place on Earth is at {}, {}", self.latitude, self.longitude)));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "lowercase")]

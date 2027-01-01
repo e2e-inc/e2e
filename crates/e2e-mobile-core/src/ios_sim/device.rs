@@ -451,9 +451,7 @@ impl Device {
     }
 
     pub fn set_location(&self, to: &LocationParams) -> Outcome<()> {
-        if !(to.latitude.abs() <= 90.0 && to.longitude.abs() <= 180.0) {
-            return Err(DriverFailure::invalid_argument(format!("{}, {} is not a place on Earth", to.latitude, to.longitude)));
-        }
+        to.validate("setLocation")?;
         attempt!("setting the location", self.object(), setLocationWithLatitude: to.latitude, andLongitude: to.longitude)
     }
 

@@ -1655,3 +1655,27 @@ fn missing_or_zero_density_dpi_keeps_dp_coordinates_finite() {
         assert_eq!(snap.nodes[0].rect, Rect { x: 40.0, y: 80.0, width: 80.0, height: 160.0 });
     }
 }
+
+#[test]
+fn set_location_rejects_out_of_range_or_non_finite_coordinates() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => COMPOSE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => SECURE_IME.to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    for bad in [
+        LocationParams { latitude: 90.1, longitude: 0.0 },
+        LocationParams { latitude: -90.1, longitude: 0.0 },
+        LocationParams { latitude: 0.0, longitude: 180.1 },
+        LocationParams { latitude: 0.0, longitude: -180.1 },
+        LocationParams { latitude: f64::NAN, longitude: 0.0 },
+        LocationParams { latitude: 0.0, longitude: f64::INFINITY },
+    ] {
+        let err = session.set_location(&bad, &call(1000)).unwrap_err();
+        assert_eq!((err.code, err.delivered), (DriverErrorCode::InvalidArgument, false), "{bad:?}");
+    }
+    assert_eq!(engine.changes(), Vec::<String>::new());
+}

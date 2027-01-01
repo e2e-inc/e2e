@@ -548,10 +548,8 @@ impl AndroidSession {
     }
 
     pub(super) fn place(&mut self, params: &LocationParams, call: &Call) -> Outcome<()> {
+        params.validate(call.label())?;
         let LocationParams { latitude, longitude } = *params;
-        if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
-            return Err(DriverFailure::invalid_argument(format!("{}: no place on Earth is at {latitude}, {longitude}", call.label())));
-        }
         if let Some(console) = self.console(call) {
             let mut console = console?;
             return self.with_location(call, |_, starts| {
