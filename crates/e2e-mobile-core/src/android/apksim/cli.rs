@@ -597,7 +597,7 @@ pub mod tests {
         assert_eq!(fast.len(), 2);
         assert_eq!(fast[0].info.bundle_id, "dev.app");
         assert_eq!(missing_cli.list(&inst, &call(0)).err().map(|failure| failure.code), Some(DriverErrorCode::Timeout));
-        std::fs::write(&registry, format!(r#"{{"version": 2, "packages": {listed}}}"#)).unwrap();
+        std::fs::write(&registry, r#"{"version": 2, "packages": []}"#).unwrap();
         assert_eq!(cli.list(&inst, &call(30_000)).unwrap().len(), 2, "unknown schema version falls back to CLI");
         std::fs::write(&registry, "{truncated").unwrap();
         assert!(read_packages(&inst).is_none(), "truncated packages.json falls back to CLI");
