@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  createSecretRegistryScope,
   credentials,
-  holdSecretRegistry,
   isSecret,
   isSecretReference,
   lookupSecret,
@@ -143,45 +143,43 @@ describe('requireSecret', () => {
   });
 });
 
-describe('holdSecretRegistry', () => {
+describe('createSecretRegistryScope', () => {
   const withViewer = registry([viewer], []);
   const withAdmin = registry([admin], []);
-  const resolves = (name: string): boolean => {
-    try {
-      credentials.user(name);
-      return true;
-    } catch {
-      return false;
-    }
-  };
 
-  it('installs the newest registry still held when a hold is released', () => {
-    const releaseViewer = holdSecretRegistry(withViewer);
-    const releaseAdmin = holdSecretRegistry(withAdmin);
-    expect(resolves('admin')).toBe(true);
-    releaseAdmin();
-    expect(resolves('viewer')).toBe(true);
-    expect(resolves('admin')).toBe(false);
-    releaseAdmin();
-    expect(resolves('viewer')).toBe(true);
-    releaseViewer();
-    expect(resolves('viewer')).toBe(false);
+  it('scopes credentials.user() without populating the process-wide registry and fails closed after close()', async () => {
+    const adminScope = createSecretRegistryScope(withAdmin);
+    const viewerScope = createSecretRegistryScope(withViewer);
+
+    expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
+
+    let deferred!: () => string;
+    await adminScope.run(async () => {
+      await Promise.resolve();
+      expect(credentials.user('admin').username).toBe('admin@example.com');
+      expect(() => credentials.user('viewer')).toThrow(/credential "viewer" is not configured/);
+      const readLater = Promise.resolve().then(() => credentials.user('admin').username);
+      expect(await readLater).toBe('admin@example.com');
+      deferred = () => credentials.user('admin').username;
+    });
+
+    expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
+    expect(viewerScope.run(() => credentials.user('viewer').username)).toBe('viewer@example.com');
+
+    setSecretRegistry(withViewer);
+    adminScope.close();
+    expect(() => adminScope.run(() => credentials.user('admin'))).toThrow(/only available while the e2e runner is active/);
+    expect(() => adminScope.run(() => credentials.user('viewer'))).toThrow(/only available while the e2e runner is active/);
+    expect(() => adminScope.run(deferred)).toThrow(/only available while the e2e runner is active/);
+    expect(credentials.user('viewer').username).toBe('viewer@example.com');
+    viewerScope.close();
   });
 
-  it('keeps a newer registry installed when an older hold is released', () => {
-    const releaseViewer = holdSecretRegistry(withViewer);
-    const releaseAdmin = holdSecretRegistry(withAdmin);
-    releaseViewer();
-    expect(resolves('admin')).toBe(true);
-    releaseAdmin();
-    expect(resolves('admin')).toBe(false);
-  });
-
-  it('leaves a registry a run installed since in place', () => {
-    const release = holdSecretRegistry(withViewer);
+  it('fails closed for an undefined scope even when a process-wide registry is installed', () => {
     setSecretRegistry(withAdmin);
-    release();
-    expect(resolves('admin')).toBe(true);
+    const emptyScope = createSecretRegistryScope(undefined);
+    expect(() => emptyScope.run(() => credentials.user('admin'))).toThrow(/only available while the e2e runner is active/);
+    expect(credentials.user('admin').username).toBe('admin@example.com');
   });
 });
 
@@ -190,16 +188,16 @@ describe('withSecretRegistry', () => {
   const empty = registry([], []);
 
   it('scopes credentials.user() across async work without displacing the process-wide registry', async () => {
-    const release = holdSecretRegistry(withAdmin);
-    try {
-      await withSecretRegistry(empty, async () => {
-        await Promise.resolve();
-        expect(() => credentials.user('admin')).toThrow(/credential "admin" is not configured/);
-      });
-      expect(credentials.user('admin').username).toBe('admin@example.com');
-    } finally {
-      release();
-    }
+    setSecretRegistry(withAdmin);
+    await withSecretRegistry(empty, async () => {
+      await Promise.resolve();
+      expect(() => credentials.user('admin')).toThrow(/credential "admin" is not configured/);
+    });
+    await withSecretRegistry(undefined, async () => {
+      await Promise.resolve();
+      expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
+    });
+    expect(credentials.user('admin').username).toBe('admin@example.com');
   });
 
   it('still hides the scoped registry inside withConfigSecretReferences', () => {

@@ -19,42 +19,46 @@ export interface SecretStore<Entry extends RegisteredSecret = RegisteredSecret> 
 // oxlint-disable-next-line typescript/no-unnecessary-type-arguments -- keeps the emitted public SecretRegistry declaration unchanged for downstream callers
 export type SecretRegistry = SecretStore<RegisteredSecret>;
 
+interface ScopedSecretBox {
+  readonly current: () => SecretRegistry | undefined;
+}
+
 const registrySlot = realmSlot<SecretRegistry>('e2e.secrets.v1');
 
 const configReferences = realmSlot<AsyncLocalStorage<true>>('e2e.secrets.config-references.v1');
 
-const scopedRegistry = realmSlot<AsyncLocalStorage<SecretRegistry>>('e2e.secrets.scoped.v1');
+const scopedRegistry = realmSlot<AsyncLocalStorage<ScopedSecretBox>>('e2e.secrets.scoped.v1');
+
+export interface SecretRegistryScope {
+  readonly run: <T>(body: () => T) => T;
+  readonly close: () => void;
+}
 
 export function withConfigSecretReferences<T>(load: () => T): T {
   return configReferences.getOrCreate(globalThis, () => new AsyncLocalStorage<true>()).run(true, load);
 }
 
-export function withSecretRegistry<T>(registry: SecretRegistry, load: () => T): T {
-  return scopedRegistry.getOrCreate(globalThis, () => new AsyncLocalStorage<SecretRegistry>()).run(registry, load);
+export function createSecretRegistryScope(registry: SecretRegistry | undefined): SecretRegistryScope {
+  let active = true;
+  const box: ScopedSecretBox = { current: () => (active ? registry : undefined) };
+  return {
+    run: <T>(body: () => T): T =>
+      scopedRegistry.getOrCreate(globalThis, () => new AsyncLocalStorage<ScopedSecretBox>()).run(box, body),
+    close: () => {
+      active = false;
+    },
+  };
+}
+
+export function withSecretRegistry<T>(registry: SecretRegistry | undefined, load: () => T): T {
+  return scopedRegistry
+    .getOrCreate(globalThis, () => new AsyncLocalStorage<ScopedSecretBox>())
+    .run({ current: () => registry }, load);
 }
 
 export function setSecretRegistry(registry: SecretRegistry | undefined): void {
   if (registry === undefined) registrySlot.delete(globalThis);
   else registrySlot.set(globalThis, registry);
-}
-
-const holds: { readonly registry: SecretRegistry }[] = [];
-
-function installHeld(): void {
-  setSecretRegistry(holds.at(-1)?.registry);
-}
-
-export function holdSecretRegistry(registry: SecretRegistry): () => void {
-  const hold = { registry };
-  holds.push(hold);
-  installHeld();
-  return () => {
-    const index = holds.indexOf(hold);
-    if (index === -1) return;
-    holds.splice(index, 1);
-    if (registrySlot.get(globalThis) !== registry) return;
-    installHeld();
-  };
 }
 
 export function unavailableCode(secret: Pick<Secret, 'purpose'>): 'AUTH_CREDENTIAL_UNAVAILABLE' | 'SECRET_UNAVAILABLE' {
@@ -63,7 +67,9 @@ export function unavailableCode(secret: Pick<Secret, 'purpose'>): 'AUTH_CREDENTI
 
 function currentRegistry(): SecretRegistry | undefined {
   if (configReferences.get(globalThis)?.getStore() === true) return undefined;
-  return scopedRegistry.get(globalThis)?.getStore() ?? registrySlot.get(globalThis);
+  const scoped = scopedRegistry.get(globalThis)?.getStore();
+  if (scoped !== undefined) return scoped.current();
+  return registrySlot.get(globalThis);
 }
 
 function requireRegistry(caller: string, code: 'AUTH_CREDENTIAL_UNAVAILABLE' | 'SECRET_UNAVAILABLE'): SecretRegistry {

@@ -1,7 +1,7 @@
 import { deserialize, serialize } from 'node:v8';
 import { errorMessage, E2EError, InfrastructureError, ConfigurationError, isE2EError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
-import { holdSecretRegistry, type SecretRegistry } from '@e2e-dev/core/lib/secrets';
+import { withSecretRegistry, type SecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { ResolvedRunConfig, ResolvedService } from '../config/resolve-run.ts';
 import { DEFAULT_SHUTDOWN_TIMEOUT_MS, DEFAULT_STARTUP_TIMEOUT_MS } from '../config/command.ts';
 import type { NoticeLevel } from './events.ts';
@@ -222,7 +222,7 @@ export async function startByNeeds(
 
 export async function startServices(services: readonly ResolvedService[], options: ServiceStartOptions): Promise<RunServices> {
   const { force, registry, needed } = options;
-  const hold = (): (() => void) => (registry === undefined ? () => undefined : holdSecretRegistry(registry));
+  const scoped = <T>(run: () => T): T => (registry === undefined ? run() : withSecretRegistry(registry, run));
   const started: StartedService[] = [];
   const values = new Map<string, unknown>();
   const functions: { readonly path: ValuePath; readonly call: ServiceFunction }[] = [];
@@ -251,7 +251,7 @@ export async function startServices(services: readonly ResolvedService[], option
     try {
       const decoded = decode(args);
 
-      result = await entry.call(Array.isArray(decoded) ? decoded : []);
+      result = await scoped(() => entry.call(Array.isArray(decoded) ? decoded : []));
     } catch (cause) {
       return errorReply(cause);
     }
@@ -269,11 +269,10 @@ export async function startServices(services: readonly ResolvedService[], option
     }
   };
 
-  const stop = async (onFailure: (cause: unknown) => void): Promise<void> => {
+  const stop = (onFailure: (cause: unknown) => void): Promise<void> => scoped(async () => {
     const stopping = started.splice(0).toReversed();
     const starting = stopping.filter(({ settled }) => !settled);
     const ready = stopping.filter(({ settled }) => settled);
-    const release = hold();
 
     const abortAll = (): void => {
       for (const service of stopping) {
@@ -303,63 +302,60 @@ export async function startServices(services: readonly ResolvedService[], option
       }
     } finally {
       force.removeEventListener('abort', abortAll);
-      release();
     }
-  };
+  });
 
-  const release = hold();
+  return scoped(async () => {
+    try {
+      await startByNeeds(services, options.signal, async (entry, signal) => {
+        const { name, needs } = entry;
+        if (signal.aborted) {
+          return;
+        }
 
-  try {
-    await startByNeeds(services, options.signal, async (entry, signal) => {
-      const { name, needs } = entry;
-      if (signal.aborted) {
-        return;
-      }
+        options.starting?.(name);
 
-      options.starting?.(name);
+        if (signal.aborted) {
+          return;
+        }
 
-      if (signal.aborted) {
-        return;
-      }
+        const startedAt = Date.now();
+        const available = needs.length === 0 ? NO_SERVICES : pickServices(needed ?? { wire: wire(), call }, needs);
+        const received: Record<string, object | undefined> = Object.assign(Object.create(null) as Record<string, object | undefined>, copyServiceValues(available));
+        const result = await startService(entry, received, started, { ...options, signal });
+        if (result === ABORTED || signal.aborted) return;
+        const { value } = result;
 
-      const startedAt = Date.now();
-      const available = needs.length === 0 ? NO_SERVICES : pickServices(needed ?? { wire: wire(), call }, needs);
-      const received: Record<string, object | undefined> = Object.assign(Object.create(null) as Record<string, object | undefined>, copyServiceValues(available));
-      const result = await startService(entry, received, started, { ...options, signal });
-      if (result === ABORTED || signal.aborted) return;
-      const { value } = result;
+        if (!isPlainObject(value)) {
+          throw new ConfigurationError('INVALID_SERVICE_VALUE', `service "${name}" yielded ${describe(value)}. Yield a plain object, like { url }`);
+        }
 
-      if (!isPlainObject(value)) {
-        throw new ConfigurationError('INVALID_SERVICE_VALUE', `service "${name}" yielded ${describe(value)}. Yield a plain object, like { url }`);
-      }
+        const copy = copyValue(value, [], {
+          to: 'tests',
+          refuse: (problem) => new ConfigurationError('INVALID_SERVICE_VALUE', `service "${name}" yielded ${problem}`),
+          onFunction: (run, path) => {
+            functions.push({ path: [name, ...path], call: run });
 
-      const copy = copyValue(value, [], {
-        to: 'tests',
-        refuse: (problem) => new ConfigurationError('INVALID_SERVICE_VALUE', `service "${name}" yielded ${problem}`),
-        onFunction: (run, path) => {
-          functions.push({ path: [name, ...path], call: run });
+            return null;
+          },
+          copies: new Map(),
+        });
 
-          return null;
-        },
-        copies: new Map(),
-      });
+        values.set(name, copy);
+        options.ready(name, Date.now() - startedAt);
+      }, (cause) => options.startFailed?.(cause));
 
-      values.set(name, copy);
-      options.ready(name, Date.now() - startedAt);
-    }, (cause) => options.startFailed?.(cause));
+      return {
+        wire: wire(),
+        call,
+        stop,
+      };
+    } catch (cause) {
+      await stop((failure) => options.stopFailed(failure));
 
-    return {
-      wire: wire(),
-      call,
-      stop,
-    };
-  } catch (cause) {
-    await stop((failure) => options.stopFailed(failure));
-
-    throw cause;
-  } finally {
-    release();
-  }
+      throw cause;
+    }
+  });
 }
 
 async function startService(

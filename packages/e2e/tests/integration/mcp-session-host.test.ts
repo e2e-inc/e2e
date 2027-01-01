@@ -241,15 +241,26 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(fakes.made[0]!.stats()).toMatchObject({ closes: 1, disposes: 1 });
   });
 
+  const readImportedAdmin = async (sessions: InstanceType<typeof SessionHost>, id: string): Promise<string> => {
+    const { result } = await sessions.call(
+      id,
+      'run_code',
+      { code: `const { credentials: imported } = await import(${JSON.stringify(import.meta.resolve(secretsModule))}); return imported.user('admin').username;` },
+      { signal: new AbortController().signal },
+    );
+    return result.content.map((part) => ('text' in part ? part.text : '')).join('\n');
+  };
+
   it('keeps the credential registry of a session opened while the previous one closes', async () => {
     const fakes = engines();
     const first = host(fakes.next);
     await first.open({});
     const closing = first.close('done');
     const second = host(fakes.next);
-    await second.open({});
+    const secondId = sessionId(await second.open({}));
     await closing;
-    expect(credentials.user('admin').username).toBe('admin');
+    expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
+    expect(await readImportedAdmin(second, secondId)).toContain('Returned: "admin"');
     await second.close('done');
     expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
   });
@@ -419,7 +430,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const secondEngine = sessionId(await mixed.open({ engine: '@acme/other' }));
     expect(asked[1]).toEqual({ package: '@acme/other' });
     const projectSession = sessionId(await mixed.open({}));
-    expect(credentials.user('admin').username).toBe('admin');
+    expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
+    expect(await readImportedAdmin(mixed, projectSession)).toContain('Returned: "admin"');
 
     await expect(mixed.open({ config: 'other.config.ts' })).rejects.toMatchObject({
       code: 'CONFIG_IN_USE',
@@ -427,11 +439,12 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     });
 
     const thirdEngine = sessionId(await mixed.open({ engine: '@acme/desktop' }));
-    expect(credentials.user('admin').username).toBe('admin');
+    expect(await readImportedAdmin(mixed, projectSession)).toContain('Returned: "admin"');
+    expect(await readImportedAdmin(mixed, thirdEngine)).toContain('AUTH_CREDENTIAL_UNAVAILABLE');
 
     await mixed.close('done', thirdEngine);
     await mixed.close('done', secondEngine);
-    expect(credentials.user('admin').username).toBe('admin');
+    expect(await readImportedAdmin(mixed, projectSession)).toContain('Returned: "admin"');
 
     await mixed.close('done', projectSession);
     expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
@@ -595,7 +608,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       await expect(cancelledOpen).rejects.toMatchObject({ code: 'CANCELLED' });
       expect(errors['abort']).toMatchObject({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
 
-      expect(credentials.user('admin').username).toBe('admin');
+      expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
+      expect(await readImportedAdmin(isolated, projectSession)).toContain('Returned: "admin"');
       await isolated.close('done', projectSession);
       closeGate.open();
       await new Promise((resolve) => setImmediate(resolve));
@@ -664,9 +678,9 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     });
 
     try {
-      await isolated.open({});
+      const projectSession = sessionId(await isolated.open({}));
       const adhocSession = sessionId(await isolated.open({ engine: '@acme/cancel-tool' }));
-      expect(credentials.user('admin').username).toBe('admin');
+      expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
 
       const cancel = new AbortController();
       const pending = isolated.call(adhocSession, 'wait_for_cancel', {}, { signal: cancel.signal });
@@ -677,7 +691,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       expect(result.isError).toBe(true);
       expect(errorCode).toBe('CANCELLED');
       expect(abortLookup).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
-      expect(credentials.user('admin').username).toBe('admin');
+      expect(await readImportedAdmin(isolated, projectSession)).toContain('Returned: "admin"');
     } finally {
       aborted.open();
       await isolated.closeAll('done');
@@ -793,9 +807,10 @@ describe('SessionHost', { timeout: 60_000 }, () => {
 
   it('keeps the credential registry of an open session when another fails to open', async () => {
     const pair = host(engines({}, { observe: () => { throw new Error('screen unavailable'); } }).next, { maxSessions: 2 });
-    await pair.open({});
+    const first = sessionId(await pair.open({}));
     await expect(pair.open({})).rejects.toThrow(/screen unavailable/);
-    expect(credentials.user('admin').username).toBe('admin');
+    expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
+    expect(await readImportedAdmin(pair, first)).toContain('Returned: "admin"');
     await pair.close('done');
     expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
   });
@@ -805,7 +820,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const older = sessionId(await both.open({}));
     const newer = sessionId(await both.open({}));
     await both.close('done', newer);
-    expect(credentials.user('admin').username).toBe('admin');
+    expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
+    expect(await readImportedAdmin(both, older)).toContain('Returned: "admin"');
     await both.close('done', older);
     expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
   });

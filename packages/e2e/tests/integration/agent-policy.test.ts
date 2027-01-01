@@ -1,11 +1,14 @@
 import { z } from 'zod';
+import { EventEmitter } from 'node:events';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import { credentials } from '@e2e-dev/core/lib/secrets';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/contract';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
+import { gate } from '../helpers/gate.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
 import type { FakeCall } from '../helpers/fake-model.ts';
@@ -955,4 +958,211 @@ describe('the app log an exploration reads', () => {
       project.cleanup();
     }
   }, 60_000);
+});
+
+describe('cross-session credential isolation in SessionHost', () => {
+  it('fails closed for ad-hoc engine sessions and unwrapped async paths alongside an open project config session', async () => {
+    const hostModule = new URL('../../dist/session/host.js', import.meta.url).href;
+    const { SessionHost } = (await import(hostModule)) as typeof import('../../src/session/host.ts');
+    const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
+    const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
+    const secretsPath = import.meta.resolve('@e2e-dev/core/lib/secrets');
+    const project = createProject({});
+
+    const probeCredential = (): { readonly username?: string; readonly code?: string } => {
+      try {
+        return { username: credentials.user('admin').username };
+      } catch (cause) {
+        const code = cause instanceof Error && 'code' in cause ? String(cause.code) : undefined;
+        return code === undefined ? {} : { code };
+      }
+    };
+
+    const serviceReads: string[] = [];
+    const adhocProbes: Record<string, { readonly username?: string; readonly code?: string }> = {};
+    const externalBus = new EventEmitter();
+    const openCancelReady = gate();
+    const openCancelDone = gate();
+    const callCancelReady = gate();
+    const callCancelDone = gate();
+
+    const host = new SessionHost({
+      locateConfig: (requested) => path.join(project.dir, requested ?? 'e2e.config.ts'),
+      loadConfig: async (configPath) => {
+        const config = resolveConfig(
+          {
+            credentials: { admin: { username: 'project-admin', password: 'project-password-1' } },
+            services: {
+              auth: {
+                async *start() {
+                  serviceReads.push(`start:${credentials.user('admin').username}`);
+                  yield {};
+                  serviceReads.push(`stop:${credentials.user('admin').username}`);
+                },
+              },
+            },
+            targets: [{ name: 'web', engine: createFakeEngine({ platform: 'web' }).engine }],
+          } as never,
+          { projectRoot: project.dir, env: {}, configPath },
+        );
+        return { ...config, configPath };
+      },
+      loadEngineConfig: async (session) => {
+        adhocProbes['load'] = probeCredential();
+        if (session.package === '@acme/cancel-open') {
+          const fake = createFakeEngine({
+            platform: 'web',
+            onStart: async (opts) => {
+              opts.signal.addEventListener(
+                'abort',
+                () => {
+                  adhocProbes['openAbort'] = probeCredential();
+                  openCancelDone.open();
+                },
+                { once: true },
+              );
+              openCancelReady.open();
+              await openCancelDone.promise;
+            },
+          });
+          return resolveConfig({ targets: [{ engine: fake.engine }] } as never, { projectRoot: project.dir, env: {} });
+        }
+        const fake = createFakeEngine({
+          platform: 'web',
+          onStart: () => {
+            adhocProbes['start'] = probeCredential();
+          },
+          onOpen: () => {
+            adhocProbes['open'] = probeCredential();
+          },
+          onDispose: () => {
+            adhocProbes['dispose'] = probeCredential();
+          },
+          extend: () => () => {
+            adhocProbes['extend'] = probeCredential();
+            return {
+              agentTools: {
+                read_admin: defineTool(
+                  {
+                    description: 'Attempt to read project credentials.',
+                    inputSchema: z.object({}),
+                    execute: async () => JSON.stringify(probeCredential()),
+                  },
+                  { mutates: false },
+                ),
+                wait_cancel: defineTool(
+                  {
+                    description: 'Wait for external cancellation and probe credentials on abort.',
+                    inputSchema: z.object({}),
+                    execute: async (_input, { abortSignal }) => {
+                      abortSignal?.addEventListener(
+                        'abort',
+                        () => {
+                          adhocProbes['callAbort'] = probeCredential();
+                          callCancelDone.open();
+                        },
+                        { once: true },
+                      );
+                      callCancelReady.open();
+                      await callCancelDone.promise;
+                      return 'done';
+                    },
+                  },
+                  { mutates: false },
+                ),
+              },
+              screen: () => {
+                adhocProbes['extendScreen'] = probeCredential();
+                return {};
+              },
+            };
+          },
+        });
+        return resolveConfig({ targets: [{ engine: fake.engine }] } as never, { projectRoot: project.dir, env: {} });
+      },
+      env: {},
+      headed: false,
+      log: () => undefined,
+      maxSessions: 3,
+    });
+
+    try {
+      const projectOpened = await host.open({});
+      const adhocOpened = await host.open({ engine: '@acme/adhoc' });
+
+      expect(probeCredential()).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+      externalBus.once('tick', () => {
+        adhocProbes['unwrappedEmitter'] = probeCredential();
+      });
+      externalBus.emit('tick');
+
+      expect(adhocProbes['load']).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+      expect(adhocProbes['start']).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+      expect(adhocProbes['open']).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+      expect(adhocProbes['extend']).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+      expect(adhocProbes['extendScreen']).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+      expect(adhocProbes['unwrappedEmitter']).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+      expect((await host.catalog(adhocOpened.id, undefined)).text).not.toContain('type_secret');
+
+      const toolCall = await host.call(adhocOpened.id, 'read_admin', {}, { signal: new AbortController().signal });
+      expect(toolCall.result.content.map((part) => ('text' in part ? part.text : '')).join('\n')).toContain(
+        '"code":"AUTH_CREDENTIAL_UNAVAILABLE"',
+      );
+
+      const adhocBoundCreds = await host.call(
+        adhocOpened.id,
+        'run_code',
+        { code: `return credentials.user('admin').username;` },
+        { signal: new AbortController().signal },
+      );
+      expect(adhocBoundCreds.result.isError).toBe(true);
+      expect(adhocBoundCreds.result.content.map((part) => ('text' in part ? part.text : '')).join('\n')).toContain('AUTH_CREDENTIAL_UNAVAILABLE');
+
+      const adhocRunCode = await host.call(
+        adhocOpened.id,
+        'run_code',
+        { code: `const { credentials: imported } = await import(${JSON.stringify(secretsPath)}); return imported.user('admin').username;` },
+        { signal: new AbortController().signal },
+      );
+      expect(adhocRunCode.result.isError).toBe(true);
+      expect(adhocRunCode.result.content.map((part) => ('text' in part ? part.text : '')).join('\n')).toContain('AUTH_CREDENTIAL_UNAVAILABLE');
+
+      const cancelCall = new AbortController();
+      const pendingCall = host.call(adhocOpened.id, 'wait_cancel', {}, { signal: cancelCall.signal });
+      await callCancelReady.promise;
+      cancelCall.abort();
+      await callCancelDone.promise;
+      const cancelledCall = await pendingCall;
+      expect(cancelledCall.result.isError).toBe(true);
+      expect(cancelledCall.errorCode).toBe('CANCELLED');
+      expect(adhocProbes['callAbort']).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+
+      const cancelOpen = new AbortController();
+      const pendingOpen = host.open({ engine: '@acme/cancel-open' }, cancelOpen.signal);
+      await openCancelReady.promise;
+      cancelOpen.abort();
+      await expect(pendingOpen).rejects.toMatchObject({ code: 'CANCELLED' });
+      expect(adhocProbes['openAbort']).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+
+      const projectRunCode = await host.call(
+        projectOpened.id,
+        'run_code',
+        { code: `const { credentials: imported } = await import(${JSON.stringify(secretsPath)}); return imported.user('admin').username;` },
+        { signal: new AbortController().signal },
+      );
+      expect(projectRunCode.result.isError).not.toBe(true);
+      expect(projectRunCode.result.content.map((part) => ('text' in part ? part.text : '')).join('\n')).toContain('Returned: "project-admin"');
+
+      await host.close('done', adhocOpened.id);
+      expect(adhocProbes['dispose']).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+      await host.close('done', projectOpened.id);
+      expect(serviceReads).toEqual(['start:project-admin', 'stop:project-admin']);
+      expect(probeCredential()).toEqual({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' });
+    } finally {
+      openCancelDone.open();
+      callCancelDone.open();
+      await host.closeAll('done');
+      project.cleanup();
+    }
+  }, 30_000);
 });
