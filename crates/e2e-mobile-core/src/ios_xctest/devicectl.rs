@@ -240,6 +240,33 @@ fn launch_arguments(params: &AppOpenParams, bundle_id: &str) -> Outcome<Vec<Stri
     Ok(arguments)
 }
 
+/// Ends the process that is in `front`, and looks for those of the app when there is none or it did not end. Each look takes
+/// devicectl a quarter of a second, so the two go at once.
+fn end_app(
+    front: Option<u32>,
+    end: impl Fn(u64) -> Outcome<Output>,
+    app: impl FnOnce() -> Outcome<App>,
+    running: impl FnOnce() -> Outcome<Value> + Send,
+    call: &Call,
+) -> Outcome<()> {
+    if let Some(pid) = front
+        && end(pid.into())?.ok
+    {
+        return Ok(());
+    }
+    let (app, running) = std::thread::scope(|scope| {
+        let running = scope.spawn(running);
+        (app(), running.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    });
+    let (app, running) = (app?, running?);
+    for (count, pid) in processes_of(&running, &app.url).into_iter().enumerate() {
+        // iOS ends an app's extensions by itself soon after the app.
+        let ended = end(pid).and_then(|output| if output.ok || found_no_process(&output) { Ok(()) } else { Err(failure(call, &output)) });
+        ended.map_err(|failure| if count > 0 { failure.delivered() } else { failure })?;
+    }
+    Ok(())
+}
+
 impl Host for Devicectl {
     fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<bool> {
         let mut command = devicectl(&["--quiet", "device", "process", "launch", "--device", &self.udid])?;
@@ -253,16 +280,11 @@ impl Host for Devicectl {
         Err(failure(call, &output).delivered())
     }
 
-    fn terminate(&self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        let app = self.app(bundle_id, call)?.ok_or_else(|| not_installed(bundle_id, call))?;
-        let running = json(&["device", "info", "processes", "--device", &self.udid], call)?;
-        for (count, pid) in processes_of(&running, &app.url).into_iter().enumerate() {
-            let ended = self.attempt(&["device", "process", "terminate", "--kill", "--pid", &pid.to_string()], call);
-            // iOS ends an app's extensions by itself soon after the app.
-            let ended = ended.and_then(|output| if output.ok || found_no_process(&output) { Ok(()) } else { Err(failure(call, &output)) });
-            ended.map_err(|failure| if count > 0 { failure.delivered() } else { failure })?;
-        }
-        Ok(())
+    fn terminate(&self, bundle_id: &str, front: &mut dyn FnMut() -> Option<u32>, call: &Call) -> Outcome<()> {
+        let end = |pid: u64| self.attempt(&["device", "process", "terminate", "--kill", "--pid", &pid.to_string()], call);
+        let app = || self.app(bundle_id, call)?.ok_or_else(|| not_installed(bundle_id, call));
+        let running = || json(&["device", "info", "processes", "--device", &self.udid], call);
+        end_app(front(), end, app, running, call)
     }
 
     fn install(&self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
@@ -292,7 +314,11 @@ impl Host for Devicectl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::CancelToken;
     use serde_json::json;
+    use std::cell::RefCell;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
 
     fn legacy(udid: &str, platform: &str, state: &str, developer_mode: &str) -> Value {
         json!({
@@ -393,6 +419,42 @@ mod tests {
         assert!(found_none(false, &failed("       The operation couldn\u{2019}t be completed. No such process (NSPOSIXErrorDomain error 3 (0x3))")));
         for reason in ["Operation not permitted (NSPOSIXErrorDomain error 1 (0x1))", "Input/output error (NSPOSIXErrorDomain error 35 (0x23))", "pid 3"] {
             assert!(!found_none(false, &failed(reason)), "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_app_in_front_is_ended_at_once_and_any_other_by_two_lookups_that_run_together() {
+        let call = Call::new("closeApp", Duration::from_secs(20), CancelToken::default());
+        let output = |ok: bool| Output { ok, stdout: Vec::new(), stderr: String::new() };
+        let ended = RefCell::new(Vec::new());
+        let only = |runs: u64| {
+            let ended = &ended;
+            move |pid: u64| {
+                ended.borrow_mut().push(pid);
+                Ok(output(pid == runs))
+            }
+        };
+        end_app(Some(41), only(41), || panic!("it was in front"), || panic!("it was in front"), &call).unwrap();
+        assert_eq!(ended.take(), [41]);
+
+        // The process in front does not end in the second case.
+        for (front, ends) in [(None, vec![42]), (Some(41), vec![41, 42])] {
+            // Each lookup answers once the other one has started.
+            let ((app_starts, app_started), (list_starts, list_started)) = (channel(), channel());
+            let met = |other: &Receiver<()>| other.recv_timeout(Duration::from_secs(10)).expect("the lookups run together");
+            let app = || {
+                app_starts.send(()).unwrap();
+                met(&list_started);
+                let info = InstalledAppInfo { bundle_id: "com.example.shop".into(), name: None, version: None, system: false };
+                Ok(App { info, url: "file:///private/var/1A/Shop.app/".into() })
+            };
+            let running = move || {
+                list_starts.send(()).unwrap();
+                met(&app_started);
+                Ok(json!({ "result": { "runningProcesses": [{ "processIdentifier": 42, "executable": "file:///var/1A/Shop.app/Shop" }] } }))
+            };
+            end_app(front, only(42), app, running, &call).unwrap();
+            assert_eq!(ended.take(), ends);
         }
     }
 

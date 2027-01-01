@@ -147,8 +147,9 @@ pub trait Host: Send + Sync {
     /// Starts an app or brings it to the front. `true` when the app got the link of `params` to start with, so it is not
     /// opened once more.
     fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<bool>;
-    /// Ends an app; one that does not run is left at that.
-    fn terminate(&self, bundle_id: &str, call: &Call) -> Outcome<()>;
+    /// Ends an app; one that does not run is left at that. `front` asks the runner for the process of the app while it is in
+    /// front, for tools that take long to find it.
+    fn terminate(&self, bundle_id: &str, front: &mut dyn FnMut() -> Option<u32>, call: &Call) -> Outcome<()>;
     fn install(&self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo>;
     fn uninstall(&self, bundle_id: &str, call: &Call) -> Outcome<bool>;
     fn list_apps(&self, call: &Call) -> Outcome<Vec<InstalledAppInfo>>;
@@ -1847,12 +1848,37 @@ impl Naming {
     }
 }
 
+/// Whether the label of a field without text is the one it has with text, and the words of its placeholder behind it.
+fn adds_hint(empty: Option<&str>, filled: Option<&str>) -> bool {
+    let hint = match filled {
+        Some(filled) => empty.and_then(|empty| empty.strip_prefix(filled)?.strip_prefix(' ')),
+        None => empty,
+    };
+    hint.is_some_and(|hint| !hint.is_empty())
+}
+
+/// What tells a field of several lines whose label changes as it is emptied or filled, which its `Naming` does not.
+struct Lines {
+    empty: bool,
+    /// Its place among the fields of several lines that its app gave the same identifier.
+    place: usize,
+}
+
+impl Lines {
+    fn of(screen: &RawSnapshot, at: usize) -> Option<Self> {
+        let node = &screen.nodes[at];
+        let alike = |other: &&RawNode| other.role == node.role && other.bundle_id == node.bundle_id && other.identifier == node.identifier;
+        let place = screen.nodes[..at].iter().filter(alike).count();
+        (node.role == "TextView").then(|| Self { empty: shown_text(node).is_empty(), place })
+    }
+}
+
 /// The field that a text goes into, told from every other one for as long as it keeps the focus.
-#[derive(PartialEq)]
 struct Filled {
     app: Option<String>,
     /// What had the focus when the text was typed: the field, or something around it.
     holder: Option<Naming>,
+    lines: Option<Lines>,
     point: Point,
 }
 
@@ -1860,12 +1886,27 @@ impl Filled {
     fn of(screen: &RawSnapshot, point: Point) -> Self {
         let holder = in_focus(screen);
         let app = app_of(screen, holder.or_else(|| field_at(screen, point)));
-        Self { app: app.map(str::to_owned), holder: holder.map(|at| Naming::of(screen, at)), point }
+        let lines = holder.and_then(|at| Lines::of(screen, at));
+        Self { app: app.map(str::to_owned), holder: holder.map(|at| Naming::of(screen, at)), lines, point }
+    }
+
+    /// Whether the two are one field that got its first text or lost its last. React Native adds the placeholder of a field
+    /// of several lines to its label while it is empty, and iOS lists the placeholder nowhere else.
+    fn is_relabelled(&self, then: &Self) -> bool {
+        let (Some(now), Some(before)) = (&self.holder, &then.holder) else { return false };
+        let (Some(lines), Some(old)) = (&self.lines, &then.lines) else { return false };
+        let (empty, filled) = if lines.empty { (now, before) } else { (before, now) };
+        lines.empty != old.empty
+            && lines.place == old.place
+            && (&now.app, &now.identifier, &now.placeholder) == (&before.app, &before.identifier, &before.placeholder)
+            && adds_hint(empty.label.as_deref(), filled.label.as_deref())
     }
 
     /// The field on a later screen, and `None` once something else has the focus, or nothing.
     fn find<'a>(&self, screen: &'a RawSnapshot) -> Option<&'a RawNode> {
-        if Self::of(screen, self.point) == *self { active_field(screen, self.point) } else { None }
+        let now = Self::of(screen, self.point);
+        let same = now.app == self.app && (now.holder == self.holder || now.is_relabelled(self));
+        if same { active_field(screen, self.point) } else { None }
     }
 }
 
@@ -2189,8 +2230,18 @@ impl MobileSession for Session {
     }
 
     fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        let ended = self.host.terminate(bundle_id, call);
-        // A runner that has to start again for the wait would bring back the app it still has to restore.
+        // A runner that has to start again on the way would bring back the app it still has to restore.
+        let restore = self.client.restore.clone();
+        self.client.restore.take_if(|app| app == bundle_id);
+        let host = Arc::clone(&self.host);
+        let mut front = || {
+            let front: Front = self.read(json!({ "op": "foreground_app", "app": bundle_id }), call).ok()?;
+            if front.bundle_id == bundle_id { ForegroundAppInfo::from(front).pid } else { None }
+        };
+        let ended = host.terminate(bundle_id, &mut front, call);
+        if ended.as_ref().is_err_and(|failure| !failure.delivered) {
+            self.client.restore = restore;
+        }
         self.forget(bundle_id, ended)?;
         self.wait_until_left(bundle_id, call)
     }

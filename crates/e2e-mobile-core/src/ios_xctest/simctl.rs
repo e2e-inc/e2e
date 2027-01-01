@@ -126,7 +126,7 @@ impl Host for Simctl {
         Err(complain(call, &output).delivered())
     }
 
-    fn terminate(&self, bundle_id: &str, call: &Call) -> Outcome<()> {
+    fn terminate(&self, bundle_id: &str, _: &mut dyn FnMut() -> Option<u32>, call: &Call) -> Outcome<()> {
         let output = tool::act(&mut simctl(&["terminate", &self.udid, bundle_id])?, call)?;
         if output.ok || output.stderr.contains("found nothing to terminate") {
             return Ok(());

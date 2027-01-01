@@ -465,6 +465,79 @@ fn a_field_that_the_app_moves_on_to_is_neither_erased_nor_typed_into() {
     }
 }
 
+/// React Native fields of several lines, each with the words of its placeholder. Such a field lists no placeholder, and adds
+/// the words to its label while it is empty. The keyboard is up, with a delete key alone.
+fn notes(
+    fields: &'static [(&str, &str)],
+    values: &[&str],
+    focused: usize,
+    mut takes: impl FnMut(&mut Form, &str) + Send + 'static,
+) -> (Runner, Arc<Mutex<Form>>) {
+    let form = Arc::new(Mutex::new(Form { kind: 52, values: values.iter().map(|value| (*value).to_owned()).collect(), focused }));
+    let shared = Arc::clone(&form);
+    let runner = Runner::with(true, move |request, _| {
+        let mut form = shared.lock().unwrap();
+        match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                let row = |(at, value): (usize, &String)| {
+                    let (label, hint) = fields[at];
+                    let label = if value.is_empty() { format!("{label} {hint}").trim_start().to_owned() } else { label.to_owned() };
+                    json!([2, form.kind, if form.focused == at { 4 } else { 0 }, 20, 100 + 100 * at, 360, 40, "", label, value])
+                };
+                let mut rows: Vec<Value> = form.values.iter().enumerate().map(row).collect();
+                rows.extend([json!([1, 19, 0, 0, 500, 400, 300, "", ""]), json!([3, 20, 0, 200, 700, 30, 40, "delete", "delete"])]);
+                return Answer::Json(screen("com.example.shop", rows));
+            }
+            "clear_field" => {
+                takes(&mut form, "\u{8}");
+                return Answer::Json(json!(true));
+            }
+            "type_text" => takes(&mut form, request["text"].as_str().unwrap()),
+            "screenshot" => return Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => {}
+        }
+        Answer::Json(Value::Null)
+    });
+    (runner, form)
+}
+
+#[test]
+fn a_field_that_adds_its_placeholder_to_its_label_while_it_is_empty_is_still_the_same_field() {
+    let at = |field: usize, text: &str| FillParams { point: Point { x: 200.0, y: 120.0 + 100.0 * field as f64 }, ..fill(text) };
+    let erases = |form: &mut Form, _: &str| {
+        let at = form.focused;
+        form.values[at].clear();
+    };
+    let cases: [(&'static [(&str, &str)], usize); 4] = [
+        (&[("Story", "Story")], 0),
+        (&[("", "Tell us more")], 0),
+        (&[("Note", "Write here"), ("Note", "Write here")], 0),
+        (&[("Note", "Write here"), ("Note", "Write here")], 1),
+    ];
+    for (fields, focused) in cases {
+        let (runner, form) = notes(fields, &vec!["Once upon a time"; fields.len()], focused, erases);
+        runner.session().fill(&at(focused, ""), &call(20_000)).unwrap_or_else(|failure| panic!("{fields:?} {focused}: {}", failure.message));
+        assert_eq!(form.lock().unwrap().values[focused], "", "{fields:?} {focused}");
+    }
+
+    // The app loses the end of what is typed first, which only a look at the field tells.
+    let mut first = true;
+    let (runner, form) = notes(&[("Story", "Story")], &[""], 0, move |form, keys| {
+        form.values[0].push_str(if std::mem::take(&mut first) { &keys[..1] } else { keys });
+    });
+    runner.session().fill(&at(0, "1234"), &call(20_000)).unwrap();
+    assert_eq!(form.lock().unwrap().values, ["1234"]);
+
+    // The label of the next field is the label of this one with more words behind it.
+    let (runner, form) = notes(&[("Address", "Street"), ("Address line 2", "Flat")], &["Once upon a time", ""], 0, |form, _| {
+        form.values[0].clear();
+        form.focused = 1;
+    });
+    let failure = runner.session().fill(&at(0, ""), &call(20_000)).unwrap_err();
+    assert!(failure.message.contains("lost the focus"), "{}", failure.message);
+    assert_eq!(form.lock().unwrap().values, ["", ""]);
+}
+
 #[test]
 fn a_long_text_stops_at_the_part_after_which_the_app_moved_on() {
     for kind in [49, 50] {
@@ -1690,9 +1763,10 @@ fn a_text_for_an_app_never_goes_to_a_field_of_the_alert_over_it() {
     assert_eq!(inputs, ["tap"]);
 }
 
-/// Counts how often an app was started. With `true` its tools hand an app that they start anew its link, as a phone's do.
+/// Counts how often an app was started. With `true` its tools are a phone's: they hand an app that they start anew its link,
+/// and end the process in front, which is the last field.
 #[derive(Default)]
-struct Mac(AtomicUsize, bool);
+struct Mac(AtomicUsize, bool, Mutex<Vec<Option<u32>>>);
 
 impl Host for Mac {
     fn launch(&self, params: &AppOpenParams, _: &str, _: &Call) -> Outcome<bool> {
@@ -1700,7 +1774,10 @@ impl Host for Mac {
         Ok(self.1 && params.relaunch && params.url.is_some())
     }
 
-    fn terminate(&self, _: &str, _: &Call) -> Outcome<()> {
+    fn terminate(&self, _: &str, front: &mut dyn FnMut() -> Option<u32>, _: &Call) -> Outcome<()> {
+        if self.1 {
+            self.2.lock().unwrap().push(front());
+        }
         Ok(())
     }
 
@@ -1828,10 +1905,15 @@ fn an_app_that_was_ended_is_closed_once_the_device_no_longer_names_it_in_front()
         Some("foreground_app") => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 37 })),
         _ => Answer::Json(Value::Null),
     });
-    let mut session = runner.session();
+    let phone = Arc::new(Mac(AtomicUsize::new(0), true, Mutex::default()));
+    let gone = |_: &Call| Err(DriverFailure::engine("it stays gone").retryable());
+    let mut session = Session::new(runner.link(), 3.0, phone.clone(), gone);
     session.close_app("com.example.shop", &call(5000)).unwrap();
-    assert_eq!(runner.ops(), ["foreground_app", "foreground_app", "foreground_app"]);
+    let front = json!({ "op": "foreground_app" });
+    assert_eq!(runner.requests(), [json!({ "op": "foreground_app", "app": "com.example.shop" }), front.clone(), front]);
     assert_eq!(session.foreground_app(&call(5000)).unwrap(), None);
+    session.close_app("com.example.shop", &call(5000)).unwrap();
+    assert_eq!(*phone.2.lock().unwrap(), [Some(41), None], "only the app itself is ended by the process in front");
 }
 
 #[test]
@@ -1860,7 +1942,7 @@ fn an_app_that_was_ended_is_not_brought_back_by_a_runner_that_starts_again() {
             }
         }
     });
-    let (mac, again) = (Arc::new(Mac::default()), home.link());
+    let (mac, again) = (Arc::new(Mac(AtomicUsize::new(0), true, Mutex::default())), home.link());
     let mut session = Session::new(first, 3.0, mac.clone(), move |_: &Call| Ok(again.clone()));
     let open = AppOpenParams { bundle_id: Some(APP.into()), url: None, relaunch: true, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(5000)).unwrap();
@@ -1868,7 +1950,7 @@ fn an_app_that_was_ended_is_not_brought_back_by_a_runner_that_starts_again() {
     gone.store(true, Ordering::SeqCst);
     session.close_app(APP, &call(5000)).unwrap();
     assert_eq!(mac.0.load(Ordering::SeqCst), 1, "the runner started again, and did not start the app that was closed");
-    assert_eq!(home.ops(), ["foreground_app"]);
+    assert_eq!(home.ops(), ["foreground_app", "foreground_app"], "it was asked for the process, and then whether the app had left");
 }
 
 #[test]
@@ -1913,7 +1995,7 @@ fn a_link_that_an_app_was_started_with_is_not_opened_again_in_it() {
             Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
             _ => Answer::Json(Value::Null),
         });
-        let mac = Arc::new(Mac(AtomicUsize::new(0), starts_with_link));
+        let mac = Arc::new(Mac(AtomicUsize::new(0), starts_with_link, Mutex::default()));
         let mut session = Session::new(runner.link(), 3.0, mac.clone(), |_: &Call| Err(DriverFailure::engine("it stays gone").retryable()));
         let url = Some("shop://orders/42?ref=cold".into());
         let open = AppOpenParams { bundle_id: Some(APP.into()), url, relaunch, arguments: vec![], environment: Default::default() };
