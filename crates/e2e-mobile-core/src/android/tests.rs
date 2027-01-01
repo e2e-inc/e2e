@@ -1271,6 +1271,7 @@ fn a_reinstall_from_something_that_is_no_apk_removes_nothing() {
         (format!("e2e-reinstall-{pid}.AAB"), &b"PK\x03\x04"[..], "App Bundle", "universal .apk"),
         (format!("e2e-reinstall-{pid}.ipa"), &b"PK\x03\x04"[..], "not an APK file", "Android .apk"),
         (format!("e2e-reinstall-empty-{pid}.apk"), &b""[..], "not a valid APK", "downloaded completely"),
+        (format!("e2e-reinstall-truncated-{pid}.apk"), &b"PK\x03\x04partial"[..], "not a valid APK", "downloaded completely"),
         (format!("e2e-reinstall-bad-{pid}.apk"), &b"not-a-zip"[..], "not a valid APK", "downloaded completely"),
     ];
     for (name, bytes, expected_msg, expected_hint) in cases {
@@ -1289,15 +1290,18 @@ fn a_reinstall_from_something_that_is_no_apk_removes_nothing() {
 #[test]
 fn a_reinstall_that_removed_the_app_and_failed_is_delivered() {
     let apk = std::env::temp_dir().join(format!("e2e-reinstall-{}.apk", std::process::id()));
-    std::fs::write(&apk, b"PK\x03\x04rest").unwrap();
+    let mut payload = b"PK\x03\x04PK\x05\x06".to_vec();
+    payload.extend_from_slice(&[0u8; 18]);
+    std::fs::write(&apk, &payload).unwrap();
     for there in [true, false] {
+        let expected = payload.clone();
         let service = move |asked: &str, stream: &mut TcpStream| {
             let Some(command) = words(asked) else { return false };
             let answer = match command.as_str() {
                 command if command.starts_with("package path") && there => "package:/data/app/base.apk",
                 command if command.starts_with("package uninstall") => "Success",
                 command if command.starts_with("package install") => {
-                    assert_eq!(read_exact(stream, 8), b"PK\x03\x04rest");
+                    assert_eq!(read_exact(stream, expected.len()), expected);
                     "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"
                 }
                 _ => return false,

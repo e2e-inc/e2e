@@ -9,7 +9,7 @@ use super::{AndroidSession, CLEANUP, confirm};
 use crate::call::Call;
 use crate::types::*;
 use std::fs::File;
-use std::io::{ErrorKind, Read, Seek};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -310,16 +310,16 @@ impl AndroidSession {
                 DriverFailure::invalid_argument(format!("{}: {} is not an APK file", call.label(), params.path)).with_hint("pass a built Android .apk file")
             );
         }
+        let size = metadata.len();
         let mut header = [0u8; 4];
         match file.read_exact(&mut header) {
-            Ok(()) if header == *b"PK\x03\x04" => file.rewind().map_err(unreadable)?,
+            Ok(()) if header == *b"PK\x03\x04" && has_zip_eocd(&mut file, size).map_err(unreadable)? => file.rewind().map_err(unreadable)?,
             Err(error) if error.kind() != ErrorKind::UnexpectedEof => return Err(unreadable(error)),
             _ => {
                 return Err(DriverFailure::invalid_argument(format!("{}: {} is not a valid APK file", call.label(), params.path))
                     .with_hint("check the path and that the file downloaded completely"));
             }
         }
-        let size = metadata.len();
         let user = self.user(call)?;
         let mut removed = false;
         if params.reinstall {
@@ -1095,6 +1095,31 @@ fn has_keyguard_overlay(tree: &Tree) -> bool {
         None if window.kind == SYSTEM_WINDOW => covers_screen(window.touchable.left, window.touchable.top, window.touchable.right, window.touchable.bottom),
         _ => false,
     })
+}
+
+/// Checks that a ZIP archive ends with an End of Central Directory record (`PK\x05\x06`), catching truncated downloads.
+fn has_zip_eocd(file: &mut File, size: u64) -> std::io::Result<bool> {
+    const MIN_EOCD: usize = 22;
+    const MAX_EOCD_SEARCH: u64 = 22 + 65_535;
+    if size < MIN_EOCD as u64 {
+        return Ok(false);
+    }
+    let start = size.saturating_sub(MAX_EOCD_SEARCH);
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::with_capacity((size - start) as usize);
+    file.read_to_end(&mut tail)?;
+    if tail.len() < MIN_EOCD {
+        return Ok(false);
+    }
+    for i in (0..=tail.len() - MIN_EOCD).rev() {
+        if &tail[i..i + 4] == b"PK\x05\x06" {
+            let comment_len = usize::from(u16::from_le_bytes([tail[i + 20], tail[i + 21]]));
+            if i + MIN_EOCD + comment_len == tail.len() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Actionable hint for common `pm install` failure codes.
