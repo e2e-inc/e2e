@@ -80,7 +80,9 @@ pub fn play_for(path: &Path, played: Duration) -> Result<()> {
     let Some((at, bytes)) = change(&mut File::open(path)?, played)? else { return Ok(()) };
     let (copy, mut file) = create_temp(path)?;
     let replaced = (|| {
-        std::io::copy(&mut File::open(path)?, &mut file)?;
+        let mut src = File::open(path)?;
+        file.set_permissions(src.metadata()?.permissions())?;
+        std::io::copy(&mut src, &mut file)?;
         file.seek(SeekFrom::Start(at))?;
         file.write_all(&bytes)?;
         drop(file);
@@ -92,11 +94,18 @@ pub fn play_for(path: &Path, played: Duration) -> Result<()> {
 fn create_temp(path: &Path) -> Result<(std::ffi::OsString, File)> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let pid = std::process::id();
+    let mut open = File::options();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
     loop {
         let mut copy = path.as_os_str().to_owned();
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         copy.push(format!(".{pid}-{n}.part"));
-        match File::options().write(true).create_new(true).open(&copy) {
+        match open.open(&copy) {
             Ok(file) => return Ok((copy, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
