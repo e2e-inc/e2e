@@ -518,7 +518,7 @@ export async function collectSetups(config: ResolvedConfig, signal?: AbortSignal
 }
 
 export interface DiscoveredFiles {
-  readonly selectedFileCount: number;
+  readonly selectedByTarget: ReadonlyMap<string, number>;
   readonly hasLineFilter: boolean;
 }
 
@@ -535,8 +535,16 @@ export async function collect(
   const { files: selectedFiles, unmatched, lines } = selectPositionals(config.projectRoot, discovered, positionals);
   const selected = new Set(selectedFiles);
   const isSelected = (file: string): boolean => selected.has(file) && (included === undefined || included.has(file));
-  const selectedFileCount = selectedFiles.filter((file) => included === undefined || included.has(file)).length;
-  onDiscovered?.({ selectedFileCount, hasLineFilter: lines.size > 0 });
+  if (onDiscovered !== undefined) {
+    const selectedByTarget = new Map<string, number>();
+    for (const file of selectedFiles) {
+      if (included !== undefined && !included.has(file)) continue;
+      for (const targetName of targetsOf.get(file) ?? []) {
+        selectedByTarget.set(targetName, (selectedByTarget.get(targetName) ?? 0) + 1);
+      }
+    }
+    onDiscovered({ selectedByTarget, hasLineFilter: lines.size > 0 });
+  }
   const narrowed = positionals.length > 0 || included !== undefined;
   const skippable = (file: string): boolean => narrowed && !isSelected(file);
   const { files, uncollected } = await collectFiles(config, discovered, targetsOf, isSelected, skippable, lines, graph, signal);

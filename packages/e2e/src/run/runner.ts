@@ -1293,10 +1293,18 @@ function standbyWorkerCount(
   workers: number,
   discovered: DiscoveredFiles,
 ): number {
-  if (discovered.selectedFileCount <= 0 || targets.length === 0) return 0;
+  let pairs = 0;
+  let parallel = false;
+  for (const target of targets) {
+    const files = discovered.selectedByTarget.get(target.name) ?? 0;
+    if (files === 0) continue;
+    pairs += files;
+    if (target.fullyParallel) parallel = true;
+  }
+  if (pairs <= 0) return 0;
   if (hasNarrowingFilter(options) || discovered.hasLineFilter) return 1;
-  if (targets.some((target) => target.fullyParallel)) return workers;
-  return Math.min(workers, discovered.selectedFileCount * targets.length);
+  if (parallel) return workers;
+  return Math.min(workers, pairs);
 }
 
 function plannedWorkers(plans: readonly TargetWorkPlan[], runWorkers: number): number {
