@@ -13,6 +13,7 @@ mod field;
 mod hid;
 mod objc;
 mod pasteboard;
+mod places;
 mod probe;
 mod pulse;
 mod screen;
