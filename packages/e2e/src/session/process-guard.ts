@@ -88,12 +88,10 @@ export async function readProjectTelemetry(
 ): Promise<boolean> {
   if (!telemetry.enabled) return false;
   const read = (async () => {
-    const [{ discoverConfig }, { loadProjectConfig }] = await Promise.all([
-      import('../config/load.ts'),
-      import('./config.ts'),
-    ]);
+    const { discoverConfig } = await import('../config/load.ts');
     const { configPath } = discoverConfig(project.cwd, project.config);
     if (configPath === undefined || project.loaded.has(configPath)) return;
+    const { loadProjectConfig } = await import('./config.ts');
     const config = await loadProjectConfig(configPath, process.env, 'session-exit');
     telemetry.applyConfig(config);
   })();

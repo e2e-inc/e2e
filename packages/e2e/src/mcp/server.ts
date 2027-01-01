@@ -118,8 +118,8 @@ function createLazyProjectSessionHost(
   let hostPromise: Promise<SessionHost> | undefined;
   let closed = false;
   const load = (): Promise<SessionHost> => {
-    if (closed) return Promise.reject(new ConfigurationError('SESSION_OPEN', 'the server is shutting down; no session can open'));
     if (hostPromise !== undefined) return hostPromise;
+    if (closed) return Promise.reject(new ConfigurationError('SESSION_OPEN', 'the server is shutting down; no session can open'));
     hostPromise = import('../session/process.ts').then(({ createProjectSessionHost }) => createProjectSessionHost(options));
     return hostPromise;
   };
