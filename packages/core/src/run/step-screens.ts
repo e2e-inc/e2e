@@ -1,6 +1,6 @@
-import { describeNode, redactNode, type RedactedNode } from '../agent/observation.ts';
+import { describeSemanticNode } from '../agent/observation.ts';
 import { bound } from '../internal/text.ts';
-import type { Observation } from '../engine/surface.ts';
+import type { Observation, SemanticNode } from '../engine/surface.ts';
 import type { SecretLedger } from '../internal/redact.ts';
 
 const MAX_SCREEN_CHANGES = 12;
@@ -44,7 +44,16 @@ export function compareScreens(previous: { readonly step: number; readonly scree
   };
 }
 
+function sameLines(before: readonly ScreenLine[], after: readonly ScreenLine[]): boolean {
+  if (before.length !== after.length) return false;
+  for (let i = 0; i < before.length; i += 1) {
+    if (before[i]!.id !== after[i]!.id || before[i]!.text !== after[i]!.text) return false;
+  }
+  return true;
+}
+
 function diffLines(before: readonly ScreenLine[], after: readonly ScreenLine[]): string[] {
+  if (sameLines(before, after)) return [];
   const beforeById = new Map(before.map((line) => [line.id, line] as const));
   const paired = new Set<ScreenLine>();
   const changed = new Map<ScreenLine, ScreenLine>();
@@ -90,16 +99,24 @@ const UNCOMPARED_STATES: ReadonlySet<string> = new Set(['focused']);
 
 export function traceScreen(observation: Observation, options: TraceScreenOptions): ScreenText | undefined {
   if (observation.kind !== 'semantic') return undefined;
-  const { redact } = options.ledger;
+  const redact = options.ledger.redactsAnything === false ? undefined : options.ledger.redact;
   const lines: ScreenLine[] = [];
   let bytes = 0;
-  const walk = (node: RedactedNode): boolean => {
-    const text = describeNode(node, options.appOrigin, UNCOMPARED_STATES);
+  const walk = (node: SemanticNode): boolean => {
+    const text = describeSemanticNode(node, options.appOrigin, UNCOMPARED_STATES, redact);
     bytes += Buffer.byteLength(text, 'utf8') + 1;
     if (lines.length > 0 && bytes > options.maxBytes) return false;
     lines.push({ id: node.ref.id, text });
-    return (node.children ?? []).every(walk);
+    const children = node.children;
+    if (children !== undefined) {
+      for (let i = 0; i < children.length; i += 1) {
+        if (!walk(children[i]!)) return false;
+      }
+    }
+    return true;
   };
-  walk(redactNode(observation.tree, redact));
-  return { location: observation.location === undefined ? undefined : redact(observation.location), lines };
+  walk(observation.tree);
+  let location = observation.location;
+  if (location !== undefined && redact !== undefined) location = redact(location);
+  return { location, lines };
 }

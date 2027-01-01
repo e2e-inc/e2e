@@ -176,7 +176,7 @@ function redactText(text: string, redact: (text: string) => string): string {
   return read === collapsed ? redacted : read;
 }
 
-function holdsSecret(node: SemanticNode, redact: (text: string) => string): boolean {
+function holdsSecret(node: Pick<SemanticNode, 'value' | 'text'>, redact: (text: string) => string): boolean {
   return [node.value, node.text].some((text) => text !== undefined && redactText(text, redact) !== text);
 }
 
@@ -288,25 +288,77 @@ export function formatNode(node: RedactedNode, depth: number, appOrigin?: string
 }
 
 export function describeNode(node: RedactedNode, appOrigin?: string, ignoreStates: ReadonlySet<string> = new Set()): string {
+  return renderNodeDescription(node, appOrigin, ignoreStates, undefined);
+}
+
+export function describeSemanticNode(
+  node: SemanticNode,
+  appOrigin: string | undefined,
+  ignoreStates: ReadonlySet<string>,
+  redact: ((text: string) => string) | undefined,
+): string {
+  return renderNodeDescription(node, appOrigin, ignoreStates, redact);
+}
+
+function redactField(value: string | undefined, redact: ((text: string) => string) | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return redact === undefined ? value : redactText(value, redact);
+}
+
+function describedAttributes(
+  attributes: Readonly<Record<string, string>> | undefined,
+  needPlaceholder: boolean,
+  redact: ((text: string) => string) | undefined,
+): { readonly href: string | undefined; readonly placeholder: string | undefined } {
+  if (attributes === undefined) return { href: undefined, placeholder: undefined };
+  if (redact === undefined) {
+    return { href: attributes['href'], placeholder: needPlaceholder ? attributes['placeholder'] : undefined };
+  }
+  let href: string | undefined;
+  let placeholder: string | undefined;
+  for (const [rawKey, rawValue] of Object.entries(attributes)) {
+    const key = redactText(rawKey, redact);
+    if (key === 'href') href = redactText(rawValue, redact);
+    else if (needPlaceholder && key === 'placeholder') placeholder = redactText(rawValue, redact);
+  }
+  return { href, placeholder };
+}
+
+function renderNodeDescription(
+  node: Pick<
+    SemanticNode,
+    'role' | 'name' | 'text' | 'testId' | 'attributes' | 'states' | 'value' | 'selection' | 'inputPurpose' | 'childrenOutOfView'
+  >,
+  appOrigin: string | undefined,
+  ignoreStates: ReadonlySet<string>,
+  redact: ((text: string) => string) | undefined,
+): string {
   const parts: string[] = [];
-  if (node.role !== undefined && node.role !== '') parts.push(node.role);
-  if (node.name !== undefined && node.name !== '') parts.push(JSON.stringify(node.name));
-  const text = node.text === undefined ? '' : collapseText(node.text);
-  if (text !== '' && text !== node.name) parts.push(`text=${JSON.stringify(text)}`);
-  if (node.testId !== undefined && node.testId !== '') parts.push(`testid=${JSON.stringify(node.testId)}`);
-  const href = node.attributes?.['href'];
+  const role = redactField(node.role, redact);
+  if (role !== undefined && role !== '') parts.push(role);
+  const name = redactField(node.name, redact);
+  if (name !== undefined && name !== '') parts.push(JSON.stringify(name));
+  const rawText = redactField(node.text, redact);
+  const text = rawText === undefined ? '' : collapseText(rawText);
+  if (text !== '' && text !== name) parts.push(`text=${JSON.stringify(text)}`);
+  const testId = redactField(node.testId, redact);
+  if (testId !== undefined && testId !== '') parts.push(`testid=${JSON.stringify(testId)}`);
+  const { href, placeholder } = describedAttributes(node.attributes, (name ?? '') === '', redact);
   if (href !== undefined && href !== '') parts.push(`href=${JSON.stringify(renderHref(href, appOrigin))}`);
-  const placeholder = node.attributes?.['placeholder'];
-  if (placeholder !== undefined && placeholder !== '' && (node.name ?? '') === '') {
-    parts.push(`placeholder=${JSON.stringify(placeholder)}`);
-  }
-  if (node.states?.secure === true) {
+  if (placeholder !== undefined && placeholder !== '') parts.push(`placeholder=${JSON.stringify(placeholder)}`);
+  const secure = node.states?.secure === true;
+  if (secure) {
     parts.push('value=<secure>');
-  } else if (node.value !== undefined && node.value !== '') {
-    parts.push(`value=${JSON.stringify(node.value)}`);
+  } else {
+    const value = redactField(node.value, redact);
+    if (value !== undefined && value !== '') parts.push(`value=${JSON.stringify(value)}`);
   }
-  if (node.selection !== undefined && node.selection !== '') {
-    parts.push(`selection=${JSON.stringify(node.selection)}`);
+  if (node.selection !== undefined && node.selection !== '' && !secure) {
+    let selection: string | undefined = node.selection;
+    if (redact !== undefined) {
+      selection = holdsSecret(node, redact) ? undefined : redactText(node.selection, redact);
+    }
+    if (selection !== undefined && selection !== '') parts.push(`selection=${JSON.stringify(selection)}`);
   }
   if (node.inputPurpose !== undefined && node.inputPurpose !== 'none') {
     parts.push(`purpose=${node.inputPurpose}`);
@@ -314,10 +366,13 @@ export function describeNode(node: RedactedNode, appOrigin?: string, ignoreState
   if (node.childrenOutOfView !== undefined && node.childrenOutOfView > 0) {
     parts.push(`(${node.childrenOutOfView} more out of view)`);
   }
-  const states = Object.entries(node.states ?? {})
-    .filter(([key, value]) => value === true && !ignoreStates.has(key))
-    .map(([key]) => key);
-  if (states.length > 0) parts.push(`[${states.join(' ')}]`);
+  if (node.states !== undefined) {
+    const states: string[] = [];
+    for (const [key, value] of Object.entries(node.states)) {
+      if (value === true && !ignoreStates.has(key)) states.push(key);
+    }
+    if (states.length > 0) parts.push(`[${states.join(' ')}]`);
+  }
   return parts.join(' ');
 }
 
