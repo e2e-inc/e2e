@@ -126,6 +126,9 @@ const TAP_EVERY: Duration = Duration::from_millis(260);
 const COASTS: Duration = Duration::from_secs(3);
 /// How long the banner of a notification that took a press may stay.
 const BANNER_LEAVES: Duration = Duration::from_secs(1);
+/// How long iOS may take to end an app that runs after one of its permissions was reset. It took up to 36 ms on the test
+/// iPhone, and an app that had no answer to forget is not ended.
+const PERMISSION_END: Duration = Duration::from_millis(250);
 /// How long a system alert gets to leave after a tap on it.
 const ALERT_LEAVES: Duration = Duration::from_secs(1);
 /// How long the app under a system alert gets to be in front again after the alert went.
@@ -149,6 +152,20 @@ pub trait Host: Send + Sync {
         Err(unsupported(call, "a simulator has no lock state to read"))
     }
 }
+
+/// The permissions that XCTest has a protected resource for. It has none for notifications, motion, and Siri.
+const RESETTABLE: [Permission; 8] = [
+    Permission::Camera,
+    Permission::Microphone,
+    Permission::Photos,
+    Permission::Contacts,
+    Permission::Calendar,
+    Permission::Reminders,
+    Permission::Location,
+    Permission::MediaLibrary,
+];
+
+const ON_SIMULATOR: &str = "run this test on an iOS simulator";
 
 fn unsupported(call: &Call, why: &str) -> DriverFailure {
     DriverFailure::unsupported(format!("{}: {why}", call.label()))
@@ -2361,8 +2378,68 @@ impl MobileSession for Session {
         self.host.is_locked(call)
     }
 
-    fn set_permission(&mut self, _params: &PermissionParams, call: &Call) -> Outcome<()> {
-        Err(unsupported(call, "an iPhone's permissions change only in Settings, or by answering the prompt"))
+    /// XCTest can only make iOS forget what was answered, so that the app asks again.
+    fn set_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {
+        const ANSWER: &str = "let the app ask, and answer its prompt with context.alert('accept') or context.alert('dismiss')";
+        let PermissionParams { bundle_id, permission, state } = params;
+        if bundle_id.trim().is_empty() {
+            return Err(DriverFailure::invalid_argument(format!("{}: bundleId is empty", call.label())));
+        }
+        if *state != PermissionState::Reset {
+            return Err(unsupported(call, "a permission can only be reset on a physical iPhone or iPad, not granted or denied").with_hint(ANSWER));
+        }
+        let wanted = match permission {
+            Permission::All => &RESETTABLE[..],
+            one if RESETTABLE.contains(one) => std::slice::from_ref(one),
+            other => {
+                let why = format!("XCTest cannot reset the {} permission on a physical iPhone or iPad", json!(other).as_str().unwrap_or_default());
+                return Err(unsupported(call, &why).with_hint("reinstall the app, which resets it, or change it in Settings"));
+            }
+        };
+        for (count, one) in wanted.iter().enumerate() {
+            let ends = if count + 1 == wanted.len() { PERMISSION_END } else { Duration::ZERO };
+            let reset = self.act(json!({ "op": "reset_permission", "app": bundle_id, "permission": one, "endsMs": ends.as_millis() as u64 }), call);
+            after(count > 0, reset).map_err(|failure| match failure.code {
+                // The app and the permission are known to be valid here, so it is the operation that the runner does not know.
+                DriverErrorCode::InvalidArgument => DriverFailure { code: DriverErrorCode::UnsupportedCapability, ..failure }
+                    .with_hint("the XCTest runner on the device is an older one; end it, and open the session again"),
+                _ => failure,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn shake(&mut self, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "XCTest cannot shake a physical iPhone or iPad").with_hint(ON_SIMULATOR))
+    }
+
+    fn lock(&mut self, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "XCTest cannot press the lock button of a physical iPhone or iPad").with_hint(ON_SIMULATOR))
+    }
+
+    fn unlock(&mut self, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "XCTest cannot unlock a physical iPhone or iPad").with_hint("unlock it by hand, and turn Auto-Lock off"))
+    }
+
+    fn set_locale(&mut self, _locale: Option<&str>, call: &Call) -> Outcome<LocaleChange> {
+        Err(unsupported(call, "the language and region of a physical iPhone or iPad change only in Settings")
+            .with_hint("start the app in another language with the launch arguments AppleLanguages and AppleLocale"))
+    }
+
+    fn set_wifi(&mut self, _enabled: bool, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "XCTest cannot switch the Wi-Fi of a physical iPhone or iPad"))
+    }
+
+    fn set_airplane_mode(&mut self, _enabled: bool, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "XCTest cannot switch the airplane mode of a physical iPhone or iPad"))
+    }
+
+    fn biometric(&mut self, _params: &BiometricParams, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "Face ID and Touch ID of a physical iPhone or iPad take only a real face or finger").with_hint(ON_SIMULATOR))
+    }
+
+    fn enroll_biometric(&mut self, _params: &EnrollBiometricParams, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "a face or finger is enrolled on a physical iPhone or iPad only in Settings").with_hint(ON_SIMULATOR))
     }
 
     fn set_location(&mut self, params: &LocationParams, call: &Call) -> Outcome<()> {
@@ -2395,7 +2472,7 @@ impl MobileSession for Session {
     }
 
     fn clear_keychain(&mut self, call: &Call) -> Outcome<()> {
-        Err(unsupported(call, "an iPhone's keychain cannot be cleared"))
+        Err(unsupported(call, "a physical iPhone or iPad gives no access to its keychain").with_hint(ON_SIMULATOR))
     }
 
     fn read_clipboard(&mut self, call: &Call) -> Outcome<String> {

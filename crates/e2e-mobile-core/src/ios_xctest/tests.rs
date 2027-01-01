@@ -3454,6 +3454,102 @@ fn a_home_press_that_a_system_alert_swallows_is_a_failure() {
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, true));
 }
 
+fn permission(permission: Permission, state: PermissionState) -> PermissionParams {
+    PermissionParams { bundle_id: "com.example.shop".into(), permission, state }
+}
+
+#[test]
+fn a_permission_that_xctest_can_reset_is_reset_by_the_runner() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    let mut resets = |wanted| {
+        session.set_permission(&permission(wanted, PermissionState::Reset), &call(5000)).unwrap();
+        let requests = runner.requests();
+        assert!(requests.iter().all(|request| request["op"] == "reset_permission" && request["app"] == "com.example.shop"), "{requests:?}");
+        let ends: Vec<_> = requests.iter().rev().map(|request| request["endsMs"].as_u64().unwrap()).collect();
+        assert!(ends[0] > 0 && ends[1..].iter().all(|ms| *ms == 0), "the app is waited for once, after the last: {ends:?}");
+        requests.iter().map(|request| request["permission"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let named = [
+        (Permission::Camera, "camera"),
+        (Permission::Microphone, "microphone"),
+        (Permission::Photos, "photos"),
+        (Permission::Contacts, "contacts"),
+        (Permission::Calendar, "calendar"),
+        (Permission::Reminders, "reminders"),
+        (Permission::Location, "location"),
+        (Permission::MediaLibrary, "media-library"),
+    ];
+    for (wanted, name) in named {
+        assert_eq!(resets(wanted), [name]);
+    }
+    assert_eq!(resets(Permission::All), named.map(|(_, name)| name));
+}
+
+#[test]
+fn a_permission_that_xctest_cannot_change_is_refused_before_the_runner_is_asked() {
+    use PermissionState::{Deny, Grant, Reset};
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    let cases = [
+        (Permission::Camera, Grant, "can only be reset"),
+        (Permission::Camera, Deny, "can only be reset"),
+        (Permission::All, Grant, "can only be reset"),
+        (Permission::Notifications, Reset, "notifications"),
+        (Permission::Motion, Reset, "motion"),
+        (Permission::Siri, Reset, "siri"),
+    ];
+    for (wanted, state, why) in cases {
+        let failure = session.set_permission(&permission(wanted, state), &call(5000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::UnsupportedCapability, false), "{wanted:?} {state:?}");
+        assert!(failure.message.contains(why), "{}", failure.message);
+    }
+    let nameless = PermissionParams { bundle_id: String::new(), ..permission(Permission::Camera, Reset) };
+    assert_eq!(session.set_permission(&nameless, &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
+    assert_eq!(runner.ops(), [""; 0]);
+}
+
+#[test]
+fn a_reset_that_the_runner_does_not_know_is_unsupported_and_one_that_failed_may_have_been_made() {
+    let reset = |answer: fn() -> Answer| {
+        let runner = Runner::start(move |_, _| answer());
+        let failure = runner.session().set_permission(&permission(Permission::Camera, PermissionState::Reset), &call(5000)).unwrap_err();
+        (failure.code, failure.delivered)
+    };
+    assert_eq!(reset(|| Answer::Refuse("INVALID_ARGUMENT", false)), (DriverErrorCode::UnsupportedCapability, false));
+    assert_eq!(reset(|| Answer::Refuse("ENGINE_FAILURE", true)), (DriverErrorCode::EngineFailure, true));
+
+    let runner = Runner::start(|_, count| if count == 0 { Answer::Json(Value::Null) } else { Answer::Fail("no") });
+    let failure = runner.session().set_permission(&permission(Permission::All, PermissionState::Reset), &call(5000)).unwrap_err();
+    assert!(failure.delivered, "the first of them was reset");
+}
+
+#[test]
+fn what_xctest_cannot_do_on_a_phone_says_why() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    let call = call(5000);
+    let answer = BiometricParams { sensor: BiometricSensor::FaceId, result: BiometricMatch::Match };
+    let enroll = EnrollBiometricParams { sensor: BiometricSensor::FaceId, enrolled: true };
+    let refused = [
+        session.shake(&call).unwrap_err(),
+        session.lock(&call).unwrap_err(),
+        session.unlock(&call).unwrap_err(),
+        session.set_locale(Some("fr-FR"), &call).unwrap_err(),
+        session.set_wifi(false, &call).unwrap_err(),
+        session.set_airplane_mode(true, &call).unwrap_err(),
+        session.biometric(&answer, &call).unwrap_err(),
+        session.enroll_biometric(&enroll, &call).unwrap_err(),
+        session.clear_keychain(&call).unwrap_err(),
+        session.clear_app_data("com.example.shop", &call).unwrap_err(),
+    ];
+    for failure in refused {
+        assert_eq!(failure.code, DriverErrorCode::UnsupportedCapability);
+        assert!(failure.message.contains("iPhone"), "{}", failure.message);
+    }
+    assert_eq!(runner.ops(), [""; 0]);
+}
+
 #[test]
 fn a_field_inside_the_one_with_the_focus_is_filled_without_a_tap() {
     let mut held = String::new();

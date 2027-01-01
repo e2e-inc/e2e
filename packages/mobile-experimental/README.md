@@ -574,6 +574,12 @@ covers them. These parts differ:
   with a message that has the alert's title and says how to answer it:
   `context.alert('dismiss')` or `context.alert('accept')`. The engine answers
   no alert on its own.
+- **Permissions on a physical iPhone or iPad:** `context.setPermission()` takes
+  `reset` for `camera`, `microphone`, `photos`, `contacts`, `calendar`,
+  `reminders`, `location`, and `media-library`, so the app asks again. iOS ends
+  the app if it runs and had an answer, so reset before `app.open()`. `grant`,
+  `deny`, and every other permission fail with `UNSUPPORTED_CAPABILITY`: answer
+  the prompt with `context.alert()`. `@e2e-dev/mobile` sets no permission there.
 - **Biometrics:** `context.setBiometrics()` and `context.enrollBiometrics()`
   fail with `UNSUPPORTED_CAPABILITY` for a sensor the simulator doesn't have,
   such as `touchid` on a Face ID iPhone. `fingerprint` works on an Android

@@ -143,6 +143,13 @@ final class Device {
     case "clear_location":
       XCUIDevice.shared.location = nil
       return done
+    case "reset_permission":
+      guard let resource = Self.resources[r["permission"] as? String ?? ""] else { throw Failure("XCTest cannot reset this permission", code: "INVALID_ARGUMENT") }
+      let app = try named(r)
+      app.resetAuthorizationStatus(for: resource)
+      // iOS ends an app that runs, a moment later, when its answer changed. One opened before that would be ended too.
+      if app.state.rawValue > XCUIApplication.State.notRunning.rawValue, n("endsMs") > 0 { _ = app.wait(for: .notRunning, timeout: n("endsMs") / 1000) }
+      return done
 
     case "video_start":
       try startVideo(showTouches: r["showTouches"] as? Bool ?? false)
@@ -360,6 +367,12 @@ final class Device {
       }
     #endif
   }
+
+  /// What XCTest calls each permission that it can reset.
+  private static let resources: [String: XCUIProtectedResource] = [
+    "camera": .camera, "microphone": .microphone, "photos": .photos, "contacts": .contacts, "calendar": .calendar,
+    "reminders": .reminders, "location": .location, "media-library": .mediaLibrary,
+  ]
 
   // MARK: Clipboard
 
