@@ -2690,7 +2690,7 @@ fn recorder(asked: &str, stream: &mut TcpStream, interrupted: &AtomicBool, last_
 
 #[test]
 fn a_recording_that_is_lost_fails_once_and_the_next_one_starts() {
-    for (last_word, reason) in [(packet(3, &[0]), "no index"), (Vec::new(), "ADB closed the connection")] {
+    for (last_word, reason) in [(packet(3, &[0]), "no index"), (Vec::new(), "no index")] {
         let interrupted = AtomicBool::new(false);
         let service = move |asked: &str, stream: &mut TcpStream| {
             if words(asked).as_deref() == Some("settings get system show_touches") {
@@ -2759,7 +2759,9 @@ fn a_recording_whose_transfer_failed_is_brought_here_by_the_next_stop() {
 fn a_recording_outlives_a_cable_that_comes_out_as_it_is_stopped() {
     let index = [&36u32.to_be_bytes()[..], b"moov", &28u32.to_be_bytes(), b"mvhd", &[0; 12], &1000u32.to_be_bytes(), &2500u32.to_be_bytes()].concat();
     let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
-    for (pulled_at, comes_back, interrupts) in [("stop", true, 0), ("interrupt", true, 1), ("transfer", true, 1), ("transfer", false, 1)] {
+    for (pulled_at, comes_back, interrupts) in
+        [("recording", true, 0), ("stop", true, 0), ("interrupt", true, 1), ("transfer", true, 1), ("transfer", false, 1)]
+    {
         let cable = Cable::new("device 'emulator-5554' not found", "");
         let (refuses, serving) = (cable.clone(), cable.clone());
         let (interrupted, polls, transfers, whole) = (Arc::new(AtomicBool::new(false)), AtomicUsize::new(0), AtomicUsize::new(0), whole.clone());
@@ -2795,6 +2797,13 @@ fn a_recording_outlives_a_cable_that_comes_out_as_it_is_stopped() {
             cable.pull();
             recorder_ends.store(true, Ordering::SeqCst);
         }
+        if pulled_at == "recording" {
+            // The phone is back by the time of the stop, and only the stream tells.
+            recorder_ends.store(true, Ordering::SeqCst);
+            while !session.recording.as_mut().unwrap().has_lost_stream() {
+                std::thread::yield_now();
+            }
+        }
         if !comes_back {
             let failure = session.stop_video(&call(60_000)).unwrap_err();
             assert_eq!((failure.code, failure.delivered, failure.retryable), (DriverErrorCode::EngineFailure, false, true), "{}", failure.message);
@@ -2802,6 +2811,43 @@ fn a_recording_outlives_a_cable_that_comes_out_as_it_is_stopped() {
         cable.comes_back();
         assert_eq!(session.stop_video(&call(20_000)).unwrap().duration_ms, 2500.0, "pulled at {pulled_at}");
         assert_eq!(adb.services().iter().filter(|service| service.contains("kill -INT 42")).count(), interrupts, "pulled at {pulled_at}");
+        let _ = std::fs::remove_file(&params.path);
+    }
+}
+
+/// Whether an interrupt whose answer was lost got to the recorder shows only in whether that ends.
+#[test]
+fn an_interrupt_that_may_have_arrived_is_sent_again_only_to_a_recorder_that_goes_on() {
+    let index = [&36u32.to_be_bytes()[..], b"moov", &28u32.to_be_bytes(), b"mvhd", &[0; 12], &1000u32.to_be_bytes(), &2500u32.to_be_bytes()].concat();
+    let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
+    for (name, answers_late, arrives, interrupts) in [("late", true, true, 1), ("lost", false, true, 1), ("missed", false, false, 2)] {
+        let (interrupted, sent, whole) = (Arc::new(AtomicBool::new(false)), AtomicUsize::new(0), whole.clone());
+        let recorder_ends = interrupted.clone();
+        let service = move |asked: &str, stream: &mut TcpStream| {
+            if asked.contains("kill -INT 42") && sent.fetch_add(1, Ordering::SeqCst) == 0 {
+                if answers_late {
+                    let _ = std::io::copy(stream, &mut std::io::sink());
+                } else {
+                    interrupted.store(arrives, Ordering::SeqCst);
+                }
+                return true;
+            }
+            recorder(asked, stream, &interrupted, &packet(3, &[0]), || whole.clone())
+        };
+        let (adb, mut session) = phone(service, |_, _| Vec::new());
+        let params = video(&format!("unsure-{name}"), false);
+        session.start_video(&params, &call(5000)).unwrap();
+        if answers_late {
+            let failure = session.stop_video(&call(300)).unwrap_err();
+            assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Timeout, false), "{}", failure.message);
+            // The recorder is still at its file when the next stop begins.
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                recorder_ends.store(true, Ordering::SeqCst);
+            });
+        }
+        assert_eq!(session.stop_video(&call(20_000)).unwrap().duration_ms, 2500.0, "{name}");
+        assert_eq!(adb.services().iter().filter(|service| service.contains("kill -INT 42")).count(), interrupts, "{name}");
         let _ = std::fs::remove_file(&params.path);
     }
 }
