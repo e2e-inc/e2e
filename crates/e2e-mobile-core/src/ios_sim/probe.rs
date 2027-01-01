@@ -125,7 +125,9 @@ fn device_checks(device: &Device, call: &Call, checks: &mut Vec<DoctorCheck>) ->
     })?;
     add("Screen", {
         let started = Instant::now();
-        Screen::connect(device, &step()).and_then(|screen| screen.frame(Orientation::Portrait)).map(|frame| format!("{}x{} {}", frame.width, frame.height, timed(started)))
+        Screen::connect(device, &step())
+            .and_then(|screen| screen.frame(Orientation::Portrait))
+            .map(|frame| format!("{}x{} {}", frame.width, frame.height, timed(started)))
     })?;
     checks.push(match is_suspect(device, &step()) {
         // Only a session tests it, since that shows on the screen.
