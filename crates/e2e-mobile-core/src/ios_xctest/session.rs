@@ -1905,7 +1905,8 @@ impl Filled {
     /// The field on a later screen, and `None` once something else has the focus, or nothing.
     fn find<'a>(&self, screen: &'a RawSnapshot) -> Option<&'a RawNode> {
         let now = Self::of(screen, self.point);
-        let same = now.app == self.app && (now.holder == self.holder || now.is_relabelled(self));
+        let same_place = now.lines.as_ref().map(|lines| lines.place) == self.lines.as_ref().map(|lines| lines.place);
+        let same = now.app == self.app && ((now.holder == self.holder && same_place) || now.is_relabelled(self));
         if same { active_field(screen, self.point) } else { None }
     }
 }
@@ -2235,7 +2236,8 @@ impl MobileSession for Session {
         self.client.restore.take_if(|app| app == bundle_id);
         let host = Arc::clone(&self.host);
         let mut front = || {
-            let front: Front = self.read(json!({ "op": "foreground_app", "app": bundle_id }), call).ok()?;
+            let probe = call.capped(Duration::from_secs(1).min(call.remaining() / 2));
+            let front: Front = self.read(json!({ "op": "foreground_app", "app": bundle_id }), &probe).ok()?;
             if front.bundle_id == bundle_id { ForegroundAppInfo::from(front).pid } else { None }
         };
         let ended = host.terminate(bundle_id, &mut front, call);
