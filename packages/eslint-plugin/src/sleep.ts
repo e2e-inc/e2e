@@ -1,126 +1,103 @@
 import type { ESTree, SourceCode, Variable } from '@oxlint/plugins';
-import { rule, isCallback, key, type Callback } from './ast.ts';
+import { key, rule, unwrap, type Callback, type Node } from './ast.ts';
 
-type TimerImport = 'setTimeout' | 'scheduler' | 'namespace';
+const timerModules = new Set(['node:timers/promises', 'timers/promises']);
 
-const TIMERS_PROMISES = new Set(['node:timers/promises', 'timers/promises']);
-
-type TimerImports = Map<ESTree.Node, TimerImport>;
-
-function isSetTimeout(callee: ESTree.Node): boolean {
+function isSetTimeout(callee: Node): boolean {
   if (callee.type === 'Identifier') return callee.name === 'setTimeout';
   return (
-    key(callee) === 'setTimeout' &&
     callee.type === 'MemberExpression' &&
+    key(callee) === 'setTimeout' &&
     callee.object.type === 'Identifier' &&
     (callee.object.name === 'globalThis' || callee.object.name === 'window')
   );
 }
 
-function unwrapTimer(expression: ESTree.Expression): ESTree.Expression {
-  let current = expression;
-  while (true) {
-    if (current.type === 'ParenthesizedExpression') {
-      current = current.expression;
-    } else if (current.type === 'AssignmentExpression') {
-      current = current.right;
-    } else if (current.type === 'UnaryExpression' && current.operator === 'void') {
-      current = current.argument;
-    } else if (current.type === 'CallExpression' && key(current.callee) === 'unref' && current.callee.type === 'MemberExpression') {
-      current = current.callee.object;
-    } else {
-      return current;
-    }
-  }
+function isZeroDelay(delay: Node | undefined): boolean {
+  const value = unwrap(delay);
+  if (!value) return true;
+  const inner = value.type === 'UnaryExpression' && (value.operator === '+' || value.operator === '-') ? unwrap(value.argument) : value;
+  return inner?.type === 'Literal' && inner.value === 0;
 }
 
-function topLevelExpressions(fn: Callback): ESTree.Expression[] {
-  const body = fn.body;
-  if (body === null) return [];
-  if (body.type !== 'BlockStatement') return [body];
-  return body.body.flatMap((statement): ESTree.Expression[] => {
-    if (statement.type === 'ExpressionStatement') return [statement.expression];
-    if (statement.type === 'ReturnStatement') return statement.argument ? [statement.argument] : [];
-    if (statement.type === 'VariableDeclaration') return statement.declarations.flatMap((declarator) => (declarator.init ? [declarator.init] : []));
+function expressions(fn: Callback): Node[] {
+  if (!fn.body) return [];
+  if (fn.body.type !== 'BlockStatement') return [fn.body];
+  return fn.body.body.flatMap((stmt): Node[] => {
+    if (stmt.type === 'ExpressionStatement') return [stmt.expression];
+    if (stmt.type === 'ReturnStatement' && stmt.argument) return [stmt.argument];
     return [];
   });
 }
 
-function resolvesWith(handler: ESTree.Node | undefined, resolve: Variable): boolean {
-  const isResolver = (node: ESTree.Node | undefined) => resolve.references.some(({ identifier }) => identifier === node);
-  if (!isCallback(handler)) return isResolver(handler);
-  return topLevelExpressions(handler).some((expression) => expression.type === 'CallExpression' && isResolver(expression.callee));
+function resolvesWith(handler: Node | undefined, resolve: Variable): boolean {
+  const isResolve = (node: Node | undefined) => resolve.references.some(({ identifier }) => identifier === node);
+  const value = unwrap(handler);
+  if (!value) return false;
+  if (value.type !== 'ArrowFunctionExpression' && value.type !== 'FunctionExpression') return isResolve(value);
+  return expressions(value).some((expr) => {
+    const inner = unwrap(expr);
+    return inner?.type === 'CallExpression' && isResolve(inner.callee);
+  });
 }
 
-function isZeroDelay(delay: ESTree.Node | undefined): boolean {
-  if (delay === undefined) return true;
-  if (delay.type === 'UnaryExpression' && (delay.operator === '+' || delay.operator === '-')) delay = delay.argument;
-  return delay.type === 'Literal' && delay.value === 0;
-}
-
-function isSleepExecutor(executor: Callback, sourceCode: SourceCode): boolean {
+function isSleepExecutor(executor: Callback, source: SourceCode): boolean {
   const param = executor.params[0];
   if (param?.type !== 'Identifier') return false;
-  const resolve = sourceCode.getScope(executor).set.get(param.name);
+  const resolve = source.getScope(executor).set.get(param.name);
   if (!resolve) return false;
-  const timers = topLevelExpressions(executor)
-    .map(unwrapTimer)
+  const timers = expressions(executor)
+    .map(unwrap)
     .filter(
-      (timer): timer is ESTree.CallExpression =>
-        timer.type === 'CallExpression' &&
-        isSetTimeout(timer.callee) &&
-        resolvesWith(timer.arguments[0], resolve) &&
-        !isZeroDelay(timer.arguments[1]),
+      (expr): expr is ESTree.CallExpression =>
+        expr?.type === 'CallExpression' &&
+        isSetTimeout(expr.callee) &&
+        resolvesWith(expr.arguments[0], resolve) &&
+        !isZeroDelay(expr.arguments[1]),
     );
-  if (timers.length === 0) return false;
-  return resolve.references.every(({ identifier }) => timers.some((timer) => timer.range[0] <= identifier.range[0] && identifier.range[1] <= timer.range[1]));
+  if (!timers.length) return false;
+  return resolve.references.every(({ identifier }) => timers.some((t) => t.range[0] <= identifier.range[0] && identifier.range[1] <= t.range[1]));
 }
 
-function collectTimerImports(program: ESTree.Program, sourceCode: SourceCode): TimerImports {
-  const imports: TimerImports = new Map();
-  for (const statement of program.body) {
-    if (statement.type !== 'ImportDeclaration' || !TIMERS_PROMISES.has(statement.source.value)) continue;
-    for (const specifier of statement.specifiers) {
-      let kind: TimerImport = 'namespace';
-      if (specifier.type === 'ImportSpecifier') {
-        const imported = specifier.imported.type === 'Identifier' ? specifier.imported.name : specifier.imported.value;
-        if (imported !== 'setTimeout' && imported !== 'scheduler') continue;
-        kind = imported;
-      }
-      const [binding] = sourceCode.getDeclaredVariables(specifier);
-      if (!binding) continue;
-      for (const { identifier } of binding.references) imports.set(identifier, kind);
-    }
-  }
-  return imports;
-}
-
-function isScheduler(node: ESTree.Node, imports: TimerImports): boolean {
-  if (imports.get(node) === 'scheduler') return true;
-  return node.type === 'MemberExpression' && key(node) === 'scheduler' && imports.get(node.object) === 'namespace';
-}
-
-function isPromiseTimer(callee: ESTree.Node, imports: TimerImports): boolean {
-  if (imports.get(callee) === 'setTimeout') return true;
-  if (callee.type !== 'MemberExpression') return false;
-  const name = key(callee);
-  if (name === 'wait') return isScheduler(callee.object, imports);
-  return name === 'setTimeout' && imports.get(callee.object) === 'namespace';
-}
-
-export const noTestSleep = rule('Wait for observable effects instead of sleeping.', (context) => {
-  const imports = collectTimerImports(context.sourceCode.ast, context.sourceCode);
-  const message = 'Replace the timer with an event wait, a retrying assertion or expect.poll.';
+export const noTestSleep = rule('Disallow wall-clock sleeps as synchronization in tests.', (context) => {
+  const imports = new Map<Node, 'setTimeout' | 'scheduler' | 'namespace'>();
   return {
-    CallExpression(node) {
-      if (isPromiseTimer(node.callee, imports) && !isZeroDelay(node.arguments[0])) {
-        context.report({ node, message });
+    Program(program) {
+      for (const stmt of program.body) {
+        if (stmt.type !== 'ImportDeclaration' || !timerModules.has(stmt.source.value)) continue;
+        for (const spec of stmt.specifiers) {
+          let kind: 'setTimeout' | 'scheduler' | 'namespace' = 'namespace';
+          if (spec.type === 'ImportSpecifier') {
+            const name = spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value;
+            if (name !== 'setTimeout' && name !== 'scheduler') continue;
+            kind = name;
+          }
+          const [binding] = context.sourceCode.getDeclaredVariables(spec);
+          for (const { identifier } of binding?.references ?? []) imports.set(identifier, kind);
+        }
       }
     },
-    'NewExpression:exit'(node) {
+    NewExpression(node) {
       if (node.callee.type !== 'Identifier' || node.callee.name !== 'Promise') return;
-      const executor = node.arguments[0];
-      if (isCallback(executor) && isSleepExecutor(executor, context.sourceCode)) context.report({ node, message });
+      const executor = unwrap(node.arguments[0]);
+      if (executor && (executor.type === 'ArrowFunctionExpression' || executor.type === 'FunctionExpression') && isSleepExecutor(executor, context.sourceCode)) {
+        context.report({ node, message: 'Replace the timer with an event wait, a retrying assertion or expect.poll.' });
+      }
+    },
+    CallExpression(node) {
+      const callee = unwrap(node.callee);
+      if (!callee || isZeroDelay(node.arguments[0])) return;
+      const direct = imports.get(callee) === 'setTimeout';
+      const method = callee.type === 'MemberExpression' ? key(callee) : undefined;
+      const namespaced = callee.type === 'MemberExpression' && method === 'setTimeout' && imports.get(callee.object) === 'namespace';
+      const waited =
+        callee.type === 'MemberExpression' &&
+        method === 'wait' &&
+        (imports.get(callee.object) === 'scheduler' ||
+          (callee.object.type === 'MemberExpression' && key(callee.object) === 'scheduler' && imports.get(callee.object.object) === 'namespace'));
+      if (direct || namespaced || waited) {
+        context.report({ node, message: 'Replace the timer with an event wait, a retrying assertion or expect.poll.' });
+      }
     },
   };
 });

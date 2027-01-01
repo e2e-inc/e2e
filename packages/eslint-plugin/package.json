@@ -35,15 +35,13 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./oxlint.json": "./oxlint.json",
-    "./oxlint-strict.json": "./oxlint-strict.json"
+    "./oxlint.json": "./oxlint.json"
   },
   "files": [
     "dist/*.js",
     "dist/index.d.ts",
     "NOTICE",
-    "oxlint.json",
-    "oxlint-strict.json"
+    "oxlint.json"
   ],
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc --project tsconfig.build.json && node ../../scripts/stamp-dist.ts",

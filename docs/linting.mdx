@@ -1,13 +1,13 @@
 ---
 title: Linting
-description: "Lint e2e test files with @e2e-dev/eslint-plugin in Oxlint or ESLint to catch replay-cache bugs, unawaited calls, flaky assertions, and secret leaks before tests run."
+description: "Lint e2e test files with @e2e-dev/eslint-plugin in Oxlint or ESLint to catch replay-cache bugs, flaky assertions, sleeps, and CI blockers before tests run."
 keywords: [lint, oxlint, eslint, rules, plugin, static analysis]
 ---
 
-`@e2e-dev/eslint-plugin` checks `*.e2e.*` test files in both
-[Oxlint](https://oxc.rs/docs/guide/usage/linter) and ESLint 9+. It catches
-replay-cache mistakes, unawaited actions, non-retrying assertions, fixture bugs,
-and CI blockers before your suite runs.
+`@e2e-dev/eslint-plugin` checks `*.e2e.*` test files in
+[Oxlint](https://oxc.rs/docs/guide/usage/linter) and ESLint flat configs. It
+focuses on e2e-specific replay-cache, synchronization, and CI mistakes that
+TypeScript cannot catch on its own.
 
 ## Install
 
@@ -27,18 +27,23 @@ bun add -d @e2e-dev/eslint-plugin
 
 ## Oxlint
 
-In `oxlint.config.ts`, extend `e2e.configs.oxlint`.
+In `oxlint.config.ts`, extend `e2e.configs.oxlint`:
 
 ```ts title="oxlint.config.ts"
 import { defineConfig } from 'oxlint';
 import e2e from '@e2e-dev/eslint-plugin';
 
 export default defineConfig({
+  options: { typeAware: true },
+  rules: {
+    'typescript/no-floating-promises': 'error',
+    'typescript/await-thenable': 'error',
+  },
   extends: [e2e.configs.oxlint],
 });
 ```
 
-In `.oxlintrc.json`, extend the installed preset file.
+In `.oxlintrc.json`, extend the installed preset file:
 
 ```json title=".oxlintrc.json"
 {
@@ -46,13 +51,14 @@ In `.oxlintrc.json`, extend the installed preset file.
 }
 ```
 
-Use `e2e.configs.oxlintStrict` or `./node_modules/@e2e-dev/eslint-plugin/oxlint-strict.json`
-to promote warnings (`no-skipped-tests`, `expect-expect`) to errors.
+Enabling Oxlint's built-in type-aware `typescript/no-floating-promises` and
+`typescript/await-thenable` rules alongside the preset catches unawaited e2e
+actions, assertions, and fixture `use()` calls directly from TypeScript types.
 
-## ESLint 9+
+## ESLint
 
-Add `e2e.configs.recommended` (or `e2e.configs.strict`) to your flat config.
-Keep your TypeScript parser config in place for `.ts` test files.
+Add `e2e.configs.recommended` to your flat config in `eslint.config.mjs`. Keep
+your TypeScript parser config in place for `.ts` test files:
 
 ```js title="eslint.config.mjs"
 import e2e from '@e2e-dev/eslint-plugin';
@@ -66,29 +72,15 @@ no dependencies (`async ({}, use) => { ... }`) lint cleanly.
 
 ## Rules
 
-Configure individual rules under the `e2e/` prefix. The recommended presets
-warn on `no-skipped-tests` and `expect-expect` and report all other violations
-as errors. Strict mode treats every violation as an error.
+All five rules are enabled as errors under the `e2e/` prefix:
 
-| Rule | What it checks |
+| Rule | What it catches |
 | --- | --- |
-| `e2e/no-focused-tests` | Disallows `.only` and `only: true`. |
-| `e2e/no-skipped-tests` | Flags unconditional skips and fixmes, including `test.skipIf(true)` and `test.runIf(false)`. Set `{ allowConditional: false }` to also flag conditional skips such as `if (offline) test.skip()`. |
-| `e2e/no-duplicate-titles` | Flags duplicate test or group title paths with overlapping targets and platforms. |
-| `e2e/valid-title` | Requires non-blank titles without NUL, up to 512 UTF-8 bytes after NFC normalization. |
-| `e2e/valid-test-modifiers` | Catches invalid `test.todo` arguments, verdict changes in `test.setup` or `afterEach`, and invalid serial group options. Use `{ serial: true }` on `describe` and `parallel` on `describe.configure`. |
-| `e2e/valid-fixtures` | Requires named fixtures without rest properties or computed keys. In `test.extend`, await or return `use(value)`. |
-| `e2e/expect-expect` | Requires an `expect` or `agent.assert` check in runnable tests, including through same-file helpers. Configure extra names with `{ assertFunctionNames: [...] }`. |
-| `e2e/no-standalone-expect` | Disallows `expect` at module top level or directly inside `describe`. |
-| `e2e/no-conditional-expect` | Disallows one-sided conditional `expect` and `agent.assert` checks while allowing balanced `if`/`else` and ternary branches that both assert. |
-| `e2e/missing-await` | Flags unawaited `expect`, `agent`, `app`, `session`, `screen`, `locator`, and `test.step` promises. |
-| `e2e/prefer-web-first-assertions` | Prefers auto-retrying `expect(locator).*` matchers over one-shot reads or `expect.poll(() => locator.*)` wrappers. |
-| `e2e/no-await-locator` | Removes `await` from lazy queries such as `screen.getByRole(...)` and `screen.frameLocator(...)`. |
-| `e2e/no-screen-pause` | Disallows `screen.pause()`, which fails in CI with `PAUSE_UNAVAILABLE`. |
-| `e2e/no-test-sleep` | Disallows wall-clock `setTimeout` and `timers/promises` sleeps in tests. |
-| `e2e/no-agent-interpolation` | Keeps `agent.*` instructions static instead of interpolating variables. |
-| `e2e/valid-agent-params` | Checks `{name}` placeholders in `agent.act`, `agent.assert`, and `agent.waitFor`. For `agent.act`, it flags per-run values and suggests removing `.value` from `unique()` params to preserve replay. `--fix` leaves `.value` intact. |
-| `e2e/no-secret-leak` | Keeps `secrets.get(...)` and `credentials.user(...).password` out of `JSON.stringify`, strings, logs, and test tags. |
+| `e2e/no-focused-tests` | `.only` and `{ only: true }` left in test or group declarations. |
+| `e2e/no-screen-pause` | `screen.pause()`, which fails in CI with `PAUSE_UNAVAILABLE`. |
+| `e2e/no-test-sleep` | Wall-clock `setTimeout` and `timers/promises` sleeps in tests. |
+| `e2e/prefer-web-first-assertions` | One-shot locator reads inside `expect(await locator.*)` instead of retrying `expect(locator).*` matchers. |
+| `e2e/valid-agent-params` | Interpolated instructions on `agent.act`/`assert`/`waitFor`, missing `{name}` params, and reading `.value` off a `unique()` param in `agent.act`. |
 
 ## Next
 
