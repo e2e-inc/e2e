@@ -327,6 +327,95 @@ fn a_second_start_that_android_refuses_leaves_an_app_that_may_be_open() {
     assert_eq!(commands(&adb).iter().filter(|command| command.starts_with("activity start-activity ")).count(), 2);
 }
 
+const TASKS: &str = "  taskId=8: com.android.settings/com.android.settings.Settings bounds=[0,0][1080,2424] userId=0 visible=true\n  \
+     taskId=7: dev.app/dev.app.Main bounds=[0,0][1080,2424] userId=0 visible=false topActivity=ComponentInfo{dev.app/dev.app.Main}";
+
+/// A phone that says every app started, and has Settings in front until `forward` ran for the start that came after the first.
+/// `tasks` is what it prints of the tasks while the app's process runs, and nothing when it does not.
+fn loses_the_front(tasks: &'static str, forward: impl Fn(&mut TcpStream) -> bool + Send + Sync + 'static) -> (FakeAdb, AndroidSession) {
+    let forwarded = Arc::new(AtomicBool::new(false));
+    let in_front = forwarded.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let answer = match words(asked) {
+            Some(command) if command.starts_with("package resolve-activity") => b"dev.app/.Main".to_vec(),
+            Some(command) if command.starts_with("package path") => b"package:/data/app/dev.app/base.apk".to_vec(),
+            Some(command) if command.starts_with("activity start-activity -W") => b"Status: ok\nActivity: dev.app/.Main".to_vec(),
+            Some(command) if command.starts_with("activity start-activity") => {
+                forwarded.store(forward(stream), Ordering::SeqCst);
+                return true;
+            }
+            None if asked.contains("pidof 'dev.app'") => [packet(1, tasks.as_bytes()), packet(3, &[tasks.is_empty().into()])].concat(),
+            _ => return false,
+        };
+        stream.write_all(&answer).is_ok()
+    };
+    phone(service, move |operation, _| match operation {
+        value if value == Operation::Foreground as u8 && in_front.load(Ordering::SeqCst) => front("dev.app", 7, false),
+        value if value == Operation::Foreground as u8 => front("com.android.settings", 5, false),
+        _ => Vec::new(),
+    })
+}
+
+fn starts(adb: &FakeAdb) -> Vec<String> {
+    commands(adb).into_iter().filter(|command| command.starts_with("activity start-activity ")).collect()
+}
+
+/// Settings resumes as the app under it is ended, and opens its next page over the app that Android already said it started.
+#[test]
+fn an_app_that_lost_the_front_after_it_started_is_asked_forward_once() {
+    let brought = b"Warning: Activity not started, its current task has been brought to the front";
+    let (adb, mut session) = loses_the_front(TASKS, |stream| stream.write_all(brought).is_ok());
+    let opened = session.open_app(&relaunch(), &call(30_000)).unwrap();
+    assert_eq!((opened.bundle_id.as_str(), opened.pid), ("dev.app", Some(7)));
+    let starts = starts(&adb);
+    assert!(matches!(&starts[..], [first, second] if first.contains(" -f 0x10208000 ") && second.contains(" -f 0x10200000 ")), "{starts:?}");
+
+    let (adb, mut session) = loses_the_front(TASKS, |stream| stream.write_all(b"Error: Activity not started").is_err());
+    let failure = session.open_app(&relaunch(), &call(30_000)).unwrap_err();
+    assert!(failure.delivered && failure.message.contains("Activity not started"), "{failure:?}");
+    assert_eq!(self::starts(&adb).len(), 2);
+}
+
+/// An app that closed its last screen keeps its process for a while, and only its task is gone. A link may have been handed
+/// to the app that is in front.
+#[test]
+fn an_app_that_ended_or_handed_its_link_on_is_not_started_again() {
+    let without_task = TASKS.split('\n').next().unwrap();
+    let link = AppOpenParams { url: Some("app://orders/42".into()), ..relaunch() };
+    std::thread::scope(|scope| {
+        for (tasks, params) in [("", relaunch()), (without_task, relaunch()), (TASKS, link)] {
+            scope.spawn(move || {
+                let (adb, mut session) = loses_the_front(tasks, |_| true);
+                let failure = session.open_app(&params, &call(60_000)).unwrap_err();
+                assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, true));
+                assert!(failure.message.contains("com.android.settings"), "{}", failure.message);
+                assert_eq!(starts(&adb).len(), 1, "{tasks}");
+            });
+        }
+    });
+}
+
+#[test]
+fn asking_an_app_forward_ends_with_its_call() {
+    for (timeout, code) in [(60_000, DriverErrorCode::Cancelled), (3000, DriverErrorCode::Timeout)] {
+        let token = crate::call::CancelToken::default();
+        let cancels = (code == DriverErrorCode::Cancelled).then(|| token.clone());
+        let (adb, mut session) = loses_the_front(TASKS, move |stream| {
+            if let Some(token) = &cancels {
+                token.cancel();
+            }
+            let _ = stream.set_read_timeout(None);
+            let _ = stream.read(&mut [0]);
+            false
+        });
+        let asked = Instant::now();
+        let failure = session.open_app(&relaunch(), &Call::new("openApp", Duration::from_millis(timeout), token)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (code, true));
+        assert!(asked.elapsed() < Duration::from_secs(30), "{:?}", asked.elapsed());
+        assert_eq!(starts(&adb).len(), 2);
+    }
+}
+
 /// The app that runs may hand a link to a browser, which then is in front for as long as it takes to draw. Asking the app
 /// forward would take the browser's place.
 #[test]

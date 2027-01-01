@@ -46,6 +46,9 @@ const COMES_TO_FRONT: Duration = Duration::from_secs(5);
 const FRONT_TAKEN: Duration = Duration::from_secs(2);
 const FRONT_LOOK: Duration = Duration::from_millis(100);
 
+/// How long another app holds the front of one that started before that one is asked forward.
+const FRONT_LOST: Duration = Duration::from_millis(400);
+
 /// How long an emulator's GPS takes to start once location is on. It drops a place that comes earlier.
 const GPS_STARTS: Duration = Duration::from_millis(250);
 
@@ -184,7 +187,7 @@ impl AndroidSession {
         let package = started.map_err(|failure| if ended.is_some() { failure.delivered() } else { failure })?;
         // A link may leave an app that already ran for another one.
         if params.url.is_none() || starts {
-            let front = self.wait_for_front(&package, call).map_err(DriverFailure::delivered)?;
+            let front = self.wait_for_front(&package, link.is_none(), call).map_err(DriverFailure::delivered)?;
             self.opened = Some(package);
             return Ok(front);
         }
@@ -210,17 +213,31 @@ impl AndroidSession {
         if let Some(answer) = answer {
             return Ok(answer);
         }
-        let (category, component) = self.launcher_of(package, call).map_err(DriverFailure::delivered)?;
+        // The first start was sent, so the app may be open whatever becomes of this one.
+        self.ask_forward(package, call).map_err(DriverFailure::delivered)
+    }
+
+    /// Brings the app that runs to the front as a launcher does, and gives what Android said.
+    fn ask_forward(&mut self, package: &str, call: &Call) -> Outcome<String> {
+        let (category, component) = self.launcher_of(package, call)?;
         let forward = ["activity", "start-activity", "-a", "android.intent.action.MAIN", "-c", category, "-f", AS_LAUNCHER, "-n", &component];
-        let answer = self.device.cmd(&forward, call).map_err(DriverFailure::delivered)?;
-        // The first start was sent, so the app may be open whatever Android says of this one.
-        started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason).delivered())?;
+        let answer = self.device.cmd(&forward, call)?;
+        started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;
         Ok(answer)
     }
 
-    /// Waits until the app is in front, or under a prompt of the system.
-    fn wait_for_front(&mut self, package: &str, call: &Call) -> Outcome<ForegroundAppInfo> {
-        let mut other = None;
+    /// Whether the app runs and has a screen to bring back. The process of one that closed its last screen stays for a while,
+    /// and asking that one forward would start it anew.
+    fn has_screen(&self, package: &str, call: &Call) -> Outcome<bool> {
+        let tasks = self.device.shell(&format!("pidof {} >/dev/null && cmd activity stack list", quote(package)), call)?.text();
+        let component = format!(": {package}/");
+        Ok(tasks.lines().any(|line| line.trim_start().starts_with("taskId=") && line.contains(&component)))
+    }
+
+    /// Waits until the app is in front, or under a prompt of the system. Settings resumes when the app over it is ended, and
+    /// may open its next page after Android said that the app started. `reclaims` asks the app forward once when that happens.
+    fn wait_for_front(&mut self, package: &str, mut reclaims: bool, call: &Call) -> Outcome<ForegroundAppInfo> {
+        let (mut other, mut lost) = (None, None::<Instant>);
         let front = call.until(COMES_TO_FRONT, POLL, || {
             let front = self.foreground(call)?;
             // Android names a crashed app as the one in front when a screen from before is left under the crash dialog.
@@ -232,6 +249,14 @@ impl AndroidSession {
                 Some(shown) if shown == package => Some(ForegroundAppInfo { bundle_id: shown, name: front.label, pid: front.pid }),
                 Some(shown) if PROMPTS.contains(&shown.as_str()) => Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }),
                 shown => {
+                    let taken = shown.is_some() && !front.is_home;
+                    lost = lost.filter(|_| taken).or_else(|| taken.then(Instant::now));
+                    if reclaims && lost.is_some_and(|since| since.elapsed() >= FRONT_LOST) {
+                        reclaims = false;
+                        if self.has_screen(package, call)? {
+                            self.ask_forward(package, call)?;
+                        }
+                    }
                     other = shown;
                     None
                 }
