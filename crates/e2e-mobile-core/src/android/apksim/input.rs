@@ -105,6 +105,15 @@ impl Goal {
     }
 }
 
+fn keeps_digits(shown: &str, text: &str) -> bool {
+    let want: String = text.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    if want.is_empty() {
+        return true;
+    }
+    let got: String = shown.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    got.contains(&want)
+}
+
 /// Whether a field shows an empty value after `SetText("")`: truly empty, or a formatted zero such as "$0.00" or "R$0,00"
 /// (digits are all zero, letters are rejected unless a currency symbol is also present, and an unchanged plain "0" is rejected).
 fn is_cleared(shown: &str, old: &str) -> bool {
@@ -346,8 +355,11 @@ impl ApksimSession {
                 // The keyboard can know a password that accessibility does not, and the engine logs what it types.
                 self.keys_in_app(&params.text, KeyGoal::FilledApp, params.key_delay_ms, call)?;
             }
-            // A field can take what a keyboard hands it and drop it all the same.
-            return self.confirm_in_app(view, call, |shown| took(shown, &after_clear, &params.text)).map(drop);
+            // A field can take what a keyboard hands it and drop some or all of it. For formatted zero fields (such as "$0.00"),
+            // require all requested digits to appear in the formatted result so a dropped key ("$0.04" for "42") fails.
+            return self
+                .confirm_in_app(view, call, |shown| took(shown, &after_clear, &params.text) && (after_clear.is_empty() || keeps_digits(shown, &params.text)))
+                .map(drop);
         }
         let goal = if params.sensitive { KeyGoal::SecretField } else { KeyGoal::FilledApp };
         self.keys_in_app(&params.text, goal, params.key_delay_ms, call)

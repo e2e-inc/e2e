@@ -1324,7 +1324,7 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
     let view4 = Arc::new(Mutex::new("$12.00".to_owned()));
     let digits = Arc::new(Mutex::new(String::new()));
     let clear_mode = Arc::new(Mutex::new(Option::<&'static str>::None));
-    let drop_keys = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let drop_keys = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let blur_v4_on_type = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let v4_focused = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let (typed_digits, typed_shown, dropping, blur_on_type, v4_foc_type) =
@@ -1335,13 +1335,16 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
         "layers" => LAYERS.to_vec(),
         "input ime" => ok(json!({ "startInputs": 2, "editorInputType": "0x1", "imeRequestedVisible": true }).to_string()),
         command if command.starts_with("input text ") => {
-            if !dropping.load(Ordering::SeqCst) {
+            let mode = dropping.load(Ordering::SeqCst);
+            let mut acc = typed_digits.lock().unwrap();
+            let keep = mode == 0 || (mode == 2 && acc.is_empty());
+            if keep {
                 let piece: String = serde_json::from_str(&command["input text ".len()..]).unwrap();
-                let mut acc = typed_digits.lock().unwrap();
                 acc.push_str(&piece);
                 let cents: u64 = acc.parse().unwrap_or(0);
                 *typed_shown.lock().unwrap() = format!("${}.{:02}", cents / 100, cents % 100);
             }
+            drop(acc);
             if blur_on_type.load(Ordering::SeqCst) {
                 v4_foc_type.store(false, Ordering::SeqCst);
             }
@@ -1403,11 +1406,13 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
     blur_v4_on_type.store(false, Ordering::SeqCst);
     v4_focused.store(true, Ordering::SeqCst);
 
-    // A key-delayed fill whose typed keys are dropped after clearing to "$0.00" must fail instead of passing on "$0.00".
-    *view4.lock().unwrap() = "$12.00".to_owned();
-    drop_keys.store(true, Ordering::SeqCst);
-    assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
-    drop_keys.store(false, Ordering::SeqCst);
+    // Dropping all keys ("$0.00") or only the second key ("$0.04" for "42") must both fail confirmation.
+    for drop_mode in [1, 2] {
+        *view4.lock().unwrap() = "$12.00".to_owned();
+        drop_keys.store(drop_mode, Ordering::SeqCst);
+        assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable, "drop_mode={drop_mode}");
+    }
+    drop_keys.store(0, Ordering::SeqCst);
 
     // Partial clears ("old" -> "o") and ignored clears ("old" -> "old", plain "0" -> "0") fail with keyDelayMs.
     *view4.lock().unwrap() = "old".to_owned();
