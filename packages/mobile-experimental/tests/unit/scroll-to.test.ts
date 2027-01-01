@@ -404,6 +404,21 @@ describe('scrollTo on the device surface', () => {
     expect(drags).toBe(6);
   });
 
+  it('keeps dragging a list that a drag leaves creeping a point at a time, which adds up to a scroll and is no row that changes in place', async () => {
+    const h = await opened();
+    const { root } = await h.handle.observe!({}, operation());
+    let drags = 0;
+    let creep: number[] = [];
+    h.fake.respond('swipe', () => {
+      drags += 1;
+      creep = drags === 1 ? [1, 1, 2, 3, 4] : [];
+      return null;
+    });
+    h.fake.respond('snapshot', () => scrolled(creep.shift() ?? Math.min(600, drags * 300)));
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    expect(drags).toBe(6);
+  });
+
   it.each([
     ['says that it loads when it is first read', [', loading']],
     ['counts up as it loads over the first two reads', [', 10%', ', 90%']],

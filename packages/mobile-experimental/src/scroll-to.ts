@@ -125,7 +125,7 @@ async function changedInPlace(
     const next = await device.read();
     const parts = partsOf(next);
     if (next === undefined || parts === undefined) return undefined;
-    if (!alike(now, parts, device.along)) return { at: 'move', shown: next };
+    if (!alike(was, parts, device.along)) return { at: 'move', shown: next };
     const readAt = Date.now();
     for (const [at, fields] of changes.entries()) {
       for (const [part, change] of fields.entries()) {

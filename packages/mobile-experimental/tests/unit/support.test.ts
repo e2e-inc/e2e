@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DriverErrorCode, Envelope } from '../../src/wire.ts';
-import { centringDrags, InputBudget, screenLocation, swipeDrags } from '../../src/support.ts';
+import { centringDrags, InputBudget, screenLocation, sleep, swipeDrags } from '../../src/support.ts';
 
 const ok = <T>(value: T): Envelope<T> => ({ ok: true, value });
 const refusal = (code: DriverErrorCode, delivered: boolean): Envelope<never> => ({ ok: false, error: { code, message: 'covered', delivered, retryable: false } });
@@ -86,6 +86,21 @@ describe('support helpers', () => {
         await budget.send(async () => ok(null));
         await expect(budget[kind](timedOutCall)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }) });
       }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends a sleep at once when its signal was aborted before the sleep began', async () => {
+    vi.useFakeTimers();
+    try {
+      let woke = false;
+      void sleep(60_000, AbortSignal.abort()).then(() => {
+        woke = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(woke).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }

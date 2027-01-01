@@ -257,6 +257,7 @@ export function screenLocation(app: string | undefined, title: string | undefine
 }
 
 export function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(done, ms);
     function done(): void {
