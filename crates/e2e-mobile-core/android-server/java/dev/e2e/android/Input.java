@@ -199,11 +199,11 @@ final class Input {
       if (typed[i] == null) throw new Refusal(Refusal.UNSPELLABLE, "the text has characters that no key types");
     }
     afterEdit();
-    if (goal == FILLED_APP) requireFilledApp();
     boolean sensitive = goal == HANDED_FIELD;
-    boolean fills = !sensitive && isLimited(field());
+    AccessibilityNodeInfo active = goal == FILLED_APP ? requireFilledApp() : sensitive ? null : field();
+    boolean fills = !sensitive && mayFill(active, text);
     for (int i = 0; i < typed.length; i++) {
-      if (fills) fills = hasRoom();
+      if (fills && (i > 0 || isFull(active))) fills = hasRoom();
       boolean waits = sensitive || fills || i == typed.length - 1;
       press(typed[i], sensitive, waits);
     }
@@ -234,6 +234,15 @@ final class Input {
   /** Whether a field says how many characters it holds at most. */
   private static boolean isLimited(AccessibilityNodeInfo field) {
     return field != null && field.getMaxTextLength() > 0;
+  }
+
+  /** Whether typing `text` may fill the field or move focus, leaving room for apps that add formatting characters. */
+  private static boolean mayFill(AccessibilityNodeInfo field, String text) {
+    if (!isLimited(field)) return false;
+    if (isFull(field) || text.indexOf('\n') >= 0 || text.indexOf('\t') >= 0) return true;
+    CharSequence current = field.isShowingHintText() ? null : field.getText();
+    int length = current == null ? 0 : current.length();
+    return length + text.length() * 2L >= field.getMaxTextLength();
   }
 
   /** Whether a field holds all the characters it can, with none of them selected for the next key to replace. */
@@ -372,10 +381,11 @@ final class Input {
   }
 
   /** Refuses keys for a fill once another app is in front. An app may take the focus away as soon as it has enough. */
-  private void requireFilledApp() throws Exception {
-    AccessibilityNodeInfo front = field();
-    if (front == null) front = ui.getRootInActiveWindow();
+  private AccessibilityNodeInfo requireFilledApp() throws Exception {
+    AccessibilityNodeInfo focused = field();
+    AccessibilityNodeInfo front = focused != null ? focused : ui.getRootInActiveWindow();
     if (front != null && !isOfFilledApp(front)) throw elsewhere();
+    return focused;
   }
 
   private boolean isOfFilledApp(AccessibilityNodeInfo node) {

@@ -115,6 +115,7 @@ final class Screen {
     boolean mirrored = watch();
     boolean settled;
     int first;
+    int count;
     synchronized (lock) {
       // Nothing looked at the screen between two waits, so the last one says nothing of what moves now.
       if (!mirrored && anew) {
@@ -122,24 +123,36 @@ final class Screen {
         changedAt = movedAt = started;
       }
       first = frames;
-      while (true) {
+    }
+    while (true) {
+      long wait;
+      synchronized (lock) {
         long now = SystemClock.uptimeMillis();
         long untilQuiet = Math.max(changedAt, floor) + quiet - now;
         long untilSpinner = Math.max(Math.max(movedAt, scrolledAt), floor) + Math.max(quiet, SPINNER_MS) - now;
         long left = Math.min(untilQuiet, untilSpinner);
         if (seenAt > floor) left = Math.min(left, Math.max(seenAt, scrolledAt) + Math.max(quiet, UNSEEN_MS) - now);
         settled = left <= 0;
-        if (settled || now >= deadline) break;
-        long wait = Math.max(1, Math.min(left, deadline - now));
-        if (mirrored) lock.wait(wait);
-        else {
-          SystemClock.sleep(Math.min(wait, POLL_MS));
-          Bitmap full = ui.takeScreenshot();
-          if (full != null) compare(cells(full));
+        if (settled || now >= deadline) {
+          count = frames - first;
+          break;
+        }
+        wait = Math.max(1, Math.min(left, deadline - now));
+        if (mirrored) {
+          lock.wait(wait);
+          continue;
         }
       }
-      reply.flag(settled).number(frames - first);
+      SystemClock.sleep(Math.min(wait, POLL_MS));
+      Bitmap full = ui.takeScreenshot();
+      if (full != null) {
+        byte[] next = cells(full);
+        synchronized (lock) {
+          compare(next);
+        }
+      }
     }
+    reply.flag(settled).number(count);
   }
 
   /** Starts to watch the screen. False when this Android cannot mirror it, so captures have to be compared instead. */
@@ -218,12 +231,21 @@ final class Screen {
     changedAt = movedAt = SystemClock.uptimeMillis();
   }
 
-  private static byte[] cells(Bitmap full) {
-    Bitmap soft = full.copy(Bitmap.Config.ARGB_8888, false);
-    Bitmap small = Bitmap.createScaledBitmap(soft, MIRROR_WIDTH, MIRROR_HEIGHT, true);
-    ByteBuffer buffer = ByteBuffer.allocate(small.getByteCount());
-    small.copyPixelsToBuffer(buffer);
-    return cells(buffer, small.getRowBytes(), MIRROR_WIDTH, MIRROR_HEIGHT);
+  private static byte[] cells(Bitmap full) throws Refusal {
+    Bitmap soft = null;
+    Bitmap small = null;
+    try {
+      soft = full.copy(Bitmap.Config.ARGB_8888, false);
+      if (soft == null) throw new Refusal(Refusal.FAILED, "Android could not read the screenshot");
+      small = Bitmap.createScaledBitmap(soft, MIRROR_WIDTH, MIRROR_HEIGHT, true);
+      ByteBuffer buffer = ByteBuffer.allocate(small.getByteCount());
+      small.copyPixelsToBuffer(buffer);
+      return cells(buffer, small.getRowBytes(), MIRROR_WIDTH, MIRROR_HEIGHT);
+    } finally {
+      if (small != null && small != soft) small.recycle();
+      if (soft != null) soft.recycle();
+      full.recycle();
+    }
   }
 
   private static byte[] cells(ByteBuffer pixels, int stride, int width, int height) {
@@ -243,12 +265,16 @@ final class Screen {
   /** Width, height, and the encoded picture. */
   byte[] shot(boolean png, int quality) throws Exception {
     Bitmap bitmap = capture();
-    ByteArrayOutputStream out = new ByteArrayOutputStream(1 << 18);
-    out.write(ByteBuffer.allocate(8).putInt(bitmap.getWidth()).putInt(bitmap.getHeight()).array());
-    if (!bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, out)) {
-      throw new Refusal(Refusal.FAILED, "Android could not encode the screenshot");
+    try {
+      ByteArrayOutputStream out = new ByteArrayOutputStream(1 << 18);
+      out.write(ByteBuffer.allocate(8).putInt(bitmap.getWidth()).putInt(bitmap.getHeight()).array());
+      if (!bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, out)) {
+        throw new Refusal(Refusal.FAILED, "Android could not encode the screenshot");
+      }
+      return out.toByteArray();
+    } finally {
+      bitmap.recycle();
     }
-    return out.toByteArray();
   }
 
   /** Whether a window on the screen forbids captures of itself. False when this Android does not say. */
@@ -308,9 +334,14 @@ final class Screen {
 
     Bitmap picture() throws ReflectiveOperationException {
       Object buffer = take(1f);
-      Bitmap bitmap = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
-      if (bitmap == null) throw new InvocationTargetException(null, "captureDisplay returned no picture");
-      return bitmap;
+      try {
+        Bitmap bitmap = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
+        if (bitmap == null) throw new InvocationTargetException(null, "captureDisplay returned no picture");
+        return bitmap;
+      } finally {
+        HardwareBuffer hardware = (HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer);
+        if (hardware != null) hardware.close();
+      }
     }
 
     boolean hasSecureLayers() throws ReflectiveOperationException {
