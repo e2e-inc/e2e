@@ -40,6 +40,8 @@ pub enum DeviceKind {
 pub enum DeviceBackend {
     IosSim,
     IosXctest,
+    /// x86Sim, which runs Apple's iOS simulators on Linux x86-64.
+    X86sim,
     Android,
     /// Google's droidsim, which runs an APK as a process of this machine.
     Apksim,
@@ -49,7 +51,7 @@ pub enum DeviceBackend {
 #[cfg_attr(test, derive(TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
-    /// A simulator or iPhone's UDID, an Android serial, or `apksim:<instance>`.
+    /// A simulator or iPhone's UDID, an `x86sim:<name>` simulator, an Android serial, or `apksim:<instance>`.
     pub id: String,
     pub name: String,
     pub platform: Platform,

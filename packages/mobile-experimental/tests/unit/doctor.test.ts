@@ -313,6 +313,20 @@ describe('doctor', () => {
       message: `app.appPath ${appDir} was not checked against the target: plutil could not read its Info.plist (timed out)`,
     });
   });
+
+  it('passes an x86sim: device id straight to the iOS driver without failing lookup', async () => {
+    const h = harness({ platform: 'ios', device: 'x86sim:iphone-17' }, true);
+    h.fake.list({ id: 'x86sim:iphone-17', name: 'iphone-17', backend: 'x86sim', booted: true });
+    h.fake.respond('doctor', ([, id]) => ({
+      ok: true,
+      checks: [{ name: 'x86sim device', status: 'pass', detail: `${String(id)} is booted`, onDevice: true }],
+    }));
+
+    const checks = await h.engine.doctor!(info(h));
+    expect(checks).toEqual([
+      { id: 'x86sim-device', status: 'pass', message: '"x86sim:iphone-17": x86sim:iphone-17 is booted' },
+    ]);
+  });
 });
 
 type InfoPlist = Readonly<Record<string, string | readonly string[]>>;

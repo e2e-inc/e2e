@@ -421,6 +421,37 @@ What to expect:
   locale, video, or saved app state, and no other app: a link that leaves the
   app opens nothing. Every permission is granted, and none can be denied.
 
+### iOS simulators on Linux (x86sim)
+
+> [!NOTE]
+> Experimental, for internal and self-hosted Linux x86-64 workflows. Apple's
+> software license agreements limit iOS simulator runtimes and SDKs to
+> Apple-branded hardware.
+
+On Linux x86-64, `@e2e-dev/mobile-experimental` can drive iOS simulators run by
+[x86Sim](https://github.com/x86sim/x86sim). Name a device with `x86sim:<name>`
+or omit `device` on Linux to use an available x86Sim simulator:
+
+```ts
+mobile({
+  platform: 'ios',
+  device: 'x86sim:iphone-17',
+  app: { bundleId: 'com.example.app', appPath: './MyApp.app' },
+});
+```
+
+What to expect:
+
+- Sessions speak to a persistent `x86sim mcp` process for snapshots,
+  screenshots, touch/keyboard input, app lifecycle, permissions, location,
+  appearance, locale, orientation, biometrics, clipboard, and video recording.
+- `x86sim` snapshots are flat (depth 0), so nested parent-scoped locators behave
+  differently than on macOS CoreSimulator. Native bullet-masked password fields
+  are marked secure and redacted, while web password inputs in WKWebView/Safari
+  are exposed by `x86sim` as plain text fields.
+- Session state archiving (`storageState` / `context.storage`) is macOS-only and
+  disabled on Linux.
+
 ## Move from `@e2e-dev/mobile`
 
 Change every import, including `@e2e-dev/mobile/tools`: device tools take only

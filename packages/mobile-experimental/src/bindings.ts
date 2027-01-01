@@ -21,6 +21,7 @@ export interface MobileResource {
 const UDID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 const EMULATOR_SERIAL = /^emulator-\d+$/;
 const APKSIM_ID = /^apksim:/;
+const X86SIM_ID = /^x86sim:/;
 
 export function reservationId(platform: MobilePlatform, id: string): string {
   return platform === 'ios' ? id.toUpperCase() : id;
@@ -34,6 +35,10 @@ export function isApksimId(id: string): boolean {
   return APKSIM_ID.test(id);
 }
 
+function isX86simId(id: string): boolean {
+  return X86SIM_ID.test(id);
+}
+
 export function readsAsDeviceId(device: string): boolean {
-  return UDID.test(device) || isEmulatorSerial(device) || isApksimId(device);
+  return UDID.test(device) || isEmulatorSerial(device) || isApksimId(device) || isX86simId(device);
 }

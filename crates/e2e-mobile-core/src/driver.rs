@@ -3,6 +3,7 @@
 use crate::android;
 use crate::call::{Call, CancelToken};
 use crate::types::*;
+use crate::x86sim;
 #[cfg(target_os = "macos")]
 use crate::{ios_sim, ios_xctest};
 use std::any::Any;
@@ -167,6 +168,7 @@ pub trait MobileSession: Send {
 pub struct Backends {
     pub ios_sim: Box<dyn MobileBackend>,
     pub ios_xctest: Box<dyn MobileBackend>,
+    pub x86sim: Box<dyn MobileBackend>,
     pub android: Box<dyn MobileBackend>,
     pub apksim: Box<dyn MobileBackend>,
 }
@@ -182,6 +184,7 @@ impl Default for Backends {
             ios_sim: Box::new(NeedsMac("iOS simulators run on a Mac only")),
             #[cfg(not(target_os = "macos"))]
             ios_xctest: Box::new(NeedsMac("iPhones are driven from a Mac only, since Xcode runs nowhere else")),
+            x86sim: Box::new(x86sim::X86sim::default()),
             android: Box::new(android::Android::default()),
             apksim: Box::new(android::Apksim::default()),
         }
@@ -195,6 +198,10 @@ struct NeedsMac(&'static str);
 #[cfg(not(target_os = "macos"))]
 impl MobileBackend for NeedsMac {
     fn list_devices(&self, _: &Call) -> Outcome<DeviceList> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if x86sim::is_available() {
+            return Ok(Vec::new().into());
+        }
         Err(DriverFailure::unsupported(self.0))
     }
 
@@ -206,7 +213,13 @@ impl MobileBackend for NeedsMac {
         Err(DriverFailure::unsupported(self.0))
     }
 
-    fn doctor(&self, _: Option<&str>, _: &Call) -> Outcome<Vec<DoctorCheck>> {
+    fn doctor(&self, device_id: Option<&str>, _: &Call) -> Outcome<Vec<DoctorCheck>> {
+        // On Linux x86-64, x86sim owns the un-targeted iOS doctor check; macOS UUIDs still fail here.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if device_id.is_none() {
+            return Ok(Vec::new());
+        }
+        let _ = device_id;
         Err(DriverFailure::unsupported(self.0))
     }
 }
@@ -216,6 +229,7 @@ impl Backends {
         match backend {
             DeviceBackend::IosSim => &*self.ios_sim,
             DeviceBackend::IosXctest => &*self.ios_xctest,
+            DeviceBackend::X86sim => &*self.x86sim,
             DeviceBackend::Android => &*self.android,
             DeviceBackend::Apksim => &*self.apksim,
         }
@@ -224,7 +238,7 @@ impl Backends {
 
 fn backends_of(platform: Platform) -> &'static [DeviceBackend] {
     match platform {
-        Platform::Ios => &[DeviceBackend::IosSim, DeviceBackend::IosXctest],
+        Platform::Ios => &[DeviceBackend::IosSim, DeviceBackend::IosXctest, DeviceBackend::X86sim],
         Platform::Android => &[DeviceBackend::Android, DeviceBackend::Apksim],
     }
 }
@@ -238,6 +252,7 @@ pub(crate) fn is_simulator(udid: &str) -> bool {
 /// The backend that a device of this id opens on, by the id alone: a simulator whose runtime is gone is still no phone.
 fn backend_of(platform: Platform, device_id: &str) -> DeviceBackend {
     match platform {
+        Platform::Ios if x86sim::is_x86sim(device_id) => DeviceBackend::X86sim,
         Platform::Ios if is_simulator(device_id) => DeviceBackend::IosSim,
         Platform::Ios => DeviceBackend::IosXctest,
         Platform::Android if android::is_apksim(device_id) => DeviceBackend::Apksim,
@@ -620,8 +635,11 @@ fn validate(config: &DeviceSessionConfig) -> Outcome<()> {
         Some(backend) if !backends_of(config.platform).contains(&backend) => {
             Err(DriverFailure::invalid_config(format!("the {} backend does not drive this platform", backend_name(backend))))
         }
-        // The XCTest runner drives simulators too.
+        // The XCTest runner drives macOS simulators too; apksim and x86sim only drive their own prefixed ids.
         Some(backend) if config.platform == Platform::Android && named != backend => {
+            Err(DriverFailure::invalid_config(format!("the {} backend has no device {}", backend_name(backend), config.device_id)))
+        }
+        Some(backend) if config.platform == Platform::Ios && (backend == DeviceBackend::X86sim) != (named == DeviceBackend::X86sim) => {
             Err(DriverFailure::invalid_config(format!("the {} backend has no device {}", backend_name(backend), config.device_id)))
         }
         _ => Ok(()),
@@ -632,6 +650,7 @@ fn backend_name(backend: DeviceBackend) -> &'static str {
     match backend {
         DeviceBackend::IosSim => "ios-sim",
         DeviceBackend::IosXctest => "ios-xctest",
+        DeviceBackend::X86sim => "x86sim",
         DeviceBackend::Android => "android",
         DeviceBackend::Apksim => "apksim",
     }

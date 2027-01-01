@@ -9,11 +9,11 @@ export type DeviceKind = "simulator" | "emulator" | "device" | "tv";
 /**
  * The module that drives a device.
  */
-export type DeviceBackend = "ios-sim" | "ios-xctest" | "android" | "apksim";
+export type DeviceBackend = "ios-sim" | "ios-xctest" | "x86sim" | "android" | "apksim";
 
 export type DeviceInfo = {
 /**
- * A simulator or iPhone's UDID, an Android serial, or `apksim:<instance>`.
+ * A simulator or iPhone's UDID, an `x86sim:<name>` simulator, an Android serial, or `apksim:<instance>`.
  */
 id: string, name: string, platform: Platform, kind: DeviceKind,
 /**

@@ -25,5 +25,6 @@ mod ios_xctest;
 mod settle;
 pub mod types;
 mod typing;
+mod x86sim;
 
 pub use driver::{Owner, SessionManager, Ticket};

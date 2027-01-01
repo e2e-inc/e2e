@@ -133,6 +133,7 @@ fn rig() -> Rig {
     let backends = Backends {
         ios_sim: fake(DeviceBackend::IosSim, &[SIM, "slow"]),
         ios_xctest: fake(DeviceBackend::IosXctest, &[]),
+        x86sim: fake(DeviceBackend::X86sim, &["x86sim:demo"]),
         android: fake(DeviceBackend::Android, &[]),
         apksim: fake(DeviceBackend::Apksim, &["apksim:demo"]),
     };
@@ -579,13 +580,19 @@ fn an_ios_id_alone_says_which_backend_has_the_device() {
     let rig = rig();
     // No simulator can be listed here, as when the runtime of the only one was removed.
     let fake = |backend| Box::new(Fake { backend, devices: Vec::new(), journal: rig.journal.clone() });
-    let backends = Backends { ios_sim: fake(DeviceBackend::IosSim), ios_xctest: fake(DeviceBackend::IosXctest), ..Backends::default() };
+    let backends = Backends {
+        ios_sim: fake(DeviceBackend::IosSim),
+        ios_xctest: fake(DeviceBackend::IosXctest),
+        x86sim: fake(DeviceBackend::X86sim),
+        ..Backends::default()
+    };
     let manager = SessionManager::new(backends, rig.claims.clone());
     for (id, backend) in [
         ("9b1b2c3d-0000-4000-8000-00000000000f", DeviceBackend::IosSim),
         (SIM, DeviceBackend::IosSim),
         ("00008140-000A11223344801C", DeviceBackend::IosXctest),
         ("a1b2c3d4e5f60718293a4b5c6d7e8f9001122334", DeviceBackend::IosXctest),
+        ("x86sim:iphone", DeviceBackend::X86sim),
     ] {
         assert_eq!(manager.boot_device(Platform::Ios, id, &rig.ticket(None)).unwrap().backend, backend, "{id}");
         assert_eq!(manager.open_session(&config(id), &rig.ticket(None)).unwrap().backend, backend, "{id}");
@@ -613,6 +620,8 @@ fn a_config_that_cannot_work_is_refused_before_a_device_is_touched() {
         config("  "),
         DeviceSessionConfig { coordinates: Some(AndroidCoordinates::Px), ..config(SIM) },
         DeviceSessionConfig { backend: Some(DeviceBackend::Android), ..config(SIM) },
+        DeviceSessionConfig { backend: Some(DeviceBackend::X86sim), ..config(SIM) },
+        DeviceSessionConfig { backend: Some(DeviceBackend::IosSim), ..config("x86sim:demo") },
         DeviceSessionConfig { platform: Platform::Android, backend: Some(DeviceBackend::Android), ..config("apksim:demo") },
         DeviceSessionConfig { platform: Platform::Android, backend: Some(DeviceBackend::Apksim), ..config("emulator-5596") },
     ] {
@@ -625,7 +634,7 @@ fn a_config_that_cannot_work_is_refused_before_a_device_is_touched() {
 fn a_backend_that_cannot_list_hides_no_devices_of_another() {
     let rig = rig();
     let list = rig.manager.list_devices(Platform::Ios, &rig.ticket(None)).unwrap();
-    assert_eq!(list.devices.iter().map(|device| device.id.as_str()).collect::<Vec<_>>(), [SIM, "slow"]);
+    assert_eq!(list.devices.iter().map(|device| device.id.as_str()).collect::<Vec<_>>(), [SIM, "slow", "x86sim:demo"]);
     assert_eq!(list.warnings, ["ios-xctest found no tools"]);
     let android = rig.manager.list_devices(Platform::Android, &rig.ticket(None)).unwrap();
     assert_eq!((android.devices[0].id.as_str(), &android.warnings[..]), ("apksim:demo", &["android found no tools".to_owned()][..]));
@@ -663,7 +672,10 @@ fn an_ios_device_is_checked_by_the_backend_it_opens_on() {
     let checked = |device_id| -> Vec<String> {
         rig.manager.doctor(Platform::Ios, device_id, &rig.ticket(None)).unwrap().checks.into_iter().map(|check| check.name).collect()
     };
-    assert_eq!([checked(Some(SIM)), checked(Some("phone")), checked(None)], [vec!["ios-sim"], vec!["ios-xctest"], vec!["ios-sim", "ios-xctest"]]);
+    assert_eq!(
+        [checked(Some(SIM)), checked(Some("phone")), checked(Some("x86sim:demo")), checked(None)],
+        [vec!["ios-sim"], vec!["ios-xctest"], vec!["x86sim"], vec!["ios-sim", "ios-xctest", "x86sim"]]
+    );
 }
 
 #[test]
