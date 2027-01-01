@@ -132,7 +132,8 @@ export class Explorer {
       const rect = node.rect;
       if (rect && rect.y < 0) up = true;
       if (rect && rect.y + rect.height > observation.viewport.height) down = true;
-      const select = (role === 'combobox' || role === 'listbox') && node.children?.some(child => child.role === 'option');
+      const select = node.value !== undefined && (role === 'combobox' || role === 'listbox') &&
+        node.children?.some(child => child.role === 'option');
       if (interactive && (DESTRUCTIVE.test(node.name ?? node.text ?? '') || DESTRUCTIVE.test(node.testId ?? ''))) return;
       if (!select) {
         for (const child of node.children ?? []) visit(child);
@@ -154,7 +155,8 @@ export class Explorer {
         }
         return;
       }
-      if (takesText(node) || role === 'spinbutton') {
+      if (role === 'listbox' || (role === 'option' && node.states?.selected)) return;
+      if (node.value !== undefined && (takesText(node) || role === 'spinbutton')) {
         if (verbs.has('type')) choices.push({ action: { kind: 'fill', target, value: '' }, id, label: `fill ${label}` });
         return;
       }

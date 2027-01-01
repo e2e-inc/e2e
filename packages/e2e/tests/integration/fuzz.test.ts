@@ -6,7 +6,13 @@ import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { extracted, fakeCalls, installFakeModel } from '../helpers/fake-model.ts';
 import { startFixtureApp } from '../helpers/fixture-app.ts';
-import { createProject, runExisting, webTarget } from '../helpers/run-project.ts';
+import { createProject, type FixtureProject, runExisting, webTarget } from '../helpers/run-project.ts';
+import { createScriptedInstance, scriptedResult } from '../helpers/scripted-model.ts';
+
+function runDirectory(project: FixtureProject): string {
+  const root = path.join(project.dir, '.e2e', 'fuzz');
+  return path.join(root, readdirSync(root)[0]!);
+}
 
 const suite = `import { test } from 'e2e/experimental/fuzz';
 
@@ -39,8 +45,7 @@ export default { targets: [{ name: 'web', engine: web({ app: { url: '${app.url}'
     expect(fakeCalls.map(call => call.instruction)).toEqual([
       expect.stringContaining('Try the form'), expect.stringContaining('Try the form'),
     ]);
-    const root = path.join(project.dir, '.e2e', 'fuzz');
-    const dir = path.join(root, readdirSync(root)[0]!);
+    const dir = runDirectory(project);
     const decisions = readFileSync(path.join(dir, 'decisions.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(decisions).toMatchObject([
       { step: 1, choice: 2, action: { kind: 'fill', value: 'guest@example.test' } },
@@ -71,6 +76,61 @@ export default { targets: [{ name: 'web', engine: web({ app: { url: '${app.url}'
   }
 }, 60_000);
 
+it('saves completed actions when the remaining budget expires while waiting for the guide', async () => {
+  const app = await startFixtureApp();
+  const project = createProject({
+    'tests/budget.e2e.ts': `import { test } from 'e2e/experimental/fuzz';
+      test.fuzz('counter', { url: '/', allow: [{ url: '/' }], steps: 2, budget: '3s', guide: 'Increment the counter' });`,
+  });
+  let first = true;
+  const model = createScriptedInstance('fake', 'slow', async ({ abortSignal }: { abortSignal: AbortSignal }) => {
+    if (first) {
+      first = false;
+      return scriptedResult([{ type: 'text', text: JSON.stringify(extracted({ choice: 1 })) }], 'stop');
+    }
+    return new Promise<never>((_, reject) => {
+      abortSignal.addEventListener('abort', () => reject(new DOMException('Time expired', 'AbortError')), { once: true });
+    });
+  });
+  try {
+    const outcome = await runExisting(project, { appUrl: app.url, config: { agents: { default: { model } } } });
+    expect(outcome.exitCode, JSON.stringify(outcome.report.run.results)).toBe(0);
+    const dir = runDirectory(project);
+    expect(JSON.parse(readFileSync(path.join(dir, 'summary.json'), 'utf8'))).toMatchObject({ actions: 1, decisions: 1 });
+    expect(JSON.parse(readFileSync(path.join(dir, 'run-1.json'), 'utf8')).actions).toMatchObject([
+      { kind: 'tap', target: { name: 'Increment' } },
+    ]);
+  } finally {
+    project.cleanup();
+    await app.close();
+  }
+}, 60_000);
+
+it.each([
+  { url: '/delivery', issue: 'Express quote unavailable' },
+  { url: '/shipping-redirect', issue: '#wrong' },
+])('reproduces a delayed failure on $url in the generated regression test', async ({ url, issue }) => {
+  const app = await startFixtureApp();
+  const project = createProject({
+    'tests/delivery.e2e.ts': `import { test } from 'e2e/experimental/fuzz';
+      test.fuzz('delivery', { url: '${url}', steps: 2, seed: 2, invariants: { backGoesBack: true } });`,
+  });
+  const options = { appUrl: app.url, config: { assertionTimeout: 1_000 } };
+  try {
+    const found = await runExisting(project, options);
+    expect(found.report.run.results[0]?.attempts[0]?.error?.message).toContain(issue);
+    const dir = runDirectory(project);
+    const file = 'tests/regression.e2e.ts';
+    copyFileSync(path.join(dir, 'regression.e2e.ts'), path.join(project.dir, file));
+    const regression = await runExisting(project, { ...options, runOptions: { files: [file] } });
+    const result = regression.report.run.results.find(test => test.selected);
+    expect(result?.attempts[0]?.error?.message, JSON.stringify(result)).toContain(issue);
+  } finally {
+    project.cleanup();
+    await app.close();
+  }
+}, 60_000);
+
 it('ignores replaced history entries and waits for visible busy wrappers missing from the semantic tree', async () => {
   const app = await startFixtureApp();
   const project = createProject({
@@ -83,8 +143,7 @@ it('ignores replaced history entries and waits for visible busy wrappers missing
   try {
     const found = await runExisting(project, { appUrl: app.url });
     expect(found.report.run.results[0]?.attempts[0]?.error?.message).toContain('aria-busy persisted for 200 ms');
-    const root = path.join(project.dir, '.e2e', 'fuzz');
-    const dir = path.join(root, readdirSync(root)[0]!);
+    const dir = runDirectory(project);
     expect(JSON.parse(readFileSync(path.join(dir, 'summary.json'), 'utf8'))).toMatchObject({
       originalSteps: 2, shrunkSteps: 2, generated: true,
     });

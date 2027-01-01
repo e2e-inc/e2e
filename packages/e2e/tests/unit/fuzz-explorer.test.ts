@@ -67,7 +67,7 @@ describe('web fuzz exploration', () => {
       node('8', 'button', 'Upload', { attributes: { type: 'file' } }),
       node('9', 'textbox', 'Password', { states: { secure: true } }),
       node('10', 'textbox', 'Account', { states: { readonly: true }, value: 'Tom' }),
-      node('11', 'combobox', 'Delivery', { children: [
+      node('11', 'combobox', 'Delivery', { value: 'Standard', children: [
         node('12', 'option', 'Standard', { states: { selected: true } }),
         node('13', 'option', 'Express', { states: { disabled: true } }),
         node('14', 'option', 'Rush'),
@@ -75,6 +75,12 @@ describe('web fuzz exploration', () => {
       ] }),
       node('16', 'button', 'Details', { rect: { x: 0, y: 680, width: 60, height: 23 } }),
       node('17', 'button', 'Submit changes', { framePath: ['iframe#admin'] }),
+      node('18', 'combobox', 'Color', { states: { expanded: true } }),
+      node('19', 'listbox', 'Colors', { children: [
+        node('20', 'option', 'Red', { states: { selected: true } }),
+        node('21', 'option', 'Blue'),
+      ] }),
+      node('22', 'combobox', 'City', { value: '' }),
     ]);
     for (let attempt = 0; attempt < 2; attempt++) {
       expect(explorer.candidates(page, verbs, true).map(({ action }) => action)).toEqual([
@@ -83,6 +89,9 @@ describe('web fuzz exploration', () => {
         { kind: 'tap', target: { role: 'link', name: 'Sort' } },
         { kind: 'select', target: { role: 'combobox', name: 'Delivery' }, value: 'Pickup' },
         { kind: 'tap', target: { role: 'button', name: 'Details' } },
+        { kind: 'tap', target: { role: 'combobox', name: 'Color' } },
+        { kind: 'tap', target: { role: 'option', name: 'Blue' } },
+        { kind: 'fill', target: { role: 'combobox', name: 'City' }, value: '' },
         { kind: 'scroll', direction: 'down' },
         { kind: 'back' },
       ]);

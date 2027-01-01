@@ -4,7 +4,7 @@ import { isPendingFailure } from '@e2e-dev/core/lib/engine/pending-errors';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { asEngineError, errorMessage, hasCause, isE2EError, recordedText } from '@e2e-dev/core/lib/internal/errors';
 import { sha256Hex } from '@e2e-dev/core/lib/internal/ids';
-import { pollReads } from '@e2e-dev/core/lib/internal/time';
+import { cancelledError, pollReads, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { isRuntimeSkip } from '../internal/skip.ts';
 import { durationMs } from './duration.ts';
 import type { FuzzFailure, FuzzFixtures, FuzzInvariants, WebScreen } from './types.ts';
@@ -95,7 +95,7 @@ export class InvariantChecks {
       }
     }
     try {
-      await this.options.custom?.(this.fixtures);
+      if (this.options.custom) await withAbort(Promise.resolve(this.options.custom(this.fixtures)), this.runtime.engine.signal, cancelledError);
     } catch (cause) {
       if (this.runtime.engine.signal.aborted || isPendingFailure(cause) || isRuntimeSkip(cause)) throw cause;
       if (asEngineError(cause) || (isE2EError(cause) && cause.code !== 'ASSERTION_FAILED')) throw cause;

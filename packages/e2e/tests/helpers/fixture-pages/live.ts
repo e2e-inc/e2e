@@ -1,6 +1,39 @@
 import { constant, type PageRenderer } from './page.ts';
 
 export const LIVE_PAGES: Record<string, PageRenderer> = {
+  '/shipping-redirect': constant(`<!doctype html>
+<title>Shop</title>
+<h1>Shop</h1>
+<a href="#details">Details</a>
+<script>
+  window.addEventListener('hashchange', () => {
+    const details = location.hash === '#details';
+    document.querySelector('a').hidden = details;
+    document.querySelector('h1').textContent = details ? 'Shipping' : 'Shop';
+    if (!details) history.replaceState(null, '', '#wrong');
+  });
+</script>`),
+  '/delivery': constant(`<!doctype html>
+<title>Delivery</title>
+<button role="combobox" aria-expanded="false" aria-controls="options">Delivery method</button>
+<div role="listbox" id="options" aria-label="Delivery method" hidden>
+  <div role="option" aria-selected="true">Standard</div>
+  <div role="option" aria-selected="false">Express</div>
+</div>
+<output></output>
+<script>
+  const trigger = document.querySelector('button');
+  trigger.onclick = () => {
+    trigger.hidden = true;
+    document.querySelector('#options').hidden = false;
+  };
+  document.querySelector('[aria-selected=false]').onclick = () => {
+    setTimeout(() => {
+      document.querySelector('output').value = 'No delivery quote';
+      console.error('Express quote unavailable');
+    }, 150);
+  };
+</script>`),
   '/recalculate': constant(`<!doctype html>
 <title>Cart</title>
 <div hidden aria-busy="true">Hidden loader</div>

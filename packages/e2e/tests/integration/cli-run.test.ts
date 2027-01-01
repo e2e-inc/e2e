@@ -82,20 +82,25 @@ it('fuzz uses one web target and treats repeated --avoid values as literal name 
   const ran = cli({
     'shop.config.ts': `
       import { createFakeEngine, stubEngine } from '../../helpers/fake-engine.ts';
-      const scene = () => ['Add [2] to cart', 'View Wishlist', 'Add 2 to cart'].map((name, i) => ({
+      const buttons = ['Add [2] to cart', 'View Wishlist', 'Add 2 to cart'].map((name, i) => ({
         id: String(i), role: 'button', name,
         on(_action, node) { node.text = node.text ? '' : 'Added'; },
       }));
+      let visits = 0;
+      const onNavigate = () => {
+        visits++;
+        for (const button of buttons) button.states = { hidden: visits === 1 };
+      };
       export default {
         targets: [
           { name: 'other', engine: stubEngine('test') },
-          { name: 'shop', engine: createFakeEngine({ platform: 'web', storage: true, scene }).engine },
+          { name: 'shop', engine: createFakeEngine({ platform: 'web', storage: true, scene: () => buttons, onNavigate }).engine },
           { name: 'admin', engine: stubEngine('web') },
         ],
       };
     `,
     'tests/unrelated.e2e.ts': "throw new Error('fuzz collected the project suite');",
-  }, [...args, '--runs', '2', '--steps', '2', '--seed', '42', '--avoid', '[2]', '--avoid', 'wishlist']);
+  }, [...args, '--runs', '3', '--steps', '2', '--seed', '42', '--avoid', '[2]', '--avoid', 'wishlist']);
   expect(ran.exitCode, ran.output).toBe(0);
   const { results } = reportOf(ran.project).run;
   expect(results).toMatchObject([{ targetId: 'shop', titlePath: [`Fuzz ${url}`], source: { file: 'fuzz', line: 1 } }]);

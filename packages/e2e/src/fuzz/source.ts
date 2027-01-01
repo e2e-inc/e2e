@@ -17,11 +17,11 @@ export interface FuzzSource {
 export const registeredOptions = realmSlot<FuzzOptions>('e2e.fuzz.options.v1');
 
 export function execution() {
-  const active = currentAttempt()?.execution;
-  if (!active || active.runtime.target.platform !== 'web') {
+  const attempt = currentAttempt();
+  if (!attempt?.execution || attempt.execution.runtime.target.platform !== 'web') {
     throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'Fuzz tests need a web target in e2e run or e2e fuzz');
   }
-  return active;
+  return { ...attempt.execution, attemptBudget: attempt.budget };
 }
 
 export async function originalOptions({ file, testId }: FuzzSource): Promise<FuzzOptions> {

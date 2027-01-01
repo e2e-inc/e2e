@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const bugs = [
   ['64', 'custom', 'NaN'],
@@ -24,9 +25,10 @@ const suite = mkdtempSync('tests-fuzz/generated-');
 try {
   for (const [seed, kind, message] of bugs) {
     const output = run(seed, ['run', 'tests-fuzz/cart.e2e.ts']);
-    const dir = output.match(/(\.e2e\/fuzz\/run-[\w-]+)\/replay\.json/)?.[1];
-    assert.ok(dir, output);
-    assert.ok(output.includes(`--replay ${dir}/replay.json --config e2e.fuzz.config.ts`), output);
+    const name = output.match(/(run-[\w-]+)[/\\]replay\.json/)?.[1];
+    assert.ok(name, output);
+    const dir = resolve('.e2e', 'fuzz', name);
+    assert.ok(output.includes(resolve(dir, 'replay.json')) && output.includes(resolve('e2e.fuzz.config.ts')), output);
     const stats = JSON.parse(readFileSync(`${dir}/summary.json`, 'utf8'));
     assert.equal(stats.failure.kind, kind, output);
     assert.ok(stats.reproduced && stats.shrunkSteps < stats.originalSteps, output);
@@ -37,7 +39,7 @@ try {
     run(seed, ['run', test], true);
     const broken = run(seed, ['run', test]);
     assert.ok(broken.includes(message), broken);
-    console.log(`${kind} (seed ${seed}) found in ${stats.elapsedMs} ms, ${stats.originalSteps} to ${stats.shrunkSteps} steps. Replay confirmed. Regression passed fixed and failed broken. ${dir}`);
+    console.log(`${kind} (seed ${seed}) found in ${stats.elapsedMs} ms, ${stats.originalSteps} to ${stats.shrunkSteps} steps. Replay confirmed. Regression passed fixed and failed broken. .e2e/fuzz/${name}`);
   }
 } finally {
   rmSync(suite, { recursive: true, force: true });

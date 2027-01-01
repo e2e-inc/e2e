@@ -1,5 +1,6 @@
 import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
-import { projectTree, type SemanticAgentObservation } from '@e2e-dev/core/lib/agent/observation';
+import { projectTree, type SemanticAgentObservation, SETTLE_POLL_MS } from '@e2e-dev/core/lib/agent/observation';
+import { HELD_STILL_MS, SETTLE_AFTER } from '@e2e-dev/core/lib/agent/settle-policy';
 import { appNavigation } from '@e2e-dev/core/lib/cache/route';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { validateTitle } from '@e2e-dev/core/lib/internal/ids';
@@ -17,8 +18,19 @@ export async function actionLine(runtime: AgentContext, observation: SemanticAge
     const heading = [...observation.nodes.values()].find((node) =>
       node.role === 'heading' && node.name && !node.states?.hidden && !node.framePath?.length,
     );
-    if (!heading) return 'await screen.back();';
-    return `await screen.getByRole('heading', ${JSON.stringify(heading.name)}, { visible: true }).first().waitFor();\n  await screen.back();`;
+    return [
+      ...(heading ? [`await screen.getByRole('heading', ${JSON.stringify(heading.name)}, { visible: true }).first().waitFor();`] : []),
+      'await screen.back();',
+      "if ('url' in screen && typeof screen.url === 'function') {",
+      '  const readUrl: () => Promise<string> = screen.url.bind(screen);',
+      '  let previous: string | undefined;',
+      '  await expect.poll(async () => {',
+      '    const before = previous;',
+      '    previous = await readUrl();',
+      '    return previous === before;',
+      `  }, { intervals: [${SETTLE_POLL_MS}] }).toBe(true);`,
+      '}',
+    ].join('\n  ');
   }
   if (action.kind === 'scroll') return `await screen.swipe({ direction: ${JSON.stringify(action.direction)} });`;
 
@@ -51,9 +63,21 @@ interface RegressionOptions {
 function check({ failure, appBase }: RegressionOptions): readonly string[] {
   switch (failure.kind) {
     case 'noCrash':
-      return ['await screen.tree();', 'expect(await app.errors.snapshot()).toEqual([]);'];
-    case 'noConsoleErrors':
-      return ['await screen.tree();', "expect((await app.logs.snapshot()).filter(entry => entry.level === 'error')).toEqual([]);"];
+    case 'noConsoleErrors': {
+      const crash = failure.kind === 'noCrash';
+      const windowMs = (SETTLE_AFTER.tap.changeWaitMs ?? 0) + HELD_STILL_MS;
+      return [
+        ...(crash ? ['await screen.tree();'] : []),
+        'const error = await new Promise<string | undefined>((resolve) => {',
+        `  const signal = AbortSignal.timeout(${windowMs});`,
+        "  signal.addEventListener('abort', () => resolve(undefined), { once: true });",
+        crash
+          ? '  app.errors.subscribe(entry => resolve(entry.message), { signal });'
+          : "  app.logs.subscribe(entry => { if (entry.level === 'error') resolve(entry.text); }, { signal });",
+        '});',
+        'expect(error).toBeUndefined();',
+      ];
+    }
     case 'noStuckLoading': {
       const timeout = `{ timeout: ${String(failure.timeoutMs)} }`;
       if (!failure.busyAttribute) return [`await expect(screen.getByRole('progressbar', { visible: true })).toHaveCount(0, ${timeout});`];

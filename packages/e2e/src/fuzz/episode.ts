@@ -6,7 +6,7 @@ import type { SemanticAgentObservation } from '@e2e-dev/core/lib/agent/observati
 import { appNavigation } from '@e2e-dev/core/lib/cache/route';
 import { MAX_TRACE_INPUT_CHARS } from '@e2e-dev/core/lib/cache/trace';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
-import type { Deadline } from '@e2e-dev/core/lib/internal/time';
+import { cancelledError, type Deadline, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { actionLine } from './codegen.ts';
 import { allowedUrl, type Explorer } from './explorer.ts';
 import { InvariantChecks } from './invariants.ts';
@@ -81,7 +81,7 @@ export async function play({ runtime, fixtures, options, explorer, url }: Explor
   };
 
   try {
-    if (options.start) await options.start(fixtures);
+    if (options.start) await withAbort(Promise.resolve(options.start(fixtures)), engine.signal, cancelledError);
     else await fixtures.screen.navigate(start.href);
     let page = await observe(true);
     let expectedBackUrl: string | undefined;
@@ -110,9 +110,9 @@ export async function play({ runtime, fixtures, options, explorer, url }: Explor
       if (recorded && !replay) {
         page = await observe(false);
         if (outside(page)) return outOfScope;
-        if (plan.deadline.expired()) break;
         candidates = explorer.candidates(page, session.verbs, back !== undefined);
       }
+      if (!replay && plan.deadline.expired()) break;
       const candidate = recorded
         ? replayCandidate(recorded, page, candidates, base?.origin)
         : explorer.choose(candidates);
