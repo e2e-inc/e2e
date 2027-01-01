@@ -80,7 +80,7 @@ export async function dragToEdge(device: EdgeDevice, before: string | undefined)
       if (frames !== undefined && waitMs > 0 && (await frames.cameToRest(waitMs))) after = await device.read();
       else if (frames !== undefined || after !== last) ({ last: after, still } = await readStill(device, after, readMs));
     }
-    if (probeStall) {
+    if (probeStall || (doubted && moreAhead && after !== last)) {
       stalled = 0;
       if (still && after !== undefined && rested !== undefined && after === rested) {
         doubted = true;

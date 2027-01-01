@@ -376,6 +376,29 @@ describe('scrollTo on the device surface', () => {
     expect(swipes).toBe(16);
   });
 
+  it('finishes at a stretching edge when consecutive swipes produce the same clamped stretched frame', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    let stretch = 0;
+    let swipes = 0;
+    h.fake.respond('swipe', async () => {
+      swipes += 1;
+      await sleep(80);
+      stretch = 60;
+      return null;
+    });
+    h.fake.respond('settle', async () => {
+      await sleep(50);
+      stretch = 0;
+      return { settled: true, waitedMs: 50, frames: 2 };
+    });
+    h.fake.respond('snapshot', () => list(stretch, true));
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(5_000));
+    expect(h.fake.of('settle')).toHaveLength(3);
+    expect(swipes).toBe(12);
+  });
+
   it('keeps scrolling an identical-row list when two spaced probes happen to align on the same row phase', async () => {
     const h = harness({ platform: 'android', transition: 0 });
     await openHandle(h);
