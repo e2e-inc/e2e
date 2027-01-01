@@ -1619,6 +1619,117 @@ fn a_keyboard_that_stays_after_the_focus_moved_is_a_failure_that_changed_somethi
     }
 }
 
+#[test]
+fn typing_continues_across_auto_advancing_code_boxes_and_protects_passwords() {
+    let boxes = Arc::new(Mutex::new([String::new(), String::new(), String::new()]));
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let starts = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let box3_ime_secret = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let box3_node_secret = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let distribute_self = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let uppercase = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let advance = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (b_eng, a_eng, s_eng, sec_ime, dist_eng, up_eng, adv_eng) =
+        (boxes.clone(), active.clone(), starts.clone(), box3_ime_secret.clone(), distribute_self.clone(), uppercase.clone(), advance.clone());
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => {
+            let idx = a_eng.load(Ordering::SeqCst);
+            let kind = if idx == 2 && sec_ime.load(Ordering::SeqCst) { "0x81" } else { "0x2" };
+            ok(json!({ "startInputs": s_eng.load(Ordering::SeqCst), "editorInputType": kind, "imeRequestedVisible": true }).to_string())
+        }
+        command if command.starts_with("input text ") => {
+            let piece: String = serde_json::from_str(&command["input text ".len()..]).unwrap();
+            let piece = if up_eng.load(Ordering::SeqCst) { piece.to_ascii_uppercase() } else { piece };
+            let idx = a_eng.load(Ordering::SeqCst);
+            if dist_eng.load(Ordering::SeqCst) && piece.len() == 3 && idx == 0 {
+                let mut vals = b_eng.lock().unwrap();
+                for (i, ch) in piece.chars().enumerate() {
+                    vals[i] = ch.to_string();
+                }
+                a_eng.store(2, Ordering::SeqCst);
+                s_eng.fetch_add(1, Ordering::SeqCst);
+            } else if let Some(ch) = piece.chars().next() {
+                b_eng.lock().unwrap()[idx].push(ch);
+                if adv_eng.load(Ordering::SeqCst) && idx + 1 < 3 {
+                    a_eng.store(idx + 1, Ordering::SeqCst);
+                    s_eng.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            ok("ok\n")
+        }
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let server_typed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (b_srv, a_srv, sec_node, typed_srv) = (boxes.clone(), active.clone(), box3_node_secret.clone(), server_typed.clone());
+    serve(&socket, move |operation, arguments| match operation {
+        op if op == Operation::Tree as u8 => {
+            let vals = b_srv.lock().unwrap();
+            let idx = a_srv.load(Ordering::SeqCst);
+            let wire = one_window("dev.app/dev.app.Main", 3);
+            let field = Some("android.widget.EditText");
+            let b = |i: usize| FIELD | if idx == i { bits::FOCUSED } else { 0 } | if i == 2 && sec_node.load(Ordering::SeqCst) { bits::PASSWORD } else { 0 };
+            let t = |i: usize| (!vals[i].is_empty()).then_some(vals[i].as_str());
+            let wire = wire_node(wire, b(0), 2, [0, 0, 100, 100], [field, Some("otp-1"), t(0), None], 0);
+            let wire = wire_node(wire, b(1), 3, [100, 0, 200, 100], [field, Some("otp-2"), t(1), None], 0);
+            wire_node(wire, b(2), 4, [200, 0, 300, 100], [field, Some("otp-3"), t(2), None], 0).0
+        }
+        op if op == Operation::Type as u8 => {
+            typed_srv.lock().unwrap().push(String::from_utf8(arguments[4..].to_vec()).unwrap());
+            Vec::new()
+        }
+        _ => Vec::new(),
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+
+    // 3 auto-advancing plain boxes receive "4", "2", "8".
+    session.type_text(&TypeParams { text: "428".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    assert_eq!(*boxes.lock().unwrap(), ["4", "2", "8"]);
+
+    // Case-transforming boxes ("ab1" -> "A", "B", "1") continue normally.
+    *boxes.lock().unwrap() = [String::new(), String::new(), String::new()];
+    active.store(0, Ordering::SeqCst);
+    uppercase.store(true, Ordering::SeqCst);
+    session.type_text(&TypeParams { text: "ab1".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    assert_eq!(*boxes.lock().unwrap(), ["A", "B", "1"]);
+    uppercase.store(false, Ordering::SeqCst);
+
+    // A paste-aware OTP widget that already distributed "428" across all 3 boxes is NOT double-typed.
+    *boxes.lock().unwrap() = [String::new(), String::new(), String::new()];
+    active.store(0, Ordering::SeqCst);
+    distribute_self.store(true, Ordering::SeqCst);
+    session.type_text(&TypeParams { text: "428".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    assert_eq!(*boxes.lock().unwrap(), ["4", "2", "8"]);
+    distribute_self.store(false, Ordering::SeqCst);
+
+    // A single non-advancing maxLength=1 field returns promptly (NEXT_BOX = 300ms, well under 1s) without failing.
+    *boxes.lock().unwrap() = [String::new(), String::new(), String::new()];
+    active.store(0, Ordering::SeqCst);
+    advance.store(false, Ordering::SeqCst);
+    let started = Instant::now();
+    session.type_text(&TypeParams { text: "999".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1), "single truncated field stalled {:?}", started.elapsed());
+    assert_eq!(*boxes.lock().unwrap(), ["9", "", ""]);
+    advance.store(true, Ordering::SeqCst);
+
+    // Box 3 marked password via bits::PASSWORD alone OR via IME inputType alone routes through the in-app server.
+    for (ime_sec, node_sec, code, last) in [(true, false, "917", "7"), (false, true, "635", "5")] {
+        *boxes.lock().unwrap() = [String::new(), String::new(), String::new()];
+        active.store(0, Ordering::SeqCst);
+        box3_ime_secret.store(ime_sec, Ordering::SeqCst);
+        box3_node_secret.store(node_sec, Ordering::SeqCst);
+        server_typed.lock().unwrap().clear();
+        engine.asked.lock().unwrap().clear();
+        session.type_text(&TypeParams { text: code.into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+        assert_eq!(*server_typed.lock().unwrap(), [last]);
+        assert!(!engine.changes().iter().any(|cmd| cmd == &format!("input text \"{last}\"")), "{:?}", engine.changes());
+    }
+}
+
 fn ime(starts: u64, kind: u32) -> Ime {
     let answer = json!({ "startInputs": starts, "editorInputType": format!("0x{kind:x}"), "lastStartInput": "editor{fieldId=0xffffffff}" });
     Ime::read(answer.to_string().as_bytes(), &call(5000)).unwrap()

@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 /// How far apart a finger tells where it is: once per frame at 60 Hz.
 const STEP: Duration = Duration::from_millis(16);
 
+/// How long an auto-advancing code box may take to move focus and rebind the IME to the next box.
+const NEXT_BOX: Duration = Duration::from_millis(300);
+
 /// How long a field may take to show what it was given.
 const SHOWS: Duration = Duration::from_secs(1);
 
@@ -516,6 +519,83 @@ impl ApksimSession {
         }
     }
 
+    /// Follows auto-advancing code boxes (such as 6x1 OTP inputs) when an initially empty field keeps only a prefix of a
+    /// short alphanumeric commit. Each remaining chunk waits for focus and the IME InputConnection to advance to an empty box.
+    fn continue_boxes(&mut self, first: &Focused, mut last_starts: u64, text: &str, call: &Call) -> Outcome<()> {
+        let initial = call.capped(LASTS);
+        let kept = match initial.until(LASTS, POLL, || match self.look(&initial) {
+            Ok(views) => {
+                let shown = views
+                    .fields
+                    .iter()
+                    .find(|field| field.is_same(&first.field))
+                    .map(|field| &views.tree.windows[field.window].nodes[field.node])
+                    .filter(|node| !node.has(bits::HINT_SHOWING))
+                    .and_then(|node| node.text.as_deref())
+                    .unwrap_or_default();
+                Ok((!shown.is_empty()).then(|| shown.to_owned()))
+            }
+            // The text went out, and an app that closed on it is not an error.
+            Err(failure) if failure.code == DriverErrorCode::AppNotOpen => Ok(None),
+            Err(failure) => Err(failure),
+        }) {
+            Ok(Some(kept)) => kept,
+            Ok(None) => return Ok(()),
+            Err(failure) if failure.code == DriverErrorCode::Timeout => return Ok(()),
+            Err(failure) => return Err(failure),
+        };
+        if !kept.is_ascii() || kept.len() >= text.len() || !text.as_bytes()[..kept.len()].eq_ignore_ascii_case(kept.as_bytes()) {
+            return Ok(());
+        }
+        let stride = kept.len();
+        let mut prev = first.field.clone();
+        let mut offset = stride;
+        while offset < text.len() {
+            // Read the tree before the IME so focus and keyboard type stay ordered. Require both a new empty focused field
+            // AND a new InputConnection (`startInputs`), so neither an early view-focus flip nor a duplicate `startInput`
+            // on the previous field can misroute the next chunk, and paste-aware OTP widgets that already filled later
+            // boxes are left untouched.
+            let waiting = call.capped(NEXT_BOX);
+            let next = match waiting.until(NEXT_BOX, POLL, || {
+                let views = self.look(&waiting)?;
+                let Some(now) = focused(&views) else { return Ok(None) };
+                if now.field.is_same(&prev) {
+                    return Ok(None);
+                }
+                let ime = self.ime(&waiting)?;
+                if ime.starts <= last_starts {
+                    return Ok(None);
+                }
+                let is_password = views.tree.windows[now.field.window].nodes[now.field.node].has(bits::PASSWORD);
+                Ok(Some((ime, now, is_password)))
+            }) {
+                Ok(Some(found)) => found,
+                Ok(None) => return Ok(()),
+                Err(failure) if failure.code == DriverErrorCode::Timeout => return Ok(()),
+                Err(failure) => return Err(failure),
+            };
+            let (ime, now, node_password) = next;
+            if ime.kind == 0 {
+                return Ok(());
+            }
+            let next_is_secret = node_password || is_secret(ime.kind) || self.secrets.is_password(&now.field);
+            if !next_is_secret && !now.text.is_empty() {
+                // An OTP component that distributed the whole commit itself already populated this box.
+                return Ok(());
+            }
+            if next_is_secret {
+                return self.keys_in_app(&text[offset..], KeyGoal::Focus, None, call);
+            }
+            let end = (offset + stride).min(text.len());
+            let chunk = &text[offset..end];
+            last_starts = ime.starts;
+            prev = now.field;
+            self.control.deliver(&format!("input text {}", serde_json::Value::from(chunk)), || refused(call), call)?;
+            offset = end;
+        }
+        Ok(())
+    }
+
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
         refuse_secret(params.sensitive, call)?;
         if params.text.is_empty() {
@@ -530,10 +610,22 @@ impl ApksimSession {
             return self.keys_in_app(&params.text, KeyGoal::Focus, params.key_delay_ms, call);
         }
         refuse_secret(!is_plain, call)?;
+        let starts = if self.server.is_some()
+            && params.key_delay_ms.is_none()
+            && before.as_ref().is_some_and(|before| before.text.is_empty())
+            && is_code(&params.text)
+        {
+            Some(self.ime(call)?.starts)
+        } else {
+            None
+        };
         let goal = Goal { field: before.as_ref().map(|before| before.field.clone()), is_fill: false };
         let kind = self.send_text(&params.text, params.key_delay_ms, goal, call)?;
         // With the in-app server, accessibility marks passwords directly on every read, so learning from readback is unused.
         if self.server.is_some() {
+            if let (Some(before), Some(starts)) = (before.as_ref(), starts) {
+                self.continue_boxes(before, starts, &params.text, call).map_err(DriverFailure::delivered)?;
+            }
             return Ok(());
         }
         let (Some(before), Some(kind)) = (before, kind) else { return Ok(()) };
@@ -620,6 +712,10 @@ fn refuse_secret(sensitive: bool, call: &Call) -> Outcome<()> {
         "fill the field in an app that this session opened, which leaves the text out of every log; in an app that something else started, a field \
          that is no password can count as one until it had the focus, so tap it and try again",
     ))
+}
+
+fn is_code(text: &str) -> bool {
+    (2..=12).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 fn refused(call: &Call) -> DriverFailure {
