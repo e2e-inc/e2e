@@ -3049,10 +3049,13 @@ fn old_text_above_the_keyboard_is_selected_and_erased_as_one_event_that_marks_no
             assert_eq!(sent[1]["sensitive"], json!(!marks), "{secure} {sensitive}");
         }
     }
-    // A field that shows its placeholder may hold those words, and looks the same once they are gone.
+    // A field that shows its placeholder may hold those words, and looks the same once they are gone, so it stays off the one-event stream.
     let (runner, content) = keyboard_and_field("you@example.com", shown);
     runner.session().fill(&FillParams { point: Point { x: 200.0, y: 120.0 }, ..fill("") }, &call(20_000)).unwrap();
-    assert_eq!((content.lock().unwrap().as_str(), touches(&runner)), ("", vec!["tap 120.0".to_owned(), "clear_field 120.0".to_owned()]));
+    assert_eq!(
+        (content.lock().unwrap().as_str(), touches(&runner)),
+        ("", vec!["tap 120.0".to_owned(), "multi_tap 120.0".to_owned(), "tap_key 720.0".to_owned()])
+    );
 }
 
 #[test]
@@ -3078,7 +3081,7 @@ fn old_text_that_one_event_cannot_erase_goes_the_slower_way() {
     // A keyboard that has moved is read again, and the key is tapped where it is then.
     assert_eq!(cleared("hello world", Shown { moves: 1, ..at(100, false) }), ["clear_field", "multi_tap", "tap_key"]);
     assert_eq!(cleared("hello world", Shown { moves: 1, ..at(100, true) }), ["clear_field", "type_text", "type_text"]);
-    assert_eq!(cleared("you@example.com", Shown { moves: 1, ..at(100, false) }), ["clear_field", "multi_tap", "tap_key"]);
+    assert_eq!(cleared("you@example.com", Shown { moves: 1, ..at(100, false) }), ["multi_tap", "tap_key"]);
     // A runner that plays no such event sent nothing of it.
     assert_eq!(cleared("hello world", Shown { streams: false, ..at(100, false) }), ["multi_tap", "tap_key"]);
 }
@@ -3207,19 +3210,24 @@ fn words_of_the_placeholder_are_erased_whole_when_they_are_of_several_paragraphs
 }
 
 #[test]
-fn taps_that_erase_the_words_of_a_placeholder_are_unmarked_while_a_password_field_has_the_focus() {
+fn taps_that_erase_a_field_are_unmarked_while_a_password_field_has_the_focus() {
     // A field inside of one that hides its text, and both have the focus.
-    let runner = Runner::with(true, |request, _| match request["op"].as_str().unwrap() {
+    let mut cleared = false;
+    let runner = Runner::with(true, move |request, _| match request["op"].as_str().unwrap() {
         "snapshot" => {
+            let value = if cleared { "" } else { "hunter2" };
             let rows = vec![
                 json!([2, 50, 4, 20, 100, 360, 40, "password", "", ""]),
-                json!([3, 49, 4, 20, 100, 360, 40, "inner", "", "Password", "Password"]),
+                json!([3, 49, 4, 20, 100, 360, 40, "inner", "", value, "Password"]),
                 json!([1, 19, 0, 0, 500, 400, 300, "", ""]),
                 json!([3, 20, 0, 200, 700, 30, 40, "delete", "delete"]),
             ];
             Answer::Json(screen("com.example.shop", rows))
         }
-        "clear_field" => Answer::Json(json!(true)),
+        "clear_field" => {
+            cleared = true;
+            Answer::Json(json!(true))
+        }
         "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
         _ => Answer::Json(Value::Null),
     });

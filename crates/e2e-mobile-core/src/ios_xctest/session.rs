@@ -1319,27 +1319,14 @@ impl Session {
             // The field may hold these words as its text, so they are erased. A selection and one delete do that, where a
             // backspace for each character would be that many on a field that may be empty. Only a field that its keyboard
             // covers gets those backspaces, since no tap selects there. A box of one character, as a code has, gets no key.
+            // Ambiguous placeholder text stays off the one-event stream so a tap that leaves text unchanged cannot be misread as empty.
             let length = found.value.as_deref().unwrap_or_default().chars().count();
             if length > 1 {
-                let hides = *sensitive || hides_text(&shown, Some(&field));
                 let several = found.value.as_deref().is_some_and(|words| words.contains('\n'));
-                let went = match above.filter(|_| !several && field.find(&shown).is_some()) {
-                    Some(at) => self.erase_at_once(at, &shown, hides, call)?,
-                    None => None,
-                };
-                let (on, above) = if went == Some(false) {
-                    // The keyboard is not as it was read, and may be over the field by now.
-                    let now = self.look(call)?;
-                    let above = above_keys(field.find(&now).ok_or_else(|| lost_focus(call))?, &now, now.keyboard);
-                    (now, above)
-                } else {
-                    (shown, above)
-                };
                 match above {
-                    _ if went == Some(true) => {}
                     Some(at) => self.erase_paragraph(at, call)?,
                     // No tap selects in a field that its keyboard covers.
-                    None => drop(self.erase_by_runner(length.min(MOST_BACKSPACES), &on, None, false, call)?),
+                    None => drop(self.erase_by_runner(length.min(MOST_BACKSPACES), &shown, None, false, call)?),
                 }
                 // What is left of the words no longer reads like the placeholder, so it shows that the field held them. Of
                 // several paragraphs a selection leaves the others, which the app gets the time to show.
