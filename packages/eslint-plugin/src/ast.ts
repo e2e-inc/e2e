@@ -1,0 +1,175 @@
+import type { Context, CreateRule, ESTree, RuleMeta, Scope, SourceCode, Variable } from '@oxlint/plugins';
+
+export type Node = ESTree.Node;
+export type Call = ESTree.CallExpression;
+export type Callback = ESTree.Function | ESTree.ArrowFunctionExpression;
+
+const modules = new Set([
+  'e2e', '@e2e-dev/web', '@e2e-dev/mobile', '@e2e-dev/mobile-experimental',
+  '@e2e-dev/desktop', '@e2e-dev/electron', '@e2e-dev/core',
+]);
+
+export function unwrap(node: Node | null | undefined): Node | undefined {
+  while (node) {
+    switch (node.type) {
+      case 'ChainExpression':
+      case 'ParenthesizedExpression':
+      case 'TSAsExpression':
+      case 'TSSatisfiesExpression':
+      case 'TSNonNullExpression':
+      case 'TSTypeAssertion':
+      case 'TSInstantiationExpression':
+        node = node.expression;
+        break;
+      default:
+        return node;
+    }
+  }
+  return undefined;
+}
+
+export function literal(node: Node | null | undefined): string | undefined {
+  const value = unwrap(node);
+  if (value?.type === 'Literal' && typeof value.value === 'string') return value.value;
+  if (value?.type === 'TemplateLiteral' && !value.expressions.length) return value.quasis[0]?.value.cooked ?? undefined;
+  if (value?.type === 'BinaryExpression' && value.operator === '+') {
+    const left = literal(value.left);
+    const right = literal(value.right);
+    if (left !== undefined && right !== undefined) return left + right;
+  }
+  return undefined;
+}
+
+export function key(node: Node): string | undefined {
+  if (node.type !== 'MemberExpression' && node.type !== 'Property') return undefined;
+  const name = node.type === 'Property' ? node.key : node.property;
+  if (!node.computed && name.type === 'Identifier') return name.name;
+  return literal(name);
+}
+
+export function option(options: Node | undefined, name: string): Node | undefined {
+  const obj = unwrap(options);
+  if (obj?.type !== 'ObjectExpression') return undefined;
+  const property = obj.properties.findLast((prop) => key(prop) === name);
+  if (property?.type === 'Property') return unwrap(property.value);
+  return undefined;
+}
+
+export function enabled(value: Node | undefined): boolean {
+  return (value?.type === 'Literal' && value.value === true) || literal(value) !== undefined;
+}
+
+export function isCallback(node: Node | undefined): node is Callback {
+  return node?.type === 'ArrowFunctionExpression' || node?.type === 'FunctionExpression' || node?.type === 'FunctionDeclaration';
+}
+
+export function* ancestors(node: Node): Generator<Node> {
+  for (let parent = node.parent; parent; parent = parent.parent) yield parent;
+}
+
+export function inBranch(node: Node, boundary?: Callback): boolean {
+  let child = node;
+  for (const parent of ancestors(node)) {
+    if (boundary ? parent === boundary : isCallback(parent)) return false;
+    if (parent.type === 'IfStatement' || parent.type === 'ConditionalExpression' || parent.type === 'SwitchCase') {
+      if (parent.test !== child) return true;
+    }
+    child = parent;
+  }
+  return false;
+}
+
+function memberPath(base: string | undefined, name: string | undefined): string | undefined {
+  if (base === undefined || name === undefined) return undefined;
+  if (base === '' || (base === 'test' && name === 'describe')) return name;
+  return base + '.' + name;
+}
+
+const fixtures = new Set(['agent', 'app', 'session', 'screen', 'credentials', 'secrets']);
+const factories = new Set(['test.each', 'test.for', 'test.runIf', 'test.skipIf']);
+
+export class Bindings {
+  constructor(readonly source: SourceCode) {}
+
+  variable(node: Node): Variable | undefined {
+    if (node.type !== 'Identifier') return undefined;
+    for (let scope: Scope | null = this.source.getScope(node); scope; scope = scope.upper) {
+      const variable = scope.set.get(node.name);
+      if (variable) return variable;
+    }
+    return undefined;
+  }
+
+  init(node: Node): Node | undefined {
+    const def = this.variable(node)?.defs[0]?.node;
+    if (def?.type === 'VariableDeclarator' && def.id.type === 'Identifier') return unwrap(def.init);
+    return undefined;
+  }
+
+  staticValue(value: Node | undefined): Node | undefined {
+    const node = unwrap(value);
+    if (node?.type !== 'Identifier') return node;
+    const def = this.variable(node)?.defs[0];
+    if (def?.parent?.type !== 'VariableDeclaration' || def.parent.kind !== 'const') return node;
+    return this.init(node) ?? node;
+  }
+
+  path(value: Node | undefined, depth = 0): string | undefined {
+    const node = unwrap(value);
+    if (!node || depth > 24) return undefined;
+    if (node.type === 'MemberExpression') return memberPath(this.path(node.object, depth + 1), key(node));
+    if (node.type === 'CallExpression') {
+      const method = this.path(node.callee, depth + 1);
+      if (method === 'createTest' || method === 'test.extend') return 'test';
+      if (method && factories.has(method)) return method + '()';
+      return undefined;
+    }
+    if (node.type !== 'Identifier') return undefined;
+    const def = this.variable(node)?.defs[0];
+    if (!def) return node.name;
+    const decl = def.node;
+    if (def.type === 'ImportBinding' && def.parent?.type === 'ImportDeclaration') {
+      const from = def.parent.source.value;
+      if (from === 'crypto' || from === 'node:crypto') {
+        if (decl.type === 'ImportNamespaceSpecifier' || decl.type === 'ImportDefaultSpecifier') return 'crypto';
+        if (decl.type === 'ImportSpecifier' && decl.imported.type === 'Identifier') return 'crypto.' + decl.imported.name;
+      }
+      if (!modules.has(from) && !from.startsWith('.')) return undefined;
+      if (decl.type === 'ImportNamespaceSpecifier') return '';
+      if (decl.type === 'ImportSpecifier') return decl.imported.type === 'Identifier' ? decl.imported.name : decl.imported.value;
+    }
+    const prop = def.name.parent;
+    if (decl.type === 'VariableDeclarator') {
+      const base = this.path(decl.init ?? undefined, depth + 1);
+      if (decl.id.type === 'Identifier') return base;
+      if (prop?.type === 'Property') return memberPath(base, key(prop));
+    }
+    if (def.type !== 'Parameter') return undefined;
+    const name = prop?.type === 'Property' ? key(prop) : node.name;
+    if (name && fixtures.has(name)) return name;
+    return undefined;
+  }
+}
+
+export function rule(
+  description: string,
+  visit: (context: Context, bindings: Bindings) => ReturnType<CreateRule['create']>,
+  meta: RuleMeta = {},
+) {
+  return {
+    meta: { type: 'problem', docs: { description }, schema: [], ...meta },
+    create(context: Context) {
+      return visit(context, new Bindings(context.sourceCode));
+    },
+  } satisfies CreateRule;
+}
+
+export function config(context: Context): Record<string, unknown> {
+  const first = context.options[0];
+  if (first && typeof first === 'object' && !Array.isArray(first)) return first;
+  return {};
+}
+
+export function isAgent(name: string | undefined): boolean {
+  return name === 'agent.act' || name === 'agent.assert' || name === 'agent.waitFor' || name === 'agent.extract';
+}

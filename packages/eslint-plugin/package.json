@@ -1,0 +1,67 @@
+{
+  "name": "@e2e-dev/eslint-plugin",
+  "version": "0.0.0",
+  "description": "Oxlint and ESLint rules for e2e tests",
+  "keywords": [
+    "e2e",
+    "end-to-end",
+    "testing",
+    "eslint",
+    "eslintplugin",
+    "oxlint"
+  ],
+  "license": "Apache-2.0",
+  "contributors": [
+    "Oskar Kwaśniewski <oskar@e2e.com>",
+    "Szymon Rybczak <szymon@e2e.com>"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/e2e-inc/e2e.git",
+    "directory": "packages/eslint-plugin"
+  },
+  "bugs": {
+    "url": "https://github.com/e2e-inc/e2e/issues"
+  },
+  "homepage": "https://github.com/e2e-inc/e2e/tree/main/packages/eslint-plugin#readme",
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "tag": "latest"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./oxlint.json": "./oxlint.json",
+    "./oxlint-strict.json": "./oxlint-strict.json"
+  },
+  "files": [
+    "dist/*.js",
+    "dist/index.d.ts",
+    "NOTICE",
+    "oxlint.json",
+    "oxlint-strict.json"
+  ],
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc --project tsconfig.build.json && node ../../scripts/stamp-dist.ts",
+    "prepublishOnly": "node ../../scripts/check-dist.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:unit": "vitest run tests/unit"
+  },
+  "devDependencies": {
+    "@oxlint/plugins": "1.100.0",
+    "@types/node": "26.6.12",
+    "eslint": "10.17.0",
+    "oxlint": "1.100.0",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": "^22.22.3 || >=24.8.0"
+  }
+}
