@@ -106,7 +106,7 @@ pub(super) const FOCUS: Duration = Duration::from_secs(2);
 pub(super) const SHOWS: Duration = Duration::from_secs(1);
 
 /// The keys sent in one request, so a cancelled call stops inside a long text.
-pub(super) const KEYS_AT_ONCE: usize = 32;
+const KEYS_AT_ONCE: usize = 32;
 
 /// How long an app that redraws may have no focus for.
 pub(super) const FOCUS_MOVES: Duration = Duration::from_millis(300);
@@ -239,6 +239,25 @@ impl Sighting {
 /// A screen on which an element is looked for before input goes to it.
 pub(super) trait Screen {
     fn read_tree(&mut self, call: &Call) -> Outcome<Tree>;
+
+    /// Android takes the text for the field, and the app's own filter or watcher may still drop it or put the old one back.
+    /// `took` says whether the field shows what it should by now, returning the text that passed when the view is still up.
+    /// The text is in once this runs, so a screen that ends with `unavailable` says nothing against that.
+    fn confirm_text(&mut self, view: u32, poll: Duration, unavailable: DriverErrorCode, call: &Call, took: impl Fn(&str) -> bool) -> Outcome<Option<String>> {
+        let shows = call.until(SHOWS, poll, || match self.read_tree(call) {
+            Ok(tree) => Ok(match shown_in(&tree, view) {
+                None => Some(None),
+                Some(shown) if took(shown) => Some(Some(shown.to_owned())),
+                Some(_) => None,
+            }),
+            Err(failure) if failure.code == unavailable => Ok(Some(None)),
+            Err(failure) => Err(failure),
+        })?;
+        shows.ok_or_else(|| {
+            DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field did not keep the text it was given", call.label()))
+                .with_hint("check what the field accepts, and fill it with that")
+        })
+    }
 
     /// The measures of the last tree.
     fn geometry(&self) -> Geometry;
@@ -472,7 +491,7 @@ pub(super) fn plain_field(tree: &Tree, view: u32) -> Option<&Node> {
 }
 
 /// What the field behind a view shows; a hint is nothing. `None` when it is gone, hides its text now, or leaves it to its children.
-pub(super) fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
+fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
     let nodes = tree.windows.iter().find_map(|window| window.nodes.iter().position(|node| node.view == view).map(|at| &window.nodes[at..]))?;
     let (field, others) = nodes.split_first()?;
     let shown = field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)).unwrap_or_default();
@@ -802,7 +821,10 @@ impl AndroidSession {
         let before = before.as_ref().and_then(|tree| plain_field(tree, view)).map(|field| field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)));
         match self.agent.attempt(Operation::SetText, &Arguments::default().flag(params.sensitive).text(whole), call)? {
             Ok(_) if params.key_delay_ms.is_none() => {
-                return before.map_or(Ok(()), |old| self.confirm_text(view, old.unwrap_or_default(), &params.text, call));
+                let Some(old) = before else { return Ok(()) };
+                return self
+                    .confirm_text(view, POLL, DriverErrorCode::EngineFailure, call, |shown| took(shown, old.unwrap_or_default(), &params.text))
+                    .map(drop);
             }
             Ok(_) => {}
             // Some fields take only what a keyboard sends. The keys that empty one go to whatever has the focus, so a secret stops.
@@ -814,20 +836,6 @@ impl AndroidSession {
         }
         let goal = if params.sensitive { KeyGoal::SecretField } else { KeyGoal::FilledApp };
         self.keys(&params.text, goal, params.key_delay_ms, call)
-    }
-
-    /// Android takes the text for the field, and the app's own filter or watcher may still drop it or put the old one back.
-    fn confirm_text(&mut self, view: u32, old: &str, text: &str, call: &Call) -> Outcome<()> {
-        let shows = call.until(SHOWS, POLL, || match self.read_tree(call) {
-            Ok(tree) => Ok(shown_in(&tree, view).is_none_or(|shown| took(shown, old, text)).then_some(())),
-            // The text is in, and a screen that cannot be read says nothing against that.
-            Err(failure) if failure.code == DriverErrorCode::EngineFailure => Ok(Some(())),
-            Err(failure) => Err(failure),
-        })?;
-        shows.ok_or_else(|| {
-            DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field did not keep the text it was given", call.label()))
-                .with_hint("check what the field accepts, and fill it with that")
-        })
     }
 
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
@@ -862,22 +870,7 @@ impl AndroidSession {
     /// Types with keys, and pastes what no key types (including literal `\t`, which would otherwise move focus to the next field).
     /// A paste goes over the clipboard, which a secret must not.
     fn keys(&mut self, text: &str, goal: KeyGoal, delay_ms: Option<u32>, call: &Call) -> Outcome<()> {
-        let size = match delay_ms {
-            Some(_) => 1,
-            None if text.is_ascii() => KEYS_AT_ONCE,
-            None => usize::MAX,
-        };
-        let mut typed = false;
-        for (at, run) in tab_split_runs(text, size).into_iter().enumerate() {
-            let sent = match delay_ms {
-                Some(delay) if at > 0 => call.wait(Duration::from_millis(delay.into())),
-                _ => Ok(()),
-            };
-            let sent = sent.and_then(|()| self.type_or_paste(run, goal, call));
-            sent.map_err(|failure| if typed { failure.delivered() } else { failure })?;
-            typed = true;
-        }
-        Ok(())
+        send_paced(tab_split_runs(text, key_run_size(text, delay_ms)), delay_ms, call, |_, run| self.type_or_paste(run, goal, call))
     }
 
     fn type_or_paste(&mut self, text: &str, goal: KeyGoal, call: &Call) -> Outcome<()> {
@@ -992,6 +985,25 @@ impl AndroidSession {
         let at = self.aim_at_alert(action, call)?;
         self.touch(at, 1, 0, 0, call)
     }
+}
+
+/// How many characters go out in one request.
+pub(super) fn key_run_size(text: &str, delay_ms: Option<u32>) -> usize {
+    match delay_ms {
+        Some(_) => 1,
+        None if text.is_ascii() => KEYS_AT_ONCE,
+        None => usize::MAX,
+    }
+}
+
+pub(super) fn send_paced<I: IntoIterator>(items: I, delay_ms: Option<u32>, call: &Call, mut send: impl FnMut(usize, I::Item) -> Outcome<()>) -> Outcome<()> {
+    for (at, item) in items.into_iter().enumerate() {
+        if let Some(delay) = delay_ms.filter(|_| at > 0) {
+            call.wait(Duration::from_millis(delay.into())).map_err(DriverFailure::delivered)?;
+        }
+        send(at, item).map_err(|failure| if at > 0 { failure.delivered() } else { failure })?;
+    }
+    Ok(())
 }
 
 /// Splits a text into runs of `size` characters.

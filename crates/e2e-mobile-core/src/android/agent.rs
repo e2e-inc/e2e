@@ -82,18 +82,6 @@ impl From<DriverFailure> for Unstarted {
     }
 }
 
-impl Operation {
-    /// Whether it changes the device or the app, so that it must not be sent twice.
-    fn changes(self) -> bool {
-        use Operation::*;
-        match self {
-            Hello | Tree | Shot | Settle | ReadClipboard | LockState | ReadLocale | Foreground | App | Apps | Permissions | Keyboard | NewestApp | Bind
-            | HasCrashed | Display | Stop => false,
-            Touch | Drag | Hover | Key | Type | Focus | SetText | Paste | WriteClipboard | WriteLocale => true,
-        }
-    }
-}
-
 struct Link {
     socket: Socket,
     /// The command that hosts the server. It is kept open, since its output is the only place a crash shows.
@@ -319,10 +307,7 @@ impl Agent {
                 return Err(if operation.changes() { failure.delivered() } else { failure });
             }
         };
-        Ok(reply.outcome.map_err(|(refusal, message)| {
-            let failure = refusal.failure(format!("{}: {message}", call.label()));
-            (refusal, if reply.delivered { failure.delivered() } else { failure })
-        }))
+        Ok(reply.into_outcome(call.label()))
     }
 
     /// Ends the gesture of a call that ended before it did. The server answers this after the gesture, so that is what the next
@@ -359,10 +344,8 @@ impl Link {
     fn receive(&mut self, id: u32, call: &Call) -> Outcome<Reply> {
         let mut chunk = vec![0; 64 * 1024];
         loop {
-            while let Some(reply) = protocol::reply(&mut self.inbox)? {
-                if reply.id == id {
-                    return Ok(reply);
-                }
+            if let Some(reply) = protocol::take_reply(&mut self.inbox, id)? {
+                return Ok(reply);
             }
             match self.socket.read_some(&mut chunk, call)? {
                 0 => {
