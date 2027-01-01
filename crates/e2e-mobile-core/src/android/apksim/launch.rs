@@ -103,8 +103,16 @@ impl ApksimSession {
             let broken = |error| DriverFailure::engine(format!("{}: could not unpack the native libraries of {package}: {error}", call.label()));
             error.downcast::<DriverFailure>().unwrap_or_else(broken)
         })?;
+        // A locale change forces a relaunch while callers omit declared launch arguments for a running app; carry them over.
+        let carried = if !params.relaunch && !locale_matches && params.arguments.is_empty() && front.as_ref() == Some(&package) {
+            self.launched_arguments.as_ref().filter(|(pkg, _)| pkg == &package).map(|(_, args)| args.clone())
+        } else {
+            None
+        };
         let ended = self.stop(call)?;
-        self.start(&cli, &package, params, call).map_err(|failure| if ended { failure.delivered() } else { failure })?;
+        let relaunch_params = carried.map(|arguments| AppOpenParams { arguments, ..params.clone() });
+        let effective = relaunch_params.as_ref().unwrap_or(params);
+        self.start(&cli, &package, effective, call).map_err(|failure| if ended { failure.delivered() } else { failure })?;
         Ok(self.about(&package))
     }
 
@@ -125,6 +133,7 @@ impl ApksimSession {
         let _ = std::fs::remove_file(&socket);
         self.engine = Some(cli.start(&socket, &self.instance, self.locale.as_deref(), call)?);
         self.launched_locale = self.locale.clone();
+        self.launched_arguments = Some((package.to_owned(), params.arguments.clone()));
         self.wait_until_up(package, &first, &params.arguments, call).map_err(|failure| {
             // An app that crashes or hits an ANR on its way up is gone for the command that asked for its screen before the engine has ended.
             let failure = if failure.code == DriverErrorCode::AppNotOpen && self.wait_ended(call).is_some() { self.crashed(package, call) } else { failure };
@@ -132,6 +141,7 @@ impl ApksimSession {
             self.engine = None;
             self.hosted = None;
             self.launched_locale = None;
+            self.launched_arguments = None;
             failure.delivered()
         })?;
         self.watcher = Some(FrameWatcher::start(self.control.clone(), self.frames.clone()));
@@ -303,6 +313,7 @@ impl ApksimSession {
         self.frames = None;
         self.drawing = Drawing::default();
         self.launched_locale = None;
+        self.launched_arguments = None;
         Ok(own || other)
     }
 

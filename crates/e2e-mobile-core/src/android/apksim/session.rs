@@ -182,6 +182,7 @@ pub struct ApksimSession {
     orientation: Option<Orientation>,
     pub(super) locale: Option<String>,
     pub(super) launched_locale: Option<String>,
+    pub(super) launched_arguments: Option<(String, Vec<String>)>,
 }
 
 impl ApksimSession {
@@ -208,6 +209,7 @@ impl ApksimSession {
             orientation: None,
             locale: None,
             launched_locale: None,
+            launched_arguments: None,
         };
         if session.control.answers(call)? {
             session.look(call)?;
