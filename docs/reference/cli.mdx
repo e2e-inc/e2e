@@ -820,7 +820,7 @@ Test files, directories, or globs relative to the project root:
 
 | Option | Description |
 | --- | --- |
-| `--config <path>` | Explicit config path. Default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs` (see [Loading](/reference/config#loading)). A missing file is `CONFIG_NOT_FOUND`. |
+| `--config <path>` | Explicit config path. Default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs` (see [Loading](/reference/config#loading)). A missing file or a directory is `CONFIG_NOT_FOUND`. |
 | `--target <ids>` | Targets by name, comma-separated or repeated. Default: every configured target. Services with `autoStart: false` start only for the selected targets that name them. An unknown ID is `UNKNOWN_TARGET`. |
 | `--selection <file>` | Narrows the run to a [UTF-8 JSON selection](/filters#use-a-selection-from-ci) described by `schema/selection-v1.schema.json` in the package. The document path and its `include` entries resolve from the project root. Each entry must match a discovered `file` exactly, including case and forward slashes. A missing or invalid document, extra key, or unknown file is `INVALID_CONFIG`. An empty array selects no tests. File arguments and other filters narrow the selection further. Required setup tests still run. |
 | `--tag <tags>` | Only tests with the tags, comma-separated or repeated: any of them, or every one with `--tag-mode all`. |

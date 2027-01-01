@@ -1253,6 +1253,20 @@ describe('discoverConfig', () => {
         expect.objectContaining({ code: 'CONFIG_NOT_FOUND', message: `config file not found: ${path.join(root, 'missing.config.ts')}` }),
       );
     });
+    inTree(['.git/', 'apps/web/e2e.config.ts', 'empty/'], (root) => {
+      expect(() => discoverConfig(root, 'apps/web')).toThrow(
+        expect.objectContaining({
+          code: 'CONFIG_NOT_FOUND',
+          message: `config path is a directory, not a config file: ${path.join(root, 'apps/web')}; pass the config file: --config apps/web/e2e.config.ts`,
+        }),
+      );
+      expect(() => discoverConfig(root, 'empty')).toThrow(
+        expect.objectContaining({
+          code: 'CONFIG_NOT_FOUND',
+          message: `config path is a directory, not a config file: ${path.join(root, 'empty')}; it holds no e2e.config.ts, e2e.config.mts, e2e.config.js, or e2e.config.mjs; pass the config file's path`,
+        }),
+      );
+    });
     inTree(['.git/', 'e2e.config.json'], (root) => {
       expect(missingConfigError(root)).toMatchObject({
         code: 'CONFIG_NOT_FOUND',

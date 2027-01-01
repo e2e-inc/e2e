@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { ConfigurationError, InfrastructureError, isE2EError } from '@e2e-dev/core/lib/internal/errors';
 import { onBun } from '../internal/runtime.ts';
@@ -41,6 +41,7 @@ export function discoverConfig(cwd: string, explicitPath?: string): DiscoveredCo
   if (explicitPath !== undefined) {
     const absolute = path.resolve(cwd, explicitPath);
     if (!existsSync(absolute)) throw explicitConfigNotFound(cwd, explicitPath, absolute);
+    if (statSync(absolute).isDirectory()) throw explicitConfigIsDirectory(explicitPath, absolute);
     return { configPath: absolute, projectRoot: path.dirname(absolute) };
   }
   let dir = path.resolve(cwd);
@@ -72,6 +73,15 @@ function explicitConfigNotFound(cwd: string, explicitPath: string, absolute: str
     'CONFIG_NOT_FOUND',
     `config file not found: ${absolute} (${explicitPath} resolved against the working directory ${base}); pass an absolute path, or a path relative to that directory`,
   );
+}
+
+function explicitConfigIsDirectory(explicitPath: string, absolute: string): ConfigurationError {
+  const inside = CONFIG_NAMES.find((name) => existsSync(path.join(absolute, name)));
+  const remedy =
+    inside === undefined
+      ? `it holds no ${CONFIG_NAMES.slice(0, -1).join(', ')}, or ${CONFIG_NAMES.at(-1)}; pass the config file's path`
+      : `pass the config file: --config ${shellArgument(path.join(explicitPath, inside))}`;
+  return new ConfigurationError('CONFIG_NOT_FOUND', `config path is a directory, not a config file: ${absolute}; ${remedy}`);
 }
 
 function findChildConfig(root: string): string | undefined {
