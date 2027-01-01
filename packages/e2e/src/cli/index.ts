@@ -11,6 +11,7 @@ import type { ListedPair, RunOptions, RunOutcome } from '../run/runner.ts';
 import { claimRunnerOutput, releaseSignals } from './run-output.ts';
 import { writeTerminal } from '../run/process-output.ts';
 import { STEP_BOUNDS, TIMEOUT_BOUNDS } from '../explore/bounds.ts';
+import type { FuzzOptions } from '../fuzz/types.ts';
 import { BUILTIN_REPORTERS, isBuiltinReporter } from '../report/builtin-id.ts';
 import { bounded, failureLine } from '../report/format.ts';
 import type { RecordingMode } from '../types/project.ts';
@@ -48,6 +49,11 @@ function parsePositiveInt(value: string): number {
   const parsed = integerOf(value);
   if (!Number.isSafeInteger(parsed) || parsed < 1) throw new InvalidArgumentError('must be a positive integer');
   return parsed;
+}
+
+function parseAvoid(value: string, previous: string[] = []): string[] {
+  if (value.trim() === '') throw new InvalidArgumentError('must name a control to avoid');
+  return [...previous, value];
 }
 
 function parseDevice(value: string): string {
@@ -881,6 +887,63 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
         }).finally(() => output.end());
       },
     );
+
+  program
+    .command('fuzz')
+    .summary('try seeded actions on a web page or replay a failure (experimental)')
+    .description(
+      'Try seeded actions on a configured web target. Give a starting URL to try action sequences, or use --replay to repeat recorded actions on the original target. Only --guide uses an agent to choose actions.',
+    )
+    .argument('[url]', 'starting HTTP or HTTPS URL, required unless you use --replay')
+    .option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
+    .option('--target <id>', 'web target to explore (default: the first configured web target)')
+    .option('--steps <n>', 'maximum actions per run', parsePositiveInt)
+    .option('--runs <n>', 'number of runs', parsePositiveInt)
+    .addOption(new Option('--budget <duration>', 'time to spend exploring, such as 15m, instead of --runs').conflicts('runs'))
+    .option('--seed <value>', 'seed for reproducible action choices')
+    .option('--avoid <text>', 'skip controls whose names contain this literal text, ignoring case (repeatable)', parseAvoid)
+    .option('--guide <goal>', 'ask the configured agent to choose actions toward this goal')
+    .addOption(new Option('--replay <file>', 'replay a saved failure').conflicts(['target', 'steps', 'runs', 'budget', 'seed', 'avoid', 'guide']))
+    .addHelpText(
+      'after',
+      [
+        '',
+        examples([
+          "e2e fuzz http://localhost:3000/shop --budget 15m --avoid 'Log out'",
+          'e2e fuzz http://localhost:3000/shop --steps 50 --runs 10 --seed 42',
+          'e2e fuzz --replay .e2e/fuzz/run-abc123/replay.json',
+        ]),
+        '',
+        exitCodesSection(EXIT_CODES),
+        '',
+        docsLine('/reference/cli#e2e-fuzz'),
+      ].join('\n'),
+    )
+    .action(async (
+      url: string | undefined,
+      { config, target, replay, ...options }: Pick<FuzzOptions, 'steps' | 'runs' | 'budget' | 'seed' | 'guide'> & {
+        avoid?: string[];
+        config?: string;
+        target?: string;
+        replay?: string;
+      },
+      command: Command,
+    ) => {
+      if (url !== undefined && replay !== undefined) command.error('error: --replay cannot be combined with a URL', { exitCode: 2 });
+      const input = replay === undefined
+        ? { url: url ?? command.error('error: pass a URL or --replay <file>', { exitCode: 2 }), target, options }
+        : { replay };
+      const output = claimRunnerOutput();
+      await runToOutcome(telemetry, command, async (signals) => {
+        const { runFuzz } = await import('../fuzz/command.ts');
+        return runFuzz(input, {
+          configPath: config,
+          processOutput: output,
+          interruptSignal: signals.interruptSignal,
+          forceSignal: signals.forceSignal,
+        });
+      }).finally(() => output.end());
+    });
 
   const listCommand = program
     .command('list')

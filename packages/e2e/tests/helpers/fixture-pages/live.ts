@@ -1,6 +1,21 @@
 import { constant, type PageRenderer } from './page.ts';
 
 export const LIVE_PAGES: Record<string, PageRenderer> = {
+  '/recalculate': constant(`<!doctype html>
+<title>Cart</title>
+<div hidden aria-busy="true">Hidden loader</div>
+<div id="cart">
+  <button>Recalculate</button>
+  <output>0</output>
+</div>
+<script>
+  const count = document.querySelector('output');
+  document.querySelector('button').onclick = () => {
+    count.value = String(Number(count.value) + 1);
+    history.replaceState(null, '', '?revision=' + count.value);
+    if (count.value === '2') document.querySelector('#cart').setAttribute('aria-busy', 'true');
+  };
+</script>`),
   '/route-announcer': (_state, url) => `<!doctype html>
 <title>Acme Notes</title>
 <main><p data-testid="draft">Draft notes</p><a href="/library">Library</a></main>

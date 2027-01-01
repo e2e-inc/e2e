@@ -65,6 +65,10 @@
       "types": "./dist/reporters.d.ts",
       "default": "./dist/reporters.js"
     },
+    "./experimental/fuzz": {
+      "types": "./dist/experimental/fuzz.d.ts",
+      "default": "./dist/experimental/fuzz.js"
+    },
     "./experimental/video-review": {
       "types": "./dist/experimental/video-review.d.ts",
       "default": "./dist/experimental/video-review.js"

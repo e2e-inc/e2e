@@ -146,6 +146,15 @@ export class SessionTestLines {
     this.entries.push({ tool: 'open_session', line });
   }
 
+  async lineFor(
+    observation: Pick<ExecutorObservation, 'tree' | 'tabs'>,
+    tool: 'tap' | 'type' | 'select',
+    input: Readonly<Record<string, unknown>>,
+  ): Promise<Plan> {
+    this.keep(observation);
+    return this.forActiveScreen(await this.plan(tool, input));
+  }
+
   ran(lines: readonly (string | { readonly reason: string })[]): void {
     for (const line of lines) this.entries.push(typeof line === 'string' ? { tool: 'run_code', line } : { tool: 'run_code', ...line });
   }
@@ -221,7 +230,7 @@ export class SessionTestLines {
     };
   }
 
-  private keep(observation: ExecutorObservation): void {
+  private keep(observation: Pick<ExecutorObservation, 'tree' | 'tabs'>): void {
     this.tab = observation.tabs?.active;
     if (observation.tree === undefined) {
       this.screen = undefined;
@@ -750,7 +759,7 @@ const fixtureImports = Object.fromEntries(BUILT_IN_NAMES.map((name) => [name, FI
 
 const NON_REFERENCE_TEXT = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\.\s*[\w$]+/g;
 
-function fixturesIn(body: readonly string[]): readonly string[] {
+export function fixturesIn(body: readonly string[]): readonly string[] {
   const source = body.join('\n');
   const { code, errors } = oxcTransform().transformSync('draft.ts', `void (async () => {\n${source}\n});`, { inject: fixtureImports });
   if (errors.some((error: { readonly severity: string }) => error.severity === 'Error')) {

@@ -76,6 +76,7 @@ An option with no default listed is off unless given.
 | [`e2e session`](#e2e-session) | Drives live sessions from the CLI |
 | [`e2e run`](#e2e-run) | Runs the tests |
 | [`e2e explore`](#e2e-explore) | Explores the app toward a goal |
+| [`e2e fuzz`](#e2e-fuzz) | Tries seeded web actions or replays a saved run |
 | [`e2e list`](#e2e-list) | Prints the tests a run selects |
 | [`e2e doctor`](#e2e-doctor) | Checks that a run can start |
 | [`e2e cache`](#e2e-cache) | Inspects or clears the replay cache |
@@ -1486,6 +1487,57 @@ finding do (`stuck`).
 | Every step was blocked, with no `issue` finding | blocked | 1, 2, or 3, from the first blocker |
 | Config, engine, or model provider error | error | 2 or 3 |
 | Ctrl-C | | 130 |
+
+#### `e2e fuzz`
+
+Tries a sequence of actions on a web page and checks the app after each
+step. This experimental command needs a project with a web target. Use a
+disposable test account and data. Taps can change server state, and
+reproducing a failure repeats them.
+
+<CodeGroup>
+```bash npm
+npx e2e fuzz http://localhost:3000/shop --budget 15m --avoid "Log out"
+npx e2e fuzz --replay .e2e/fuzz/run-abc123/replay.json
+```
+
+```bash pnpm
+pnpm exec e2e fuzz http://localhost:3000/shop --budget 15m --avoid "Log out"
+pnpm exec e2e fuzz --replay .e2e/fuzz/run-abc123/replay.json
+```
+
+```bash bun
+bunx e2e fuzz http://localhost:3000/shop --budget 15m --avoid "Log out"
+bunx e2e fuzz --replay .e2e/fuzz/run-abc123/replay.json
+```
+</CodeGroup>
+
+| Argument | Behavior |
+| --- | --- |
+| `[url]` | Starting HTTP or HTTPS URL. Required unless you pass `--replay`. |
+| `--config <path>` | Use this config file. Defaults to project discovery. |
+| `--target <id>` | Select a web target. Defaults to the first web target. |
+| `--steps <n>` | Maximum actions per run, 1 to 10,000. Defaults to 50. |
+| `--runs <n>` | Start over this many times, 1 to 100,000. Defaults to one run. |
+| `--budget <duration>` | Start runs until this time expires, for example `15m`. Mutually exclusive with `--runs`. The current step and failure reduction can take extra time. |
+| `--seed <value>` | Repeat choices and inputs given the same page states. Defaults to a random seed. |
+| `--avoid <text>` | Skip controls whose names contain this text, ignoring case. Repeat for more names. |
+| `--guide <goal>` | Ask the configured default agent to choose up to ten actions. Other steps use the seed. |
+| `--replay <file>` | Run recorded actions on the saved target without asking the agent. Only `--config` can accompany this flag. |
+
+The command saves the seed and timings in `summary.json`, actions and input
+values in `run-N.json`, and agent choices in `decisions.jsonl` under
+`<output>/fuzz/run-*/`. Keep these files private. On failure it tries
+removing actions for up to 90 seconds and saves the shortest sequence it
+confirmed in `replay.json`. Copy `regression.e2e.ts` into your suite to run
+the confirmed case as a regular test on the original web target. If a
+locator is ambiguous, keep the replay. If the failure does not repeat,
+the replay keeps the original actions. Neither case generates a test.
+
+Replay reports a different failure separately. If a recorded control
+is missing or excluded, replay stops with `REPLAY_STALE`.
+
+See [`test.fuzz`](/reference/test#test-fuzz) for checks, setup and URL limits.
 
 #### `e2e list`
 

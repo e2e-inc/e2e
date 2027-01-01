@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <title>Your cart | Paper Ferry</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0 auto; padding: 0 6vw; max-width: 1120px; background: #fcfaf4; color: #172f42; font: 16px/1.5 system-ui, sans-serif; }
+    header, .row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    header { padding: 1.4rem 0; border-bottom: 1px solid #d5d9d3; }
+    header strong { display: flex; align-items: center; gap: .6rem; font: bold 1.5rem Georgia, serif; }
+    main { display: grid; grid-template-columns: 1.1fr 1fr; gap: 7%; align-items: center; padding: 6vh 0; }
+    figure { display: grid; place-items: center; margin: 0; padding: 12% 18%; background: #e6e8df; }
+    figure svg { width: 100%; border: .7rem solid #fffdf6; box-shadow: 0 1rem 2rem #172f4230, 0 2px 3px #172f4226; }
+    h1 { font: 400 clamp(2.2rem, 4vw, 3.25rem)/1.1 Georgia, serif; margin: 0; }
+    p { margin: .6rem 0 1.5rem; color: #516270; }
+    label { display: block; font-weight: 600; }
+    input, button { font: inherit; color: inherit; border-radius: .45rem; padding: .7rem .85rem; width: 100%; }
+    input { background: white; border: 1px solid #9fa9ae; margin-top: .4rem; }
+    #quantity { width: 5rem; }
+    #quantity:invalid { border-color: #a53414; }
+    #hint { color: #a53414; font-size: .9rem; }
+    button { display: flex; justify-content: space-between; margin: 1.25rem 0; background: #1547a7; color: white; border: 0; cursor: pointer; font-weight: 600; }
+    button:hover { background: #113880; }
+    a { color: #1547a7; text-underline-offset: .22em; }
+    :focus-visible { outline: 3px solid #d44117; outline-offset: 3px; }
+    .row { margin: 1rem 0; }
+    .total { border-top: 1px solid #d5d9d3; padding-top: 1rem; font-size: 1.25rem; font-weight: 600; }
+    progress { width: 7rem; accent-color: #1547a7; }
+    @media (max-width: 700px) {
+      main { grid-template-columns: 1fr; gap: 1.5rem; padding: 1.5rem 0; }
+      figure { padding: 1.25rem; }
+      figure svg { width: 8rem; border-width: .4rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>
+      <svg width="35" height="32" viewBox="0 0 35 32" aria-hidden="true">
+        <path fill="#1547a7" d="M0 19h35l-8 10H8zM4 16 17 2v14z" />
+        <path fill="#e95729" d="M20 5v11h11z" />
+      </svg>
+      Paper Ferry
+    </strong>
+    <span>Your cart</span>
+  </header>
+  <main>
+    <figure>
+      <svg viewBox="0 0 280 396" role="img" aria-label="A red lighthouse on a rocky coast at sunset">
+        <path fill="#fbe8c5" d="M0 0h280v396H0z" />
+        <circle fill="#f15d31" cx="184" cy="113" r="63" />
+        <path fill="#85c3bd" d="M0 186h280v210H0z" />
+        <path fill="#164ba6" d="M0 202q52 12 96 5t90 1 94-4v192H0z" />
+        <path fill="#fef8dd" d="m60 177 9-91h20l9 91z" />
+        <path fill="#e34e2d" d="M65 125h28l2 20H63zm3-30h22l2 18H66z" />
+        <path fill="#152f43" d="M62 88h34v6H62zm4-18 13-9 13 9zm3 2h20v14H69z" />
+        <path fill="#ffe5a0" d="M73 75h12v8H73z" />
+        <path fill="#236e66" d="m0 153 44 14 49-9 27 9 23 23L0 225z" />
+        <path fill="#172f42" d="m0 170 39 15 38-9 58 7 11 19 24 11 17 29-78-7-31 16-78-7z" />
+        <path fill="#85c3bd" d="M0 254q67 17 115 0t97 4 68-3v26q-48 12-87-6t-83 0-110 3z" />
+        <path fill="#fbe8c5" d="M0 318q57-29 135-3t145-9v90H0z" />
+        <path fill="#172f42" d="m0 272 52 15 26 34 48 13 48 62H0z" />
+        <path fill="none" stroke="#172f42" stroke-width="3" d="M120 45q9-1 16 7 4-9 14-10m16 27q7-2 12 3 3-7 11-8" />
+      </svg>
+    </figure>
+    <section id="cart">
+      <h1>North Point</h1>
+      <p>Unframed A3 print on cotton paper</p>
+      <div class="row">
+        <label for="quantity">Quantity</label>
+        <input id="quantity" type="number" value="1" min="1" max="99" required aria-describedby="hint" autocomplete="off" />
+        <span>$28.00 each</span>
+      </div>
+      <p id="hint" hidden>Enter a whole number from 1 to 99.</p>
+      <label for="message">Gift message</label>
+      <input id="message" type="text" value="Happy birthday, Ada!" autocomplete="off" />
+      <button id="wrap" type="button" aria-describedby="wrap-price">
+        <span id="wrap-action">Add gift wrap</span>
+        <span id="wrap-price" aria-hidden="true">+ $4.00</span>
+      </button>
+      <div class="row">
+        <a href="#shipping">Shipping details</a>
+        <span id="shipping-cost">Free</span>
+      </div>
+      <div class="row total">
+        <span>Cart total</span>
+        <output data-testid="cart-total" aria-label="Cart total">$28.00</output>
+      </div>
+    </section>
+    <section id="details" hidden>
+      <h1>Shipping details</h1>
+      <p>We ship prints flat in a rigid mailer. Standard shipping is free and takes 3 to 5 business days.</p>
+      <a href="#cart">Back to cart</a>
+    </section>
+  </main>
+  <script data-fixed="%FUZZ_FIXED%">
+    const params = new URLSearchParams(location.search);
+    const fixed = document.currentScript.dataset.fixed === '1' || params.get('fixed') === '1';
+    const enabled = (bug) => !fixed && (!params.has('bug') || params.get('bug') === bug);
+    const quantity = document.getElementById('quantity');
+    const message = document.getElementById('message');
+    const cart = document.getElementById('cart');
+    const details = document.getElementById('details');
+    let wrapped = false;
+
+    function updateTotal() {
+      const count = quantity.valueAsNumber;
+      document.getElementById('hint').hidden = quantity.validity.valid;
+      const subtotal = 28 * (quantity.validity.valid ? count : 1);
+      const total = subtotal + (wrapped ? 4 : 0);
+      document.querySelector('[data-testid="cart-total"]').textContent =
+        count < 0 && enabled('quantity') ? 'NaN' : '$' + total.toFixed(2);
+    }
+
+    quantity.addEventListener('input', updateTotal);
+    message.addEventListener('input', () => {
+      if (message.value === '' && enabled('clear')) throw new Error('Empty gift message');
+    });
+    document.getElementById('wrap').addEventListener('click', () => {
+      wrapped = !wrapped;
+      document.getElementById('wrap-action').textContent = wrapped ? 'Remove gift wrap' : 'Add gift wrap';
+      document.getElementById('wrap-price').textContent = wrapped ? '- $4.00' : '+ $4.00';
+      updateTotal();
+      if (!wrapped && enabled('console')) console.error('Could not remove gift wrap');
+    });
+
+    function showPage() {
+      const shipping = location.hash === '#shipping';
+      if (!shipping && !details.hidden && enabled('back')) {
+        const progress = document.createElement('progress');
+        progress.setAttribute('role', 'progressbar');
+        progress.setAttribute('aria-label', 'Calculating shipping');
+        document.getElementById('shipping-cost').replaceChildren(progress);
+      }
+      cart.hidden = shipping;
+      details.hidden = !shipping;
+      document.title = (shipping ? 'Shipping details' : 'Your cart') + ' | Paper Ferry';
+    }
+    window.addEventListener('hashchange', showPage);
+    showPage();
+  </script>
+</body>
+</html>

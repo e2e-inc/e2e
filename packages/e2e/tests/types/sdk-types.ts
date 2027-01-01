@@ -63,6 +63,7 @@ import {
   type TestFilterCandidate,
   type TestFilterContext,
   type TestAPI,
+  type TestCase,
   type TestOptions,
   type TestRegistrar,
   type EachRegistrar,
@@ -110,6 +111,7 @@ import {
   type ScreenOutput,
 } from '../../src/agent/public.ts';
 import type { AgentToolFactory, Report, ServiceMap, ServiceNeeds, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
+import { fuzzHooks, test as fuzzTest, type FuzzOptions } from '../../src/experimental/fuzz.ts';
 import type { VideoAssertionOptions, VideoWindow } from '../../src/experimental/video-review.ts';
 import type { ToolSet } from 'ai';
 import type { LanguageModelV2, LanguageModelV3, LanguageModelV4 } from '@ai-sdk/provider';
@@ -1067,6 +1069,29 @@ describe.only('checkout', { only: true }, () => {});
 test.describe.only('asynchronous', async () => {});
 // @ts-expect-error only is true or false, never a reason
 test.describe('checkout', { only: 'debugging' }, () => {});
+
+const fuzzOptions = {
+  start: async ({ screen: shop }) => { await shop.navigate('/shop'); },
+  seed: process.env['FUZZ_SEED'],
+  steps: 50,
+  runs: 200,
+  allow: [{ url: /shop|cart|checkout/ }],
+  avoid: [{ role: 'button', name: /log out/i }, { testId: 'pay-now' }],
+  inputs: { email: (fc) => fc.emailAddress(), Quantity: (fc) => fc.integer({ min: -1, max: 999 }) },
+  invariants: {
+    noCrash: true, noConsoleErrors: true, noStuckLoading: '5s', backGoesBack: true,
+    custom: async ({ screen: shop }) => { await expect(shop.getByTestId('cart-total')).not.toHaveText(/NaN|-/); },
+  },
+  guide: 'Try to reach checkout',
+  maxGuideCalls: 5,
+} satisfies FuzzOptions;
+fuzzTest.fuzz('shop', fuzzOptions) satisfies TestCase;
+fuzzTest.fuzz('cart', { url: '/cart', budget: '10m', seed: 42 });
+const shopHooks = await fuzzHooks({ file: 'tests/cart.e2e.ts', testId: 'tests/cart.e2e.ts::shop' });
+await shopHooks.start({ app: appFixture, screen });
+await shopHooks.custom({ app: appFixture, screen });
+// @ts-expect-error only e2e/experimental/fuzz exposes test.fuzz
+test.fuzz('shop', fuzzOptions);
 
 type SwipeAction = Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'swipe' }>;
 ({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }) satisfies SwipeAction;

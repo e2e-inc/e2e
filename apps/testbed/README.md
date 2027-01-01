@@ -217,3 +217,16 @@ and groups them by test attempt and step.
   cannot show recurrence, so assert state, not history.
 - String text matching is **exact by default**, inverting the Playwright and
   Testing-Library default.
+
+## Seeded web exploration
+
+After `pnpm build`, run `pnpm --filter @e2e-dev/testbed run demo:fuzz` from
+the repository root. The local shop at `/fuzz.html` has four bugs enabled
+together. A negative quantity produces a NaN total, clearing the gift
+message throws, removing gift wrap logs an error, and going back from
+shipping details leaves the progress bar on screen.
+
+For each seed the demo checks that the failing sequence shrinks, replays
+the saved actions, and runs the generated test against both versions of
+the shop. `FUZZ_FIXED=1` switches off the four bugs at the same URL.
+Inspect the actions, summary and test in the printed `.e2e/fuzz/` directory.

@@ -263,6 +263,30 @@ To start an exploration from your own code, with a config value,
 cancellation, and progress events, call
 [`explore` from `e2e/runner`](/reference/runner#explore).
 
+## Try random web actions
+
+On a disposable copy of your app, use [`e2e fuzz`](/reference/cli#e2e-fuzz)
+to try seeded actions and check for uncaught errors, console errors and
+stuck loading indicators. This experimental mode works without a model.
+
+<CodeGroup>
+```bash npm
+npx e2e fuzz http://localhost:3000/shop --seed 42 --avoid "Log out"
+```
+
+```bash pnpm
+pnpm exec e2e fuzz http://localhost:3000/shop --seed 42 --avoid "Log out"
+```
+
+```bash bun
+bunx e2e fuzz http://localhost:3000/shop --seed 42 --avoid "Log out"
+```
+</CodeGroup>
+
+When a check fails, e2e repeats the sequence with fewer actions and
+writes a regression test. Use [`test.fuzz`](/reference/test#test-fuzz)
+to check app-specific rules, such as a cart total that must stay positive.
+
 ## Bug bashes
 
 A bug bash runs many `e2e explore` sessions at the same time, each on one

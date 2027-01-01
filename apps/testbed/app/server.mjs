@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { layout } from './layout.mjs';
 import { pages } from './pages/index.mjs';
@@ -29,6 +30,11 @@ const server = createServer(async (request, response) => {
   };
   const html = (body) => send(200, { 'content-type': 'text/html; charset=utf-8' }, body);
 
+  if (url.pathname === '/fuzz.html') {
+    const shop = await readFile(new URL('./fuzz.html', import.meta.url), 'utf8');
+    html(shop.replace('%FUZZ_FIXED%', process.env.FUZZ_FIXED === '1' ? '1' : '0'));
+    return;
+  }
   if (url.pathname === '/api/users') {
     send(
       200,

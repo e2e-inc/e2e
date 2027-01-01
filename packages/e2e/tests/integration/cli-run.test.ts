@@ -76,6 +76,56 @@ const openTimer = 'setInterval(() => {}, 60_000);\n';
 
 const test = (title: string, body = '') => `import { test } from 'e2e';\ntest('${title}', async ({ app }) => {\n  await app.open();\n  ${body}\n});\n`;
 
+it('fuzz uses one web target and treats repeated --avoid values as literal name fragments', () => {
+  const url = 'http://127.0.0.1:4599/shop';
+  const args = ['fuzz', `${url}?token=private#cart`, '--config', 'shop.config.ts'];
+  const ran = cli({
+    'shop.config.ts': `
+      import { createFakeEngine, stubEngine } from '../../helpers/fake-engine.ts';
+      const scene = () => ['Add [2] to cart', 'View Wishlist', 'Add 2 to cart'].map((name, i) => ({
+        id: String(i), role: 'button', name,
+        on(_action, node) { node.text = node.text ? '' : 'Added'; },
+      }));
+      export default {
+        targets: [
+          { name: 'other', engine: stubEngine('test') },
+          { name: 'shop', engine: createFakeEngine({ platform: 'web', storage: true, scene }).engine },
+          { name: 'admin', engine: stubEngine('web') },
+        ],
+      };
+    `,
+    'tests/unrelated.e2e.ts': "throw new Error('fuzz collected the project suite');",
+  }, [...args, '--runs', '2', '--steps', '2', '--seed', '42', '--avoid', '[2]', '--avoid', 'wishlist']);
+  expect(ran.exitCode, ran.output).toBe(0);
+  const { results } = reportOf(ran.project).run;
+  expect(results).toMatchObject([{ targetId: 'shop', titlePath: [`Fuzz ${url}`], source: { file: 'fuzz', line: 1 } }]);
+  const taps = results[0]!.attempts[0]!.steps.filter((step) => step.api === 'fuzz.tap');
+  expect(taps).toHaveLength(4);
+  for (const tap of taps) expect(tap.label).toContain('Add 2 to cart');
+
+  const rejected = rerun(ran.project, [...args, '--target', 'other']);
+  expect(rejected.exitCode, rejected.output).toBe(2);
+  expect(rejected.output).toContain('web target');
+});
+
+it('fuzz reads a replay from the previous output before cleanup and runs it on the recorded web target', () => {
+  const replay = '.e2e/results/old/replay.json';
+  const ran = cli({
+    'e2e.config.ts': `
+      import { createFakeEngine, stubEngine } from '../../helpers/fake-engine.ts';
+      export default {
+        targets: [
+          { name: 'admin', engine: stubEngine('web') },
+          { name: 'shop', engine: createFakeEngine({ platform: 'web' }).engine },
+        ],
+      };
+    `,
+    [replay]: JSON.stringify({ version: 1, title: 'open cart', target: 'shop', seed: '42', url: '/cart', actions: [] }),
+  }, ['fuzz', '--replay', replay]);
+  expect(ran.exitCode, ran.output).toBe(0);
+  expect(reportOf(ran.project).run.results).toMatchObject([{ targetId: 'shop', titlePath: ['open cart'], status: 'passed' }]);
+});
+
 describe('the run command through the CLI', () => {
   it('runs tests, doctor, and cache stats under --no-experimental-require-module', () => {
     const env = { NODE_OPTIONS: '--no-experimental-require-module' };

@@ -50,6 +50,7 @@ Registering a test, group, or hook outside module evaluation throws
 | Member | Returns |
 | --- | --- |
 | [`test`](#test) | `TestCase` |
+| [`test.fuzz`](#test-fuzz) (experimental) | `TestCase` |
 | [`test.skip`](#test-skip) | `TestCase \| void` |
 | [`test.todo`](#test-todo) | `TestCase` |
 | [`test.fixme`](#test-fixme) | `TestCase \| void` |
@@ -95,6 +96,75 @@ with no NUL character.
 | Throws | When |
 | --- | --- |
 | `COLLECTION_ERROR` | Two tests in one file share a title path (the group titles, then the test's own) unless their effective [`platforms`](#platforms) or [`targets`](#targets) lists are disjoint. Collection compares matching option lists without resolving target platforms. |
+
+#### `test.fuzz`
+
+Import `test` from `e2e/experimental/fuzz` to register a web-only test.
+It tries actions on the current page, preferring actions it has tried
+less often in that screen state. It checks the starting page and each
+step, stopping at the first failure.
+
+```ts title="tests/cart.e2e.ts"
+import { expect } from 'e2e';
+import { test } from 'e2e/experimental/fuzz';
+
+test.fuzz('cart total stays valid', {
+  start: async ({ screen }) => { await screen.navigate('/shop'); },
+  seed: process.env.FUZZ_SEED,
+  steps: 50,
+  runs: 20,
+  allow: [{ url: /^\/(shop|cart|checkout)$/ }],
+  avoid: [{ role: 'button', name: /sign out/i }, { testId: 'pay-now' }],
+  inputs: {
+    email: fc => fc.emailAddress(),
+    Quantity: fc => fc.integer({ min: -1, max: 999 }),
+  },
+  invariants: {
+    backGoesBack: true,
+    custom: async ({ screen }) => {
+      const total = screen.getByTestId('cart-total');
+      if (await total.isVisible()) await expect(total).not.toHaveText(/NaN|-/);
+    },
+  },
+});
+```
+
+- Set `url` to a path or URL, or supply `start({ app, screen })` for setup
+  such as signing in. The default opens the target's base URL. Setup runs
+  again on each attempt, including while reducing a failure. Reset server
+  data in setup if actions can change it.
+- `steps`, `runs`, `budget` and `seed` follow [the CLI limits](/reference/cli#e2e-fuzz).
+  Durations use a positive integer followed by `ms`, `s`, `m` or `h`.
+  The same seed repeats choices on the same sequence of pages. Use a
+  saved replay for an exact sequence, especially with a `guide`.
+- `allow` limits same-origin links and pages in the top-level document.
+  URL strings match a full resolved URL. Prefer a pathname regular
+  expression for links with masked queries or fragments. Opening a second
+  tab or leaving the allowed pages ends that run. A button can still
+  submit data or redirect before the next page check.
+- `avoid` skips a control when all fields of any rule match. Names take
+  exact strings or regular expressions. The explorer also skips disabled,
+  hidden, read-only and password fields, and controls with names such as
+  "Delete", "Log out", "Pay" and "Place order".
+- `inputs` looks up a generator by test ID, accessible name, placeholder,
+  then input type. The seeded helpers are `emailAddress()`,
+  `integer({ min, max })` (inclusive) and `constantFrom(first, ...rest)`.
+  Use synthetic values. Replays and tests include the values you enter.
+- `invariants.noCrash` and `noConsoleErrors` check uncaught errors and
+  console errors when the engine reports them. `noStuckLoading` waits up
+  to `5s` for progress bars and busy indicators to disappear. Set any of
+  these to `false` to disable it. Set `backGoesBack: true` to check the URL
+  after going back. Without a browser history index, only links and
+  explicit navigations offer a way back. A `custom({ app, screen })` check
+  fails when it throws.
+- `guide` gives the default agent a goal. `maxGuideCalls` limits choices
+  across runs (default 10, maximum 1,000). Without a guide, action
+  selection needs no model.
+
+Keep the original declaration available to [replay](/reference/cli#e2e-fuzz)
+a saved test. Generated tests that reuse setup or a custom check load those
+callbacks with `fuzzHooks`. If you remove the declaration, copy the callbacks
+into the regression test first.
 
 #### `test.skip`
 

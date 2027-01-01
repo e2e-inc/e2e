@@ -11,6 +11,8 @@
   "include": [
     "e2e.config.ts",
     "e2e.firefox.config.ts",
+    "e2e.fuzz.config.ts",
+    "tests-fuzz/**/*.ts",
     "e2e.moli.config.ts",
     "e2e.resend.config.ts",
     "e2e.scroll.config.ts",

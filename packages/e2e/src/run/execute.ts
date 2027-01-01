@@ -841,6 +841,7 @@ export class TargetExecutor implements SerialHost {
       }
       publishAttempt(
         {
+          execution: { runtime: agentRuntime, file: pair.test.file, config: this.config },
           attemptId,
           step: attemptStep(steps, budget),
           testKind: pair.test.kind,

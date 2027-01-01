@@ -1,12 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
 import { InfrastructureError, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import type { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import type { PassOptions } from '@e2e-dev/core/lib/types';
+import type { ResolvedConfig } from '../config/project.ts';
 import type { TimeoutChange, TimeoutUpdate } from '../internal/test-timeout.ts';
 import type { SoftFailures } from './soft.ts';
 
 export interface PublishedAttempt {
+  readonly execution?: { readonly runtime: AgentContext; readonly file: string; readonly config: ResolvedConfig };
   readonly attemptId: string;
   readonly testKind: 'test' | 'setup';
   readonly assertionTimeout: number;

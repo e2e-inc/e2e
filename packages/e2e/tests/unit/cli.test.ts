@@ -862,6 +862,24 @@ describe('e2e explore without a config', () => {
   });
 });
 
+describe('e2e fuzz', () => {
+  const url = 'https://example.test/shop';
+
+  it.each<[string[], string]>([
+    [[], '--replay'],
+    [[url, '--replay', 'failure.json'], '--replay'],
+    [['--replay', 'failure.json', '--guide', 'open the cart'], '--guide'],
+    [[url, '--runs', '2', '--budget', '15m'], '--budget'],
+    [[url, '--avoid', ' '], '--avoid'],
+    [[url, '--steps', '0'], '--steps'],
+  ])('rejects %j before starting a run', async (args, flag) => {
+    await invoke('fuzz', ...args);
+    expect(process.exitCode, written(stderrSpy)).toBe(2);
+    expect(written(stderrSpy)).toContain(flag);
+    expect(runMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('e2e --version and --help', () => {
   it('prints the package version alone and exits 0', async () => {
     for (const flag of ['--version', '-v']) {

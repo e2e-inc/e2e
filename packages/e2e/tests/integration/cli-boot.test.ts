@@ -107,10 +107,12 @@ const DEFERRED_STARTUP_MODULES = [
   '/dist/cli/feedback.js',
   '/dist/cli/telemetry.js',
   '/dist/cli/signals.js',
+  '/dist/fuzz/command.js',
+  '/dist/fuzz/run.js',
   '/dist/run/step-socket.js',
 ] as const;
 
-it.each([['--version'], ['--help'], ['list', '--help']])('boots %j without deferred command or runner modules', async (...args) => {
+it.each([['--version'], ['--help'], ['list', '--help'], ['fuzz', '--help']])('boots %j without deferred command or runner modules', async (...args) => {
   const hook = [
     "import { registerHooks } from 'node:module';",
     `const forbidden = ${JSON.stringify(DEFERRED_STARTUP_MODULES)};`,

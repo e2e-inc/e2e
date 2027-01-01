@@ -345,7 +345,7 @@ function readObject(document: unknown): Record<string, unknown> | undefined {
   return document as Record<string, unknown>;
 }
 
-function readDescriptor(document: unknown): TraceTargetDescriptor | undefined {
+export function readDescriptor(document: unknown): TraceTargetDescriptor | undefined {
   const raw = readObject(document);
   if (raw === undefined) return undefined;
   const descriptor: Record<string, string | true | TracePosition> = {};
