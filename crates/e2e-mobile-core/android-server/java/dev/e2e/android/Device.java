@@ -148,10 +148,18 @@ final class Device {
     return (ClipboardManager) host.context().getSystemService(Context.CLIPBOARD_SERVICE);
   }
 
+  private boolean isLocked() throws Exception {
+    KeyguardManager keyguard = (KeyguardManager) host.context().getSystemService(Context.KEYGUARD_SERVICE);
+    return keyguard != null && keyguard.isDeviceLocked();
+  }
+
   /** What the clipboard holds, or null when it is empty. Android says that it is empty to everyone while the device is locked. */
   ClipData clip() throws Exception {
+    if (isLocked()) {
+      throw new Refusal(Refusal.LOCKED, "Android does not let the clipboard be read while the device is locked");
+    }
     ClipData clip = clipboard().getPrimaryClip();
-    if (clip == null && ((KeyguardManager) host.context().getSystemService(Context.KEYGUARD_SERVICE)).isDeviceLocked()) {
+    if (clip == null && isLocked()) {
       throw new Refusal(Refusal.LOCKED, "Android does not let the clipboard be read while the device is locked");
     }
     return clip;
