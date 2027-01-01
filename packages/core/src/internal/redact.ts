@@ -84,58 +84,82 @@ interface SecretGroup {
   readonly forms: readonly (readonly [string, string])[];
 }
 
-export function createRedactor(secrets: Iterable<readonly [string, string]>): (text: string) => string {
-  const markers = new Map<string, string>();
-  const forms = new Map<string, string>();
-  const groupForms: { readonly value: string; readonly owned: (readonly [string, string])[] }[] = [];
-  for (const [name, value] of secrets) {
-    if (value === '') continue;
-    const marker = `<secret:${name}>`;
-    markers.set(marker, marker);
-    const owned: (readonly [string, string])[] = [];
-    for (const form of writtenForms(value)) {
-      if (!forms.has(form)) {
-        forms.set(form, marker);
-        owned.push([form, marker]);
-      }
-    }
-    if (owned.length > 0) groupForms.push({ value, owned });
+interface RedactorState {
+  readonly markers: Map<string, string>;
+  readonly forms: Map<string, string>;
+  readonly groups: SecretGroup[];
+  sortedMarkers: (readonly [string, string])[];
+  markersDirty: boolean;
+}
+
+function appendSecret(state: RedactorState, name: string, value: string): void {
+  if (value === '') return;
+  const marker = `<secret:${name}>`;
+  if (!state.markers.has(marker)) {
+    state.markers.set(marker, marker);
+    state.markersDirty = true;
   }
-  if (forms.size === 0) return (text) => text;
-  const sortedMarkers = [...markers].toSorted(([a], [b]) => b.length - a.length);
-  const groups: SecretGroup[] = groupForms.map(({ value, owned }) => ({
-    anchor: commonAnchor(
-      value,
-      owned.map(([form]) => form),
-    ),
-    forms: owned,
-  }));
-  return (text) => {
-    if (text === '') return '';
-    let matched: (readonly [string, string])[] | undefined;
-    for (let g = 0; g < groups.length; g += 1) {
-      const group = groups[g]!;
-      if (group.anchor !== undefined && !text.includes(group.anchor)) continue;
-      const groupEntries = group.forms;
-      for (let f = 0; f < groupEntries.length; f += 1) {
-        const entry = groupEntries[f]!;
-        if (!text.includes(entry[0])) continue;
-        if (matched === undefined) matched = [entry];
-        else matched.push(entry);
-      }
+  const owned: (readonly [string, string])[] = [];
+  for (const form of writtenForms(value)) {
+    if (!state.forms.has(form)) {
+      state.forms.set(form, marker);
+      owned.push([form, marker]);
     }
-    if (matched === undefined) return text;
-    if (matched.length > 1) matched.sort(([a], [b]) => b.length - a.length);
-    if (text.includes('<secret:')) {
-      const active = sortedMarkers.filter(([marker]) => text.includes(marker));
-      if (active.length > 0) return replaceSpans(text, [...active, ...matched]);
+  }
+  if (owned.length > 0) {
+    state.groups.push({
+      anchor: commonAnchor(
+        value,
+        owned.map(([form]) => form),
+      ),
+      forms: owned,
+    });
+  }
+}
+
+function redactWithState(state: RedactorState, text: string): string {
+  if (text === '' || state.forms.size === 0) return text;
+  const groups = state.groups;
+  let matched: (readonly [string, string])[] | undefined;
+  for (let g = 0; g < groups.length; g += 1) {
+    const group = groups[g]!;
+    if (group.anchor !== undefined && !text.includes(group.anchor)) continue;
+    const groupEntries = group.forms;
+    for (let f = 0; f < groupEntries.length; f += 1) {
+      const entry = groupEntries[f]!;
+      if (!text.includes(entry[0])) continue;
+      if (matched === undefined) matched = [entry];
+      else matched.push(entry);
     }
-    if (matched.length === 1) {
-      const [form, marker] = matched[0]!;
-      return text.replaceAll(form, () => marker);
+  }
+  if (matched === undefined) return text;
+  if (matched.length > 1) matched.sort(([a], [b]) => b.length - a.length);
+  if (text.includes('<secret:')) {
+    if (state.markersDirty) {
+      state.sortedMarkers = [...state.markers].toSorted(([a], [b]) => b.length - a.length);
+      state.markersDirty = false;
     }
-    return replaceSpans(text, matched);
+    const active = state.sortedMarkers.filter(([marker]) => text.includes(marker));
+    if (active.length > 0) return replaceSpans(text, [...active, ...matched]);
+  }
+  if (matched.length === 1) {
+    const [form, marker] = matched[0]!;
+    return text.replaceAll(form, () => marker);
+  }
+  return replaceSpans(text, matched);
+}
+
+export function createRedactor(secrets: Iterable<readonly [string, string]>): (text: string) => string {
+  const state: RedactorState = {
+    markers: new Map(),
+    forms: new Map(),
+    groups: [],
+    sortedMarkers: [],
+    markersDirty: false,
   };
+  for (const [name, value] of secrets) appendSecret(state, name, value);
+  if (state.forms.size === 0) return (text) => text;
+  return (text) => redactWithState(state, text);
 }
 
 function writtenForms(value: string): ReadonlySet<string> {
@@ -180,11 +204,13 @@ const NOTHING_BESIDE: SecretsBeside = { revision: 0, values: () => [], providerK
  */
 export class SecretLedger {
   private readonly values: [string, string][] = [];
+  private readonly seenByName = new Map<string, Set<string>>();
   private compiled: {
-    readonly redact: (text: string) => string;
-    readonly forms: readonly string[];
-    readonly hasAppSecrets: boolean;
-    readonly redactsAnything: boolean;
+    readonly state: RedactorState;
+    hasAppSecrets: boolean;
+    redactsAnything: boolean;
+    ownCount: number;
+    hasBeside: boolean;
   } | undefined;
   private besideRevision = -1;
 
@@ -204,9 +230,14 @@ export class SecretLedger {
 
   /** Registers one resolved value, and says whether it was new; earlier values for the name keep redacting. */
   register(name: string, value: string): boolean {
-    if (this.values.some(([n, v]) => n === name && v === value)) return false;
+    let seen = this.seenByName.get(name);
+    if (seen?.has(value) === true) return false;
+    if (seen === undefined) {
+      seen = new Set();
+      this.seenByName.set(name, seen);
+    }
+    seen.add(value);
     this.values.push([name, value]);
-    this.compiled = undefined;
     return true;
   }
 
@@ -220,37 +251,53 @@ export class SecretLedger {
     return this.compile().redactsAnything;
   }
 
-  private compile(): {
-    readonly redact: (text: string) => string;
-    readonly forms: readonly string[];
-    readonly hasAppSecrets: boolean;
-    readonly redactsAnything: boolean;
-  } {
+  private compile() {
     const { revision } = this.beside;
-    if (this.compiled === undefined || revision !== this.besideRevision) {
+    if (this.compiled === undefined || revision !== this.besideRevision || (this.compiled.hasBeside && this.compiled.ownCount < this.values.length)) {
       this.besideRevision = revision;
       const besideValues = this.beside.values();
       const providerKeys = this.beside.providerKeys();
+      const hasBeside = besideValues.length > 0 || providerKeys.length > 0;
       const hasAppSecrets =
         this.values.some(([, value]) => value !== '') || besideValues.some(([, value]) => value !== '');
       const redactsAnything = hasAppSecrets || providerKeys.length > 0;
-      const all = [...this.values, ...besideValues, ...providerKeys];
-      const forms = new Set<string>();
-      for (const [, value] of all) {
-        if (value !== '') for (const form of writtenForms(value)) forms.add(form);
+      const state: RedactorState = {
+        markers: new Map(),
+        forms: new Map(),
+        groups: [],
+        sortedMarkers: [],
+        markersDirty: false,
+      };
+      for (const [name, value] of this.values) appendSecret(state, name, value);
+      for (const [name, value] of besideValues) appendSecret(state, name, value);
+      for (const [name, value] of providerKeys) appendSecret(state, name, value);
+      this.compiled = { state, hasAppSecrets, redactsAnything, ownCount: this.values.length, hasBeside };
+      return this.compiled;
+    }
+    if (this.compiled.ownCount < this.values.length) {
+      for (let i = this.compiled.ownCount; i < this.values.length; i += 1) {
+        const [name, value] = this.values[i]!;
+        if (value !== '') {
+          this.compiled.hasAppSecrets = true;
+          this.compiled.redactsAnything = true;
+          appendSecret(this.compiled.state, name, value);
+        }
       }
-      this.compiled = { redact: createRedactor(all), forms: [...forms], hasAppSecrets, redactsAnything };
+      this.compiled.ownCount = this.values.length;
     }
     return this.compiled;
   }
 
   /** Checks the literal output, including text inside known markers that redact deliberately skips. */
   containsSecret(text: string): boolean {
-    return this.compile().forms.some((form) => text.includes(form));
+    for (const form of this.compile().state.forms.keys()) {
+      if (text.includes(form)) return true;
+    }
+    return false;
   }
 
   /** Bound so it can be handed out as a plain function. */
-  readonly redact = (text: string): string => this.compile().redact(text);
+  readonly redact = (text: string): string => redactWithState(this.compile().state, text);
 
   /** Every registered name and value, in registration order. */
   entries(): SecretList {

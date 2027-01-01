@@ -1,4 +1,4 @@
-import { mkdir, open, readdir, unlink } from 'node:fs/promises';
+import { mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { writeFileAtomic } from '../internal/atomic-write.ts';
@@ -88,11 +88,27 @@ function duplicateReason(names: readonly string[]): string {
   return `${names.length} recordings share this key: ${names.join(', ')}`;
 }
 
+interface DirStamp {
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+}
+
+const STAMP_COHERENCE_MS = 20;
+
+function stampsMatch(a: DirStamp | undefined, b: DirStamp): boolean {
+  return a !== undefined && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.ino === b.ino && a.size === b.size;
+}
+
 export class FileCacheStore implements CacheStore {
   readonly writable: boolean;
 
   private readonly directory: string;
   private readonly maxBytes: number;
+  private index: Map<string, string[]> | undefined;
+  private dirStamp: DirStamp | undefined;
+  private indexGeneration = 0;
 
   constructor(options: FileCacheStoreOptions) {
     this.directory = options.directory;
@@ -102,9 +118,15 @@ export class FileCacheStore implements CacheStore {
 
   async read(keyHash: string): Promise<CacheReadResult> {
     if (!KEY_HASH.test(keyHash)) return { status: 'invalid', reason: 'key hash is not a SHA-256 digest' };
-    const names = await this.namesFor(keyHash);
+    let names = await this.namesFor(keyHash);
     if (names.length > 1) return { status: 'invalid', reason: duplicateReason(names) };
-    const file = names[0] === undefined ? undefined : await this.readRecording(names[0]);
+    let file = names[0] === undefined ? undefined : await this.readRecording(names[0]);
+    if (file === undefined && names[0] !== undefined) {
+      this.invalidateIndex();
+      names = await this.namesFor(keyHash);
+      if (names.length > 1) return { status: 'invalid', reason: duplicateReason(names) };
+      file = names[0] === undefined ? undefined : await this.readRecording(names[0]);
+    }
     if (file === undefined) return { status: 'miss' };
     if (file.read.status === 'hit' && file.keyHash !== keyHash) {
       return { status: 'invalid', reason: `${file.name} records another key`, bytes: file.read.bytes };
@@ -126,7 +148,11 @@ export class FileCacheStore implements CacheStore {
     if (names.length > 1) return undefined;
     if (names[0] !== undefined && !(await this.replaceable(names[0], keyHash))) return undefined;
     const name = names[0] ?? `${recordingSlug(payload.recordedFor)}.${keyHash.slice(0, RECORDING_NAME_HASH_CHARS)}${RECORDING_SUFFIX}`;
-    await writeFileAtomic(join(this.directory, name), serialized, { mode: 0o600 });
+    try {
+      await writeFileAtomic(join(this.directory, name), serialized, { mode: 0o600 });
+    } finally {
+      this.invalidateIndex();
+    }
     return { bytes };
   }
 
@@ -140,15 +166,13 @@ export class FileCacheStore implements CacheStore {
       await unlink(join(this.directory, names[0]));
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
+    } finally {
+      this.invalidateIndex();
     }
   }
 
   async recordings(): Promise<StoredRecording[]> {
-    const files = new Map<string, string[]>();
-    for (const name of await this.names()) {
-      const head = RECORDING_FILE.exec(name)?.[1];
-      if (head !== undefined) files.set(head, [...(files.get(head) ?? []), name]);
-    }
+    const files = await this.scanIndex(await this.readDirStamp());
     const recordings: StoredRecording[] = [];
     for (const names of files.values()) {
       if (names.length > 1) {
@@ -162,6 +186,48 @@ export class FileCacheStore implements CacheStore {
     return recordings.toSorted((a, b) => a.name.localeCompare(b.name));
   }
 
+  private invalidateIndex(): void {
+    this.indexGeneration += 1;
+    this.index = undefined;
+    this.dirStamp = undefined;
+  }
+
+  private async readDirStamp(): Promise<DirStamp | undefined> {
+    try {
+      const info = await stat(this.directory, { bigint: true });
+      return { mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, ino: info.ino, size: info.size };
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw cause;
+    }
+  }
+
+  private async scanIndex(stamp: DirStamp | undefined): Promise<Map<string, string[]>> {
+    const files = new Map<string, string[]>();
+    if (stamp === undefined) {
+      this.invalidateIndex();
+      return files;
+    }
+    const generation = this.indexGeneration;
+    const scannedAtMs = Date.now();
+    for (const name of await this.names()) {
+      const head = RECORDING_FILE.exec(name)?.[1];
+      if (head === undefined) continue;
+      const list = files.get(head);
+      if (list === undefined) files.set(head, [name]);
+      else list.push(name);
+    }
+    for (const list of files.values()) {
+      if (list.length > 1) list.sort();
+    }
+    const mtimeMs = Number(stamp.mtimeNs / 1_000_000n);
+    if (generation === this.indexGeneration && scannedAtMs - mtimeMs >= STAMP_COHERENCE_MS) {
+      this.index = files;
+      this.dirStamp = stamp;
+    }
+    return files;
+  }
+
   private async names(): Promise<string[]> {
     try {
       return await readdir(this.directory);
@@ -173,7 +239,16 @@ export class FileCacheStore implements CacheStore {
 
   private async namesFor(keyHash: string): Promise<string[]> {
     const head = keyHash.slice(0, RECORDING_NAME_HASH_CHARS);
-    return (await this.names()).filter((name) => RECORDING_FILE.exec(name)?.[1] === head).toSorted();
+    const stamp = await this.readDirStamp();
+    if (stamp === undefined) {
+      this.invalidateIndex();
+      return [];
+    }
+    if (this.index !== undefined && stampsMatch(this.dirStamp, stamp)) {
+      return this.index.get(head) ?? [];
+    }
+    const index = await this.scanIndex(stamp);
+    return index.get(head) ?? [];
   }
 
   private async readRecording(name: string): Promise<StoredRecording | undefined> {
