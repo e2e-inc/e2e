@@ -878,7 +878,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
     const startStandby = (discovered: DiscoveredFiles): void => {
       if (workerConfigPath === undefined || interrupted.aborted) return;
-      const standbyCount = standbyWorkerCount(options, config, discovered);
+      const standbyCount = standbyWorkerCount(options, selected.targets, config.workers, discovered);
       if (standbyCount > 0) standby = StandbyWorker.start(config.projectRoot, env, standbyCount);
     };
 
@@ -1287,11 +1287,16 @@ function hasNarrowingFilter(options: RunOptions): boolean {
   return (options.tags?.length ?? 0) > 0 || (options.excludeTags?.length ?? 0) > 0;
 }
 
-function standbyWorkerCount(options: RunOptions, config: ResolvedRunConfig, discovered: DiscoveredFiles): number {
-  if (discovered.selectedFileCount <= 0) return 0;
+function standbyWorkerCount(
+  options: RunOptions,
+  targets: readonly ResolvedTarget[],
+  workers: number,
+  discovered: DiscoveredFiles,
+): number {
+  if (discovered.selectedFileCount <= 0 || targets.length === 0) return 0;
   if (hasNarrowingFilter(options) || discovered.hasLineFilter) return 1;
-  if (config.targets.some((target) => target.fullyParallel)) return config.workers;
-  return Math.min(config.workers, discovered.selectedFileCount * config.targets.length);
+  if (targets.some((target) => target.fullyParallel)) return workers;
+  return Math.min(workers, discovered.selectedFileCount * targets.length);
 }
 
 function plannedWorkers(plans: readonly TargetWorkPlan[], runWorkers: number): number {
