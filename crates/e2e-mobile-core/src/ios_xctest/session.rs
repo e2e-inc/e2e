@@ -1010,7 +1010,8 @@ impl Session {
             };
             if !touched {
                 // The keyboard is not as it was read, so it is read again. One that keeps a key under something else has
-                // none to tap.
+                // none to tap. What that screen said of its capitals may be as wrong as where its keys were.
+                raises = Raises::Unknown;
                 moved += 1;
                 if moved > MOVED_KEYS {
                     break;

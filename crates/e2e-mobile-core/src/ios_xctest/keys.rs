@@ -275,7 +275,8 @@ fn cased(screen: &RawSnapshot, wanted: char) -> Option<(Keycap, Option<Keycap>)>
 /// Return is never one of several. It hands the text to the app, which needs the time to hear of the last letter first.
 pub fn run(screen: &RawSnapshot, text: &str, most: usize, apart: usize, raises: Raises) -> Run {
     let mut run = Run::default();
-    let mut up = capitals(screen);
+    let read = capitals(screen);
+    let mut up = read;
     let mut rest = text.chars().peekable();
     while let Some(wanted) = rest.next_if(|next| *next != '\n' || run.taps.is_empty()) {
         let (shift, key) = match up.filter(|_| wanted.is_ascii_alphabetic() && raises != Raises::Unknown) {
@@ -284,6 +285,8 @@ pub fn run(screen: &RawSnapshot, text: &str, most: usize, apart: usize, raises: 
                 Some((key, Some(shift))) => (Some(shift), key),
                 _ => break,
             },
+            // Only a letter from a to z is known by what its key shows in the other case.
+            None if up != read && !matches!(wanted, ' ' | '\u{8}') => break,
             None => match press(screen, wanted) {
                 Press::Key(key) => (None, key),
                 _ => break,
@@ -446,6 +449,11 @@ mod tests {
         assert_eq!(typed(&letters, "QaaaA", Raises::Never), "shift q a a a shift a");
         assert_eq!(typed(&capitals, "qa", Raises::AtStarts), "shift Q A");
         assert_eq!(typed(&capitals, "Qa", Raises::Unknown), "Q");
+        // The first capital lowers the keys, and nothing read over capitals tells what any but a to z types by then.
+        let umlaut = keyboard(&[("Key", "B", ""), ("Key", "\u{c4}", ""), ("Key", "!", ""), ("Key", "1", ""), ("Button", "shift", "shift")]);
+        assert_eq!(["B\u{c4}", "B!", "B1"].map(|text| typed(&umlaut, text, Raises::AtStarts)), ["B"; 3]);
+        let small = keyboard(&[("Key", "b", ""), ("Key", "\u{e4}", ""), ("Button", "shift", "shift")]);
+        assert_eq!(typed(&small, "B\u{e4}", Raises::AtStarts), "shift b \u{e4}");
         // A tap on shift never goes last, where it would leave the capitals up.
         let most = |most: usize| labels(&run(&letters, "qaQ", most, 5, Raises::Never)).join(" ");
         assert_eq!([most(2), most(3), most(4)], ["q a", "q a", "q a shift q"]);

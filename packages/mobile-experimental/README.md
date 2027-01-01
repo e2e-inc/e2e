@@ -95,9 +95,13 @@ A physical device takes text in two ways. The engine picks one for each
 
 **The keys on the screen.** The engine taps the keys of the keyboard as a
 finger does, and the keys that switch to capitals, digits, and symbols. The
-keyboard stays up, and the app gets each key as it does from a person. Keys that
-need no other key before them go out together, 80 ms apart and for a second at
-most. A tap on its own takes about 0.28 s:
+keyboard stays up, and the app gets each key as it does from a person. Lowercase
+letters go out together, and so do digits, 80 ms apart and for a second at most.
+Capital letters and spaces go out with the letters around them when the keyboard
+shows that the field does not capitalize by itself, as an email field does not.
+In a field that does, a space ends the group. So does a capital less than 0.4 s
+after the last tap on shift, since iOS ignores a second one that comes too soon.
+A tap on its own takes about 0.28 s:
 
 | Character | Taps |
 | --- | --- |
@@ -114,7 +118,8 @@ The engine taps these one at a time:
 - Text in a row of one-character boxes, and digits from `screen.keyboard.type()`
   while another field is on the screen. The app may move the focus between two
   keys there.
-- Enter, and the keys that switch to capitals, digits, and symbols.
+- Enter, and the keys that switch to digits and symbols.
+- A capital at the start of a field that capitalizes by itself.
 
 Keys that went out together cannot be called back. If the app closes its keyboard
 partway through them, the later taps can land on what was under it. The call

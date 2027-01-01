@@ -2678,6 +2678,11 @@ fn shift_goes_out_with_other_keys_only_while_the_letters_are_the_ones_that_were_
     runner.session().fill(&fill("Cd Ef"), &call(20_000)).unwrap();
     assert_eq!(*content.lock().unwrap(), "Cd Ef");
     assert!(!events(&runner).contains(&"type_text".to_owned()), "the text was typed right the first time");
+
+    // So does a field of capitals behind each of them, which looks for that moment like one that raises none there.
+    let (runner, content) = capitalizing(Capitals::Everywhere, "", Meanwhile::Lags);
+    runner.session().type_text(&TypeParams { text: "ALL".into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "ALL");
 }
 
 #[test]
