@@ -418,6 +418,26 @@ impl ListedWindow {
     }
 }
 
+/// The ids of the views that Android and AppCompat put around every screen.
+const WRAPPERS: [&str; 7] =
+    ["content", "action_bar", "action_bar_root", "decor_content_parent", "action_bar_container", "statusBarBackground", "navigationBarBackground"];
+
+/// Whether a window of an app shows something of the app's own: a text, a name, a view that acts on a touch, or one that the
+/// app gave an id. A window with only the views around a screen is drawn and not filled yet.
+pub fn has_content(tree: &Tree) -> bool {
+    const ACTS: u32 = bits::CLICKABLE | bits::LONG_CLICKABLE | bits::SCROLLABLE | bits::EDITABLE | bits::CHECKABLE;
+    let is_wrapper = |id: &str| id.rsplit_once(":id/").is_some_and(|(_, name)| WRAPPERS.contains(&name));
+    let says = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.is_empty());
+    let is_own = |node: &Node| {
+        node.has(bits::VISIBLE)
+            && (says(&node.text)
+                || says(&node.description)
+                || node.has(ACTS)
+                || node.resource_id.as_deref().is_some_and(|id| !id.is_empty() && !is_wrapper(id)))
+    };
+    tree.windows.iter().filter(|window| window.kind == APPLICATION).flat_map(|window| &window.nodes).any(is_own)
+}
+
 #[derive(Deserialize)]
 struct Layers {
     #[serde(default)]

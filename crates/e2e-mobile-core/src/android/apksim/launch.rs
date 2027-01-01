@@ -34,6 +34,13 @@ fn is_idle(activities: &str) -> bool {
     activities.lines().any(|line| line.contains("idle=true") && line.contains("topResumed=true"))
 }
 
+/// How long an app may take to fill the window it has drawn. React Native draws it empty and puts its first screen there some
+/// frames later. An app that only draws, as a game does, never says more, and is up after this all the same.
+const FILLS: Duration = Duration::from_millis(1500);
+
+/// The app answers a read of its screen on the thread that starts it, so it is asked less often than the engine.
+const FILL_POLL: Duration = Duration::from_millis(32);
+
 /// What an app is asked to show once it is up.
 enum First<'a> {
     /// The activity a launcher would start.
@@ -178,12 +185,29 @@ impl ApksimSession {
                 is_asked = true;
             }
             if is_asked && self.is_up(package, call).unwrap_or(false) {
-                return Ok(());
+                return self.wait_until_filled(call);
             }
             call.wait(POLL).map_err(|failure| match failure.code {
                 DriverErrorCode::Timeout => DriverFailure::new(failure.code, format!("{}: {package} did not show its first screen in time", call.label())),
                 _ => failure,
             })?;
+        }
+    }
+
+    /// Waits briefly until the first screen has visible content, for `FILLS` at most. The window is already up, so a slow read
+    /// or a canvas-only app returns once `FILLS` elapses instead of tearing down a running app.
+    pub(super) fn wait_until_filled(&mut self, call: &Call) -> Outcome<()> {
+        let Some(server) = &mut self.server else { return Ok(()) };
+        let limited = call.capped(FILLS);
+        match limited.until(FILLS, FILL_POLL, || match server.tree(&limited) {
+            Ok(tree) => Ok(tree::has_content(&tree).then_some(())),
+            Err(failure) if matches!(failure.code, DriverErrorCode::AppNotOpen | DriverErrorCode::Cancelled) => Err(failure),
+            Err(failure) if failure.code == DriverErrorCode::Timeout => Ok(Some(())),
+            Err(_) => Ok(None),
+        }) {
+            Ok(_) => Ok(()),
+            Err(failure) if matches!(failure.code, DriverErrorCode::AppNotOpen | DriverErrorCode::Cancelled) => Err(failure),
+            Err(_) => Ok(()),
         }
     }
 

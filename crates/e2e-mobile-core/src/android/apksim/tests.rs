@@ -755,6 +755,93 @@ fn an_app_this_driver_started_is_read_through_its_server_in_it() {
 }
 
 #[test]
+fn wait_until_filled_waits_for_app_content_beyond_wrapper_views() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reads.clone();
+    serve(&socket, move |operation, _| {
+        if operation != Operation::Tree as u8 {
+            return Vec::new();
+        }
+        let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+        if n < 3 {
+            // Only Android / AppCompat wrapper views are present before React Native mounts.
+            let wire = one_window("dev.app/dev.app.Main", 2);
+            let wire = wire_node(
+                wire,
+                bits::VISIBLE | bits::ENABLED,
+                2,
+                [0, 0, 1080, 2400],
+                [Some("android.widget.LinearLayout"), Some("dev.app:id/action_bar_root"), None, None],
+                0,
+            );
+            wire_node(
+                wire,
+                bits::VISIBLE | bits::ENABLED,
+                3,
+                [0, 0, 1080, 2400],
+                [Some("android.widget.FrameLayout"), Some("android:id/content"), None, None],
+                0,
+            )
+            .0
+        } else {
+            accessible_screen("dev.app/dev.app.Main")
+        }
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    session.wait_until_filled(&call(5000)).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 3, "waited past empty wrapper trees until app content appeared");
+
+    // Invisible nodes and non-application windows do not count as content; bare React Native testIDs do.
+    let node_of = |bits: u32, id: Option<&str>, text: Option<&str>| crate::android::protocol::Node {
+        bits,
+        resource_id: id.map(str::to_owned),
+        text: text.map(str::to_owned),
+        ..Default::default()
+    };
+    let tree_of = |kind: u8, nodes: Vec<crate::android::protocol::Node>| crate::android::protocol::Tree {
+        display: crate::android::protocol::Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0, gesture_strip: 0 },
+        quiet_ms: None,
+        unseen_ms: None,
+        content_hidden: false,
+        windows: vec![crate::android::protocol::Window {
+            id: 1,
+            kind,
+            active: true,
+            layer: 0,
+            bounds: crate::android::protocol::Bounds { left: 0, top: 0, right: 1080, bottom: 2400 },
+            touchable: crate::android::protocol::Bounds { left: 0, top: 0, right: 1080, bottom: 2400 },
+            title: None,
+            nodes,
+        }],
+    };
+    assert!(!super::tree::has_content(&tree_of(1, vec![node_of(bits::ENABLED, Some("hero"), Some("Hi"))])), "invisible nodes ignored");
+    assert!(!super::tree::has_content(&tree_of(3, vec![node_of(bits::VISIBLE | bits::CLICKABLE, Some("ok"), Some("Hi"))])), "system windows ignored");
+    assert!(!super::tree::has_content(&tree_of(1, vec![node_of(bits::VISIBLE, Some("android:id/content"), None)])), "Android wrappers ignored");
+    assert!(super::tree::has_content(&tree_of(1, vec![node_of(bits::VISIBLE, Some("content"), None)])), "bare testID counts as content");
+
+    // Cancellation propagates promptly instead of waiting FILLS, and a closed server returns AppNotOpen.
+    let token = CancelToken::default();
+    token.cancel();
+    assert_eq!(session.wait_until_filled(&Call::new("test", Duration::from_secs(5), token)).unwrap_err().code, DriverErrorCode::Cancelled);
+    let gone = engine.home.create("gone").server_socket();
+    let listener = UnixListener::bind(&gone).unwrap();
+    let closer = std::thread::spawn(move || {
+        let _ = listener.accept();
+    });
+    session.server = Server::connect(&gone, &call(5000)).unwrap();
+    closer.join().unwrap();
+    assert_eq!(session.wait_until_filled(&call(5000)).unwrap_err().code, DriverErrorCode::AppNotOpen);
+}
+
+#[test]
 fn an_answer_that_comes_after_its_call_gave_up_is_not_taken_for_the_next() {
     let engine = FakeEngine::replying(|_| ok("ok\n"));
     let socket = engine.home.create("demo").server_socket();
