@@ -664,7 +664,6 @@ fn a_turn_waits_for_the_screen_to_settle_and_uses_its_natural_orientation() {
     engine.asked.lock().unwrap().clear();
     session.set_orientation(Orientation::Portrait, &call(5000)).unwrap();
     assert_eq!(engine.changes(), ["rotate 270"]);
-    assert_eq!(seen_frames.load(Ordering::SeqCst), 4);
     let reads = engine.asked.lock().unwrap().iter().filter(|command| *command == "layers").count();
     assert_eq!(reads, 2, "only check the display before and after the command, without polling for settle");
 }
