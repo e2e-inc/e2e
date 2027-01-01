@@ -10,7 +10,7 @@ const matchers = new Set([
 ]);
 const actions = new Set([
   'navigate', 'back', 'tapAt', 'doubleTapAt', 'swipe', 'scrollUntilVisible', 'scrollTo', 'tree', 'debug',
-  'pause', 'screenshot', 'startRecording', 'stopRecording', 'title', 'isClosed', 'isActive', 'activate', 'close',
+  'screenshot', 'startRecording', 'stopRecording', 'title', 'isClosed', 'isActive', 'activate', 'close',
   'url', 'waitForURL', 'reload', 'forward', 'evaluate', 'tap', 'click', 'doubleTap', 'dblclick', 'secondaryTap',
   'longPress', 'fill', 'pressSequentially', 'clear', 'press', 'check', 'uncheck', 'selectOption', 'focus', 'blur',
   'hover', 'setInputFiles', 'dragTo', 'scrollIntoView', 'textContent', 'inputValue', 'getAttribute', 'isVisible',
@@ -18,9 +18,10 @@ const actions = new Set([
 ]);
 const asyncCalls = new Set([
   'test.step', 'app.open', 'app.close', 'session.save', 'app.logs.snapshot', 'app.errors.snapshot',
-  'screen.logs.snapshot', 'screen.errors.snapshot', 'screen.keyboard.type', 'screen.keyboard.down',
-  'screen.keyboard.up', 'screen.keyboard.insertText', 'screen.mouse.move', 'screen.mouse.wheel',
-  'screen.mouse.down', 'screen.mouse.up', 'screen.webMcp.listTools', 'screen.webMcp.callTool',
+  'screen.pause', 'screen.logs.snapshot', 'screen.errors.snapshot', 'screen.keyboard.type', 'screen.keyboard.press',
+  'screen.keyboard.dismiss', 'screen.keyboard.down', 'screen.keyboard.up', 'screen.keyboard.insertText',
+  'screen.mouse.move', 'screen.mouse.wheel', 'screen.mouse.down', 'screen.mouse.up',
+  'screen.webMcp.listTools', 'screen.webMcp.callTool',
 ]);
 const factories = new Set([
   'getByRole', 'getByText', 'getByLabel', 'getByTestId', 'getByPlaceholder', 'getByDisplayValue',
@@ -40,11 +41,9 @@ function locator(value: Node, bindings: Bindings, depth = 0): boolean {
     return !!bound?.startsWith('screen.') && factories.has(bound.slice('screen.'.length));
   }
   if (bindings.path(node) === 'screen') return true;
-  if (node.type === 'MemberExpression') return locator(node.object, bindings, depth + 1);
   if (node.type !== 'Identifier') return false;
   const init = bindings.init(node);
-  if (init) return locator(init, bindings, depth + 1);
-  return /^(?:loc|locator|button|input|field|element|link|item|target|row)$/iu.test(node.name);
+  return !!init && locator(init, bindings, depth + 1);
 }
 
 function assertion(call: Call, bindings: Bindings) {
@@ -80,7 +79,7 @@ function asynchronous(call: Call, bindings: Bindings): boolean {
 export const noScreenPause = rule('Keep interactive pauses out of CI.', (context, bindings) => ({
   CallExpression(node) {
     const callee = unwrap(node.callee);
-    if (callee?.type !== 'MemberExpression' || key(callee) !== 'pause' || !locator(callee.object, bindings)) return;
+    if (callee?.type !== 'MemberExpression' || key(callee) !== 'pause' || bindings.path(callee.object) !== 'screen') return;
     context.report({ node, message: 'Remove screen.pause() before committing; it fails in CI with PAUSE_UNAVAILABLE.' });
   },
 }));
