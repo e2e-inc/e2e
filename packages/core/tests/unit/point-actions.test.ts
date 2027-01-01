@@ -21,7 +21,6 @@ function makePixels(marker: number): ExecutorPixels {
     width: 800,
     height: 600,
     scale: 1,
-    maskedRegionCount: 0,
   };
 }
 
@@ -407,7 +406,6 @@ function makeBareObservation(label: string, pixelMarker?: number): Extract<Obser
     capturedAt: '2026-01-01T00:00:00.000Z',
     tree,
     viewport: { width: 800, height: 600 },
-    redaction: { secureNodeCount: 0, maskedRegionCount: 0 },
     ...(pixelMarker === undefined
       ? {}
       : {
@@ -567,5 +565,50 @@ describe('ObservationFeed bare-screen change waits with saved pixel baseline', (
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('invalidates coordinate eligibility when a pixel-omitting point action switches to another window or screen', async () => {
+    let activeTab = 1;
+    let location = 'App › Main';
+    const performAtCalls: string[] = [];
+    const { context } = makeContext({
+      verbs: ['tap', 'tapAt', 'press'],
+      actions: {
+        hitTest: vi.fn(async (point) => ({ point, control: { id: 'n1' }, summary: '#n1 button "Open"' })),
+        press: vi.fn(async () => {
+          activeTab = 2;
+          location = 'App › Dialog';
+        }),
+        tapAt: vi.fn(async (point) => {
+          performAtCalls.push(`${String(point.x)},${String(point.y)}`);
+          return { point, summary: `Tapped (${String(point.x)}, ${String(point.y)}).` };
+        }),
+      },
+    });
+    const baseObserve = context.observe;
+    context.observe = vi.fn(async (options?: ExecutorObserveOptions) => {
+      const obs = await baseObserve(options);
+      return {
+        ...obs,
+        path: location,
+        ...(activeTab === 2 ? { tabs: { count: 2, active: 2 } } : {}),
+      };
+    });
+
+    const tools = grammarTools(context, {});
+    await tools['screenshot']!.execute!({}, CALL_OPTIONS);
+    const pressed = await tools['press_at']!.execute!({ x: 50, y: 25, key: 'Enter' }, CALL_OPTIONS);
+    expect(isScreenOutput(pressed)).toBe(false);
+
+    const refused = await tools['tap_at']!.execute!({ x: 200, y: 200 }, CALL_OPTIONS);
+    expect(typeof refused).toBe('string');
+    expect(refused).toContain('no longer valid for the current screen');
+    expect(performAtCalls).toEqual([]);
+
+    const fresh = await tools['screenshot']!.execute!({}, CALL_OPTIONS);
+    expectScreenOutput(fresh);
+    const tapped = await tools['tap_at']!.execute!({ x: 200, y: 200 }, CALL_OPTIONS);
+    expectScreenOutput(tapped);
+    expect(performAtCalls).toEqual(['200,200']);
   });
 });

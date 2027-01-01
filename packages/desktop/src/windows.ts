@@ -18,21 +18,63 @@ function isReadable(window: RawWindow): boolean {
 export interface PointWindow {
   readonly id: string;
   readonly sheet: string | undefined;
+  readonly viewport?: { readonly width: number; readonly height: number } | undefined;
 }
 
 export function pointIn(screen: ProjectedScreen): PointWindow | undefined {
-  return screen.windowId === undefined ? undefined : { id: screen.windowId, sheet: screen.sheet };
+  return screen.windowId === undefined ? undefined : { id: screen.windowId, sheet: screen.sheet, viewport: screen.viewport };
 }
 
 export type CallWindow = { readonly kind: 'active' } | { readonly kind: 'window'; readonly id: string } | { readonly kind: 'pendingFirst' };
 
+function sameImagedWindow(a: PointWindow, b: PointWindow): boolean {
+  if (a.id !== b.id) return false;
+  if (a.sheet !== b.sheet || a.sheet === UNKNOWN_SHEET) return false;
+  if (a.viewport === undefined || b.viewport === undefined) return a.viewport === b.viewport;
+  return a.viewport.width === b.viewport.width && a.viewport.height === b.viewport.height;
+}
+
 export class PointWindows {
   private active: PointWindow | undefined;
-  private readonly named = new Map<string, string | undefined>();
+  private readonly named = new Map<string, PointWindow>();
+  private activeImaged: PointWindow | undefined;
+  private readonly namedImaged = new Map<string, PointWindow>();
 
   taken(call: CallWindow, point: PointWindow | undefined): void {
-    if (call.kind === 'active') this.active = point;
-    else if (point !== undefined) this.named.set(point.id, point.sheet);
+    if (call.kind === 'active') {
+      this.active = point;
+      if (this.activeImaged !== undefined && (point === undefined || !sameImagedWindow(this.activeImaged, point))) {
+        this.activeImaged = undefined;
+      }
+    } else if (point !== undefined) {
+      this.named.set(point.id, point);
+      const existing = this.namedImaged.get(point.id);
+      if (existing !== undefined && !sameImagedWindow(existing, point)) {
+        this.namedImaged.delete(point.id);
+      }
+    }
+  }
+
+  observeAgent(call: CallWindow, point: PointWindow | undefined, hasPixels: boolean): void {
+    if (hasPixels) {
+      this.taken(call, point);
+      if (call.kind === 'active') this.activeImaged = point;
+      else if (point !== undefined) this.namedImaged.set(point.id, point);
+      else if (call.kind === 'window') this.namedImaged.delete(call.id);
+      return;
+    }
+    const existing = this.imaged(call);
+    if (existing !== undefined && point !== undefined && sameImagedWindow(existing, point)) {
+      this.taken(call, existing);
+      return;
+    }
+    if (call.kind === 'active') {
+      this.active = undefined;
+      this.activeImaged = undefined;
+    } else if (call.kind === 'window') {
+      this.named.delete(call.id);
+      this.namedImaged.delete(call.id);
+    }
   }
 
   observed(call: CallWindow): PointWindow | undefined {
@@ -40,7 +82,18 @@ export class PointWindows {
       case 'active':
         return this.active;
       case 'window':
-        return this.named.has(call.id) ? { id: call.id, sheet: this.named.get(call.id) } : undefined;
+        return this.named.get(call.id);
+      case 'pendingFirst':
+        return undefined;
+    }
+  }
+
+  imaged(call: CallWindow): PointWindow | undefined {
+    switch (call.kind) {
+      case 'active':
+        return this.activeImaged;
+      case 'window':
+        return this.namedImaged.get(call.id);
       case 'pendingFirst':
         return undefined;
     }
@@ -48,15 +101,21 @@ export class PointWindows {
 
   forgetActive(): void {
     this.active = undefined;
+    this.activeImaged = undefined;
   }
 
   keep(open: ReadonlySet<string>): void {
+    if (this.active !== undefined && !open.has(this.active.id)) this.active = undefined;
+    if (this.activeImaged !== undefined && !open.has(this.activeImaged.id)) this.activeImaged = undefined;
     for (const id of this.named.keys()) if (!open.has(id)) this.named.delete(id);
+    for (const id of this.namedImaged.keys()) if (!open.has(id)) this.namedImaged.delete(id);
   }
 
   clear(): void {
     this.active = undefined;
+    this.activeImaged = undefined;
     this.named.clear();
+    this.namedImaged.clear();
   }
 }
 

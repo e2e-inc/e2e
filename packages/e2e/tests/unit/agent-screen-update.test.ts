@@ -275,6 +275,33 @@ describe('ScreenPresenter', () => {
     expect(afterRefusal).not.toContain('the screenshot changed');
     expect(reportsNoEffect(afterRefusal)).toBe(true);
   });
+
+  it('invalidates latestScreenshot while staying in pixel mode when a text-only observation changes tab, path, or viewport', () => {
+    const shot = (byte: number) => ({ data: new Uint8Array([byte]), mediaType: 'image/png' as const, width: 1, height: 1, scale: 1 });
+
+    const tabSwitched = new ScreenPresenter();
+    tabSwitched.open(screen('b1', HOME, { pixels: shot(1), tabs: { count: 2, active: 1 } }));
+    tabSwitched.present(screen('b2', HOME, { tabs: { count: 2, active: 2 } }), { lead: 'Pressed Enter on #n3.' });
+    expect(tabSwitched.showingPixels).toBe(true);
+    expect(tabSwitched.latestScreenshot).toBeUndefined();
+
+    const pathChanged = new ScreenPresenter();
+    pathChanged.open(screen('b1', HOME, { pixels: shot(1), path: 'App › Window A' }));
+    pathChanged.present(screen('b2', HOME, { path: 'App › Window B' }), { lead: 'Pressed Enter on #n3.' });
+    expect(pathChanged.showingPixels).toBe(true);
+    expect(pathChanged.latestScreenshot).toBeUndefined();
+
+    const resized = new ScreenPresenter();
+    resized.open(screen('b1', HOME, { pixels: shot(1), viewport: { width: 800, height: 600 } }));
+    resized.present(screen('b2', HOME, { viewport: { width: 1024, height: 768 } }), { lead: 'Pressed Enter on #n3.' });
+    expect(resized.showingPixels).toBe(true);
+    expect(resized.latestScreenshot).toBeUndefined();
+
+    const backgroundTab = new ScreenPresenter();
+    backgroundTab.open(screen('b1', HOME, { pixels: shot(1) }));
+    backgroundTab.present(screen('b2', HOME, { tabs: { count: 2, active: 1 } }), { lead: 'Tapped #n3.' });
+    expect(backgroundTab.latestScreenshot).toBeDefined();
+  });
   it('ignores focus moving, which every action does, when deciding what changed', () => {
     const presenter = new ScreenPresenter();
     presenter.initial(screen('b1', HOME));

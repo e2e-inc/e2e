@@ -67,7 +67,14 @@ export class ObservationFeed {
   private readonly recent: PastScreen[] = [];
   private pendingChange: (PendingChange<AgentObservation> & { readonly pixelShape: string | undefined }) | undefined;
   private lastPixelBaseline:
-    | { readonly textShape: string; readonly digest: string; readonly committedActions: number }
+    | {
+        readonly textShape: string;
+        readonly path: string | undefined;
+        readonly tabs: ExecutorObservation['tabs'];
+        readonly viewport: AgentObservation['viewport'];
+        readonly digest: string;
+        readonly committedActions: number;
+      }
     | undefined;
   private committedActions = 0;
   private pixelsDecided: string | undefined;
@@ -389,13 +396,15 @@ export class ObservationFeed {
       if (observation.pixels !== undefined && textShape !== undefined) {
         this.lastPixelBaseline = {
           textShape,
+          path: observation.path,
+          tabs: observation.tabs,
+          viewport: observation.viewport,
           digest: sha256Hex(observation.pixels.data),
           committedActions: this.committedActions,
         };
       } else if (
         this.lastPixelBaseline !== undefined &&
-        (this.lastPixelBaseline.textShape !== textShape ||
-          this.lastPixelBaseline.committedActions !== this.committedActions)
+        !this.matchesPixelBaseline(this.lastPixelBaseline, observation, textShape)
       ) {
         this.lastPixelBaseline = undefined;
       }
@@ -410,6 +419,17 @@ export class ObservationFeed {
     const metrics = this.accounting.metrics;
     metrics.observationBytes = Math.max(metrics.observationBytes, observation.bytes);
     this.runtime.steps.attachAgentDetails({ observationRevision: observation.revision });
+  }
+
+  private matchesPixelBaseline(
+    baseline: NonNullable<ObservationFeed['lastPixelBaseline']>,
+    observation: SemanticAgentObservation,
+    textShape: string | undefined,
+  ): boolean {
+    if (baseline.textShape !== textShape || baseline.committedActions !== this.committedActions) return false;
+    if (baseline.path !== observation.path) return false;
+    if (baseline.tabs?.count !== observation.tabs?.count || baseline.tabs?.active !== observation.tabs?.active) return false;
+    return baseline.viewport.width === observation.viewport.width && baseline.viewport.height === observation.viewport.height;
   }
 
   private noteShown(observation: SemanticAgentObservation): void {

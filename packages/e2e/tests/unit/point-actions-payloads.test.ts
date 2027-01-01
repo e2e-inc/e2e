@@ -53,7 +53,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
           if (options?.pixels === true && currentTurn >= 0) {
             pixelsByTurn[currentTurn] = (pixelsByTurn[currentTurn] ?? 0) + 1;
           }
-          return snapshot(SCREEN_NODES, options?.pixels === true ? { pixels: FRAME_A, maskedRegionCount: 0 } : {});
+          return snapshot(SCREEN_NODES, options?.pixels === true ? { pixels: FRAME_A } : {});
         },
       }),
     });
@@ -136,7 +136,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
           const nodes = SCREEN_NODES.map((node) =>
             node.ref.id === 'input' && inputValue !== '' ? { ...node, value: inputValue } : node,
           );
-          return snapshot(nodes, options?.pixels === true ? { pixels: frame, maskedRegionCount: 0 } : {});
+          return snapshot(nodes, options?.pixels === true ? { pixels: frame } : {});
         },
       }),
     });
@@ -189,7 +189,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
         pointerActions: { kinds: ['tap'] },
         performAt: async () => {},
         observe: async (options) =>
-          snapshot(SCREEN_NODES, options?.pixels === true ? { pixels: frame, maskedRegionCount: 0 } : {}),
+          snapshot(SCREEN_NODES, options?.pixels === true ? { pixels: frame } : {}),
       }),
     });
 
@@ -232,7 +232,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
           press: async () => undefined,
         },
         observe: async (options) =>
-          snapshot(SCREEN_NODES, options?.pixels === true ? { pixels: frame, maskedRegionCount: 0 } : {}),
+          snapshot(SCREEN_NODES, options?.pixels === true ? { pixels: frame } : {}),
       }),
     });
 
@@ -276,7 +276,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
         observe: async (options) => {
           const redrawn = tappedAt !== undefined && Date.now() - tappedAt >= 300;
           if (redrawn && options?.pixels === true) observedRedrawn = true;
-          return snapshot([], options?.pixels === true ? { pixels: redrawn ? FRAME_B : FRAME_A, maskedRegionCount: 0 } : {});
+          return snapshot([], options?.pixels === true ? { pixels: redrawn ? FRAME_B : FRAME_A } : {});
         },
       }),
     });
@@ -319,7 +319,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
         observe: async (options) => {
           const redrawn = tappedAt !== undefined && Date.now() - tappedAt >= 300;
           if (redrawn && options?.pixels === true) observedRedrawn = true;
-          return snapshot([], options?.pixels === true ? { pixels: redrawn ? FRAME_B : FRAME_A, maskedRegionCount: 0 } : {});
+          return snapshot([], options?.pixels === true ? { pixels: redrawn ? FRAME_B : FRAME_A } : {});
         },
       }),
     });
@@ -363,7 +363,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
           } else if (sawInitialScreenshot) {
             sawRefusalObserve = true;
           }
-          return snapshot(SCREEN_NODES, options?.pixels === true ? { pixels: frame, maskedRegionCount: 0 } : {});
+          return snapshot(SCREEN_NODES, options?.pixels === true ? { pixels: frame } : {});
         },
       }),
     });
@@ -420,7 +420,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
           }
         },
         observe: async (options) =>
-          snapshot(SCREEN_NODES, options?.pixels === true ? { pixels: frame, maskedRegionCount: 0 } : {}),
+          snapshot(SCREEN_NODES, options?.pixels === true ? { pixels: frame } : {}),
       }),
     });
 
@@ -474,14 +474,14 @@ describe('desktop-style point actions and screenshot payloads', () => {
           if (stage === 'initial') {
             return snapshot(
               [{ ref: { id: 'go', revision: '' }, role: 'button', name: 'Open', rect: { x: 10, y: 10, width: 100, height: 30 } }],
-              options?.pixels === true ? { pixels: FRAME_A, maskedRegionCount: 0 } : {},
+              options?.pixels === true ? { pixels: FRAME_A } : {},
             );
           }
           const ready = keyPressedAt !== undefined && Date.now() - keyPressedAt >= 300;
           if (ready) sawReady = true;
           return snapshot(
             [{ ref: { id: 'status', revision: '' }, role: 'heading', name: ready ? 'Ready' : 'Loading' }],
-            options?.pixels === true ? { pixels: ready ? FRAME_B : FRAME_A, maskedRegionCount: 0 } : {},
+            options?.pixels === true ? { pixels: ready ? FRAME_B : FRAME_A } : {},
           );
         },
       }),

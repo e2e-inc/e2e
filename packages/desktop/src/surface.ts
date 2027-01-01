@@ -814,6 +814,8 @@ export class DesktopSurface {
     const read = await this.readWindows(operation);
     const screen = this.readable(read);
     if (screen === undefined) {
+      if (operation.origin === 'agent') this.points.observeAgent(read.where, undefined, false);
+      else this.points.taken(read.where, undefined);
       return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'window' }, viewport: { width: 0, height: 0 } };
     }
     this.remember(screen.bindings.values());
@@ -823,7 +825,9 @@ export class DesktopSurface {
       if (cause instanceof EngineError && (cause.code === 'OPERATION_TIMEOUT' || cause.code === 'CANCELLED')) throw cause;
       return undefined;
     }) : undefined;
-    this.points.taken(read.where, pointIn(screen));
+    const point = pointIn(screen);
+    if (operation.origin === 'agent') this.points.observeAgent(read.where, point, pixels !== undefined);
+    else this.points.taken(read.where, point);
     return {
       ...this.snapshotOf(screen),
       ...(listed.length >= 2 && active >= 0 ? { screens: { count: listed.length, active } } : {}),
@@ -1119,16 +1123,21 @@ export class DesktopSurface {
       );
       if (other !== undefined) throw notActionable(`a ${other.role ?? 'control'} is at the center of node ${binding.id}, so a double-click there would press it; act on that control instead`);
     }
-    this.points.taken(where, { id: binding.windowId, sheet: now?.sheet });
-    await this.pointerAt(center, { kind }, operation, kind === 'doubleTap');
+    this.points.taken(where, { id: binding.windowId, sheet: now?.sheet, ...(now === undefined ? {} : { viewport: now.viewport }) });
+    await this.pointerAt(center, { kind }, operation, { content: kind === 'doubleTap', requireImaged: false });
   }
 
   async performAt(point: ViewportPoint, action: PointerAction, context: EngineCall): Promise<void> {
     this.requireApp();
-    await this.pointerAt(point, action, context, false);
+    await this.pointerAt(point, action, context, { content: false, requireImaged: context.origin === 'agent' });
   }
 
-  private async pointerAt(point: ViewportPoint, action: PointerAction, context: EngineCall, content: boolean): Promise<void> {
+  private async pointerAt(
+    point: ViewportPoint,
+    action: PointerAction,
+    context: EngineCall,
+    options: { readonly content: boolean; readonly requireImaged: boolean },
+  ): Promise<void> {
     const operation = withDeadline(context);
     if (action.kind !== 'hover' && action.kind !== 'tap' && action.kind !== 'doubleTap' && action.kind !== 'secondaryTap') {
       throw unsupported(`the desktop engine cannot perform ${action.kind} at a point`);
@@ -1138,7 +1147,10 @@ export class DesktopSurface {
       this.ensureNoHeldButtons(action.kind);
       const windows = await this.ownWindows(operation, operation.screenId === undefined ? 'lenient' : 'appMustRun');
       const where = this.named(operation, windows);
-      const observed = this.points.observed(where);
+      const observed = options.requireImaged ? this.points.imaged(where) : this.points.observed(where);
+      if (options.requireImaged && observed === undefined) {
+        throw notActionable('no fresh screenshot is available for the target window; take a screenshot before acting at a point');
+      }
       const measured = where.kind === 'window' ? where.id : observed?.id;
       const target = where.kind === 'active' && measured === undefined ? this.activeWindow(windows) : windows.find((candidate) => candidate.id === measured);
       const window = target?.bounds;
@@ -1166,7 +1178,7 @@ export class DesktopSurface {
         windowId: target.id,
         sheet: sheetNow !== undefined,
         ...((sheetNow === undefined || sheetNow === UNKNOWN_SHEET ? {} : { sheetId: sheetNow }) satisfies Partial<PointerTarget>),
-        ...((content ? { content } : {}) satisfies Partial<PointerTarget>),
+        ...((options.content ? { content: options.content } : {}) satisfies Partial<PointerTarget>),
       };
       this.invalidatePointerPosition();
       await this.input(kind, operation, (driver, inputId, timeoutMs) => driver.pointer(focused.x + point.x, focused.y + point.y, kind, inputId, timeoutMs, takes)).catch((cause: unknown) => Promise.reject(translate(cause, kind, true)));

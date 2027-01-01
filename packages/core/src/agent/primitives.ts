@@ -788,7 +788,9 @@ function createPointTools(
   const pointOf = (px: number, py: number, verb: string): ViewportPoint | string => {
     const shot = screen.latestScreenshot;
     if (shot === undefined) {
-      return `No screenshot has been taken in this step: ${verb} coordinates are pixels of the latest screenshot. Call screenshot first, or act on a listed node by id.`;
+      return screen.showingPixels
+        ? `The latest screenshot is no longer valid for the current screen: ${verb} coordinates are pixels of the latest screenshot. Call screenshot first, or act on a listed node by id.`
+        : `No screenshot has been taken in this step: ${verb} coordinates are pixels of the latest screenshot. Call screenshot first, or act on a listed node by id.`;
     }
     return imagePointToViewport({ x: px, y: py }, shot.pixels, shot.viewport);
   };

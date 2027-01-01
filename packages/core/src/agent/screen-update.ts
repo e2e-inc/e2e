@@ -37,6 +37,12 @@ export interface ShownScreenshot {
   readonly viewport: ExecutorObservation['viewport'];
 }
 
+interface ScreenshotTarget {
+  readonly tabs: ExecutorObservation['tabs'];
+  readonly path: string | undefined;
+  readonly viewport: ExecutorObservation['viewport'];
+}
+
 /**
  * A rendered screen: text alone, or text with the screenshot the model
  * receives alongside it. The image rides the tool result (or the opening
@@ -90,7 +96,9 @@ export class ScreenPresenter {
   private shown: ShownScreen | undefined;
   private readonly earlier: ShownScreen[] = [];
   private screenshot: ShownScreenshot | undefined;
+  private screenshotTarget: ScreenshotTarget | undefined;
   private screenshotDigest: string | undefined;
+  private pixelMode = false;
   private pixelsDenied = false;
   private seen: { readonly tabs: ExecutorObservation['tabs']; readonly path: string | undefined } | undefined;
 
@@ -99,7 +107,7 @@ export class ScreenPresenter {
   }
 
   get showingPixels(): boolean {
-    return this.screenshot !== undefined;
+    return this.pixelMode;
   }
 
   get latestScreenshot(): ShownScreenshot | undefined {
@@ -227,12 +235,18 @@ export class ScreenPresenter {
     if (observation.pixelsWithheld === 'UNSUPPORTED_CAPABILITY') this.pixelsDenied = true;
     if (observation.pixels === undefined) {
       this.screenshotDigest = undefined;
+      if (this.screenshotTarget !== undefined && targetChanged(this.screenshotTarget, observation)) {
+        this.screenshot = undefined;
+        this.screenshotTarget = undefined;
+      }
       return 'none';
     }
     const digest = sha256Hex(observation.pixels.data);
     const previous = this.screenshotDigest;
-    const hadScreenshot = this.screenshot !== undefined;
+    const hadScreenshot = this.pixelMode;
+    this.pixelMode = true;
     this.screenshot = { pixels: observation.pixels, viewport: observation.viewport };
+    this.screenshotTarget = { tabs: observation.tabs, path: observation.path, viewport: observation.viewport };
     this.screenshotDigest = digest;
     if (previous === undefined) return hadScreenshot ? 'uncompared' : 'none';
     return digest === previous ? 'unchanged' : 'changed';
@@ -323,6 +337,16 @@ function tabNote(previous: ShownScreen['tabs'], next: ShownScreen['tabs']): { re
   }
   if (next === undefined) return { note: `${TABS_CLOSED}${before.count > 2 ? 's' : ''} closed; the screen shows the one tab still open.`, moved: true };
   return { note: `${TAB_SHOWN}${String(after.active)} of ${String(after.count)} now.`, moved: true };
+}
+
+function targetChanged(previous: ScreenshotTarget, observation: ExecutorObservation): boolean {
+  if (observation.treeUnavailable === true) return true;
+  if (tabNote(previous.tabs, observation.tabs)?.moved === true) return true;
+  if (previous.path !== observation.path) return true;
+  return (
+    previous.viewport.width !== observation.viewport.width ||
+    previous.viewport.height !== observation.viewport.height
+  );
 }
 
 function lineId(line: string): string | undefined {
