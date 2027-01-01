@@ -503,9 +503,9 @@ covers them. These parts differ:
   something the keyboard now covers.
 - **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to
   stop moving, for up to `transition`, also when a step read the screen since the
-  last action. When a step read a sheet that just came in on an iOS simulator, it
-  and `screen.tapAt()` wait until 650 ms after that read, because iOS drops
-  touches on a sheet that is moving in. Without such a read they wait only for
+  last action. When a step read a sheet that just came in on iOS, it and
+  `screen.tapAt()` wait until 650 ms after that read, because iOS drops touches
+  on a sheet that is moving in. Without such a read they wait only for
   `transition`.
 - **Screens that never stop moving:** something that moves in a loop, such as a
   marquee or a pulsing row, doesn't hold up an action on a control that stays in
