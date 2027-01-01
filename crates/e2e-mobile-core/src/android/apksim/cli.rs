@@ -175,6 +175,35 @@ struct Instrumentation {
     target_package: Option<String>,
 }
 
+/// On-disk registry (`data/system/packages.json`) kept by apksim's package manager. Reading version 1 directly avoids
+/// spawning the JVM-backed `android apksim -- list --json` CLI (hundreds of ms) while falling back cleanly on any schema change.
+#[derive(Deserialize)]
+struct PackagesFile {
+    version: u32,
+    packages: Vec<Listed>,
+}
+
+fn read_packages(instance: &Instance) -> Option<Vec<App>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const MOST_PACKAGES: u64 = 16 << 20;
+    let path = instance.directory.join("data").join("system").join("packages.json");
+    if path.ancestors().take_while(|part| *part != instance.directory).any(|part| part.is_symlink()) {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MOST_PACKAGES {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MOST_PACKAGES + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > MOST_PACKAGES {
+        return None;
+    }
+    let registry: PackagesFile = serde_json::from_str(&text).ok()?;
+    (registry.version == 1).then(|| registry.packages.into_iter().map(App::from).collect())
+}
+
 /// An installed app, and what it takes to start it.
 pub struct App {
     pub info: InstalledAppInfo,
@@ -298,6 +327,10 @@ impl Cli {
     }
 
     pub fn list(&self, instance: &Instance, call: &Call) -> Outcome<Vec<App>> {
+        call.check()?;
+        if let Some(apps) = read_packages(instance) {
+            return Ok(apps);
+        }
         let said = self.finish(self.spawn(&["list", "--json"], instance, call)?, call)?;
         let apps: Vec<Listed> = serde_json::from_str(said.output.trim())
             .map_err(|_| DriverFailure::engine(format!("{}: apksim did not list its apps: {}", call.label(), said.verdict().unwrap_or("it gave no reason"))))?;
@@ -552,6 +585,33 @@ pub mod tests {
         let [app, server] = &apps[..] else { panic!("two apps") };
         assert_eq!((app.info.bundle_id.as_str(), app.entry.as_deref(), app.target.as_deref(), app.version_code), ("dev.app", Some("dev.app.Main"), None, 7));
         assert_eq!((server.entry.as_deref(), server.target.as_deref(), server.version_code), (None, Some("dev.app"), 9));
+
+        // Reading `data/system/packages.json` (version 1) succeeds without invoking the CLI, and unknown versions or symlinks fall back.
+        let missing_cli = Cli { program: directory.join("missing") };
+        let inst = instance(&directory);
+        let system = inst.directory.join("data").join("system");
+        std::fs::create_dir_all(&system).unwrap();
+        let registry = system.join("packages.json");
+        std::fs::write(&registry, format!(r#"{{"version": 1, "packages": {listed}}}"#)).unwrap();
+        let fast = missing_cli.list(&inst, &call(30_000)).unwrap();
+        assert_eq!(fast.len(), 2);
+        assert_eq!(fast[0].info.bundle_id, "dev.app");
+        assert_eq!(missing_cli.list(&inst, &call(0)).err().map(|failure| failure.code), Some(DriverErrorCode::Timeout));
+        std::fs::write(&registry, format!(r#"{{"version": 2, "packages": {listed}}}"#)).unwrap();
+        assert_eq!(cli.list(&inst, &call(30_000)).unwrap().len(), 2, "unknown schema version falls back to CLI");
+        std::fs::write(&registry, "{truncated").unwrap();
+        assert!(read_packages(&inst).is_none(), "truncated packages.json falls back to CLI");
+        std::fs::remove_file(&registry).unwrap();
+        let outside = directory.join("outside.json");
+        std::fs::write(&outside, format!(r#"{{"version": 1, "packages": {listed}}}"#)).unwrap();
+        std::os::unix::fs::symlink(&outside, &registry).unwrap();
+        assert!(read_packages(&inst).is_none(), "symlinked packages.json is ignored");
+        std::fs::remove_dir_all(&system).unwrap();
+        let outside_dir = directory.join("outside-system");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::write(outside_dir.join("packages.json"), format!(r#"{{"version": 1, "packages": {listed}}}"#)).unwrap();
+        std::os::unix::fs::symlink(&outside_dir, &system).unwrap();
+        assert!(read_packages(&inst).is_none(), "symlinked ancestor directory is ignored");
         std::fs::remove_dir_all(directory).unwrap();
     }
 
