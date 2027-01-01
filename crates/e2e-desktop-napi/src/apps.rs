@@ -515,6 +515,40 @@ fn running_applications_fresh() -> Vec<Retained<NSRunningApplication>> {
     apps
 }
 
+/// Metadata snapshot of a live running macOS app used to merge running status onto discovered bundles.
+struct RunningAppSnapshot {
+    bundle_id: String,
+    localized_name: Option<String>,
+    bundle_path: Option<PathBuf>,
+    activation_policy: NSApplicationActivationPolicy,
+}
+
+fn canonical_bundle_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn apply_running_metadata(entry: &mut AppEntry, running_localized: Option<&str>) {
+    entry.app.running = true;
+    if let Some(localized) = running_localized {
+        push_alias(&mut entry.aliases, localized);
+        if entry.app.localized_name.is_none() && normalize_name_key(localized) != normalize_name_key(&entry.app.name) {
+            entry.app.localized_name = Some(localized.to_owned());
+        }
+    }
+}
+
+fn running_app_snapshots() -> Vec<RunningAppSnapshot> {
+    running_applications_fresh()
+        .into_iter()
+        .filter_map(|running_app| {
+            let bundle_id = running_app.bundleIdentifier().map(|id| id.to_string()).filter(|id| !id.is_empty())?;
+            let localized_name = running_app.localizedName().map(|name| nfc(&name.to_string())).filter(|name| !name.trim().is_empty());
+            let bundle_path = running_app.bundleURL().and_then(|url| url.path()).map(|path| PathBuf::from(path.to_string()));
+            Some(RunningAppSnapshot { bundle_id, localized_name, bundle_path, activation_policy: running_app.activationPolicy() })
+        })
+        .collect()
+}
+
 /// Discovers installed apps from `roots` (in folder-priority order) plus live running GUI apps.
 /// When `deduplicate_by_id` is true, keeps the first installed bundle per bundle identifier.
 fn discover_entries_in(roots: &[PathBuf], deduplicate_by_id: bool, include_running: bool) -> Vec<AppEntry> {
@@ -523,6 +557,13 @@ fn discover_entries_in(roots: &[PathBuf], deduplicate_by_id: bool, include_runni
 
 /// Discovers installed apps from an already-collected bundle path list plus live running GUI apps.
 fn discover_entries_from_bundles(collected: CollectedBundles, deduplicate_by_id: bool, include_running: bool) -> Vec<AppEntry> {
+    let running = if include_running { running_app_snapshots() } else { Vec::new() };
+    discover_entries_with_running(collected, deduplicate_by_id, &running)
+}
+
+/// Discovers installed apps from `collected` and merges `running_apps` by canonical bundle path,
+/// falling back to bundle ID only when a running app has no bundle URL/path and the ID is unique.
+fn discover_entries_with_running(collected: CollectedBundles, deduplicate_by_id: bool, running_apps: &[RunningAppSnapshot]) -> Vec<AppEntry> {
     let file_manager = NSFileManager::defaultManager();
     let preferred_languages = NSLocale::preferredLanguages();
     let mut preferred_locale_keys = Vec::new();
@@ -535,6 +576,7 @@ fn discover_entries_from_bundles(collected: CollectedBundles, deduplicate_by_id:
     }
     let mut entries: Vec<AppEntry> = Vec::new();
     let mut indices_by_id: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut index_by_path: HashMap<PathBuf, usize> = HashMap::new();
 
     for bundle_path in collected.top_level.into_iter().chain(collected.nested) {
         let Some(entry) = read_bundle_entry(&bundle_path, &file_manager, &preferred_languages, &preferred_locale_keys) else { continue };
@@ -542,60 +584,45 @@ fn discover_entries_from_bundles(collected: CollectedBundles, deduplicate_by_id:
         if deduplicate_by_id && indices_by_id.contains_key(&key) {
             continue;
         }
+        let canonical = canonical_bundle_path(&bundle_path);
         let idx = entries.len();
+        index_by_path.insert(canonical, idx);
         indices_by_id.entry(key).or_default().push(idx);
         entries.push(entry);
     }
 
-    if include_running {
-        for running_app in running_applications_fresh() {
-            let policy = running_app.activationPolicy();
-            let Some(bundle_id) = running_app.bundleIdentifier().map(|id| id.to_string()).filter(|id| !id.is_empty()) else {
-                continue;
-            };
-            let running_localized = running_app.localizedName().map(|name| nfc(&name.to_string())).filter(|name| !name.trim().is_empty());
-            let id_key = normalize_id_key(&bundle_id);
+    for running_app in running_apps {
+        let id_key = normalize_id_key(&running_app.bundle_id);
 
-            if let Some(indices) = indices_by_id.get(&id_key) {
-                for &idx in indices {
-                    let entry = &mut entries[idx];
-                    entry.app.running = true;
-                    if let Some(ref localized) = running_localized {
-                        push_alias(&mut entry.aliases, localized);
-                        if entry.app.localized_name.is_none() && normalize_name_key(localized) != normalize_name_key(&entry.app.name) {
-                            entry.app.localized_name = Some(localized.clone());
-                        }
-                    }
-                }
+        if let Some(ref bundle_path) = running_app.bundle_path {
+            let canonical = canonical_bundle_path(bundle_path);
+            if let Some(&idx) = index_by_path.get(&canonical) {
+                apply_running_metadata(&mut entries[idx], running_app.localized_name.as_deref());
                 continue;
             }
-
-            let Some(bundle_path) = running_app.bundleURL().and_then(|url| url.path()).map(|path| PathBuf::from(path.to_string())) else {
-                continue;
-            };
             // Include running Regular apps with an existing bundle and standalone Accessory
             // menu-bar apps (e.g. project builds), skipping deleted bundles and system agents.
-            let allowed = match policy {
+            let allowed = match running_app.activation_policy {
                 NSApplicationActivationPolicy::Regular => bundle_path.join("Contents/Info.plist").exists(),
-                NSApplicationActivationPolicy::Accessory => is_standalone_running_accessory(&bundle_path),
+                NSApplicationActivationPolicy::Accessory => is_standalone_running_accessory(bundle_path),
                 _ => false,
             };
             if !allowed {
                 continue;
             }
-            let Some(mut entry) = read_bundle_entry(&bundle_path, &file_manager, &preferred_languages, &preferred_locale_keys) else {
+            let Some(mut entry) = read_bundle_entry(bundle_path, &file_manager, &preferred_languages, &preferred_locale_keys) else {
                 continue;
             };
-            entry.app.running = true;
-            if let Some(ref localized) = running_localized {
-                push_alias(&mut entry.aliases, localized);
-                if entry.app.localized_name.is_none() && normalize_name_key(localized) != normalize_name_key(&entry.app.name) {
-                    entry.app.localized_name = Some(localized.clone());
-                }
-            }
+            apply_running_metadata(&mut entry, running_app.localized_name.as_deref());
             let idx = entries.len();
+            index_by_path.insert(canonical, idx);
             indices_by_id.entry(id_key).or_default().push(idx);
             entries.push(entry);
+            continue;
+        }
+
+        if let Some([idx]) = indices_by_id.get(&id_key).map(Vec::as_slice) {
+            apply_running_metadata(&mut entries[*idx], running_app.localized_name.as_deref());
         }
     }
 
@@ -971,9 +998,11 @@ fn suggest_apps<'a>(target: &str, entries: &'a [AppEntry], limit: usize) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::{
-        AppEntry, DiscoveredApp, all_locale_names_of, discover_entries_in, is_macos_loctable_key, is_standalone_running_accessory, list_apps, match_entry, nfc,
-        not_found_message, resolve_installed, resolve_installed_in, strip_app_suffix, suggest_apps,
+        AppEntry, DiscoveredApp, RunningAppSnapshot, all_locale_names_of, canonical_bundle_path, collect_bundle_paths_in, discover_entries_in,
+        discover_entries_with_running, is_macos_loctable_key, is_standalone_running_accessory, list_apps, match_entry, nfc, not_found_message,
+        resolve_installed, resolve_installed_in, strip_app_suffix, suggest_apps,
     };
+    use objc2_app_kit::NSApplicationActivationPolicy;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1279,6 +1308,90 @@ mod tests {
         let unrelated = suggest_apps("zzzz-nonexistent-app", &entries, 5);
         assert!(unrelated.is_empty());
         assert_eq!(not_found_message("zzzz-nonexistent-app", &unrelated), "no installed app has the name or bundle id \"zzzz-nonexistent-app\"");
+    }
+
+    #[test]
+    fn matches_running_metadata_by_canonical_bundle_path_for_sibling_installs() {
+        objc2::rc::autoreleasepool(|_| {
+            let root = temp_apps_dir("sibling-running");
+            let apps_dir = root.join("Applications");
+            std::fs::create_dir_all(&apps_dir).unwrap();
+
+            // Two sibling installs sharing the exact same bundle ID, where only the second is running.
+            let old_build = write_fake_bundle(&apps_dir, "Alpha Old.app", "dev.review.shared", "SharedApp", Some("SharedApp"));
+            let running_build = write_fake_bundle(&apps_dir, "Alpha Running.app", "dev.review.shared", "SharedApp", Some("SharedApp"));
+            let single_app = write_fake_bundle(&apps_dir, "Solo.app", "dev.review.solo", "Solo", Some("Solo"));
+
+            // Symlink pointing to `apps_dir` to prove canonical path matching resolves symlinks.
+            let symlink_dir = root.join("ApplicationsLink");
+            std::os::unix::fs::symlink(&apps_dir, &symlink_dir).unwrap();
+            let running_via_symlink = symlink_dir.join("Alpha Running.app");
+
+            let collected = collect_bundle_paths_in(std::slice::from_ref(&apps_dir));
+            let running = vec![
+                RunningAppSnapshot {
+                    bundle_id: "dev.review.shared".to_owned(),
+                    localized_name: Some("Running Build Display".to_owned()),
+                    bundle_path: Some(running_via_symlink),
+                    activation_policy: NSApplicationActivationPolicy::Regular,
+                },
+                RunningAppSnapshot {
+                    bundle_id: "dev.review.solo".to_owned(),
+                    localized_name: Some("Solo Running".to_owned()),
+                    bundle_path: None,
+                    activation_policy: NSApplicationActivationPolicy::Regular,
+                },
+            ];
+
+            // Without deduplication (resolution mode): only the running sibling receives running status and alias.
+            let entries = discover_entries_with_running(collected, false, &running);
+            let old_entry = entries.iter().find(|item| Path::new(&item.app.app_path) == old_build).unwrap();
+            let running_entry = entries.iter().find(|item| Path::new(&item.app.app_path) == running_build).unwrap();
+            let solo_entry = entries.iter().find(|item| Path::new(&item.app.app_path) == single_app).unwrap();
+
+            assert!(!old_entry.app.running, "stopped sibling must not inherit running status");
+            assert_eq!(old_entry.app.localized_name, None, "stopped sibling must not inherit running localized name");
+            assert!(!old_entry.aliases.iter().any(|alias| alias == "Running Build Display"));
+
+            assert!(running_entry.app.running, "running sibling must be marked running via canonical bundle path");
+            assert_eq!(running_entry.app.localized_name.as_deref(), Some("Running Build Display"));
+            assert_eq!(match_entry("Running Build Display", &entries).unwrap().app.app_path, running_build.to_string_lossy());
+
+            // Bundle-ID fallback still works when a running app has no bundle URL and the installed ID is unique.
+            assert!(solo_entry.app.running);
+            assert_eq!(solo_entry.app.localized_name.as_deref(), Some("Solo Running"));
+
+            // With deduplication (list_apps mode): stopped first sibling stays stopped and running sibling is added separately.
+            let dedup_collected = collect_bundle_paths_in(std::slice::from_ref(&apps_dir));
+            let dedup_entries = discover_entries_with_running(dedup_collected, true, &running);
+            let dedup_old =
+                dedup_entries.iter().find(|item| canonical_bundle_path(Path::new(&item.app.app_path)) == canonical_bundle_path(&old_build)).unwrap();
+            let dedup_running =
+                dedup_entries.iter().find(|item| canonical_bundle_path(Path::new(&item.app.app_path)) == canonical_bundle_path(&running_build)).unwrap();
+            assert!(!dedup_old.app.running);
+            assert_eq!(dedup_old.app.localized_name, None);
+            assert!(dedup_running.app.running);
+            assert_eq!(dedup_running.app.localized_name.as_deref(), Some("Running Build Display"));
+
+            // Ambiguous bundle-ID fallback (no bundle URL with two siblings) must not copy running status onto either sibling.
+            let ambiguous_collected = collect_bundle_paths_in(std::slice::from_ref(&apps_dir));
+            let ambiguous = discover_entries_with_running(
+                ambiguous_collected,
+                false,
+                &[RunningAppSnapshot {
+                    bundle_id: "dev.review.shared".to_owned(),
+                    localized_name: Some("Ambiguous Running".to_owned()),
+                    bundle_path: None,
+                    activation_policy: NSApplicationActivationPolicy::Regular,
+                }],
+            );
+            for sibling in ambiguous.iter().filter(|item| item.app.bundle_id == "dev.review.shared") {
+                assert!(!sibling.app.running);
+                assert_eq!(sibling.app.localized_name, None);
+            }
+
+            let _ = std::fs::remove_dir_all(&root);
+        });
     }
 
     #[test]
