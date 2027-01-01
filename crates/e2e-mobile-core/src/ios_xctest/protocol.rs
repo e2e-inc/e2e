@@ -71,17 +71,19 @@ impl ReplyHead {
     pub fn parse(bytes: &[u8; REPLY_HEAD]) -> Option<Self> {
         let word = |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
         let head = Self { json: word(0), blob: word(4), ok: bytes[8] == 1 };
-        (bytes[8] <= 1 && head.body() <= LARGEST_REPLY).then_some(head)
+        (bytes[8] <= 1 && head.json.checked_add(head.blob).is_some_and(|total| total <= LARGEST_REPLY)).then_some(head)
     }
 
-    /// The bytes that follow it.
-    pub fn body(&self) -> usize {
-        self.json + self.blob
+    pub fn json_len(&self) -> usize {
+        self.json
     }
 
-    pub fn reply(self, mut body: Vec<u8>) -> Reply {
-        let blob = body.split_off(self.json);
-        Reply { json: body, blob, ok: self.ok }
+    pub fn blob_len(&self) -> usize {
+        self.blob
+    }
+
+    pub fn into_reply(self, json: Vec<u8>, blob: Vec<u8>) -> Reply {
+        Reply { json, blob, ok: self.ok }
     }
 }
 
@@ -153,7 +155,9 @@ mod tests {
 
     fn parse(frame: &[u8]) -> Reply {
         let (head, body) = frame.split_first_chunk().expect("a whole head");
-        ReplyHead::parse(head).expect("a reply").reply(body.to_vec())
+        let head = ReplyHead::parse(head).expect("a reply");
+        let (json, blob) = body.split_at(head.json_len());
+        head.into_reply(json.to_vec(), blob.to_vec())
     }
 
     #[test]

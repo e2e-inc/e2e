@@ -1562,8 +1562,9 @@ impl Session {
     }
 
     /// The screen as a PNG, or as a JPEG of a quality from 0 to 1.
-    fn image(&mut self, jpeg: Option<f64>, call: &Call) -> Outcome<Vec<u8>> {
-        Ok(self.client.send(Effect::Read, json!({ "op": "screenshot", "jpeg": jpeg }), call)?.blob)
+    fn image(&mut self, jpeg: Option<f64>, upright: bool, call: &Call) -> Outcome<Vec<u8>> {
+        let request = if upright { json!({ "op": "screenshot", "jpeg": jpeg }) } else { json!({ "op": "screenshot", "jpeg": jpeg, "upright": false }) };
+        Ok(self.client.send(Effect::Read, request, call)?.blob)
     }
 
     /// Ends the recording on the device and copies its file here, whole or not at all. The runner keeps the file until it
@@ -2148,13 +2149,13 @@ impl MobileSession for Session {
 
     /// An iPhone has no way to fix its status bar, and shows its own.
     fn screenshot(&mut self, _params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
-        let data = self.image(None, call)?;
+        let data = self.image(None, true, call)?;
         let (width, height) = image_size(&data).ok_or_else(|| DriverFailure::engine(format!("{}: the runner sent no image", call.label())))?;
         Ok(ScreenshotResult { data, width, height, scale: self.scale })
     }
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
-        wait_until_still(params, call, || Thumbnail::from_jpeg(&self.image(Some(MOTION_QUALITY), call)?))
+        wait_until_still(params, call, || Thumbnail::from_jpeg(&self.image(Some(MOTION_QUALITY), false, call)?))
     }
 
     fn tap(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {

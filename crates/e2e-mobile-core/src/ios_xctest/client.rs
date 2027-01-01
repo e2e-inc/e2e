@@ -246,23 +246,55 @@ fn refused(failure: DriverFailure, effect: Effect) -> DriverFailure {
 }
 
 fn read_reply(wire: &mut dyn Wire, call: &Call) -> Result<Reply, Why> {
-    let received = read_until(wire, Vec::new(), REPLY_HEAD, call)?;
-    let (head, body) = received.split_first_chunk().ok_or_else(|| Why::Lost("a short answer".into()))?;
-    let head = ReplyHead::parse(head).ok_or_else(|| Why::Lost("something else answers on its port".into()))?;
-    let mut body = read_until(wire, body.to_vec(), head.body(), call)?;
-    body.truncate(head.body());
-    Ok(head.reply(body))
+    let mut head = [0u8; REPLY_HEAD];
+    read_exact_slice(wire, &mut head, call)?;
+    let head = ReplyHead::parse(&head).ok_or_else(|| Why::Lost("something else answers on its port".into()))?;
+    let json = read_exact_vec(wire, head.json_len(), call)?;
+    let blob = read_exact_vec(wire, head.blob_len(), call)?;
+    Ok(head.into_reply(json, blob))
 }
 
-/// Reads until `received` holds `wanted` bytes or more. A runner that sends a little at a time gets no more than the call's time.
-fn read_until(wire: &mut dyn Wire, mut received: Vec<u8>, wanted: usize, call: &Call) -> Result<Vec<u8>, Why> {
-    let mut buffer = vec![0; wanted.saturating_sub(received.len()).clamp(4 << 10, 256 << 10)];
-    while received.len() < wanted {
+fn read_exact_slice(wire: &mut dyn Wire, mut dst: &mut [u8], call: &Call) -> Result<(), Why> {
+    while !dst.is_empty() {
         call.check().map_err(Why::Stopped)?;
-        match wire.read(&mut buffer) {
+        match wire.read(dst) {
             Ok(0) => return Err(Why::Lost("it closed the connection".into())),
-            Ok(count) => received.extend_from_slice(&buffer[..count]),
+            Ok(count) => dst = &mut dst[count..],
             Err(error) => pause(&error)?,
+        }
+    }
+    Ok(())
+}
+
+/// Reads exactly `wanted` bytes directly into their destination buffer, capping upfront pre-allocation so a corrupt
+/// length header cannot claim 256 MiB before sending data.
+fn read_exact_vec(wire: &mut dyn Wire, wanted: usize, call: &Call) -> Result<Vec<u8>, Why> {
+    const MOST_PRERESERVE: usize = 8 << 20;
+    const MIN_STEP: usize = 4 << 10;
+    const MAX_STEP: usize = 256 << 10;
+    if wanted == 0 {
+        return Ok(Vec::new());
+    }
+    let mut received = Vec::with_capacity(wanted.min(MOST_PRERESERVE));
+    let mut written = 0;
+    let mut step = MIN_STEP;
+    while written < wanted {
+        if written == received.len() {
+            let next_len = (written + step).min(wanted);
+            received.resize(next_len, 0);
+        }
+        let target = received.len() - written;
+        let filled = loop {
+            call.check().map_err(Why::Stopped)?;
+            match wire.read(&mut received[written..]) {
+                Ok(0) => return Err(Why::Lost("it closed the connection".into())),
+                Ok(count) => break count,
+                Err(error) => pause(&error)?,
+            }
+        };
+        written += filled;
+        if filled == target && step < MAX_STEP {
+            step = (step * 2).min(MAX_STEP);
         }
     }
     Ok(received)
@@ -352,5 +384,36 @@ mod tests {
         assert!(cancelled_at(sent + 3, Effect::Act));
         assert!(cancelled_at(sent + reply.len(), Effect::Act), "the answer came too late");
         assert!(!cancelled_at(sent + reply.len(), Effect::Read));
+    }
+
+    #[test]
+    fn a_large_blob_reply_reads_directly_into_an_exact_buffer() {
+        struct SliceWire {
+            data: Vec<u8>,
+            pos: usize,
+        }
+        impl Read for SliceWire {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let take = (self.data.len() - self.pos).min(buf.len()).min(64 * 1024);
+                buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+                self.pos += take;
+                Ok(take)
+            }
+        }
+        impl Write for SliceWire {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let payload = vec![0x5a; 4 << 20];
+        let frame = reply_frame(true, "null", &payload);
+        let mut wire = SliceWire { data: frame, pos: 0 };
+        let call = Call::new("stopVideo", Duration::from_secs(30), CancelToken::default());
+        let reply = read_reply(&mut wire, &call).ok().expect("4 MiB reply");
+        assert_eq!(reply.blob.len(), payload.len());
+        assert_eq!(reply.blob, payload);
     }
 }
