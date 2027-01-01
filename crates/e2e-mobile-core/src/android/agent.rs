@@ -191,7 +191,7 @@ impl Agent {
     fn launch_once(&mut self, call: &Call) -> Result<(), Unstarted> {
         let refused = |failure| Unstarted { failure, refused: true };
         self.link = None;
-        let socket = socket_name();
+        let socket = unique_name("e2e-android-");
         let command = match self.hosting {
             Hosting::AppProcess => {
                 let dex = artifacts::dex_path();
@@ -361,10 +361,10 @@ fn taken(failure: DriverFailure) -> DriverFailure {
         .retryable()
 }
 
-/// A name no other session has. It cannot be guessed either, though the server turns away everyone but adbd anyway.
-fn socket_name() -> String {
+/// A name that is used once. It cannot be guessed either, though the server turns away everyone but adbd anyway.
+pub(super) fn unique_name(prefix: &str) -> String {
     use std::hash::{BuildHasher, RandomState};
-    let mut name = String::from("e2e-android-");
+    let mut name = String::from(prefix);
     // The seed of a hash map is random and differs each time.
     let _ = write!(name, "{:016x}", RandomState::new().hash_one(std::process::id()));
     name

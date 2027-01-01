@@ -1,6 +1,7 @@
 //! Apps, permissions, and the state of the device outside the screen.
 
 use super::adb::{Device, Shell, quote, said};
+use super::agent::unique_name;
 use super::console::{Console, Posture, port_of};
 use super::input::{Screen, keycode};
 use super::protocol::{Arguments, KeyGoal, LockState, Operation, Reader};
@@ -23,6 +24,10 @@ const SHOWS: Duration = Duration::from_secs(20);
 /// How long Android may take to turn Wi-Fi off by itself after airplane mode came on. It tells the Wi-Fi service only after
 /// the setting shows.
 const WIFI_FOLLOWS: Duration = Duration::from_millis(1500);
+
+/// Android's setting for whether Wi-Fi stays on in airplane mode, which it remembers from the last time the user turned Wi-Fi
+/// on there.
+const WIFI_ON_FLIGHTS: &str = "wifi_apm_state";
 
 const FOLDS: Duration = Duration::from_secs(15);
 
@@ -263,7 +268,8 @@ impl AndroidSession {
     }
 
     pub(super) fn stop_app(&mut self, package: &str, call: &Call) -> Outcome<()> {
-        self.silent(&["activity", "force-stop", package], call)?;
+        let user = self.user(call)?;
+        self.silent(&["activity", "force-stop", "--user", &user, package], call)?;
         self.has_ended(package);
         Ok(())
     }
@@ -487,10 +493,41 @@ impl AndroidSession {
             return Err(DriverFailure::unsupported(format!("{}: airplane mode takes Android 11 or later", call.label())));
         }
         if enabled {
-            // Android remembers if Wi-Fi was enabled during an earlier airplane-mode window (`wifi_apm_state=1`)
-            // and leaves Wi-Fi connected on later toggles; clearing it ensures airplane mode cuts both radios.
-            let _ = self.device.cmd(&["settings", "put", "secure", "wifi_apm_state", "0"], call);
+            self.take_wifi_off_flights(call)?;
         }
+        let switched = self.turn_airplane_mode(enabled, call);
+        if !enabled || switched.is_err() {
+            self.restore_wifi_on_flights(&call.cleanup(CLEANUP));
+        }
+        switched
+    }
+
+    /// Makes airplane mode cut Wi-Fi too, for as long as a test has it on.
+    fn take_wifi_off_flights(&mut self, call: &Call) -> Outcome<()> {
+        // One that is still to be put back is the user's; what the device has now is not.
+        if self.wifi_on_flights.is_none() {
+            let before = self.device.ask(&["settings", "get", "secure", WIFI_ON_FLIGHTS], call)?;
+            if before != "null" && before.parse::<u32>().is_err() {
+                // What cannot be put back is left alone, and Wi-Fi is then switched off by itself.
+                return Ok(());
+            }
+            self.wifi_on_flights = Some(before);
+        }
+        let _ = self.put_setting("secure", WIFI_ON_FLIGHTS, Some("0"), call);
+        Ok(())
+    }
+
+    /// Keeps what the setting was when that fails, and while Wi-Fi is still to be given back: turning that on in airplane mode
+    /// changes the setting again.
+    pub(super) fn restore_wifi_on_flights(&mut self, call: &Call) {
+        let Some(before) = self.wifi_on_flights.clone() else { return };
+        let restored = self.put_setting("secure", WIFI_ON_FLIGHTS, Some(before.as_str()).filter(|before| *before != "null"), call);
+        if restored.is_ok() && !self.airplane_disabled_wifi {
+            self.wifi_on_flights = None;
+        }
+    }
+
+    fn turn_airplane_mode(&mut self, enabled: bool, call: &Call) -> Outcome<()> {
         self.silent(&["connectivity", "airplane-mode", if enabled { "enable" } else { "disable" }], call)?;
         let wanted = if enabled { "1" } else { "0" };
         let is_set = || Ok(self.device.ask(&["settings", "get", "global", "airplane_mode_on"], call)? == wanted);
@@ -659,8 +696,15 @@ impl AndroidSession {
         Ok(())
     }
 
+    /// Measures the display alone, which takes far less time than a tree.
+    fn measure_display(&mut self, call: &Call) -> Outcome<()> {
+        let display = self.agent.request(Operation::Display, &Arguments::default(), call)?;
+        self.measure(Reader::new(&display).display()?);
+        Ok(())
+    }
+
     pub(super) fn turn(&mut self, orientation: Orientation, call: &Call) -> Outcome<()> {
-        self.read_tree(call)?;
+        self.measure_display(call)?;
         let turns = self.geometry.orientation() != orientation;
         let rotation = self.geometry.rotation_for(orientation).to_string();
         if self.hello.sdk >= 30 {
@@ -673,7 +717,7 @@ impl AndroidSession {
         }
         // An app may keep to one orientation, so a screen that does not turn is no failure.
         let turned = call.until(TAKES_EFFECT, POLL, || {
-            self.read_tree(call)?;
+            self.measure_display(call)?;
             Ok((self.geometry.orientation() == orientation).then_some(()))
         });
         if turned.map_err(DriverFailure::delivered)?.is_some() && turns {
@@ -930,7 +974,10 @@ impl StandIn {
             left
         };
         self.providers.retain(|provider| take_back(&["location", "providers", "remove-test-provider", provider]));
-        self.allowed.take_if(|before| !take_back(&["appops", "set", "com.android.shell", "android:mock_location", before]));
+        // Without its permission the shell removes no provider, and Android does not say so.
+        if self.providers.is_empty() {
+            self.allowed.take_if(|before| !take_back(&["appops", "set", "com.android.shell", "android:mock_location", before]));
+        }
         ended
     }
 }
@@ -947,6 +994,8 @@ fn mock_location_mode(answer: &str) -> String {
 /// question.
 struct Reporter {
     pid: String,
+    /// In the command line of its process and of no other, on this machine or another.
+    marker: String,
     /// The loop ends when this closes, however this process ends.
     _reporter: Shell,
 }
@@ -955,12 +1004,15 @@ impl Reporter {
     fn start(device: &Device, place: &str, call: &Call) -> Outcome<Self> {
         let report =
             format!("for provider in {}; do cmd location providers set-test-provider-location $provider --location {place}; done", PROVIDERS.join(" "));
-        let mut reporter = device.start(&format!("echo e2e-pid=$$; while echo; do {report}; sleep 1; done"), call)?;
-        Ok(Self { pid: reporter.line_after("e2e-pid=", call)?, _reporter: reporter })
+        let marker = unique_name("e2e-location-");
+        let mut reporter = device.start(&format!(": {marker}; echo e2e-pid=$$; while echo; do {report}; sleep 1; done"), call)?;
+        Ok(Self { pid: reporter.line_after("e2e-pid=", call)?, marker, _reporter: reporter })
     }
 
+    /// The process id may be another's by now, as after a reboot.
     fn end(&self, device: &Device, call: &Call) -> Outcome<()> {
-        device.shell(&format!("kill {}", self.pid), call).map(drop)
+        let Self { pid, marker, .. } = self;
+        device.shell(&format!("grep -q {marker} /proc/{pid}/cmdline 2>/dev/null && kill {pid}"), call).map(drop)
     }
 }
 

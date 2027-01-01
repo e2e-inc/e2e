@@ -217,6 +217,8 @@ struct AndroidSession {
     location_was_off: bool,
     /// Wi-Fi was turned off for airplane mode, which Android would leave off afterwards.
     airplane_disabled_wifi: bool,
+    /// The setting of whether Wi-Fi stays on in airplane mode as it was before airplane mode changed it, until it is back.
+    wifi_on_flights: Option<String>,
     /// Original device language list armed before dispatch so a lost write reply still rolls back.
     locale_to_restore: Option<String>,
 }
@@ -275,6 +277,7 @@ impl AndroidSession {
             stand_in: StandIn::default(),
             location_was_off: false,
             airplane_disabled_wifi: false,
+            wifi_on_flights: None,
             locale_to_restore: None,
         })
     }
@@ -306,6 +309,7 @@ impl AndroidSession {
         let _ = self.stop_standing_in(&call.cleanup(CLEANUP));
         let _ = self.give_back_location(&call.cleanup(CLEANUP));
         let _ = self.give_back_wifi(&call.cleanup(CLEANUP));
+        self.restore_wifi_on_flights(&call.cleanup(CLEANUP));
     }
 }
 

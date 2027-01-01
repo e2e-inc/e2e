@@ -209,7 +209,7 @@ fn a_relaunch_that_ended_the_app_and_did_not_start_it_is_delivered() {
     });
     let failure = session.open_app(&relaunch(), &call(5000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, true));
-    assert!(commands(&adb).contains(&"activity force-stop dev.app".into()));
+    assert!(commands(&adb).contains(&"activity force-stop --user 0 dev.app".into()));
     let bring_back = AppOpenParams { relaunch: false, ..relaunch() };
     assert!(!session.open_app(&bring_back, &call(5000)).unwrap_err().delivered, "nothing was ended");
 }
@@ -452,7 +452,15 @@ fn a_relaunch_on_a_link_starts_the_app_with_that_link_alone() {
         commands(&adb).into_iter().filter(|command| command.starts_with("activity force-stop ") || command.starts_with("activity start-activity ")).collect();
     let link = "-a android.intent.action.VIEW -d app://orders/42";
     let start = format!("activity start-activity -W {link} -c android.intent.category.BROWSABLE -p dev.app -f 0x10208000 -d shop://welcome {link}");
-    assert_eq!(sent, ["activity force-stop dev.app", &start]);
+    assert_eq!(sent, ["activity force-stop --user 0 dev.app", &start]);
+}
+
+/// The same app can run in a work profile next to the one under test.
+#[test]
+fn an_app_is_closed_for_the_user_in_front_alone() {
+    let (adb, mut session) = printing(|command| (command == "activity get-current-user").then_some("10"));
+    session.close_app("dev.app", &call(5000)).unwrap();
+    assert_eq!(commands(&adb).last().unwrap(), "activity force-stop --user 10 dev.app");
 }
 
 #[test]
@@ -2307,7 +2315,6 @@ fn an_older_android_gets_only_commands_it_has() {
         };
         let serve = |operation, _: &[u8]| match operation {
             _ if operation == Operation::Permissions as u8 => Wire::default().int(1).text("android.permission.CAMERA").0,
-            _ if operation == Operation::Tree as u8 => screen(420, &[]),
             _ => Vec::new(),
         };
         let (adb, mut session) = device(&foldable(), service, serve);
@@ -2334,8 +2341,8 @@ fn a_turn_ends_once_the_screen_settled_and_no_later_than_its_call() {
         OutOfTime,
     }
     for ends in [Ends::Settled, Ends::Cancelled, Ends::OutOfTime] {
-        let (turned, waits) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
-        let (turns, turning, waited) = (turned.clone(), turned.clone(), waits.clone());
+        let (turned, waits, trees) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let (turns, turning, waited, read) = (turned.clone(), turned.clone(), waits.clone(), trees.clone());
         let token = crate::call::CancelToken::default();
         let cancel = token.clone();
         let (_adb, mut session) = phone(
@@ -2344,12 +2351,10 @@ fn a_turn_ends_once_the_screen_settled_and_no_later_than_its_call() {
                 false
             },
             move |operation, _| match operation {
+                _ if operation == Operation::Display as u8 && turning.load(Ordering::SeqCst) => display([2400, 1080, 420, 1, 0]),
                 _ if operation == Operation::Tree as u8 => {
-                    let mut tree = screen(420, &[]);
-                    if turning.load(Ordering::SeqCst) {
-                        tree[..20].copy_from_slice(&display([2400, 1080, 420, 1, 0]));
-                    }
-                    tree
+                    read.fetch_add(1, Ordering::SeqCst);
+                    screen(420, &[])
                 }
                 _ if operation == Operation::Settle as u8 => {
                     let looks = waited.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2372,6 +2377,7 @@ fn a_turn_ends_once_the_screen_settled_and_no_later_than_its_call() {
             Ends::Cancelled => assert_eq!((code, waits.load(Ordering::SeqCst)), (Err((DriverErrorCode::Cancelled, true)), 1)),
             Ends::OutOfTime => assert_eq!(code, Err((DriverErrorCode::Timeout, true))),
         }
+        assert_eq!(trees.load(Ordering::SeqCst), 0, "the display alone says which way it is");
     }
 }
 
@@ -2415,11 +2421,41 @@ fn a_part_of_a_place_that_stays_is_taken_back_the_next_time() {
         _ => None,
     });
     session.place_by_provider(1.0, 2.0, &call(5000)).unwrap_err();
-    assert_eq!(session.stand_in.left(), (false, &["gps"][..]), "the rest is taken back all the same");
+    assert_eq!(session.stand_in.left(), (true, &["gps"][..]), "without its permission Android ignores the next try and says nothing");
+    assert!(!commands(&adb).contains(&"appops set com.android.shell android:mock_location default".into()));
     stuck.store(false, Ordering::SeqCst);
     let before = commands(&adb).len();
     session.close(&call(5000)).unwrap();
-    assert_eq!(commands(&adb)[before..], ["location providers remove-test-provider gps", "location set-location-enabled false"]);
+    let taken_back =
+        ["location providers remove-test-provider gps", "appops set com.android.shell android:mock_location default", "location set-location-enabled false"];
+    assert_eq!(commands(&adb)[before..], taken_back);
+}
+
+/// After a phone started again the process id may be another's.
+#[test]
+fn what_reports_a_place_is_ended_only_while_its_process_id_is_its_own() {
+    let service = |asked: &str, stream: &mut TcpStream| {
+        if words(asked).as_deref() == Some("location is-location-enabled") {
+            return stream.write_all(b"true").is_ok();
+        }
+        if !asked.contains("while echo") {
+            return false;
+        }
+        read_exact(stream, 5);
+        stream.write_all(&packet(1, b"e2e-pid=42\n")).is_ok()
+    };
+    let (adb, mut session) = phone(service, |_, _| Vec::new());
+    for longitude in [2.0, 3.0] {
+        session.place_by_provider(1.0, longitude, &call(5000)).unwrap();
+    }
+    session.clear_location(&call(5000)).unwrap();
+    let services = adb.services();
+    let marker = |command: &String| command.split([' ', ';']).find(|word| word.starts_with("e2e-location-")).map(str::to_owned);
+    let markers: Vec<_> = services.iter().filter(|command| command.contains("while echo")).filter_map(marker).collect();
+    let kills: Vec<_> = services.iter().filter(|command| command.contains("kill ")).cloned().collect();
+    assert_eq!(markers.len(), 2);
+    assert_ne!(markers[0], markers[1]);
+    assert_eq!(kills, [0, 1].map(|at| format!("shell,v2,raw:grep -q {} /proc/42/cmdline 2>/dev/null && kill 42", markers[at])));
 }
 
 /// Its GPS drops a place that comes before it runs.
@@ -2552,6 +2588,10 @@ fn a_lost_locale_write_reply_still_restores_all_languages_on_close() {
 #[derive(Default)]
 struct Radios {
     airplane: AtomicBool,
+    /// The user's `wifi_apm_state`, as an index into what `settings get` prints for it.
+    wifi_on_flights: AtomicUsize,
+    /// Android takes airplane mode and does not turn it on.
+    stays_on_ground: bool,
     wifi_off: AtomicBool,
     /// Wi-Fi is on in airplane mode, since the user once turned it on there.
     keeps_wifi: bool,
@@ -2561,14 +2601,33 @@ struct Radios {
     broken: Option<&'static str>,
 }
 
+/// What `settings get secure wifi_apm_state` prints. A phone whose user never turned Wi-Fi on in airplane mode has none.
+const WIFI_ON_FLIGHTS: [&str; 3] = ["null", "0", "1"];
+
 fn radios(state: Radios) -> (Arc<Radios>, FakeAdb, AndroidSession) {
     let state = Arc::new(state);
     let radios = state.clone();
     let (adb, session) = printing(move |command| {
         let is = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
+        let set_wifi = |on: bool| {
+            radios.wifi_off.store(!on, Ordering::SeqCst);
+            // Android takes a switch in airplane mode for what the user wants there from now on.
+            if is(&radios.airplane) {
+                radios.wifi_on_flights.store(1 + usize::from(on), Ordering::SeqCst);
+            }
+            ""
+        };
+        let set_flights = |to: usize| {
+            radios.wifi_on_flights.store(to, Ordering::SeqCst);
+            ""
+        };
         Some(match command {
+            "settings get secure wifi_apm_state" => WIFI_ON_FLIGHTS[radios.wifi_on_flights.load(Ordering::SeqCst)],
+            "settings delete secure wifi_apm_state" => set_flights(0),
+            "settings put secure wifi_apm_state 0" => set_flights(1),
+            "settings put secure wifi_apm_state 1" => set_flights(2),
             "connectivity airplane-mode enable" => {
-                radios.airplane.store(true, Ordering::SeqCst);
+                radios.airplane.store(!radios.stays_on_ground, Ordering::SeqCst);
                 ""
             }
             "connectivity airplane-mode disable" => {
@@ -2576,14 +2635,8 @@ fn radios(state: Radios) -> (Arc<Radios>, FakeAdb, AndroidSession) {
                 ""
             }
             "settings get global airplane_mode_on" => ["0", "1"][usize::from(is(&radios.airplane))],
-            "wifi set-wifi-enabled enabled" => {
-                radios.wifi_off.store(false, Ordering::SeqCst);
-                ""
-            }
-            "wifi set-wifi-enabled disabled" => {
-                radios.wifi_off.store(true, Ordering::SeqCst);
-                ""
-            }
+            "wifi set-wifi-enabled enabled" => set_wifi(true),
+            "wifi set-wifi-enabled disabled" => set_wifi(false),
             "wifi status" if radios.broken.is_some() => radios.broken?,
             "wifi status" => {
                 let follows = is(&radios.airplane)
@@ -2644,6 +2697,32 @@ fn airplane_mode_fails_as_delivered_when_wifi_does_not_say_whether_it_is_off() {
         assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, true));
         assert!(state.airplane.load(Ordering::SeqCst));
         assert_eq!(wifi_switches(&adb), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn airplane_mode_gives_back_whether_wifi_stays_on_in_it() {
+    for (index, before) in WIFI_ON_FLIGHTS.into_iter().enumerate() {
+        let setting = || Radios { wifi_on_flights: AtomicUsize::new(index), ..Default::default() };
+        let now = |state: &Radios| WIFI_ON_FLIGHTS[state.wifi_on_flights.load(Ordering::SeqCst)];
+
+        let (state, _adb, mut session) = radios(setting());
+        for _ in 0..2 {
+            session.set_airplane_mode(true, &call(20_000)).unwrap();
+            assert_eq!(now(&state), "0");
+        }
+        session.set_airplane_mode(false, &call(20_000)).unwrap();
+        assert_eq!(now(&state), before, "once it is off");
+
+        // Turning Wi-Fi on again in airplane mode sets it too.
+        let (state, _adb, mut session) = radios(Radios { keeps_wifi: true, ..setting() });
+        session.set_airplane_mode(true, &call(20_000)).unwrap();
+        drop(session);
+        assert_eq!((now(&state), state.wifi_off.load(Ordering::SeqCst)), (before, false), "at the end of a session in airplane mode");
+
+        let (state, _adb, mut session) = radios(Radios { stays_on_ground: true, ..setting() });
+        session.set_airplane_mode(true, &call(300)).unwrap_err();
+        assert_eq!(now(&state), before, "when it did not come on");
     }
 }
 
