@@ -382,6 +382,82 @@ it('suggests preserving replay slots only for actions and leaves plain values in
   ]);
 });
 
+it('flags expect.poll wrappers around locator reads while allowing side effects and non-locators', () => {
+  const messages = new Linter().verify(`import { test, expect } from 'e2e';
+    test('billing', async ({ screen }) => {
+      const plan = screen.getByTestId('plan');
+      await expect.poll(() => screen.getByRole('heading', 'Tasks').isVisible()).toBe(true);
+      await expect.poll(() => plan.textContent(), { timeout: 5000 }).toBe('Pro');
+      await expect.poll(async () => { return await plan.getAttribute('readonly'); }).not.toBeNull();
+      await expect.poll(() => plan.count()).toEqual(2);
+      await expect.poll(() => plan.textContent()).toEqual(expect.stringContaining('Pro'));
+      await expect.poll(() => plan.textContent()).toEqual(expect.any(String));
+      await expect.poll(() => plan.textContent(), { intervals: [100] }).toBe('Pro');
+      await expect.poll(() => plan.textContent(), { interval: 25 }).toBe('Pro');
+      await expect.poll(async () => { await refresh(); return plan.textContent(); }).toBe('Pro');
+      await expect.poll(() => db.isVisible()).toBe(true);
+      await expect.poll(() => cache.count()).toBe(1);
+    });
+  `, plugin.configs.strict, { filename });
+  expect(messages.map(({ line, ruleId, message }) => [line, ruleId, message])).toEqual([
+    [4, 'e2e/prefer-web-first-assertions', expect.stringContaining('toBeVisible(...) directly instead of polling isVisible()')],
+    [5, 'e2e/prefer-web-first-assertions', expect.stringContaining('toHaveText(...) directly instead of polling textContent()')],
+    [6, 'e2e/prefer-web-first-assertions', expect.stringContaining('toHaveAttribute(...) directly instead of polling getAttribute()')],
+    [7, 'e2e/prefer-web-first-assertions', expect.stringContaining('toHaveCount(...) directly instead of polling count()')],
+    [8, 'e2e/prefer-web-first-assertions', expect.stringContaining('toContainText(...) directly instead of polling textContent()')],
+  ]);
+});
+
+it('allows balanced if/else and ternary assertions while flagging one-sided conditionals', () => {
+  expect(lint(`import { test, expect } from 'e2e';
+    test('cross-platform', async ({ agent, platform, screen }) => {
+      if (platform === 'ios') {
+        await expect(screen.getByTestId('a')).toBeVisible();
+      } else {
+        await expect(screen.getByTestId('b')).toBeVisible();
+      }
+      if (platform === 'ios') {
+        await test.step('ios', async () => { await expect(screen.getByTestId('a')).toBeVisible(); });
+      } else {
+        await test.step('other', async () => { await expect(screen.getByTestId('b')).toBeVisible(); });
+      }
+      if (platform === 'ios') {
+        await agent.assert('ios layout');
+      } else if (platform === 'android') {
+        await expect(screen.getByTestId('android')).toBeVisible();
+      } else {
+        await expect(screen.getByTestId('web')).toBeVisible();
+      }
+      await (platform === 'ios' ? expect(screen.getByTestId('a')).toBeSelected() : expect(screen.getByTestId('b')).toBeChecked());
+      if (platform === 'ios') {
+        if (!ready) return;
+        await expect(screen.getByTestId('a')).toBeVisible();
+      } else {
+        await expect(screen.getByTestId('b')).toBeVisible();
+      }
+      if (platform === 'ios') {
+        await expect(screen.getByTestId('only-ios')).toBeVisible();
+      }
+      if (platform === 'ios') {
+        await expect(screen.getByTestId('missing-else')).toBeVisible();
+      } else if (platform === 'android') {
+        await expect(screen.getByTestId('missing-else-2')).toBeVisible();
+      }
+      if (platform === 'ios') {
+        if (ready) expect(1).toBe(1);
+      } else {
+        expect(2).toBe(2);
+      }
+      if (platform === 'ios') {
+        await expect(screen.getByTestId('x')).toBeVisible();
+      } else {
+        log();
+      }
+      ready && expect(3).toBe(3);
+    });
+  `)).toEqual([23, 25, 28, 31, 33, 36, 38, 41, 45].map((line) => [line, 'e2e/no-conditional-expect']));
+});
+
 it('handles spread options, empty skips, logical branches, aliased queries and array params', () => {
   expect(lint(`import { test, expect, unique } from 'e2e';
     const flags = { only: false };

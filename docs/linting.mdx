@@ -80,9 +80,9 @@ as errors. Strict mode treats every violation as an error.
 | `e2e/valid-fixtures` | Requires named fixtures without rest properties or computed keys. In `test.extend`, await or return `use(value)`. |
 | `e2e/expect-expect` | Requires an `expect` or `agent.assert` check in runnable tests, including through same-file helpers. Configure extra names with `{ assertFunctionNames: [...] }`. |
 | `e2e/no-standalone-expect` | Disallows `expect` at module top level or directly inside `describe`. |
-| `e2e/no-conditional-expect` | Disallows `expect` and `agent.assert` inside conditional branches. |
+| `e2e/no-conditional-expect` | Disallows one-sided conditional `expect` and `agent.assert` checks while allowing balanced `if`/`else` and ternary branches that both assert. |
 | `e2e/missing-await` | Flags unawaited `expect`, `agent`, `app`, `session`, `screen`, `locator`, and `test.step` promises. |
-| `e2e/prefer-web-first-assertions` | Prefers auto-retrying `expect(locator).*` matchers over one-shot reads like `isVisible()` or `textContent()`. |
+| `e2e/prefer-web-first-assertions` | Prefers auto-retrying `expect(locator).*` matchers over one-shot reads or `expect.poll(() => locator.*)` wrappers. |
 | `e2e/no-await-locator` | Removes `await` from lazy queries such as `screen.getByRole(...)` and `screen.frameLocator(...)`. |
 | `e2e/no-screen-pause` | Disallows `screen.pause()`, which fails in CI with `PAUSE_UNAVAILABLE`. |
 | `e2e/no-test-sleep` | Disallows wall-clock `setTimeout` and `timers/promises` sleeps in tests. |
