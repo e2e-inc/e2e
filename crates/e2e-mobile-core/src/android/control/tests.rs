@@ -64,3 +64,13 @@ fn install_hints_explain_common_android_package_manager_failures() {
     }
     assert_eq!(install_hint("Failure [INSTALL_FAILED_INTERNAL_ERROR]"), None);
 }
+
+#[test]
+fn has_zip_eocd_handles_concurrent_truncation_without_panicking() {
+    let path = std::env::temp_dir().join(format!("e2e-eocd-trunc-{}.apk", std::process::id()));
+    std::fs::write(&path, b"PK\x03\x04").unwrap();
+    let mut file = File::open(&path).unwrap();
+    // Simulate a file that shrank to 4 bytes after metadata().len() reported 100 bytes.
+    assert!(!has_zip_eocd(&mut file, 100).unwrap());
+    let _ = std::fs::remove_file(&path);
+}
