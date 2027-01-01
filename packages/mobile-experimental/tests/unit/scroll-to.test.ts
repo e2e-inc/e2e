@@ -353,6 +353,66 @@ describe('scrollTo on the device surface', () => {
     expect(resizedSwipe!.from.y).toBeGreaterThan(548);
   });
 
+  it('settles and finishes at an Android stretching edge whose scroller still reports more content past it', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    let stretch = 0;
+    let swipes = 0;
+    h.fake.respond('swipe', async () => {
+      swipes += 1;
+      await sleep(80);
+      stretch = 40 + (swipes % 4) * 15;
+      return null;
+    });
+    h.fake.respond('settle', async () => {
+      await sleep(50);
+      stretch = 0;
+      return { settled: true, waitedMs: 50, frames: 2 };
+    });
+    h.fake.respond('snapshot', () => list(stretch, true));
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(5_000));
+    expect(h.fake.of('settle')).toHaveLength(2);
+    expect(swipes).toBe(15);
+  });
+
+  it('does not stall or settle mid-scroll on a long Android list with static chrome and shared row identifiers', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    let rowOffset = 0;
+    const end = 24;
+    const makePage = (): ScreenFixture => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        ...Array.from({ length: 10 }, (_, i) => ({
+          depth: 1,
+          role: 'StaticText',
+          label: `Chrome ${i}`,
+          rect: { x: i * 30, y: 0, width: 30, height: 40 },
+        })),
+        { depth: 1, role: 'ScrollView', label: 'Scroller', scrollable: true, hiddenBelow: rowOffset < end, rect: { x: 0, y: 100, width: 390, height: 700 } },
+        ...Array.from({ length: 4 }, (_, i) => ({
+          depth: 2,
+          role: 'StaticText',
+          identifier: 'app:id/title',
+          label: `Item ${rowOffset + i}`,
+          rect: { x: 0, y: 100 + i * 160, width: 390, height: 140 },
+        })),
+      ],
+    });
+    h.fake.respond('snapshot', makePage);
+    h.fake.respond('swipe', async () => {
+      await sleep(32);
+      rowOffset = Math.min(end, rowOffset + 2);
+      return null;
+    });
+    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    const { root } = await h.handle.observe!({}, operation());
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(10_000));
+    expect(rowOffset).toBe(end);
+    expect(h.fake.of('settle').length).toBeLessThanOrEqual(2);
+  });
+
   it('drags once more when a drag moved nothing while the list still reports rows past the edge', async () => {
     const h = await opened();
     const { root } = await h.handle.observe!({}, operation());
