@@ -113,6 +113,7 @@ export interface FakeEngineBehavior {
   onFlush?(index: number, open: EngineLaunchOptions): void | Promise<void>;
   onDispose?(options: EngineDisposeOptions): void | Promise<void>;
   onNavigate?(url: string, index: number, screen: string | undefined): void | Promise<void>;
+  onLocate?(call: EngineCall): void | Promise<void>;
   locate?(expression: LocatorExpression, call: EngineCall, index: number): readonly SemanticNode[] | Promise<readonly SemanticNode[]>;
   perform?(ref: NodeRef, action: LocatorAction, call: EngineCall, index: number): void | Promise<void>;
   observe?(call: EngineCall, index: number): void | Promise<void>;
@@ -407,6 +408,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
           }),
       async locate(expression, call) {
         record('locate', handle, call);
+        await behavior.onLocate?.(call);
         if (behavior.locate !== undefined) return behavior.locate(expression, call, index);
         return sceneOf(handle, call)?.locate(expression) ?? [shownOn(call, FAKE_NODE)];
       },

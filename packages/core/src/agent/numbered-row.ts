@@ -26,6 +26,10 @@ export function isPositional(within: string): boolean {
   return withinParts(within).some((part) => POSITIONAL.test(part));
 }
 
+export function countsRows(label: string): boolean {
+  return POSITIONAL.test(label) || TOTALLED.test(label);
+}
+
 function countOf(row: RedactedNode): string | undefined {
   const label = collapseText(rowTitle(row) ?? ownLabel(row) ?? '');
   if (POSITIONAL.test(label)) return label;

@@ -3,7 +3,7 @@ import type { RecordedModel } from '../cache/provenance.ts';
 import { errorMessage } from '../internal/errors.ts';
 import type { StepCacheInfo } from '../run/steps.ts';
 import type { AgentTool } from '../types.ts';
-import { showsOutcome, type CodeRun, type CodeRunner, type CodeTimeouts } from './code-run.ts';
+import { showsOutcome, stepExpect, type CodeRun, type CodeRunner, type CodeTimeouts } from './code-run.ts';
 import { actsFrom, statementsOf, type Statement } from './code-statements.ts';
 import { compileStatements, describeCodeError } from './code-source.ts';
 import { ActionHookError, isAgentError, isModelUnreachable } from './error.ts';
@@ -149,7 +149,11 @@ export class ActReplay {
     const { config } = runtime;
     const total = recording.actions;
     const recordedBy = recording.recordedBy === undefined ? {} : { recordedBy: recording.recordedBy };
-    const timeouts: CodeTimeouts = { action: Math.min(config.actionTimeout, MAX_TARGETED_ACTION_MS), assertion: this.waitsForStep ? this.replayMs : config.assertionTimeout };
+    const checksWithWaitFor = stepExpect.get(globalThis) === undefined;
+    const timeouts: CodeTimeouts = {
+      action: this.waitsForStep && checksWithWaitFor ? this.replayMs : Math.min(config.actionTimeout, MAX_TARGETED_ACTION_MS),
+      assertion: this.waitsForStep ? this.replayMs : config.assertionTimeout,
+    };
     const statements = entry.edited || entry.cache.strict !== false ? [{ code: recording.body }] : statementsOf(recording.body);
     const ran = await this.ran(this.run(statements, timeouts));
     const { block, thrown } = ran;

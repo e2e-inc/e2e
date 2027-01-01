@@ -238,13 +238,17 @@ test('chat', async ({ app, agent, screen }) => {
   await agent.act('${CHAT}', ${JSON.stringify(options)});
   await expect(screen.getByRole('status')).toHaveText('Received');
 });`;
-  const send = (strictCache: boolean, reply: string | undefined, { readMs = 0, stallAfterMs }: { readonly readMs?: number; readonly stallAfterMs?: number } = {}) => {
+  const send = async (strictCache: boolean, reply: string | undefined, { readMs = 0, stallAfterMs }: { readonly readMs?: number; readonly stallAfterMs?: number } = {}) => {
     const sent = vi.fn();
     let stallAt = Number.POSITIVE_INFINITY;
+    const aborted = vi.fn();
     const { engine } = createFakeEngine({
-      async observe() {
+      async onLocate({ signal }) {
         const stalled = Date.now() >= stallAt;
-        if (stalled) stallAt = Number.POSITIVE_INFINITY;
+        if (stalled) {
+          stallAt = Number.POSITIVE_INFINITY;
+          signal.addEventListener('abort', aborted, { once: true });
+        }
         const ms = stalled ? STALLED_READ_MS : readMs;
         // oxlint-disable-next-line e2e/no-test-sleep -- a fake modeling a slow screen read on the accelerated clock
         if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
@@ -260,7 +264,9 @@ test('chat', async ({ app, agent, screen }) => {
       },
     });
     const script: StepScript = { turns: [[tap(/button "Send"/u)]], verify: [{ role: 'status', name: 'Reply', check: 'exact', expected: 'Received' }] };
-    return run({ strictCache, scripts: { [CHAT]: script }, config: { retries: 1, targets: [{ name: 'chat', engine }] } }).then((done) => ({ ...done, sent: sent.mock.calls.length }));
+    const done = await run({ strictCache, scripts: { [CHAT]: script }, config: { retries: 1, targets: [{ name: 'chat', engine }] } });
+    expect(aborted).toHaveBeenCalledTimes(stallAfterMs === undefined ? 0 : 1);
+    return { ...done, sent: sent.mock.calls.length };
   };
   const ended = ({ calls, sent, outcome }: Awaited<ReturnType<typeof send>>) => ({ calls, sent, codes: outcome.results[0]?.attempts.map(({ error }) => error?.code) });
   const passed = { calls: 0, sent: 1, codes: [undefined] };
@@ -272,7 +278,9 @@ test('chat', async ({ app, agent, screen }) => {
     expect(ended(await send(true, 'Received'))).toEqual(passed);
     expect(ended(await send(true, 'Rejected', { readMs: SLOW_READ_MS })), 'wrong reply').toEqual(stale);
     expect(ended(await send(true, 'Rejected', { stallAfterMs: 26_500 })), 'stalled read').toEqual(stale);
-    expect(ended(await send(true, undefined)), 'no reply').toEqual(stale);
+    const missing = await send(true, undefined);
+    expect(ended(missing), 'no reply').toEqual(stale);
+    expect(missing.outcome.results[0]?.attempts[0]?.error?.message).toContain('Waiting');
     write(chat({ timeout: SHORT_TIMEOUT_MS }));
     expect(ended(await send(true, undefined, { stallAfterMs: 6_000 })), 'early stalled read').toEqual(stale);
     write(chat({}));

@@ -5,7 +5,7 @@ import { collapseText } from '../internal/text.ts';
 import { filterExpression, roleQuery, testIdQuery, textQuery } from '../locator/expression.ts';
 import type { Role } from '../types.ts';
 import type { SeenScreen } from './find-again.ts';
-import { isPositional } from './numbered-row.ts';
+import { countsRows } from './numbered-row.ts';
 import type { RedactedNode } from './observation.ts';
 
 const MAX_READ_MATCHES = 50;
@@ -304,7 +304,7 @@ async function findInRow(target: SeenTarget, control: LocatorCode, { attempt, us
     if (containers >= MAX_CONTAINERS || twinsOf(within, node, false).length > 1) break;
     containers += 1;
     const name = readsWhole(within.name, OBSERVED_NAME_LIMIT);
-    if (name !== undefined && usable(name)) {
+    if (name !== undefined && !countsRows(name) && usable(name)) {
       const { found } = await inRow(queryCode({ role, name }, spell), within);
       if (found !== undefined) return found;
     }
@@ -318,8 +318,13 @@ async function findInRow(target: SeenTarget, control: LocatorCode, { attempt, us
       if (matches > 0) titled ??= scope;
     }
     for (const whole of new Set([readsWhole(within.text, OBSERVED_TEXT_LIMIT), name])) {
-      if (whole === undefined || !usable(whole)) continue;
+      if (whole === undefined || countsRows(whole) || !usable(whole)) continue;
       const { found } = await inRow(queryCode({ text: whole }, spell), within);
+      if (found !== undefined) return found;
+    }
+    const { testId } = within;
+    if (testId !== undefined && !isMinted(testId) && usable(testId)) {
+      const { found } = await inRow(queryCode({ testId }, spell), within);
       if (found !== undefined) return found;
     }
   }
@@ -369,7 +374,7 @@ function labelsIn(row: RedactedNode, skip: string, textOnly: boolean): readonly 
     if (node.ref.id === skip || node.states?.hidden === true) return;
     const into = byRole.get(node.role) ?? inside;
     const own = cleanText(node.text) ?? (textOnly ? undefined : cleanText(node.name));
-    if (own !== undefined && own.length < OBSERVED_NAME_LIMIT && !isPositional(own)) into.push(own);
+    if (own !== undefined && own.length < OBSERVED_NAME_LIMIT && !countsRows(own)) into.push(own);
     for (const child of node.children ?? []) visit(child, into);
   };
   for (const child of row.children ?? []) visit(child, texts);

@@ -49,6 +49,7 @@ interface CodeRunnerOptions {
 }
 
 const DRAIN_MS = 1_000;
+const CHECK_REPORTS_FIRST_MS = 100;
 
 export function showsOutcome({ outcome }: CodeBlock): boolean {
   return outcome.checks > 0 && outcome.looks > 0;
@@ -141,7 +142,7 @@ export class CodeRunner {
   private async within(access: CodeAccess, timeouts: CodeTimeouts, capMs: number, code: (block: CodeBlock) => Promise<unknown>): Promise<CodeRun> {
     const { block, abort } = this.fence.open(access, capMs);
     const late = new TestError('ACTION_FAILED', `the code did not finish within ${String(capMs)} ms`);
-    const timer = setTimeout(() => abort.abort(late), capMs);
+    const timer = setTimeout(() => abort.abort(late), capMs + CHECK_REPORTS_FIRST_MS);
     const restore = this.surface().engine.setDefaultTimeouts(timeouts);
     let thrown: CodeRun['thrown'];
     try {

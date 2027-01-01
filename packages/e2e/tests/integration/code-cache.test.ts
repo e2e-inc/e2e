@@ -356,7 +356,7 @@ await expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
 
     const { outcome } = await run({ 'delete the row': deleting('Rent') });
 
-    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining('only its position tells it apart') });
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded' });
   });
 
   it('finds a control by a name longer than the tree shows, and a text that shares its element with another', async () => {
@@ -425,6 +425,46 @@ await expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
     expect(seen).toEqual([0, 0]);
     expect(bodyOf()).toBe(`await screen.getByRole('listitem', 'Power').getByRole('button', 'Pay').tap();
 await expect(screen.getByRole('status')).toHaveText('Paid Power');`);
+  });
+});
+
+describe('rows told apart by a count such as "Row 1 of 2"', () => {
+  const ORDERS = ['Alpha', 'Beta'];
+  const opening = (rowIds: boolean) => {
+    const opened: string[] = [];
+    const state = { order: ORDERS };
+    const { engine } = createFakeEngine({ platform: 'ios', actions: ['tap'], scene: () => {
+      const said: ScriptedNode = { id: 'said', role: 'status', text: 'Nothing open' };
+      return [...state.order.map((key, at): ScriptedNode => ({
+        id: key, role: 'listitem', name: `Row ${String(at + 1)} of 2`, ...(rowIds ? { testId: `order-${key}` } : {}),
+        children: [{ id: `${key}-count`, role: 'text', text: `Row ${String(at + 1)} of 2` }, { id: `${key}-open`, role: 'button', name: 'Open', testId: 'open', on: () => {
+          opened.push(key);
+          said.text = 'Opened';
+        } }],
+      })), said];
+    } });
+    const script: StepScript = ({ results }) => [results.length > 0 ? conclude('passed', 'opened', says('Opened')) : use('tap', { target: 'Alpha-open' })];
+    return { opened, state, target: { name: 'phone', engine }, scripts: { 'open order Alpha': script } };
+  };
+
+  beforeEach(() => {
+    project = createProject(suite("\n  await app.open();\n  await agent.act('open order Alpha');"));
+  });
+
+  it("follows the row's test ID when the rows trade places", async () => {
+    const { opened, state, target, scripts } = opening(true);
+    await record(scripts, { target });
+    state.order = ORDERS.toReversed();
+    const { outcome } = await run({}, { target, strict: true });
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(opened).toEqual(['Alpha', 'Alpha']);
+  });
+
+  it('records nothing when only the count tells the rows apart', async () => {
+    const { opened, target, scripts } = opening(false);
+    const { outcome } = await run(scripts, { target });
+    expect(opened).toEqual(['Alpha']);
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded' });
   });
 });
 
