@@ -226,6 +226,16 @@ function coordinate(given: Record<string, unknown>, name: 'latitude' | 'longitud
   throw new TestError('INVALID_ARGUMENT', `context.setLocation: ${name} must be a finite number from -${limit} to ${limit}, got ${coordinateLabel(value)}`);
 }
 
+function requireNetworkState(state: unknown): 'online' | 'offline' {
+  if (state === 'online' || state === 'offline') return state;
+  throw new TestError('INVALID_ARGUMENT', `context.setNetwork: state must be "online" or "offline", got ${coordinateLabel(state)}`);
+}
+
+function requireClipboardText(text: unknown): string {
+  if (typeof text === 'string') return text;
+  throw new TestError('INVALID_ARGUMENT', `context.setClipboard: text must be a string, got ${coordinateLabel(text)}`);
+}
+
 export function rawSession(surface: NativeMobileSurface): DeviceSession {
   const { session, deviceId, deviceName } = surface.boundDevice;
   return { platform: surface.options.platform, session, deviceId, deviceName, driver: surface.requireDriver() };
@@ -276,9 +286,10 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
       return rawSession(held.value);
     },
     setNetwork: resource('setNetwork', async (call, state: 'online' | 'offline') => {
-      if (android()) await held.value.command('context.setNetwork', (driver, bounded) => driver.setWifi(state !== 'offline', bounded), call);
-      else if (state === 'offline') throw unsupported(`context.setNetwork('offline') turns off an Android device's Wi-Fi; ${IOS_OFFLINE}`);
-    }, (state) => state),
+      const checked = requireNetworkState(state);
+      if (android()) await held.value.command('context.setNetwork', (driver, bounded) => driver.setWifi(checked !== 'offline', bounded), call);
+      else if (checked === 'offline') throw unsupported(`context.setNetwork('offline') turns off an Android device's Wi-Fi; ${IOS_OFFLINE}`);
+    }, (state: unknown) => String(state)),
     setAirplaneMode: resource('setAirplaneMode', async (call, enabled: boolean) => {
       if (android()) await held.value.command('context.setAirplaneMode', (driver, bounded) => driver.setAirplaneMode(enabled, bounded), call);
       else if (enabled) throw unsupported(`context.setAirplaneMode(true) cuts an Android device's radios; ${IOS_OFFLINE}`);
@@ -320,6 +331,6 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
     isLocked: resource('isLocked', (call) => held.value.command('context.isLocked', (driver, bounded) => driver.isLocked(bounded), call)),
     alert: onScreen('alert', (driver, call, action: 'accept' | 'dismiss') => driver.alert(action, call), (action) => action),
     clipboard: resource('clipboard', (call) => held.value.command('context.clipboard', (driver, bounded) => driver.readClipboard(bounded), call)),
-    setClipboard: setting('setClipboard', (driver, call, text: string) => driver.writeClipboard(text, call), (text) => `${text.length} chars`),
+    setClipboard: setting('setClipboard', (driver, call, text: string) => driver.writeClipboard(requireClipboardText(text), call), (text: unknown) => (typeof text === 'string' ? `${text.length} chars` : typeof text)),
   };
 }

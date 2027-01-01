@@ -492,7 +492,8 @@ export class SurfaceApps {
   async isAppInstalled(app: string | undefined, operation: Operation): Promise<boolean> {
     const target = this.appArgument('app.isInstalled()', app);
     const apps = await this.link.command('list apps', (driver, call) => driver.listApps(call), operation);
-    return apps.some(({ bundleId, name }) => bundleId === target || name === target);
+    const lowered = target.toLowerCase();
+    return apps.some(({ bundleId, name }) => bundleId === target || name?.toLowerCase() === lowered);
   }
 
   private appArgument(method: string, app: string | undefined): string {
