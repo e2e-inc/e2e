@@ -1,5 +1,5 @@
 import type { MobilePlatform } from './options.ts';
-import { FLOATING_TAB, FLOATING_TAB_BAR } from './nodes.ts';
+import { FLOATING_TAB, FLOATING_TAB_BAR, type ProjectedNode } from './nodes.ts';
 import type { RawNode } from './wire.ts';
 
 type TextKey = 'id' | 'role' | 'text' | 'label' | 'value' | 'placeholder' | 'appname' | 'windowtitle';
@@ -10,14 +10,7 @@ type Term =
   | { readonly key: TextKey; readonly pattern: RegExp }
   | { readonly key: FlagKey; readonly is: boolean };
 
-interface Searched {
-  readonly nodes: readonly RawNode[];
-  readonly platform: MobilePlatform;
-  readonly isCandidate: (position: number) => boolean;
-  readonly appNameOf: (position: number) => string | undefined;
-}
-
-export type SelectorChain = (searched: Searched) => readonly number[];
+export type SelectorChain = (entries: readonly ProjectedNode[], platform: MobilePlatform) => ProjectedNode[];
 
 const TEXT_KEYS: ReadonlyMap<string, TextKey> = new Map([
   ['id', 'id'],
@@ -39,9 +32,21 @@ function isFlag(key: string): key is FlagKey {
 
 export function parseChain(raw: string): SelectorChain {
   const alternatives = splitAlternatives(raw).map(parseAlternative);
-  return (searched) => {
-    for (const terms of alternatives) {
-      const found = searched.nodes.flatMap((_, position) => (searched.isCandidate(position) && terms.every((term) => holds(searched, position, term)) ? [position] : []));
+  return (entries, platform) => {
+    for (let a = 0; a < alternatives.length; a += 1) {
+      const terms = alternatives[a]!;
+      const found: ProjectedNode[] = [];
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
+        let matched = true;
+        for (let t = 0; t < terms.length; t += 1) {
+          if (!holds(entry, platform, terms[t]!)) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) found.push(entry);
+      }
       if (found.length > 0) return found;
     }
     return [];
@@ -169,11 +174,19 @@ function normalize(text: string): string {
   return text.toLowerCase().split(/\s+/).filter((word) => word !== '').join(' ');
 }
 
-function holds({ nodes, platform, appNameOf }: Searched, position: number, term: Term): boolean {
-  const node = nodes[position] as RawNode;
+function holds(entry: ProjectedNode, platform: MobilePlatform, term: Term): boolean {
+  const node = entry.raw;
   if ('is' in term) return term.key === 'checked' ? node.checked === term.is : flagOf(node, term.key, platform) === term.is;
-  const texts = term.key === 'role' ? rolesOf(nodes, position, platform) : [term.key === 'appname' ? appNameOf(position) ?? '' : textOf(node, term.key)];
-  return texts.some((text) => ('equals' in term ? normalize(text) === term.equals : term.pattern.test(text)));
+  if (term.key === 'role') {
+    const roles = rolesOf(entry, platform);
+    for (let i = 0; i < roles.length; i += 1) {
+      const role = roles[i]!;
+      if ('equals' in term ? normalize(role) === term.equals : term.pattern.test(role)) return true;
+    }
+    return false;
+  }
+  const text = term.key === 'appname' ? entry.appName ?? '' : textOf(node, term.key);
+  return 'equals' in term ? normalize(text) === term.equals : term.pattern.test(text);
 }
 
 function flagOf(node: RawNode, key: Exclude<FlagKey, 'checked'>, platform: MobilePlatform): boolean {
@@ -212,16 +225,16 @@ function roleOrElement(node: RawNode): string {
   return node.role === '' ? 'Element' : node.role;
 }
 
-function rolesOf(nodes: readonly RawNode[], position: number, platform: MobilePlatform): readonly string[] {
-  const role = roleOrElement(nodes[position] as RawNode);
-  return [kindOf(nodes, position, platform), plainSpelling(role), shortClass(role)];
+function rolesOf(entry: ProjectedNode, platform: MobilePlatform): readonly [string, string, string] {
+  const role = roleOrElement(entry.raw);
+  return [kindOf(entry, platform), plainSpelling(role), shortClass(role)];
 }
 
 const TEXT_ENTRY_KINDS: ReadonlySet<string> = new Set(['text-field', 'text-view', 'search', 'combobox']);
 
-function kindOf(nodes: readonly RawNode[], position: number, platform: MobilePlatform): string {
-  const node = nodes[position] as RawNode;
-  const kind = classKind(nodes, position, platform);
+function kindOf(entry: ProjectedNode, platform: MobilePlatform): string {
+  const node = entry.raw;
+  const kind = classKind(entry, platform);
   if (node.editable === true) return kind !== undefined && TEXT_ENTRY_KINDS.has(kind) ? kind : 'text-field';
   if (node.heading) return 'heading';
   const described = node.roleDescription === undefined ? undefined : DESCRIBED_KINDS.get(normalize(node.roleDescription));
@@ -230,25 +243,20 @@ function kindOf(nodes: readonly RawNode[], position: number, platform: MobilePla
 
 const TAB_BUTTONS: ReadonlySet<string | undefined> = new Set(['_UITabButton', 'UITabBarButton']);
 
-function classKind(nodes: readonly RawNode[], position: number, platform: MobilePlatform): string | undefined {
-  const node = nodes[position] as RawNode;
+function classKind(entry: ProjectedNode, platform: MobilePlatform): string | undefined {
+  const node = entry.raw;
   const full = foldedRole(roleOrElement(node));
   const name = platform === 'android' ? full.slice(full.lastIndexOf('.') + 1) : full;
   const kind = platform === 'android' && name === 'textview' ? 'text' : CLASS_KINDS.get(name);
   if (node.subrole === FLOATING_TAB_BAR) return 'tab-bar';
   if (node.subrole === FLOATING_TAB) return 'tab';
-  return kind === 'button' && (TAB_BUTTONS.has(node.subrole) || sitsInTabs(nodes, position)) ? 'tab' : kind;
+  return kind === 'button' && (TAB_BUTTONS.has(node.subrole) || sitsInTabs(entry)) ? 'tab' : kind;
 }
 
-function sitsInTabs(nodes: readonly RawNode[], position: number): boolean {
-  const button = nodes[position] as RawNode;
-  if (foldedRole(button.role) !== 'button') return false;
-  let { depth } = button;
-  for (let at = position - 1; at >= 0; at -= 1) {
-    const node = nodes[at] as RawNode;
-    if (node.depth >= depth) continue;
-    depth = node.depth;
-    const role = foldedRole(node.role);
+function sitsInTabs(entry: ProjectedNode): boolean {
+  if (foldedRole(entry.raw.role) !== 'button') return false;
+  for (let current = entry.parent; current !== undefined; current = current.parent) {
+    const role = foldedRole(current.raw.role);
     if (role === 'tabbar' || role === 'segmentedcontrol') return true;
     if (role !== 'other' && role !== 'group') return false;
   }
