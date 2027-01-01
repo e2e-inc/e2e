@@ -547,7 +547,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     await plain.close('done');
   });
 
-  it('translates factory config-syntax option hints to open_session JSON in ad-hoc engine errors only', async () => {
+  it('translates factory config-syntax option hints to options JSON patches in ad-hoc engine errors only', async () => {
     const signal = new AbortController().signal;
     const openFail = host(
       engines({
@@ -557,7 +557,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       }).next,
     );
     await expect(openFail.open({ engine: '@e2e-dev/desktop' })).rejects.toThrow(
-      'quit the running copy first, or drive it with {"engine": {"package": "@e2e-dev/desktop", "options": {"attach": true}}}',
+      'quit the running copy first, or drive it with {"attach": true} in engine.options',
     );
     await expect(openFail.open({})).rejects.toThrow('drive it with desktop({ attach: true })');
 
@@ -578,7 +578,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       const { result: failed } = await callFail.call(adHocId, 'tap', { target: noteId }, { signal });
       const text = failed.content.map((part) => ('text' in part ? part.text : '')).join('\n');
       expect(failed.isError).toBe(true);
-      expect(text).toContain('{"engine": {"package": "@e2e-dev/desktop", "options": {"physicalInput": true}}}');
+      expect(text).toContain('{"physicalInput": true} in engine.options');
       expect(text).not.toContain('desktop({ physicalInput: true })');
       expect(text).toContain('desktop({ attach: true })');
 
@@ -591,7 +591,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       const scriptText = scriptFailed.content.map((part) => ('text' in part ? part.text : '')).join('\n');
       expect(scriptFailed.isError).toBe(true);
       expect(scriptText).toContain('console:\n   desktop({ attach: true })');
-      expect(scriptText).toContain('{"engine": {"package": "@e2e-dev/desktop", "options": {"physicalInput": true}}}');
+      expect(scriptText).toContain('{"physicalInput": true} in engine.options');
 
       const { result: assertionFailed } = await callFail.call(
         adHocId,
@@ -627,7 +627,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     );
     const closeId = sessionId(await closeFail.open({ engine: '@e2e-dev/desktop' }));
     const closed = await closeFail.close('done', closeId);
-    expect(closed.text).toContain('{"engine": {"package": "@e2e-dev/desktop", "options": {"attach": true}}}');
+    expect(closed.text).toContain('{"attach": true} in engine.options');
     expect(closed.text).not.toContain('desktop({ attach: true })');
 
     const configId = sessionId(await callFail.open({}));
@@ -653,7 +653,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const adHocNav = await navFail.open({ engine: '@e2e-dev/web' });
     try {
       expect(adHocNav.text).toContain('Opening http://127.0.0.1:4173/ failed:');
-      expect(adHocNav.text).toContain('{"engine": {"package": "@e2e-dev/web", "options": {"chromiumSandbox": false}}}');
+      expect(adHocNav.text).toContain('{"chromiumSandbox": false} in engine.options');
       expect(adHocNav.text).not.toContain('web({ chromiumSandbox: false })');
     } finally {
       await navFail.close('done', sessionId(adHocNav));
@@ -661,7 +661,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const adHocPathNav = await navFail.open({ engine: '@e2e-dev/web', path: '/demo' });
     try {
       expect(adHocPathNav.text).toContain('Opening /demo failed:');
-      expect(adHocPathNav.text).toContain('{"engine": {"package": "@e2e-dev/web", "options": {"chromiumSandbox": false}}}');
+      expect(adHocPathNav.text).toContain('{"chromiumSandbox": false} in engine.options');
     } finally {
       await navFail.close('done', sessionId(adHocPathNav));
     }
@@ -682,7 +682,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       { gateway: 'cli' },
     );
     await expect(cliOpenFail.open({ engine: '@e2e-dev/desktop' })).rejects.toThrow(
-      `drive it with --engine '{"package": "@e2e-dev/desktop", "options": {"attach": true}}'`,
+      'drive it with {"attach": true} in --engine options',
     );
 
     const cliCallFail = host(
@@ -701,8 +701,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       const { result: failed } = await cliCallFail.call(cliAdHocId, 'tap', { target: noteId }, { signal });
       const text = failed.content.map((part) => ('text' in part ? part.text : '')).join('\n');
       expect(failed.isError).toBe(true);
-      expect(text).toContain(`--engine '{"package": "@e2e-dev/desktop", "options": {"physicalInput": true}}'`);
-      expect(text).not.toContain('{"engine":');
+      expect(text).toContain('{"physicalInput": true} in --engine options');
+      expect(text).not.toContain('in engine.options');
     } finally {
       await cliCallFail.close('done', cliAdHocId);
     }

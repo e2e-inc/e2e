@@ -49,11 +49,11 @@ describe('loadEngine', () => {
     install(lookup.cwd, 'kiosk-engine', "export default function kiosk() { throw new Error('Start with kiosk({ reuse: true })'); }\n");
     await expect(loadEngine({ package: 'kiosk-engine' }, lookup)).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
-      message: expect.stringContaining('Start with {"engine": {"package": "kiosk-engine", "options": {"reuse": true}}}'),
+      message: expect.stringContaining('Start with {"reuse": true} in engine.options'),
     });
     await expect(loadEngine({ package: 'kiosk-engine' }, { ...lookup, gateway: 'cli' })).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
-      message: expect.stringContaining(`Start with --engine '{"package": "kiosk-engine", "options": {"reuse": true}}'`),
+      message: expect.stringContaining('Start with {"reuse": true} in --engine options'),
     });
   });
 
@@ -67,13 +67,13 @@ describe('loadEngine', () => {
       loadEngineConfig({ cwd: lookup.cwd, enginesDir: lookup.enginesDir, env: {} }, { package: 'dual-engine', options: { app: { url: 'http://127.0.0.1:3000' } } }),
     ).rejects.toMatchObject({
       code: 'ERROR',
-      message: expect.stringContaining('{"engine": {"package": "dual-engine", "options": {"credentialOrigins": "<value>"}}} requires {"engine": {"package": "dual-engine", "options": {"headers": "<value>"}}}'),
+      message: expect.stringContaining('{"credentialOrigins": "<value>"} in engine.options requires {"headers": "<value>"} in engine.options'),
     });
     await expect(
       loadEngineConfig({ cwd: lookup.cwd, enginesDir: lookup.enginesDir, env: {}, gateway: 'cli' }, { package: 'dual-engine', options: { app: { url: 'http://127.0.0.1:3000' } } }),
     ).rejects.toMatchObject({
       code: 'ERROR',
-      message: expect.stringContaining(`--engine '{"package": "dual-engine", "options": {"credentialOrigins": "<value>"}}' requires --engine '{"package": "dual-engine", "options": {"headers": "<value>"}}'`),
+      message: expect.stringContaining('{"credentialOrigins": "<value>"} in --engine options requires {"headers": "<value>"} in --engine options'),
     });
   });
 

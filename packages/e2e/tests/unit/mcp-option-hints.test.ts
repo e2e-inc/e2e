@@ -1,47 +1,49 @@
 import { describe, expect, it } from 'vitest';
 import { EngineError } from '@e2e-dev/core/engine';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
-import { parseEngineOption } from '../../src/cli/session-args.ts';
 import { formatEngineOptionHints, translateEngineOptionHints } from '../../src/mcp/option-hints.ts';
 
 describe('formatEngineOptionHints', () => {
   const desktop = { package: '@e2e-dev/desktop' } as const;
 
-  it('translates boolean, numeric, and string factory option hints to valid open_session JSON', () => {
+  it('translates boolean, numeric, and string factory option hints to valid engine.options JSON patches', () => {
     const attach = formatEngineOptionHints(
       'quit the running copy first, or drive it with desktop({ attach: true }): otherwise the engine drives only a copy it launched',
       desktop,
       'desktop',
     );
     expect(attach).toBe(
-      'quit the running copy first, or drive it with {"engine": {"package": "@e2e-dev/desktop", "options": {"attach": true}}}: otherwise the engine drives only a copy it launched',
+      'quit the running copy first, or drive it with {"attach": true} in engine.options: otherwise the engine drives only a copy it launched',
     );
+    expect(attach).not.toContain('"package"');
     const json = /\{.*\}/.exec(attach)![0];
-    expect(JSON.parse(json)).toEqual({ engine: { package: '@e2e-dev/desktop', options: { attach: true } } });
+    expect(JSON.parse(json)).toEqual({ attach: true });
 
     const quoted = formatEngineOptionHints(
       "pass desktop({ snapshot: 'interactive', maxDepth: 40, settle: false })",
       desktop,
     );
     expect(quoted).toBe(
-      'pass {"engine": {"package": "@e2e-dev/desktop", "options": {"snapshot": "interactive", "maxDepth": 40, "settle": false}}}',
+      'pass {"snapshot": "interactive", "maxDepth": 40, "settle": false} in engine.options',
     );
     expect(JSON.parse(/\{.*\}/.exec(quoted)![0])).toEqual({
-      engine: { package: '@e2e-dev/desktop', options: { snapshot: 'interactive', maxDepth: 40, settle: false } },
+      snapshot: 'interactive',
+      maxDepth: 40,
+      settle: false,
     });
   });
 
-  it('translates shorthand keys and nested objects to valid JSON', () => {
+  it('translates shorthand keys and nested objects to valid JSON patches', () => {
     const maxDepth = formatEngineOptionHints(
       'it is deeper than the 25 levels a snapshot reads, which desktop({ maxDepth }) raises',
       desktop,
       'desktop',
     );
     expect(maxDepth).toBe(
-      'it is deeper than the 25 levels a snapshot reads, which {"engine": {"package": "@e2e-dev/desktop", "options": {"maxDepth": "<value>"}}} raises',
+      'it is deeper than the 25 levels a snapshot reads, which {"maxDepth": "<value>"} in engine.options raises',
     );
     expect(JSON.parse(/\{.*\}/.exec(maxDepth)![0])).toEqual({
-      engine: { package: '@e2e-dev/desktop', options: { maxDepth: '<value>' } },
+      maxDepth: '<value>',
     });
 
     const nested = formatEngineOptionHints(
@@ -50,21 +52,21 @@ describe('formatEngineOptionHints', () => {
       'web',
     );
     expect(nested).toBe(
-      '{"engine": {"package": "@e2e-dev/web", "options": {"connect": {"cdpEndpoint": "<value>"}}}} requires a resolver',
+      '{"connect": {"cdpEndpoint": "<value>"}} in engine.options requires a resolver',
     );
     expect(JSON.parse(/\{.*\}/.exec(nested)![0])).toEqual({
-      engine: { package: '@e2e-dev/web', options: { connect: { cdpEndpoint: '<value>' } } },
+      connect: { cdpEndpoint: '<value>' },
     });
   });
 
-  it('preserves explicit export names and translates multiple hints in one message', () => {
+  it('matches explicit export names and translates multiple hints in one message', () => {
     const text = formatEngineOptionHints(
       'set web({ webMcp: true }) or web({ chromiumSandbox: false })',
       { package: '@e2e-dev/testmu/web', export: 'web' },
       'web',
     );
     expect(text).toBe(
-      'set {"engine": {"package": "@e2e-dev/testmu/web", "export": "web", "options": {"webMcp": true}}} or {"engine": {"package": "@e2e-dev/testmu/web", "export": "web", "options": {"chromiumSandbox": false}}}',
+      'set {"webMcp": true} in engine.options or {"chromiumSandbox": false} in engine.options',
     );
   });
 
@@ -90,7 +92,7 @@ describe('formatEngineOptionHints', () => {
         'desktop',
       ),
     ).toBe(
-      '{"engine": {"package": "@e2e-dev/desktop", "options": {"snapshot": "<value>"}}} must be \'full\' or \'interactive\', got "desktop({ attach: true })"',
+      '{"snapshot": "<value>"} in engine.options must be \'full\' or \'interactive\', got "desktop({ attach: true })"',
     );
 
     expect(
@@ -100,7 +102,7 @@ describe('formatEngineOptionHints', () => {
         'desktop',
       ),
     ).toBe(
-      'the shortcut\'s menu item "Edit › Bold" is disabled; open with {"engine": {"package": "@e2e-dev/desktop", "options": {"physicalInput": true}}}',
+      'the shortcut\'s menu item "Edit › Bold" is disabled; open with {"physicalInput": true} in engine.options',
     );
   });
 
@@ -120,7 +122,7 @@ describe('formatEngineOptionHints', () => {
         'desktop',
       ),
     ).toBe(
-      'getByRole("button", name: /a\\/b [c/d] desktop({ attach: true })/gi) matched 0 nodes; open with {"engine": {"package": "@e2e-dev/desktop", "options": {"attach": true}}}',
+      'getByRole("button", name: /a\\/b [c/d] desktop({ attach: true })/gi) matched 0 nodes; open with {"attach": true} in engine.options',
     );
 
     expect(
@@ -130,7 +132,7 @@ describe('formatEngineOptionHints', () => {
         'desktop',
       ),
     ).toBe(
-      'cannot read /Users/me/app (a / b); open with {"engine": {"package": "@e2e-dev/desktop", "options": {"attach": true}}} or /tmp/out (c / d)',
+      'cannot read /Users/me/app (a / b); open with {"attach": true} in engine.options or /tmp/out (c / d)',
     );
   });
 
@@ -140,21 +142,23 @@ describe('formatEngineOptionHints', () => {
       { package: 'kiosk-engine' },
       'kiosk',
     );
-    expect(JSON.parse(escaped)).toEqual({
-      engine: { package: 'kiosk-engine', options: { workspace: 'D:\\Apps and Tools', waitMs: 1000 } },
+    expect(escaped).toBe('{"workspace": "D:\\\\Apps and Tools", "waitMs": 1e3} in engine.options');
+    expect(JSON.parse(/\{.*\}/.exec(escaped)![0])).toEqual({
+      workspace: 'D:\\Apps and Tools',
+      waitMs: 1000,
     });
   });
 
-  it('formats CLI gateway hints as --engine FactoryRef JSON accepted by e2e session open', () => {
+  it('formats CLI gateway hints as --engine options JSON patches without dropping existing options', () => {
     const attach = formatEngineOptionHints(
       'drive it with desktop({ attach: true })',
       desktop,
       'desktop',
       'cli',
     );
-    expect(attach).toBe(`drive it with --engine '{"package": "@e2e-dev/desktop", "options": {"attach": true}}'`);
-    const json = /--engine '(\{.*\})'/.exec(attach)![1]!;
-    expect(parseEngineOption(json)).toEqual({ package: '@e2e-dev/desktop', options: { attach: true } });
+    expect(attach).toBe('drive it with {"attach": true} in --engine options');
+    expect(attach).not.toContain("--engine '{");
+    expect(JSON.parse(/\{.*\}/.exec(attach)![0])).toEqual({ attach: true });
 
     const withExport = formatEngineOptionHints(
       'set web({ webMcp: true })',
@@ -162,12 +166,7 @@ describe('formatEngineOptionHints', () => {
       'web',
       'cli',
     );
-    expect(withExport).toBe(`set --engine '{"package": "@e2e-dev/testmu/web", "export": "web", "options": {"webMcp": true}}'`);
-    expect(parseEngineOption(/--engine '(\{.*\})'/.exec(withExport)![1]!)).toEqual({
-      package: '@e2e-dev/testmu/web',
-      export: 'web',
-      options: { webMcp: true },
-    });
+    expect(withExport).toBe('set {"webMcp": true} in --engine options');
 
     const withSingleQuote = formatEngineOptionHints(
       'desktop({ label: "it\'s ready" })',
@@ -175,7 +174,8 @@ describe('formatEngineOptionHints', () => {
       'desktop',
       'cli',
     );
-    expect(withSingleQuote).toBe(`--engine '{"package": "@e2e-dev/desktop", "options": {"label": "it'\\''s ready"}}'`);
+    expect(withSingleQuote).toBe('{"label": "it\'s ready"} in --engine options');
+    expect(JSON.parse(/\{.*\}/.exec(withSingleQuote)![0])).toEqual({ label: "it's ready" });
   });
 });
 
@@ -191,14 +191,14 @@ describe('translateEngineOptionHints', () => {
       category: 'test',
       code: 'ACTION_FAILED',
       retryable: false,
-      message: 'Select All sent to an app in the background selects nothing; use fill(), or set {"engine": {"package": "@e2e-dev/desktop", "options": {"physicalInput": true}}}',
+      message: 'Select All sent to an app in the background selects nothing; use fill(), or set {"physicalInput": true} in engine.options',
     });
 
     expect(translateEngineOptionHints(original, { package: '@e2e-dev/desktop' }, 'desktop', 'cli')).toMatchObject({
       category: 'test',
       code: 'ACTION_FAILED',
       retryable: false,
-      message: `Select All sent to an app in the background selects nothing; use fill(), or set --engine '{"package": "@e2e-dev/desktop", "options": {"physicalInput": true}}'`,
+      message: 'Select All sent to an app in the background selects nothing; use fill(), or set {"physicalInput": true} in --engine options',
     });
 
     const withDetails = new ConfigurationError('INVALID_CONFIG', 'check desktop({ attach: true })', {

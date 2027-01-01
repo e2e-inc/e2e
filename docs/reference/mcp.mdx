@@ -741,9 +741,9 @@ them, or to name an export:
   `testLines: true` to record test lines and expose `locate` and `test_lines`.
 - **JSON option hints.** When an engine error suggests a factory option such as
   `desktop({ attach: true })` or `desktop({ maxDepth })`, ad-hoc sessions
-  rewrite the hint as valid `open_session` JSON (such as
-  `{"engine": {"package": "@e2e-dev/desktop", "options": {"attach": true}}}`).
-  Config-file sessions and `e2e run` keep TypeScript config syntax.
+  rewrite the hint as a JSON patch to your existing options (such as
+  `{"attach": true} in engine.options`). Config-file sessions and `e2e run`
+  keep TypeScript config syntax.
 - **Tests.** `e2e run` and `open_session {test}` need a config. To keep
   an ad-hoc session's test lines as a test, pass `testLines: true` and write a
   config with [`e2e init`](/reference/cli#e2e-init).

@@ -44,7 +44,7 @@ export function formatEngineOptionHints(
           skipSpace(cursor);
           if (cursor.text[cursor.index] === ')') {
             cursor.index += 1;
-            out += text.slice(last, index) + renderHint(ref, optionsJson, gateway);
+            out += text.slice(last, index) + renderHint(optionsJson, gateway);
             last = cursor.index;
             index = cursor.index;
             continue;
@@ -151,17 +151,8 @@ function factoryNames(ref: Pick<FactoryRef, 'package' | 'export'>, engineName: s
   return [...names];
 }
 
-function renderHint(ref: Pick<FactoryRef, 'package' | 'export'>, optionsJson: string, gateway: SessionGateway): string {
-  const parts = [
-    `"package": ${JSON.stringify(ref.package)}`,
-    ...(ref.export === undefined ? [] : [`"export": ${JSON.stringify(ref.export)}`]),
-    `"options": ${optionsJson}`,
-  ];
-  const factory = `{${parts.join(', ')}}`;
-  if (gateway === 'cli') {
-    return `--engine '${factory.replaceAll("'", "'\\''")}'`;
-  }
-  return `{"engine": ${factory}}`;
+function renderHint(optionsJson: string, gateway: SessionGateway): string {
+  return gateway === 'cli' ? `${optionsJson} in --engine options` : `${optionsJson} in engine.options`;
 }
 
 function escapeRegExp(value: string): string {
