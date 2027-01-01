@@ -59,6 +59,7 @@ export interface FuzzFailure {
   readonly kind: keyof FuzzInvariants;
   readonly message: string;
   readonly signature: string;
+  readonly observedAfterMs?: number;
   readonly expectedUrl?: string;
   readonly timeoutMs?: number;
   readonly busyAttribute?: boolean;

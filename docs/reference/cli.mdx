@@ -1531,8 +1531,9 @@ values in `run-N.json`, and agent choices in `decisions.jsonl` under
 removing actions for up to 90 seconds and saves the shortest sequence it
 confirmed in `replay.json`. Copy `regression.e2e.ts` into your suite to run
 the confirmed case as a regular test on the original web target. Generated
-checks for console and uncaught errors listen for up to three seconds after
-the last action. If a locator is ambiguous, keep the replay. If the failure
+checks for console and uncaught errors allow at least three seconds after
+the last action, or longer if the error took longer to appear during
+replay. If a locator is ambiguous, keep the replay. If the failure
 does not repeat, the replay keeps the original actions. Neither case
 generates a test.
 

@@ -131,6 +131,7 @@ export async function play({ runtime, fixtures, options, explorer, url }: Explor
       actions.push(recordedAction(action, base?.origin));
       try {
         page = await runtime.steps.run('screen', `fuzz.${action.kind}`, candidate.label, async () => {
+          checks.beginAction();
           await dispatch(context.actions, candidate);
           return observe(action.kind === 'tap' || action.kind === 'back' || action.kind === 'navigate');
         });

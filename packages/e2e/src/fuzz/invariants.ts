@@ -32,6 +32,7 @@ export class InvariantChecks {
   private readonly watch = new AbortController();
   private readonly loadingMs: number;
   private reported: FuzzFailure | undefined;
+  private actionStartedAt = Date.now();
   needsRefresh = false;
 
   constructor(
@@ -47,11 +48,19 @@ export class InvariantChecks {
     const { signal } = this.watch;
     errors?.subscribe(({ name, message, stack }) => {
       const frame = stack.split('\n').find((line) => line.trimStart().startsWith('at '));
-      this.reported ??= this.failure('noCrash', [name, message].filter(Boolean).join(': '), frame);
+      this.report('noCrash', [name, message].filter(Boolean).join(': '), frame);
     }, { signal });
     logs?.subscribe(({ level, text, location }) => {
-      if (level === 'error') this.reported ??= this.failure('noConsoleErrors', text, JSON.stringify(location));
+      if (level === 'error') this.report('noConsoleErrors', text, JSON.stringify(location));
     }, { signal });
+  }
+
+  beginAction(): void {
+    this.actionStartedAt = Date.now();
+  }
+
+  private report(kind: 'noCrash' | 'noConsoleErrors', message: string, source?: string): void {
+    this.reported ??= { ...this.failure(kind, message, source), observedAfterMs: Date.now() - this.actionStartedAt };
   }
 
   close(): void {

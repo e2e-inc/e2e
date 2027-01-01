@@ -28,7 +28,7 @@ export async function actionLine(runtime: AgentContext, observation: SemanticAge
       '    const before = previous;',
       '    previous = await readUrl();',
       '    return previous === before;',
-      `  }, { intervals: [${SETTLE_POLL_MS}] }).toBe(true);`,
+      `  }, { intervals: [${SETTLE_POLL_MS}], timeout: ${HELD_STILL_MS} }).toBe(true);`,
       '}',
     ].join('\n  ');
   }
@@ -65,7 +65,7 @@ function check({ failure, appBase }: RegressionOptions): readonly string[] {
     case 'noCrash':
     case 'noConsoleErrors': {
       const crash = failure.kind === 'noCrash';
-      const windowMs = (SETTLE_AFTER.tap.changeWaitMs ?? 0) + HELD_STILL_MS;
+      const windowMs = Math.max(SETTLE_AFTER.tap.changeWaitMs ?? 0, failure.observedAfterMs ?? 0) + HELD_STILL_MS;
       return [
         ...(crash ? ['await screen.tree();'] : []),
         'const error = await new Promise<string | undefined>((resolve) => {',

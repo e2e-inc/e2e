@@ -181,7 +181,7 @@ export function createFuzzTest(title: string, input: FuzzOptions, command?: Comm
       if (best && generated) {
         const test = regressionTest({
           title: redact(title), seed: redact(seed), url: redact(url), target: runtime.target.name, appBase: base,
-          lines: best.lines, failure, source, setup: options.start !== undefined,
+          lines: best.lines, failure: best.failure ?? failure, source, setup: options.start !== undefined,
         });
         await writeFile(path.join(dir, 'regression.e2e.ts'), test);
         report.push(`Test: ${path.join(dir, 'regression.e2e.ts')}`);

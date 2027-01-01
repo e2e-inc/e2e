@@ -118,4 +118,22 @@ describe('fuzz invariants', () => {
       guard.close();
     }
   });
+
+  it('records how long after the action a console error arrived while waiting for loading to finish', async () => {
+    const { checks, observe, report } = await attempt({ scene: () => [{ id: 'quote', role: 'progressbar' }] });
+    const guard = checks();
+    vi.useFakeTimers();
+    try {
+      await vi.advanceTimersByTimeAsync(700);
+      guard.beginAction();
+      const pending = guard.check(await observe());
+      await vi.advanceTimersByTimeAsync(4_000);
+      report({ source: 'console', level: 'error', text: 'Missing delivery quote' });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toMatchObject({ kind: 'noConsoleErrors', observedAfterMs: 4_000 });
+    } finally {
+      vi.useRealTimers();
+      guard.close();
+    }
+  });
 });
