@@ -30,6 +30,10 @@ pub(crate) const MAX_CHILDREN: usize = MAX_NODES;
 /// guarding against cyclic or pathological accessibility hierarchies while failing closed.
 const MAX_RAW_DEPTH: usize = 128;
 
+/// Maximum serialized `RawNode` tree depth before multi-child transparent wrappers are collapsed
+/// (each `RawNode` adds 2 JSON nesting levels, so 48 levels stays safely below NAPI/serde's 128 limit).
+const MAX_PRESERVED_TREE_DEPTH: usize = 48;
+
 /// Every attribute one request reads of a node.
 const ATTRIBUTES: [&str; 19] = [
     "AXRole",
@@ -530,39 +534,66 @@ fn depth_at(parent_level: usize, raw_depth: usize, max_depth: usize, root: bool,
     (level, stop)
 }
 
-/// Collapses transparent anonymous wrapper children into their parent before NAPI serialization,
-/// matching `nodes.ts`'s wrapper-lifting rules so deeply nested anonymous containers do not exceed
-/// NAPI's JSON nesting depth limit.
-fn collapse_transparent(node: &mut RawNode) {
+fn collapsible_transparent(node: &RawNode) -> bool {
+    transparent_wrapper(node) && node.children_count.is_none() && node.elided == 0 && !(node.states.contains(&"focused") && node.states.contains(&"disabled"))
+}
+
+fn lift_transparent_child(parent: &mut RawNode, child: RawNode, kept: &mut Vec<RawNode>) {
+    if child.subtree_truncated {
+        parent.subtree_truncated = true;
+    }
+    let hidden = child.states.contains(&"hidden");
+    let offscreen = !hidden && child.states.contains(&"offscreen");
+    for mut grandchild in child.children {
+        if hidden {
+            grandchild.states.retain(|state| *state != "offscreen");
+            if !grandchild.states.contains(&"hidden") {
+                grandchild.states.push("hidden");
+            }
+        } else if offscreen && !grandchild.states.contains(&"hidden") && !grandchild.states.contains(&"offscreen") {
+            grandchild.states.push("offscreen");
+        }
+        kept.push(grandchild);
+    }
+}
+
+fn collapse_single_child_transparent(node: &mut RawNode) {
     let mut kept = Vec::with_capacity(node.children.len());
     for mut child in std::mem::take(&mut node.children) {
-        collapse_transparent(&mut child);
-        if transparent_wrapper(&child)
-            && child.children_count.is_none()
-            && child.elided == 0
-            && !(child.states.contains(&"focused") && child.states.contains(&"disabled"))
-        {
-            if child.subtree_truncated {
-                node.subtree_truncated = true;
-            }
-            let hidden = child.states.contains(&"hidden");
-            let offscreen = !hidden && child.states.contains(&"offscreen");
-            for mut grandchild in child.children {
-                if hidden {
-                    grandchild.states.retain(|state| *state != "offscreen");
-                    if !grandchild.states.contains(&"hidden") {
-                        grandchild.states.push("hidden");
-                    }
-                } else if offscreen && !grandchild.states.contains(&"hidden") && !grandchild.states.contains(&"offscreen") {
-                    grandchild.states.push("offscreen");
-                }
-                kept.push(grandchild);
-            }
+        collapse_single_child_transparent(&mut child);
+        if collapsible_transparent(&child) && child.children.len() <= 1 {
+            lift_transparent_child(node, child, &mut kept);
         } else {
             kept.push(child);
         }
     }
     node.children = kept;
+}
+
+fn collapse_deep_transparent(node: &mut RawNode, depth: usize) -> usize {
+    let mut kept = Vec::with_capacity(node.children.len());
+    let mut max_child_height = 0;
+    for mut child in std::mem::take(&mut node.children) {
+        let child_height = collapse_deep_transparent(&mut child, depth + 1);
+        if collapsible_transparent(&child) && depth + child_height > MAX_PRESERVED_TREE_DEPTH {
+            max_child_height = max_child_height.max(child_height.saturating_sub(1));
+            lift_transparent_child(node, child, &mut kept);
+        } else {
+            max_child_height = max_child_height.max(child_height);
+            kept.push(child);
+        }
+    }
+    node.children = kept;
+    1 + max_child_height
+}
+
+/// Collapses redundant empty/single-child transparent wrappers and any deep transparent wrappers
+/// that would push serialized `RawNode` depth past `MAX_PRESERVED_TREE_DEPTH`, while preserving
+/// shallow multi-child anonymous group boundaries so `nodes.ts` can scope summary ordering and
+/// header-group heuristics before lifting wrappers.
+fn collapse_transparent(node: &mut RawNode) {
+    collapse_single_child_transparent(node);
+    collapse_deep_transparent(node, 1);
 }
 
 /// Counts an element's children when traversal stops before descending (`max_depth` or `MAX_RAW_DEPTH`).
@@ -2204,6 +2235,64 @@ mod tests {
         assert!(disabled_root.children[0].states.contains(&"disabled"));
         assert_eq!(disabled_root.children[0].children.len(), 1);
         assert_eq!(disabled_root.children[0].children[0].role, "statictext");
+    }
+
+    #[test]
+    fn preserves_shallow_multi_child_anonymous_groups_while_collapsing_deep_chains() {
+        fn json_depth(value: &serde_json::Value) -> usize {
+            match value {
+                serde_json::Value::Array(items) => 1 + items.iter().map(json_depth).max().unwrap_or(0),
+                serde_json::Value::Object(map) => 1 + map.values().map(json_depth).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+
+        let text = |value: &str| RawNode { role: "statictext", value: Some(value.into()), ..RawNode::default() };
+
+        // Shallow anonymous groups holding multiple staticText siblings keep their group boundary
+        // so TypeScript summary ordering (`nodes.ts`) sees each group separately.
+        let mut summary_root = RawNode {
+            role: "window",
+            name: Some("Activity Monitor".into()),
+            children: vec![
+                RawNode { role: "group", children: vec![text("User"), text("16%")], ..RawNode::default() },
+                RawNode { role: "group", children: vec![text("Idle"), text("74%")], ..RawNode::default() },
+            ],
+            ..RawNode::default()
+        };
+        collapse_transparent(&mut summary_root);
+        assert_eq!(summary_root.children.len(), 2);
+        assert_eq!(summary_root.children[0].role, "group");
+        assert_eq!(summary_root.children[0].children.iter().map(|n| n.value.as_deref()).collect::<Vec<_>>(), vec![Some("User"), Some("16%")]);
+        assert_eq!(summary_root.children[1].role, "group");
+        assert_eq!(summary_root.children[1].children.iter().map(|n| n.value.as_deref()).collect::<Vec<_>>(), vec![Some("Idle"), Some("74%")]);
+
+        // Deep single-child wrapper chains above a summary group still collapse cleanly without
+        // flattening the inner multi-child summary group.
+        let mut wrapped = RawNode { role: "group", children: vec![text("User"), text("16%")], ..RawNode::default() };
+        for _ in 0..80 {
+            wrapped = RawNode { role: "group", children: vec![wrapped], ..RawNode::default() };
+        }
+        let mut wrapped_root = RawNode { role: "window", name: Some("App".into()), children: vec![wrapped], ..RawNode::default() };
+        collapse_transparent(&mut wrapped_root);
+        assert_eq!(wrapped_root.children.len(), 1);
+        assert_eq!(wrapped_root.children[0].role, "group");
+        assert_eq!(wrapped_root.children[0].children.iter().map(|n| n.value.as_deref()).collect::<Vec<_>>(), vec![Some("User"), Some("16%")]);
+
+        // Deeply nested multi-child anonymous groups collapse past the depth cap so JSON stays
+        // safely under NAPI/serde's 128 nesting limit while retaining every leaf node.
+        let mut deep = RawNode { role: "button", name: Some("Leaf".into()), ref_id: Some("@s:e1".into()), ..RawNode::default() };
+        for i in 0..80 {
+            deep = RawNode { role: "group", children: vec![text(&format!("item-{i}")), deep], ..RawNode::default() };
+        }
+        let mut deep_root = RawNode { role: "window", name: Some("Deep".into()), children: vec![deep], ..RawNode::default() };
+        collapse_transparent(&mut deep_root);
+        fn count_leaves(node: &RawNode) -> usize {
+            if node.children.is_empty() { 1 } else { node.children.iter().map(count_leaves).sum() }
+        }
+        assert_eq!(count_leaves(&deep_root), 81);
+        let value = serde_json::to_value(&deep_root).expect("serializes to JSON");
+        assert!(json_depth(&value) < 110, "deep multi-child tree JSON depth should stay below 110, got {}", json_depth(&value));
     }
 
     #[test]
