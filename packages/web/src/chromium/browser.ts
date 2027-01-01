@@ -107,7 +107,7 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
         const parsed = parseTrackRequestsOptions(options);
         const compiled = compileTrackPattern(pattern, baseHref);
         return surface.guard(call, 'trackRequests', async () => {
-          surface.network();
+          await surface.network().enableDurableBodies();
           return createRequestTracker(surface.requestTrackers, step, compiled, parsed);
         });
       },

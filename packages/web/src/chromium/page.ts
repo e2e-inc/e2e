@@ -14,6 +14,7 @@ import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageC
 import { clockControl } from './in-page/clock.ts';
 import { pageRead } from './in-page/page-read.ts';
 import { LOCATE_UNCHANGED, LOCATE_WATCH_KEY, locateWatch } from './locate-watch.ts';
+import { DEFAULT_NETWORK_BUFFERS } from './network.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import { connectionProblem } from './reachability.ts';
 
@@ -26,8 +27,6 @@ const READER_SCRIPTS = isolatedReaderScripts(READER_CHANNEL);
 export type WaitUntil = 'commit' | 'domcontentloaded' | 'load' | 'networkidle';
 
 const NETWORK_IDLE_MS = 500;
-
-const NETWORK_BUFFERS = { maxTotalBufferSize: 200_000_000, enableDurableMessages: true };
 
 const CONTEXT_WAIT_MS = 10_000;
 
@@ -2516,7 +2515,7 @@ export class CdpPage {
       session.send('Page.setLifecycleEventsEnabled', { enabled: true }),
       session.send('Runtime.enable'),
       session.send('Log.enable').catch(() => undefined),
-      session.send('Network.enable', NETWORK_BUFFERS),
+      session.send('Network.enable', DEFAULT_NETWORK_BUFFERS),
       ...(this.chooserWaits.length > 0 ? [session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)] : []),
       session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }),
       ...(main ? [session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)] : []),

@@ -794,7 +794,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     if (info.type === 'worker') {
       await Promise.all([
         binding.network.attachSession(session, 'worker'),
-        session.send('Network.enable'),
         session.send('Runtime.enable'),
       ]);
       return;

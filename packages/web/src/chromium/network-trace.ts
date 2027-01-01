@@ -2,7 +2,7 @@
 import type { EngineEvent } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol';
 import type { Session } from '@e2e-dev/dom/cdp';
-import { BODY_READ_TIMEOUT_MS, createNetworkTrace, raceTimeout, type BodyRead, type NetworkTrace, type RequestTiming, type ResponseFacts } from '../network-trace.ts';
+import { BODY_READ_TIMEOUT_MS, createNetworkTrace, isTracedResourceType, raceTimeout, type BodyRead, type NetworkTrace, type RequestTiming, type ResponseFacts } from '../network-trace.ts';
 import { lowercaseNames } from '../protected-app.ts';
 
 interface TracedRequest {
@@ -51,9 +51,15 @@ function startBoundedBodyRead(request: TracedRequest, maxBytes: number, declared
 export class CdpNetworkTrace {
   private readonly requests = new Map<string, TracedRequest>();
   private readonly trace: NetworkTrace<TracedRequest>;
+  private readonly traced: boolean;
 
   constructor(options: { readonly traced: boolean }) {
+    this.traced = options.traced;
     this.trace = createNetworkTrace<TracedRequest>((event, request) => request.report(event), options, timingOf);
+  }
+
+  private reportsResponse(status: number, resourceType: string): boolean {
+    return status >= 400 || (this.traced && isTracedResourceType(resourceType));
   }
 
   watch(session: Session, report: (event: EngineEvent) => void, isLeftOut: () => boolean): () => void {
@@ -69,8 +75,10 @@ export class CdpNetworkTrace {
         if (previous !== undefined) {
           if (redirectResponse === undefined) return;
           previous.lastTimestamp = timestamp;
-          trace.response(previous, this.facts(previous, redirectResponse));
-          trace.finished(previous);
+          if (this.reportsResponse(redirectResponse.status, previous.resourceType)) {
+            trace.response(previous, this.facts(previous, redirectResponse));
+            trace.finished(previous);
+          }
           requests.delete(requestId);
         }
         if (initiator.type === 'preflight' || isLeftOut()) return;
@@ -96,12 +104,13 @@ export class CdpNetworkTrace {
         }
         request.lastTimestamp = timestamp;
         request.resourceType = type.toLowerCase();
+        if (!this.reportsResponse(response.status, request.resourceType)) return;
         trace.response(request, this.facts(request, response));
       }),
-      session.on('Network.dataReceived', ({ requestId, dataLength }) => {
+      ...(this.traced ? [session.on('Network.dataReceived', ({ requestId, dataLength }) => {
         const request = requests.get(requestId);
         if (request !== undefined) request.bodyBytes += dataLength;
-      }),
+      })] : []),
       session.on('Network.loadingFinished', ({ requestId, timestamp }) => {
         const request = forget(requestId);
         if (request === undefined) return;
