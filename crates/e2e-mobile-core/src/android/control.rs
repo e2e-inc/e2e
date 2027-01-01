@@ -377,11 +377,15 @@ impl AndroidSession {
             let package = package.ok_or_else(|| DriverFailure::invalid_argument(format!("{}: name the app a reinstall removes", call.label())))?;
             removed = self.remove_app(package, call)?;
         } else if let Some(package) = &params.bundle_id {
-            if self.has_same_build(package, &file, size, &user, call).unwrap_or(false) {
-                // An install ends the app as well.
-                self.stop_app(package, call)?;
-                let answer = self.agent.request(Operation::App, &Arguments::default().text(package), call).map_err(DriverFailure::delivered)?;
-                return Ok(installed_info(Reader::new(&answer).app()?));
+            match self.has_same_build(package, &file, size, &user, call) {
+                Ok(true) => {
+                    // An install ends the app as well.
+                    self.stop_app(package, call)?;
+                    let answer = self.agent.request(Operation::App, &Arguments::default().text(package), call).map_err(DriverFailure::delivered)?;
+                    return Ok(installed_info(Reader::new(&answer).app()?));
+                }
+                Err(failure) if matches!(failure.code, DriverErrorCode::Cancelled | DriverErrorCode::Timeout) => return Err(failure),
+                Ok(false) | Err(_) => {}
             }
             file.rewind().map_err(unreadable)?;
         }
@@ -398,7 +402,7 @@ impl AndroidSession {
         if !enabled.lines().any(|line| line.trim_end().strip_prefix("package:") == Some(package)) {
             return Ok(false);
         }
-        let Ok(hash) = sha256(file) else { return Ok(false) };
+        let hash = sha256(file, call)?;
         let answer = hashing.wait_end(call)?;
         Ok(answer.code == 0 && answer.text().split_whitespace().next() == Some(hash.as_str()))
     }
@@ -1269,13 +1273,15 @@ fn has_zip_eocd(file: &mut File, size: u64) -> std::io::Result<bool> {
     Ok(false)
 }
 
-fn sha256(mut file: &File) -> std::io::Result<String> {
+fn sha256(mut file: &File, call: &Call) -> Outcome<String> {
     let mut hash = Sha256::new();
     let mut chunk = vec![0; 1 << 20];
     loop {
-        match file.read(&mut chunk)? {
-            0 => return Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()),
-            count => hash.update(&chunk[..count]),
+        call.check()?;
+        match file.read(&mut chunk) {
+            Ok(0) => return Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()),
+            Ok(count) => hash.update(&chunk[..count]),
+            Err(error) => return Err(DriverFailure::engine(format!("{}: could not hash APK: {error}", call.label()))),
         }
     }
 }
