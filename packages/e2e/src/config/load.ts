@@ -76,7 +76,7 @@ function explicitConfigNotFound(cwd: string, explicitPath: string, absolute: str
 }
 
 function explicitConfigIsDirectory(explicitPath: string, absolute: string): ConfigurationError {
-  const inside = CONFIG_NAMES.find((name) => existsSync(path.join(absolute, name)));
+  const inside = CONFIG_NAMES.find((name) => statSync(path.join(absolute, name), { throwIfNoEntry: false })?.isFile() === true);
   const remedy =
     inside === undefined
       ? `it holds no ${CONFIG_NAMES.slice(0, -1).join(', ')}, or ${CONFIG_NAMES.at(-1)}; pass the config file's path`
