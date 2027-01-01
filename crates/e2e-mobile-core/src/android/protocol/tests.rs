@@ -45,12 +45,31 @@ fn a_request_is_length_id_operation_and_arguments() {
 #[test]
 fn a_reply_is_read_once_all_of_it_arrived() {
     let whole = [&[0, 0, 0, 8, 0, 0, 0, 5, 3, 1][..], b"no", &[0, 0]].concat();
+    let mut inbox = Vec::new();
     for part in 0..12 {
-        assert_eq!(reply(&whole[..part]).unwrap(), None);
+        assert_eq!(reply(&mut inbox).unwrap(), None);
+        assert_eq!(inbox, whole[..part]);
+        inbox.push(whole[part]);
     }
+    inbox.extend_from_slice(&whole[12..]);
     let refused = Reply { id: 5, delivered: true, outcome: Err((Refusal::NoField, "no".into())) };
-    assert_eq!(reply(&whole).unwrap(), Some((refused, 12)));
-    assert!(reply(&[0xff; 4]).is_err(), "a length no reply has");
+    assert_eq!(reply(&mut inbox).unwrap(), Some(refused));
+    assert_eq!(inbox, [0, 0], "the start of the next reply");
+    assert!(reply(&mut vec![0xff; 4]).is_err(), "a length no reply has");
+}
+
+/// A screenshot is megabytes, so it is handed on in the memory it was received in.
+#[test]
+fn a_picture_is_read_without_a_copy() {
+    let png = [7; 100_000];
+    let size = Wire::default().int(1080).int(2424).0;
+    let mut inbox = [&(png.len() as u32 + 14).to_be_bytes()[..], &[0, 0, 0, 5, 0, 0], &png, &size].concat();
+    let received = inbox.as_ptr();
+    let answer = reply(&mut inbox).unwrap().unwrap().outcome.unwrap();
+    let (read, width, height) = picture(answer).unwrap();
+    assert!(read == png && inbox.is_empty());
+    assert_eq!((read.as_ptr(), width, height), (received, 1080, 2424));
+    assert!(picture(vec![0; 7]).is_err(), "an answer with no room for a size");
 }
 
 /// Two windows: one whose root has two children, the second with text the first already sent, and one that did not answer.
@@ -151,6 +170,7 @@ fn both_sides_number_the_operations_and_refusals_alike() {
         ("NO_FIELD", Refusal::NoField),
         ("TEXT_REFUSED", Refusal::TextRefused),
         ("UNSPELLABLE", Refusal::Unspellable),
+        ("LOCKED", Refusal::Locked),
     ];
     for (name, expected) in refusals {
         assert_eq!(Refusal::from_status(number(&refusal, name)), expected, "{name}");

@@ -28,7 +28,7 @@ use agent::Agent;
 pub(crate) use apksim::Apksim;
 use control::StandIn;
 use input::{Drawing, Notifications, Screen, keycode};
-use protocol::{Arguments, Hello, KeyGoal, Operation, Reader, Tree};
+use protocol::{Arguments, Hello, KeyGoal, Operation, Tree};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tree::{Gap, Geometry};
@@ -306,8 +306,8 @@ impl AndroidSession {
         let scale = self.current_geometry(call)?.scale();
         // The server can also answer with a JPEG of a quality, which a PNG has none of.
         let answer = self.agent.request(Operation::Shot, &Arguments::default().flag(true).count(100), call)?;
-        let (width, height, picture) = Reader::new(&answer).picture()?;
-        Ok(ScreenshotResult { data: picture.to_vec(), width, height, scale })
+        let (data, width, height) = protocol::picture(answer)?;
+        Ok(ScreenshotResult { data, width, height, scale })
     }
 
     /// Gives back what outlives the server on the device.

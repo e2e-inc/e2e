@@ -45,6 +45,7 @@ pub enum Refusal {
     NoField,
     TextRefused,
     Unspellable,
+    Locked,
 }
 
 impl Refusal {
@@ -54,15 +55,24 @@ impl Refusal {
             3 => Self::NoField,
             4 => Self::TextRefused,
             5 => Self::Unspellable,
+            6 => Self::Locked,
             _ => Self::Failed,
         }
     }
 
-    pub fn code(self) -> DriverErrorCode {
+    fn code(self) -> DriverErrorCode {
         match self {
             Self::NotInstalled => DriverErrorCode::AppNotInstalled,
             Self::NoField | Self::TextRefused => DriverErrorCode::ElementNotActionable,
-            Self::Failed | Self::Unspellable => DriverErrorCode::EngineFailure,
+            Self::Failed | Self::Unspellable | Self::Locked => DriverErrorCode::EngineFailure,
+        }
+    }
+
+    pub fn failure(self, message: String) -> DriverFailure {
+        let failure = DriverFailure::new(self.code(), message);
+        match self {
+            Self::Locked => failure.with_hint("unlock the device by hand, or set its screen lock to Swipe"),
+            _ => failure,
         }
     }
 }
@@ -131,18 +141,37 @@ pub struct Reply {
 /// Larger than any uncompressed screen is as a PNG.
 const MOST_REPLY: usize = 256 << 20;
 
-/// The first whole reply of `bytes`, and how many bytes it took.
-pub fn reply(bytes: &[u8]) -> Outcome<Option<(Reply, usize)>> {
-    let Some((length, rest)) = bytes.split_first_chunk::<4>() else { return Ok(None) };
+/// Length, id, status, and whether input went out.
+const HEAD: usize = 10;
+
+/// Takes the first whole reply out of `inbox`. Its answer keeps the memory it arrived in, since a screenshot is megabytes.
+pub fn reply(inbox: &mut Vec<u8>) -> Outcome<Option<Reply>> {
+    let Some(length) = inbox.first_chunk::<4>() else { return Ok(None) };
     let length = u32::from_be_bytes(*length) as usize;
-    if !(6..=MOST_REPLY).contains(&length) {
+    if !(HEAD - 4..=MOST_REPLY).contains(&length) {
         return Err(DriverFailure::engine(format!("the server on the device sent a frame of {length} bytes")));
     }
-    let Some(frame) = rest.get(..length) else { return Ok(None) };
-    let (id, body) = frame.split_first_chunk::<4>().expect("a frame has at least six bytes");
-    let (status, delivered, answer) = (body[0], body[1] != 0, &body[2..]);
-    let outcome = if status == 0 { Ok(answer.to_vec()) } else { Err((Refusal::from_status(status), String::from_utf8_lossy(answer).into_owned())) };
-    Ok(Some((Reply { id: u32::from_be_bytes(*id), delivered, outcome }, 4 + length)))
+    let whole = 4 + length;
+    if inbox.len() < whole {
+        inbox.reserve_exact(whole - inbox.len());
+        return Ok(None);
+    }
+    let rest = inbox.split_off(whole);
+    let mut answer = std::mem::replace(inbox, rest);
+    let id = u32::from_be_bytes(answer[4..8].try_into().expect("four bytes"));
+    let (status, delivered) = (answer[8], answer[9] != 0);
+    answer.drain(..HEAD);
+    let outcome = if status == 0 { Ok(answer) } else { Err((Refusal::from_status(status), String::from_utf8_lossy(&answer).into_owned())) };
+    Ok(Some(Reply { id, delivered, outcome }))
+}
+
+/// The picture of an answer, and the width and height that come after it.
+pub fn picture(mut answer: Vec<u8>) -> Outcome<(Vec<u8>, u32, u32)> {
+    let end = answer.len().saturating_sub(8);
+    let mut size = Reader::new(&answer[end..]);
+    let (width, height) = (size.int()?.unsigned_abs(), size.int()?.unsigned_abs());
+    answer.truncate(end);
+    Ok((answer, width, height))
 }
 
 /// Screen pixels.
@@ -513,11 +542,6 @@ impl<'a> Reader<'a> {
     pub fn list<T>(&mut self, mut read: impl FnMut(&mut Self) -> Outcome<T>) -> Outcome<Vec<T>> {
         let count = self.int()?;
         (0..count).map(|_| read(self)).collect()
-    }
-
-    /// The width and height that come before a picture, and the picture.
-    pub fn picture(mut self) -> Outcome<(u32, u32, &'a [u8])> {
-        Ok((self.int()?.unsigned_abs(), self.int()?.unsigned_abs(), self.bytes))
     }
 }
 

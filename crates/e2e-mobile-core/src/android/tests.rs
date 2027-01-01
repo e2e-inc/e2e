@@ -3451,6 +3451,37 @@ fn the_demo_setting_comes_back_although_the_answer_to_its_change_was_lost() {
     assert_eq!(commands(&adb).last().unwrap(), "settings delete global sysui_demo_allowed");
 }
 
+#[test]
+fn a_screenshot_is_the_picture_of_the_server_and_its_size() {
+    let serve =
+        |operation, _: &[u8]| if operation == Operation::Shot as u8 { [b"a png".to_vec(), Wire::default().int(1080).int(2424).0].concat() } else { Vec::new() };
+    let (_adb, mut session) = phone(|_, _| false, serve);
+    let shot = session.screenshot(&ScreenshotParams { normalize_status_bar: false }, &call(5000)).unwrap();
+    assert_eq!((&shot.data[..], shot.width, shot.height, shot.scale), (&b"a png"[..], 1080, 2424, 2.625));
+}
+
+/// Android says of every clipboard that it is empty while the device is locked, and a paste would put that back over what it held.
+#[test]
+fn a_clipboard_that_the_lock_hides_is_a_failure_and_not_an_empty_text() {
+    let locked = 6;
+    let unspellable = 5;
+    let (_adb, mut session) = served(
+        "R58M123",
+        |_, _| false,
+        move |operation, _| match operation {
+            operation if operation == Operation::ReadClipboard as u8 || operation == Operation::Paste as u8 => Err(locked),
+            operation if operation == Operation::Type as u8 => Err(unspellable),
+            operation if operation == Operation::Keyboard as u8 => Ok(vec![1]),
+            _ => Ok(Vec::new()),
+        },
+    );
+    let typed = TypeParams { text: "\u{1f600}".into(), sensitive: false, key_delay_ms: Some(0) };
+    for failure in [session.read_clipboard(&call(5000)).unwrap_err(), session.type_text(&typed, &call(5000)).unwrap_err()] {
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, false), "{}", failure.message);
+        assert!(failure.hint.is_some_and(|hint| hint.contains("unlock the device")));
+    }
+}
+
 /// Android stays with the app for a while after the home key, and the launcher is what is left once the app was closed.
 #[test]
 fn home_waits_for_the_launcher_which_is_in_front_only_while_an_app_is_open() {

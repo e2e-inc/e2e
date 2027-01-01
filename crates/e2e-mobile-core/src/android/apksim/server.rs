@@ -60,15 +60,14 @@ impl Server {
             if reads { failure } else { failure.delivered() }
         })?;
         Ok(reply.outcome.map_err(|(refusal, message)| {
-            let failure = DriverFailure::new(refusal.code(), format!("{}: {message}", call.label()));
+            let failure = refusal.failure(format!("{}: {message}", call.label()));
             (refusal, if reply.delivered { failure.delivered() } else { failure })
         }))
     }
 
     fn receive(&mut self, id: u32, call: &Call) -> Outcome<Reply> {
         loop {
-            while let Some((reply, length)) = protocol::reply(&self.inbox)? {
-                self.inbox.drain(..length);
+            while let Some(reply) = protocol::reply(&mut self.inbox)? {
                 if reply.id == id {
                     return Ok(reply);
                 }

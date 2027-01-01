@@ -14,7 +14,6 @@ import android.os.IBinder;
 import android.os.SystemClock;
 import android.view.Surface;
 import android.view.accessibility.AccessibilityEvent;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -262,17 +261,16 @@ final class Screen {
     return cells;
   }
 
-  /** Width, height, and the encoded picture. */
-  byte[] shot(boolean png, int quality) throws Exception {
+  /** The encoded picture, and then its width and height, so that the driver can cut them off and keep the picture in place. */
+  void shot(Writer reply, boolean png, int quality) throws Exception {
     Bitmap bitmap = capture();
     try {
-      ByteArrayOutputStream out = new ByteArrayOutputStream(1 << 18);
-      out.write(ByteBuffer.allocate(8).putInt(bitmap.getWidth()).putInt(bitmap.getHeight()).array());
-      if (!bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, out)) {
+      if (!bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, reply.out)) {
         throw new Refusal(Refusal.FAILED, "Android could not encode the screenshot");
       }
-      return out.toByteArray();
+      reply.number(bitmap.getWidth()).number(bitmap.getHeight());
     } finally {
+      // Its pixels are not on the heap, so they give the collector no reason to run.
       bitmap.recycle();
     }
   }
@@ -334,21 +332,23 @@ final class Screen {
 
     Bitmap picture() throws ReflectiveOperationException {
       Object buffer = take(1f);
-      try {
+      // The bitmap holds on to the pixels by itself.
+      try (HardwareBuffer pixels = pixels(buffer)) {
         Bitmap bitmap = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
         if (bitmap == null) throw new InvocationTargetException(null, "captureDisplay returned no picture");
         return bitmap;
-      } finally {
-        HardwareBuffer hardware = (HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer);
-        if (hardware != null) hardware.close();
       }
     }
 
     boolean hasSecureLayers() throws ReflectiveOperationException {
       Object buffer = take(1f / 16);
       // The picture is of no use here, and its memory is not the heap's to count.
-      ((HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer)).close();
+      pixels(buffer).close();
       return (Boolean) buffer.getClass().getMethod("containsSecureLayers").invoke(buffer);
+    }
+
+    private static HardwareBuffer pixels(Object buffer) throws ReflectiveOperationException {
+      return (HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer);
     }
 
     /** A `ScreenshotHardwareBuffer`. */
