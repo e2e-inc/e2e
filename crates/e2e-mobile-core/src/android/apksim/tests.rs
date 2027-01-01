@@ -606,6 +606,10 @@ fn a_turn_is_bounded_on_a_drawing_screen_and_works_without_windows() {
             rotated = true;
             ok("ok\n")
         }
+        "rotate 0" => {
+            rotated = false;
+            ok("ok\n")
+        }
         "dump-views" => {
             let mut dump: Value = serde_json::from_slice(payload(COMPOSE)).unwrap();
             let display = if rotated {
