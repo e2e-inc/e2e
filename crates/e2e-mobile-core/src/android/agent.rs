@@ -3,7 +3,7 @@
 use super::adb::{Device, Shell, Socket};
 use super::protocol::{self, Arguments, Hello, KeyGoal, Operation, Reader, Refusal, Reply, Tree};
 use super::tree::interpret;
-use super::{CLEANUP, artifacts};
+use super::{CLEANUP, RECONNECTS, artifacts};
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use std::fmt::Write as _;
@@ -161,6 +161,16 @@ impl Agent {
         }
     }
 
+    /// Starts the server again, once the device is back if the server is gone because the device dropped off ADB.
+    fn relaunch(&mut self, call: &Call) -> Outcome<()> {
+        loop {
+            let Err(Unstarted { failure, .. }) = self.launch(call) else { return Ok(()) };
+            if !self.device.is_away(call) || !self.device.wait_until_back(RECONNECTS, call)? {
+                return Err(taken(failure));
+            }
+        }
+    }
+
     /// Waits while Android says that it starts. A device that does not say is taken to run.
     fn wait_for_android(&self, limit: Duration, unlocks: Duration, call: &Call) -> Outcome<()> {
         let mut locked_since: Option<Instant> = None;
@@ -238,12 +248,12 @@ impl Agent {
     pub fn attempt(&mut self, operation: Operation, arguments: &Arguments, call: &Call) -> Outcome<Result<Vec<u8>, (Refusal, DriverFailure)>> {
         self.catch_up(call)?;
         if !self.link.as_ref().is_some_and(|link| link.socket.is_open()) {
-            self.launch(call).map_err(|unstarted| taken(unstarted.failure))?;
+            self.relaunch(call)?;
         }
         match self.send(operation, arguments, call) {
             // The end of the server shows only now. What changes nothing can be asked again.
             Err(_) if self.link.is_none() && !operation.changes() && call.check().is_ok() => {
-                self.launch(call).map_err(|unstarted| taken(unstarted.failure))?;
+                self.relaunch(call)?;
                 self.send(operation, arguments, call)
             }
             outcome => outcome,

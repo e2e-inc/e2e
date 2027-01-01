@@ -1,7 +1,7 @@
 //! Screen recordings, made by the device's own `screenrecord`.
 
-use super::CLEANUP;
 use super::adb::{Device, Shell, said};
+use super::{CLEANUP, RECONNECTS};
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome, VideoStartParams, VideoStopResult};
 use std::fs::File;
@@ -17,6 +17,8 @@ const POLL: Duration = Duration::from_millis(20);
 const FIRST_FRAME: Duration = Duration::from_secs(10);
 /// A recorder that was gone before its interrupt says so over its own stream, a moment later at most.
 const LAST_WORD: Duration = Duration::from_secs(1);
+/// How long a recorder may take to finish its file, which it does in a fraction of a second.
+const FINISHES: Duration = Duration::from_secs(5);
 /// The largest index an hour of video has, and far more than any test records.
 const MOST_INDEX: u64 = 64 << 20;
 
@@ -31,6 +33,8 @@ pub struct Recording {
     remote: String,
     path: PathBuf,
     signalled: bool,
+    /// The device dropped off ADB during the stop, and took the recorder's stream with it.
+    dropped: bool,
 }
 
 /// The setting `show_touches` as it was before a recording changed it, until it is back.
@@ -79,7 +83,8 @@ impl Recording {
         let line = recorder.line_after(PID, call)?;
         let (pid, limit) = line.split_once(':').unwrap_or((&line, ""));
         let pid: u32 = pid.parse().map_err(|_| DriverFailure::engine(format!("{}: the recorder has no process id: {line}", call.label())))?;
-        let mut recording = Self { device: device.clone(), recorder, pid, limited: limit != "0", remote: format!("{REMOTE}{pid}.mp4"), path, signalled: false };
+        let mut recording =
+            Self { device: device.clone(), recorder, pid, limited: limit != "0", remote: format!("{REMOTE}{pid}.mp4"), path, signalled: false, dropped: false };
         match recording.wait_for_frames(call) {
             Ok(()) => Ok(recording),
             Err(failure) => {
@@ -113,22 +118,39 @@ impl Recording {
     /// Lets the recorder finish its file, which it does on an interrupt alone, and brings the file here. A failure that is
     /// retryable leaves the file on the device for the next stop.
     pub fn stop(&mut self, call: &Call) -> Outcome<VideoStopResult> {
-        if !self.signalled {
-            if self.is_over() && self.limited {
-                return Err(DriverFailure::engine(format!(
-                    "{}: the recording ended before it was stopped, since screenrecord on this Android stops after 3 minutes",
-                    call.label()
-                ))
-                .with_hint("record less than 3 minutes at a time"));
+        loop {
+            let failure = match self.finish(call) {
+                Err(failure) if self.device.is_away(call) => failure,
+                finished => return finished,
+            };
+            self.dropped = true;
+            if !self.device.wait_until_back(RECONNECTS, call)? {
+                return Err(failure.retryable());
             }
-            self.interrupt(call)?;
-            self.signalled = true;
         }
-        // Its stream cannot be opened again, so once that is lost another stop would find nothing new.
-        self.recorder.wait_end(call).map_err(|failure| match failure.code {
-            DriverErrorCode::Timeout | DriverErrorCode::Cancelled => failure,
-            _ => DriverFailure { message: format!("{}, so the recording may not be whole", failure.message), retryable: false, ..failure },
-        })?;
+    }
+
+    fn finish(&mut self, call: &Call) -> Outcome<VideoStopResult> {
+        if !self.signalled && self.is_over() && self.limited {
+            return Err(DriverFailure::engine(format!(
+                "{}: the recording ended before it was stopped, since screenrecord on this Android stops after 3 minutes",
+                call.label()
+            ))
+            .with_hint("record less than 3 minutes at a time"));
+        }
+        if self.dropped {
+            self.wait_for_file(call)?;
+        } else {
+            if !self.signalled {
+                self.interrupt(call)?;
+                self.signalled = true;
+            }
+            // Its stream cannot be opened again, so once that is lost another stop would find nothing new.
+            self.recorder.wait_end(call).map_err(|failure| match failure.code {
+                DriverErrorCode::Timeout | DriverErrorCode::Cancelled => failure,
+                _ => DriverFailure { message: format!("{}, so the recording may not be whole", failure.message), retryable: false, ..failure },
+            })?;
+        }
         self.device.sync(call).and_then(|mut files| files.pull(&self.remote, &self.path, call))?;
         let duration = File::open(&self.path).and_then(|mut file| duration_ms(&mut file));
         let duration_ms = match duration {
@@ -154,6 +176,14 @@ impl Recording {
         }
         let ended = call.until(LAST_WORD, POLL, || Ok(self.recorder.has_ended().then_some(())))?;
         ended.ok_or_else(|| DriverFailure::engine(format!("{}: the recorder took no interrupt and still records", call.label())).retryable())
+    }
+
+    /// adbd hangs up on a recorder whose stream is lost, which ends it as an interrupt does. It takes only one signal: another
+    /// while it is still at its file leaves that without an index.
+    fn wait_for_file(&self, call: &Call) -> Outcome<()> {
+        let command = format!("! grep -q {} /proc/{}/cmdline 2>/dev/null", self.remote, self.pid);
+        let ended = call.until(FINISHES, POLL, || Ok((self.device.shell(&command, call)?.code == 0).then_some(())))?;
+        ended.ok_or_else(|| DriverFailure::engine(format!("{}: the recorder is still at its file", call.label())).retryable())
     }
 
     /// Ends the recording and drops what it recorded.

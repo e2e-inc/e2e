@@ -23,6 +23,9 @@ const SLICE: Duration = Duration::from_millis(20);
 /// once. Nothing was sent yet, so trying again repeats nothing.
 const CONNECT_TRIES: [Duration; 4] = [Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
 
+/// The pause before the device list is watched anew once a watch was lost.
+const WATCH_AGAIN: Duration = Duration::from_millis(100);
+
 /// The largest `DATA` chunk a sync session takes.
 const SYNC_CHUNK: usize = 64 * 1024;
 
@@ -547,6 +550,27 @@ impl Device {
 
     pub fn server(&self) -> &Server {
         &self.server
+    }
+
+    /// Whether ADB says that the device cannot be used now, as after its cable came out.
+    pub fn is_away(&self, call: &Call) -> bool {
+        self.server.devices(call).is_ok_and(|listed| !self.is_ready_in(&listed))
+    }
+
+    fn is_ready_in(&self, listed: &[Listed]) -> bool {
+        listed.iter().any(|device| device.serial == self.serial && device.is_ready())
+    }
+
+    /// Waits for a device that was there before and dropped off ADB. False when it stays away for `limit`.
+    pub fn wait_until_back(&self, limit: Duration, call: &Call) -> Outcome<bool> {
+        let limited = call.capped(limit);
+        let look = || Ok(self.server.track_devices(&limited, |listed| Ok(self.is_ready_in(listed).then_some(()))).ok());
+        // A look ends early when the ADB server itself restarts.
+        let back = call.until(limit, WATCH_AGAIN, look).map_err(|failure| match failure.code {
+            DriverErrorCode::Timeout => DriverFailure { message: format!("{} while {} was disconnected from ADB", failure.message, self.serial), ..failure },
+            _ => failure,
+        })?;
+        Ok(back.is_some())
     }
 
     /// Opens a service of the device, and answers with its stream.

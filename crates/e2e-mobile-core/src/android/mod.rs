@@ -42,6 +42,10 @@ const DESCRIBE: Duration = Duration::from_secs(5);
 /// Enough to put a device back as it was after a call that has no time left.
 const CLEANUP: Duration = Duration::from_secs(5);
 
+/// How long a phone that dropped off ADB may take to come back. A cable that slipped or a hub that reset takes one to three
+/// seconds, and one that was pulled for good should not hold its test up for long.
+const RECONNECTS: Duration = Duration::from_secs(5);
+
 /// How long a screen that changes under a read may stay incomplete, and the wait before it is read again.
 const TEARS: Duration = Duration::from_millis(500);
 const FRAME: Duration = Duration::from_millis(16);

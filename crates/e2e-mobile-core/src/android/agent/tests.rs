@@ -1,11 +1,11 @@
-use super::super::adb::tests::{FakeAdb, call, packet, read_exact};
+use super::super::adb::tests::{Cable, FakeAdb, call, packet, read_exact};
 use super::super::protocol::tests::Wire;
 use super::*;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
 
 pub fn hello() -> Vec<u8> {
     let texts = ["16", "Pixel", "emulator", "osk", "en-US", "app_process"];
@@ -307,6 +307,75 @@ fn a_read_the_server_died_on_is_asked_again_once() {
     let none = Arguments::default();
     assert_eq!(agent.request(Operation::Foreground, &none, &call(5000)).unwrap(), b"back");
     assert!(agent.request(Operation::Apps, &none, &call(5000)).unwrap_err().retryable, "one that kills it each time is given up");
+}
+
+/// A phone on a cable, which comes out as the server gets the first read, and at each Back key.
+fn on_a_cable(cable: &Arc<Cable>, seen: Sender<u8>) -> FakeAdb {
+    let (refusing, answering, reads) = (cable.clone(), cable.clone(), AtomicUsize::new(0));
+    FakeAdb::refusing(
+        move |service| refusing.refusal(service),
+        move |service, stream| match service {
+            "sync:" => take_push(stream),
+            shell if shell.starts_with("shell") => host_until_closed(stream),
+            socket if socket.starts_with("localabstract:") => {
+                while let Some((id, operation, arguments)) = request(stream) {
+                    if operation == Operation::Hello as u8 {
+                        answer(stream, id, 0, false, &hello());
+                        continue;
+                    }
+                    seen.send(operation).unwrap();
+                    let is_back = operation == Operation::Key as u8 && arguments.starts_with(&4i32.to_be_bytes());
+                    if is_back || (operation == Operation::Foreground as u8 && reads.fetch_add(1, Ordering::SeqCst) == 0) {
+                        answering.pull();
+                        return;
+                    }
+                    answer(stream, id, 0, false, b"back");
+                }
+            }
+            other => answering.answer(other, stream),
+        },
+    )
+}
+
+#[test]
+fn a_read_outlives_a_cable_that_comes_back_and_input_that_went_out_is_not_sent_again() {
+    for cable in [Cable::new("device 'emulator-5554' not found", ""), Cable::new("device offline", "emulator-5554\toffline\n")] {
+        let (seen, operations) = channel();
+        let adb = on_a_cable(&cable, seen);
+        let (mut agent, _) = Agent::start(adb.device(), &call(5000)).unwrap();
+        let none = Arguments::default();
+        cable.comes_back();
+        assert_eq!(agent.request(Operation::Foreground, &none, &call(20_000)).unwrap(), b"back");
+        let lost = agent.key(4, 0, KeyGoal::Focus, &call(20_000)).unwrap_err();
+        assert_eq!((lost.code, lost.delivered), (DriverErrorCode::EngineFailure, true));
+        // This one finds the cable out before any of it was sent.
+        agent.key(3, 0, KeyGoal::Focus, &call(20_000)).unwrap();
+        let sent = [Operation::Foreground, Operation::Foreground, Operation::Key, Operation::Key].map(|operation| operation as u8);
+        assert_eq!(operations.try_iter().collect::<Vec<_>>(), sent);
+    }
+}
+
+#[test]
+fn a_cable_that_stays_out_holds_no_read_past_its_call_or_a_cancel() {
+    for cancels in [false, true] {
+        let cable = Cable::new("device 'emulator-5554' not found", "");
+        let (seen, _operations) = channel();
+        let adb = on_a_cable(&cable, seen);
+        let (mut agent, _) = Agent::start(adb.device(), &call(5000)).unwrap();
+        let read = call(if cancels { 60_000 } else { 500 });
+        let started = Instant::now();
+        let failure = std::thread::scope(|scope| {
+            let request = scope.spawn(|| agent.request(Operation::Foreground, &Arguments::default(), &read).unwrap_err());
+            if cancels {
+                cable.wait_until_watched();
+                read.token().cancel();
+            }
+            request.join().unwrap()
+        });
+        let code = if cancels { DriverErrorCode::Cancelled } else { DriverErrorCode::Timeout };
+        assert_eq!((failure.code, failure.delivered), (code, false), "{}", failure.message);
+        assert!(started.elapsed() < RECONNECTS, "{:?}", started.elapsed());
+    }
 }
 
 #[test]

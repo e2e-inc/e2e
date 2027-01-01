@@ -89,6 +89,62 @@ impl FakeAdb {
     }
 }
 
+/// The cable of a phone, for a `FakeAdb` to ask. One that was pulled is out until ADB's device list is watched, if it comes back.
+pub struct Cable {
+    is_out: AtomicBool,
+    comes_back: AtomicBool,
+    watched: (Mutex<bool>, Condvar),
+    /// What ADB refuses a service with while the cable is out, and what it lists.
+    refusal: &'static str,
+    listed: &'static str,
+}
+
+impl Cable {
+    pub fn new(refusal: &'static str, listed: &'static str) -> Arc<Self> {
+        Arc::new(Self { is_out: false.into(), comes_back: false.into(), watched: Default::default(), refusal, listed })
+    }
+
+    pub fn pull(&self) {
+        self.is_out.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_out(&self) -> bool {
+        self.is_out.load(Ordering::SeqCst)
+    }
+
+    pub fn comes_back(&self) {
+        self.comes_back.store(true, Ordering::SeqCst);
+    }
+
+    pub fn wait_until_watched(&self) {
+        drop(self.watched.1.wait_while(self.watched.0.lock().unwrap(), |watched| !*watched).unwrap());
+    }
+
+    pub fn refusal(&self, service: &str) -> Option<&'static str> {
+        (service.starts_with("host:transport:") && self.is_out()).then_some(self.refusal)
+    }
+
+    /// Answers what asks for the device list.
+    pub fn answer(&self, service: &str, stream: &mut TcpStream) {
+        let list = |is_out: bool| if is_out { self.listed } else { "emulator-5554\tdevice\n" };
+        let mut push = |is_out| drop(write!(stream, "{:04x}{}", list(is_out).len(), list(is_out)));
+        match service {
+            "host:devices-l" => push(self.is_out()),
+            "host:track-devices" => {
+                push(self.is_out());
+                *self.watched.0.lock().unwrap() = true;
+                self.watched.1.notify_all();
+                if self.comes_back.load(Ordering::SeqCst) {
+                    self.is_out.store(false, Ordering::SeqCst);
+                    push(false);
+                }
+                let _ = std::io::copy(stream, &mut std::io::sink());
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn call(ms: u64) -> Call {
     Call::new("test", Duration::from_millis(ms), CancelToken::default())
 }
