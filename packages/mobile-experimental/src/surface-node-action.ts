@@ -225,7 +225,7 @@ export class NodeAction {
     await input.send((call) => this.driver.tap(aim, call));
     if (!this.deterministic) await host.rest.settleScreen(input, operation.signal);
     host.rest.markAction(this.before);
-    await confirmChecked(host.readScreen, found, wanted, pressed, operation, input);
+    await confirmChecked(host.readScreen, found, wanted, pressed, host.rest.pollMs, operation, input);
   }
 
   private async drag(target: NodeBinding, ref: NodeRef): Promise<unknown> {

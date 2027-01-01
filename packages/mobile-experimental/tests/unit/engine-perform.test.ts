@@ -445,6 +445,25 @@ describe('perform', () => {
     expect(h.fake.methods(before)).toEqual(['tap', 'snapshot']);
   });
 
+  it.each([
+    ['android', 50],
+    ['ios', 100],
+  ] as const)('polls %s toggles at %i ms when the first read after check() has not flipped yet', async (platform, expectedMs) => {
+    autoAdvanceTimers();
+    const h = harness({ platform, transition: 0 });
+    const airplane = toggling(SETTINGS_NODES, { 'Airplane Mode': [6] });
+    let tappedAt = 0;
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() }));
+    h.fake.respond('tap', () => {
+      tappedAt = Date.now();
+      setTimeout(() => airplane.press({ point: { x: 0, y: 0 }, target: { role: 'Switch', label: 'Airplane Mode', rect: { x: 0, y: 0, width: 0, height: 0 } } }), 10);
+    });
+    await openHandle(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    await h.handle.perform!(toggle.ref, { kind: 'check' }, { ...operation(), origin: 'test' });
+    expect(Date.now() - tappedAt).toBe(expectedMs);
+  });
+
   it('counts a check that fails as unchanged as an action, so the next control waits out the transition from its tap', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 5_000 });
