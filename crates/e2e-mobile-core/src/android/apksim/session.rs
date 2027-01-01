@@ -7,7 +7,7 @@ use super::server::Server;
 use super::socket::Control;
 use super::tree::{self, Frames, Views};
 use crate::android::input::{Drawing, STILL, Screen};
-use crate::android::protocol::{Display, Tree};
+use crate::android::protocol::{Arguments, Display, Operation, Reader, Tree};
 use crate::android::tree::{Geometry, snapshot};
 use crate::android::{CLEANUP, confirm};
 use crate::call::{Call, CancelToken};
@@ -148,6 +148,11 @@ fn update_frames(state: &Mutex<Option<(u64, Frames, Instant)>>, seq: u64, frames
     (frames, since)
 }
 
+const SHAKES: usize = 6;
+const SHAKE_FORCE: f64 = 30.0;
+const SHAKE_STEP: Duration = Duration::from_millis(50);
+const GRAVITY: &str = "0 9.81 0";
+
 pub struct ApksimSession {
     pub(super) instance: Instance,
     pub(super) control: Control,
@@ -175,6 +180,8 @@ pub struct ApksimSession {
     appearance: Option<Appearance>,
     location: Option<LocationParams>,
     orientation: Option<Orientation>,
+    pub(super) locale: Option<String>,
+    pub(super) launched_locale: Option<String>,
 }
 
 impl ApksimSession {
@@ -199,6 +206,8 @@ impl ApksimSession {
             appearance: None,
             location: None,
             orientation: None,
+            locale: None,
+            launched_locale: None,
         };
         if session.control.answers(call)? {
             session.look(call)?;
@@ -443,6 +452,64 @@ impl ApksimSession {
         let (width, height, scale) = (size(16)?, size(20)?, self.geometry.scale());
         Ok(ScreenshotResult { data, width, height, scale })
     }
+
+    fn require_server(&mut self, call: &Call) -> Outcome<&mut Server> {
+        if let Some(server) = &mut self.server {
+            return Ok(server);
+        }
+        if self.control.listens() {
+            return Err(DriverFailure::unsupported(format!("{}: clipboard requires an app opened by this session", call.label()))
+                .with_hint("relaunch the app with `app.open({ restart: true })`"));
+        }
+        Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: no app runs in the apksim instance", call.label())).with_hint("open the app first"))
+    }
+
+    fn shake_device(&mut self, call: &Call) -> Outcome<()> {
+        let rest = self
+            .control
+            .read_text("sensor get accelerometer", call)
+            .ok()
+            .and_then(|reply| {
+                let coords = reply.trim().strip_prefix("accelerometer=")?.split(',').map(str::trim).collect::<Vec<_>>();
+                (coords.len() == 3 && coords.iter().all(|part| part.parse::<f64>().is_ok_and(f64::is_finite))).then(|| coords.join(" "))
+            })
+            .unwrap_or_else(|| GRAVITY.to_owned());
+        let mut shaken = Ok(());
+        let mut sent = false;
+        for step in 0..SHAKES {
+            let force = if step.is_multiple_of(2) { SHAKE_FORCE } else { -SHAKE_FORCE };
+            match self.control.act(&format!("sensor set accelerometer {force} {force} {force}"), call) {
+                Ok(_) => {
+                    sent = true;
+                    if let Err(failure) = call.wait(SHAKE_STEP) {
+                        shaken = Err(failure.delivered());
+                        break;
+                    }
+                }
+                Err(failure) => {
+                    sent |= failure.delivered;
+                    shaken = Err(if sent { failure.delivered() } else { failure });
+                    break;
+                }
+            }
+        }
+        if !sent {
+            return shaken;
+        }
+        let restored = self.control.act(&format!("sensor set accelerometer {rest}"), &call.cleanup(CLEANUP)).map(drop);
+        shaken.and(restored).map_err(DriverFailure::delivered)
+    }
+
+    fn change_locale(&mut self, locale: Option<&str>, call: &Call) -> Outcome<LocaleChange> {
+        if let Some(tag) = locale
+            && (tag.is_empty() || !tag.split('-').all(|part| !part.is_empty() && part.chars().all(|char| char.is_ascii_alphanumeric())))
+        {
+            return Err(DriverFailure::invalid_argument(format!("{}: \"{tag}\" is no valid locale tag", call.label()))
+                .with_hint("pass a BCP 47 tag such as `fr-FR` or `zh-Hans-CN`"));
+        }
+        let previous = std::mem::replace(&mut self.locale, locale.map(str::to_owned));
+        Ok(LocaleChange { previous })
+    }
 }
 
 /// The pixels of a PNG as RGBA, and its width and height.
@@ -614,6 +681,10 @@ impl MobileSession for ApksimSession {
         self.changing(|session| session.press_hardware(button, call))
     }
 
+    fn shake(&mut self, call: &Call) -> Outcome<()> {
+        self.changing(|session| session.shake_device(call))
+    }
+
     fn alert(&mut self, action: AlertAction, call: &Call) -> Outcome<()> {
         self.changing(|session| session.answer_alert(action, call))
     }
@@ -654,6 +725,22 @@ impl MobileSession for ApksimSession {
 
     fn set_orientation(&mut self, orientation: Orientation, call: &Call) -> Outcome<()> {
         self.changing(|session| session.turn(orientation, call))
+    }
+
+    fn set_locale(&mut self, locale: Option<&str>, call: &Call) -> Outcome<LocaleChange> {
+        self.changing(|session| session.change_locale(locale, call))
+    }
+
+    fn read_clipboard(&mut self, call: &Call) -> Outcome<String> {
+        let answer = self.require_server(call)?.request(Operation::ReadClipboard, &Arguments::default(), call).map_err(|failure| self.told(failure, call))?;
+        Ok(Reader::new(&answer).text()?.unwrap_or_default())
+    }
+
+    fn write_clipboard(&mut self, text: &str, call: &Call) -> Outcome<()> {
+        self.require_server(call)?
+            .request(Operation::WriteClipboard, &Arguments::default().text(text), call)
+            .map_err(|failure| self.told(failure, call))
+            .map(drop)
     }
 }
 

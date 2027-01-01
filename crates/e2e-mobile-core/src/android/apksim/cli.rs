@@ -307,7 +307,7 @@ impl Cli {
     /// Starts an engine of its own for the app that this driver's server is an instrumentation of. The server listens at
     /// `socket`, and the app shows nothing until it is asked to. The engine writes every text that is typed to its output, so
     /// that goes nowhere.
-    pub fn start(&self, socket: &Path, instance: &Instance, call: &Call) -> Outcome<Engine> {
+    pub fn start(&self, socket: &Path, instance: &Instance, locale: Option<&str>, call: &Call) -> Outcome<Engine> {
         call.check()?;
         let mut command = apart("/bin/sh");
         command.args(["-c", WARDEN, "e2e-apksim"]).arg(&self.program).args(ARGUMENTS).stdin(Stdio::piped());
@@ -316,7 +316,7 @@ impl Cli {
         // Java keeps UTC in an engine whatever the host's zone is, and native code follows the host's. Left alone, a time that
         // the app's JavaScript made reads hours off in a dialog of Android's, so both get the one zone that Java has.
         command.env("TZ", ZONE);
-        command.args(start_words(instance)).arg(socket);
+        command.args(start_words(instance, locale)).arg(socket);
         // SAFETY: between fork and exec it only calls `setsid`, which is async-signal-safe.
         unsafe {
             command.pre_exec(|| {
@@ -329,18 +329,21 @@ impl Cli {
 }
 
 /// What `Cli::start` asks the CLI for, but for the socket at its end.
-fn start_words(instance: &Instance) -> Vec<String> {
+fn start_words(instance: &Instance, locale: Option<&str>) -> Vec<String> {
     let mut words = vec!["run".to_owned(), "--instance".to_owned(), instance.name.clone()];
     words.extend(SETTINGS.iter().flat_map(|setting| ["--set", setting]).map(str::to_owned));
+    if let Some(tag) = locale {
+        words.extend(["--set".to_owned(), format!("sysprop = ro.product.locale={tag}")]);
+    }
     words.extend(["--".to_owned(), format!("--instrument={}", artifacts::INSTRUMENTATION)]);
     words.extend(["-w", "--headless", "-e", "socket"].map(str::to_owned));
     words
 }
 
 /// The command that `Cli::start` runs, for somebody to run by hand and read what the engine says, which no session keeps.
-pub fn start_line(socket: &Path, instance: &Instance) -> String {
+pub fn start_line(socket: &Path, instance: &Instance, locale: Option<&str>) -> String {
     let quoted = |word: String| if word.contains(' ') { format!("'{word}'") } else { word };
-    let words: Vec<String> = start_words(instance).into_iter().map(quoted).collect();
+    let words: Vec<String> = start_words(instance, locale).into_iter().map(quoted).collect();
     format!("DROIDSIM_CONFIG=none {FEATURE}=1 android apksim -- {} '{}'", words.join(" "), socket.display())
 }
 
@@ -434,7 +437,7 @@ pub mod tests {
         let says = directory.join("pid");
         let script = "env > '{0}.env'\nprintf '%s\\n' \"$@\" > '{0}.args'\necho $$ > '{0}.part' && mv '{0}.part' '{0}'\nexec sleep 600";
         let cli = scripted(directory, &script.replace("{0}", &says.display().to_string()));
-        let engine = cli.start(&directory.join("e2e.sock"), &instance(directory), &call(30_000)).unwrap();
+        let engine = cli.start(&directory.join("e2e.sock"), &instance(directory), None, &call(30_000)).unwrap();
         let waiting = call(30_000);
         let pid = loop {
             if let Ok(pid) = std::fs::read_to_string(&says) {
@@ -604,7 +607,7 @@ pub mod tests {
         let socket = directory.join("e2e.sock");
         for code in [0, 1, 2, 3] {
             let cli = scripted(&directory, &format!("exit {code}"));
-            let engine = cli.start(&socket, &instance, &call(30_000)).unwrap();
+            let engine = cli.start(&socket, &instance, None, &call(30_000)).unwrap();
             let waiting = call(30_000);
             while !engine.has_ended() {
                 waiting.wait(POLL).expect("engine did not end");
@@ -612,5 +615,16 @@ pub mod tests {
             assert_eq!(engine.exit_code(), Some(Some(code)), "warden preserved exit {code}");
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn start_words_and_start_line_include_locale_when_set() {
+        let directory = scratch("locale-words");
+        let instance = instance(&directory);
+        let socket = directory.join("e2e.sock");
+        let words = start_words(&instance, Some("fr-FR"));
+        assert!(words.windows(2).any(|pair| pair == ["--set", "sysprop = ro.product.locale=fr-FR"]), "{words:?}");
+        assert!(start_line(&socket, &instance, Some("fr-FR")).contains("'sysprop = ro.product.locale=fr-FR'"));
+        assert!(!start_words(&instance, None).iter().any(|word| word.contains("ro.product.locale")));
     }
 }

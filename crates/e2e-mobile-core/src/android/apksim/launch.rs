@@ -86,7 +86,8 @@ impl ApksimSession {
             .or_else(|| front.clone().filter(|_| params.url.is_some()))
             .ok_or_else(|| DriverFailure::invalid_argument(format!("{}: no app runs in the apksim instance, so name the one to open", call.label())))?;
         let directory = self.instance.require_app(&package, call)?;
-        if !params.relaunch && front.as_ref() == Some(&package) {
+        let locale_matches = if self.engine.is_some() { self.launched_locale == self.locale } else { self.locale.is_none() };
+        if !params.relaunch && locale_matches && front.as_ref() == Some(&package) {
             match &params.url {
                 Some(url) => self.send_link(&package, url, &params.arguments, call)?,
                 None if params.arguments.is_empty() => {}
@@ -122,13 +123,15 @@ impl ApksimSession {
         let socket = self.instance.server_socket();
         // An engine that was killed leaves its socket behind, and the next one cannot listen there.
         let _ = std::fs::remove_file(&socket);
-        self.engine = Some(cli.start(&socket, &self.instance, call)?);
+        self.engine = Some(cli.start(&socket, &self.instance, self.locale.as_deref(), call)?);
+        self.launched_locale = self.locale.clone();
         self.wait_until_up(package, &first, &params.arguments, call).map_err(|failure| {
             // An app that crashes or hits an ANR on its way up is gone for the command that asked for its screen before the engine has ended.
             let failure = if failure.code == DriverErrorCode::AppNotOpen && self.wait_ended(call).is_some() { self.crashed(package, call) } else { failure };
             self.server = None;
             self.engine = None;
             self.hosted = None;
+            self.launched_locale = None;
             failure.delivered()
         })?;
         self.watcher = Some(FrameWatcher::start(self.control.clone(), self.frames.clone()));
@@ -260,7 +263,7 @@ impl ApksimSession {
                 None => format!("{}: apksim ended before {package} came up, and left no crash report", call.label()),
             };
             return DriverFailure::engine(message)
-                .with_hint(format!("see what it says with `{}`", cli::start_line(&self.instance.server_socket(), &self.instance)));
+                .with_hint(format!("see what it says with `{}`", cli::start_line(&self.instance.server_socket(), &self.instance, self.locale.as_deref())));
         }
         let reason = self.instance.crash_reason().unwrap_or_else(|| "the report gives no reason".to_owned());
         DriverFailure::engine(format!("{}: {package} crashed as it started: {reason}", call.label()))
@@ -299,6 +302,7 @@ impl ApksimSession {
         self.secrets = Secrets::default();
         self.frames = None;
         self.drawing = Drawing::default();
+        self.launched_locale = None;
         Ok(own || other)
     }
 
@@ -482,6 +486,7 @@ mod tests {
         let cli = scripted(&directory, &script.replace("{ran}", &ran.display().to_string()));
         let instance = instance::Instance { name: "demo".into(), directory: directory.clone() };
         let mut session = ApksimSession::open(instance, AndroidCoordinates::Px, &call(5000)).unwrap();
+        session.locale = Some("fr-FR".into());
         let mut started = |url: Option<&str>| {
             let url = url.map(str::to_owned);
             let params = AppOpenParams { bundle_id: Some("dev.bare".into()), url, relaunch: true, arguments: Vec::new(), environment: Default::default() };
@@ -493,6 +498,7 @@ mod tests {
         let (ended, hint) = started(Some("bare://item"));
         assert_eq!(ended, (DriverErrorCode::EngineFailure, "run".into()), "a link names its own screen");
         let (ran, hint) = (std::fs::read_to_string(&ran).unwrap(), hint.unwrap_or_default());
+        assert!(ran.lines().any(|word| word == "sysprop = ro.product.locale=fr-FR"), "locale sysprop passed to engine: {ran:?}");
         assert!(ran.lines().all(|word| hint.contains(word)), "the engine that ended was started with {ran:?}, and the hint is: {hint}");
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -573,7 +579,7 @@ mod tests {
             let cli = scripted(&directory, &format!("exit {code}"));
             let mut session =
                 ApksimSession::open(instance::Instance { name: "demo".into(), directory: directory.clone() }, AndroidCoordinates::Px, &call(5000)).unwrap();
-            let engine = cli.start(&socket, &session.instance, &call(30_000)).unwrap();
+            let engine = cli.start(&socket, &session.instance, None, &call(30_000)).unwrap();
             let waiting = call(30_000);
             while !engine.has_ended() {
                 waiting.wait(POLL).expect("engine did not end");

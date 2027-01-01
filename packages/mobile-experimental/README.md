@@ -446,14 +446,16 @@ What to expect:
   values, and for classic views no `tab` role and nothing about what is checked
   or selected, so `toBeChecked({ checked: false })` passes there even when the
   box is checked. `fill()` types its text through apksim there, and `sensitive`
-  input and password fields are refused with `UNSUPPORTED_CAPABILITY`.
-  `app.open({ restart: true })` starts it with the helper.
+  input, password fields, and clipboard calls are refused with
+  `UNSUPPORTED_CAPABILITY`. `app.open({ restart: true })` starts it with the
+  helper.
 - An instance directory that other users can write in is refused. Run
   `chmod go-w` on it.
 - The session ends the app it started when it closes.
-- There is no home screen, lock, biometrics, clipboard, Wi-Fi or airplane mode,
-  locale, or video, and no other app: a link that leaves the app opens nothing.
-  Every permission is granted, and none can be denied.
+- There is no home screen, lock, biometrics, Wi-Fi or airplane mode, or video,
+  and no other app: a link that leaves the app opens nothing. `setLocale()`
+  takes effect on the next app launch or relaunch. Every permission is granted,
+  and none can be denied.
 - Saved app state (`context.storage.get()`, `set()`, and `session:`
   persistence) works directly on the instance's app data directory and uses the
   same format as Android emulators. Device-protected storage is cleared on

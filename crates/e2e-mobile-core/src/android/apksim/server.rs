@@ -49,7 +49,7 @@ impl Server {
         self.finish_pending(call)?;
         self.requests = self.requests.wrapping_add(1);
         let id = self.requests;
-        let reads = matches!(operation, Operation::Hello | Operation::Tree | Operation::Keyboard);
+        let reads = matches!(operation, Operation::Hello | Operation::Tree | Operation::Keyboard | Operation::ReadClipboard);
         let request = protocol::request(id, operation, arguments);
         let mut unsent = request.as_slice();
         if let Err(failure) = write_all(&mut self.stream, &mut unsent, call) {

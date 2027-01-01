@@ -2027,6 +2027,86 @@ fn an_alert_is_answered_by_the_button_of_its_dialog() {
     assert_eq!(engine.changes(), ["input tap 874 1259"]);
 }
 
+#[test]
+fn clipboard_shake_and_locale_work_and_validate_inputs() {
+    let cancel_on_shake = Arc::new(Mutex::new(None::<CancelToken>));
+    let cancel_handle = cancel_on_shake.clone();
+    let fail_first_set = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_set = fail_first_set.clone();
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "sensor get accelerometer" => ok("accelerometer=1.5,9.5,0.2\n"),
+        command if command.starts_with("sensor set accelerometer 30") => {
+            if let Some(token) = cancel_handle.lock().unwrap().take() {
+                token.cancel();
+            }
+            if fail_set.swap(false, Ordering::SeqCst) { b"ERR sensor busy\n".to_vec() } else { ok("ok\n") }
+        }
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+
+    // Clipboard requires the in-app server (UnsupportedCapability on an external app; AppNotOpen when none runs).
+    assert_eq!(session.read_clipboard(&call(5000)).unwrap_err().code, DriverErrorCode::UnsupportedCapability);
+    let socket = engine.home.create("demo").server_socket();
+    let stored = Arc::new(Mutex::new(None::<String>));
+    let box_clip = stored.clone();
+    serve(&socket, move |operation, arguments| match operation {
+        op if op == Operation::WriteClipboard as u8 => {
+            *box_clip.lock().unwrap() = Some(String::from_utf8(arguments.to_vec()).unwrap());
+            Vec::new()
+        }
+        op if op == Operation::ReadClipboard as u8 => match box_clip.lock().unwrap().clone() {
+            None => 0xffff_u16.to_be_bytes().to_vec(),
+            Some(text) => {
+                let mut reply = 0xfffe_u16.to_be_bytes().to_vec();
+                reply.extend((text.len() as u32).to_be_bytes());
+                reply.extend(text.as_bytes());
+                reply
+            }
+        },
+        _ => Vec::new(),
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    assert_eq!(session.read_clipboard(&call(5000)).unwrap(), "");
+    session.write_clipboard("na\u{ef}ve \u{1f389}", &call(5000)).unwrap();
+    assert_eq!(session.read_clipboard(&call(5000)).unwrap(), "na\u{ef}ve \u{1f389}");
+
+    // Shake alternates force and restores the previously read accelerometer pose.
+    session.shake(&call(5000)).unwrap();
+    let sets: Vec<_> = engine.changes().into_iter().filter(|command| command.starts_with("sensor set ")).collect();
+    assert_eq!(sets.first().map(String::as_str), Some("sensor set accelerometer 30 30 30"));
+    assert_eq!(sets.get(1).map(String::as_str), Some("sensor set accelerometer -30 -30 -30"));
+    assert_eq!(sets.last().map(String::as_str), Some("sensor set accelerometer 1.5 9.5 0.2"));
+
+    // Cancelling mid-shake deterministically restores the prior accelerometer reading.
+    engine.asked.lock().unwrap().clear();
+    let token = CancelToken::default();
+    *cancel_on_shake.lock().unwrap() = Some(token.clone());
+    let failure = session.shake(&Call::new("test", Duration::from_secs(5), token)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Cancelled, true));
+    assert_eq!(engine.changes().last().map(String::as_str), Some("sensor set accelerometer 1.5 9.5 0.2"));
+
+    // Step 0 failing with delivered=true still restores the prior accelerometer reading.
+    engine.asked.lock().unwrap().clear();
+    fail_first_set.store(true, Ordering::SeqCst);
+    let failure = session.shake(&call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, true));
+    assert_eq!(engine.changes().last().map(String::as_str), Some("sensor set accelerometer 1.5 9.5 0.2"));
+
+    // Locale rejects malformed tags and returns previous value on change and reset without dropping app_names.
+    session.app_names.insert("dev.app".into(), Some("Demo".into()));
+    for bad in ["en US", "", "en_US", "---", "fr-"] {
+        assert_eq!(session.set_locale(Some(bad), &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument, "{bad}");
+    }
+    assert_eq!(session.set_locale(Some("fr-FR"), &call(5000)).unwrap(), LocaleChange { previous: None });
+    assert_eq!(session.set_locale(Some("ar-EG"), &call(5000)).unwrap(), LocaleChange { previous: Some("fr-FR".into()) });
+    assert_eq!(session.set_locale(None, &call(5000)).unwrap(), LocaleChange { previous: Some("ar-EG".into()) });
+    assert_eq!(session.app_names.get("dev.app").and_then(|name| name.as_deref()), Some("Demo"));
+}
+
 /// A tree says of a view whether something is over its center. One that never stops is touched ahead of that, and a button
 /// that stays just in front of it there would take the tap. So it is read again, and is a covered element when the time
 /// runs out, as on a device.
