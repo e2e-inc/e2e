@@ -820,8 +820,8 @@ impl AndroidSession {
     /// After that, a field asked for the keyboard.
     fn keyboard_comes(&mut self, call: &Call) -> Outcome<bool> {
         let was_dismissed = self.dismissed_at == Some(self.changed_at);
-        // An app may have gone on to a field by itself since then.
-        if was_dismissed && (self.changed_at.elapsed() < REACTS || in_focus(&self.read_tree(call)?).next().is_none()) {
+        // An app may have gone on to a field by itself since the last dismissal.
+        if was_dismissed && in_focus(&self.read_tree(call)?).next().is_none() {
             return Ok(false);
         }
         let acted = (!was_dismissed && self.typed_at != Some(self.changed_at)).then_some(self.changed_at);
@@ -843,12 +843,14 @@ impl AndroidSession {
         if came == Some(true) {
             return Ok(true);
         }
-        let mut asked = match asked {
-            // An older answer does not know of a screen that took its time to come in.
-            Some((at, asked)) if at.elapsed() < 2 * REACTS => asked,
-            _ => self.ask_for_request(call)?,
+        let requested = match asked {
+            Some((at, mut asked)) => {
+                let first = asked.wait_end(call)?.text().contains("mInputShown=true");
+                // A negative answer taken before a longer wait may predate a late autofocus request.
+                if first || at.elapsed() < REACTS { first } else { self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true") }
+            }
+            None => self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true"),
         };
-        let requested = asked.wait_end(call)?.text().contains("mInputShown=true");
         Ok(requested && call.until(KEYBOARD_OPENS, POLL, || Ok(self.keyboard_shown(call)?.then_some(())))?.is_some())
     }
 
