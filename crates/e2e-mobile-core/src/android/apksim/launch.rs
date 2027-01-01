@@ -148,7 +148,9 @@ impl ApksimSession {
         let entry = apps.iter().find(|app| app.info.bundle_id == package).and_then(|app| app.entry.clone());
         let server = apps.iter().find(|app| app.info.bundle_id == artifacts::PACKAGE);
         let is_current = |server: &&cli::App| server.version_code == u64::from(artifacts::version_code());
-        if !server.is_some_and(|server| is_current(&server) && server.target.as_deref() == Some(package)) {
+        let want_server_code = !self.instance.require_app(package, call).ok().is_some_and(|dir| hosting::target_has_code(&dir));
+        let server_matches_code = self.instance.require_app(artifacts::PACKAGE, call).ok().is_none_or(|dir| hosting::target_has_code(&dir) == want_server_code);
+        if !server.is_some_and(|server| is_current(&server) && server.target.as_deref() == Some(package) && server_matches_code) {
             // An install that is cut short may have gone through, and the server is then no longer for the app it was for.
             self.hosted = None;
             // Another version may be newer, which nothing replaces in place.
