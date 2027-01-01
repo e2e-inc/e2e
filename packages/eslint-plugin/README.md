@@ -63,9 +63,9 @@ Use the `e2e/` prefix when configuring individual rules.
 | `valid-fixtures` | Destructure fixtures by name and await or return `use(value)`. |
 | `expect-expect` | Assert in each runnable test, directly or through a local helper. |
 | `no-standalone-expect` | Keep assertions out of test collection. |
-| `no-conditional-expect` | Run assertions on every test path. |
+| `no-conditional-expect` | Require assertions on every branch of a conditional. |
 | `missing-await` | Await or return asynchronous e2e calls. |
-| `prefer-web-first-assertions` | Use retrying assertions for locator reads. |
+| `prefer-web-first-assertions` | Use retrying `expect(locator)` matchers instead of one-shot reads or `expect.poll` wrappers. |
 | `no-await-locator` | Remove `await` from lazy locator creation. |
 | `no-screen-pause` | Remove interactive pauses before CI. |
 | `no-test-sleep` | Wait for an observable change instead of a timer. |

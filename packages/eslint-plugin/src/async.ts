@@ -1,4 +1,4 @@
-import { ancestors, isAgent, isCallback, key, paramTypeName, rule, unwrap, type Bindings, type Call, type Node } from './ast.ts';
+import { ancestors, isAgent, isCallback, key, option, paramTypeName, rule, unwrap, type Bindings, type Call, type Node } from './ast.ts';
 import { isExpect } from './assertions.ts';
 
 const matchers = new Set([
@@ -64,7 +64,17 @@ function assertion(call: Call, bindings: Bindings) {
   if (base?.type !== 'CallExpression') return undefined;
   const name = bindings.path(base.callee);
   if (!isExpect(name)) return undefined;
-  return { async: promise || name === 'expect.poll', negated, matcher: key(callee), actual: unwrap(base.arguments[0]) };
+  const poll = name === 'expect.poll';
+  const pollOptions = poll ? bindings.staticValue(base.arguments[1]) : undefined;
+  return {
+    async: promise || poll,
+    poll,
+    pollOptions,
+    promise,
+    negated,
+    matcher: key(callee),
+    actual: unwrap(base.arguments[0]),
+  };
 }
 
 function asynchronous(call: Call, bindings: Bindings): boolean {
@@ -139,7 +149,19 @@ const values = new Map([
   ['textContent', 'toHaveText'], ['inputValue', 'toHaveValue'], ['getAttribute', 'toHaveAttribute'], ['count', 'toHaveCount'],
 ]);
 
-function retryMatcher(read: string, matcher: string, expected: Node | undefined, negated: boolean): string | undefined {
+function asymmetricMatcher(node: Node | undefined, bindings: Bindings): string | undefined {
+  if (node?.type !== 'CallExpression') return undefined;
+  const path = bindings.path(node.callee);
+  return path?.startsWith('expect.') ? path : undefined;
+}
+
+function retryMatcher(
+  read: string,
+  matcher: string,
+  expected: Node | undefined,
+  negated: boolean,
+  bindings: Bindings,
+): string | undefined {
   const state = states.get(read);
   const equality = matcher === 'toBe' || matcher === 'toEqual';
   if (state) {
@@ -150,23 +172,55 @@ function retryMatcher(read: string, matcher: string, expected: Node | undefined,
   const nullValue = matcher === 'toBeNull' || (equality && expected?.type === 'Literal' && expected.value === null);
   if (nullValue && read === 'getAttribute') return negated ? 'toHaveAttribute' : 'not.toHaveAttribute';
   if (nullValue || (equality && expected?.type === 'Identifier' && expected.name === 'undefined')) return undefined;
+  const asymmetric = asymmetricMatcher(expected, bindings);
+  if (asymmetric) {
+    if (equality && read === 'textContent' && asymmetric === 'expect.stringContaining') {
+      return negated ? 'not.toContainText' : 'toContainText';
+    }
+    return undefined;
+  }
   const valueMatcher = read === 'textContent' && matcher === 'toContain' ? 'toContainText' : undefined;
   const retry = equality ? values.get(read) : valueMatcher;
   if (retry) return negated ? 'not.' + retry : retry;
   return undefined;
 }
 
+function polledBody(fn: Node | undefined): Node | undefined {
+  if (!fn || (fn.type !== 'ArrowFunctionExpression' && fn.type !== 'FunctionExpression') || !fn.body) return undefined;
+  if (fn.body.type !== 'BlockStatement') return unwrap(fn.body);
+  if (fn.body.body.length !== 1) return undefined;
+  const only = fn.body.body[0];
+  return only?.type === 'ReturnStatement' ? unwrap(only.argument) : undefined;
+}
+
+function polledCall(fn: Node | undefined): Call | undefined {
+  const body = polledBody(fn);
+  const expr = body?.type === 'AwaitExpression' ? unwrap(body.argument) : body;
+  return expr?.type === 'CallExpression' ? expr : undefined;
+}
+
+function inspectedCall(check: NonNullable<ReturnType<typeof assertion>>): Call | undefined {
+  if (check.poll) return polledCall(check.actual);
+  if (check.actual?.type !== 'AwaitExpression') return undefined;
+  const inner = unwrap(check.actual.argument);
+  return inner?.type === 'CallExpression' ? inner : undefined;
+}
+
 export const preferWebFirstAssertions = rule('Use retrying locator assertions instead of checking a single read.', (context, bindings) => ({
   CallExpression(node) {
     const check = assertion(node, bindings);
-    if (!check?.matcher || check.async || check.actual?.type !== 'AwaitExpression') return;
-    const read = unwrap(check.actual.argument);
-    if (read?.type !== 'CallExpression') return;
+    if (!check?.matcher || check.promise) return;
+    if (check.poll && (option(check.pollOptions, 'intervals', bindings) || option(check.pollOptions, 'interval', bindings))) return;
+    const read = inspectedCall(check);
+    if (!read) return;
     const method = key(read.callee);
     if (!method) return;
-    if (method === 'count' && (read.callee.type !== 'MemberExpression' || !locator(read.callee.object, bindings))) return;
-    const matcher = retryMatcher(method, check.matcher, unwrap(node.arguments[0]), check.negated);
+    if ((check.poll || method === 'count') && (read.callee.type !== 'MemberExpression' || !locator(read.callee.object, bindings))) return;
+    const matcher = retryMatcher(method, check.matcher, unwrap(node.arguments[0]), check.negated, bindings);
     if (!matcher) return;
-    context.report({ node, message: `Use await expect(locator).${matcher}(...) so the assertion retries instead of reading ${method}() once.` });
+    const message = check.poll
+      ? `Use await expect(locator).${matcher}(...) directly instead of polling ${method}() with expect.poll.`
+      : `Use await expect(locator).${matcher}(...) so the assertion retries instead of reading ${method}() once.`;
+    context.report({ node, message });
   },
 }));
