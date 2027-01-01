@@ -102,7 +102,7 @@ final class Device {
       return done
 
     case "home":
-      XCUIDevice.shared.press(.home)
+      try press(.home)
       return done
     case "press_button":
       try pressButton(r["button"] as? String ?? "")
@@ -321,13 +321,19 @@ final class Device {
     }
   }
 
+  /// A touch returns once the app has handled it, and testmanagerd refuses a button while it still plays that touch.
+  private func press(_ button: XCUIDevice.Button) throws {
+    try E2EPrivate.finish()
+    XCUIDevice.shared.press(button)
+  }
+
   private func pressButton(_ name: String) throws {
     #if targetEnvironment(simulator)
       throw Failure("a simulator has no \(name) button that XCTest can press", code: "UNSUPPORTED_CAPABILITY")
     #else
       switch name {
-      case "volume-up": XCUIDevice.shared.press(.volumeUp)
-      case "volume-down": XCUIDevice.shared.press(.volumeDown)
+      case "volume-up": try press(.volumeUp)
+      case "volume-down": try press(.volumeDown)
       default: throw Failure("XCTest cannot press the \(name) button", code: "UNSUPPORTED_CAPABILITY")
       }
     #endif

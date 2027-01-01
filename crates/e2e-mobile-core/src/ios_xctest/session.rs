@@ -86,6 +86,8 @@ const COME_IN: SettleParams = SettleParams { quiet_ms: 200, timeout_ms: 1000 };
 const ALERT: Duration = Duration::from_secs(2);
 /// How long a small change on the screen, such as a keyboard that leaves, may take.
 const CHANGE: Duration = Duration::from_millis(1500);
+/// How long the app in front may take to face another way once the phone was turned.
+const TURNS: Duration = Duration::from_secs(1);
 /// How far a touch that is to press nothing moves: too far for a tap, and too little to scroll.
 const NUDGE: f64 = 12.0;
 /// How long the keyboard of a field that has only just got the focus may take to show its keys.
@@ -611,14 +613,25 @@ impl Session {
         let tracker_of = |viewport| coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end));
         let mut tracker = tracker_of(screen.viewport).for_touches(touches);
         loop {
+            let (viewport, mut turned) = (screen.viewport, false);
             let hold = wait_until_in_place(tracker, call, || {
                 if !std::mem::take(&mut read) {
                     screen = self.sight(system, call)?;
                 }
+                turned = screen.viewport != viewport;
+                if turned {
+                    return Err(DriverFailure::engine("the device turned"));
+                }
                 // A touch goes to the part of it that shows, which is what has to stay on it while it moves.
                 let seen = |at: usize| Seen { at: Some(tree::tap_point(&screen.nodes, at, screen.viewport)), ..Seen::of(target, &screen.nodes, at) };
                 Ok(listed(target, &screen).map(seen))
-            })?;
+            });
+            if turned {
+                // What was seen of it on the screen as it was says nothing of where it is now, so that read is the first one.
+                (read, tracker) = (true, tracker_of(screen.viewport).for_touches(touches));
+                continue;
+            }
+            let hold = hold?;
             let at = listed(target, &screen).expect("the wait ends on a read that lists the element");
             // One that is met on its way is touched ahead of where it was read, and the read tells only of the point as read
             // that nothing is over it. Where something is, it is read again.
@@ -2222,7 +2235,14 @@ impl MobileSession for Session {
             Orientation::LandscapeLeft => 3,
             Orientation::LandscapeRight => 4,
         };
-        self.act(json!({ "op": "set_orientation", "orientation": raw }), call).map(drop)
+        let turns = self.look(call)?.orientation != orientation;
+        self.act(json!({ "op": "set_orientation", "orientation": raw }), call)?;
+        if !turns {
+            return Ok(());
+        }
+        // XCTest can answer before iOS has begun to turn. An app that allows only some orientations stays as it is.
+        let turned = self.watch(TURNS, call, |screen| (screen.orientation == orientation).then_some(()));
+        if after_input(turned)?.is_some() { after_input(self.come_in(call)) } else { Ok(()) }
     }
 
     fn clear_keychain(&mut self, call: &Call) -> Outcome<()> {

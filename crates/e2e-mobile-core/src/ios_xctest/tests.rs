@@ -1274,6 +1274,66 @@ fn a_tap_at_an_element_that_is_covered_or_disabled_goes_nowhere() {
     }
 }
 
+/// A screen of an app that turns with the phone, upright or on its side, with one button on it.
+fn turning(sideways: bool, button: [u32; 4]) -> Value {
+    let ([width, height], [x, y, w, h]) = (if sideways { [800, 400] } else { [400, 800] }, button);
+    let nodes = json!([[0, 2, 0, 0, 0, width, height, "", "Shop"], [1, 4, 0, 0, 0, width, height], [2, 9, 0, x, y, w, h, "buy", "Buy"]]);
+    json!({ "app": "com.example.shop", "orientation": if sideways { 3 } else { 1 }, "scale": 3.0, "screen": [400, 800], "truncated": false, "nodes": nodes })
+}
+
+/// The phone turns after the first read of a button, which puts it right of everything that was on the upright screen.
+#[test]
+fn a_tap_reaches_a_button_that_a_turn_of_the_phone_moved_past_the_old_edge() {
+    let mut reads = 0;
+    let runner = Runner::start(move |request, _| {
+        if request["op"] != "snapshot" {
+            return Answer::Json(Value::Null);
+        }
+        reads += 1;
+        Answer::Json(if reads == 1 { turning(false, [300, 100, 80, 40]) } else { turning(true, [700, 100, 80, 40]) })
+    });
+    let buy = NodeTarget { label: Some("Buy".into()), ..target("Button", "buy", Rect { x: 300.0, y: 100.0, width: 80.0, height: 40.0 }) };
+    let outcome = runner.session().tap(&TapParams { point: Point { x: 340.0, y: 120.0 }, target: Some(buy) }, &call(3000));
+    let taps: Vec<(f64, f64)> =
+        runner.requests().iter().filter(|request| request["op"] == "tap").map(|tap| (tap["x"].as_f64().unwrap(), tap["y"].as_f64().unwrap())).collect();
+    assert_eq!((outcome.map_err(|failure| failure.message), taps), (Ok(()), vec![(740.0, 120.0)]));
+}
+
+/// The runner answers before iOS has turned the screen. An app that is on its side already has nothing to wait for, and one
+/// that only stands upright never turns, which is no failure.
+#[test]
+fn a_change_of_orientation_ends_once_the_screen_has_turned_and_holds_still() {
+    let turn = |from: bool, to: bool| {
+        let mut reads = None;
+        let runner = Runner::start(move |request, _| match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                let turned = reads.as_mut().is_some_and(|reads| {
+                    *reads += 1;
+                    *reads > 3
+                });
+                Answer::Json(turning(if turned { to } else { from }, [20, 100, 80, 40]))
+            }
+            "set_orientation" => {
+                reads = Some(0);
+                Answer::Json(Value::Null)
+            }
+            "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => Answer::Json(Value::Null),
+        });
+        let mut session = runner.session();
+        session.set_orientation(Orientation::LandscapeLeft, &call(20_000)).unwrap();
+        let ops = runner.ops();
+        let asked = ops.iter().position(|op| op == "set_orientation").unwrap();
+        ops[asked + 1..].to_vec()
+    };
+    let turned = turn(false, true);
+    assert_eq!(turned[..4], ["snapshot"; 4], "it is read until it has turned");
+    assert!(turned.len() >= 6 && turned[4..].iter().all(|op| op == "screenshot"), "then it is watched until it holds still: {turned:?}");
+    assert_eq!(turn(true, true), [""; 0], "it is on its side already");
+    let upright = turn(false, false);
+    assert!(!upright.is_empty() && upright.iter().all(|op| op == "snapshot"), "{upright:?}");
+}
+
 /// A button that never stops is touched ahead of where it was read, and a read tells of its center alone that the keyboard
 /// is not over it. Here it glides down at 100 points a second with its center a point above the keyboard at every read, so
 /// where it is heading is under the keys however long a read takes.
