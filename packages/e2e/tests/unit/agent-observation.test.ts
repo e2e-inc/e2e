@@ -332,7 +332,6 @@ describe('disambiguating attributes', () => {
     });
     const lines = prepareObservation(observation(tree), {
       redact: ledger.redact,
-      redactCut: ledger.redactCut,
       maxBytes: 4_096,
     }).text.split('\n');
 
