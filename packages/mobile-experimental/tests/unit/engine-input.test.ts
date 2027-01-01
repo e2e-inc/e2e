@@ -1054,6 +1054,64 @@ describe('deterministic actions', () => {
     }
   });
 
+  it('keeps repeat swipes going straight on when Android recycles rows inside a stationary scroller, while still waiting on taps, pagers, and moved scrollers', async () => {
+    const header: NodeFixture = { depth: 1, role: 'android.widget.TextView', label: 'Settings', viewId: 10, windowId: 'app', rect: { x: 0, y: 0, width: 390, height: 80 } };
+    const smallList: Rect = { x: 0, y: 100, width: 300, height: 300 };
+    const list = (scrollerId: number, rowStart: number, role = 'androidx.recyclerview.widget.RecyclerView', rect: Rect = smallList) => {
+      const rows: NodeFixture[] = [0, 1, 2, 3, 4].map((i) => ({
+        depth: 2,
+        role: 'android.widget.TextView',
+        label: `Row ${rowStart + i}`,
+        viewId: rowStart + i,
+        windowId: 'app',
+        rect: { x: 0, y: rect.y + i * 50, width: rect.width, height: 40 },
+      }));
+      return settingsWith(
+        header,
+        { depth: 1, role, viewId: scrollerId, windowId: 'app', scrollable: true, rect },
+        ...rows,
+      );
+    };
+    const h = harness({ platform: 'android', transition: 1_500 });
+    let page = list(20, 100);
+    h.fake.respond('snapshot', () => page);
+    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(h);
+    await sleep(1_600);
+
+    const first = await scrollers.screen(h);
+    await h.handle.perform!(first.ref, STEP, test());
+    page = list(20, 200);
+    const second = await scrollers.screen(h);
+    const beforeCont = h.fake.calls.length;
+    await h.handle.perform!(second.ref, { ...STEP, continuation: true }, test());
+    expect(h.fake.methods(beforeCont)).toEqual(['swipe']);
+
+    page = list(20, 300, 'androidx.recyclerview.widget.RecyclerView', { ...smallList, y: 140 });
+    const moved = await scrollers.screen(h);
+    const beforeMoved = h.fake.calls.length;
+    await h.handle.perform!(moved.ref, { ...STEP, continuation: true }, test());
+    expect(h.fake.methods(beforeMoved)).toEqual(['settle', 'snapshot', 'swipe']);
+
+    page = list(30, 400, 'androidx.viewpager2.widget.ViewPager2', smallList);
+    await sleep(1_600);
+    await h.handle.perform!((await scrollers.screen(h)).ref, STEP, test());
+    page = list(30, 500, 'androidx.viewpager2.widget.ViewPager2', smallList);
+    const pager = await scrollers.screen(h);
+    const beforePager = h.fake.calls.length;
+    await h.handle.perform!(pager.ref, { ...STEP, continuation: true }, test());
+    expect(h.fake.methods(beforePager)).toEqual(['settle', 'snapshot', 'swipe']);
+
+    page = list(20, 600);
+    await sleep(1_600);
+    const tapTarget = await observed(h, 'Settings');
+    await h.handle.perform!(tapTarget.ref, { kind: 'tap' }, test());
+    page = list(20, 700);
+    const tappedAt = Date.now();
+    await h.handle.perform!((await observed(h, 'Settings')).ref, { kind: 'tap' }, test());
+    expect(Date.now() - tappedAt).toBeGreaterThanOrEqual(100);
+  });
+
   it.each([
     ['', []],
     [' read while it still came in itself', ['earlier']],

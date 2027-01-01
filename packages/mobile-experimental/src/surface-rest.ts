@@ -193,7 +193,7 @@ export class ScreenRest {
 
   private noteStage({ stage, viewport }: Screen): void {
     if (this.replaced === 'unknown') return;
-    const change = stageChange(this.stageBefore, stage, viewport);
+    const change = stageChange(this.stageBefore, stage, viewport, this.continuesSwipe);
     if (change !== 'nothing') this.replaced = change;
   }
 

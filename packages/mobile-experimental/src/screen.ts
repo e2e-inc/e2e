@@ -71,6 +71,8 @@ export interface Stage {
   readonly presented: boolean;
   readonly changing: boolean;
   readonly views?: ReadonlyMap<number, Rect>;
+  readonly scrollers?: ReadonlyMap<number, Rect>;
+  readonly inScrollers?: ReadonlyMap<number, number>;
 }
 
 export type StageChange = 'nothing' | 'screen' | 'unknown';
@@ -86,33 +88,96 @@ const BOX_MIN = 12;
 const BOX_MAX = 48;
 const PLAIN_VIEW_ROLES: ReadonlySet<string | undefined> = new Set(['other', 'group']);
 
-export function stageChange(before: Stage | undefined, now: Stage | undefined, viewport: ViewportSize): StageChange {
+export function stageChange(before: Stage | undefined, now: Stage | undefined, viewport: ViewportSize, afterGesture = false): StageChange {
   if (before === undefined || now === undefined || before.windows !== now.windows) return 'unknown';
-  if (before.views !== undefined && now.views !== undefined) return keepsViews(before.views, now.views, viewport) ? 'nothing' : 'unknown';
+  if (before.views !== undefined && now.views !== undefined) return keepsViews(before, before.views, now, now.views, viewport, afterGesture) ? 'nothing' : 'unknown';
   return now.presented || now.controllers !== before.controllers ? 'screen' : 'nothing';
 }
 
-function keepsViews(before: ReadonlyMap<number, Rect>, now: ReadonlyMap<number, Rect>, { width, height }: ViewportSize): boolean {
-  let kept = 0;
-  for (const [view, rect] of now) {
-    const was = before.get(view);
-    if (was !== undefined) kept += 1;
-    const moved = was === undefined || was.x !== rect.x || was.y !== rect.y;
-    if (moved && rect.width >= width * COVERING_WIDTH && rect.height >= height * COVERING_HEIGHT) return false;
+function insideStationary(view: number, inScrollers: ReadonlyMap<number, number> | undefined, stationary: ReadonlySet<number>): boolean {
+  if (inScrollers === undefined) return false;
+  let parent = inScrollers.get(view);
+  let steps = inScrollers.size;
+  while (parent !== undefined && steps > 0) {
+    if (stationary.has(parent)) return true;
+    parent = inScrollers.get(parent);
+    steps -= 1;
   }
-  return kept >= before.size * KEPT_SHARE;
+  return false;
+}
+
+function keepsViews(
+  before: Stage,
+  beforeViews: ReadonlyMap<number, Rect>,
+  now: Stage,
+  nowViews: ReadonlyMap<number, Rect>,
+  { width, height }: ViewportSize,
+  afterGesture: boolean,
+): boolean {
+  let stationary: Set<number> | undefined;
+  if (afterGesture && before.scrollers !== undefined && now.scrollers !== undefined) {
+    for (const [view, rect] of now.scrollers) {
+      const was = before.scrollers.get(view);
+      if (was !== undefined && sameRect(was, rect)) {
+        stationary ??= new Set();
+        stationary.add(view);
+      }
+    }
+  }
+  let beforeOutside = 0;
+  if (stationary !== undefined) {
+    for (const view of beforeViews.keys()) {
+      if (!insideStationary(view, before.inScrollers, stationary)) beforeOutside += 1;
+    }
+  }
+  let allKept = 0;
+  let outsideKept = 0;
+  for (const [view, rect] of nowViews) {
+    const insideNow = stationary !== undefined && insideStationary(view, now.inScrollers, stationary);
+    const was = beforeViews.get(view);
+    if (was !== undefined) {
+      allKept += 1;
+      if (!insideNow && stationary !== undefined && !insideStationary(view, before.inScrollers, stationary)) outsideKept += 1;
+    }
+    const covers = rect.width >= width * COVERING_WIDTH && rect.height >= height * COVERING_HEIGHT;
+    const moved = was === undefined || was.x !== rect.x || was.y !== rect.y;
+    if (covers && (insideNow ? was === undefined : moved)) return false;
+  }
+  if (allKept >= beforeViews.size * KEPT_SHARE) return true;
+  return stationary !== undefined && beforeOutside > 0 && outsideKept >= beforeOutside * KEPT_SHARE;
 }
 
 function androidStage({ nodes, keyboard }: RawSnapshot): Stage | undefined {
   const views = new Map<number, Rect>();
+  const scrollers = new Map<number, Rect>();
+  const inScrollers = new Map<number, number>();
+  const openScrollers: { readonly depth: number; readonly viewId: number }[] = [];
   const windows = new Set<string>();
-  for (const { viewId, windowId, onKeyboard, invisible, bundleId, rect } of nodes) {
+  for (const { depth, role, viewId, windowId, onKeyboard, invisible, bundleId, scrollable, rect } of nodes) {
+    while ((openScrollers.at(-1)?.depth ?? -1) >= depth) openScrollers.pop();
     if (onKeyboard) continue;
     if (windowId !== undefined) windows.add(windowId);
-    if (viewId !== undefined && !invisible && bundleId !== ANDROID_SYSTEM_UI) views.set(viewId, rect);
+    if (viewId !== undefined && !invisible && bundleId !== ANDROID_SYSTEM_UI) {
+      views.set(viewId, rect);
+      const enclosing = openScrollers.at(-1);
+      if (enclosing === undefined) inScrollers.delete(viewId);
+      else if (!openScrollers.some((ancestor) => ancestor.viewId === viewId)) inScrollers.set(viewId, enclosing.viewId);
+      if (scrollable && !role.includes('ViewPager')) {
+        scrollers.set(viewId, rect);
+        openScrollers.push({ depth, viewId });
+      }
+    }
   }
   if (views.size === 0) return undefined;
-  return { controllers: '', windows: [keyboard.state, ...windows].join(' '), presented: false, changing: false, views };
+  return {
+    controllers: '',
+    windows: [keyboard.state, ...windows].join(' '),
+    presented: false,
+    changing: false,
+    views,
+    ...(scrollers.size > 0 ? { scrollers } : {}),
+    ...(inScrollers.size > 0 ? { inScrollers } : {}),
+  };
 }
 
 function stageOf(raw: RawSnapshot): Stage | undefined {
