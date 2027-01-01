@@ -1,6 +1,7 @@
 //! The server on the device: how it is started, and how it is spoken to.
 
 use super::adb::{Device, Shell, Socket};
+use super::awake::Awake;
 use super::protocol::{self, Arguments, Hello, KeyGoal, Operation, Reader, Refusal, Reply, Tree};
 use super::tree::interpret;
 use super::{CLEANUP, artifacts};
@@ -97,6 +98,8 @@ struct Link {
     socket: Socket,
     /// The command that hosts the server. It is kept open, since its output is the only place a crash shows.
     _host: Shell,
+    /// Keeps the display of a phone on, where the phone lets it. A lost connection ends it with the server.
+    awake: Option<Awake>,
     /// The part of the replies that arrived and was not used.
     inbox: Vec<u8>,
     /// The request whose call gave up on its reply. The server is at it still, and takes no other before it is done.
@@ -208,9 +211,12 @@ impl Agent {
             }
         };
         let mut host = self.device.start(&command, call)?;
+        // ADB has nothing else to do while the server starts. The settings wait until it has, since they would slow it down.
+        let awake = Awake::prepare(&self.device, call);
         host.line_after(READY, call).map_err(|failure| Unstarted { failure, refused: host.has_exited() })?;
         let socket = self.device.open(&format!("localabstract:{socket}"), call)?;
-        self.link = Some(Link { socket, _host: host, inbox: Vec::new(), unanswered: None });
+        let awake = awake.and_then(|awake| awake.hold(call));
+        self.link = Some(Link { socket, _host: host, awake, inbox: Vec::new(), unanswered: None });
         Ok(())
     }
 
@@ -306,6 +312,13 @@ impl Agent {
         match link.socket.write_all(&stop, &call.cleanup(CLEANUP)) {
             Ok(()) => link.unanswered = Some(self.requests),
             Err(_) => self.link = None,
+        }
+    }
+
+    /// Lets the display of a phone time out again.
+    pub fn let_sleep(&mut self, call: &Call) {
+        if let Some(awake) = self.link.as_mut().and_then(|link| link.awake.take()) {
+            awake.end(call);
         }
     }
 

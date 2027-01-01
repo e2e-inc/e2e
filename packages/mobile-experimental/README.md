@@ -48,6 +48,15 @@ export default {
 
 `npx e2e doctor` checks the setup before a run.
 
+### Android phones
+
+While a session is open, a plugged-in phone keeps its display on, so a slow step
+does not end at the lock screen. The engine raises Android's
+`stay_on_while_plugged_in` setting for that, and the phone puts your value back
+when the session closes, when the run is killed, or when the cable comes out. If
+the phone restarts first, the next session does. A phone that refuses the
+setting runs as before: its display times out.
+
 ### iPhones and iPads
 
 A physical iPhone or iPad runs signed code only, so the engine signs its runner

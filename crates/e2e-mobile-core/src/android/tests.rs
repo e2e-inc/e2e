@@ -1,5 +1,7 @@
 use super::adb::tests::{FakeAdb, call, packet, read_exact};
 use super::agent::tests as server;
+#[cfg(unix)]
+use super::awake::tests::Settings;
 use super::protocol::tests::Wire;
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,15 +19,22 @@ fn the_kind_of_a_device_comes_from_what_it_says_it_is() {
 }
 
 #[test]
-fn a_device_that_cannot_be_asked_keeps_the_name_adb_has() {
-    let adb = FakeAdb::new(|_, stream| {
-        let _ = stream.write_all(&[packet(1, b"=16\n=emulator\n=Pixel_9\n=1\n"), packet(3, &[0])].concat());
-    });
-    let listed = |state: &str| Listed { serial: "emulator-5554".into(), state: state.into(), model: Some("sdk gphone64".into()) };
-    let ready = describe(&adb.server, &listed("device"), &call(5000));
-    assert_eq!((ready.name.as_str(), ready.os_version.as_deref(), ready.booted), ("Pixel 9", Some("16"), true));
-    let offline = describe(&adb.server, &listed("offline"), &call(5000));
-    assert_eq!((offline.name.as_str(), offline.os_version, offline.booted), ("sdk gphone64", None, false));
+fn a_device_says_all_about_itself_in_one_answer_or_keeps_the_name_adb_has() {
+    let described = |serial: &str, state: &str, properties: &'static str| {
+        let adb = FakeAdb::new(move |_, stream| {
+            let _ = stream.write_all(&[packet(1, properties.as_bytes()), packet(3, &[0])].concat());
+        });
+        let listed = Listed { serial: serial.into(), state: state.into(), model: Some("Pixel 10a".into()) };
+        let info = describe(&adb.server, &listed, &call(5000));
+        (info.name, info.os_version, info.kind, adb.services())
+    };
+    let emulator = "[ro.boot.qemu]: [1]\n[ro.boot.qemu.avd_name]: [Pixel_9]\n[ro.build.characteristics]: [emulator]\n[ro.build.version.release]: [16]\n";
+    let asked = vec!["shell,v2,raw:getprop".to_owned()];
+    assert_eq!(described("10.0.0.2:5555", "device", emulator), ("Pixel 9".into(), Some("16".into()), DeviceKind::Emulator, asked.clone()));
+    // A Pixel keeps why it last started on several lines, and has no property of an emulator.
+    let phone = "[persist.sys.boot.reason.history]: [reboot,shell,1798584604\nreboot,shell,1798584503]\n[ro.build.characteristics]: []\n[ro.build.version.release]: [17]\n[ro.build.version.release_or_codename]: [18]\n";
+    assert_eq!(described("R58M123", "device", phone), ("Pixel 10a".into(), Some("17".into()), DeviceKind::Device, asked));
+    assert_eq!(described("R58M123", "offline", phone), ("Pixel 10a".into(), None, DeviceKind::Device, vec![]));
 }
 
 #[test]
@@ -193,6 +202,20 @@ fn window_drawn(keyboard: Option<[i32; 4]>, density: i32, elements: &[(u32, &str
         wire = ints(ints(wire.int(2).byte(2).byte(0).int(2), whole), keys).text("Keys").byte(0);
     }
     wire.0
+}
+
+/// One that turns it down is driven all the same, and an emulator is left as it is.
+#[cfg(unix)]
+#[test]
+fn a_phone_stays_awake_for_a_session_and_is_as_before_once_that_is_closed() {
+    for (serial, refuses, changes) in [("R58M123", false, "7 0"), ("R58M123", true, ""), ("emulator-5554", false, "")] {
+        let settings = Arc::new(Settings::new(Some("0"), refuses));
+        let on_phone = settings.clone();
+        let (_adb, mut session) = device(serial, move |asked, stream| on_phone.serve(asked, stream), |_, _| screen(420, &[]));
+        session.steady_tree(false, &call(5000)).unwrap();
+        session.close(&call(5000)).unwrap();
+        assert_eq!(settings.changes(), changes, "{serial}, refuses: {refuses}");
+    }
 }
 
 fn relaunch() -> AppOpenParams {

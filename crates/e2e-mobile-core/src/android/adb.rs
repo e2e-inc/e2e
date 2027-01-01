@@ -577,9 +577,14 @@ impl Device {
 
     /// Starts a shell command that runs until it is done or signalled.
     pub fn start(&self, command: &str, call: &Call) -> Outcome<Shell> {
-        let mut socket = self.open(&format!("shell,v2,raw:{command}"), call)?;
-        socket.write_all(&Shell::CLOSE_STDIN, call)?;
-        Ok(Shell::new(socket))
+        let mut shell = self.start_with_input(command, call)?;
+        shell.end_input(call)?;
+        Ok(shell)
+    }
+
+    /// The same with an input that ends at `end_input`, or with this end of the connection, however that goes.
+    pub fn start_with_input(&self, command: &str, call: &Call) -> Outcome<Shell> {
+        Ok(Shell::new(self.open(&format!("shell,v2,raw:{command}"), call)?))
     }
 
     /// Runs a system service's command that reads something, as `cmd` does, and answers with its text. The exit code is not
@@ -687,11 +692,21 @@ impl Shell {
     const STDOUT: u8 = 1;
     const STDERR: u8 = 2;
     const EXIT: u8 = 3;
+    /// A packet with an empty line for the command's input.
+    const LINE: [u8; 6] = [0, 1, 0, 0, 0, b'\n'];
     /// A packet of no bytes on the channel that ends the command's input.
     const CLOSE_STDIN: [u8; 5] = [4, 0, 0, 0, 0];
 
     fn new(socket: Socket) -> Self {
         Self { socket, output: Output::default(), pending: Vec::new(), ended: false }
+    }
+
+    pub fn send_line(&mut self, call: &Call) -> Outcome<()> {
+        self.socket.write_all(&Self::LINE, call)
+    }
+
+    pub fn end_input(&mut self, call: &Call) -> Outcome<()> {
+        self.socket.write_all(&Self::CLOSE_STDIN, call)
     }
 
     /// Takes in what arrived, waiting for something. True once the command ended.

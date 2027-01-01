@@ -9,6 +9,7 @@ mod adb;
 mod agent;
 mod apksim;
 mod artifacts;
+mod awake;
 mod console;
 mod control;
 mod doctor;
@@ -95,16 +96,20 @@ fn kind_of(serial: &str, characteristics: &str, virtual_device: bool) -> DeviceK
     }
 }
 
+/// One property in the output of `getprop`, unless it is empty. A value of several lines has lines with no name.
+fn property<'a>(properties: &'a str, name: &str) -> Option<&'a str> {
+    let value = |line: &'a str| line.strip_prefix('[')?.strip_prefix(name)?.strip_prefix("]: [")?.strip_suffix(']');
+    properties.lines().find_map(value).filter(|value| !value.is_empty())
+}
+
 /// What a connected device says about itself. One that does not answer keeps the name ADB has for it.
 fn describe(server: &Server, listed: &Listed, call: &Call) -> DeviceInfo {
-    const PROPERTIES: &str =
-        "for name in ro.build.version.release ro.build.characteristics ro.boot.qemu.avd_name ro.boot.qemu; do echo \"=$(getprop $name)\"; done";
     let limited = call.capped(DESCRIBE);
-    let read = || Some(server.device(&listed.serial, &limited).ok()?.shell(PROPERTIES, &limited).ok()?.text());
-    let answer = if listed.is_ready() { read() } else { None }.unwrap_or_default();
-    let mut values = answer.lines().map(|line| line.trim().trim_start_matches('=')).chain(std::iter::repeat(""));
-    let mut next = || values.next().filter(|value| !value.is_empty());
-    let (release, characteristics, avd, qemu) = (next(), next(), next(), next());
+    // All of them take as long as one does.
+    let read = || Some(server.device(&listed.serial, &limited).ok()?.shell("getprop", &limited).ok()?.text());
+    let properties = if listed.is_ready() { read() } else { None }.unwrap_or_default();
+    let [release, characteristics, avd, qemu] =
+        ["ro.build.version.release", "ro.build.characteristics", "ro.boot.qemu.avd_name", "ro.boot.qemu"].map(|name| property(&properties, name));
     DeviceInfo {
         id: listed.serial.clone(),
         name: avd.map(|avd| avd.replace('_', " ")).or_else(|| listed.model.clone()).unwrap_or_else(|| listed.serial.clone()),
@@ -298,6 +303,7 @@ impl AndroidSession {
 
     /// Gives back what outlives the server on the device.
     fn release(&mut self, call: &Call) {
+        self.agent.let_sleep(&call.cleanup(CLEANUP));
         if let Some(mut recording) = self.recording.take() {
             recording.discard(call);
         }
