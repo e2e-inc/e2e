@@ -431,20 +431,40 @@ describe('iOS simulator state capture and restore', () => {
 
     let started = 0;
     let finished = 0;
+    const siblingReleases: (() => void)[] = [];
     const failRunner: StateCommandRunner = {
       ...runner,
       async execWithStdin() {
         started += 1;
         const n = started;
-        await Promise.resolve();
-        await Promise.resolve();
+        if (n === 1) {
+          await Promise.resolve();
+          finished += 1;
+          return { exitCode: 1, stdout: '', stderr: '' };
+        }
+        await new Promise<void>((resolve) => {
+          siblingReleases.push(resolve);
+        });
         finished += 1;
-        return { exitCode: n === 1 ? 1 : 0, stdout: '', stderr: '' };
+        return { exitCode: 0, stdout: '', stderr: '' };
       },
     };
-    await expect(validatePlistMap(plists, 'test plist', failRunner, opts)).rejects.toThrow('is not a valid plist');
+    let rejected: unknown;
+    const failing = validatePlistMap(plists, 'test plist', failRunner, opts).catch((cause: unknown) => {
+      rejected = cause;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(started).toBe(4);
+    expect(finished).toBe(1);
+    expect(rejected).toBeUndefined();
+    for (const release of siblingReleases) release();
+    await failing;
     expect(started).toBe(4);
     expect(finished).toBe(4);
+    expect(rejected).toBeInstanceOf(Error);
+    expect((rejected as Error).message).toContain('is not a valid plist');
 
     let swapped = false;
     const swapTarget = path.join(prefsDir, 'suite-8.plist');

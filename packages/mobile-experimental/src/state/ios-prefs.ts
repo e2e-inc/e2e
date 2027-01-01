@@ -83,30 +83,37 @@ function resolveSafeIosPrefsDir(containerDir: string): SafeIosPrefsDir | undefin
   return { prefsDir: current, exists: false };
 }
 
-function isSafeIosPlistFile(plistPath: string): boolean {
+function safeIosPlistIdentity(plistPath: string): { readonly inode?: string } | undefined {
   try {
     const stat = lstatSync(plistPath);
-    return !stat.isSymbolicLink() && stat.isFile();
+    if (stat.isSymbolicLink() || !stat.isFile()) return undefined;
+    return { inode: `${stat.dev}:${stat.ino}` };
   } catch (cause) {
-    return isEnoent(cause);
+    return isEnoent(cause) ? {} : undefined;
   }
+}
+
+function isSafeIosPlistFile(plistPath: string): boolean {
+  return safeIosPlistIdentity(plistPath) !== undefined;
 }
 
 function listContainerPlists(resolved: SafeIosPrefsDir, primaryPlistName: string): Set<string> {
   const names = new Set<string>();
-  const seen = new Set<string>();
+  const seenInodes = new Set<string>();
   const add = (name: string): void => {
-    const key = process.platform === 'darwin' ? name.toLowerCase() : name;
-    if (seen.has(key)) return;
-    seen.add(key);
+    const identity = safeIosPlistIdentity(path.join(resolved.prefsDir, name));
+    if (identity === undefined) return;
+    if (identity.inode !== undefined) {
+      if (seenInodes.has(identity.inode)) return;
+      seenInodes.add(identity.inode);
+    }
     names.add(name);
   };
-  const primaryPath = path.join(resolved.prefsDir, primaryPlistName);
-  if (isSafeIosPlistFile(primaryPath)) add(primaryPlistName);
+  add(primaryPlistName);
   if (!resolved.exists) return names;
   for (const name of readdirSync(resolved.prefsDir)) {
     if (!isValidPlistName(name)) continue;
-    if (isSafeIosPlistFile(path.join(resolved.prefsDir, name))) add(name);
+    add(name);
   }
   return names;
 }
