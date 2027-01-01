@@ -151,7 +151,6 @@ fn update_frames(state: &Mutex<Option<(u64, Frames, Instant)>>, seq: u64, frames
 const SHAKES: usize = 6;
 const SHAKE_FORCE: f64 = 30.0;
 const SHAKE_STEP: Duration = Duration::from_millis(50);
-const GRAVITY: &str = "0 9.81 0";
 
 pub struct ApksimSession {
     pub(super) instance: Instance,
@@ -467,15 +466,13 @@ impl ApksimSession {
     }
 
     fn shake_device(&mut self, call: &Call) -> Outcome<()> {
-        let rest = self
-            .control
-            .read_text("sensor get accelerometer", call)
-            .ok()
-            .and_then(|reply| {
-                let coords = reply.trim().strip_prefix("accelerometer=")?.split(',').map(str::trim).collect::<Vec<_>>();
-                (coords.len() == 3 && coords.iter().all(|part| part.parse::<f64>().is_ok_and(f64::is_finite))).then(|| coords.join(" "))
-            })
-            .unwrap_or_else(|| GRAVITY.to_owned());
+        let reply = self.control.read_text("sensor get accelerometer", call)?;
+        let Some(rest) = reply.trim().strip_prefix("accelerometer=").and_then(|rest| {
+            let coords: Vec<&str> = rest.split(',').map(str::trim).collect();
+            (coords.len() == 3 && coords.iter().all(|part| part.parse::<f64>().is_ok_and(f64::is_finite))).then(|| coords.join(" "))
+        }) else {
+            return Err(DriverFailure::engine(format!("{}: the apksim engine reported no accelerometer reading", call.label())));
+        };
         let mut shaken = Ok(());
         let mut sent = false;
         for step in 0..SHAKES {

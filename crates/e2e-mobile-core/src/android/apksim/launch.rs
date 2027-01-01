@@ -103,8 +103,9 @@ impl ApksimSession {
             let broken = |error| DriverFailure::engine(format!("{}: could not unpack the native libraries of {package}: {error}", call.label()));
             error.downcast::<DriverFailure>().unwrap_or_else(broken)
         })?;
-        // A locale change forces a relaunch while callers omit declared launch arguments for a running app; carry them over.
-        let carried = if !params.relaunch && !locale_matches && params.arguments.is_empty() && front.as_ref() == Some(&package) {
+        // A locale change forces a relaunch while callers omit declared launch arguments for a running app; carry them over
+        // even if an earlier locale-triggered start timed out before bringing the app up.
+        let carried = if !params.relaunch && !locale_matches && params.arguments.is_empty() {
             self.launched_arguments.as_ref().filter(|(pkg, _)| pkg == &package).map(|(_, args)| args.clone())
         } else {
             None
@@ -141,7 +142,6 @@ impl ApksimSession {
             self.engine = None;
             self.hosted = None;
             self.launched_locale = None;
-            self.launched_arguments = None;
             failure.delivered()
         })?;
         self.watcher = Some(FrameWatcher::start(self.control.clone(), self.frames.clone()));
@@ -313,7 +313,6 @@ impl ApksimSession {
         self.frames = None;
         self.drawing = Drawing::default();
         self.launched_locale = None;
-        self.launched_arguments = None;
         Ok(own || other)
     }
 
