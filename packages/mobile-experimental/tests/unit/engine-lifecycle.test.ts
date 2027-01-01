@@ -356,7 +356,7 @@ describe('lifecycle', () => {
     const opening = launchOn(h);
     const refused = expect(opening).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'this mobile worker was disposed while a context opened on it' });
     await reached.promise;
-    await h.worker.dispose({ signal: AbortSignal.timeout(5_000), timeoutMs: 5_000 });
+    await h.worker.dispose({ signal: AbortSignal.timeout(5_000), timeoutMs: hung === 'bootDevice' ? 50 : 5_000 });
     if (answers) finish.resolve();
     await refused;
     const closed = () => h.fake.calls.filter(({ method }) => method === 'close').map(({ device }) => device);

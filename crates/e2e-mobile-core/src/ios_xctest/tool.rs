@@ -166,12 +166,23 @@ mod tests {
 
     #[test]
     fn a_tool_that_outlives_the_call_is_ended_with_its_children() {
-        let call = Call::new("openApp", Duration::from_millis(200), CancelToken::default());
         let marker = std::env::temp_dir().join(format!("e2e-tool-{}", std::process::id()));
-        let script = format!("(sleep 1; touch {}) & wait", marker.display());
-        let failure = act(Command::new("/bin/sh").args(["-c", &script]), &call).err().expect("it ran out of time");
+        let group = marker.with_extension("pid");
+        std::fs::write(&group, "").unwrap();
+        let script = r#"(kill -0 -- "-$$" && echo $$ > "$1"; sleep 30; touch "$2") & wait"#;
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script, "sh"]).arg(&group).arg(&marker);
+        let call = Call::new("openApp", Duration::from_millis(200), CancelToken::default());
+        let failure = act(&mut command, &call).err().expect("it ran out of time");
+        let leader = std::fs::read_to_string(&group).unwrap();
+        std::fs::remove_file(group).unwrap();
         assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Timeout, true));
-        std::thread::sleep(Duration::from_millis(1200));
+        let pid: libc::pid_t = leader.trim().parse().expect("the child saw the tool's process group");
+        let cleanup = call.cleanup(Duration::from_secs(2));
+        while unsafe { libc::kill(-pid, 0) } == 0 {
+            cleanup.wait(POLL).expect("the tool's process group should be gone");
+        }
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
         assert!(!marker.exists());
     }
 

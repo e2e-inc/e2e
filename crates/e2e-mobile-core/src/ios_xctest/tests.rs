@@ -3575,11 +3575,11 @@ fn a_keyboard_that_the_last_tap_or_launch_leads_to_is_waited_for_and_one_that_wa
             pushes(&mut session);
         }
         session.dismiss_keyboard(&call(5000)).unwrap();
-        let dismissed = Instant::now();
-        session.dismiss_keyboard(&call(5000)).unwrap();
-        assert!(dismissed.elapsed() < Duration::from_millis(400), "a keyboard that was put away brings no other");
         let sent: Vec<String> = runner.ops().into_iter().filter(|op| op != "snapshot" && op != "foreground_app").collect();
         assert_eq!(sent, if launch { vec!["toggle_keyboard"] } else { vec!["tap", "toggle_keyboard"] });
+
+        session.dismiss_keyboard(&call(5000)).unwrap();
+        assert_eq!(runner.ops(), ["snapshot"], "a dismissed keyboard needs no further polling");
     }
 }
 

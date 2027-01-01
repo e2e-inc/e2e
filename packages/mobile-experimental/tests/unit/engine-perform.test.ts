@@ -4,7 +4,7 @@ import type { EngineCall } from '@e2e-dev/core/engine';
 import { encodePng } from '../helpers/png.ts';
 import { SETTINGS_ID, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/screens.ts';
 import { cleanup, harness, openHandle, operation, type Harness } from '../helpers/harness.ts';
-import { autoAdvanceTimers, named, observed, sleep, toggling, walk } from '../helpers/engine.ts';
+import { autoAdvanceTimers, deferred, named, observed, sleep, toggling, walk } from '../helpers/engine.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -1071,7 +1071,8 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     await h.handle.openApp!({ restart: true }, operation());
     expect(openedAfterSettle).toBe(true);
 
-    h.fake.respond('tap', () => new Promise<void>(() => undefined));
+    const finish = deferred();
+    h.fake.respond('tap', () => finish.promise);
     const stuck = await observed(h, 'About');
     const abort = new AbortController();
     const hung = h.handle.perform!(stuck.ref, { kind: 'tap' }, operation(abort.signal));
@@ -1082,5 +1083,6 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     const launching = h.open({ signal: launch.signal });
     launch.abort();
     await expect(launching).rejects.toMatchObject({ code: 'CANCELLED' });
+    finish.resolve();
   });
 });
