@@ -44,20 +44,18 @@ export function isValidPlistName(value: string): boolean {
   return value.endsWith('.plist') && value.length > '.plist'.length && !value.includes('/') && isCleanSnapshotPath(value) && Buffer.byteLength(value) <= 255;
 }
 
-function isCleanSnapshotPath(relPath: string): boolean {
+export function isCleanSnapshotPath(relPath: string): boolean {
   if (relPath.length === 0 || relPath.includes('\0') || relPath.includes('\\') || relPath.startsWith('/')) return false;
   return !relPath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..');
 }
 
-async function readStreamBounded(stream: ReadableStream<Uint8Array>, maxBytes: number, label: string): Promise<Buffer> {
+export async function readStreamBounded(stream: ReadableStream<Uint8Array>, maxBytes: number, limitMessage: string): Promise<Buffer> {
   const chunks: Uint8Array[] = [];
   let total = 0;
   for await (const chunk of stream) {
     total += chunk.byteLength;
     if (total > maxBytes) {
-      throw new EngineError('ENGINE_FAILURE', `${label} exceeds the compressed session state limit`, {
-        retryable: false,
-      });
+      throw new EngineError('ENGINE_FAILURE', limitMessage, { retryable: false });
     }
     chunks.push(chunk);
   }
@@ -108,7 +106,7 @@ export async function packMobileStateBlob(
       },
     }))
     .pipeThrough(codecStream(createGzip(), true));
-  const gz = await readStreamBounded(stream, maxCompressed, 'mobile session state');
+  const gz = await readStreamBounded(stream, maxCompressed, 'mobile session state exceeds the compressed session state limit');
   return { data: new Blob([new Uint8Array(gz)], { type: 'application/gzip' }) };
 }
 

@@ -35,41 +35,25 @@ export function createLocalStorageBackend(options: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly runner?: StateCommandRunner | undefined;
 }): StorageBackend {
-  const context = ({ appId, onMutate }: StateBackendCall): MobileStateContext => ({
-    ...options,
-    appId,
-    ...(onMutate === undefined ? {} : { onMutate }),
-  });
-  return {
-    get: (call) => captureMobileState(context(call), call.signal),
-    set: (storage, call) => restoreMobileState(storage, context(call), call.signal),
-    clear: (call) => clearMobileState(context(call), call.signal),
+  const { runner = defaultStateCommandRunner, ...device } = options;
+  const ios = device.platform === 'ios';
+  const capture = ios ? captureIosState : captureAndroidState;
+  const clear = ios ? clearIosState : clearAndroidState;
+  const context = ({ appId, onMutate }: StateBackendCall): MobileStateContext => {
+    assertSafeAppId(appId);
+    return { ...device, appId, ...(onMutate === undefined ? {} : { onMutate }) };
   };
-}
-
-async function captureMobileState(context: MobileStateContext, signal: AbortSignal): Promise<EngineStorageData> {
-  const runner = context.runner ?? defaultStateCommandRunner;
-  assertSafeAppId(context.appId);
-  return context.platform === 'ios'
-    ? captureIosState(context, runner, signal)
-    : captureAndroidState(context, runner, signal);
-}
-
-async function restoreMobileState(storage: EngineStorageData, context: MobileStateContext, signal: AbortSignal): Promise<void> {
-  const runner = context.runner ?? defaultStateCommandRunner;
-  assertSafeAppId(context.appId);
-  const data = await parseMobileAppState(storage, context.platform, context.appId);
-  return data.platform === 'ios'
-    ? restoreIosState(data, context, runner, signal)
-    : restoreAndroidState(data, context, runner, signal);
-}
-
-async function clearMobileState(context: MobileStateContext, signal: AbortSignal): Promise<void> {
-  const runner = context.runner ?? defaultStateCommandRunner;
-  assertSafeAppId(context.appId);
-  return context.platform === 'ios'
-    ? clearIosState(context, runner, signal)
-    : clearAndroidState(context, runner, signal);
+  return {
+    get: async (call) => capture(context(call), runner, call.signal),
+    async set(storage, call) {
+      const target = context(call);
+      const data = await parseMobileAppState(storage, target.platform, target.appId);
+      return data.platform === 'ios'
+        ? restoreIosState(data, target, runner, call.signal)
+        : restoreAndroidState(data, target, runner, call.signal);
+    },
+    clear: async (call) => clear(context(call), runner, call.signal),
+  };
 }
 
 export async function parseMobileAppState(

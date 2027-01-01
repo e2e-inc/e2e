@@ -41,7 +41,6 @@ export interface MobileStateContext {
   readonly appId: string;
   readonly hasAppPath?: boolean | undefined;
   readonly env: Readonly<Record<string, string | undefined>>;
-  readonly runner?: StateCommandRunner | undefined;
   readonly onAppStopped?: (appId: string) => void;
   readonly onMutate?: () => void;
 }
@@ -137,34 +136,25 @@ function spawnCollect(
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
-    let settled = false;
+    let failure: Error | undefined;
 
-    const finish = (outcome: () => void): void => {
-      if (settled) return;
-      settled = true;
-      options.signal.removeEventListener('abort', onAbort);
-      outcome();
-    };
-
-    const onAbort = (): void => {
+    const kill = (error: Error): void => {
+      if (failure !== undefined) return;
+      failure = error;
       child.kill('SIGKILL');
-      finish(() => reject(abortReason(options.signal)));
     };
+    const onAbort = (): void => kill(abortReason(options.signal));
     options.signal.addEventListener('abort', onAbort, { once: true });
 
     child.stdout?.on('data', (chunk: Buffer) => {
+      if (failure !== undefined) return;
       stdoutBytes += chunk.length;
       if (stdoutBytes > maxBytes) {
-        child.kill('SIGKILL');
-        finish(() =>
-          reject(
-            new EngineError(
-              'ENGINE_FAILURE',
-              `command "${file}" output exceeded the ${Math.floor(maxBytes / (1024 * 1024))} MiB session state limit`,
-              { retryable: false },
-            ),
-          ),
-        );
+        kill(new EngineError(
+          'ENGINE_FAILURE',
+          `command "${file}" output exceeded the ${Math.floor(maxBytes / (1024 * 1024))} MiB session state limit`,
+          { retryable: false },
+        ));
         return;
       }
       stdoutChunks.push(chunk);
@@ -178,24 +168,23 @@ function spawnCollect(
     });
 
     child.on('error', (error) => {
-      finish(() =>
-        reject(
-          new EngineError('ENGINE_FAILURE', `failed to launch "${file}": ${error.message}`, {
-            retryable: false,
-            cause: error,
-          }),
-        ),
-      );
+      failure ??= new EngineError('ENGINE_FAILURE', `failed to launch "${file}": ${error.message}`, {
+        retryable: false,
+        cause: error,
+      });
     });
 
     child.on('close', (code) => {
-      finish(() =>
-        resolve({
-          exitCode: code ?? 1,
-          stdout: Buffer.concat(stdoutChunks),
-          stderr: Buffer.concat(stderrChunks).toString('utf8'),
-        }),
-      );
+      options.signal.removeEventListener('abort', onAbort);
+      if (failure !== undefined) {
+        reject(failure);
+        return;
+      }
+      resolve({
+        exitCode: code ?? 1,
+        stdout: Buffer.concat(stdoutChunks),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      });
     });
 
     if (stdin !== undefined && child.stdin !== null) {

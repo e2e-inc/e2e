@@ -212,6 +212,9 @@ describe('mobile session state lifecycle', () => {
     abort.abort();
     await expect(hHang.handle.storage!.get(stateCall(5_000, abort.signal))).rejects.toMatchObject({ code: 'CANCELLED' });
     await expect(hHang.handle.storage!.get(stateCall(25))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    const callerTimeout = AbortSignal.timeout(0);
+    await expect(hHang.handle.storage!.get(stateCall(5_000, callerTimeout))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    await expect(hHang.handle.storage!.set({ data: storage }, stateCall(5_000, callerTimeout))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
   });
 
   it('continues clearing remaining dirty apps in drainAndScrub when one app clear fails', async () => {
