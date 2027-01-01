@@ -1537,6 +1537,65 @@ fn a_reinstall_that_removed_the_app_and_failed_is_delivered() {
 }
 
 #[test]
+fn only_an_install_of_the_very_build_that_is_there_is_skipped() {
+    const HASH: &str = "9c86b9349e7b8c996b0670a49ccd935de4f6ac0d6639f8694b5b252d4ea19be2";
+    const OTHER: &str = "0000b9349e7b8c996b0670a49ccd935de4f6ac0d6639f8694b5b252d4ea19be2";
+    const ONE: &str = "package:/data/app/~~a==/dev.app-b==/base.apk";
+    const SPLIT: &str = "package:/data/app/~~a==/dev.app-b==/base.apk\npackage:/data/app/~~a==/dev.app-b==/split_config.en.apk";
+    const ENABLED: &str = "package:dev.app.beta\npackage:dev.app";
+    let apk = std::env::temp_dir().join(format!("e2e-same-build-{}.apk", std::process::id()));
+    let mut payload = b"PK\x03\x04PK\x05\x06".to_vec();
+    payload.extend_from_slice(&[0u8; 18]);
+    std::fs::write(&apk, &payload).unwrap();
+    let cases = [
+        ("the same build", Some("dev.app"), false, ONE, ENABLED, (HASH, 0), false),
+        ("a reinstall", Some("dev.app"), true, ONE, ENABLED, (HASH, 0), true),
+        ("no known package", None, false, ONE, ENABLED, (HASH, 0), true),
+        ("another build", Some("dev.app"), false, ONE, ENABLED, (OTHER, 0), true),
+        ("a build of another size", Some("dev.app"), false, ONE, ENABLED, ("", 1), true),
+        ("no sha256sum", Some("dev.app"), false, ONE, ENABLED, ("", 127), true),
+        ("not there for the user", Some("dev.app"), false, "", "", (HASH, 0), true),
+        ("splits", Some("dev.app"), false, SPLIT, ENABLED, (HASH, 0), true),
+        ("disabled", Some("dev.app"), false, ONE, "package:dev.app.beta", (HASH, 0), true),
+    ];
+    for (case, bundle_id, reinstall, path, enabled, (hash, code), installs) in cases {
+        let expected = payload.clone();
+        let service = move |asked: &str, stream: &mut TcpStream| {
+            if asked.contains("sha256sum") {
+                assert!(asked.contains("= 26 ]") && asked.contains("/data/app/~~a==/dev.app-b==/base.apk"), "{asked}");
+                let line = if hash.is_empty() { String::new() } else { format!("{hash}  /data/app/~~a==/dev.app-b==/base.apk\n") };
+                return stream.write_all(&[packet(1, line.as_bytes()), packet(3, &[code])].concat()).is_ok();
+            }
+            let Some(command) = words(asked) else { return false };
+            let answer = match command.as_str() {
+                "activity get-current-user" => "10",
+                "package path --user 10 dev.app" => path,
+                "package list packages -e --user 10 dev.app" => enabled,
+                "package uninstall --user 10 dev.app" => "Success",
+                "package install -r -t --user 10 -S 26" => {
+                    assert_eq!(read_exact(stream, expected.len()), expected);
+                    "Success"
+                }
+                _ => return false,
+            };
+            stream.write_all(answer.as_bytes()).is_ok()
+        };
+        let (adb, mut session) = phone(service, |operation, _| match operation {
+            _ if operation == Operation::NewestApp as u8 => Wire::default().text("dev.app").0,
+            _ if operation == Operation::App as u8 => Wire::default().text("dev.app").text("App").text("1.2").byte(0).0,
+            _ => Vec::new(),
+        });
+        let install = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: bundle_id.map(Into::into), reinstall };
+        let app = session.install_app(&install, &call(5000)).unwrap();
+        assert_eq!((app.bundle_id.as_str(), app.name.as_deref(), app.version.as_deref(), app.system), ("dev.app", Some("App"), Some("1.2"), false), "{case}");
+        let ran = commands(&adb);
+        assert_eq!(ran.iter().any(|command| command.starts_with("package install")), installs, "{case}: {ran:?}");
+        assert_eq!(ran.iter().any(|command| command == "activity force-stop --user 10 dev.app"), !installs, "{case}: {ran:?}");
+    }
+    std::fs::remove_file(&apk).unwrap();
+}
+
+#[test]
 fn a_tap_at_a_covered_element_waits_until_it_is_uncovered() {
     let covered = Arc::new(AtomicBool::new(true));
     let (touches, over) = (Arc::new(AtomicUsize::new(0)), covered.clone());

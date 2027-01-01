@@ -9,6 +9,7 @@ use super::tree::PROMPTS;
 use super::{AndroidSession, CLEANUP, confirm};
 use crate::call::Call;
 use crate::types::*;
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -375,8 +376,31 @@ impl AndroidSession {
             let package = params.bundle_id.as_deref();
             let package = package.ok_or_else(|| DriverFailure::invalid_argument(format!("{}: name the app a reinstall removes", call.label())))?;
             removed = self.remove_app(package, call)?;
+        } else if let Some(package) = &params.bundle_id {
+            if self.has_same_build(package, &file, size, &user, call).unwrap_or(false) {
+                // An install ends the app as well.
+                self.stop_app(package, call)?;
+                let answer = self.agent.request(Operation::App, &Arguments::default().text(package), call).map_err(DriverFailure::delivered)?;
+                return Ok(installed_info(Reader::new(&answer).app()?));
+            }
+            file.rewind().map_err(unreadable)?;
         }
         self.install_file(params, file, size, &user, call).map_err(|failure| if removed { failure.delivered() } else { failure })
+    }
+
+    /// Whether the user has exactly this APK, so that installing it changes nothing. An install also enables an app that was
+    /// disabled, and takes the splits from one that has them.
+    fn has_same_build(&self, package: &str, file: &File, size: u64, user: &str, call: &Call) -> Outcome<bool> {
+        let installed = self.device.ask(&["package", "path", "--user", user, package], call)?;
+        let Some(path) = installed.strip_prefix("package:").filter(|path| !path.contains('\n')).map(quote) else { return Ok(false) };
+        let mut hashing = self.device.start(&format!("[ \"$(stat -c %s {path})\" = {size} ] && sha256sum {path}"), call)?;
+        let enabled = self.device.ask(&["package", "list", "packages", "-e", "--user", user, package], call)?;
+        if !enabled.lines().any(|line| line.trim_end().strip_prefix("package:") == Some(package)) {
+            return Ok(false);
+        }
+        let Ok(hash) = sha256(file) else { return Ok(false) };
+        let answer = hashing.wait_end(call)?;
+        Ok(answer.code == 0 && answer.text().split_whitespace().next() == Some(hash.as_str()))
     }
 
     fn install_file(&mut self, params: &AppInstallParams, file: File, size: u64, user: &str, call: &Call) -> Outcome<InstalledAppInfo> {
@@ -1243,6 +1267,17 @@ fn has_zip_eocd(file: &mut File, size: u64) -> std::io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+fn sha256(mut file: &File) -> std::io::Result<String> {
+    let mut hash = Sha256::new();
+    let mut chunk = vec![0; 1 << 20];
+    loop {
+        match file.read(&mut chunk)? {
+            0 => return Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()),
+            count => hash.update(&chunk[..count]),
+        }
+    }
 }
 
 /// Actionable hint for common `pm install` failure codes.
