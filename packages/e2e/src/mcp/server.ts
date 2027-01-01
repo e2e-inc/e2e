@@ -2,13 +2,14 @@ import type { Readable, Writable } from 'node:stream';
 import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { readSkillOverview } from '../cli/skill.ts';
-import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { sessionHints } from '../session-tools/surface.ts';
+import type { SessionHost } from '../session/host.ts';
 import type { SessionOutput } from '../session/output.ts';
-import { createProjectSessionHost } from '../session/process.ts';
+import type { ProjectSessionHostOptions } from '../session/process.ts';
 import type { McpSessionSummary } from '../session/usage.ts';
-import { mcpToolSpecs } from './tools.ts';
+import { mcpToolSpecs, type McpSessionHost } from './tools.ts';
 
 export interface McpClient {
   readonly name: string;
@@ -51,7 +52,7 @@ export async function serveMcp(options: ServeOptions): Promise<number> {
   };
 
   const output = options.output;
-  const host = createProjectSessionHost({
+  const host = createLazyProjectSessionHost({
     cwd: options.cwd,
     version: options.version,
     gateway: 'mcp',
@@ -109,6 +110,31 @@ export async function serveMcp(options: ServeOptions): Promise<number> {
   }
   await server.close().catch((cause: unknown) => options.log(`server close failed: ${processSecrets.redact(errorMessage(cause))}`));
   return 0;
+}
+
+function createLazyProjectSessionHost(
+  options: ProjectSessionHostOptions,
+): McpSessionHost & Pick<SessionHost, 'closeAll'> {
+  let hostPromise: Promise<SessionHost> | undefined;
+  let closed = false;
+  const load = (): Promise<SessionHost> => {
+    if (closed) return Promise.reject(new ConfigurationError('SESSION_OPEN', 'the server is shutting down; no session can open'));
+    if (hostPromise !== undefined) return hostPromise;
+    hostPromise = import('../session/process.ts').then(({ createProjectSessionHost }) => createProjectSessionHost(options));
+    return hostPromise;
+  };
+  return {
+    open: async (...args) => (await load()).open(...args),
+    catalog: async (...args) => (await load()).catalog(...args),
+    call: async (...args) => (await load()).call(...args),
+    close: async (...args) => (await load()).close(...args),
+    closeAll: async (reason) => {
+      closed = true;
+      if (hostPromise === undefined) return undefined;
+      const loaded = await hostPromise.catch(() => undefined);
+      return loaded === undefined ? undefined : loaded.closeAll(reason);
+    },
+  };
 }
 
 function registerGuide(server: McpServer): void {
