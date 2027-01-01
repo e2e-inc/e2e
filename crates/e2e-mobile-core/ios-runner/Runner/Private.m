@@ -49,6 +49,7 @@ const NSInteger E2EFailureMissing = 3;
 - (double)AXTimeout;
 - (BOOL)_setAXTimeout:(double)timeout error:(NSError **)error;
 - (id)accessibilityElement;
+- (id)additionalAttributes;
 - (void)requestElementAtPoint:(CGPoint)point reply:(void (^)(id _Nullable element, NSError *_Nullable error))reply;
 - (NSArray *)activeForegroundApplications;
 - (BOOL)hasKeyboardFocus;
@@ -288,6 +289,31 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
   if (traits & (1ULL << 18)) flags |= 16;
   if (traits & (1ULL << 47)) flags |= 32;
   return flags;
+}
+
++ (nullable NSString *)viewClassOf:(id<XCUIElementSnapshot>)node {
+  __block NSString *name = nil;
+  Reach(^{
+    id object = node;
+    id more = [object respondsToSelector:@selector(additionalAttributes)] ? [object additionalAttributes] : nil;
+    // The attribute that accessibility has the class in. It comes with the type of an element, so no read asks for it.
+    id found = [more isKindOfClass:NSDictionary.class] ? more[@5004] : nil;
+    if ([found isKindOfClass:NSString.class]) name = found;
+  }, nil);
+  return name;
+}
+
++ (nullable NSString *)addressOf:(id<XCUIElementSnapshot>)node {
+  __block NSString *address = nil;
+  Reach(^{
+    id object = node;
+    id element = [object respondsToSelector:@selector(accessibilityElement)] ? [object accessibilityElement] : nil;
+    if (!Has([element class], @[@"elementOrHash", @"elementID"])) return;
+    // By name, since the types of the two are private. A view that gets the memory of one that is gone has another id.
+    id place = [element valueForKey:@"elementOrHash"], number = [element valueForKey:@"elementID"];
+    if (place && number) address = [NSString stringWithFormat:@"%@.%@", place, number];
+  }, nil);
+  return address;
 }
 
 /// A point that accessibility reports of an element under the name `key`, or nil where it reports none.

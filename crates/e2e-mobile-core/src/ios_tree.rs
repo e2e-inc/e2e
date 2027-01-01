@@ -161,6 +161,20 @@ pub fn subtree_ends<T: Nested>(nodes: &[T]) -> Vec<usize> {
     ends
 }
 
+/// Holds one view controller that is presented over others, such as a sheet, and stands right under the window.
+pub const PRESENTATION: &str = "UITransitionView";
+/// What a presentation draws and takes touches on, without the dimmed rest of the screen.
+pub const PRESENTED: &str = "UIDropShadowView";
+/// Holds the view of each view controller that a container, such as a navigation controller, shows. During a push it holds
+/// two, and it stays the same one afterwards.
+pub const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";
+
+/// Whether an element of this class, in one of class `holder`, is the view of a view controller. Its address says which
+/// screen this is, when nothing else may.
+pub fn is_controller(class: &str, holder: Option<&str>) -> bool {
+    class == PRESENTATION || holder == Some(CONTROLLER_HOLDER)
+}
+
 /// An element that has a place on the screen.
 pub trait Drawn: Nested {
     fn role(&self) -> &str;

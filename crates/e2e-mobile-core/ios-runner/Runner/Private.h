@@ -69,6 +69,13 @@ typedef struct {
 /// text view.
 + (NSInteger)flagsOf:(id<XCUIElementSnapshot>)node;
 
+/// The UIKit class behind the element, or nil where this iOS does not report it.
++ (nullable NSString *)viewClassOf:(id<XCUIElementSnapshot>)node;
+
+/// What tells the element from all others of its app, and stays the same for as long as it lives. Nil where this Xcode does
+/// not say.
++ (nullable NSString *)addressOf:(id<XCUIElementSnapshot>)node;
+
 /// The point UIKit's hit test finds the element visible at before `deadline`, when accessibility reports one.
 /// Sets `timedOut` if the accessibility server did not reply in time.
 + (nullable NSValue *)visiblePointOf:(id<XCUIElementSnapshot>)node before:(NSDate *)deadline timedOut:(BOOL *)timedOut;

@@ -3,11 +3,15 @@
 //! The runner reports what accessibility says and decides nothing. What a tap reaches, what the keyboard covers, and
 //! what React Native means by a value are worked out here.
 
-use crate::ios_tree::{self, AROUND_POPOVER, Asked, BANNER, ElementType, Found, Spoken, clear_part, name_held_alone, spoken, subtree_ends, toggled};
+use crate::ios_tree::{
+    self, AROUND_POPOVER, Asked, BANNER, ElementType, Found, PRESENTATION, PRESENTED, Spoken, clear_part, is_controller, name_held_alone, spoken, subtree_ends,
+    toggled,
+};
 use crate::settle::in_place;
 use crate::types::{CoordinateUnit, KeyboardInfo, Orientation, Outcome, Point, RawNode, RawSnapshot, Rect, ViewportSize};
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
+use std::collections::HashMap;
 use std::ops::Range;
 
 pub const SPRINGBOARD: &str = "com.apple.springboard";
@@ -46,6 +50,10 @@ struct Row {
     rect: Rect,
     /// The identifier, label, value, and placeholder. Trailing empty ones are left out.
     texts: [Option<String>; 4],
+    /// The UIKit class behind the element, and what tells the element from all others. Both are missing where XCTest does
+    /// not say.
+    class: Option<String>,
+    address: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Row {
@@ -68,8 +76,8 @@ impl<'de> Deserialize<'de> for Row {
                 if let [Some(x), Some(y), Some(width), Some(height)] = frame {
                     row.rect = Rect { x, y, width, height };
                 }
-                for text in &mut row.texts {
-                    let Some(read) = cells.next_element::<String>()? else { return Ok(row) };
+                for text in row.texts.iter_mut().chain([&mut row.class, &mut row.address]) {
+                    let Some(read) = cells.next_element::<String>()? else { break };
                     *text = (!read.is_empty()).then_some(read);
                 }
                 while cells.next_element::<IgnoredAny>()?.is_some() {}
@@ -108,6 +116,61 @@ fn leave_parts(rows: &mut [Row]) {
     }
     for (row, parts) in rows.iter_mut().zip(parts) {
         row.flags &= !parts;
+    }
+}
+
+/// Takes the address from each row but the views of view controllers, whose addresses tell the screens of an app apart.
+fn leave_controllers(rows: &mut [Row]) {
+    let mut open: Vec<usize> = Vec::new();
+    for at in 0..rows.len() {
+        while open.pop_if(|last| rows[*last].depth >= rows[at].depth).is_some() {}
+        let holder = open.last().and_then(|holder| rows[*holder].class.as_deref());
+        if !is_controller(rows[at].class.as_deref().unwrap_or_default(), holder) {
+            rows[at].address = None;
+        }
+        open.push(at);
+    }
+}
+
+/// The first presentation of each window of an app, by the address of the window. A modal screen, as a sheet is, hides it
+/// from a read, which then says nothing of a screen behind the one it lists.
+#[derive(Default)]
+pub struct Firsts(HashMap<String, HashMap<String, String>>);
+
+impl Firsts {
+    /// Lists the first presentation of a window again, with nothing in it, where a modal screen hides it. That there is one
+    /// more tells a screen that is presented from the first one.
+    pub fn stand_in(&mut self, capture: &mut Capture) {
+        let known = self.0.remove(&capture.app).unwrap_or_default();
+        let mut firsts = HashMap::new();
+        let mut hidden = Vec::new();
+        for (at, rows) in capture.nodes.windows(3).enumerate() {
+            let [window, held, inner] = rows else { continue };
+            let is_held = held.class.as_deref() == Some(PRESENTATION) && held.depth == window.depth + 1 && inner.depth == held.depth + 1;
+            let (Some(place), Some(address)) = (&window.address, &held.address) else { continue };
+            if !is_held || ElementType::from_raw(window.kind) != ElementType::Window {
+                continue;
+            }
+            // The first presentation of a window dims nothing.
+            if inner.class.as_deref() == Some(PRESENTED) {
+                firsts.insert(place.clone(), address.clone());
+                continue;
+            }
+            // An app can come up with a modal screen. What that one hides has no address yet, so its window gives it one.
+            let first = known.get(place).unwrap_or(place).clone();
+            let class = held.class.clone();
+            hidden.push((at + 1, Row { depth: held.depth, kind: held.kind, rect: held.rect, class, address: Some(first.clone()), ..Row::default() }));
+            firsts.insert(place.clone(), first);
+        }
+        for (at, first) in hidden.into_iter().rev() {
+            capture.nodes.insert(at, first);
+            if at <= capture.behind_popover.start {
+                capture.behind_popover = capture.behind_popover.start + 1..capture.behind_popover.end + 1;
+            }
+        }
+        if !firsts.is_empty() {
+            self.0.insert(capture.app.clone(), firsts);
+        }
     }
 }
 
@@ -260,6 +323,8 @@ fn node(index: usize, row: Row) -> RawNode {
         }
         _ => {}
     }
+    node.subrole = row.class;
+    node.window_id = row.address;
     node.identifier = identifier;
     node.label = label;
     node.placeholder = placeholder;
@@ -378,6 +443,7 @@ impl Capture {
         around.for_each(|row| row.rect = row.rect.clip(&screen));
         place_scenes(&mut self.nodes);
         leave_parts(&mut self.nodes);
+        leave_controllers(&mut self.nodes);
         let mut nodes: Vec<RawNode> = self.nodes.into_iter().enumerate().map(|(index, row)| node(index, row)).collect();
         let ends = subtree_ends(&nodes);
         type_menu_buttons(&mut nodes, &ends);
@@ -1050,6 +1116,102 @@ mod tests {
         assert!(serde_json::from_value::<Row>(json!([1, 9, 0, 10])).is_err());
     }
 
+    /// As an iPhone 16 with iOS 27.3 lists a push, with the classes and addresses that accessibility gives.
+    #[test]
+    fn the_view_of_each_view_controller_keeps_its_address_and_nothing_else_does() {
+        let full = |depth: u32, class: &str, address: &str| json!([depth, 1, 0, 0, 0, 400, 800, "", "", "", "", class, address]);
+        let app = json!([0, 2, 0, 0, 0, 400, 800, "", "Shop", "", "", "UIApplication", "1.1"]);
+        let around = [
+            json!([1, 4, 0, 0, 0, 400, 800, "", "", "", "", "UIWindow", "2.3"]),
+            full(2, "UITransitionView", "3.4"),
+            full(3, "UINavigationTransitionView", "4.13"),
+            full(4, "UIViewControllerWrapperView", "5.16"),
+        ];
+        let first = || vec![full(5, "UIView", "6.17"), json!([6, 9, 0, 0, 100, 400, 40, "next", "Continue", "", "", "UIButton", "7.18"])];
+        let second = || vec![full(5, "UIView", "8.40")];
+        let sheet = || vec![full(2, "UITransitionView", "9.50"), full(3, "UIDimmingView", "10.51")];
+        let read = |parts: Vec<Value>| snapshot(1, [vec![app.clone()], around.to_vec(), parts].concat().into());
+        let screens = |parts: Vec<Value>| read(parts).nodes.into_iter().filter_map(|node| node.window_id).collect::<Vec<_>>();
+        assert_eq!(screens(first()), ["3.4", "6.17"]);
+        assert_eq!(screens([first(), second()].concat()), ["3.4", "6.17", "8.40"]);
+        assert_eq!(screens(second()), ["3.4", "8.40"]);
+        assert_eq!(screens([second(), sheet()].concat()), ["3.4", "8.40", "9.50"]);
+        let classes: Vec<_> = read(first()).nodes.into_iter().filter_map(|node| node.subrole).collect();
+        assert_eq!(
+            classes,
+            ["UIApplication", "UIWindow", "UITransitionView", "UINavigationTransitionView", "UIViewControllerWrapperView", "UIView", "UIButton"]
+        );
+    }
+
+    /// An iOS that does not give the class leaves it empty, and a runner that cannot read either sends neither.
+    #[test]
+    fn without_a_class_no_address_says_which_screen_this_is() {
+        for texts in [json!(["", "", "", "", "", "3.4"]), json!([])] {
+            let row = |depth: u32| {
+                Value::from([vec![json!(depth), json!(1), json!(0), json!(0), json!(0), json!(400), json!(800)], texts.as_array().unwrap().clone()].concat())
+            };
+            let read = snapshot(1, json!([row(0), row(1), row(2)]));
+            assert_eq!(read.nodes.len(), 3);
+            assert!(read.nodes.iter().all(|node| node.subrole.is_none() && node.window_id.is_none()));
+        }
+    }
+
+    /// Classes of UIKit on an iPhone 16 with iOS 27.3. The sheets and the modal screens there hide what they stand over.
+    #[test]
+    fn the_first_presentation_is_listed_again_without_what_it_holds_while_a_modal_screen_hides_it() {
+        let held = |address: &str, class: &str| {
+            let part = |depth: u32, class: &str, address: &str| json!([depth, 1, 0, 0, 0, 400, 800, "", "", "", "", class, address]);
+            vec![part(2, "UITransitionView", address), part(3, class, "7.7")]
+        };
+        let read = |firsts: &mut Firsts, app: &str, rows: &[Value]| -> Vec<String> {
+            let top = [json!([0, 2, 0, 0, 0, 400, 800, "", "Shop"]), json!([1, 4, 0, 0, 0, 400, 800, "", "", "", "", "UIWindow", "window"])];
+            let nodes = [&top, rows].concat();
+            let mut capture: Capture =
+                serde_json::from_value(json!({ "app": app, "orientation": 1, "scale": 3.0, "screen": [400.0, 800.0], "truncated": false, "nodes": nodes }))
+                    .unwrap();
+            firsts.stand_in(&mut capture);
+            let nodes = capture.into_snapshot(1.0).nodes;
+            assert!(nodes.iter().enumerate().all(|(at, node)| node.index == at as u32));
+            nodes.into_iter().filter_map(|node| node.window_id).collect()
+        };
+        let mut firsts = Firsts::default();
+        for (listed, shown) in [
+            (held("root", "UIDropShadowView"), vec!["root"]),
+            (held("page", "UIDimmingView"), vec!["root", "page"]),
+            (held("transparent", "UIView"), vec!["root", "transparent"]),
+            ([held("root", "UIDropShadowView"), held("undimmed", "UIDimmingView")].concat(), vec!["root", "undimmed"]),
+            // The app shows its home screen in place of the login screen.
+            (held("home", "UIDropShadowView"), vec!["home"]),
+            (held("page", "UIDimmingView"), vec!["home", "page"]),
+        ] {
+            assert_eq!(read(&mut firsts, "com.example.shop", &listed), shown);
+        }
+        assert_eq!(read(&mut firsts, "com.example.other", &held("page", "UIDimmingView")), ["window", "page"], "an app that came up with a modal screen");
+        assert_eq!(read(&mut firsts, "com.example.shop", &held("page", "UIDimmingView")), ["home", "page"]);
+    }
+
+    /// A system alert is drawn by SpringBoard, and the app under it is on the same screen as before.
+    #[test]
+    fn a_system_alert_over_the_app_leaves_the_views_of_its_screen() {
+        let shown = |label: &str, screen: &str, inner: Value| {
+            snapshot(
+                1,
+                json!([
+                    [0, 2, 0, 0, 0, 400, 800, "", label, "", "", "UIApplication", "1.1"],
+                    [1, 4, 0, 0, 0, 400, 800, "", "", "", "", "UIWindow", "2.3"],
+                    [2, 1, 0, 0, 0, 400, 800, "", "", "", "", "UITransitionView", screen],
+                    inner
+                ]),
+            )
+        };
+        let app = shown("Shop", "3.4", json!([3, 9, 0, 0, 100, 400, 40, "", "Continue", "", "", "UIButton", "7.18"]));
+        let system = shown("SpringBoard", "9.9", json!([3, 7, 0, 50, 300, 300, 200, "", "Allow?", "", "", "_UIAlertControllerView", "9.12"]));
+        let both = over(Some(app), system, 3);
+        let screens: Vec<_> = both.nodes.iter().filter_map(|node| node.window_id.as_deref()).collect();
+        assert_eq!(screens, ["3.4"]);
+        assert_eq!(both.nodes.last().map(|node| node.role.as_str()), Some("Alert"));
+    }
+
     /// Rows of a React Native `Text` with a role on an iPhone 16 with iOS 27.3: the words are listed again under it.
     #[test]
     fn a_text_that_is_a_heading_or_a_link_is_one_and_the_words_under_it_are_not_another() {
@@ -1161,6 +1323,18 @@ mod tests {
         let read = alone.with_screen_behind_popover(capture(&[&screen, &popover])).into_snapshot(1.0);
         let taps: Vec<_> = read.nodes.iter().skip(1).filter_map(|node| Some((node.label.as_deref()?, node.hittable))).collect();
         assert_eq!(taps, [("date: 2026-01-01", false), ("Save", false), ("15", true), ("dismiss popup", true)]);
+        // A date picker of a sheet, which hides the first presentation as well. What is listed for that one moves the rest down.
+        let sheet = [
+            json!([2, 1, 0, 0, 0, 400, 800, "", "", "", "", "UITransitionView", "sheet"]),
+            json!([3, 1, 0, 0, 0, 400, 800, "", "", "", "", "UIDimmingView"]),
+            json!([3, 9, 0, 20, 700, 300, 40, "", "Save"]),
+        ];
+        let mut over_sheet = capture(&[&popover]).with_screen_behind_popover(capture(&[&screen, &sheet, &popover]));
+        over_sheet.nodes[1].address = Some("window".into());
+        Firsts::default().stand_in(&mut over_sheet);
+        let read = over_sheet.into_snapshot(1.0);
+        assert_eq!(read.nodes.iter().filter_map(|node| node.window_id.as_deref()).collect::<Vec<_>>(), ["window", "sheet"]);
+        assert_eq!(hittable(&read), ["Shop", "15", "dismiss popup"]);
         // A sheet has no button around it, and is all there is to read.
         let sheet = [json!([2, 1, 0, 0, 0, 400, 800]), json!([3, 1, 0, -400, -800, 1200, 2400, "PopoverDismissRegion"]), json!([3, 1, 0, 0, 400, 400, 400])];
         assert!(!capture(&[&sheet]).has_popover_alone());

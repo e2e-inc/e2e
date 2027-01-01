@@ -918,6 +918,50 @@ describe('deterministic actions', () => {
     expect(Date.now() - tappedAt).toBe(expected);
   });
 
+  function onIphone(controllers: readonly string[], sheet: boolean, ...content: NodeFixture[]) {
+    const view = (depth: number, subrole: string, windowId?: string): NodeFixture => ({ depth, role: 'Other', subrole, windowId, rect: { x: 0, y: 0, width: 390, height: 844 } });
+    return settingsWith(
+      PLAIN_WINDOW,
+      view(2, 'UITransitionView', '4592862464.5'),
+      ...(sheet ? [view(2, 'UITransitionView', '5873792128.115'), view(3, 'UIDimmingView')] : [view(3, 'UIDropShadowView'), view(4, 'UINavigationTransitionView'), view(5, 'UIViewControllerWrapperView')]),
+      ...(sheet ? [] : controllers.map((id) => view(6, 'UIView', id))),
+      ...content.map((node): NodeFixture => ({ ...node, depth: sheet ? 4 : 7 })),
+    );
+  }
+
+  const NEXT_BUTTON: NodeFixture = { ...SHEET_BUTTON, label: 'Next' };
+
+  const withoutIds = ({ nodes, ...rest }: ScreenFixture): ScreenFixture => ({ ...rest, nodes: nodes.map(({ subrole: _class, windowId: _id, ...node }) => node) });
+
+  it.each([
+    ['in the next screen 100 ms after a push let go of the one before it', onIphone(['4595408384.85'], false), onIphone(['4595408384.85', '4595411456.119'], false, SHEET_BUTTON), onIphone(['4595411456.119'], false, NEXT_BUTTON), 'control', 600],
+    ['in a sheet 650 ms after it came in', onIphone(['4595408384.85'], false), onIphone([], true, SHEET_BUTTON), undefined, 'control', 950],
+    ['at a point of a sheet 650 ms after it came in', onIphone(['4595408384.85'], false), onIphone([], true, SHEET_BUTTON), undefined, 'point', 850],
+    ['650 ms after any change, and once frames stop for 150 ms, when iOS gives no class', withoutIds(onIphone(['4595408384.85'], false)), withoutIds(onIphone(['4595411456.119'], false, SHEET_BUTTON)), undefined, 'control', 1_000],
+  ] as const)('taps on an iPhone %s', async (_name, before, during, after, act, expected) => {
+    const h = harness({ transition: 2_000 });
+    h.fake.list({ id: deviceInfo('ios').id, kind: 'device' });
+    h.fake.respond('snapshot', () => before);
+    h.fake.respond('settle', async ({ quietMs }) => {
+      await sleep(quietMs);
+      return { settled: true, waitedMs: quietMs, frames: 0 };
+    });
+    await openHandle(h);
+    await sleep(2_100);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
+    h.fake.respond('snapshot', () => (after !== undefined && Date.now() - tappedAt >= 450 ? after : during));
+    await sleep(200);
+    const about = await observed(h, 'About');
+    let actedAt = 0;
+    h.fake.respond('tap', () => ((actedAt = Date.now()), {}));
+
+    if (act === 'control') await h.handle.perform!(about.ref, { kind: 'tap' }, test());
+    else await h.handle.performAt!({ x: 195, y: 622 }, { kind: 'tap' }, test());
+
+    expect(actedAt - tappedAt).toBe(expected);
+  });
+
   const STEP = { kind: 'swipe', direction: 'down', distance: 0.65, durationMs: 800 } as const;
 
   async function scrollHarness(...behind: NodeFixture[]): Promise<Harness> {

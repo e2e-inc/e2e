@@ -161,6 +161,8 @@ pub struct Session {
     app: Option<String>,
     /// The last snapshot had a web page in it.
     web: bool,
+    /// What modal screens may hide.
+    firsts: tree::Firsts,
     /// Screen pixels per point.
     scale: f64,
     /// The field that the last fill saw take text which reads like its placeholder, until the next action. iOS shows that
@@ -246,6 +248,7 @@ impl Session {
             host,
             app: None,
             web: false,
+            firsts: tree::Firsts::default(),
             scale,
             holds_text: None,
             keys: None,
@@ -334,7 +337,7 @@ impl Session {
 
     fn read_tree(&mut self, request: Value, call: &Call) -> Outcome<RawSnapshot> {
         let (capture, took) = self.read_capture(request, call)?;
-        Ok(self.note(capture.into_snapshot(took)))
+        Ok(self.shown(capture, took))
     }
 
     /// A screen that was read, with what the session knows of it: the field that a fill saw take the words of its
@@ -351,6 +354,12 @@ impl Session {
             self.keys = frame.map(|frame| (frame, Some(Instant::now())));
         }
         screen
+    }
+
+    /// A screen as the runner read it, which took `took` milliseconds.
+    fn shown(&mut self, mut capture: Capture, took: f64) -> RawSnapshot {
+        self.firsts.stand_in(&mut capture);
+        self.note(capture.into_snapshot(took))
     }
 
     /// The runner's answer, and how many milliseconds it took.
@@ -385,7 +394,7 @@ impl Session {
     fn front(&mut self, behind: bool, call: &Call) -> Outcome<(RawSnapshot, Option<Capture>)> {
         let (mut capture, took) = self.read_capture(json!({ "op": "snapshot", "opened": self.app.as_ref().filter(|_| behind) }), call)?;
         let opened = capture.take_opened();
-        Ok((self.note(capture.into_snapshot(took)), opened))
+        Ok((self.shown(capture, took), opened))
     }
 
     /// The screen as the user sees it. The first key of a text goes by the newest one, since the focus may have moved on, and
@@ -429,7 +438,7 @@ impl Session {
             // The app under an alert still runs, so it answers the second read that a popover of its own needs.
             (Some(app), Some(behind)) => {
                 let behind = self.around_popover(behind, &json!({ "op": "snapshot", "app": app }), call)?;
-                Some(self.note(behind.into_snapshot(0.0)))
+                Some(self.shown(behind, 0.0))
             }
             (Some(app), None) => Some(self.capture(Some(&app), call)?),
             // The alert is over another app or the home screen, and the app that the session opened is behind as before.

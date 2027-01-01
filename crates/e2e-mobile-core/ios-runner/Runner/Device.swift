@@ -452,11 +452,12 @@ final class Device {
   }
 
   /// The tree of an app as preorder rows `[depth, type, flags, x, y, width, height, identifier,
-  /// label, value, placeholder]` with trailing empty texts left out. Flags: 1 disabled, 2 selected, 4 keyboard focus,
-  /// 8 heading, 16 scroller overflows its bounds, 32 link, 64 takes text, 128 text view. A very deep tree makes
-  /// accessibility fail, so the depth steps down until it answers. `behind` asks also for what a modal view hides from
-  /// VoiceOver, which the private path alone can give. `within` is how many seconds an app that stops answering is
-  /// waited for, or 0 for as long as XCTest waits. A tree that it `keeps` is the one that `activation_point` looks in.
+  /// label, value, placeholder, class, address]` with trailing empty texts left out. Flags: 1 disabled, 2 selected,
+  /// 4 keyboard focus, 8 heading, 16 scroller overflows its bounds, 32 link, 64 takes text, 128 text view. A very deep
+  /// tree makes accessibility fail, so the depth steps down until it answers. `behind` asks also for what a modal view
+  /// hides from VoiceOver, which the private path alone can give. `within` is how many seconds an app that stops
+  /// answering is waited for, or 0 for as long as XCTest waits. A tree that it `keeps` is the one that
+  /// `activation_point` looks in.
   private func tree(_ front: XCUIApplication, named: String?, levels: Int, behind: Bool, within: TimeInterval, keeps: Bool = false) throws -> String {
     let deepest = levels > 0 ? levels : 56
     let steps = [deepest] + [40, 24, 12].filter { $0 < deepest }
@@ -507,6 +508,7 @@ final class Device {
         rows.number(value)
       }
       var texts = [node.identifier, node.label, node.value.map { "\($0)" } ?? "", node.placeholderValue ?? ""]
+      texts += [E2EPrivate.viewClass(of: node) ?? "", E2EPrivate.address(of: node) ?? ""]
       while texts.last == "" { texts.removeLast() }
       for text in texts {
         rows.text += ","
