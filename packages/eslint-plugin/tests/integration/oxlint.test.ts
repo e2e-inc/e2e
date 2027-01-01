@@ -53,11 +53,13 @@ it('loads the published Oxlint presets and scopes diagnostics to e2e files', () 
     }
     const fixes = `import { test, unique, type Locator } from 'e2e';
       async function submit(button: Locator) { button.click(); }
+      function removeCredentials(request: URLSearchParams) { request.delete('token'); }
       test('save', async ({ screen, users, agent }) => {
         await users.getByRole('admin');
         const frame = await screen.frameLocator('#cart');
         const save = await frame.getByText('Save');
         await submit(save);
+        removeCredentials(new URLSearchParams());
         await agent.act('enter {id}', { params: { id: unique('abc').value } });
         await agent.assert('saved');
       });
@@ -71,6 +73,14 @@ it('loads the published Oxlint presets and scopes diagnostics to e2e files', () 
       { code: 'e2e(valid-agent-params)' },
     ]);
     expect(readFileSync(file, 'utf8')).toBe(fixes.replace('await screen.', 'screen.').replace('await frame.', 'frame.'));
+    const customLocator = `interface Locator { first(): Promise<string>; }
+      export async function load(locator: Locator) { return await locator.first(); }
+    `;
+    const customFile = join(cwd, 'custom.e2e.ts');
+    writeFileSync(customFile, customLocator);
+    const customResult = spawnSync(process.execPath, [cli, '-c', '.oxlintrc.json', '--fix', '-f', 'json', 'custom.e2e.ts'], { cwd, encoding: 'utf8' });
+    expect(customResult.status, customResult.stderr || customResult.stdout).toBe(0);
+    expect(readFileSync(customFile, 'utf8')).toBe(customLocator);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

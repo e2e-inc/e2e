@@ -107,9 +107,36 @@ function memberPath(base: string | undefined, name: string | undefined): string 
   return base + '.' + name;
 }
 
-const fixtures = new Set(['agent', 'app', 'request', 'session', 'screen', 'credentials', 'secrets']);
+const fixtures = new Set(['agent', 'app', 'session', 'screen', 'credentials', 'secrets']);
 const factories = new Set(['test.each', 'test.for', 'test.runIf', 'test.skipIf']);
-const screenTypes = new Set(['Screen', 'WindowScreen', 'WebScreen', 'MobileScreen', 'DesktopScreen', 'ElectronScreen']);
+const fixtureTypes = new Map([
+  ['Agent', 'agent'],
+  ['App', 'app'],
+  ['Request', 'request'],
+  ['ApiRequest', 'request'],
+  ['HttpRequest', 'request'],
+  ['Session', 'session'],
+  ['SessionStore', 'session'],
+  ['Screen', 'screen'],
+  ['WindowScreen', 'screen'],
+  ['WebScreen', 'screen'],
+  ['MobileScreen', 'screen'],
+  ['DesktopScreen', 'screen'],
+  ['ElectronScreen', 'screen'],
+  ['Credentials', 'credentials'],
+  ['Secrets', 'secrets'],
+]);
+
+function importedE2EType(
+  ref: ESTree.TSTypeName,
+  bindings: Bindings,
+): string | undefined {
+  if (ref.type === 'Identifier') return bindings.typeImport(ref.name);
+  if (ref.type === 'TSQualifiedName' && ref.left.type === 'Identifier' && bindings.typeImport(ref.left.name) === '') {
+    return ref.right.name;
+  }
+  return undefined;
+}
 
 export function paramTypeName(node: Node, bindings: Bindings): string | undefined {
   if (node.type !== 'Identifier') return undefined;
@@ -117,14 +144,32 @@ export function paramTypeName(node: Node, bindings: Bindings): string | undefine
   if (def?.type !== 'Parameter' || def.name.type !== 'Identifier') return undefined;
   const annotation = def.name.typeAnnotation?.typeAnnotation;
   if (annotation?.type !== 'TSTypeReference') return undefined;
-  const ref = annotation.typeName;
-  if (ref.type === 'Identifier') return ref.name;
-  if (ref.type === 'TSQualifiedName') return ref.right.name;
-  return undefined;
+  return importedE2EType(annotation.typeName, bindings);
 }
 
 export class Bindings {
+  #typeImports: Map<string, string> | undefined;
+
   constructor(readonly source: SourceCode) {}
+
+  typeImport(local: string): string | undefined {
+    if (!this.#typeImports) {
+      const imports = new Map<string, string>();
+      for (const stmt of this.source.ast.body) {
+        if (stmt.type !== 'ImportDeclaration' || !modules.has(stmt.source.value)) continue;
+        for (const spec of stmt.specifiers) {
+          if (spec.type === 'ImportNamespaceSpecifier') {
+            imports.set(spec.local.name, '');
+          } else if (spec.type === 'ImportSpecifier') {
+            const imported = spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value;
+            imports.set(spec.local.name, imported);
+          }
+        }
+      }
+      this.#typeImports = imports;
+    }
+    return this.#typeImports.get(local);
+  }
 
   variable(node: Node): Variable | undefined {
     if (node.type !== 'Identifier') return undefined;
@@ -180,10 +225,14 @@ export class Bindings {
       if (prop?.type === 'Property') return memberPath(base, key(prop));
     }
     if (def.type !== 'Parameter') return undefined;
-    const name = prop?.type === 'Property' ? key(prop) : node.name;
-    if (name && fixtures.has(name)) return name;
     const typeName = paramTypeName(node, this);
-    if (typeName && screenTypes.has(typeName)) return 'screen';
+    const typedFixture = typeName ? fixtureTypes.get(typeName) : undefined;
+    if (typedFixture) return typedFixture;
+    const hasAnnotation = def.name.type === 'Identifier' && !!def.name.typeAnnotation;
+    if (hasAnnotation) return undefined;
+    const name = prop?.type === 'Property' ? key(prop) : node.name;
+    if (prop?.type === 'Property' && name === 'request') return 'request';
+    if (name && fixtures.has(name)) return name;
     return undefined;
   }
 }
