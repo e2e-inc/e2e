@@ -96,6 +96,7 @@ function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; re
     touchscreen: new Touchscreen(target, keyboard),
     isClosed: () => closed,
     placement: () => Promise.resolve(undefined),
+    isGuest: () => false,
     documentNavigations: 0,
     closedAlone: () => Promise.resolve(destroyed),
     isCrashed: () => crashed,

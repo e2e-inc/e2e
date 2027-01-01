@@ -3,6 +3,8 @@ import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
 export interface OwnNodeOps {
   ownTreePoint(box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): { readonly x: number; readonly y: number } | null;
   ownTreeHit(x: number, y: number): boolean;
+  guestPoint(x: number, y: number, width: number, height: number, scroll: boolean): { readonly x: number; readonly y: number } | null;
+  isRendered(): boolean;
   checkEditable(): Readiness;
   setValue(value: string): Readiness | null;
   selectContents(): 'selected' | 'empty' | 'moved';
@@ -93,6 +95,51 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
     },
     ownTreeHit(x, y) {
       return ownTreeHit(x, y);
+    },
+    guestPoint(x, y, width, height, scroll) {
+      const element = live();
+      const scaleOf = (target: Element, box: DOMRect): { readonly x: number; readonly y: number } =>
+        target instanceof HTMLElement
+          ? { x: target.offsetWidth > 0 ? box.width / target.offsetWidth : 1, y: target.offsetHeight > 0 ? box.height / target.offsetHeight : 1 }
+          : { x: 1, y: 1 };
+      const point = (): { readonly x: number; readonly y: number } | null => {
+        const box = Element.prototype.getBoundingClientRect.call(element);
+        const scale = scaleOf(element, box);
+        const style = getComputedStyle(element);
+        const inset = (side: 'left' | 'right' | 'top' | 'bottom'): number =>
+          ((Number.parseFloat(style.getPropertyValue(`border-${side}-width`)) || 0) + (Number.parseFloat(style.getPropertyValue(`padding-${side}`)) || 0)) *
+          (side === 'left' || side === 'right' ? scale.x : scale.y);
+        const contentWidth = box.width - inset('left') - inset('right');
+        const contentHeight = box.height - inset('top') - inset('bottom');
+        if (contentWidth <= 0 || contentHeight <= 0 || width <= 0 || height <= 0) return null;
+        return { x: box.left + inset('left') + (x * contentWidth) / width, y: box.top + inset('top') + (y * contentHeight) / height };
+      };
+      if (!scroll) return point();
+      const root = document.scrollingElement ?? document.documentElement;
+      for (let at = parentOf(element); at !== null; at = parentOf(at)) {
+        const isRoot = at === root;
+        const style = getComputedStyle(at);
+        const scrolls = (overflow: string, scrollSize: number, clientSize: number): boolean => (isRoot || (overflow !== 'visible' && overflow !== 'clip')) && scrollSize > clientSize;
+        const canX = scrolls(style.overflowX, at.scrollWidth, at.clientWidth);
+        const canY = scrolls(style.overflowY, at.scrollHeight, at.clientHeight);
+        if (!canX && !canY) continue;
+        const aim = point();
+        if (aim === null) return null;
+        const frame = Element.prototype.getBoundingClientRect.call(at);
+        const scale = isRoot ? { x: 1, y: 1 } : scaleOf(at, frame);
+        const left = isRoot ? 0 : frame.left + at.clientLeft * scale.x;
+        const top = isRoot ? 0 : frame.top + at.clientTop * scale.y;
+        const clipWidth = at.clientWidth * scale.x;
+        const clipHeight = at.clientHeight * scale.y;
+        const dx = canX && (aim.x < left || aim.x >= left + clipWidth) ? (aim.x - (left + clipWidth / 2)) / scale.x : 0;
+        const dy = canY && (aim.y < top || aim.y >= top + clipHeight) ? (aim.y - (top + clipHeight / 2)) / scale.y : 0;
+        if (dx !== 0 || dy !== 0) at.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+      }
+      return point();
+    },
+    isRendered() {
+      const element = live();
+      return getComputedStyle(element).visibility === 'visible' && Element.prototype.checkVisibility.call(element);
     },
     checkEditable() {
       const element = live();

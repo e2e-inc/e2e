@@ -14,7 +14,7 @@ import { ElectronProcess, type ProcessExit } from './launcher.ts';
 import { EvaluateError } from './evaluate.ts';
 import { MainProcess } from './main-process.ts';
 import { REFUSED_ENV, type ElectronAppOptions, type LaunchExtra, type ResolvedElectronOptions } from './options.ts';
-import { PageTarget, retryWhileCommitting } from './page.ts';
+import { PageTarget, retryWhileCommitting, type GuestHost } from './page.ts';
 import { placementOf, rolesOf, type PageRole, type Placement } from './views.ts';
 import { screenId, type AppWindow, type Windows } from './windows.ts';
 
@@ -345,7 +345,7 @@ export class AppProcess {
       const changed = app.pages.get(targetInfo.targetId);
       changed?.targetNavigated(targetInfo.url);
       changed?.typed(targetInfo.type);
-      changed?.focusKeyboardWith(targetInfo.type === 'webview' ? webviewFocus(app, changed, targetInfo.parentId) : undefined);
+      changed?.hostedBy(targetInfo.type === 'webview' ? guestHost(app, changed, targetInfo.parentId) : undefined);
       if (targetInfo.url !== '') app.wakeLaunch?.();
     });
     root.on('Target.targetDestroyed', ({ targetId }) => {
@@ -795,17 +795,38 @@ function osWindowTitle({ BrowserWindow, webContents }: ElectronMainModule, targe
   return window instanceof BrowserWindow && window.webContents.id === contents.id ? window.getTitle() : undefined;
 }
 
-function webviewFocus(app: RunningApp, guest: PageTarget, embedderId: string | undefined): (check: () => void) => Promise<void> {
+function guestHost(app: RunningApp, guest: PageTarget, embedderId: string | undefined): GuestHost {
   let contentsId: Promise<number | undefined> | undefined;
-  return async (check) => {
+  const embedderOf = (): PageTarget | undefined => {
     const embedder = embedderId === undefined ? undefined : app.pages.get(embedderId);
-    if (embedder === undefined || embedder.isClosed()) throw notActionable(WEBVIEW_UNFOCUSED);
-    await embedder.takeKeyboard(check);
+    return embedder === undefined || embedder.isClosed() ? undefined : embedder;
+  };
+  const findWebview = async (): Promise<string> => {
     contentsId ??= app.main.then((main) => main?.evaluate(({ webContents }, targetId) => webContents.fromDevToolsTargetId(targetId)?.id, guest.targetId)).catch(() => undefined);
-    const id = (await contentsId) ?? null;
-    check();
-    const { result } = await embedder.session.send('Runtime.evaluate', { expression: `(${FOCUS_WEBVIEW})(${JSON.stringify({ contentsId: id, url: guest.url() })})`, returnByValue: true });
-    if (result.value !== true) throw notActionable(WEBVIEW_UNFOCUSED);
+    return `(${FIND_WEBVIEW})(${JSON.stringify({ contentsId: (await contentsId) ?? null, url: guest.url() })})`;
+  };
+  return {
+    async focus(check) {
+      const embedder = embedderOf();
+      if (embedder === undefined) throw notActionable(WEBVIEW_UNFOCUSED);
+      await embedder.takeKeyboard(check);
+      const webview = await findWebview();
+      check();
+      const { result } = await embedder.session.send('Runtime.evaluate', { expression: `(${FOCUS_WEBVIEW})(${webview})`, returnByValue: true });
+      if (result.value !== true) throw notActionable(WEBVIEW_UNFOCUSED);
+    },
+    async webview() {
+      const embedder = embedderOf();
+      if (embedder === undefined) return undefined;
+      const { result } = await embedder.session.send('Runtime.evaluate', { expression: await findWebview() });
+      if (result.objectId === undefined) return undefined;
+      try {
+        const { node } = await embedder.session.send('DOM.describeNode', { objectId: result.objectId });
+        return { page: embedder, backendNodeId: node.backendNodeId };
+      } finally {
+        void embedder.session.send('Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
+      }
+    },
   };
 }
 
@@ -831,15 +852,14 @@ const REFOCUS_WEBVIEW = String((): boolean => {
 
 const WEBVIEW_UNFOCUSED = 'keyboard input to this screen goes through its <webview> element, and that element did not take focus in the window that holds it, so the keys would reach another element';
 
-const FOCUS_WEBVIEW = String(({ contentsId, url }: { readonly contentsId: number | null; readonly url: string }): boolean => {
+const FIND_WEBVIEW = String(({ contentsId, url }: { readonly contentsId: number | null; readonly url: string }): HTMLElement | undefined => {
   type Webview = HTMLElement & { getWebContentsId(): number; getURL(): string };
   const closed = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
-  const shadowOf = (element: Element): ShadowRoot | null => element.shadowRoot ?? closed?.get(element) ?? null;
   const webviews: Webview[] = [];
   const visit = (root: Document | ShadowRoot): void => {
     for (const element of root.querySelectorAll('*')) {
       if (element.localName === 'webview' && element instanceof HTMLElement) webviews.push(element as Webview);
-      const shadow = shadowOf(element);
+      const shadow = element.shadowRoot ?? closed?.get(element) ?? null;
       if (shadow !== null) visit(shadow);
     }
   };
@@ -852,12 +872,16 @@ const FOCUS_WEBVIEW = String(({ contentsId, url }: { readonly contentsId: number
     }
   };
   const matches = webviews.filter(shows);
-  const webview = matches.length === 1 ? matches[0] : undefined;
+  return matches.length === 1 ? matches[0] : undefined;
+});
+
+const FOCUS_WEBVIEW = String((webview: HTMLElement | undefined): boolean => {
   if (webview === undefined) return false;
+  const closed = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
   const focused = (): Element | null => {
     let active = document.activeElement;
     while (active !== null && active.localName !== 'webview') {
-      const inner = shadowOf(active)?.activeElement ?? null;
+      const inner = (active.shadowRoot ?? closed?.get(active) ?? null)?.activeElement ?? null;
       if (inner === null) break;
       active = inner;
     }

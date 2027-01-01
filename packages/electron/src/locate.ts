@@ -129,9 +129,18 @@ export async function readWindow(devtools: DevTools, window: AppWindow, mode: Re
   if (mode === 'all') return await readAll(devtools, window, context, undefined, false, false);
   const { page } = window;
   const { generation } = page;
-  const [answer, placed] = await Promise.all([inDocument(window, generation, () => devtools.read(page, { ...readOptions(context), mode: treeMode(page) }, [])), page.placement()]);
-  if (page.generation !== generation) throw stale('the window loaded another document while it was read');
-  return built(window, generation, answer, answer, true, placed?.shown === false);
+  const [answer, placed, host] = await inDocument(window, generation, () =>
+    Promise.all([devtools.read(page, { ...readOptions(context), mode: treeMode(page) }, []), page.placement(), webviewHidden(devtools, page)]),
+  );
+  return built(window, generation, answer, answer, true, placed?.shown === false || host.hidden);
+}
+
+async function webviewHidden(devtools: DevTools, page: PageTarget): Promise<{ readonly hidden: boolean; readonly unrendered: boolean }> {
+  const shown = { hidden: false, unrendered: false };
+  if (!page.isGuest()) return shown;
+  const webview = await page.webview();
+  if (webview === undefined || (await devtools.callOn(webview.page, webview.backendNodeId, 'checkFrameOwner', false)).ok) return shown;
+  return { hidden: true, unrendered: !(await devtools.callOn(webview.page, webview.backendNodeId, 'isRendered')) };
 }
 
 function filterFor(expression: LocatorExpression | undefined): AllCandidateFilter | undefined {
@@ -158,22 +167,25 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
   const { page } = window;
   const { generation } = page;
   const placing = page.placement();
-  const answer = await inDocument(window, generation, () =>
-    devtools.read(
-      page,
-      {
-        ...readOptions(context),
-        mode: { kind: 'all', maxNodes: MAX_LOCATE_NODES, idSeed: page.reserveIds(MAX_LOCATE_NODES), ...(filter === undefined ? {} : { filter, countSkipped: true }) },
-        ...(withScreen ? { screen: treeMode(page) } : {}),
-        valued,
-      },
-      expression === undefined ? [] : expressionSelectors(expression),
-    ),
+  const [answer, host] = await inDocument(window, generation, () =>
+    Promise.all([
+      devtools.read(
+        page,
+        {
+          ...readOptions(context),
+          mode: { kind: 'all', maxNodes: MAX_LOCATE_NODES, idSeed: page.reserveIds(MAX_LOCATE_NODES), ...(filter === undefined ? {} : { filter, countSkipped: true }) },
+          ...(withScreen ? { screen: treeMode(page) } : {}),
+          valued,
+        },
+        expression === undefined ? [] : expressionSelectors(expression),
+      ),
+      webviewHidden(devtools, page),
+    ]),
   );
   const invalid = Object.entries(answer.invalid)[0];
   if (invalid !== undefined) throw new TestError('INVALID_LOCATOR', `${JSON.stringify(invalid[0])} is not a CSS selector: ${invalid[1]}`);
   if (expression !== undefined && answer.truncated) throw stale(`the window was read only in part (more than ${MAX_LOCATE_NODES} elements), so its matches may not be all of them`);
-  const hidden = (await placing)?.shown === false;
+  const hidden = (await placing)?.shown === false || host.hidden;
   if (page.generation !== generation) throw stale('the window loaded another document while it was read');
   const read = built(window, generation, answer, answer, false, hidden);
   const idOf = (id: string): string => nodeId(window, generation, id);
@@ -189,7 +201,7 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
   return {
     ...read,
     selected: new Map(Object.entries(answer.selected).map(([selector, ids]) => [selector, new Set(ids.map(idOf))])),
-    ariaHidden: new Set(answer.ids.filter((_, index) => answer.nodes[index]?.ariaHidden === true).map(idOf)),
+    ariaHidden: new Set(answer.ids.filter((_, index) => host.unrendered || answer.nodes[index]?.ariaHidden === true).map(idOf)),
     mixed: new Set(answer.ids.filter((_, index) => answer.nodes[index]?.mixed === true).map(idOf)),
     labels,
     ariaReads,

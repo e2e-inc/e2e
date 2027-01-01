@@ -46,6 +46,16 @@ export async function retryWhileCommitting<T>(
 
 type PageEvent = 'close' | 'crash' | 'load' | 'document' | 'navigate' | 'arrive';
 
+export interface WebviewElement {
+  readonly page: PageTarget;
+  readonly backendNodeId: number;
+}
+
+export interface GuestHost {
+  focus(check: () => void): Promise<void>;
+  webview(): Promise<WebviewElement | undefined>;
+}
+
 export function thrown(details: { readonly text: string; readonly exception?: { readonly description?: string } }): string {
   return details.exception?.description ?? details.text;
 }
@@ -73,8 +83,8 @@ export class PageTarget implements InputTarget {
   private pendingNavigation = false;
   private failedUrl: string | undefined;
   private gestures: Promise<unknown> = Promise.resolve();
-  private keyboardFocus: ((check: () => void) => Promise<void>) | undefined;
   private placer: (() => Promise<Placement | undefined>) | undefined;
+  private host: GuestHost | undefined;
   private readonly handlers = new Map<PageEvent, Set<() => void>>();
 
   constructor(
@@ -104,8 +114,8 @@ export class PageTarget implements InputTarget {
     if (url !== this.failedUrl) this.address = url;
   }
 
-  focusKeyboardWith(focus: ((check: () => void) => Promise<void>) | undefined): void {
-    this.keyboardFocus = focus;
+  hostedBy(host: GuestHost | undefined): void {
+    this.host = host;
   }
 
   placeWith(placer: () => Promise<Placement | undefined>): void {
@@ -117,7 +127,11 @@ export class PageTarget implements InputTarget {
   }
 
   async takeKeyboard(check: () => void): Promise<void> {
-    await this.keyboardFocus?.(check);
+    await this.host?.focus(check);
+  }
+
+  async webview(): Promise<WebviewElement | undefined> {
+    return await this.host?.webview();
   }
 
   typed(type: string): void {
