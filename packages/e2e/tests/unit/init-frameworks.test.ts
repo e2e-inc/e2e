@@ -121,6 +121,11 @@ describe('detectFramework on a Vite app', () => {
     ['concurrently -n web,api "vite --port 4500" "json-server -p 3001"', 4500],
     ['cross-env NODE_ENV=development vite --port 4600', 4600],
     ['pnpm exec vite', 5173],
+    ['bunx --bun vite', 5173],
+    ['bun --bun vite --port 4100', 4100],
+    ['bun run vite', 5173],
+    ['bun run --bun vite', 5173],
+    ['bun --bun run vite', 5173],
     ['concurrently -k "vite" "tsc -w"', 5173],
     ['bash -c "vite --port 4300"', 4300],
     ['concurrently --kill-others "vite" "tsc -w"', 5173],
@@ -140,6 +145,8 @@ describe('detectFramework on a Vite app', () => {
     ['vite build --watch', 'the dev script does not start the Vite dev server'],
     ['react-router dev', 'the dev script does not start the Vite dev server'],
     ['storybook dev -p 6006', 'the dev script does not start the Vite dev server'],
+    ['bun run dev:web', 'the dev script does not start the Vite dev server'],
+    ['bun --bun vite build', 'the dev script does not start the Vite dev server'],
     ['vite --port $PORT', 'init cannot read a fixed port from the dev script'],
   ])('cannot start an app whose dev script is %j', (dev, reason) => {
     expect(vite({ dev })).toEqual({ kind: 'unsupported', framework: 'Vite', docs: '/reference/cli#vite-apps', reason });
