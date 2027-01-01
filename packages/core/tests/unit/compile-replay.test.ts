@@ -28,6 +28,7 @@ describe('compileAction', () => {
     [{ name: 'type', locator: field, source: { kind: 'literal', value: 'Hi zofia-9f3a1c, `${x}`' } }, "await screen.getByLabel('Note').fill(`Hi ${params.rows[0]}, \\`\\${x}\\``);"],
     [{ name: 'type', locator: field, source: { kind: 'literal', value: 'zofia-9f3a1c / proj-868ed294' } }, "await screen.getByLabel('Note').fill(`${params.rows[0]} / ${params.codes['9007199254740993']}`);"],
     [{ name: 'upload', locator: field, paths: ['a.png', 'b.png'] }, "await screen.getByLabel('Note').setInputFiles(['a.png', 'b.png']);"],
+    [{ name: 'scrollUntil', text: 'Row 512', direction: 'down', screens: 40, durationMs: 4_000, found: { code: "screen.getByTestId('row-512')" } }, "await screen.scrollUntilVisible(screen.getByTestId('row-512'), { timeout: 120000 });"],
     [{ name: 'scrollUntil', text: 'Row 512', direction: 'down', screens: 40, durationMs: 75_000, found: { code: "screen.getByTestId('row-512')" } }, "await screen.scrollUntilVisible(screen.getByTestId('row-512'), { timeout: 150000 });"],
   ])('writes %o as a line of test code', (action, code) => {
     expect(lineOf(action)).toBe(code);

@@ -39,7 +39,7 @@ describe('looks for an alert the recording does not know', () => {
   const watching = (...screens: readonly (readonly string[] | Promise<readonly string[]>)[]) => {
     const left = [...screens];
     const glance = vi.fn(async () => (await (left.shift() ?? [])).map((text) => ({ text, listed: true })));
-    return { glance, watch: new AlertWatch({ glance, expected: new Set(['Order placed']), digest: (text) => text }) };
+    return { watch: new AlertWatch({ glance, expected: new Set(['Order placed']), digest: (text) => text }) };
   };
 
   beforeEach(() => {
@@ -77,21 +77,9 @@ describe('looks for an alert the recording does not know', () => {
   it('forgets a flicker once a look between two checks was clean', async () => {
     const { watch } = watching(['Updating'], ['Order placed'], ['Updating'], []);
     await waits(watch, 1);
-    await watch.beforeAction(signal);
+    await watch.look(signal);
     await waits(watch, 2);
     expect(watch.unexpected).toBeUndefined();
-  });
-
-  it.each([
-    ['another action ended', (watch: AlertWatch) => watch.actionEnded()],
-    ['the action waited for its control', () => void vi.advanceTimersByTime(1_000)],
-  ])('looks again before sending when %s since the last look', async (_when, passes) => {
-    const { glance, watch } = watching([], ['Payment failed'], ['Payment failed']);
-    await watch.beforeAction(signal);
-    await watch.beforeSending(signal);
-    expect(glance).toHaveBeenCalledOnce();
-    passes(watch);
-    await expect(watch.beforeSending(signal)).rejects.toThrow('"Payment failed"');
   });
 });
 

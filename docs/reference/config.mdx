@@ -2573,9 +2573,10 @@ The step's cache detail names the reason. Things that limit a replay:
 
 A replay stops when the screen shows an alert, such as "Payment failed", that
 wasn't there while the step was recorded, even if the recorded checks would
-pass. e2e looks for elements with the `alert` or `alertdialog` role before each
-action, while a check waits, and after the last check, and sends no more actions
-once it finds one.
+pass. e2e looks for elements with the `alert` or `alertdialog` role right before
+it sends an action, while an action or a check waits, and after the last check,
+and sends no more actions once it finds one. The look before an action counts
+toward that action's timeout.
 
 - An alert the recording saw doesn't stop it, and neither does one the
   `agent.act` step before it ended on. Numbers and codes that hold a digit can

@@ -71,9 +71,9 @@ calls the model: a recording that no longer replays fails its step as
 The scenarios tagged `live` need the model, so the strict pass leaves them
 out and a second pass runs them. iOS replays leniently.
 
-Android `.replay.md` recordings are committed for the strict pass; iOS recordings
-still need to be recorded with `test:agent`, so iOS calls the model for every
-step until then.
+Seven iOS scenarios have no recording, because e2e could not turn their run into
+one: Login Form, Modal Flow, Vision Only, Flattened Login, Sticky Chrome Target,
+Stripe PaymentSheet, and Apple Pay. iOS calls the model for those.
 
 Each job posts its run to the pull request as one comment (`e2e ios:
 44 passed`, `e2e android agent: ...`) through `@e2e-dev/github`, like the web

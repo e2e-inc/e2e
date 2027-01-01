@@ -2,11 +2,13 @@ import { TestError } from '../internal/errors.ts';
 import { sha256Hex } from '../internal/ids.ts';
 import { takesText } from '../internal/roles.ts';
 import { normalizeText } from '../internal/text.ts';
+import { Deadline, POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
 import type { AgentObservation, RedactedNode } from './observation.ts';
 import type { ParamTemplate } from './step-params.ts';
 
 const DIGEST_CHARS = 16;
-const LOOK_EVERY_MS = 250;
+const POLL_EVERY_MS = 250;
+const UNREADABLE_MS = 5_000;
 const WAIT_SHARE = 4;
 const VARYING = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[A-Za-z]*\p{N}[A-Za-z\p{N}]*(?:[.,:/]\p{N}+)*/giu;
 
@@ -49,10 +51,9 @@ export interface AlertWatchOptions {
 }
 
 export class AlertWatch {
-  private nextLookAt = 0;
+  private nextPollAt = 0;
   private costMs = 0;
-  private finished = 0;
-  private lookedAfter = -1;
+  private polling = false;
   private suspected: ReadonlySet<string> = new Set();
   private found: string | undefined;
 
@@ -66,34 +67,20 @@ export class AlertWatch {
     if (this.found !== undefined) throw new TestError('ACTION_FAILED', unexpectedAlert(this.found));
   }
 
-  actionEnded(): void {
-    this.finished += 1;
-  }
-
   async look(signal: AbortSignal): Promise<void> {
     if (this.found !== undefined) return;
-    const finished = this.finished;
-    const shown = await this.unknown(signal, false);
-    const held = shown.size === 0 ? shown : await this.unknown(signal, true);
+    const unreadable = new Deadline(UNREADABLE_MS);
+    const shown = await this.readable(signal, false, unreadable);
+    const held = shown.size === 0 ? shown : await this.readable(signal, true, unreadable);
     this.suspected = new Set();
-    this.lookedAfter = Math.max(this.lookedAfter, finished);
     this.confirm(held.values().next().value);
-  }
-
-  async beforeAction(signal: AbortSignal): Promise<void> {
-    await this.look(signal);
-    this.refuse();
-  }
-
-  async beforeSending(signal: AbortSignal): Promise<void> {
-    if (this.lookedAfter !== this.finished || Date.now() >= this.nextLookAt) await this.look(signal);
-    this.refuse();
   }
 
   async whileWaiting(signal: AbortSignal, remainingMs: number): Promise<void> {
     const budgetMs = remainingMs / WAIT_SHARE;
-    if (this.found !== undefined || budgetMs <= 0 || this.costMs > budgetMs || Date.now() < this.nextLookAt) return;
-    this.nextLookAt = Number.POSITIVE_INFINITY;
+    if (this.found !== undefined || this.polling || Date.now() < this.nextPollAt) return;
+    if (budgetMs <= 0 || this.costMs > budgetMs) return;
+    this.polling = true;
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(new Error('the look for alerts took too long')), budgetMs);
     try {
@@ -101,9 +88,10 @@ export class AlertWatch {
       this.confirm([...shown].find(([digest]) => this.suspected.has(digest))?.[1]);
       this.suspected = new Set(shown.keys());
     } catch {
-      this.nextLookAt = Date.now() + WAIT_SHARE * budgetMs;
+      this.nextPollAt = Date.now() + WAIT_SHARE * budgetMs;
     } finally {
       clearTimeout(timer);
+      this.polling = false;
     }
   }
 
@@ -111,11 +99,22 @@ export class AlertWatch {
     this.found ??= text;
   }
 
+  private async readable(signal: AbortSignal, settled: boolean, unreadable: Deadline): Promise<ReadonlyMap<string, string>> {
+    for (;;) {
+      try {
+        return await this.unknown(signal, settled);
+      } catch (cause) {
+        if (signal.aborted || unreadable.expired()) throw cause;
+        await sleep(POLL_INTERVAL_MS, signal);
+      }
+    }
+  }
+
   private async unknown(signal: AbortSignal, settled: boolean): Promise<ReadonlyMap<string, string>> {
     const startedAt = Date.now();
     const shown = await this.options.glance(signal, settled);
     if (!settled) this.costMs = Date.now() - startedAt;
-    this.nextLookAt = Date.now() + Math.max(LOOK_EVERY_MS, WAIT_SHARE * this.costMs);
+    this.nextPollAt = Date.now() + Math.max(POLL_EVERY_MS, WAIT_SHARE * this.costMs);
     return new Map(shown.map(({ text }) => [this.options.digest(text), text] as const).filter(([digest]) => !this.options.expected.has(digest)));
   }
 }

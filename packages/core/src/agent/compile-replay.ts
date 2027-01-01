@@ -83,7 +83,7 @@ export function compileAction(action: RecordableAction, spell: Spell): Compiled 
     case 'scrollUntil': {
       const parts = [
         ...(action.direction === 'down' ? [] : [`direction: ${spell(action.direction)}`]),
-        ...(action.durationMs !== undefined && action.durationMs > 10_000
+        ...(action.durationMs !== undefined && action.durationMs > 3_000
           ? [`timeout: ${String(Math.max(120_000, Math.ceil((action.durationMs * 2) / 10_000) * 10_000))}`]
           : []),
       ];

@@ -40,6 +40,8 @@ interface CodeCall {
   readonly looks: boolean;
   turn?: Promise<() => void>;
   reserved: boolean;
+  located: boolean;
+  sent: boolean;
   ended: boolean;
   dispatched?: Dispatch;
 }
@@ -146,6 +148,7 @@ export function isUnsent(cause: unknown, unsentOnTimeout: boolean): boolean {
 
 const SEARCHES_BY_SCROLLING = 'screen.scrollUntilVisible';
 const TAB_WAIT_SHARE = 0.8;
+const TOOL_LOOK_MS = 10_000;
 
 export class CodeFence {
   readonly session: TargetSession;
@@ -204,7 +207,7 @@ export class CodeFence {
     return <Args extends unknown[], Result>(options: EngineStepOptions<Args>, run: (call: EngineCall, ...args: Args) => Promise<Result>) => {
       const reads = options.reads ?? options.verifies ?? options.kind === 'assertion';
       const built = build(options, (call, ...args: Args) =>
-        (reads ? this.look(call, () => run(call, ...args)) : this.commit('screen', { action: 'script' }, () => run(call, ...args))));
+        (reads ? this.look(call, () => run(call, ...args)) : this.commit('screen', { action: 'script' }, call, (left) => run(left, ...args))));
       return reads ? (...args: Args) => this.read(() => built(...args)) : built;
     };
   }
@@ -242,7 +245,7 @@ export class CodeFence {
     const reported = (): Promise<T> => this.reported(`tool:${name}`, body);
     return this.runCall('agent', `tools.${name}`, '', () => {
       this.active.toolsUsed = true;
-      return mutates ? this.commit('tools', { action: `tool:${name}` }, reported) : reported();
+      return mutates ? this.commit('tools', { action: `tool:${name}` }, { signal: this.active.signal, timeoutMs: TOOL_LOOK_MS, origin: 'agent' }, reported) : reported();
     });
   }
 
@@ -268,10 +271,9 @@ export class CodeFence {
     if (around?.ended === false && (around.turn !== undefined || this.committing.getStore() === true)) return body();
     const name = this.runtime.redact(label === '' ? api : `${api} ${label}`);
     const looks = options.verifies === true || this.reading.getStore() === true;
-    const call: CodeCall = { api, name, looks, commits: new OperationQueue(), reserved: false, ended: false };
+    const call: CodeCall = { api, name, looks, commits: new OperationQueue(), reserved: false, located: false, sent: false, ended: false };
     const running = this.calls.run(call, async () => {
       try {
-        if (!looks) await block.alerts?.beforeAction(block.signal);
         const value = await body();
         if (options.verifies === true) this.checked();
         if (api === SEARCHES_BY_SCROLLING) block.moves += 1;
@@ -304,7 +306,12 @@ export class CodeFence {
     block.outcome.looks += 1;
     const startedMs = Date.now();
     const seen = await body();
-    if (this.reading.getStore() === true || this.calls.getStore()?.looks === true) await block.alerts?.whileWaiting(block.signal, timeoutMs - (Date.now() - startedMs));
+    const call = this.calls.getStore();
+    const reads = this.reading.getStore() === true || call?.looks === true;
+    if (reads || (call?.located === true && !call.sent)) await block.alerts?.whileWaiting(block.signal, timeoutMs - (Date.now() - startedMs));
+    if (call === undefined || reads) return seen;
+    call.located = true;
+    if (!call.sent) block.alerts?.refuse();
     return seen;
   }
 
@@ -320,7 +327,6 @@ export class CodeFence {
       this.requireAccess(block, call.name);
       if (block.unawaited.size > 0) throw new TestError('INVALID_ARGUMENT', `${call.name} was not sent: a read before it was not awaited; await every call so they run in order`);
       if (!call.reserved) {
-        await block.alerts?.beforeSending(block.signal);
         call.reserved = true;
         await this.host.reserve();
       }
@@ -329,28 +335,47 @@ export class CodeFence {
         const value = await this.committing.run(true, () => body(block, call.name));
         block.outcome = { looks: 0, checks: 0 };
         call.dispatched = dispatch;
+        call.sent = true;
         return value;
       } catch (cause) {
         if (this.machine.state.effect === 'unknown') delete call.dispatched;
         throw cause;
-      } finally {
-        block.alerts?.actionEnded();
       }
     });
   }
 
-  private move<T>(dispatch: Dispatch, body: () => Promise<T>): Promise<T> {
+  private async lookedFirst(block: CodeBlock, name: string, operation: EngineCall): Promise<EngineCall> {
+    if (block.alerts === undefined || this.calls.getStore()?.sent === true) return operation;
+    const deadline = new Deadline(operation.timeoutMs);
+    const late = (): TestError => new TestError('ACTION_FAILED', `operation timed out before ${name} was sent: looking for alerts took the time it had left`);
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), operation.timeoutMs);
+    try {
+      await block.alerts.look(AbortSignal.any([block.signal, operation.signal, stop.signal]));
+    } catch (cause) {
+      requireSendable(block);
+      throw deadline.expired() || operation.signal.aborted ? late() : cause;
+    } finally {
+      clearTimeout(timer);
+    }
+    requireSendable(block);
+    if (deadline.expired()) throw late();
+    return { ...operation, timeoutMs: deadline.remaining() };
+  }
+
+  private move<T>(dispatch: Dispatch, operation: EngineCall, body: (operation: EngineCall) => Promise<T>): Promise<T> {
     return this.inTurn(dispatch, async (block, name) => {
       this.requireOpenGate(name);
+      const left = await this.lookedFirst(block, name, operation);
       try {
-        const value = await body();
+        const value = await body(left);
         block.moves += 1;
         return value;
       } catch (cause) {
         if (mayHaveCommitted(cause) || (dispatch.action === 'scroll' && !isUnsent(cause, true))) this.scrolledBlindly(block, name);
         throw cause;
       }
-    }, body);
+    }, () => body(operation));
   }
 
   private scrolledBlindly(block: CodeBlock, name: string): void {
@@ -361,17 +386,18 @@ export class CodeFence {
     block.uncertain = name;
   }
 
-  private commit<T>(port: ReplayPort, dispatch: Dispatch, body: () => Promise<T>, { unsentOnTimeout = false, prepare }: CommitOptions = {}): Promise<T> {
+  private commit<T>(port: ReplayPort, dispatch: Dispatch, operation: EngineCall, body: (operation: EngineCall) => Promise<T>, { unsentOnTimeout = false, prepare }: CommitOptions = {}): Promise<T> {
     return this.inTurn(dispatch, async (block, name) => {
       if (prepare !== undefined) {
         await prepare();
         requireSendable(block);
       }
+      const left = await this.lookedFirst(block, name, operation);
       if (!this.machine.send(['arm', port])) this.requireOpenGate(name, true);
       this.machine.send(['dispatch', port]);
       block.sent += 1;
       try {
-        const value = await body();
+        const value = await body(left);
         this.machine.send(['result', true]);
         return value;
       } catch (cause) {
@@ -385,7 +411,7 @@ export class CodeFence {
       }
     }, async () => {
       await prepare?.();
-      return body();
+      return body(operation);
     });
   }
 
@@ -445,11 +471,12 @@ export class CodeFence {
   }
 
   private fencedSession(session: TargetSession): TargetSession {
-    const input = <T>(dispatch: Dispatch, body: () => Promise<T>, prepare?: () => Promise<void>): Promise<T> =>
-      this.commit('screen', dispatch, body, { unsentOnTimeout: true, ...(prepare === undefined ? {} : { prepare }) });
-    const typed = <T>(dispatch: Dispatch, body: () => Promise<T>): Promise<T> => input(dispatch, () => this.reported(dispatch.action, body));
-    const outward = <T>(dispatch: Dispatch, body: () => Promise<T>, prepare?: () => Promise<void>): Promise<T> =>
-      this.commit('screen', dispatch, () => this.reported(dispatch.action, body), prepare === undefined ? {} : { prepare });
+    type Send<T> = (operation: EngineCall) => Promise<T>;
+    const input = <T>(dispatch: Dispatch, operation: EngineCall, send: Send<T>, prepare?: () => Promise<void>): Promise<T> =>
+      this.commit('screen', dispatch, operation, send, { unsentOnTimeout: true, ...(prepare === undefined ? {} : { prepare }) });
+    const typed = <T>(dispatch: Dispatch, operation: EngineCall, send: Send<T>): Promise<T> => input(dispatch, operation, (left) => this.reported(dispatch.action, () => send(left)));
+    const outward = <T>(dispatch: Dispatch, operation: EngineCall, send: Send<T>, prepare?: () => Promise<void>): Promise<T> =>
+      this.commit('screen', dispatch, operation, (left) => this.reported(dispatch.action, () => send(left)), prepare === undefined ? {} : { prepare });
     const overrides: Partial<TargetSession> = {
       observe: (operation, options) => this.look(operation, () => session.observe(operation, options)),
       locateNodes: (expression, operation) => this.look(operation, async () => {
@@ -460,25 +487,25 @@ export class CodeFence {
       perform: (ref, action, operation) => {
         if (action.kind === 'fill' && action.sensitive) {
           let { value } = action;
-          return input({ action: 'typeSecret' }, () => session.perform(ref, { ...action, value }, operation), async () => {
+          return input({ action: 'typeSecret' }, operation, (left) => session.perform(ref, { ...action, value }, left), async () => {
             value = await this.host.unseal(action.value, this.located.get(nodeKey(ref, operation)));
           });
         }
         const dispatch: Dispatch = { action: LOCATOR_ACTIONS[action.kind] };
-        const run = (): Promise<void> => session.perform(ref, action, operation);
+        const run: Send<void> = (left) => session.perform(ref, action, left);
         const scrolls = action.kind === 'scrollIntoView' || action.kind === 'scrollTo' || (action.kind === 'swipe' && this.searching);
-        return scrolls ? this.move(dispatch, run) : input(dispatch, run);
+        return scrolls ? this.move(dispatch, operation, run) : input(dispatch, operation, run);
       },
       swipe: (action, operation) => {
-        const run = (): Promise<void> => this.reported('scroll', () => session.swipe(action, operation));
-        return this.searching ? this.move({ action: 'scroll' }, run) : input({ action: 'scroll' }, run);
+        const run: Send<void> = (left) => this.reported('scroll', () => session.swipe(action, left));
+        return this.searching ? this.move({ action: 'scroll' }, operation, run) : input({ action: 'scroll' }, operation, run);
       },
       performAt: (point, action, operation) => {
         const dispatch: Dispatch = pointDispatch(rounded(point), mapPoints(action, rounded));
-        if (this.calls.getStore()?.api.startsWith('screen.') !== true) return input(dispatch, () => session.performAt(point, action, operation));
+        if (this.calls.getStore()?.api.startsWith('screen.') !== true) return input(dispatch, operation, (left) => session.performAt(point, action, left));
         let at = point;
         let clamped = action;
-        return input(dispatch, () => session.performAt(at, clamped, operation), async () => {
+        return input(dispatch, operation, (left) => session.performAt(at, clamped, left), async () => {
           const viewport = await this.viewportFor('target' in action ? [point, action.target] : [point], operation);
           const clamp = (each: ViewportPoint): ViewportPoint => (viewport === undefined ? each : clampToViewport(each, viewport));
           at = clamp(point);
@@ -487,37 +514,37 @@ export class CodeFence {
         });
       },
       keyboard: {
-        type: (text, options, operation) => typed({ action: 'typeText' }, () => session.keyboard.type(text, options, operation)),
-        press: (key, operation) => typed({ action: 'pressKey' }, () => session.keyboard.press(key, operation)),
-        dismiss: (operation) => typed({ action: 'dismissKeyboard' }, () => session.keyboard.dismiss(operation)),
+        type: (text, options, operation) => typed({ action: 'typeText' }, operation, (left) => session.keyboard.type(text, options, left)),
+        press: (key, operation) => typed({ action: 'pressKey' }, operation, (left) => session.keyboard.press(key, left)),
+        dismiss: (operation) => typed({ action: 'dismissKeyboard' }, operation, (left) => session.keyboard.dismiss(left)),
       },
       app: {
         hasOpen: session.app.hasOpen,
         navigate: async (url, operation, options) => {
           refuseUrlCredentials(url);
-          return outward({ action: 'navigate' }, () => session.app.navigate(url, { ...operation, origin: 'agent' }, options));
+          return outward({ action: 'navigate' }, operation, (left) => session.app.navigate(url, { ...left, origin: 'agent' }, options));
         },
-        back: (operation) => outward({ action: 'back' }, () => session.app.back(operation)),
-        resize: (size, operation) => outward({ action: 'resize' }, () => session.app.resize(size, operation)),
-        switchTab: (index, operation) => outward({ action: 'switchTab' }, () => session.app.switchTab(index, operation), () => this.tabOpened(index, operation)),
-        closeTab: (index, operation) => outward({ action: 'closeTab' }, () => session.app.closeTab(index, operation), () => this.tabOpened(index, operation)),
-        open: (operation, options) => outward({ action: 'script' }, () => session.app.open(operation, options)),
-        close: (operation) => outward({ action: 'script' }, () => session.app.close(operation)),
-        reset: (operation) => outward({ action: 'script' }, () => session.app.reset(operation)),
+        back: (operation) => outward({ action: 'back' }, operation, (left) => session.app.back(left)),
+        resize: (size, operation) => outward({ action: 'resize' }, operation, (left) => session.app.resize(size, left)),
+        switchTab: (index, operation) => outward({ action: 'switchTab' }, operation, (left) => session.app.switchTab(index, left), () => this.tabOpened(index, operation)),
+        closeTab: (index, operation) => outward({ action: 'closeTab' }, operation, (left) => session.app.closeTab(index, left), () => this.tabOpened(index, operation)),
+        open: (operation, options) => outward({ action: 'script' }, operation, (left) => session.app.open(left, options)),
+        close: (operation) => outward({ action: 'script' }, operation, (left) => session.app.close(left)),
+        reset: (operation) => outward({ action: 'script' }, operation, (left) => session.app.reset(left)),
       },
       windows: {
         ...session.windows,
         list: (operation) => this.look(operation, () => session.windows.list(operation)),
         url: (operation) => this.look(operation, () => session.windows.url(operation)),
         title: (operation) => this.look(operation, () => session.windows.title(operation)),
-        focus: (id, operation) => outward({ action: 'switchTab' }, () => session.windows.focus(id, operation)),
-        close: (id, operation) => outward({ action: 'closeTab' }, () => session.windows.close(id, operation)),
-        open: (operation) => outward({ action: 'script' }, () => session.windows.open(operation)),
+        focus: (id, operation) => outward({ action: 'switchTab' }, operation, (left) => session.windows.focus(id, left)),
+        close: (id, operation) => outward({ action: 'closeTab' }, operation, (left) => session.windows.close(id, left)),
+        open: (operation) => outward({ action: 'script' }, operation, (left) => session.windows.open(left)),
       },
       extend: () => undefined,
       close: () => Promise.reject(new AgentError('POLICY_DENIED', 'step code cannot close the session')),
       captureState: session.captureState === undefined ? undefined : (operation) => this.look(operation, () => session.captureState!(operation)),
-      restoreState: session.restoreState === undefined ? undefined : (state, operation) => outward({ action: 'script' }, () => session.restoreState!(state, operation)),
+      restoreState: session.restoreState === undefined ? undefined : (state, operation) => outward({ action: 'script' }, operation, (left) => session.restoreState!(state, left)),
     };
     return new Proxy(session, {
       get: (target, key) => {

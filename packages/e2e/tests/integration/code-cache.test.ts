@@ -631,6 +631,89 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
     expect(taps).toEqual(['Review']);
   });
 
+  const slowShop = () => {
+    const state: { onReview: 'alert' | 'unreadable' | 'slow' | 'covered' | '' } = { onReview: '' };
+    const taps: string[] = [];
+    let after: typeof state.onReview = '';
+    const { engine } = createFakeEngine({ platform: 'ios', actions: ['tap'],
+      observe: async () => {
+        // oxlint-disable-next-line e2e/no-test-sleep -- fakes an engine that reads the screen slowly
+        if (after === 'slow') await new Promise((resolve) => { setTimeout(resolve, 600); });
+        if (after !== 'unreadable') return;
+        after = '';
+        throw new EngineError('ENGINE_FAILURE', 'the screen could not be read', { retryable: false });
+      },
+      scene: (stage) => {
+        const alert: ScriptedNode = { id: 'alert', role: 'alert', text: 'Payment failed', states: { hidden: true } };
+        const said: ScriptedNode = { id: 'said', role: 'status', text: 'Draft' };
+        const order: ScriptedNode = { id: 'order', role: 'button', name: 'Order', on: () => {
+          taps.push('Order');
+          said.text = 'Ordered';
+        } };
+        return [{ id: 'review', role: 'button', name: 'Review', on: () => {
+          taps.push('Review');
+          after = state.onReview;
+          if (after === 'alert') stage.after(150, () => { alert.states = { hidden: false }; });
+          if (after !== 'covered') return;
+          alert.states = { hidden: false };
+          order.name = 'Order, covered';
+        } }, order, alert, said];
+      } });
+    return { state, taps, target: { name: 'phone', engine } };
+  };
+
+  it('does not send an action when the alert came while onBeforeAction ran', async () => {
+    const { state, taps, target } = slowShop();
+    project = createProject(suite(`
+  await app.open();
+  await agent.act('${ORDER}', { onBeforeAction: () => new Promise((resolve) => setTimeout(resolve, 400)) });`));
+    await record({ [ORDER]: script }, { target });
+    taps.length = 0;
+    state.onReview = 'alert';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toContain('"Payment failed"');
+    expect(taps).toEqual(['Review']);
+  });
+
+  it('names the alert when it hides the control the next action needs', async () => {
+    const { state, taps, target } = slowShop();
+    await record({ [ORDER]: script }, { target });
+    taps.length = 0;
+    state.onReview = 'covered';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toContain('"Payment failed"');
+    expect(taps).toEqual(['Review']);
+  });
+
+  it('replays past a screen that could not be read once', async () => {
+    const { state, target } = slowShop();
+    await record({ [ORDER]: script }, { target });
+    state.onReview = 'unreadable';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toBeUndefined();
+  });
+
+  it('does not send an action after its own timeout', async () => {
+    const { state, taps, target } = slowShop();
+    await record({ [ORDER]: script }, { target });
+    withBody(`await screen.getByRole('button', 'Review').tap();
+await screen.getByRole('button', 'Order').tap({ timeout: 300 });
+await expect(screen.getByRole('status')).toHaveText('Ordered');`);
+    taps.length = 0;
+    state.onReview = 'slow';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toContain('timed out before');
+    expect(taps).toEqual(['Review']);
+  });
+
   it('records nothing when the screen was too long to list an alert', async () => {
     const { engine } = createFakeEngine({ platform: 'ios', actions: ['tap'], scene: () => {
       const said: ScriptedNode = { id: 'said', role: 'status', text: 'Draft' };
