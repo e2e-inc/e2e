@@ -131,6 +131,20 @@ fn a_tap_goes_beside_what_lies_over_the_middle_of_a_view() {
 }
 
 #[test]
+fn clear_part_rejects_undersized_or_empty_initial_bounds() {
+    for bounds in [
+        Bounds { left: 0, top: 0, right: 0, bottom: 100 },
+        Bounds { left: 0, top: 0, right: CLEAR_PART - 1, bottom: 100 },
+        Bounds { left: 0, top: 0, right: 100, bottom: CLEAR_PART - 1 },
+        Bounds { left: 100, top: 0, right: 50, bottom: 100 },
+    ] {
+        assert_eq!(clear_part(bounds, &[]), None, "{bounds:?}");
+    }
+    let exact = Bounds { left: 10, top: 20, right: 10 + CLEAR_PART, bottom: 20 + CLEAR_PART };
+    assert_eq!(clear_part(exact, &[]), Some(exact));
+}
+
+#[test]
 fn a_tap_stays_above_the_strip_where_a_touch_starts_a_gesture_of_android() {
     let row = |view: u32, bits: u32, top: i32| Node { view, ..node(1, bits, [0, top, 1080, 2400]) };
     let rows =

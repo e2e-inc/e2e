@@ -382,6 +382,16 @@ pub fn banner_nodes<'a, T: Nested, K: PartialEq>(
 /// The largest part of `rect` that is beside everything `taken`, found by cutting off what is in its middle. A part that
 /// is less than `least` wide or high is no place for a tap.
 pub fn clear_part(mut rect: Rect, taken: &[Rect], least: f64) -> Option<Rect> {
+    let is_large = |part: &Rect| {
+        [part.x, part.y, part.width, part.height, part.x + part.width, part.y + part.height].into_iter().all(f64::is_finite)
+            && part.width > 0.0
+            && part.height > 0.0
+            && part.width >= least
+            && part.height >= least
+    };
+    if !is_large(&rect) {
+        return None;
+    }
     while let Some(other) = taken.iter().find(|other| other.contains(rect.center())) {
         let Rect { x, y, width, height } = rect;
         let (right, bottom) = (other.x + other.width, other.y + other.height);
@@ -391,7 +401,7 @@ pub fn clear_part(mut rect: Rect, taken: &[Rect], least: f64) -> Option<Rect> {
             Rect { width: other.x - x, ..rect },
             Rect { x: right, width: x + width - right, ..rect },
         ];
-        rect = parts.into_iter().filter(|part| part.width >= least && part.height >= least).max_by(|a, b| a.area().total_cmp(&b.area()))?;
+        rect = parts.into_iter().filter(|part| is_large(part) && (part.width < width || part.height < height)).max_by(|a, b| a.area().total_cmp(&b.area()))?;
     }
     Some(rect)
 }
@@ -605,5 +615,24 @@ mod tests {
         assert_eq!(both(&[frame(8.0, 700.0), frame(8.0, 766.0)]), (Some(0), Some(1)), "a sheet with one action, over the one that cancels");
         assert_eq!(both(&[frame(66.0, 499.0)]), (Some(0), Some(0)));
         assert_eq!(both(&[]), (None, None));
+    }
+
+    #[test]
+    fn clear_part_rejects_undersized_or_empty_initial_rects() {
+        for rect in [
+            Rect { x: 0.0, y: 0.0, width: 0.0, height: 50.0 },
+            Rect { x: 0.0, y: 0.0, width: 7.9, height: 50.0 },
+            Rect { x: 0.0, y: 0.0, width: 50.0, height: 4.0 },
+            Rect { x: 0.0, y: 0.0, width: -10.0, height: 50.0 },
+            Rect { x: f64::NAN, y: 0.0, width: 50.0, height: 50.0 },
+            Rect { x: 1.7e308, y: 0.0, width: 1.0e308, height: 100.0 },
+        ] {
+            assert_eq!(clear_part(rect, &[], CLEAR_PART), None, "{rect:?}");
+        }
+        let exact = Rect { x: 0.0, y: 0.0, width: CLEAR_PART, height: CLEAR_PART };
+        assert_eq!(clear_part(exact, &[], CLEAR_PART), Some(exact));
+        let huge = Rect { x: 0.0, y: 0.0, width: 1.0e200, height: 1.0e200 };
+        let mid = Rect { x: 0.4e200, y: 0.0, width: 0.2e200, height: 1.0e200 };
+        assert!(clear_part(huge, &[mid], CLEAR_PART).is_some());
     }
 }

@@ -604,6 +604,9 @@ const CLEAR_PART: i32 = 24;
 fn clear_part(mut bounds: Bounds, taken: &[&Bounds]) -> Option<Bounds> {
     let span = |start: i32, end: i32| i64::from(end) - i64::from(start);
     let is_large = |part: &Bounds| span(part.left, part.right) >= i64::from(CLEAR_PART) && span(part.top, part.bottom) >= i64::from(CLEAR_PART);
+    if !is_large(&bounds) {
+        return None;
+    }
     while let Some(other) = taken.iter().find(|other| contains(other, center(&bounds))) {
         let parts = [
             Bounds { bottom: other.top, ..bounds },
