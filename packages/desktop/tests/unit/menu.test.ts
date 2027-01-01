@@ -789,6 +789,48 @@ describe('app.menu.click()', () => {
     expect(fake.of('menuClick')[0]?.args[0]).toMatchObject({ path: ['File', 'Save'] });
   });
 
+  it('snapshots path and options before entering the step wrapper while confirmation is awaited', async () => {
+    const { fake, handle } = await openDesktop({
+      scenario: { menuLevel: [menuLevels([BAR])], menuClick: [{ ok: true, data: {} }] },
+    });
+    let confirm!: () => void;
+    let enteredConfirmation!: () => void;
+    const confirmed = new Promise<void>((resolve) => {
+      confirm = resolve;
+    });
+    const waiting = new Promise<void>((resolve) => {
+      enteredConfirmation = resolve;
+    });
+    const recorded: { readonly name: string; readonly label: string; readonly timeoutMs: number }[] = [];
+    const gatingStep: EngineStepFactory = <Args extends unknown[], Result>(
+      options: EngineStepOptions<Args>,
+      run: (call: EngineCall, ...args: Args) => Promise<Result>,
+    ) =>
+      async (...args: Args): Promise<Result> => {
+        const budget = typeof options.timeout === 'function' ? options.timeout(...args) : options.timeout;
+        const timeoutMs = typeof budget === 'number' ? budget : 2_000;
+        const label = options.label?.(...args) ?? '';
+        recorded.push({ name: options.name, label, timeoutMs });
+        enteredConfirmation();
+        await confirmed;
+        return await run({ signal: new AbortController().signal, timeoutMs, origin: 'test' }, ...args);
+      };
+    const gated = handle.extend!(gatingStep, {} as Screen).app.menu;
+
+    const path = ['File', 'Autosave'];
+    const options: { timeout?: number; bogus?: boolean } = { timeout: 1_500 };
+    const pending = gated.click(path, options);
+    await waiting;
+    expect(recorded).toEqual([{ name: 'app.menu.click', label: 'File > Autosave', timeoutMs: 1_500 }]);
+    path[1] = 'Open…';
+    options.timeout = 50;
+    options.bogus = true;
+    confirm();
+    await pending;
+    expect(fake.of('menuClick')).toHaveLength(1);
+    expect(fake.of('menuClick')[0]?.args[0]).toMatchObject({ path: ['File', 'Autosave'] });
+  });
+
   it('cancels and drains an in-flight menu click during close() on an attached app and during closeApp()', async () => {
     const attachedPid = standIn();
     let releaseAttached!: () => void;

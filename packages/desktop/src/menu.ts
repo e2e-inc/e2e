@@ -141,30 +141,50 @@ function isPattern(value: unknown): value is string | RegExp {
   return typeof value === 'string' || types.isRegExp(value);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function snapshotPath(path: readonly (string | RegExp)[]): readonly (string | RegExp)[] {
+  if (!Array.isArray(path)) return path;
+  return Array.from(path as readonly unknown[], (segment) => (types.isRegExp(segment) ? new RegExp(segment.source, segment.flags) : segment)) as readonly (string | RegExp)[];
+}
+
+function snapshotOptions(options: { readonly timeout?: number } | undefined): { readonly timeout?: number } | undefined {
+  if (!isPlainObject(options)) return options;
+  const source: Record<string, unknown> = options;
+  const copy: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.getOwnPropertyNames(source)) {
+    copy[key] = source[key];
+  }
+  return copy;
+}
+
 export function desktopMenu(surface: () => DesktopSurface, step: EngineStepFactory): DesktopMenu {
+  const runClick: DesktopMenu['click'] = step(
+    {
+      name: 'app.menu.click',
+      label: (path: readonly (string | RegExp)[]) => {
+        if (!Array.isArray(path) || path.length === 0) return '';
+        return path.every(isPattern) ? path.map(String).join(' > ') : '';
+      },
+      timeout: (_path, options?: { readonly timeout?: number }) => timeoutOption(options),
+    },
+    async (call, path: readonly (string | RegExp)[], options?: { readonly timeout?: number }) => {
+      rejectUnknownOptions('app.menu.click', options, ['timeout']);
+      if (!Array.isArray(path) || path.length === 0 || !path.every(isPattern)) {
+        throw new TestError(
+          'INVALID_ARGUMENT',
+          `app.menu.click() takes the item's path from the menu bar down, a string or a RegExp per level: ['File', 'Save']`,
+        );
+      }
+      await surface().clickMenu(path, call);
+    },
+  );
   return {
     items: step({ name: 'app.menu.items' }, (call) => surface().menuItems(call)),
-    click: step(
-      {
-        name: 'app.menu.click',
-        label: (path: readonly (string | RegExp)[]) => {
-          if (!Array.isArray(path) || path.length === 0) return '';
-          const segments = Array.from(path);
-          return segments.every(isPattern) ? segments.map(String).join(' > ') : '';
-        },
-        timeout: (_path, options?: { readonly timeout?: number }) => timeoutOption(options),
-      },
-      async (call, path: readonly (string | RegExp)[], options?: { readonly timeout?: number }) => {
-        rejectUnknownOptions('app.menu.click', options, ['timeout']);
-        const segments = Array.isArray(path) ? Array.from(path) : undefined;
-        if (segments === undefined || segments.length === 0 || !segments.every(isPattern)) {
-          throw new TestError(
-            'INVALID_ARGUMENT',
-            `app.menu.click() takes the item's path from the menu bar down, a string or a RegExp per level: ['File', 'Save']`,
-          );
-        }
-        await surface().clickMenu(segments, call);
-      },
-    ),
+    click: async (path, options) => await runClick(snapshotPath(path), snapshotOptions(options)),
   };
 }
