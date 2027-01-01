@@ -4,7 +4,9 @@ use super::secrets::{Ime, LASTS, is_secret, kind_in};
 use super::session::ApksimSession;
 use super::tree::{Field, Views};
 use crate::android::CLEANUP;
-use crate::android::input::{CTRL, DOUBLE_TAP_MS, FOCUS, KEYS_AT_ONCE, REST_BEFORE_DROP_MS, Screen, focused_field, keycode, millis, runs, shown_in, took};
+use crate::android::input::{
+    CTRL, DOUBLE_TAP_MS, FOCUS, KEYS_AT_ONCE, REST_BEFORE_DROP_MS, Screen, focus_arguments, focused_field, keycode, runs, shown_in, took,
+};
 use crate::android::protocol::{Arguments, KeyGoal, Operation, Refusal, bits};
 use crate::call::Call;
 use crate::types::*;
@@ -201,7 +203,6 @@ impl ApksimSession {
     /// engine's socket, so none of it is in the engine's log, and a secret can go this way.
     fn fill_in_app(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
         let at = self.aim(params.point, params.target.as_ref(), call)?;
-        let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
         let earlier = if params.sensitive {
             None
         } else {
@@ -209,8 +210,7 @@ impl ApksimSession {
             let view = focused_field(&self.look(call)?.tree).map(|field| field.view);
             Some(Earlier { view, starts: self.ime(call)?.starts })
         };
-        let arguments = Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).text(app);
-        self.ask(Operation::Focus, &arguments, call)?.map_err(|(_, failure)| failure)?;
+        self.ask(Operation::Focus, &focus_arguments(at, None, params, call), call)?.map_err(|(_, failure)| failure)?;
         // The tap that gave the field its focus may already have gone out.
         self.replace_in_app(params, earlier.as_ref(), call).map_err(DriverFailure::delivered)
     }

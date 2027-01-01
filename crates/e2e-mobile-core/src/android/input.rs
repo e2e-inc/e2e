@@ -415,6 +415,14 @@ pub(super) struct Followed {
     off: Point,
 }
 
+/// What `Operation::Focus` takes, for a device and for apksim alike: both ask the same server.
+pub(super) fn focus_arguments(at: Point, followed: Option<Followed>, params: &FillParams, call: &Call) -> Arguments {
+    let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
+    // The device finds a field on a screen that draws on by its view, at the moment its tap goes out.
+    let (view, off) = followed.map_or((0, Point::default()), |field| (field.view as i32, field.off));
+    Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).int(view).float(off.x).float(off.y).text(app)
+}
+
 /// The notifications on the screen, and when the session first saw each. Android does not say when one came in, and it came
 /// in no later than that.
 #[derive(Default)]
@@ -638,12 +646,7 @@ impl AndroidSession {
             Some(target) => self.aim_at(target, 1, call)?,
             None => (self.aim(params.point, None, call)?, None),
         };
-        let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
-        // The device finds a field on a screen that draws on by its view, at the moment its tap goes out.
-        let (view, off) = followed.map_or((0, Point::default()), |field| (field.view as i32, field.off));
-        let arguments =
-            Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).int(view).float(off.x).float(off.y).text(app);
-        let answer = self.agent.request(Operation::Focus, &arguments, call)?;
+        let answer = self.agent.request(Operation::Focus, &focus_arguments(at, followed, params, call), call)?;
         let focused = Reader::new(&answer).int().map(|view| view as u32);
         // The tap that gave the field its focus may already have gone out.
         focused.and_then(|view| self.replace_text(params, view, call)).map_err(DriverFailure::delivered)

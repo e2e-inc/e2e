@@ -695,7 +695,7 @@ fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_th
     assert_eq!([*focus, *set], [Operation::Focus as u8, Operation::SetText as u8]);
     assert_eq!(
         (&at[..8], at[12], &at[13..]),
-        (&[540f32.to_be_bytes(), 150f32.to_be_bytes()].concat()[..], 1, &b""[..]),
+        (&[540f32.to_be_bytes(), 150f32.to_be_bytes()].concat()[..], 1, &[0; 12][..]),
         "the secret is for the field at the point"
     );
     assert_eq!(secret.as_slice(), b"\x01hunter2");
@@ -712,6 +712,68 @@ fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_th
     let typed = session.type_text(&TypeParams { text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();
     assert_eq!((typed.code, sent.lock().unwrap().len()), (DriverErrorCode::UnsupportedCapability, 0), "a secret is for a field that is named");
     assert!(engine.changes().is_empty());
+}
+
+/// The server in the app reads the arguments of a focus one after the other, so what this side leaves out shifts all that follows.
+#[test]
+fn a_fill_asks_for_the_focus_in_the_order_the_server_reads() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        _ => SECURE_IME.to_vec(),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    serve(&socket, move |operation, arguments| {
+        if operation == Operation::Focus as u8 {
+            log.lock().unwrap().push(arguments.to_vec());
+        }
+        if operation == Operation::Tree as u8 { accessible_screen("dev.app/dev.app.Main") } else { Vec::new() }
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    let screen = session.snapshot(&WHOLE, &call(5000)).unwrap();
+    let field = screen.nodes.iter().find(|node| node.identifier.as_deref() == Some("password-input")).unwrap();
+    let target = NodeTarget {
+        role: field.role.clone(),
+        identifier: field.identifier.clone(),
+        label: field.label.clone(),
+        rect: field.rect,
+        parent: None,
+        secure: field.secure,
+        bundle_id: Some("dev.app".into()),
+        content: None,
+        by_identifier: false,
+    };
+    let params = FillParams { point: field.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
+    session.fill(&params, &call(5000)).unwrap();
+
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("android-server/java/dev/e2e/android/Core.java");
+    let core = std::fs::read_to_string(core).unwrap();
+    let (_, reads) = core.split_once("input.focus(").unwrap();
+    let (reads, _) = reads.split_once("));").or_else(|| reads.split_once(");")).unwrap();
+    let asked = asked.lock().unwrap();
+    let [arguments] = &asked[..] else { panic!("one focus, not {asked:?}") };
+    let mut rest = &arguments[..];
+    let read = reads.split(", ").map(|read| {
+        let size = match read {
+            "in.readFloat()" | "in.readInt()" => 4,
+            "in.readBoolean()" => 1,
+            "text(in)" => rest.len(),
+            _ => panic!("this test does not know {read}"),
+        };
+        let bytes = rest.split_off(..size).unwrap_or_else(|| panic!("the server reads past the end of {arguments:?}"));
+        match read {
+            "in.readFloat()" => f32::from_be_bytes(bytes.try_into().unwrap()).to_string(),
+            "in.readInt()" => i32::from_be_bytes(bytes.try_into().unwrap()).to_string(),
+            "in.readBoolean()" => (bytes != [0]).to_string(),
+            _ => String::from_utf8(bytes.to_vec()).unwrap(),
+        }
+    });
+    let timeout = FOCUS.as_millis().to_string();
+    assert_eq!(read.collect::<Vec<_>>(), ["540", "150", &timeout, "true", "0", "0", "0", "dev.app"]);
 }
 
 #[test]
