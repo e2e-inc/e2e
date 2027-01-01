@@ -996,6 +996,104 @@ fn a_text_that_the_app_drops_or_takes_back_is_a_failure() {
     }
 }
 
+/// A read of the whole screen takes some 40 ms on a phone, so a fill does none that tells it nothing new. An app may change what
+/// a field holds as it gets the focus, and then the screen before the tap does not tell a refused text from one in another form.
+#[test]
+fn a_fill_reads_the_screen_again_only_where_the_first_look_does_not_tell_what_the_field_holds() {
+    use Operation::{Bind, Focus, SetText, Tree};
+    use protocol::bits::{EDITABLE, FOCUSED, HINT_SHOWING, PASSWORD};
+    const NOTED: [Operation; 4] = [Tree, Bind, Focus, SetText];
+    const TAPPED: &[Operation] = &[Tree, Focus, SetText, Tree];
+    const READ_AGAIN: &[Operation] = &[Tree, Focus, Tree, SetText, Tree];
+    const HELD: &[Operation] = &[Tree, Bind, SetText, Tree];
+    // The bits of the field, what it holds before and with the focus, the text, and what it shows then. Whether the fill is
+    // refused, and what goes to the device up to the first look at the text.
+    let cases = [
+        ((0, "", ""), "Grace Hopper", "Grace Hopper", true, TAPPED),
+        ((HINT_SHOWING, "Name", ""), "Grace Hopper", "Grace Hopper", true, TAPPED),
+        ((0, "Old name", ""), "Grace Hopper", "Grace Hopper", true, TAPPED),
+        ((0, "old", "OLD "), "Zoe\u{301} \u{1F44B}", "Zoe\u{301} \u{1F44B}", true, TAPPED),
+        ((0, "old", "old"), "new", "old", false, TAPPED),
+        ((FOCUSED, "old", "old"), "Zoe\u{301} \u{1F44B}", "Zoe\u{301} \u{1F44B}", true, HELD),
+        ((FOCUSED, "1000", "1000"), "2000", "1000", false, HELD),
+        // A field that holds five characters is cleared by the focus, and takes as many of the text again.
+        ((0, "Grace", ""), "Grace Hopper", "Grace", true, READ_AGAIN),
+        ((0, "1,000", "1000"), "2000", "2,000", true, READ_AGAIN),
+        // One that refuses the text keeps what the focus made of its own.
+        ((0, "1,000", "1000"), "2000", "1000", false, READ_AGAIN),
+        ((0, "5", "5.00"), "", "5.00", false, READ_AGAIN),
+        // What the field of a secret holds is never looked at.
+        ((PASSWORD, "", ""), "hunter2", "", true, &[Tree, Focus, SetText]),
+        ((PASSWORD | FOCUSED, "", ""), "hunter2", "", true, &[Tree, Bind, SetText]),
+    ];
+    let same_view = cases.map(|(field, text, shows, is_kept, asked)| (field, text, shows, is_kept, asked, 1));
+    // The focus moved on since the look, and a tap on a search bar opens a field that the look did not have.
+    let other_view = [
+        ((FOCUSED, "", ""), "Grace", "Grace", true, &[Tree, Bind, Tree, Focus, Tree, SetText, Tree][..], 2),
+        ((0, "", ""), "Grace", "Grace", true, READ_AGAIN, 2),
+    ];
+    for ((bits, before, focused), text, shows, is_kept, asked, view) in same_view.into_iter().chain(other_view) {
+        let label = format!("{text:?} over {before:?} that turns into {focused:?}, and shows as {shows:?}");
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        let (_adb, mut session) = served(
+            "R58M123",
+            |_, _| false,
+            move |operation, _| {
+                let mut log = log.lock().unwrap();
+                let did = |wanted: Operation| log.contains(&(wanted as u8));
+                let (bits, holds) = if did(SetText) {
+                    (bits & !HINT_SHOWING, shows)
+                } else if did(Focus) {
+                    (bits & !HINT_SHOWING, focused)
+                } else {
+                    (bits, before)
+                };
+                let opened = (EDITABLE, "android.widget.AutoCompleteTextView", if did(SetText) { text } else { "" }, [0, 400, 1080, 500]);
+                let is_open = did(Focus) && view == 2;
+                if NOTED.iter().any(|noted| *noted as u8 == operation) {
+                    log.push(operation);
+                }
+                match operation {
+                    _ if operation == Tree as u8 => {
+                        let fields = [(EDITABLE | bits, "android.widget.EditText", holds, [0, 200, 1080, 300]), opened];
+                        Ok(window_of(420, &fields[..if is_open { 2 } else { 1 }]))
+                    }
+                    _ if operation == Focus as u8 => Ok(Wire::default().int(view).0),
+                    // `Refusal.NO_FIELD`
+                    _ if operation == Bind as u8 && view == 2 => Err(3),
+                    _ => Ok(Vec::new()),
+                }
+            },
+        );
+        let tree = session.agent.tree(false, &call(5000)).unwrap();
+        sent.lock().unwrap().clear();
+        let node = tree::shown_nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
+        let target = NodeTarget {
+            role: node.role,
+            identifier: node.identifier,
+            label: node.label,
+            rect: node.rect,
+            parent: None,
+            secure: node.secure,
+            bundle_id: None,
+            content: None,
+            by_identifier: false,
+        };
+        let sensitive = bits & PASSWORD != 0;
+        let fill = FillParams { point: node.rect.center(), target: Some(target), text: text.into(), sensitive, key_delay_ms: None };
+        session.changed_at = Instant::now() - Duration::from_secs(1);
+        let failure = session.fill(&fill, &call(5000)).err().map(|failure| (failure.code, failure.delivered));
+        assert_eq!(failure, (!is_kept).then_some((DriverErrorCode::ElementNotActionable, true)), "{label}");
+        let mut sent = sent.lock().unwrap().clone();
+        if !is_kept {
+            // It looks again until the text had its time to show.
+            sent.truncate(asked.len());
+        }
+        assert_eq!(sent, asked.iter().map(|operation| *operation as u8).collect::<Vec<_>>(), "{label}");
+    }
+}
+
 /// The app moves the focus on right after the tap: the next field gets the text, and the one that was asked for none.
 #[test]
 fn a_text_that_went_to_the_field_after_the_one_asked_for_is_a_failure() {

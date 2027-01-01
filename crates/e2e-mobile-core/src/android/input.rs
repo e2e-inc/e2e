@@ -202,6 +202,16 @@ pub(super) fn millis(limit: Duration, call: &Call) -> u32 {
     limit.min(call.remaining()).as_millis() as u32
 }
 
+/// Whether a target has the focus already.
+enum Bound {
+    /// It does, and the device took its view. The tree tells what it holds.
+    Held(u32, Tree),
+    /// It did not on the screen that was read, and when that read began.
+    Elsewhere(Instant, Tree),
+    /// The focus went on since the screen was read.
+    Moved,
+}
+
 /// What one read of the screen says of a target.
 pub(super) struct Sighting {
     /// Its box and whether a tap there reaches it, when it is there.
@@ -291,13 +301,18 @@ pub(super) trait Screen {
     /// something was asked about first. More than one of the `touches` wait for the control to hold still.
     fn aim_at(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>)> {
         let began = Instant::now();
-        let mut read = self.place_of(target, call)?;
+        let read = self.place_of(target, call)?;
+        self.aim_from(read, began, target, touches, call).map(|(at, followed, _)| (at, followed))
+    }
+
+    /// The same from a read that `began` just now. Answers with the last screen it read too.
+    fn aim_from(&mut self, mut read: Sighting, began: Instant, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>, Tree)> {
         let viewport = self.geometry().viewport();
         let now = Instant::now();
         if read.quiet
             && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(read.seen, now, now, true)
         {
-            return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None));
+            return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None, read.tree));
         }
         let mut missing: Option<Instant> = read.seen.is_none().then(Instant::now);
         // The read that found the screen in motion is the first of the two that tell whether the element is.
@@ -333,16 +348,16 @@ pub(super) trait Screen {
             let followed = |at: Point| read.view.map(|view| Followed { view, off: Point { x: at.x - center.x, y: at.y - center.y } });
             // One that never stops is gone from there by the time the screen was watched.
             if held.moves {
-                return Ok((ahead, followed(ahead)));
+                return Ok((ahead, followed(ahead), read.tree));
             }
             if self.drawing().is_some_and(|drawing| drawing.goes_on(Instant::now())) {
                 let at = read.beside.unwrap_or(center);
-                return Ok((at, followed(at)));
+                return Ok((at, followed(at), read.tree));
             }
             self.wait_still(&STOPS_DRAWING, call)?;
             let now = self.place_of(target, call)?;
             if now.seen.is_some_and(|seen| seen.reach == Reach::Open && in_place(&held.rect, &seen.rect)) {
-                return Ok((now.beside.unwrap_or_else(|| self.geometry().pixels(held.rect.center())), None));
+                return Ok((now.beside.unwrap_or_else(|| self.geometry().pixels(held.rect.center())), None, now.tree));
             }
         }
     }
@@ -350,6 +365,10 @@ pub(super) trait Screen {
     /// What a read of the screen says of the target.
     fn place_of(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Sighting> {
         let tree = self.read_tree(call)?;
+        Ok(self.place_in(target, tree))
+    }
+
+    fn place_in(&mut self, target: &NodeTarget, tree: Tree) -> Sighting {
         let quiet = self.is_quiet(&tree);
         if let Some(drawing) = self.drawing() {
             drawing.note(&tree, Instant::now());
@@ -363,7 +382,7 @@ pub(super) trait Screen {
         // Whether a touch stays on one that moves is reckoned from where the touch goes.
         let at = beside.map(|beside| self.geometry().units(beside));
         let seen = place.map(|place| Seen { at, ..Seen::of(target, &nodes, place) });
-        Ok(Sighting { seen, quiet, view, beside, tree, listed })
+        Sighting { seen, quiet, view, beside, tree, listed }
     }
 
     /// Waits for an alert, and answers where the button is that `action` means. The next alert can take the place of this one
@@ -485,6 +504,14 @@ pub(super) fn took(shown: &str, old: &str, text: &str) -> bool {
         Kept::Old => (is_form_of(shown, expected) && matches!(kept(shown, "", expected), Kept::Whole | Kept::Unsure)) || is_form_of(expected, shown),
         Kept::Part => false,
     }
+}
+
+/// Whether a tree from before the tap that gave a field its focus tells enough of what the field held. An app may clear or
+/// reformat a field as it gets the focus. That decides only whether a text that shows in another form was taken or refused:
+/// any digits pass for a form of a number, and what the field held may itself be a form of the text.
+fn tells_without_focus(tree: &Tree, view: u32, text: &str) -> bool {
+    let held = plain_field(tree, view).and_then(|_| shown_in(tree, view));
+    text.contains(char::is_alphabetic) && held.is_some_and(|held| held.is_empty() || !took(held, "", text))
 }
 
 impl Screen for AndroidSession {
@@ -629,14 +656,18 @@ impl AndroidSession {
     }
 
     pub(super) fn fill_field(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
-        if let Some(target) = &params.target
-            && let Some(view) = self.bind_focused(target, params.sensitive, call)?
-        {
-            return self.replace_text(params, view, call).map_err(DriverFailure::delivered);
-        }
-        let (at, followed) = match &params.target {
-            Some(target) => self.aim_at(target, 1, call)?,
-            None => (self.aim(params.point, None, call)?, None),
+        let (at, followed, before) = match &params.target {
+            Some(target) => {
+                let (began, tree) = match self.bind_focused(target, params.sensitive, call)? {
+                    Bound::Held(view, tree) => return self.replace_text(params, view, Some(tree), call).map_err(DriverFailure::delivered),
+                    Bound::Elsewhere(began, tree) => (began, tree),
+                    Bound::Moved => (Instant::now(), self.read_tree(call)?),
+                };
+                let read = self.place_in(target, tree);
+                let (at, followed, tree) = self.aim_from(read, began, target, 1, call)?;
+                (at, followed, Some(tree))
+            }
+            None => (self.aim(params.point, None, call)?, None, None),
         };
         let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
         // The device finds a field on a screen that draws on by its view, at the moment its tap goes out.
@@ -646,37 +677,42 @@ impl AndroidSession {
         let answer = self.agent.request(Operation::Focus, &arguments, call)?;
         let focused = Reader::new(&answer).int().map(|view| view as u32);
         // The tap that gave the field its focus may already have gone out.
-        focused.and_then(|view| self.replace_text(params, view, call)).map_err(DriverFailure::delivered)
+        let focused = focused.map(|view| (view, before.filter(|tree| tells_without_focus(tree, view, &params.text))));
+        focused.and_then(|(view, before)| self.replace_text(params, view, before, call)).map_err(DriverFailure::delivered)
     }
 
-    /// The view of the target, if it has the focus already. It then takes the text without a tap, which something over it, such
+    /// Binds the target, if it has the focus already. It then takes the text without a tap, which something over it, such
     /// as the keyboard, may be in the way of. What the app itself has over it has to go first, as for a tap: one that a tap
     /// reaches beside what lies over its center is clear here too. Of several that look the same, none is known to be the target.
-    fn bind_focused(&mut self, target: &NodeTarget, sensitive: bool, call: &Call) -> Outcome<Option<u32>> {
+    fn bind_focused(&mut self, target: &NodeTarget, sensitive: bool, call: &Call) -> Outcome<Bound> {
         let mut is_covered = false;
         let found = call.until(Duration::MAX, POLL, || {
+            let began = Instant::now();
             let tree = self.read_tree(call)?;
-            let Some(view) = focused_target(target, &shown_nodes(&tree, &self.geometry), app_of(&tree.windows)) else { return Ok(Some(None)) };
+            let Some(view) = focused_target(target, &shown_nodes(&tree, &self.geometry), app_of(&tree.windows)) else {
+                return Ok(Some((Bound::Elsewhere(began, tree), None)));
+            };
             let clear = clear_of_app(&tree, view).map(|(x, y)| Point { x: f64::from(x), y: f64::from(y) });
             is_covered = clear.is_none();
-            Ok(clear.map(|at| Some((view, at))))
+            Ok(clear.map(|at| (Bound::Held(view, tree), Some((view, at)))))
         });
         let found = found.map_err(|failure| if is_covered && failure.code == DriverErrorCode::Timeout { covered(call) } else { failure })?;
-        let Some((view, at)) = found.flatten() else { return Ok(None) };
+        let Some((bound, clear)) = found else { return Ok(Bound::Moved) };
+        let Some((view, at)) = clear else { return Ok(bound) };
         let arguments = Arguments::default().int(view as i32).float(at.x).float(at.y).flag(sensitive);
         match self.agent.attempt(Operation::Bind, &arguments, call)? {
-            Ok(_) => Ok(Some(view)),
-            Err((Refusal::NoField, _)) => Ok(None),
+            Ok(_) => Ok(bound),
+            Err((Refusal::NoField, _)) => Ok(Bound::Moved),
             Err((_, failure)) => Err(failure),
         }
     }
 
     /// `view` is the field that the device gave the focus, or found it in. An app can move the focus on by itself: the device
-    /// sets no other field, and no other tells whether the text is in.
-    fn replace_text(&mut self, params: &FillParams, view: u32, call: &Call) -> Outcome<()> {
+    /// sets no other field, and no other tells whether the text is in. `seen` is a screen that tells what it holds now.
+    fn replace_text(&mut self, params: &FillParams, view: u32, seen: Option<Tree>, call: &Call) -> Outcome<()> {
         let whole = if params.key_delay_ms.is_none() { params.text.as_str() } else { "" };
         // A secret is bound to its field by the device, and what it shows is never read.
-        let before = if params.sensitive || params.key_delay_ms.is_some() { None } else { self.read_tree(call).ok() };
+        let before = if params.sensitive || params.key_delay_ms.is_some() { None } else { seen.or_else(|| self.read_tree(call).ok()) };
         let before = before.as_ref().and_then(|tree| plain_field(tree, view)).map(|field| field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)));
         match self.agent.attempt(Operation::SetText, &Arguments::default().flag(params.sensitive).text(whole), call)? {
             Ok(_) if params.key_delay_ms.is_none() => {
