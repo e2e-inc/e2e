@@ -52,7 +52,33 @@ interface BenchCase {
   readonly run: (root: string, workDir: string, cpus: string) => Promise<CaseMetrics>;
 }
 
-const defaultCpus = os.cpus().length >= 8 ? '4-7' : `0-${Math.max(0, os.cpus().length - 1)}`;
+function parseCpuList(raw: string): number[] {
+  const cpus: number[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (trimmed === '') continue;
+    const range = /^(\d+)-(\d+)$/u.exec(trimmed);
+    if (range?.[1] !== undefined && range[2] !== undefined) {
+      const start = Number(range[1]);
+      const end = Number(range[2]);
+      for (let cpu = start; cpu <= end; cpu += 1) cpus.push(cpu);
+    } else if (/^\d+$/u.test(trimmed)) {
+      cpus.push(Number(trimmed));
+    }
+  }
+  return cpus;
+}
+
+function resolveDefaultCpus(): string {
+  const status = readTextSafe('/proc/self/status');
+  const match = status === undefined ? null : /^Cpus_allowed_list:\s+(.+)$/mu.exec(status);
+  const allowed = match?.[1] === undefined ? [] : parseCpuList(match[1]);
+  if (allowed.length === 0) return os.cpus().length >= 8 ? '4-7' : `0-${Math.max(0, os.cpus().length - 1)}`;
+  const preferred = allowed.length >= 8 ? allowed.slice(4, 8) : allowed.slice(0, Math.min(4, allowed.length));
+  return preferred.join(',');
+}
+
+const defaultCpus = resolveDefaultCpus();
 
 const { values: options } = parseArgs({
   options: {
@@ -160,10 +186,25 @@ function readProcessMemoryKb(pid: number): { rssKb: number; pssKb: number; anonK
 }
 
 function readProcessCpuNs(pid: number): number | undefined {
-  const schedstat = readTextSafe(`/proc/${pid}/schedstat`);
-  if (schedstat !== undefined) {
-    const first = Number(schedstat.trim().split(/\s+/u)[0]);
-    if (Number.isFinite(first) && first >= 0) return first;
+  let tasks: string[] | undefined;
+  try {
+    tasks = readdirSync(`/proc/${pid}/task`);
+  } catch {
+    tasks = undefined;
+  }
+  if (tasks !== undefined && tasks.length > 0) {
+    let totalNs = 0;
+    let counted = 0;
+    for (const tid of tasks) {
+      const schedstat = readTextSafe(`/proc/${pid}/task/${tid}/schedstat`);
+      if (schedstat === undefined) continue;
+      const first = Number(schedstat.trim().split(/\s+/u)[0]);
+      if (Number.isFinite(first) && first >= 0) {
+        totalNs += first;
+        counted += 1;
+      }
+    }
+    if (counted > 0) return totalNs;
   }
   const stat = readTextSafe(`/proc/${pid}/stat`);
   if (stat === undefined) return undefined;
@@ -493,15 +534,17 @@ function binPath(root: string): string {
 }
 
 function singleCpuOf(cpus: string): string {
+  if (cpus === '') return '';
   const first = /^(\d+)/u.exec(cpus)?.[1];
-  return first ?? '0';
+  return first ?? '';
 }
 
 function runMcpIdle(root: string, workDir: string, cpus: string): Promise<CaseMetrics> {
   mkdirSync(workDir, { recursive: true });
   const args = [binPath(root), 'mcp'];
-  const cmd = TASKSET_BIN !== undefined && cpus !== '' ? TASKSET_BIN : process.execPath;
-  const cmdArgs = TASKSET_BIN !== undefined && cpus !== '' ? ['-c', singleCpuOf(cpus), process.execPath, ...args] : args;
+  const pinnedCpu = singleCpuOf(cpus);
+  const cmd = TASKSET_BIN !== undefined && pinnedCpu !== '' ? TASKSET_BIN : process.execPath;
+  const cmdArgs = TASKSET_BIN !== undefined && pinnedCpu !== '' ? ['-c', pinnedCpu, process.execPath, ...args] : args;
 
   return new Promise((resolve, reject) => {
     const started = performance.now();
@@ -516,10 +559,17 @@ function runMcpIdle(root: string, workDir: string, cpus: string): Promise<CaseMe
     let stderr = '';
     let initMs = 0;
     let settled = false;
+    let shuttingDown = false;
+    let forcedShutdown = false;
+    let idleTimer: NodeJS.Timeout | undefined;
+    let killTimer: NodeJS.Timeout | undefined;
 
     const failMcp = (error: Error): void => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeout);
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      if (killTimer !== undefined) clearTimeout(killTimer);
       activeChildPid = undefined;
       killGroup(child.pid);
       reject(error);
@@ -532,13 +582,13 @@ function runMcpIdle(root: string, workDir: string, cpus: string): Promise<CaseMe
       stderr = (stderr + chunk.toString('utf8')).slice(-8_000);
     });
     child.on('error', (error) => {
-      clearTimeout(timeout);
       failMcp(error);
     });
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       if (initMs === 0) {
-        clearTimeout(timeout);
-        failMcp(new Error(`mcp exited ${String(code)} before initialize\n${stderr}`));
+        failMcp(new Error(`mcp exited ${String(code)} (signal ${String(signal)}) before initialize\n${stderr}`));
+      } else if (!shuttingDown) {
+        failMcp(new Error(`mcp exited ${String(code)} (signal ${String(signal)}) during idle window\n${stderr}`));
       }
     });
 
@@ -564,21 +614,25 @@ function runMcpIdle(root: string, workDir: string, cpus: string): Promise<CaseMe
         const initialized = `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`;
         child.stdin?.write(initialized);
 
-        setTimeout(() => {
+        idleTimer = setTimeout(() => {
           const cpuAfterNs = pid === undefined ? cpuBeforeNs : (readProcessCpuNs(pid) ?? cpuBeforeNs);
           const tree = pid === undefined ? { rssKb: 0, pssKb: 0, anonKb: 0, procCount: 1 } : sampleProcessTree(pid, initMs + MCP_IDLE_MS, false);
           const initCpuMs = cpuBeforeNs / 1e6;
           const idleCpuMs = Math.max(0, cpuAfterNs - cpuBeforeNs) / 1e6;
+          shuttingDown = true;
           child.stdin?.end();
-          const killTimer = setTimeout(() => killGroup(child.pid), 3_000);
-          child.once('close', (code) => {
+          killTimer = setTimeout(() => {
+            forcedShutdown = true;
+            killGroup(child.pid);
+          }, 3_000);
+          child.once('close', (code, signal) => {
             clearTimeout(timeout);
-            clearTimeout(killTimer);
+            if (killTimer !== undefined) clearTimeout(killTimer);
             activeChildPid = undefined;
             if (settled) return;
             settled = true;
-            if (code !== 0 && code !== null) {
-              reject(new Error(`mcp exited ${String(code)} on shutdown\n${stderr}`));
+            if (forcedShutdown || code !== 0 || signal !== null) {
+              reject(new Error(`mcp shutdown failed (code=${String(code)}, signal=${String(signal)}, forced=${String(forcedShutdown)})\n${stderr}`));
               return;
             }
             resolve({
