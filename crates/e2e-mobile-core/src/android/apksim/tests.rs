@@ -816,7 +816,7 @@ fn snapshot_retries_transient_torn_server_trees_and_stops_on_stable_gaps() {
     let clean = session.snapshot(&WHOLE, &call(5000)).unwrap();
     assert!(!clean.truncated && clean.warnings.is_empty(), "{clean:?}");
     let password = clean.nodes.iter().find(|node| node.identifier.as_deref() == Some("password-input")).unwrap();
-    assert_eq!((password.secure, password.value.as_deref()), (true, None));
+    assert_eq!((password.secure, password.label.as_deref(), password.value.as_deref()), (true, None, None));
     assert_eq!(reads.load(Ordering::SeqCst), 2);
 
     // Second snapshot sees the same non-window PARTIAL gap twice and stops after 2 reads rather than waiting TEARS.
