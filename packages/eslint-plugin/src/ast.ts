@@ -107,8 +107,21 @@ function memberPath(base: string | undefined, name: string | undefined): string 
   return base + '.' + name;
 }
 
-const fixtures = new Set(['agent', 'app', 'session', 'screen', 'credentials', 'secrets']);
+const fixtures = new Set(['agent', 'app', 'request', 'session', 'screen', 'credentials', 'secrets']);
 const factories = new Set(['test.each', 'test.for', 'test.runIf', 'test.skipIf']);
+const screenTypes = new Set(['Screen', 'WindowScreen', 'WebScreen', 'MobileScreen', 'DesktopScreen', 'ElectronScreen']);
+
+export function paramTypeName(node: Node, bindings: Bindings): string | undefined {
+  if (node.type !== 'Identifier') return undefined;
+  const def = bindings.variable(node)?.defs[0];
+  if (def?.type !== 'Parameter' || def.name.type !== 'Identifier') return undefined;
+  const annotation = def.name.typeAnnotation?.typeAnnotation;
+  if (annotation?.type !== 'TSTypeReference') return undefined;
+  const ref = annotation.typeName;
+  if (ref.type === 'Identifier') return ref.name;
+  if (ref.type === 'TSQualifiedName') return ref.right.name;
+  return undefined;
+}
 
 export class Bindings {
   constructor(readonly source: SourceCode) {}
@@ -169,6 +182,8 @@ export class Bindings {
     if (def.type !== 'Parameter') return undefined;
     const name = prop?.type === 'Property' ? key(prop) : node.name;
     if (name && fixtures.has(name)) return name;
+    const typeName = paramTypeName(node, this);
+    if (typeName && screenTypes.has(typeName)) return 'screen';
     return undefined;
   }
 }
