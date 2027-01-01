@@ -174,6 +174,7 @@ Firefox and WebKit builds from `downloads.e2e.com`. See the
 | [`@e2e-dev/eas`](https://www.npmjs.com/package/@e2e-dev/eas) | Expo Simulators hosted iOS simulators and Android emulators for the mobile engine. |
 | [`@e2e-dev/github`](https://www.npmjs.com/package/@e2e-dev/github) | Reporter that posts results as a pull request comment. |
 | [`@e2e-dev/html-reporter`](https://www.npmjs.com/package/@e2e-dev/html-reporter) | Reporter that writes the run as one HTML page, with steps, screenshots, and video. |
+| [`@e2e-dev/eslint-plugin`](https://e2e.com/docs/linting) | Oxlint and ESLint rules for e2e test files: catches replay-cache mistakes, unawaited calls, flaky assertions, and secret leaks. |
 | [`@e2e-dev/otel`](https://e2e.com/docs/reference/cli#output) | Records AI calls from `e2e run --ai-trace` as OpenTelemetry OTLP JSON traces. |
 
 ### Community
