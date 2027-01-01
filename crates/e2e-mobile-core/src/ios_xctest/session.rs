@@ -1902,15 +1902,15 @@ impl Filled {
             && adds_hint(empty.label.as_deref(), filled.label.as_deref())
     }
 
-    /// Whether another multiline field on `screen` currently carries the relabelled (placeholder-appended) version of this
-    /// field's label, which can shift `Naming.nth` when focus jumps between same-named multiline fields.
+    /// Whether another multiline field on `screen` currently carries the relabelled (placeholder-appended or stripped) version
+    /// of this field's label, which can shift `Naming.nth` when focus jumps between same-named multiline fields.
     fn has_relabelled_sibling(&self, screen: &RawSnapshot) -> bool {
         let Some(before) = &self.holder else { return false };
-        screen.nodes.iter().any(|other| {
+        screen.nodes.iter().enumerate().any(|(at, other)| {
             other.role == "TextView"
-                && other.bundle_id == before.app
+                && app_of(screen, Some(at)) == before.app.as_deref()
                 && other.identifier == before.identifier
-                && adds_hint(other.label.as_deref(), before.label.as_deref())
+                && (adds_hint(other.label.as_deref(), before.label.as_deref()) || adds_hint(before.label.as_deref(), other.label.as_deref()))
         })
     }
 

@@ -538,6 +538,15 @@ fn a_field_that_adds_its_placeholder_to_its_label_while_it_is_empty_is_still_the
     let failure = runner.session().fill(&at(0, ""), &call(20_000)).unwrap_err();
     assert!(failure.message.contains("lost the focus"), "{}", failure.message);
     assert_eq!(form.lock().unwrap().values, ["", ""]);
+
+    // Focus jumping between two same-named multiline fields when the first becomes empty must not match the second.
+    let (runner, form) = notes(&[("Note", "Write here"), ("Note", "Write here")], &["First", "Second"], 0, |form, _| {
+        form.values[0].clear();
+        form.focused = 1;
+    });
+    let failure = runner.session().fill(&at(0, ""), &call(20_000)).unwrap_err();
+    assert!(failure.message.contains("lost the focus"), "{}", failure.message);
+    assert_eq!(form.lock().unwrap().values, ["", "Second"]);
 }
 
 #[test]
