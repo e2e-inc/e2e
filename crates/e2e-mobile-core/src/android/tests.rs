@@ -669,13 +669,12 @@ fn unlock_returns_ok_on_short_budget_when_overlay_stays_and_fails_on_cancel_or_d
     session.unlock(&call(200)).unwrap();
 
     // Caller cancellation during the post-unlock wait fails with Cancelled (delivered).
-    let (_adb, mut session) = make(persistent);
     let token = crate::call::CancelToken::default();
     let cancel = token.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(80));
+    let (_adb, mut session) = make(Arc::new(move || {
         cancel.cancel();
-    });
+        persistent()
+    }));
     let cancelled = session.unlock(&Call::new("test", Duration::from_secs(5), token)).unwrap_err();
     assert_eq!((cancelled.code, cancelled.delivered), (DriverErrorCode::Cancelled, true));
 
