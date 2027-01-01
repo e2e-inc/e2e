@@ -624,8 +624,9 @@ describe('legacy checkout', { fail: 'old payment form' }, () => {}); // with a r
 
 #### `describe.configure`
 
-Define [`parallel`](#parallel) no escopo em que é chamado: o `describe` que o
-envolve, ou o arquivo inteiro no nível superior.
+Define [`parallel`](#parallel), adiciona [nomes de `lock`](#lock) ou faz os dois
+para o `describe` que envolve a chamada ou para o arquivo inteiro no nível
+superior.
 
 ```ts
 import { describe, test } from 'e2e';
@@ -637,14 +638,15 @@ test('lists invoices', async ({ screen }) => {});
 ```
 
 - A chamada pode vir antes ou depois dos testes do escopo dela.
+- Você pode adicionar locks em várias chamadas.
 - `{ parallel: false }` no nível superior mantém o arquivo em ordem mesmo com
   [`fullyParallel`](/reference/config#fullyparallel).
 
 | Lança | Quando |
 | --- | --- |
-| `COLLECTION_ERROR` | `parallel` já está definido para o escopo, pela opção do `describe` ou por uma chamada anterior. |
-| `COLLECTION_ERROR` | Uma chave que não é `parallel`. |
-| `COLLECTION_ERROR` | Qualquer caso que [`parallel`](#parallel) lista. |
+| `COLLECTION_ERROR` | A chamada define `parallel` para um escopo em que essa opção já está definida, no `describe` ou por uma chamada anterior. |
+| `COLLECTION_ERROR` | Uma chave que não é `parallel` nem `lock`. |
+| `COLLECTION_ERROR` | Qualquer caso que [`parallel`](#parallel) ou [`lock`](#lock) lista. |
 
 #### `describe.only`
 
@@ -796,7 +798,7 @@ que salva, e não aceita `session`, `only`, `skip` nem `fail`.
 
 Ordem de resolução: teste, grupo mais próximo, grupos externos, configuração,
 padrão embutido. Dentro de um [grupo serial](#serial), valem `retries`, `trace` e
-`video` do grupo.
+`video` do grupo. [`lock`](#lock) combina os nomes de todos os escopos.
 
 | Lança | Quando |
 | --- | --- |
@@ -809,6 +811,7 @@ padrão embutido. Dentro de um [grupo serial](#serial), valem `retries`, `trace`
 | [`timeout`](#timeout) | `number` | `config.timeout` |
 | [`retries`](#retries) | `number` | `config.retries` |
 | [`tags`](#tags) | `readonly string[]` | - |
+| [`lock`](#lock) | `string \| readonly string[]` | - |
 | [`skip`](#skip) | `boolean \| string` | - |
 | [`fail`](#fail) | `boolean \| string` | - |
 | [`only`](#only) | `boolean` | - |
@@ -858,6 +861,44 @@ describe('checkout', { tags: ['billing', 'smoke'] }, () => {});
 
 As tags são nomes distintos, nenhum em branco, sem vírgula e sem espaços em
 branco no início ou no fim.
+
+#### `lock`
+
+Use o mesmo nome de lock nos testes que compartilham um recurso e não podem se
+sobrepor, mesmo entre alvos diferentes.
+
+```ts
+test('exports May', { lock: 'exports' }, async ({ request }) => {
+  expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+  const latest = await request.get('/api/exports/latest');
+  expect(await latest.json()).toMatchObject({ month: 'May' });
+});
+```
+
+- Passe um nome ou uma lista, como `{ lock: ['exports', 'billing'] }`. O runner
+  espera por todos os nomes de uma vez. A espera não ocupa nenhum slot de worker
+  nem consome o tempo limite do teste, então outros trabalhos podem rodar.
+- Os testes de um alvo só começam depois que todos os testes de preparação dele
+  terminam, então um teste de preparação que espera por um lock também atrasa os
+  testes do alvo.
+- Os nomes diferenciam maiúsculas de minúsculas. `test`, `test.setup`,
+  `describe` e `describe.configure` adicionam nomes. Nomes repetidos contam uma
+  vez. Uma lista vazia não adiciona nada e mantém os nomes herdados.
+- Os locks cobrem todo o lote agendado, em geral um arquivo. O runner mantém os
+  locks do lote durante os hooks e as novas tentativas e os libera quando o lote
+  termina ou o worker dele sai. A desmontagem de uma fixture de worker pode
+  acontecer depois, fora do lock. Liberar um lock não desfaz as mudanças no
+  recurso.
+- Os locks não garantem a ordem de execução. O runner pode iniciar um lote
+  posterior enquanto um lote anterior espera por um lock.
+- `{ lock: '-exclusive-' }` impede que qualquer outro lote rode ao mesmo tempo,
+  mesmo os que não têm lock.
+- Os locks coordenam os workers de uma única execução. Execuções separadas e
+  shards de CI não os compartilham.
+
+| Lança | Quando |
+| --- | --- |
+| `COLLECTION_ERROR` | Um nome está em branco, começa ou termina com espaço em branco ou não é uma string. |
 
 #### `skip`
 
@@ -1393,15 +1434,21 @@ export const test = base.extend<{}, { database: Database }>({
   fixture de worker nomeia compartilham uma instância.
 - No Node.js, imports do mesmo módulo ES com queries ou fragmentos de URL
   diferentes ganham cada um a própria instância da fixture.
-- No Node.js, outro hook `resolve` de módulo que muda a URL de um módulo de
-  forma diferente de um carregamento para o outro pode preparar a fixture de
-  novo enquanto a instância anterior ainda está ativa. Cada fixture de worker
-  que nomeia essa fixture também é preparada de novo. O runner adiciona um
-  parâmetro de query próprio quando recarrega um módulo, então um hook
-  registrado depois do carregador do runner que acrescenta `?name=1` a uma URL
-  sem query e `&name=1` a uma com query muda o fragmento de `./db.ts#primary`
-  entre carregamentos. Defina parâmetros por `URL.searchParams`, que os mantém
-  antes do fragmento.
+- No Node.js, um hook `resolve` que muda a URL de um módulo entre carregamentos
+  pode iniciar uma segunda fixture de worker enquanto a primeira ainda está
+  ativa. Essa mudança também reinicia as fixtures dependentes. Em um import só com
+  fragmento, como `./db.ts#primary`, os hooks que a configuração registra com
+  `module.registerHooks()` podem acrescentar o mesmo parâmetro de query antes
+  de o runner adicionar a query de recarga dele. Nesses imports, o seu hook `load`
+  recebe a URL que o seu hook `resolve` retornou, sem a query de recarga que
+  `import.meta.url` pode ter. Se você guarda em cache código-fonte gerado, garanta
+  que a chave do cache inclua toda entrada que possa afetar a saída, ou invalide o
+  item em cache quando alguma entrada mudar. Se o seu hook `resolve` redireciona
+  um import desses para um arquivo em `node_modules` ou para uma URL que não é
+  `file:`, os testes e os hooks de suíte declarados ali são coletados só para o
+  primeiro arquivo de teste que o importa.
+  Fragmentos resolvidos diferentes continuam tendo fixtures separadas. Use
+  `URL.searchParams` para colocar os parâmetros de query antes do fragmento.
 - No Bun, declare as fixtures de worker em um módulo auxiliar importado. Uma fixture
   de worker declarada em um arquivo de teste ganha uma nova instância cada vez
   que o Bun recarrega o arquivo, e a instância antiga continua preparada até

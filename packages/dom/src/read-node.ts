@@ -116,6 +116,12 @@ export interface RegistryObservation extends ObservedDocument {
 
 export type RawObservation = HandleObservation | RegistryObservation;
 
+interface RoleNamePattern {
+  readonly source: string;
+  readonly flags: string;
+  readonly uppercase: boolean;
+}
+
 type TextFilterPattern =
   | { readonly kind: 'string'; readonly value: string; readonly exact: boolean }
   | { readonly kind: 'regexp'; readonly source: string; readonly flags: string };
@@ -126,7 +132,7 @@ type TextFilterPattern =
  * layout reads on non-candidates.
  */
 export type AllCandidateFilter =
-  | { readonly kind: 'role'; readonly role: string }
+  | { readonly kind: 'role'; readonly role: string; readonly name?: RoleNamePattern; readonly level?: number }
   | { readonly kind: 'label' }
   | { readonly kind: 'testId'; readonly pattern?: TextFilterPattern }
   | { readonly kind: 'placeholder' }

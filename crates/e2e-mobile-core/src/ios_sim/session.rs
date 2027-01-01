@@ -19,6 +19,7 @@ use crate::frames::Thumbnail;
 use crate::ios_tree::put_behind;
 use crate::settle::{self, BoundsTracker, GoingOn, Hold, Placement, Reach, Seen};
 use crate::types::*;
+use crate::typing::CALLS_KEYBOARD;
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -51,10 +52,6 @@ const COAST: Duration = Duration::from_millis(3000);
 /// The same after a slow swipe, which sets a list in motion only when it dragged it past its end. It springs back for about
 /// 650 ms.
 const SPRINGS_BACK: Duration = Duration::from_millis(1000);
-
-/// How long after the last action a focused field may still bring the keyboard. On a screen that is pushed, one that takes the
-/// focus by itself has it about 400 ms before the keyboard, which is there 1.2 s after the tap.
-const CALLS_KEYBOARD: Duration = Duration::from_millis(1500);
 
 /// How long a status bar that was set has to draw nothing to be done. It moves its icons in for up to 820 ms, with pauses of
 /// up to 96 ms.
@@ -648,6 +645,7 @@ impl State {
                 Ok(Some((app, elements)))
             },
         )?;
+        tree::aim_at_dates(&mut elements.list);
         if is_home(app.pid) {
             tree::face_user(&mut elements.list, orientation, self.size);
         } else if let Some(banner) = self.banner(drawn, orientation, call)? {
@@ -828,6 +826,7 @@ impl State {
             app_name: info.as_ref().and_then(|info| info.name.clone()),
             app_bundle_id: info.map(|info| info.bundle_id),
             keyboard,
+            gesture_top: None,
             truncated,
             warnings: Vec::new(),
             capture_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -1976,7 +1975,10 @@ impl MobileSession for Session {
     }
 
     fn is_locked(&mut self, call: &Call) -> Outcome<bool> {
-        read!(self, call, |state, _call| state.is_locked())
+        read!(self, call, |state, _call| {
+            state.touch_screen_only("lock")?;
+            state.is_locked()
+        })
     }
 
     fn set_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {

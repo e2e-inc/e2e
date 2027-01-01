@@ -199,7 +199,7 @@ export class DevicePool {
     const { devices: listed, warnings } = await listDevices(this.access.driver, platform, signal);
     const devices = listed.filter(({ id }) => !isApksimId(id));
     const booted = devices.filter((device) => device.booted);
-    if (booted.length > 0) return booted;
+    if (booted.length > 0) return booted.toSorted((a, b) => Number(a.kind === 'tv') - Number(b.kind === 'tv'));
     const next = firstToBoot(devices);
     if (next !== undefined) return [next];
     const unready = devices.length === 0 ? '' : ` (${devices.map(formatDevice).join(', ')} cannot be reached: connect it, unlock it, and trust this computer)`;

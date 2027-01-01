@@ -157,6 +157,10 @@ impl Client {
                 _ => failure,
             })?;
             request["token"] = self.link.token.as_str().into();
+            // A busy runner, or one that had to be started, took some of the time since the request was made.
+            if let Some(left) = request.get_mut("leftMs") {
+                *left = (call.remaining().as_millis() as u64).into();
+            }
             let broken = match self.exchange(&request, call) {
                 Ok(reply) => match reply.refusal() {
                     Some(refusal) if refusal.is_busy() => {

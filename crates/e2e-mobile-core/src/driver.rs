@@ -364,10 +364,24 @@ impl SessionManager {
 
     /// The devices every backend of the platform lists. It fails when one could not and the others have none.
     pub fn list_devices(&self, platform: Platform, ticket: &Ticket) -> Outcome<DeviceList> {
+        if ticket.call.token().is_cancelled() {
+            ticket.call.check()?;
+        }
+        let backends = backends_of(platform);
+        let outcomes: Vec<Outcome<DeviceList>> = std::thread::scope(|scope| {
+            let handles: Vec<_> =
+                backends.iter().map(|&backend| (backend, scope.spawn(move || self.backends.get(backend).list_devices(&ticket.call)))).collect();
+            handles
+                .into_iter()
+                .map(|(backend, handle)| {
+                    handle.join().unwrap_or_else(|_| Err(DriverFailure::engine(format!("{}: {} panicked", ticket.call.label(), backend_name(backend)))))
+                })
+                .collect()
+        });
         let mut list = DeviceList { devices: Vec::new(), warnings: Vec::new() };
         let mut refused = None;
-        for backend in backends_of(platform) {
-            match self.backends.get(*backend).list_devices(&ticket.call) {
+        for outcome in outcomes {
+            match outcome {
                 Ok(more) => {
                     list.devices.extend(more.devices);
                     list.warnings.extend(more.warnings);
@@ -588,6 +602,19 @@ fn adb_server(platform: Platform, device_id: &str) -> Option<android::Server> {
     (backend_of(platform, device_id) == DeviceBackend::Android).then(android::Server::new)
 }
 
+/// Maximum escaped length kept verbatim before capping with a hash suffix so lock filenames stay under filesystem limits.
+const CLAIM_NAME_LIMIT: usize = 120;
+const CLAIM_PREFIX_LIMIT: usize = 80;
+
+fn fnv1a_128(bytes: &[u8]) -> u128 {
+    let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    for &byte in bytes {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    hash
+}
+
 /// The one name of a device among the claims, whatever its id is made of, also where file names ignore case.
 fn claim_name(device_id: &str, platform: Platform, adb: Option<&android::Server>) -> String {
     use std::fmt::Write as _;
@@ -605,7 +632,12 @@ fn claim_name(device_id: &str, platform: Platform, adb: Option<&android::Server>
             name
         })
     });
-    escaped.collect::<Vec<_>>().join("+")
+    let joined = escaped.collect::<Vec<_>>().join("+");
+    if joined.len() <= CLAIM_NAME_LIMIT {
+        return joined;
+    }
+    // `=` is escaped above, so a hashed long name can never collide with an unhashed one.
+    format!("{}={:032x}", &joined[..CLAIM_PREFIX_LIMIT], fnv1a_128(joined.as_bytes()))
 }
 
 fn validate(config: &DeviceSessionConfig) -> Outcome<()> {

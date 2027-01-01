@@ -12,6 +12,7 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.Objects;
@@ -40,6 +41,8 @@ final class Input {
   private final Screen screen;
   private final Nodes nodes;
   Device clipboard;
+  /** What the driver sends. While it waits for an answer, that is only the word that it gave up on it. */
+  InputStream driver;
   /** Input went out during the current request. */
   boolean sent;
   private long editedAt = -AFTER_EDIT_MS;
@@ -48,8 +51,8 @@ final class Input {
   private boolean direct = true;
   /** The one field a secret may go into: the one the last secret fill gave the focus, or found it in. */
   private AccessibilityNodeInfo handed;
-  /** The app of the field that the last fill gave the focus, or found it in. */
-  private CharSequence filled;
+  /** The field that the last fill gave the focus, or found it in. */
+  private AccessibilityNodeInfo filled;
 
   Input(UiAutomation ui, Screen screen, Nodes nodes) {
     this.ui = ui;
@@ -57,9 +60,16 @@ final class Input {
     this.nodes = nodes;
   }
 
-  void touch(float x, float y, int count, int interval, int hold) throws Exception {
+  /**
+   * No tap goes out once the driver gave up, which it may have before the first, and none after the first once `limit`
+   * milliseconds are over: another screen may be up by then.
+   */
+  void touch(float x, float y, int count, int interval, int hold, int limit) throws Exception {
+    long deadline = SystemClock.uptimeMillis() + limit;
     for (int i = 0; i < count; i++) {
       if (i > 0) SystemClock.sleep(interval);
+      boolean isLate = i > 0 && SystemClock.uptimeMillis() >= deadline;
+      if (isLate || driver.available() > 0) throw new Refusal(Refusal.FAILED, "stopped after " + i + " of " + count + " taps");
       long down = SystemClock.uptimeMillis();
       try {
         finger(down, MotionEvent.ACTION_DOWN, x, y);
@@ -189,11 +199,11 @@ final class Input {
       if (typed[i] == null) throw new Refusal(Refusal.UNSPELLABLE, "the text has characters that no key types");
     }
     afterEdit();
-    if (goal == FILLED_APP) requireFilledApp();
     boolean sensitive = goal == HANDED_FIELD;
-    boolean fills = !sensitive && isLimited(field());
+    AccessibilityNodeInfo active = goal == FILLED_APP ? requireFilledApp() : sensitive ? null : field();
+    boolean fills = !sensitive && mayFill(active, text);
     for (int i = 0; i < typed.length; i++) {
-      if (fills) fills = hasRoom();
+      if (fills && (i > 0 || isFull(active))) fills = hasRoom();
       boolean waits = sensitive || fills || i == typed.length - 1;
       press(typed[i], sensitive, waits);
     }
@@ -224,6 +234,15 @@ final class Input {
   /** Whether a field says how many characters it holds at most. */
   private static boolean isLimited(AccessibilityNodeInfo field) {
     return field != null && field.getMaxTextLength() > 0;
+  }
+
+  /** Whether typing `text` may fill the field or move focus, leaving room for apps that add formatting characters. */
+  private static boolean mayFill(AccessibilityNodeInfo field, String text) {
+    if (!isLimited(field)) return false;
+    if (isFull(field) || text.indexOf('\n') >= 0 || text.indexOf('\t') >= 0) return true;
+    CharSequence current = field.isShowingHintText() ? null : field.getText();
+    int length = current == null ? 0 : current.length();
+    return length + text.length() * 2L >= field.getMaxTextLength();
   }
 
   /** Whether a field holds all the characters it can, with none of them selected for the next key to replace. */
@@ -301,15 +320,14 @@ final class Input {
    * it is then: `right` and `down` pixels from the center of its box, which is how far from the center the point was found.
    * Something may be over the center, and a tap there would go to that. Another field may be at the point by then, or get
    * there before the tap lands, and it was not asked for: so nothing is tapped once that view is gone, and no field but that
-   * view gets the text, secret or not.
+   * view gets the text, secret or not. Answers with the view of the field that has the focus.
    */
-  void focus(float x, float y, int timeout, boolean sensitive, int view, float right, float down, String aimed) throws Exception {
+  int focus(float x, float y, int timeout, boolean sensitive, int view, float right, float down, String aimed) throws Exception {
     handed = null;
     AccessibilityNodeInfo before = field();
     if (before != null && isAt(before, x, y, view)) {
       requireOf(aimed, before);
-      hand(before, sensitive);
-      return;
+      return hand(before, sensitive);
     }
     AccessibilityNodeInfo wanted = null;
     for (AccessibilityNodeInfo field : nodes.fields()) if (field.isVisibleToUser() && isAt(field, x, y, view)) wanted = field;
@@ -328,16 +346,13 @@ final class Input {
       x = now.exactCenterX() + right;
       y = now.exactCenterY() + down;
     }
-    touch(x, y, 1, 0, 0);
+    touch(x, y, 1, 0, 0, timeout);
     long deadline = SystemClock.uptimeMillis() + timeout;
     while (true) {
       AccessibilityNodeInfo now = field();
       boolean isOfApp = now != null && (mayOpenApp || app == null || TextUtils.equals(app, now.getPackageName()));
       boolean isTaken = isOfApp && (view != 0 ? now.hashCode() == view : covers(now, x, y) || now.equals(wanted) || !sensitive && !now.equals(before) && !isThere(wanted));
-      if (isTaken) {
-        hand(now, sensitive);
-        return;
-      }
+      if (isTaken) return hand(now, sensitive);
       if (SystemClock.uptimeMillis() >= deadline) throw new Refusal(Refusal.NO_FIELD, "a tap there gave no text field the focus");
       SystemClock.sleep(MOVE_MS);
     }
@@ -351,9 +366,10 @@ final class Input {
     hand(field, sensitive);
   }
 
-  private void hand(AccessibilityNodeInfo field, boolean sensitive) {
+  private int hand(AccessibilityNodeInfo field, boolean sensitive) {
     handed = sensitive ? field : null;
-    filled = field.getPackageName();
+    filled = field;
+    return field.hashCode();
   }
 
   private static void requireOf(String aimed, AccessibilityNodeInfo field) throws Refusal {
@@ -365,10 +381,15 @@ final class Input {
   }
 
   /** Refuses keys for a fill once another app is in front. An app may take the focus away as soon as it has enough. */
-  private void requireFilledApp() throws Exception {
-    AccessibilityNodeInfo front = field();
-    if (front == null) front = ui.getRootInActiveWindow();
-    if (front != null && !TextUtils.equals(filled, front.getPackageName())) throw elsewhere();
+  private AccessibilityNodeInfo requireFilledApp() throws Exception {
+    AccessibilityNodeInfo focused = field();
+    AccessibilityNodeInfo front = focused != null ? focused : ui.getRootInActiveWindow();
+    if (front != null && !isOfFilledApp(front)) throw elsewhere();
+    return focused;
+  }
+
+  private boolean isOfFilledApp(AccessibilityNodeInfo node) {
+    return filled != null && TextUtils.equals(filled.getPackageName(), node.getPackageName());
   }
 
   /** Whether an app has a window on the screen. */
@@ -399,7 +420,8 @@ final class Input {
       AccessibilityNodeInfo field = field();
       if (field == null) throw new Refusal(Refusal.NO_FIELD, "no text field has the focus");
       if (sensitive) requireHanded(field);
-      else if (!TextUtils.equals(filled, field.getPackageName())) throw elsewhere();
+      else if (!isOfFilledApp(field)) throw elsewhere();
+      else if (!filled.equals(field)) throw new Refusal(Refusal.NO_FIELD, "the focus moved to another field");
       boolean taken = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
       editedAt = SystemClock.uptimeMillis();
       screen.stirred();

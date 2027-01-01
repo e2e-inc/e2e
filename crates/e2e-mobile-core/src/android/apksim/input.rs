@@ -4,7 +4,10 @@ use super::secrets::{Ime, LASTS, is_secret, kind_in};
 use super::session::ApksimSession;
 use super::tree::{Field, Views};
 use crate::android::CLEANUP;
-use crate::android::input::{CTRL, DOUBLE_TAP_MS, FOCUS, KEYS_AT_ONCE, REST_BEFORE_DROP_MS, Screen, focused_field, keycode, millis, runs, shown_in, took};
+use crate::android::input::{
+    CTRL, DOUBLE_TAP_MS, FOCUS, FOCUS_MOVES, KEYS_AT_ONCE, REST_BEFORE_DROP_MS, Screen, check_multi_tap_budget, focus_arguments, focused_field, keycode, runs,
+    shown_in, took,
+};
 use crate::android::protocol::{Arguments, KeyGoal, Operation, Refusal, bits};
 use crate::call::Call;
 use crate::types::*;
@@ -130,6 +133,7 @@ impl ApksimSession {
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
         let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
+        check_multi_tap_budget(params.count, call)?;
         let pause = Duration::from_millis(DOUBLE_TAP_MS.into());
         for tap in 0..params.count {
             if tap > 0 {
@@ -197,11 +201,19 @@ impl ApksimSession {
         }
     }
 
+    pub(super) fn hover_at(&mut self, point: Point, call: &Call) -> Outcome<()> {
+        let at = self.geometry.pixels(point);
+        if self.server.is_none() && self.control.listens() {
+            return Err(DriverFailure::unsupported(format!("{}: hover requires an app opened by this session", call.label()))
+                .with_hint("relaunch the app with `app.open({ restart: true })`"));
+        }
+        self.ask(Operation::Hover, &Arguments::default().float(at.x).float(at.y), call)?.map_err(|(_, failure)| failure).map(drop)
+    }
+
     /// Fills as on a device: the server in the app gives the field the focus and then its text. Nothing of that goes to the
     /// engine's socket, so none of it is in the engine's log, and a secret can go this way.
     fn fill_in_app(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
         let at = self.aim(params.point, params.target.as_ref(), call)?;
-        let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
         let earlier = if params.sensitive {
             None
         } else {
@@ -209,8 +221,7 @@ impl ApksimSession {
             let view = focused_field(&self.look(call)?.tree).map(|field| field.view);
             Some(Earlier { view, starts: self.ime(call)?.starts })
         };
-        let arguments = Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).text(app);
-        self.ask(Operation::Focus, &arguments, call)?.map_err(|(_, failure)| failure)?;
+        self.ask(Operation::Focus, &focus_arguments(at, None, params, call), call)?.map_err(|(_, failure)| failure)?;
         // The tap that gave the field its focus may already have gone out.
         self.replace_in_app(params, earlier.as_ref(), call).map_err(DriverFailure::delivered)
     }
@@ -506,8 +517,10 @@ impl ApksimSession {
     }
 
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
-        let secret = |is: bool| refuse_secret(is && !params.text.is_empty(), call);
-        secret(params.sensitive)?;
+        refuse_secret(params.sensitive, call)?;
+        if params.text.is_empty() {
+            return Ok(());
+        }
         let (before, kind, is_plain) = self.settled_focus(call)?;
         if kind == 0 {
             return Err(refused(call));
@@ -516,9 +529,13 @@ impl ApksimSession {
             // A password gets keys from the server in the app, which are in no log.
             return self.keys_in_app(&params.text, KeyGoal::Focus, params.key_delay_ms, call);
         }
-        secret(!is_plain)?;
+        refuse_secret(!is_plain, call)?;
         let goal = Goal { field: before.as_ref().map(|before| before.field.clone()), is_fill: false };
         let kind = self.send_text(&params.text, params.key_delay_ms, goal, call)?;
+        // With the in-app server, accessibility marks passwords directly on every read, so learning from readback is unused.
+        if self.server.is_some() {
+            return Ok(());
+        }
         let (Some(before), Some(kind)) = (before, kind) else { return Ok(()) };
         // The field that shows more than it did is the one whose type came back.
         let after = self.shown(SHOWS, &call.capped(SHOWS), |text| text != before.text);
@@ -532,7 +549,26 @@ impl ApksimSession {
         Ok(())
     }
 
-    pub(super) fn press(&mut self, key: Key, call: &Call) -> Outcome<()> {
+    fn need_focus(&mut self, call: &Call) -> Outcome<()> {
+        let takes_keys = call.until(FOCUS_MOVES, POLL, || {
+            let ime = self.ime(call)?;
+            let is_ready = ime.kind != 0 || ime.requested || focused(&self.look(call)?).is_some();
+            Ok(is_ready.then_some(()))
+        })?;
+        takes_keys.ok_or_else(|| {
+            DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: no field has the focus", call.label()))
+                .with_hint("tap the field first, or fill it")
+        })
+    }
+
+    pub(super) fn press_user_key(&mut self, key: Key, call: &Call) -> Outcome<()> {
+        if key == Key::Backspace {
+            self.need_focus(call)?;
+        }
+        self.press(key, call)
+    }
+
+    fn press(&mut self, key: Key, call: &Call) -> Outcome<()> {
         self.key(key_name(key), call)
     }
 

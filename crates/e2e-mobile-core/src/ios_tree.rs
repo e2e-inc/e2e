@@ -36,6 +36,10 @@ element_types! {
 }
 
 impl ElementType {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|kind| kind.name() == name).copied()
+    }
+
     /// `Other` for a value that XCTest has no name for.
     pub fn from_raw(raw: u32) -> Self {
         usize::try_from(raw).ok().and_then(|raw| Self::ALL.get(raw)).copied().unwrap_or(Self::Other)
@@ -96,10 +100,16 @@ pub fn reached(shown: Rect, tap: Point, asked: &mut impl Asked) -> Outcome<Optio
         return Ok(Some(tap));
     }
     if first == Found::Own && !is_beside_other {
-        let Some(taken) = asked.scroller_in_front(tap)? else { return Ok(Some(tap)) };
-        let Some(beside) = clear_part(shown, &[taken], CLEAR_PART).map(|part| part.center()) else { return Ok(None) };
-        let reaches = asked.find(&[beside])? == [Found::Own];
-        return Ok(reaches.then_some(beside));
+        let Some(frame) = asked.scroller_in_front(tap)?.filter(|frame| frame.contains(tap)) else { return Ok(Some(tap)) };
+        let mut taken = vec![frame];
+        while let Some(beside) = clear_part(shown, &taken, CLEAR_PART).map(|part| part.center()) {
+            if let Some(frame) = asked.scroller_in_front(beside)?.filter(|frame| frame.contains(beside)) {
+                taken.push(frame);
+                continue;
+            }
+            return Ok((asked.find(&[beside])? == [Found::Own]).then_some(beside));
+        }
+        return Ok(None);
     }
     let part = |step: usize, length: f64| (step as f64 + 0.5) / TRIED_ACROSS as f64 * length;
     let across = |step: usize| Point { x: shown.x + part(step % TRIED_ACROSS, shown.width), y: shown.y + part(step / TRIED_ACROSS, shown.height) };
@@ -149,6 +159,91 @@ pub fn subtree_ends<T: Nested>(nodes: &[T]) -> Vec<usize> {
         open.push(at);
     }
     ends
+}
+
+/// Holds one view controller that is presented over others, such as a sheet, and stands right under the window.
+pub const PRESENTATION: &str = "UITransitionView";
+/// What a presentation draws and takes touches on, without the dimmed rest of the screen.
+pub const PRESENTED: &str = "UIDropShadowView";
+/// Holds the screens of a navigation controller. A push draws in it, and presents nothing.
+pub const NAVIGATION: &str = "UINavigationTransitionView";
+/// Holds the view of each view controller that a container, such as a navigation controller, shows. During a push it holds
+/// two, and it stays the same one afterwards.
+pub const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";
+
+/// Whether an element of this class, in one of class `holder`, is the view of a view controller. Its address says which
+/// screen this is, when nothing else may.
+pub fn is_controller(class: &str, holder: Option<&str>) -> bool {
+    class == PRESENTATION || holder == Some(CONTROLLER_HOLDER)
+}
+
+/// An element that has a place on the screen.
+pub trait Drawn: Nested {
+    fn role(&self) -> &str;
+    fn frame(&self) -> Rect;
+    fn has_value(&self) -> bool;
+}
+
+impl Drawn for RawNode {
+    fn role(&self) -> &str {
+        &self.role
+    }
+
+    fn frame(&self) -> Rect {
+        self.rect
+    }
+
+    fn has_value(&self) -> bool {
+        self.value.is_some()
+    }
+}
+
+/// The tallest that a compact date picker is. One that shows its calendar or its wheels in place is taller.
+const COMPACT_HEIGHT: f64 = 44.0;
+/// A compact date picker that is wider than this has room beside its date, which was measured at 80 to 134 points.
+const PILL_WIDTH: f64 = 160.0;
+/// How far a tap on the date is from the end of the picker that it is drawn at: the middle of the shortest one.
+const INTO_PILL: f64 = 40.0;
+
+/// Where a tap opens each compact date picker that is wider than the date it shows, for the picker and for the button in it.
+/// UIKit draws the date at the end of the picker and takes no touch beside it, and both elements say that they fill the
+/// picker and are tapped in its middle. While the calendar is open the button reads as a plain view.
+pub fn date_pills<T: Drawn>(nodes: &[T]) -> Vec<(usize, Point)> {
+    let pickers = (0..nodes.len()).filter(|at| nodes[*at].role() == ElementType::DatePicker.name());
+    pickers.filter_map(|at| Some((at, date_pill(nodes, at)?))).flat_map(|(at, pill)| [(at, pill), (at + 1, pill)]).collect()
+}
+
+fn date_pill<T: Drawn>(nodes: &[T], picker: usize) -> Option<Point> {
+    let (frame, depth) = (nodes[picker].frame(), nodes[picker].depth());
+    let mut held = nodes[picker + 1..].iter().take_while(|part| part.depth() > depth).filter(|part| part.depth() == depth + 1);
+    let (button, None) = (held.next()?, held.next()) else { return None };
+    let is_button = matches!(button.role(), "Button" | "Other") && button.has_value();
+    let other = button.frame();
+    let fills = [(frame.x, other.x), (frame.y, other.y), (frame.width, other.width), (frame.height, other.height)].iter().all(|(a, b)| (a - b).abs() < 1.0);
+    let is_wide = !frame.is_empty() && frame.height <= COMPACT_HEIGHT && frame.width > PILL_WIDTH;
+    let x = if is_right_to_left(nodes, picker) { frame.x + INTO_PILL } else { frame.x + frame.width - INTO_PILL };
+    (is_button && fills && is_wide).then_some(Point { x, y: frame.center().y })
+}
+
+/// Whether the row of a control is laid out from right to left, which no element says: the text beside the control is then
+/// on its right alone. The row is the view that holds the control itself. A text further out may be of another column.
+fn is_right_to_left<T: Drawn>(nodes: &[T], control: usize) -> bool {
+    let (frame, depth) = (nodes[control].frame(), nodes[control].depth());
+    let row = nodes[..control].iter().rposition(|node| node.depth() < depth).map_or(0, |holder| holder + 1);
+    let end = control + 1 + nodes[control + 1..].iter().take_while(|part| part.depth() > depth).count();
+    let held = nodes[row..]
+        .iter()
+        .enumerate()
+        .take_while(|(_, part)| part.depth() >= depth)
+        .filter(|(offset, _)| !(control..end).contains(&(row + offset)))
+        .map(|(_, part)| part);
+    let texts = held.filter(|part| part.role() == ElementType::StaticText.name()).map(Drawn::frame);
+    let (mut left, mut right) = (false, false);
+    for text in texts.filter(|text| !text.is_empty() && (frame.y..frame.y + frame.height).contains(&text.center().y)) {
+        left |= text.x + text.width <= frame.x + 1.0;
+        right |= text.x >= frame.x + frame.width - 1.0;
+    }
+    right && !left
 }
 
 /// Leaves the identifier of a view to the part of it that has the same one and the same frame, and its label too when that
@@ -269,9 +364,50 @@ pub fn cancel_button(labels: &[&str]) -> Option<usize> {
 pub const NO_WAY_OUT: &str = "the sheet shows no button that cancels it and has no room beside it for a tap, so only one of its actions would close it";
 pub const NO_WAY_OUT_HINT: &str = "tap the button that closes the sheet, found by its label";
 
+/// The accessibility identifier SpringBoard gives a notification banner.
+pub const BANNER: &str = "NotificationShortLookView";
+/// The accessibility identifier UIKit gives the dimmed region around a presented popover.
+pub const AROUND_POPOVER: &str = "PopoverDismissRegion";
+
+/// The positions and shifted depths of the non-repeated nodes in a notification banner on the home screen.
+/// SpringBoard lists a banner, and the platter in it, more than once.
+pub fn banner_nodes<'a, T: Nested, K: PartialEq>(
+    home: &'a [T],
+    is_banner: impl Fn(&T) -> bool,
+    has_identifier: impl Fn(&T) -> bool,
+    key: impl Fn(&'a T, u32) -> K,
+) -> Option<Vec<(usize, u32)>> {
+    let at = home.iter().rposition(is_banner)?;
+    let (end, shift) = (subtree_ends(home)[at], home[at].depth().saturating_sub(1));
+    let mut kept: Vec<(usize, u32, K)> = Vec::new();
+    let mut repeated: Option<u32> = None;
+    for (offset, item) in home[at..end].iter().enumerate() {
+        let depth = item.depth() - shift;
+        if repeated.is_some_and(|holder| depth > holder) {
+            continue;
+        }
+        let item_key = key(item, depth);
+        repeated = (has_identifier(item) && kept.iter().any(|(_, _, seen)| *seen == item_key)).then_some(depth);
+        if repeated.is_none() {
+            kept.push((at + offset, depth, item_key));
+        }
+    }
+    Some(kept.into_iter().map(|(index, depth, _)| (index, depth)).collect())
+}
+
 /// The largest part of `rect` that is beside everything `taken`, found by cutting off what is in its middle. A part that
 /// is less than `least` wide or high is no place for a tap.
 pub fn clear_part(mut rect: Rect, taken: &[Rect], least: f64) -> Option<Rect> {
+    let is_large = |part: &Rect| {
+        [part.x, part.y, part.width, part.height, part.x + part.width, part.y + part.height].into_iter().all(f64::is_finite)
+            && part.width > 0.0
+            && part.height > 0.0
+            && part.width >= least
+            && part.height >= least
+    };
+    if !is_large(&rect) {
+        return None;
+    }
     while let Some(other) = taken.iter().find(|other| other.contains(rect.center())) {
         let Rect { x, y, width, height } = rect;
         let (right, bottom) = (other.x + other.width, other.y + other.height);
@@ -281,7 +417,7 @@ pub fn clear_part(mut rect: Rect, taken: &[Rect], least: f64) -> Option<Rect> {
             Rect { width: other.x - x, ..rect },
             Rect { x: right, width: x + width - right, ..rect },
         ];
-        rect = parts.into_iter().filter(|part| part.width >= least && part.height >= least).max_by(|a, b| a.area().total_cmp(&b.area()))?;
+        rect = parts.into_iter().filter(|part| is_large(part) && (part.width < width || part.height < height)).max_by(|a, b| a.area().total_cmp(&b.area()))?;
     }
     Some(rect)
 }
@@ -358,6 +494,91 @@ mod tests {
     }
 
     #[test]
+    fn fast_path_avoids_multiple_overlapping_scrollers_in_front() {
+        struct Scrollers<'a> {
+            frames: &'a [Rect],
+        }
+        impl Asked for Scrollers<'_> {
+            fn find(&mut self, points: &[Point]) -> Outcome<Vec<Found>> {
+                Ok(vec![Found::Own; points.len()])
+            }
+            fn scroller_in_front(&mut self, tap: Point) -> Outcome<Option<Rect>> {
+                Ok(self.frames.iter().copied().find(|frame| frame.contains(tap)))
+            }
+        }
+        let shown = Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
+        let tap = shown.center();
+        let left = Rect { x: 0.0, y: 0.0, width: 60.0, height: 100.0 };
+        let top_right = Rect { x: 60.0, y: 0.0, width: 40.0, height: 60.0 };
+        let all_right = Rect { x: 60.0, y: 0.0, width: 40.0, height: 100.0 };
+
+        let open = reached(shown, tap, &mut Scrollers { frames: &[left, top_right] }).unwrap();
+        let point = open.expect("bottom-right quadrant is uncovered");
+        assert!(shown.contains(point) && !left.contains(point) && !top_right.contains(point), "{point:?}");
+
+        assert_eq!(reached(shown, tap, &mut Scrollers { frames: &[left, all_right] }).unwrap(), None, "second scroller covers the remaining part");
+    }
+
+    /// Frames of a `UIDatePicker` in a row of UIKit, which its stack view stretches to fill what its label leaves.
+    #[test]
+    fn a_compact_date_picker_that_is_wider_than_its_date_is_tapped_on_the_date() {
+        let part = |depth: u32, role: &str, value: &str, [x, y, width, height]: [f64; 4]| RawNode {
+            value: Some(value.to_owned()).filter(|value| !value.is_empty()),
+            rect: Rect { x, y, width, height },
+            ..RawNode::new(0, depth, role)
+        };
+        let row = |label: [f64; 4], button: &str, frame: [f64; 4]| {
+            vec![
+                part(0, "Other", "", [0.0, 0.0, 393.0, 852.0]),
+                part(1, "StaticText", "", label),
+                part(1, "DatePicker", "", frame),
+                part(2, button, "Jan 1, 2026", frame),
+            ]
+        };
+        let (left, right) = ([20.0, 508.0, 31.0, 20.0], [342.0, 508.0, 31.0, 20.0]);
+        let wide = [63.0, 501.0, 310.0, 34.0];
+        let pill = |x: f64| vec![(2, Point { x, y: 518.0 }), (3, Point { x, y: 518.0 })];
+        assert_eq!(date_pills(&row(left, "Button", wide)), pill(333.0));
+        assert_eq!(date_pills(&row(left, "Other", wide)), pill(333.0), "its calendar is open");
+        assert_eq!(date_pills(&row(right, "Button", [20.0, 501.0, 310.0, 34.0])), pill(60.0), "from right to left");
+        assert_eq!(date_pills(&row([342.0, 560.0, 31.0, 20.0], "Button", wide)), pill(333.0), "a text of another row says nothing");
+
+        // Two columns of an iPad. The label of the picker is above it, and a label of the other column is as high as it is.
+        let columns = vec![
+            part(0, "Other", "", [0.0, 0.0, 1024.0, 768.0]),
+            part(1, "Other", "", [20.0, 470.0, 400.0, 70.0]),
+            part(2, "StaticText", "", [20.0, 470.0, 31.0, 20.0]),
+            part(2, "DatePicker", "", [20.0, 501.0, 400.0, 34.0]),
+            part(3, "Button", "Jan 1, 2026", [20.0, 501.0, 400.0, 34.0]),
+            part(1, "Other", "", [520.0, 470.0, 400.0, 70.0]),
+            part(2, "StaticText", "", [520.0, 508.0, 80.0, 20.0]),
+        ];
+        let date = Point { x: 380.0, y: 518.0 };
+        assert_eq!(date_pills(&columns), [(3, date), (4, date)], "a text beside its column says nothing");
+
+        // An RTL row whose label sits inside a sibling wrapper beside the picker.
+        let wrapped_rtl = vec![
+            part(0, "Other", "", [0.0, 490.0, 393.0, 60.0]),
+            part(1, "DatePicker", "", [20.0, 501.0, 180.0, 34.0]),
+            part(2, "Button", "Jan 1, 2026", [20.0, 501.0, 180.0, 34.0]),
+            part(1, "Other", "", [220.0, 501.0, 150.0, 34.0]),
+            part(2, "StaticText", "", [220.0, 508.0, 80.0, 20.0]),
+        ];
+        let rtl_date = Point { x: 60.0, y: 518.0 };
+        assert_eq!(date_pills(&wrapped_rtl), [(1, rtl_date), (2, rtl_date)], "a wrapped sibling label in the row still marks RTL");
+
+        let is_left = |nodes: Vec<RawNode>, why: &str| assert_eq!(date_pills(&nodes), [], "{why}");
+        is_left(row(left, "Button", [239.0, 501.0, 134.0, 34.0]), "no wider than its date");
+        is_left(row(left, "Other", [20.0, 501.0, 353.0, 330.0]), "a calendar in place");
+        is_left(row(left, "Other", [20.0, 501.0, 320.0, 216.0]), "wheels");
+        let both = [row(left, "Button", wide), vec![part(2, "Button", "9:00 AM", wide)]].concat();
+        is_left(both, "a date and a time");
+        let mut narrow = row(left, "Button", wide);
+        narrow[3].rect = Rect { x: 239.0, width: 134.0, ..narrow[3].rect };
+        is_left(narrow, "the button says where the date is");
+    }
+
+    #[test]
     fn a_subtree_ends_at_the_next_node_that_is_no_deeper() {
         let nodes = [0, 1, 2, 3, 1, 1, 2].map(|depth| RawNode::new(0, depth, "Other"));
         assert_eq!(subtree_ends(&nodes), [7, 4, 4, 4, 5, 7, 7]);
@@ -410,5 +631,24 @@ mod tests {
         assert_eq!(both(&[frame(8.0, 700.0), frame(8.0, 766.0)]), (Some(0), Some(1)), "a sheet with one action, over the one that cancels");
         assert_eq!(both(&[frame(66.0, 499.0)]), (Some(0), Some(0)));
         assert_eq!(both(&[]), (None, None));
+    }
+
+    #[test]
+    fn clear_part_rejects_undersized_or_empty_initial_rects() {
+        for rect in [
+            Rect { x: 0.0, y: 0.0, width: 0.0, height: 50.0 },
+            Rect { x: 0.0, y: 0.0, width: 7.9, height: 50.0 },
+            Rect { x: 0.0, y: 0.0, width: 50.0, height: 4.0 },
+            Rect { x: 0.0, y: 0.0, width: -10.0, height: 50.0 },
+            Rect { x: f64::NAN, y: 0.0, width: 50.0, height: 50.0 },
+            Rect { x: 1.7e308, y: 0.0, width: 1.0e308, height: 100.0 },
+        ] {
+            assert_eq!(clear_part(rect, &[], CLEAR_PART), None, "{rect:?}");
+        }
+        let exact = Rect { x: 0.0, y: 0.0, width: CLEAR_PART, height: CLEAR_PART };
+        assert_eq!(clear_part(exact, &[], CLEAR_PART), Some(exact));
+        let huge = Rect { x: 0.0, y: 0.0, width: 1.0e200, height: 1.0e200 };
+        let mid = Rect { x: 0.4e200, y: 0.0, width: 0.2e200, height: 1.0e200 };
+        assert!(clear_part(huge, &[mid], CLEAR_PART).is_some());
     }
 }

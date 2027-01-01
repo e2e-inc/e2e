@@ -62,8 +62,7 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * standalone `launch()`, need fewer slots than `workers`). A paired iPhone or iPad that is reachable (USB or network) counts as booted and
    * joins the pool. With none booted, the engine boots a shut-down one: on
    * iOS an iPhone over an iPad over an Apple TV, on Android a phone or tablet
-   * over a TV, then the newest OS, then name order (a stopped Android emulator
-   * reports no OS version, so the name decides). With every booted one held,
+   * over a TV, then the newest OS, then name order. With every booted one held,
    * `provision` fails.
    */
   readonly device?: string | readonly string[] | undefined;

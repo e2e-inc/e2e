@@ -40,7 +40,7 @@ import {
   type ViewportSize,
 } from '@e2e-dev/core/engine';
 import type { AppOpenOptions } from '@e2e-dev/core';
-import type { Session } from '@e2e-dev/dom/cdp';
+import type { Connection, Session } from '@e2e-dev/dom/cdp';
 import type { BrowserMembers } from '../browser.ts';
 import { BROWSER_TITLES, type BrowserName } from '../browser-connection.ts';
 import { clockModel, type ClockCall } from '../clock.ts';
@@ -87,6 +87,8 @@ import { WEB_SURFACE, WEB_SURFACE_INSTANCE } from './surface-symbol.ts';
 import type { ChromiumPersistentBinding, ChromiumWorker } from './worker.ts';
 
 const OPEN_CLEANUP_MS = 30_000;
+
+const cachedUserAgents = new WeakMap<Connection, Map<string, string>>();
 
 const CLOSE_FALLBACK_MS = 60_000;
 
@@ -527,6 +529,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       step: (options, run) => (...args) => (this.step === undefined ? run(unboundCall(), ...args) : this.step(options, run)(...args)),
       onDisconnect: (handler) => connection.onClose(handler),
       waiters: this.networkWaiters,
+      persistent: identity !== undefined,
     });
     const pages = new Map<string, CdpPage>();
     const downloads = new CdpDownloadManager(connection, commandContextId, {
@@ -562,10 +565,13 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     try {
       if (identity !== undefined) await this.replayRoutes(network);
       if (this.offline) await network.setOffline(true);
-      await router.enable();
-      if (binding.opening !== undefined) await this.collectOpen(binding);
-      await downloads.configure();
-      await this.grant(binding);
+      if (binding.opening !== undefined) {
+        await router.enable();
+        await this.collectOpen(binding);
+        await Promise.all([downloads.configure(), this.grant(binding)]);
+      } else {
+        await Promise.all([router.enable(), downloads.configure(), this.grant(binding)]);
+      }
     } catch (cause) {
       for (const off of binding.offs) off();
       await downloads.dispose();
@@ -608,8 +614,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     try {
       for (const off of binding.offs) off();
       void this.networkTrace.flush(AbortSignal.abort());
-      await Promise.allSettled([...binding.pages.values()].map((page) =>
-        withTimeout(binding.network.detachSession(page.session), 2_000, () => new Error('the browser did not detach the session in time'))));
+      if (binding.commandContextId === undefined) {
+        await Promise.allSettled([...binding.pages.values()].map((page) =>
+          withTimeout(binding.network.detachSession(page.session), 2_000, () => new Error('the browser did not detach the session in time'))));
+      } else {
+        for (const page of binding.pages.values()) binding.network.abandonSession(page.session);
+      }
     } finally {
       try {
         if (binding.commandContextId === undefined) {
@@ -631,7 +641,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     if (targetInfo.type === 'service_worker' || targetInfo.type === 'shared_worker') {
       const { connection } = binding.browser;
       const session = connection.session(sessionId);
-      if (targetInfo.type === 'service_worker') {
+      if (targetInfo.type === 'shared_worker') {
+        this.requestFeed.watch(session, () => false, (requestId) => binding.network.fulfilledBody(requestId));
+      } else {
         installCdpAppLog(session, targetInfo.targetId, (entry) => {
           if (entry.type === 'console') this.emit(entry);
         }, this.pageLogs, { browser: binding.browser.browser, ownNavigation: () => false, testPage: () => undefined });
@@ -640,7 +652,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       if (override !== undefined) void session.send('Emulation.setUserAgentOverride', override).catch(() => undefined);
       const { timezoneId } = this.settings;
       if (timezoneId !== undefined) void session.send('Emulation.setTimezoneOverride', { timezoneId }).catch(() => undefined);
-      void binding.network.attachServiceWorker(session).catch(() => releaseTarget(connection, sessionId));
+      void binding.network.attachWorkerTarget(session, targetInfo.type).catch(() => releaseTarget(connection, sessionId));
       return;
     }
     const { targetId } = targetInfo;
@@ -1368,8 +1380,19 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     const facts: Record<string, string> = binding === undefined ? {} : { browser: `${binding.browser.browser} ${binding.browser.version}` };
     const page = this.shownTab()?.page;
     if (page === undefined || page.isClosed()) return facts;
+    const uaKey = `${this.settings.userAgent ?? binding?.browser.userAgent ?? ''}\0${this.settings.locale ?? ''}`;
+    const known = binding === undefined ? undefined : cachedUserAgents.get(binding.browser.connection)?.get(uaKey);
+    if (known !== undefined) return { ...facts, 'user agent': known };
     const budget = { signal: AbortSignal.any([call.signal, AbortSignal.timeout(ENVIRONMENT_TIMEOUT_MS)]), timeoutMs: ENVIRONMENT_TIMEOUT_MS };
     const userAgent = await withOperationDeadline(budget, 'user agent', () => page.evaluateIsolated<string>(page.mainFrame, 'navigator.userAgent')).catch(() => undefined);
+    if (typeof userAgent === 'string' && binding !== undefined) {
+      let byKey = cachedUserAgents.get(binding.browser.connection);
+      if (byKey === undefined) {
+        byKey = new Map();
+        cachedUserAgents.set(binding.browser.connection, byKey);
+      }
+      byKey.set(uaKey, userAgent);
+    }
     return typeof userAgent === 'string' ? { ...facts, 'user agent': userAgent } : facts;
   }
 

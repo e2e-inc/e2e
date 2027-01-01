@@ -1,6 +1,6 @@
 use super::*;
 
-const PHONE: Display = Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0 };
+const PHONE: Display = Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0, gesture_strip: 0 };
 const WHOLE: Bounds = Bounds { left: 0, top: 0, right: 1080, bottom: 2400 };
 const SHOWN: u32 = bits::VISIBLE | bits::ENABLED;
 
@@ -32,6 +32,16 @@ fn dp_divide_by_the_density_and_px_stay() {
 }
 
 #[test]
+fn non_positive_density_dpi_falls_back_to_unit_scale() {
+    for density_dpi in [0, -160] {
+        let geometry = Geometry::new(Display { density_dpi, ..PHONE }, AndroidCoordinates::Dp);
+        assert_eq!(geometry.scale(), 1.0);
+        assert_eq!(geometry.viewport(), ViewportSize { width: 1080.0, height: 2400.0 });
+        assert_eq!(geometry.rect(Bounds { left: 10, top: 20, right: 110, bottom: 220 }), Rect { x: 10.0, y: 20.0, width: 100.0, height: 200.0 });
+    }
+}
+
+#[test]
 fn a_row_that_is_scrolled_out_of_its_list_has_no_height_on_either_side() {
     let px = Geometry::new(PHONE, AndroidCoordinates::Px);
     let row = |top, bottom| px.rect(Bounds { left: 0, top, right: 1080, bottom });
@@ -41,11 +51,33 @@ fn a_row_that_is_scrolled_out_of_its_list_has_no_height_on_either_side() {
 }
 
 #[test]
+fn extreme_i32_bounds_do_not_overflow_geometry_or_hit_testing() {
+    let px = Geometry::new(PHONE, AndroidCoordinates::Px);
+    let huge = Bounds { left: -10, top: 0, right: i32::MAX, bottom: 100 };
+    assert_eq!(px.rect(huge), Rect { x: -10.0, y: 0.0, width: f64::from(i32::MAX) + 10.0, height: 100.0 });
+    assert_eq!(center(&huge), (1_073_741_818, 50));
+    assert_eq!(center(&Bounds { left: i32::MIN, top: i32::MIN, right: i32::MAX, bottom: i32::MAX }), (-1, -1));
+
+    let cover = Bounds { left: 1_073_741_000, top: 0, right: 1_073_742_000, bottom: 100 };
+    let clear = clear_part(huge, &[&cover]).expect("half of the wide box remains clear");
+    assert!(clear.left >= huge.left && clear.right <= huge.right && !contains(&cover, center(&clear)));
+
+    let wide_cover = Bounds { left: -100, top: -100, right: 100, bottom: 100 };
+    let full = Bounds { left: i32::MIN, top: i32::MIN, right: i32::MAX, bottom: i32::MAX };
+    assert!(clear_part(full, &[&wide_cover]).is_some());
+
+    let nodes = vec![node(0, 0, [0, 0, 1080, 2400]), node(1, bits::CLICKABLE, [-10, 0, i32::MAX, 100])];
+    let snap = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, nodes)]), false);
+    assert_eq!(snap.nodes.len(), 2);
+    assert!(snap.nodes[1].rect.width.is_finite() && snap.nodes[1].rect.width > 0.0);
+}
+
+#[test]
 fn a_rotation_and_its_orientation_undo_each_other_on_phones_and_tablets() {
     for (width, height) in [(1080, 2400), (2560, 1600)] {
         for rotation in 0..4 {
             let (width, height) = if rotation % 2 == 0 { (width, height) } else { (height, width) };
-            let geometry = Geometry::new(Display { width, height, density_dpi: 420, rotation }, AndroidCoordinates::Dp);
+            let geometry = Geometry::new(Display { width, height, density_dpi: 420, rotation, gesture_strip: 0 }, AndroidCoordinates::Dp);
             let upright = matches!(geometry.orientation(), Orientation::Portrait | Orientation::PortraitUpsideDown);
             assert_eq!(upright, height > width, "{width}x{height} at {rotation}");
             assert_eq!(geometry.rotation_for(geometry.orientation()), rotation as usize, "{width}x{height} at {rotation}");
@@ -80,6 +112,71 @@ fn a_tap_goes_beside_what_lies_over_the_middle_of_a_view() {
     let beside = |tree: &Tree| shown_beside(tree, &Geometry::new(tree.display, AndroidCoordinates::Dp)).1;
     assert_eq!(beside(&drawer), [None, Some((994, 1200)), None]);
     assert_eq!(beside(&sheet), [None, None, None], "a view that nothing lies over takes the tap at its center, and one under a sheet takes none");
+
+    let mut with_button = drawer.clone();
+    with_button.windows[0].nodes.push(drawn(3, bits::CLICKABLE, [908, 1000, 1080, 1500]));
+    assert_eq!(beside(&with_button)[1], Some((994, 500)), "a button that is not over the middle still takes its part");
+    let mut with_row = drawer.clone();
+    with_row.windows[0].nodes[1].bounds.bottom = 2000;
+    with_row.windows[0].nodes.push(drawn(3, bits::CLICKABLE, [0, 2000, 1080, 2400]));
+    assert_eq!(beside(&with_row)[1], Some((994, 1000)), "a row that ends where the view starts takes none of it");
+    for bit in [bits::ENABLED, bits::VISIBLE] {
+        let mut without = drawer.clone();
+        without.windows[0].nodes[1].bits &= !bit;
+        let (nodes, beside) = shown_beside(&without, &Geometry::new(without.display, AndroidCoordinates::Dp));
+        let tapped: Vec<_> = nodes.iter().zip(beside).filter(|(node, _)| node.view_id == Some(7)).map(|(node, beside)| (node.hittable, beside)).collect();
+        let listed = if bit == bits::ENABLED { vec![(false, None)] } else { Vec::new() };
+        assert_eq!(tapped, listed, "a view that is disabled or hidden takes no tap beside the drawer either");
+    }
+}
+
+#[test]
+fn clear_part_rejects_undersized_or_empty_initial_bounds() {
+    for bounds in [
+        Bounds { left: 0, top: 0, right: 0, bottom: 100 },
+        Bounds { left: 0, top: 0, right: CLEAR_PART - 1, bottom: 100 },
+        Bounds { left: 0, top: 0, right: 100, bottom: CLEAR_PART - 1 },
+        Bounds { left: 100, top: 0, right: 50, bottom: 100 },
+    ] {
+        assert_eq!(clear_part(bounds, &[]), None, "{bounds:?}");
+    }
+    let exact = Bounds { left: 10, top: 20, right: 10 + CLEAR_PART, bottom: 20 + CLEAR_PART };
+    assert_eq!(clear_part(exact, &[]), Some(exact));
+}
+
+#[test]
+fn a_tap_stays_above_the_strip_where_a_touch_starts_a_gesture_of_android() {
+    let row = |view: u32, bits: u32, top: i32| Node { view, ..node(1, bits, [0, top, 1080, 2400]) };
+    let rows =
+        vec![node(0, 0, [0, 0, 1080, 2400]), row(1, bits::CLICKABLE, 2200), row(2, 0, 2290), row(3, 0, 2300), row(4, bits::EDITABLE | bits::FOCUSED, 2330)];
+    let mut screen = tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, rows)]);
+    let geometry = |tree: &Tree| Geometry::new(tree.display, AndroidCoordinates::Dp);
+    let taps = |tree: &Tree| {
+        let (nodes, beside) = shown_beside(tree, &geometry(tree));
+        nodes.iter().zip(beside).map(|(node, beside)| (node.hittable, beside)).collect::<Vec<_>>()
+    };
+    assert_eq!(taps(&screen), [(true, None); 5], "with navigation buttons and in apksim nothing changes");
+    assert_eq!(read(&screen, false).gesture_top, None);
+
+    screen.display.gesture_strip = 84;
+    let above = (true, Some((540, 2303)));
+    assert_eq!(taps(&screen), [(true, None), (true, None), above, (false, None), (false, None)], "one with too little above the strip takes none");
+    assert_eq!([2315, 2316].map(|y| is_covered_at(&screen, 1, (540, y))), [false, true]);
+    assert_eq!(clear_of_app(&screen, 4), Some((540, 2365)), "a field with the focus takes its text without a touch");
+    let shown = read(&screen, false);
+    assert_eq!((shown.gesture_top, shown.viewport.height), (Some(2316.0 / 2.625), 2400.0 / 2.625));
+    let kept_by_the_strip = |tree: &Tree| read(tree, false).nodes[..5].iter().map(|node| node.under_gestures).collect::<Vec<_>>();
+    assert_eq!(kept_by_the_strip(&screen), [false, false, false, true, true]);
+
+    let scrim = Node { drawing_order: 9, ..node(1, bits::CLICKABLE, [0, 0, 1080, 2400]) };
+    let dialog = window(APPLICATION, 2, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400])]);
+    let mut under_view = screen.clone();
+    under_view.windows[0].nodes.push(scrim);
+    let mut under_window = screen;
+    under_window.windows.push(dialog);
+    for covered in [under_view, under_window] {
+        assert_eq!(kept_by_the_strip(&covered), [false; 5], "a cover keeps the tap away as well");
+    }
 }
 
 #[test]
@@ -462,5 +559,58 @@ fn a_compose_control_takes_the_class_of_its_role() {
         let nodes = [vec![view(0, 0, [0, 0, 1080, 2400]), container], children].concat();
         let classes: Vec<_> = nodes.iter().filter(|node| node.has(bits::VISIBLE)).map(|node| node.class.clone().unwrap()).collect();
         assert_eq!(folded(nodes).iter().map(|node| node.role.clone()).collect::<Vec<_>>(), classes, "{why}");
+    }
+}
+
+#[test]
+fn banded_front_matches_linear_scan_with_overlaps_sheets_and_gestures() {
+    let mut nodes = vec![node(0, 0, [0, 0, 1080, 2400])];
+    // Tall view spanning multiple bands whose center is covered by two partial blockers in different bands.
+    let mut tall = node(1, bits::CLICKABLE, [100, 100, 980, 700]);
+    tall.drawing_order = 1;
+    let tall_at = nodes.len();
+    nodes.push(tall);
+    // Blocker A (drawn earlier in DFS than B) covers tall's center (540, 400) and upper-middle bands.
+    let mut cover_a = node(1, bits::CLICKABLE, [300, 200, 800, 500]);
+    cover_a.drawing_order = 50;
+    nodes.push(cover_a);
+    // Blocker B (drawn later in DFS) covers the right side of the remaining bottom sliver so DFS cut order matters.
+    let mut cover_b = node(1, bits::CLICKABLE, [100, 350, 560, 700]);
+    cover_b.drawing_order = 51;
+    nodes.push(cover_b);
+    // Row blocked solely by the bottom gesture strip (top >= 2316).
+    let mut gesture_row = node(1, bits::CLICKABLE, [100, 2320, 980, 2390]);
+    gesture_row.drawing_order = 52;
+    let gesture_at = nodes.len();
+    nodes.push(gesture_row);
+    // Off-screen/empty bounds node.
+    let mut offscreen = node(1, bits::CLICKABLE, [100, -100, 300, -20]);
+    offscreen.drawing_order = 53;
+    nodes.push(offscreen);
+    // Pad past Y_BAND_MIN_TOUCHED so the strip index is active.
+    for row in 0..20i32 {
+        let top = 800 + row * 70;
+        let mut item = node(1, bits::CLICKABLE | bits::FOCUSABLE, [20, top, 1060, top + 60]);
+        item.drawing_order = (row + 2) as u16;
+        nodes.push(item);
+    }
+    let mut sheet = node(1, bits::CLICKABLE, [0, 1600, 1080, 2300]);
+    sheet.drawing_order = 100;
+    nodes.push(sheet);
+    let mut tree = tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, nodes)]);
+    tree.display.gesture_strip = 84;
+    let indexed = Front::of_touches(&tree, &tree.windows[0], true);
+    assert!(indexed.bands.is_some());
+    let linear = Front::of_touches(&tree, &tree.windows[0], false);
+    // Tall view gets a specific clear_part point beside both multi-band blockers (not its covered center).
+    let tall_tap = indexed.tap(tall_at, &WHOLE).expect("tall view has a clear sliver beside both blockers");
+    assert_ne!(tall_tap, center(&tree.windows[0].nodes[tall_at].bounds));
+    assert_eq!(tall_tap, linear.tap(tall_at, &WHOLE).unwrap());
+    // Gesture-strip row is blocked only when gestures are on.
+    assert_eq!(indexed.tap(gesture_at, &WHOLE), None);
+    assert_eq!(indexed.tap_without_gestures(gesture_at, &WHOLE), Some((540, 2355)));
+    for at in 0..tree.windows[0].nodes.len() {
+        assert_eq!(indexed.tap(at, &WHOLE), linear.tap(at, &WHOLE), "tap at {at}");
+        assert_eq!(indexed.tap_without_gestures(at, &WHOLE), linear.tap_without_gestures(at, &WHOLE), "no-gesture tap at {at}");
     }
 }

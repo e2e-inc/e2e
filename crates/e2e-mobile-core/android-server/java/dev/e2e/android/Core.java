@@ -24,7 +24,7 @@ import java.nio.charset.StandardCharsets;
 final class Core {
   private static final int HELLO = 1, TREE = 2, TOUCH = 3, DRAG = 4, HOVER = 5, KEY = 6, TYPE = 7, FOCUS = 8, SET_TEXT = 9, PASTE = 10;
   private static final int SHOT = 11, SETTLE = 12, CLIP_GET = 13, CLIP_SET = 14, LOCK_STATE = 15, LOCALE_GET = 16, LOCALE_SET = 17;
-  private static final int FOREGROUND = 18, APP = 19, APPS = 20, PERMISSIONS = 21, KEYBOARD = 22, NEWEST_APP = 23, BIND = 24, HAS_CRASHED = 25;
+  private static final int FOREGROUND = 18, APP = 19, APPS = 20, PERMISSIONS = 21, KEYBOARD = 22, NEWEST_APP = 23, BIND = 24, HAS_CRASHED = 25, DISPLAY = 26, STOP = 27;
 
   private static final int MOST_REQUEST_BYTES = 16 << 20;
   /** The driver connects right after it reads that the server is ready. */
@@ -89,6 +89,7 @@ final class Core {
   }
 
   private void converse(DataInputStream in, OutputStream out) throws IOException {
+    input.driver = in;
     while (true) {
       byte[] body;
       try {
@@ -140,7 +141,7 @@ final class Core {
         tree.write(reply, in.readInt(), in.readInt(), in.readBoolean());
         return null;
       case TOUCH:
-        input.touch(in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt());
+        input.touch(in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt(), in.readInt());
         return null;
       case DRAG:
         input.drag(in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readFloat());
@@ -155,7 +156,7 @@ final class Core {
         input.type(in.readInt(), text(in));
         return null;
       case FOCUS:
-        input.focus(in.readFloat(), in.readFloat(), in.readInt(), in.readBoolean(), in.readInt(), in.readFloat(), in.readFloat(), text(in));
+        reply.number(input.focus(in.readFloat(), in.readFloat(), in.readInt(), in.readBoolean(), in.readInt(), in.readFloat(), in.readFloat(), text(in)));
         return null;
       case BIND:
         input.bind(in.readInt(), in.readFloat(), in.readFloat(), in.readBoolean());
@@ -206,6 +207,12 @@ final class Core {
         return null;
       case HAS_CRASHED:
         reply.flag(device.hasCrashed(text(in)));
+        return null;
+      case DISPLAY:
+        Device.display(reply);
+        return null;
+      case STOP:
+        // It did its work by coming in.
         return null;
       default:
         throw new Refusal(Refusal.FAILED, "the server does not know operation " + operation);

@@ -13,7 +13,10 @@ import { configuredNames } from './configured-names.ts';
 import { assertFixtureUse } from './fixture-use.ts';
 import { describeNoTests, FILTERED_REASON, nameFiles } from './no-tests.ts';
 import { groupChain, type ModuleRegistration } from './registry.ts';
+import { selectTargets } from './select-targets.ts';
 import { isOffTarget, type SkipInfo } from '../run/records.ts';
+
+export { selectTargets } from './select-targets.ts';
 
 export interface ResolvedTestOptions {
   readonly timeout: number;
@@ -241,25 +244,6 @@ function patternFilters(filters: SelectionFilters): { grep: readonly RegExp[] | 
   const present = (patterns: readonly RegExp[] | undefined): readonly RegExp[] | undefined =>
     patterns !== undefined && patterns.length > 0 ? patterns : undefined;
   return { grep: present(filters.grep), grepInvert: present(filters.grepInvert) };
-}
-
-export function selectTargets(
-  targets: readonly ResolvedTarget[],
-  targetIds: readonly string[] | undefined,
-): readonly ResolvedTarget[] {
-  if (targetIds === undefined || targetIds.length === 0) return targets;
-  const names = targets.map((target) => target.name);
-  const known = new Set(names);
-  for (const id of targetIds) {
-    if (!known.has(id)) {
-      throw new ConfigurationError(
-        'UNKNOWN_TARGET',
-        `unknown target ID "${id}"; the config declares ${names.map((name) => `"${name}"`).join(', ')}${didYouMean(id, names)}`,
-      );
-    }
-  }
-  const selected = new Set(targetIds);
-  return targets.filter((target) => selected.has(target.name));
 }
 
 export function select(

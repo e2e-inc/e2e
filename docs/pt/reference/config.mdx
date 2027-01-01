@@ -307,6 +307,11 @@ limpeza da engine, em milissegundos.
 cleanupTimeout: 60_000, // default: 30000
 ```
 
+Depois que Ctrl-C, [`--max-failures`](/reference/cli#e2e-run),
+[`--max-duration`](/reference/cli#e2e-run) ou uma queda do app interrompe uma
+execução, as chamadas ao e2e na limpeza compartilham um único `cleanupTimeout`,
+contado a partir da interrupção.
+
 #### `retries`
 
 Novas tentativas por teste.
@@ -1091,6 +1096,9 @@ substitui esse valor em uma execução.
   `since-last-run.json` é escrito. Os `report.json`,
   `ai-trace.json` e `results/` da execução anterior ficam como estavam, então
   `--last-failed` ainda lê a última execução que rodou.
+- Só uma execução por vez usa um diretório de saída. Um segundo `e2e run` ou
+  `e2e explore` no mesmo diretório falha com `RUNNER_BUSY` e não escreve nada
+  ali. Passe `--output <dir>` para rodar os dois ao mesmo tempo.
 - Uma sessão do `e2e mcp` escreve os artefatos da tentativa dela em
   `results/mcp/` e nunca esvazia esse diretório.
 - O cache de replay fica em [`cache.dir`](#dir), qualquer que seja o valor de
@@ -2039,9 +2047,11 @@ export default defineConfig({
   serviços.
 - `args` e `env` compartilham um único orçamento de `startupTimeout`, e o
   polling de prontidão tem o seu próprio.
-- O runner encerra o grupo de processos depois que as engines são
-  encerradas. `shutdownTimeout` é o período de tolerância antes de o grupo ser
-  encerrado à força. Um segundo Ctrl+C o encerra na hora.
+- Depois que as engines são encerradas, a limpeza no Windows encerra à força o
+  launcher do servidor em execução e os processos filhos dele. Nas outras
+  plataformas, `shutdownTimeout` é o período de tolerância antes de o grupo de
+  processos ser encerrado à força. Um segundo Ctrl+C pula esse período de
+  tolerância.
 - Em `e2e run`, se um servidor sai depois de iniciar (mesmo com código 0), os
   alvos com trabalho pendente que dependem dele falham com `APP_UNREACHABLE`
   e pulam os testes na fila. No `e2e mcp` e no `e2e session`, a saída registra
@@ -2575,7 +2585,7 @@ passo até o passo mudar:
 | `action-failed` | Uma ação falhou, ou o replay não conseguiu ler a tela inteira antes da próxima ação. | Confira o trace. Em uma execução normal, o agente pode terminar as ações restantes. |
 | `action-uncertain` | Uma ação reproduzida falhou e pode ter tido efeito; o agente verifica a tela antes de agir. | Verifique o app. |
 | `viewport-changed` | Um toque, hover ou arrasto por coordenadas foi gravado com um viewport de outro tamanho. | Mantenha o tamanho do viewport constante. |
-| `end-mismatch` | O resultado já estava presente, um alerta inesperado apareceu ou as verificações finais falharam. Quando o resultado está visível antes de o replay começar, uma gravação automática deixa o agente agir normalmente. Depois de uma ação reproduzida ou com uma gravação editada, o agente só pode inspecionar o resultado. | Procure dados que sobraram, banners instáveis ou uma regressão real. |
+| `end-mismatch` | O resultado já estava presente, um alerta inesperado apareceu ou as verificações finais falharam. Quando o resultado está visível antes de o replay começar, uma gravação automática deixa o agente agir normalmente. Depois de uma ação reproduzida ou com uma gravação editada, o agente só pode inspecionar o resultado. | Procure dados que sobraram, banners instáveis ou uma regressão real. Se um resultado chega tarde com `--strict-cache`, defina [`timeout` em `agent.act`](/reference/agent#agent-act). |
 
 No relatório JSON, `step.cache.write` registra o que aconteceu com a entrada:
 
@@ -2702,7 +2712,9 @@ altere `metadata` nem o checksum.
   finais compartilham o [`assertionTimeout`](#assertiontimeout) (5 segundos por
   padrão), limitado pelo tempo restante do passo. Fora do modo estrito, o replay
   reserva metade do tempo restante do passo (até 20 segundos) para o agente
-  inspecionar uma divergência.
+  inspecionar uma divergência. No modo estrito, um
+  [`timeout` em `agent.act`](/reference/agent#agent-act) explícito substitui
+  `assertionTimeout`, então as verificações podem usar o tempo restante do passo.
 
 ### Compartilhe o cache entre checkouts
 

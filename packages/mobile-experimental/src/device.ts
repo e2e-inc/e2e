@@ -59,6 +59,9 @@ export interface MobileContextMembers {
    * Grants, denies, or resets one permission for the pinned app, which need
    * not be running; after a reset the OS asks again. A change terminates a running app on iOS, a revoke one
    * on Android, so it goes before the `app.open()` a test starts with.
+   * A physical iPhone or iPad takes `reset` alone, and not for
+   * `notifications`, `motion`, or `siri`: anything else there is
+   * `UNSUPPORTED_CAPABILITY`.
    */
   setPermission(permission: DevicePermission, state: PermissionState): Promise<void>;
   /**
@@ -89,16 +92,15 @@ export interface MobileContextMembers {
   /** Rotates the device. */
   setOrientation(orientation: DeviceOrientation): Promise<void>;
   /**
-   * Puts a foldable simulator or emulator in a hinge pose. On the iPhone Duo
-   * it resolves once the simulator reports the angle of
-   * that pose, typically 10 to 16 seconds later; `closed` lights the outer
-   * display, `half-open` (a 130° book) and `open` light the inner one. On a
-   * foldable Android emulator it sets the emulator console posture and
-   * resolves once the guest commits the matching device state, within a few
-   * seconds; `half-open` is the profile's own angle there (90° on the Pixel
-   * folds), and a fold to the cover display dismisses the lock screen it
-   * raises. Either way the app window changes size, so the next observation
-   * reads a new screen. Any device without a hinge is `UNSUPPORTED_CAPABILITY`.
+   * Puts a foldable Android emulator in a hinge pose. It sets the emulator
+   * console posture and resolves once the guest commits the matching device
+   * state, within a few seconds; `closed` lights the outer (cover) display,
+   * while `half-open` (using the profile's own angle, 90° on Pixel folds) and
+   * `open` light the inner display. A fold to the cover display dismisses the
+   * lock screen it raises, and the app window changes size so the next
+   * observation reads a new screen. Any other device, including an iOS
+   * simulator, a physical foldable, or an emulator on another machine, is
+   * `UNSUPPORTED_CAPABILITY`.
    */
   fold(pose: FoldPose): Promise<void>;
   /**
@@ -134,8 +136,8 @@ export interface MobileContextMembers {
    * Presses one TV remote button: the D-pad's `'up'`, `'down'`, `'left'`,
    * `'right'`, and `'select'`, `'back'`, `'menu'`, `'home'`, and the media
    * keys such as `'play-pause'`. Android TV takes every button and an Apple
-   * TV the D-pad, `back`, `menu`, and `home`, where `back` and `menu` are the
-   * same Siri Remote button; any other button or device is
+   * TV the D-pad, `back`, `menu`, `home`, and `play-pause`, where `back` and
+   * `menu` are the same Siri Remote button; any other button or device is
    * `UNSUPPORTED_CAPABILITY`. A name outside the list is `INVALID_ARGUMENT`.
    */
   pressRemote(key: RemoteKey): Promise<void>;
@@ -226,6 +228,16 @@ function coordinate(given: Record<string, unknown>, name: 'latitude' | 'longitud
   throw new TestError('INVALID_ARGUMENT', `context.setLocation: ${name} must be a finite number from -${limit} to ${limit}, got ${coordinateLabel(value)}`);
 }
 
+function requireNetworkState(state: unknown): 'online' | 'offline' {
+  if (state === 'online' || state === 'offline') return state;
+  throw new TestError('INVALID_ARGUMENT', `context.setNetwork: state must be "online" or "offline", got ${coordinateLabel(state)}`);
+}
+
+function requireClipboardText(text: unknown): string {
+  if (typeof text === 'string') return text;
+  throw new TestError('INVALID_ARGUMENT', `context.setClipboard: text must be a string, got ${typeof text}`);
+}
+
 export function rawSession(surface: NativeMobileSurface): DeviceSession {
   const { session, deviceId, deviceName } = surface.boundDevice;
   return { platform: surface.options.platform, session, deviceId, deviceName, driver: surface.requireDriver() };
@@ -276,9 +288,10 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
       return rawSession(held.value);
     },
     setNetwork: resource('setNetwork', async (call, state: 'online' | 'offline') => {
-      if (android()) await held.value.command('context.setNetwork', (driver, bounded) => driver.setWifi(state !== 'offline', bounded), call);
-      else if (state === 'offline') throw unsupported(`context.setNetwork('offline') turns off an Android device's Wi-Fi; ${IOS_OFFLINE}`);
-    }, (state) => state),
+      const checked = requireNetworkState(state);
+      if (android()) await held.value.command('context.setNetwork', (driver, bounded) => driver.setWifi(checked !== 'offline', bounded), call);
+      else if (checked === 'offline') throw unsupported(`context.setNetwork('offline') turns off an Android device's Wi-Fi; ${IOS_OFFLINE}`);
+    }, (state: unknown) => (typeof state === 'string' ? state : typeof state)),
     setAirplaneMode: resource('setAirplaneMode', async (call, enabled: boolean) => {
       if (android()) await held.value.command('context.setAirplaneMode', (driver, bounded) => driver.setAirplaneMode(enabled, bounded), call);
       else if (enabled) throw unsupported(`context.setAirplaneMode(true) cuts an Android device's radios; ${IOS_OFFLINE}`);
@@ -288,7 +301,7 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
     }, (permission) => permission),
     setLocation: setting('setLocation', async (driver, call, coordinates: { latitude: number; longitude: number }) => driver.setLocation(requireCoordinates(coordinates), call)),
     clearLocation: setting('clearLocation', (driver, call) => driver.clearLocation(call)),
-    setAppearance: setting('setAppearance', (driver, call, mode: 'light' | 'dark') => driver.setAppearance(mode, call), (mode) => mode),
+    setAppearance: onScreen('setAppearance', (driver, call, mode: 'light' | 'dark') => driver.setAppearance(mode, call), (mode) => mode),
     setLocale: resource('setLocale', async (call, locale: string) => {
       await held.value.setLocale(locale, call);
     }, (locale) => (typeof locale === 'string' ? locale : typeof locale)),
@@ -320,6 +333,6 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
     isLocked: resource('isLocked', (call) => held.value.command('context.isLocked', (driver, bounded) => driver.isLocked(bounded), call)),
     alert: onScreen('alert', (driver, call, action: 'accept' | 'dismiss') => driver.alert(action, call), (action) => action),
     clipboard: resource('clipboard', (call) => held.value.command('context.clipboard', (driver, bounded) => driver.readClipboard(bounded), call)),
-    setClipboard: setting('setClipboard', (driver, call, text: string) => driver.writeClipboard(text, call), (text) => `${text.length} chars`),
+    setClipboard: setting('setClipboard', (driver, call, text: string) => driver.writeClipboard(requireClipboardText(text), call), (text: unknown) => (typeof text === 'string' ? `${text.length} chars` : typeof text)),
   };
 }

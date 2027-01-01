@@ -7,6 +7,9 @@ import type { Screen } from '@e2e-dev/core/lib/types';
 import { createHandleSession, type SessionEvent } from '@e2e-dev/core/lib/engine/session';
 import { diagnosticCall } from '@e2e-dev/core/lib/engine/surface';
 import { openEngineSession } from '../helpers/engine-session.ts';
+import { expect as e2eExpect } from '../../src/expect/index.ts';
+import { translateEngineError } from '@e2e-dev/core/lib/internal/errors';
+import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 
 const OP: EngineCall = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' };
 const noop = async (): Promise<void> => undefined;
@@ -307,6 +310,28 @@ describe('HandleSession pending error events', () => {
     await expect(session.windows.list(OP)).rejects.toMatchObject({ name: 'EngineError', code: 'NODE_STALE', message: stale.message, retryable: false, cause: stale });
     expect(listed).toEqual([]);
     await expect(session.settle(OP)).resolves.toBeUndefined();
+  });
+
+  it('fails an expect.poll or toPass whose read meets it, bare, translated, redacted, or awaited by resolves, never retrying it away', async () => {
+    const reset: string[] = [];
+    const { session, fail } = await failing({ reset: async () => void reset.push('reset') });
+    const handlerFailed = new TestError('ASSERTION_FAILED', 'expected "Delete it?" to be "Discard?"');
+    fail(handlerFailed);
+    await expect(e2eExpect.poll(() => session.app.reset(OP), { timeout: 5_000 }).toBeUndefined()).rejects.toBe(handlerFailed);
+    const unhandled = new EngineError('INVALID_STATE', 'unhandled confirm dialog: Delete it?', { retryable: false });
+    fail(unhandled);
+    const translated = () => session.app.reset(OP).catch((cause: unknown) => { throw translateEngineError(cause); });
+    await expect(e2eExpect.poll(translated, { timeout: 5_000 }).toBeUndefined()).rejects.toMatchObject({ code: 'APP_NOT_OPEN', cause: unhandled });
+    fail(new EngineError('INVALID_STATE', 'unhandled alert dialog: Saved', { retryable: false }));
+    const redacting = new StepRecorder('attempt', { redactThrown: true });
+    const redacted = () => redacting.run('app', 'app.reset', '', () => session.app.reset(OP));
+    await expect(e2eExpect.poll(redacted, { timeout: 5_000 }).toBeUndefined()).rejects.toMatchObject({ code: 'APP_NOT_OPEN', message: 'unhandled alert dialog: Saved' });
+    fail(handlerFailed);
+    const awaited = () => e2eExpect(session.app.reset(OP)).resolves.toBeUndefined();
+    await expect(e2eExpect(awaited).not.toPass({ timeout: 5_000 })).rejects.toBe(handlerFailed);
+    fail(handlerFailed);
+    await e2eExpect(session.app.reset(OP)).rejects.toBe(handlerFailed);
+    expect(reset).toEqual([]);
   });
 
   it('leaves it to the settle when no step follows, which throws the first and drops its cascade', async () => {

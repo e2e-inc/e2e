@@ -417,8 +417,9 @@ export class ElectronSurface {
     await this.act(operation, action.kind, window, async (budget) => {
       this.windowList.bind(ref, operation.screenId);
       const expression = this.windowList.locatorOf(ref);
-      const located = expression === undefined ? undefined : { ref, expression, locate: async (part: LocatorExpression) => (await locateIn(this.devtools, window, part, this.readContext())).nodes.map((each) => each.ref) };
-      return await performOnNode({ ...this.actions(operation), ...(located === undefined ? {} : { located }) }, window, await this.devtools.backendNodeOf(window.page, node), action, budget);
+      const locate = async (part: LocatorExpression): Promise<readonly NodeRef[]> => (await locateIn(this.devtools, window, part, this.readContext())).nodes.map((each) => each.ref);
+      const located = expression === undefined ? undefined : { ref, expression, locate };
+      return await performOnNode({ ...this.actions(operation), locate, ...(located === undefined ? {} : { located }) }, window, await this.devtools.backendNodeOf(window.page, node), action, budget);
     });
   }
 

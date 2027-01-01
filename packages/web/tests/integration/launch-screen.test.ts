@@ -97,6 +97,26 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         response.end(`<!doctype html><input id="temp" placeholder="Add item" onfocus="const field = document.createElement('input'); field.id = 'sku'; this.replaceWith(field); field.focus();">`);
         return;
       }
+      if (request.url === '/password-swap') {
+        response.end(`<!doctype html><input id="password" type="password" onfocus="const field = document.createElement('input'); field.id = 'password'; this.replaceWith(field); field.focus();">`);
+        return;
+      }
+      if (request.url === '/password-swap?retype') {
+        response.end(`<!doctype html><input id="password" type="password" onfocus="this.type = 'text'; const field = document.createElement('input'); field.id = 'password'; this.replaceWith(field); field.focus();">`);
+        return;
+      }
+      if (request.url === '/password-swap?select') {
+        response.end(`<!doctype html><input id="search"><input id="password" type="password" onfocus="const field = document.createElement('input'); field.type = 'password'; field.value = 'old'; field.onselect = () => search.focus(); this.replaceWith(field); field.focus();">`);
+        return;
+      }
+      if (request.url === '/password-retype') {
+        response.end(`<!doctype html><input id="password" type="password" onfocus="this.type = 'text';">`);
+        return;
+      }
+      if (request.url === '/password-swap?microtask') {
+        response.end(`<!doctype html><input id="search"><input id="password" type="password" onfocus="const field = document.createElement('input'); field.type = 'password'; this.replaceWith(field); field.focus(); queueMicrotask(() => search.focus());">`);
+        return;
+      }
       if (request.url === '/equation') {
         response.end(`<!doctype html><math tabindex="0" aria-label="Formula"><mi>x</mi></math><label hidden>Formula input <input value="x"></label><script>
           document.querySelector('math').onkeydown = (event) => { if (event.key === 'Enter') { document.querySelector('label').hidden = false; document.querySelector('input').focus(); } };
@@ -515,6 +535,30 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       await context.screen.navigate(rebuilt);
       await context.screen.locator('b').fill('Typed');
       expect(await context.screen.evaluate(() => document.querySelector('[contenteditable]')!.textContent), rebuilt).toBe('Before Typed after');
+    }
+  });
+
+  it('does not type a secret into a plain field when the app swaps or retypes a password field on focus', async () => {
+    await using context = await launch(web({ app: { url } }), { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), secrets: { PIN: 'swap-secret-4821' } });
+    const fields = () => context.screen.evaluate(() => [...document.querySelectorAll('input')].map((input) => [input.type, input.value]));
+    await context.screen.navigate('/password-swap');
+    await expect(context.screen.locator('#password').fill(secrets.get('PIN'))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await fields()).toEqual([['text', '']]);
+    await context.screen.navigate('/password-swap');
+    await context.screen.locator('#password').fill('plain');
+    expect(await fields()).toEqual([['text', 'plain']]);
+    await context.screen.navigate('/password-swap?microtask');
+    await expect(context.screen.locator('#password').fill(secrets.get('PIN'))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await fields()).toEqual([['text', ''], ['password', '']]);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await context.screen.navigate('/password-swap?select');
+      await context.screen.locator('#password').fill(secrets.get('PIN'));
+      expect(await fields()).toEqual([['text', ''], ['password', 'swap-secret-4821']]);
+    }
+    for (const route of ['/password-swap?retype', '/password-retype']) {
+      await context.screen.navigate(route);
+      await expect(context.screen.locator('#password').fill(secrets.get('PIN')), route).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      expect(await fields(), route).toEqual([['text', '']]);
     }
   });
 

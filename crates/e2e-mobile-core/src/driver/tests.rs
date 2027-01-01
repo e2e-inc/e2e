@@ -411,6 +411,34 @@ fn devices_whose_ids_differ_never_share_a_claim() {
 }
 
 #[test]
+fn overly_long_device_ids_cap_claim_file_names_and_stay_distinct() {
+    let at_limit = "a".repeat(CLAIM_NAME_LIMIT);
+    let over_limit = "a".repeat(CLAIM_NAME_LIMIT + 1);
+    assert_eq!(claim_name(&at_limit, Platform::Android, None), at_limit);
+    let hashed = claim_name(&over_limit, Platform::Android, None);
+    assert!(hashed.contains('=') && hashed.len() <= CLAIM_NAME_LIMIT, "{hashed}");
+
+    let prefix = "a".repeat(260);
+    let long_a = format!("apksim:{prefix}1");
+    let long_b = format!("apksim:{prefix}2");
+    let claim_a = claim_name(&long_a, Platform::Android, None);
+    let claim_b = claim_name(&long_b, Platform::Android, None);
+    assert!(claim_a.len() <= CLAIM_NAME_LIMIT, "{claim_a}");
+    assert!(claim_b.len() <= CLAIM_NAME_LIMIT, "{claim_b}");
+    assert_ne!(claim_a.to_ascii_lowercase(), claim_b.to_ascii_lowercase());
+    let rig = rig();
+    assert_eq!(rig.manager.reserve_device(Platform::Android, &long_a, None, &rig.ticket(None)), Ok(()));
+    let opened = rig.manager.open_session(&DeviceSessionConfig { platform: Platform::Android, device_id: long_a, ..config(SIM) }, &rig.ticket(None));
+    assert!(opened.is_ok(), "long device id should lock cleanly on disk: {opened:?}");
+    let with_real_apksim = SessionManager::new(Backends { apksim: Box::new(android::Apksim::default()), ..Backends::default() }, rig.claims.clone());
+    let refused = with_real_apksim.open_session(&DeviceSessionConfig { platform: Platform::Android, device_id: long_b, ..config(SIM) }, &rig.ticket(None));
+    #[cfg(unix)]
+    assert_eq!(code(refused), DriverErrorCode::InvalidConfig);
+    #[cfg(not(unix))]
+    assert_eq!(code(refused), DriverErrorCode::UnsupportedCapability);
+}
+
+#[test]
 fn closing_cancels_what_still_runs_and_ends_the_session() {
     let rig = rig();
     let id = rig.open(SIM).unwrap();
@@ -642,6 +670,41 @@ fn a_backend_that_cannot_list_hides_no_devices_of_another() {
     let found = listed(&["phone"], &["late"], short).unwrap();
     assert_eq!((found.devices.len(), &found.warnings[..]), (1, &["listDevices ran out of time".to_owned()][..]));
     assert_eq!(code(listed(&["late"], &[], short)), DriverErrorCode::Timeout);
+}
+
+#[test]
+fn platform_backends_list_devices_concurrently_in_backend_order() {
+    struct SyncBackend {
+        backend: DeviceBackend,
+        id: &'static str,
+        barrier: Arc<std::sync::Barrier>,
+    }
+    impl MobileBackend for SyncBackend {
+        fn list_devices(&self, _call: &Call) -> Outcome<DeviceList> {
+            self.barrier.wait();
+            Ok(vec![device(self.id, self.backend)].into())
+        }
+        fn boot(&self, _device_id: &str, _call: &Call) -> Outcome<DeviceInfo> {
+            unreachable!()
+        }
+        fn doctor(&self, _device_id: Option<&str>, _call: &Call) -> Outcome<Vec<DoctorCheck>> {
+            Ok(Vec::new())
+        }
+        fn open(&self, _config: &DeviceSessionConfig, _claim: &Claim, _call: &Call) -> Outcome<OpenedSession> {
+            unreachable!()
+        }
+    }
+    let rig = rig();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let backends = Backends {
+        android: Box::new(SyncBackend { backend: DeviceBackend::Android, id: "emulator-5554", barrier: Arc::clone(&barrier) }),
+        apksim: Box::new(SyncBackend { backend: DeviceBackend::Apksim, id: "apksim:demo", barrier }),
+        ..Backends::default()
+    };
+    let manager = SessionManager::new(backends, rig.claims.clone());
+    let ticket = manager.begin("listDevices", None, None, LONG).unwrap();
+    let listed = manager.list_devices(Platform::Android, &ticket).unwrap();
+    assert_eq!(listed.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["emulator-5554", "apksim:demo"]);
 }
 
 #[test]

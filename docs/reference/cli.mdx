@@ -820,7 +820,7 @@ Test files, directories, or globs relative to the project root:
 
 | Option | Description |
 | --- | --- |
-| `--config <path>` | Explicit config path. Default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs` (see [Loading](/reference/config#loading)). A missing file is `CONFIG_NOT_FOUND`. |
+| `--config <path>` | Explicit config path. Default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs` (see [Loading](/reference/config#loading)). A missing file or a directory is `CONFIG_NOT_FOUND`. |
 | `--target <ids>` | Targets by name, comma-separated or repeated. Default: every configured target. Services with `autoStart: false` start only for the selected targets that name them. An unknown ID is `UNKNOWN_TARGET`. |
 | `--selection <file>` | Narrows the run to a [UTF-8 JSON selection](/filters#use-a-selection-from-ci) described by `schema/selection-v1.schema.json` in the package. The document path and its `include` entries resolve from the project root. Each entry must match a discovered `file` exactly, including case and forward slashes. A missing or invalid document, extra key, or unknown file is `INVALID_CONFIG`. An empty array selects no tests. File arguments and other filters narrow the selection further. Required setup tests still run. |
 | `--tag <tags>` | Only tests with the tags, comma-separated or repeated: any of them, or every one with `--tag-mode all`. |
@@ -1358,8 +1358,10 @@ Next: e2e run --step next to run it, e2e run --step rest to run the rest, or e2e
 Signals escalate.
 
 1. The first `SIGINT`, `SIGTERM`, or `SIGHUP` (a closed terminal) interrupts. The running test ends
-   `interrupted`; its `afterEach` hooks and session close run within the
-   cleanup budget. Tests not started
+   `interrupted`; its `afterEach` hooks, `afterAll` hooks, fixture teardown,
+   and session close still run. The e2e calls in them share one
+   [`cleanupTimeout`](/reference/config#cleanuptimeout), and any that outlast
+   it are cancelled. Tests not started
    are skipped with cause `infrastructure-unavailable` and the reason
    `run interrupted before execution`. So the report lists every planned
    test, and `--last-failed` reruns the interrupted and the unstarted ones.
@@ -1367,7 +1369,8 @@ Signals escalate.
    starts (during collection, an engine's `start`, or app startup) writes
    no report and leaves the previous one in place.
 2. A second `SIGINT` or `SIGTERM` forces. A repeated `SIGHUP` is ignored,
-   because shells send it twice when a terminal closes. Workers dispose their engines at once and are
+   because shells send it twice when a terminal closes. e2e calls still
+   running in cleanup are cancelled. Workers dispose their engines at once and are
    killed when the cleanup budget is spent. `server()` processes are killed
    without waiting out their `shutdownTimeout`. The report is still written,
    and so are `junit.xml`, `summary.md`, and `ctrf.json` when the `junit`,
@@ -1714,7 +1717,7 @@ $ npm install
 ...
 Upgraded: e2e 0.21.2, @e2e-dev/web 0.15.2, @e2e-dev/kernel 0.2.1
 Release notes: https://github.com/e2e-inc/e2e/releases/tag/e2e%400.21.2
-Updated the agent skill in .agents/skills/e2e/ (12 files)
+Updated the agent skill in .agents/skills/e2e/ (1 file)
 ```
 
 | Option | Description |

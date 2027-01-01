@@ -44,6 +44,22 @@ describe('opening the app', () => {
     expect(await withView.screens()).toHaveLength(1);
   });
 
+  it('opens on the page of the window, not on a view of the window that loads first', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => {
+      const server = require('http').createServer((request, response) => setTimeout(() => response.end('<title>Main</title>'), 1500));
+      server.listen(0, '127.0.0.1', () => {
+        const window = new BrowserWindow({ show: false });
+        void window.loadURL('http://127.0.0.1:' + server.address().port + '/');
+        const view = new (require('electron').WebContentsView)();
+        window.contentView.addChildView(view);
+        void view.webContents.loadURL(${JSON.stringify(dataUrl('<title>Toolbar</title>'))});
+      });
+    });`);
+    await context.app.open();
+
+    expect(await context.screen.title()).toBe('Main');
+  });
+
   it('lists a <webview> guest as a separate screen that reloads and closes without its host, and gives an untitled guest or view no title of its host window', async () => {
     const page = '<title>Host</title><webview src="data:text/html,<title>Guest</title>"></webview><webview src="data:text/html,<p>Untitled</p>"></webview>';
     await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(page))}));`);

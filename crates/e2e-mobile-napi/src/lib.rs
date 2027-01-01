@@ -7,7 +7,7 @@
 
 use e2e_mobile_core::types::*;
 use e2e_mobile_core::{Owner, SessionManager, Ticket};
-use napi::bindgen_prelude::{Buffer, Object, PromiseRaw, ToNapiValue, spawn_blocking};
+use napi::bindgen_prelude::{Buffer, Function, JsObjectValue, Object, PromiseRaw, ToNapiValue, Unknown, spawn_blocking};
 use napi::{Env, Result};
 use napi_derive::napi;
 use serde::Serialize;
@@ -169,6 +169,65 @@ impl ToNapiValue for ScreenshotAnswer {
     }
 }
 
+/// An envelope serialized as JSON on the blocking thread and parsed once by V8 on the JS thread,
+/// avoiding an intermediate `serde_json::Value` tree and per-property N-API calls on large snapshots.
+pub struct JsonAnswer(String);
+
+impl JsonAnswer {
+    fn from_outcome<T: Serialize>(outcome: Outcome<T>) -> Self {
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum Wire<T> {
+            Ok { ok: bool, value: T },
+            Err { ok: bool, error: DriverFailure },
+        }
+        let wire = match outcome {
+            Ok(value) => Wire::Ok { ok: true, value },
+            Err(error) => Wire::Err { ok: false, error },
+        };
+        let json = serde_json::to_string(&wire).unwrap_or_else(|error| {
+            serde_json::to_string(&Wire::<()>::Err { ok: false, error: DriverFailure::engine(format!("failed to serialize native response: {error}")) })
+                .expect("error envelope serializes")
+        });
+        Self(json)
+    }
+}
+
+impl ToNapiValue for JsonAnswer {
+    unsafe fn to_napi_value(env: napi::sys::napi_env, answer: Self) -> Result<napi::sys::napi_value> {
+        let env_ref = Env::from_raw(env);
+        let json: Object = env_ref.get_global()?.get_named_property("JSON")?;
+        let parse: Function<String, Unknown> = json.get_named_property("parse")?;
+        let parsed = parse.call(answer.0)?;
+        // SAFETY: `parsed` was created in this `env` within the open handle scope.
+        unsafe { Unknown::to_napi_value(env, parsed) }
+    }
+}
+
+/// Reads the accessibility tree.
+#[napi(ts_args_type = "sessionId: string, params: SnapshotParams, call: CallOptions", ts_return_type = "Promise<Envelope<RawSnapshot>>")]
+pub fn snapshot<'env>(env: &'env Env, session_id: String, params: Value, call: CallOptions) -> Result<PromiseRaw<'env, JsonAnswer>> {
+    let ticket = begin(env, "snapshot", Some(&session_id), &call);
+    spawn(env, async move {
+        let answer = match ticket {
+            Err(failure) => JsonAnswer::from_outcome::<RawSnapshot>(Err(failure)),
+            Ok(ticket) => {
+                let label = ticket.call().label();
+                spawn_blocking(move || {
+                    let outcome = read("snapshot", params)
+                        .and_then(|params: SnapshotParams| SESSIONS.run(&session_id, &ticket, |session, call| session.snapshot(&params, call)));
+                    JsonAnswer::from_outcome(outcome)
+                })
+                .await
+                .unwrap_or_else(|error| {
+                    JsonAnswer::from_outcome::<RawSnapshot>(Err(DriverFailure::engine(format!("{label}: the native call failed: {error}")).delivered()))
+                })
+            }
+        };
+        Ok(answer)
+    })
+}
+
 /// Captures the screen.
 #[napi(ts_args_type = "sessionId: string, params: ScreenshotParams, call: CallOptions", ts_return_type = "Promise<Envelope<ScreenshotImage>>")]
 pub fn screenshot<'env>(env: &'env Env, session_id: String, params: Value, call: CallOptions) -> Result<PromiseRaw<'env, ScreenshotAnswer>> {
@@ -212,8 +271,6 @@ operations! {
     fn clear_app_data = "clearAppData" "sessionId: string, bundleId: string, call: CallOptions" -> "Promise<Envelope<null>>" |session, call, bundle_id: String| session.clear_app_data(&bundle_id, call);
     #[doc = "The app in front; `null` on the home screen, except on Android while an app the session opened is not closed: then it is the launcher."]
     fn foreground_app = "foregroundApp" "sessionId: string, call: CallOptions" -> "Promise<Envelope<ForegroundAppInfo | null>>" |session, call| session.foreground_app(call);
-    #[doc = "Reads the accessibility tree."]
-    fn snapshot = "snapshot" "sessionId: string, params: SnapshotParams, call: CallOptions" -> "Promise<Envelope<RawSnapshot>>" |session, call, params: SnapshotParams| session.snapshot(&params, call);
     #[doc = "Waits for the screen to hold still."]
     fn settle = "settle" "sessionId: string, params: SettleParams, call: CallOptions" -> "Promise<Envelope<SettleResult>>" |session, call, params: SettleParams| session.settle(&params, call);
     #[doc = "Taps once."]

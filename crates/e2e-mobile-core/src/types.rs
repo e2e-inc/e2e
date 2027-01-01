@@ -129,6 +129,10 @@ impl Rect {
         self.width <= 0.0 || self.height <= 0.0
     }
 
+    pub fn is_finite(&self) -> bool {
+        [self.x, self.y, self.width, self.height, self.x + self.width, self.y + self.height].into_iter().all(f64::is_finite)
+    }
+
     pub fn center(&self) -> Point {
         Point { x: self.x + self.width / 2.0, y: self.y + self.height / 2.0 }
     }
@@ -302,6 +306,11 @@ pub struct RawNode {
     /// or to the middle of the part that shows: of a node that an edge cuts off there, and on Android and an iOS simulator
     /// also of one that has something over its center.
     pub hittable: bool,
+    /// A tap would reach the node if the strip in which a touch starts a gesture of Android did not keep it away. Not so of
+    /// one that something else covers as well.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub under_gestures: bool,
     /// Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub touchable: Option<bool>,
@@ -354,6 +363,10 @@ pub struct RawSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_bundle_id: Option<String>,
     pub keyboard: KeyboardInfo,
+    /// Where the strip along the bottom starts in which a touch is the start of Android's Home or Recents gesture, and not
+    /// the app's. Left out where the device has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gesture_top: Option<f64>,
     /// Nodes were left out, so one that is missing here may still be on screen.
     pub truncated: bool,
     pub warnings: Vec<String>,
@@ -510,6 +523,21 @@ impl NodeTargetParent {
 }
 
 impl NodeTarget {
+    /// Aims at `node` itself, with no parent scope or extra content constraint.
+    pub fn of(node: &RawNode) -> Self {
+        Self {
+            role: node.role.clone(),
+            identifier: node.identifier.clone(),
+            label: node.label.clone(),
+            rect: node.rect,
+            parent: None,
+            secure: false,
+            bundle_id: None,
+            content: None,
+            by_identifier: false,
+        }
+    }
+
     /// `app` is the snapshot's, which owns the nodes that name no other.
     pub fn is_like(&self, node: &RawNode, app: Option<&str>) -> bool {
         let is_in_app = self.bundle_id.is_none() || self.bundle_id.as_deref() == node.bundle_id.as_deref().or(app);
@@ -767,6 +795,15 @@ pub struct PermissionParams {
 pub struct LocationParams {
     pub latitude: f64,
     pub longitude: f64,
+}
+
+impl LocationParams {
+    pub fn validate(&self, label: &str) -> Outcome<()> {
+        if !(-90.0..=90.0).contains(&self.latitude) || !(-180.0..=180.0).contains(&self.longitude) {
+            return Err(DriverFailure::invalid_argument(format!("{label}: no place on Earth is at {}, {}", self.latitude, self.longitude)));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

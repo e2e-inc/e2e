@@ -48,6 +48,15 @@ export default {
 
 `npx e2e doctor` checks the setup before a run.
 
+### Android phones
+
+While a session is open, a plugged-in phone keeps its display on, so a slow step
+does not end at the lock screen. The engine raises Android's
+`stay_on_while_plugged_in` setting for that, and the phone puts your value back
+when the session closes, when the run is killed, or when the cable comes out. If
+the phone restarts first, the next session does. A phone that refuses the
+setting runs as before: its display times out.
+
 ### iPhones and iPads
 
 A physical iPhone or iPad runs signed code only, so the engine signs its runner
@@ -86,8 +95,9 @@ A physical device takes text in two ways. The engine picks one for each
 
 **The keys on the screen.** The engine taps the keys of the keyboard as a
 finger does, and the keys that switch to capitals, digits, and symbols. The
-keyboard stays up, and the app gets each key as it does from a person. iOS
-takes one tap about every 0.28 s:
+keyboard stays up, and the app gets each key as it does from a person. Keys that
+need no other key before them go out together, 80 ms apart and for a second at
+most. A tap on its own takes about 0.28 s:
 
 | Character | Taps |
 | --- | --- |
@@ -96,6 +106,20 @@ takes one tap about every 0.28 s:
 | First digit after letters, first letter after digits or symbols | 2 |
 | Symbol next to the digits, such as `@` | 1 after a digit, 2 after a letter |
 | Symbol behind the digits, such as `#` | 2 after a digit, 3 after a letter |
+
+The engine taps these one at a time:
+
+- A secret, and any text in a password field. The engine checks the focus before
+  each key of a secret, and a recording shows no touches for either.
+- Text in a row of one-character boxes, and digits from `screen.keyboard.type()`
+  while another field is on the screen. The app may move the focus between two
+  keys there.
+- Enter, and the keys that switch to capitals, digits, and symbols.
+
+Keys that went out together cannot be called back. If the app closes its keyboard
+partway through them, the later taps can land on what was under it. The call
+then fails and says how many characters the field took, unless the app cleared or
+removed the field.
 
 **The runner's keys.** The test runner on the device types the text, 60
 characters a second. iOS takes these for the keys of a hardware keyboard: it
@@ -106,9 +130,8 @@ The call returns when the keyboard is back, and waits up to 2.5 s for it.
 A text goes on the keys on the screen when all of this holds, and to the
 runner when any of it does not:
 
-- It takes 20 taps or fewer. The runner is the faster one from about 7 taps,
-  and 20 keep a code, a name, or a short message on the keys that leave the
-  keyboard up.
+- It takes 20 taps or fewer, which keeps a code, a name, or a short message on
+  the keys that leave the keyboard up.
 - The taps fit the time that the call has left.
 - Every character has a key. `ï` has none on an English keyboard.
 - iOS will not correct it: the text has no letter, or the keyboard offers no
@@ -120,7 +143,7 @@ runner when any of it does not:
 A text never fails for its length. On an iPhone 16 `fill()` put 100 characters
 into an empty field in 6.5 s and 300 in 11.5 s with the runner's keys, and
 `i dont know` into a field with autocorrection on in 4.5 s. The 13 characters
-of `jane@shop.com` took 5.8 s on the keys on the screen.
+of `jane@shop.com` took 4.5 s on the keys on the screen.
 
 The keyboard of a field with autocorrection on offers words from before the
 first key. A field with it off, such as a React Native `TextInput` with
@@ -148,7 +171,10 @@ row.
 When the new text goes on the keys on the screen, `fill()` erases up to four
 characters with the delete key. It selects longer text of one paragraph with
 four taps on the part of the field above the keyboard and erases it with one
-key. The runner's backspaces erase any other old text, with the new text
+key. The taps and the key go out as one event, in some 0.7 s. The text in a
+password field goes the same way, and a recording with `videoTouches` marks no
+finger on those taps. Where text is left after them, the runner's backspaces
+take it. They also erase any other old text, with the new text
 behind them: text of several paragraphs, text in a field that its keyboard
 covers, and text before a new one that the runner types. In a web page four
 taps select a word, and the runner's backspaces take what is left.
@@ -174,7 +200,7 @@ that hands the focus on at any key keeps the rest from the field beside it.
 Any other text goes up to 60 characters to a request.
 
 A recording with `videoTouches` marks no finger on the keys of a `sensitive`
-text, since the marks would spell it. The frames are screenshots, and iOS 27.3
+text, or of any text in a password field, since the marks would spell it. The frames are screenshots, and iOS 27.3
 on the test iPhone left the keyboard of a password field and the dots in the
 field out of them: the fill showed as an empty field with no keyboard. In any
 other field a `sensitive` text shows as the screen does, in the field and on
@@ -183,9 +209,12 @@ XCTest, which names each tap in the test log, taps no key of such a text: the
 runner types it.
 
 Before each tap the engine checks that the key is still under that point, which
-takes about 0.01 s. If the app closed the keyboard partway through a text, the
-call fails and says how many characters were typed. For a `sensitive` text it
-gives no numbers. Nothing is tapped where the keyboard was.
+takes about 0.01 s. For keys that go out together it checks the first one, and
+sends none of them if the check takes longer than a second or leaves the call
+too little time for all of them. If the app closed the keyboard partway through
+a text, the call fails and says how many characters were typed. For a
+`sensitive` text it gives no numbers. Only keys that went out together can still
+tap where the keyboard was.
 
 The first key waits until a keyboard that has just come up holds still, for up
 to a second. While a field has the focus and no keyboard is on the screen, as
@@ -479,6 +508,14 @@ covers them. These parts differ:
 - **Covered controls on Android:** a tap on a control that lies wholly under a
   view that takes touches is refused as covered. A native view that can take
   focus counts as one, also when it would let the touch through.
+- **Gesture navigation on Android:** on Android 12 and later, a tap stays above
+  the strip at the bottom of the screen where a touch starts the Home and
+  Recents gestures, 32 dp on a Pixel, and a swipe starts above it. A node that
+  lies wholly in the strip is scrolled out of it before the tap, and refused
+  when nothing scrolls it. `screen.swipe({ from, to })` fails when `from` is in
+  the strip. Use `context.home()` to go to the home screen. `screen.tapAt()`
+  still taps there: the app gets the tap, and Android starts Recents and takes
+  it back. With navigation buttons nothing changes.
 - **Nodes outside their view on iOS:** iOS does not say whether a view cuts off
   what lies outside it. A node that lies wholly outside a view it is in reads as
   hidden when accessibility finds another element where it lies, and as visible
@@ -495,10 +532,11 @@ covers them. These parts differ:
   something the keyboard now covers.
 - **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to
   stop moving, for up to `transition`, also when a step read the screen since the
-  last action. When a step read a sheet that just came in on an iOS simulator, it
-  and `screen.tapAt()` wait until 650 ms after that read, because iOS drops
-  touches on a sheet that is moving in. Without such a read they wait only for
-  `transition`.
+  last action. When a step read a sheet that just came in on iOS, it and
+  `screen.tapAt()` wait until 650 ms after that read, because iOS drops touches
+  on a sheet that is moving in. This needs an iOS that tells the engine which
+  window and view controller are on the screen. Without that, or without such a
+  read, they wait only for `transition`.
 - **Screens that never stop moving:** something that moves in a loop, such as a
   marquee or a pulsing row, doesn't hold up an action on a control that stays in
   place. The first action after the loop starts waits out `transition` once, and
@@ -549,6 +587,12 @@ covers them. These parts differ:
   with a message that has the alert's title and says how to answer it:
   `context.alert('dismiss')` or `context.alert('accept')`. The engine answers
   no alert on its own.
+- **Permissions on a physical iPhone or iPad:** `context.setPermission()` takes
+  `reset` for `camera`, `microphone`, `photos`, `contacts`, `calendar`,
+  `reminders`, `location`, and `media-library`, so the app asks again. iOS ends
+  the app if it runs and had an answer, so reset before `app.open()`. `grant`,
+  `deny`, and every other permission fail with `UNSUPPORTED_CAPABILITY`: answer
+  the prompt with `context.alert()`. `@e2e-dev/mobile` sets no permission there.
 - **Biometrics:** `context.setBiometrics()` and `context.enrollBiometrics()`
   fail with `UNSUPPORTED_CAPABILITY` for a sensor the simulator doesn't have,
   such as `touchid` on a Face ID iPhone. `fingerprint` works on an Android

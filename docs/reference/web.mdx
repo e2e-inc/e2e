@@ -544,7 +544,11 @@ reports, for an app that switches into a test mode on a marker in the agent
 string. A phone agent string does not make the page a mobile
 device: where the page has client hints (a secure context),
 `navigator.userAgentData.mobile` stays `false` and `Sec-CH-UA-Mobile` stays
-`?0`, as on Playwright without `isMobile`.
+`?0`, as on Playwright without `isMobile`. On a Chromium that e2e does not
+launch ([`connect`](#connect) or a [provider](#hosted-browsers)), or with a
+`userAgent` that has a non-ASCII character, shared and service workers
+report the browser's own `navigator.userAgent`; their requests still send
+`userAgent`.
 
 ```ts
 web({ userAgent: 'Mozilla/5.0 e2e' }); // default: the browser's own
@@ -1223,6 +1227,9 @@ unless the configured headers set one. Its `body()` is decoded, while
 - A route answers requests made after it is registered, also on an open
   page. Register it before the page opens to answer a request the page
   makes as it loads.
+- On Chromium, a shared worker that started before the first route, with no
+  [`headers`](#headers) or `basicAuth` configured, keeps sending its
+  requests to the network. `waitForRequest` and `trackRequests` still see them.
 - A route survives `app.close()`, `app.open({ restart: true })`,
   `context.storage.clear()`, and session restore.
 - Routes run newest first.
@@ -1347,8 +1354,8 @@ await context.unrouteAll();
 #### `waitForResponse`
 
 Waits for a response in any tab of the browser matching a [`route`](#route)
-pattern or a predicate. It hears page requests only, not a service worker's
-own fetches.
+pattern or a predicate. It hears page, frame, and worker requests, not a
+service worker's own fetches.
 
 ```ts
 const [created] = await Promise.all([
@@ -1425,8 +1432,8 @@ Upgrade `@e2e-dev/web` with `e2e`. Older engines may omit `ok` and `statusText`.
 
 Waits for a request from any tab of the browser matching a [`route`](#route)
 pattern or a predicate. It resolves when the page sends the request, before
-any response arrives. It hears page requests only, not a service worker's own
-fetches.
+any response arrives. It hears page, frame, and worker requests, not a service
+worker's own fetches.
 
 ```ts
 const [order] = await Promise.all([
@@ -1597,7 +1604,7 @@ await context.setCookies([{ url: 'http://localhost:3000', name: 'tz', value: 'UT
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | Not an array, a cookie the `Cookie` type does not allow (a wrong field type, neither or both of `url` and `domain`/`path`, a `domain` that is not a bare host, an `expires` that is not in seconds, an unknown key), or `sameSite: 'None'` without an effective `secure: true` (explicit `secure: true`, or an `https:` `url` with `secure` omitted). Nothing is set. |
+| `INVALID_ARGUMENT` | Not an array, a cookie the `Cookie` type does not allow (a wrong field type, neither or both of `url` and `domain`/`path`, a `domain` that is not a bare host, an `expires` that is not in seconds, an unknown key), a cookie the browser refuses, such as a `value` with a `;` or a `path` that does not start with `/`, or `sameSite: 'None'` without an effective `secure: true` (explicit `secure: true`, or an `https:` `url` with `secure` omitted). Nothing is set. |
 | `POLICY_DENIED` | An unparseable target or a forbidden scheme. Nothing is set. |
 
 ```ts

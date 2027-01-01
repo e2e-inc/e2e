@@ -28,9 +28,10 @@ export class FrameEncoder {
     const { width, height } = size;
     const args = [
       '-loglevel', 'error',
+      '-threads', '2', '-filter_threads', '1',
       '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'mjpeg', '-i', 'pipe:0',
       '-y', '-an',
-      '-c:v', 'libvpx-vp9', '-qmin', '0', '-qmax', '50', '-crf', '8', '-deadline', 'realtime', '-cpu-used', '8',
+      '-c:v', 'libvpx-vp9', '-threads', '2', '-lag-in-frames', '0', '-qmin', '0', '-qmax', '50', '-crf', '8', '-deadline', 'realtime', '-cpu-used', '8',
       '-b:v', '1M', '-row-mt', '1',
       '-vf', `scale=w='min(iw,${width})':h='min(ih,${height})':force_original_aspect_ratio=decrease,pad=${width}:${height}:0:0:gray,format=yuv420p`,
       output,
@@ -88,6 +89,7 @@ export class FrameEncoder {
   async abort(): Promise<void> {
     clearInterval(this.ticker);
     this.process.kill('SIGKILL');
+    this.process.stdin?.destroy();
     await this.exited;
     rmSync(this.output, { force: true });
   }

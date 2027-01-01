@@ -362,7 +362,9 @@ O que sobrevive:
 - A recuperação limpa as referências antigas a nós. Chamadas `tapAt` e
   `doubleTapAt` derivadas de uma observação, gestos de deslizar na raiz da
   observação e a digitação da engine no elemento em foco precisam de uma nova
-  observação da engine antes de serem retomados.
+  observação da engine antes de serem retomados. Um localizador que põe o foco
+  no próprio campo, como `pressSequentially()` faz, também permite retomar a
+  digitação.
 - `screen.mouse` e `screen.keyboard` continuam disponíveis sem uma
   observação do agente. Leia a geometria e o foco atuais com
   `screen.evaluate` antes de agir.
@@ -575,6 +577,10 @@ encontrar um marcador na string de user agent. Uma string de user agent de
 celular não transforma a página em um dispositivo mobile: onde a página tem
 client hints (um contexto seguro), `navigator.userAgentData.mobile` continua
 `false` e `Sec-CH-UA-Mobile` continua `?0`, como no Playwright sem `isMobile`.
+Em um Chromium que o e2e não inicia ([`connect`](#connect) ou um
+[provedor](#hosted-browsers)), ou com um `userAgent` que tem um caractere não
+ASCII, os shared workers e os service workers informam o `navigator.userAgent` do
+próprio navegador; mesmo assim, as requisições deles enviam `userAgent`.
 
 ```ts
 web({ userAgent: 'Mozilla/5.0 e2e' }); // default: the browser's own
@@ -1050,7 +1056,7 @@ await screen.mouse.up();
 `move(x, y)` move o ponteiro, `wheel(deltaX, deltaY)` faz rolagem, e `down` e
 `up` pressionam e soltam o botão principal. Pressionar `Escape` durante um
 arrasto HTML cancela o arrasto, como acontece com um usuário: a página recebe
-`dragend` e nenhum `keydown`, e `up` não solta nada.
+`dragend` e nenhum `keydown`, e `up` não solta nenhum elemento na página.
 
 | Lança | Quando |
 | --- | --- |
@@ -1277,6 +1283,10 @@ definam um. O `body()` dela vem decodificado, enquanto `headers` mantém o
 - Uma rota responde às requisições feitas depois que ela é registrada, também
   em uma página aberta. Registre a rota antes de a página abrir para responder
   a uma requisição que a página faz ao carregar.
+- No Chromium, um shared worker que iniciou antes da primeira rota, sem
+  [`headers`](#headers) nem `basicAuth` configurados, continua enviando as
+  requisições dele para a rede. Mesmo assim, `waitForRequest` e `trackRequests`
+  veem essas requisições.
 - Uma rota sobrevive a `app.close()`, `app.open({ restart: true })`,
   `context.storage.clear()` e à restauração de sessão.
 - As rotas rodam da mais nova para a mais antiga.
@@ -1404,8 +1414,8 @@ await context.unrouteAll();
 #### `waitForResponse`
 
 Espera, em qualquer aba do navegador, uma resposta que corresponda a um
-padrão de [`route`](#route) ou a um predicado. Escuta só requisições da
-página, não as que um service worker faz por conta própria.
+padrão de [`route`](#route) ou a um predicado. Escuta requisições de página,
+frame e worker, não as que um service worker faz por conta própria.
 
 ```ts
 const [created] = await Promise.all([
@@ -1483,8 +1493,8 @@ Atualize `@e2e-dev/web` junto com `e2e`. Engines mais antigas podem omitir `ok` 
 
 Espera uma requisição de qualquer aba do navegador que corresponda a
 um padrão de [`route`](#route) ou a um predicado. A espera resolve quando a
-página envia a requisição, antes de qualquer resposta chegar. Escuta só
-requisições da página, não as que um service worker faz por conta própria.
+página envia a requisição, antes de qualquer resposta chegar. Escuta requisições
+de página, frame e worker, não as que um service worker faz por conta própria.
 
 ```ts
 const [order] = await Promise.all([
@@ -1664,7 +1674,7 @@ await context.setCookies([{ url: 'http://localhost:3000', name: 'tz', value: 'UT
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Um valor que não é um array, um cookie que o tipo `Cookie` não permite (um campo com o tipo errado, nenhum ou ambos entre `url` e `domain`/`path`, um `domain` que não é um host simples, um `expires` que não está em segundos, uma chave desconhecida) ou `sameSite: 'None'` sem um `secure: true` efetivo (`secure: true` explícito, ou `https:` como esquema da `url`, com `secure` omitido). Nada é definido. |
+| `INVALID_ARGUMENT` | Um valor que não é um array, um cookie que o tipo `Cookie` não permite (um campo com o tipo errado, nenhum ou ambos entre `url` e `domain`/`path`, um `domain` que não é um host simples, um `expires` que não está em segundos, uma chave desconhecida), um cookie que o navegador recusa, como um `value` com um `;` ou um `path` que não começa com `/`, ou `sameSite: 'None'` sem um `secure: true` efetivo (`secure: true` explícito, ou `https:` como esquema da `url`, com `secure` omitido). Nada é definido. |
 | `POLICY_DENIED` | Um destino que não pode ser analisado ou um esquema proibido. Nada é definido. |
 
 ```ts

@@ -14,8 +14,12 @@ export function isLink(value: string): boolean {
 
 const DEVICE_REFUSED_SCHEMES: ReadonlySet<string> = new Set(['intent:', 'content:']);
 
+function isForbiddenScheme(protocol: string): boolean {
+  return isRefusedLinkScheme(protocol) || DEVICE_REFUSED_SCHEMES.has(protocol.toLowerCase());
+}
+
 function denyForbiddenScheme(protocol: string): void {
-  if (isRefusedLinkScheme(protocol) || DEVICE_REFUSED_SCHEMES.has(protocol.toLowerCase())) {
+  if (isForbiddenScheme(protocol)) {
     throw new ConfigurationError('POLICY_DENIED', `forbidden URL scheme: ${protocol}`);
   }
 }
@@ -75,7 +79,9 @@ export function checkLinkBase(value: unknown): string | undefined {
   } catch {
     throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must be an absolute URL such as https://shop.example.com or a scheme such as shopapp://');
   }
-  if (isRefusedLinkScheme(url.protocol)) throw new ConfigurationError('INVALID_CONFIG', `app.linkBase names a refused scheme, ${url.protocol}`);
+  if (isForbiddenScheme(url.protocol)) {
+    throw new ConfigurationError('INVALID_CONFIG', `app.linkBase names a refused scheme, ${url.protocol}`);
+  }
   if (/[?#]/.test(value)) throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must have no query or fragment: a path joins its end');
   if (value.trim() !== value) throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must have no surrounding whitespace');
   return value;

@@ -129,8 +129,9 @@ export async function readWindow(devtools: DevTools, window: AppWindow, mode: Re
   if (mode === 'all') return await readAll(devtools, window, context, undefined, false, false);
   const { page } = window;
   const { generation } = page;
-  const answer = await inDocument(window, generation, () => devtools.read(page, { ...readOptions(context), mode: treeMode(page) }, []));
-  return built(window, generation, answer, answer, true);
+  const [answer, placed] = await Promise.all([inDocument(window, generation, () => devtools.read(page, { ...readOptions(context), mode: treeMode(page) }, [])), page.placement()]);
+  if (page.generation !== generation) throw stale('the window loaded another document while it was read');
+  return built(window, generation, answer, answer, true, placed?.shown === false);
 }
 
 function filterFor(expression: LocatorExpression | undefined): AllCandidateFilter | undefined {
@@ -156,6 +157,7 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
   const filter = filterFor(expression);
   const { page } = window;
   const { generation } = page;
+  const placing = page.placement();
   const answer = await inDocument(window, generation, () =>
     devtools.read(
       page,
@@ -171,7 +173,9 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
   const invalid = Object.entries(answer.invalid)[0];
   if (invalid !== undefined) throw new TestError('INVALID_LOCATOR', `${JSON.stringify(invalid[0])} is not a CSS selector: ${invalid[1]}`);
   if (expression !== undefined && answer.truncated) throw stale(`the window was read only in part (more than ${MAX_LOCATE_NODES} elements), so its matches may not be all of them`);
-  const read = built(window, generation, answer, answer, false);
+  const hidden = (await placing)?.shown === false;
+  if (page.generation !== generation) throw stale('the window loaded another document while it was read');
+  const read = built(window, generation, answer, answer, false, hidden);
   const idOf = (id: string): string => nodeId(window, generation, id);
   const labels = new Map<string, readonly string[]>();
   const ariaReads = new Map<string, AriaRead>();
@@ -190,7 +194,7 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
     labels,
     ariaReads,
     valued: new Set((answer.valued ?? []).map(idOf)),
-    ...(answer.screen === undefined ? {} : { screen: built(window, generation, answer, answer.screen, true) }),
+    ...(answer.screen === undefined ? {} : { screen: built(window, generation, answer, answer.screen, true, hidden) }),
   };
 }
 
@@ -202,15 +206,16 @@ function treeMode(page: PageTarget): NonNullable<PageReadOptions['screen']> {
   return { kind: 'tree', maxNodes: MAX_OBSERVED_NODES, idSeed: page.reserveIds(MAX_OBSERVED_NODES), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT };
 }
 
-function built(window: AppWindow, generation: number, answer: PageRead, part: PageNodes, observation: boolean): WindowRead {
+function built(window: AppWindow, generation: number, answer: PageRead, part: PageNodes, observation: boolean, hidden: boolean): WindowRead {
   const { nodes, ids } = part;
   if (!Array.isArray(ids) || ids.length !== nodes.length || nodes.length === 0) throw stale('the window has no document yet');
-  const tree = assembleTree(
+  const assembled = assembleTree(
     nodes,
     ids.map((id, index) => (observation && index === 0 ? ROOT_ID : nodeId(window, generation, id))),
     [],
     new Map(),
   );
+  const tree = hidden ? hide(assembled) : assembled;
   return {
     window,
     generation,
@@ -219,6 +224,10 @@ function built(window: AppWindow, generation: number, answer: PageRead, part: Pa
     url: window.page.url(),
     viewport: answer.viewport,
   };
+}
+
+function hide(node: SemanticNode): SemanticNode {
+  return { ...node, states: { ...node.states, hidden: true }, ...(node.children === undefined ? {} : { children: node.children.map(hide) }) };
 }
 
 export async function inDocument<T>(window: AppWindow, generation: number, read: () => Promise<T>): Promise<T> {

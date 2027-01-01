@@ -55,18 +55,20 @@ describe('assembleTree', () => {
       return [0, 0, 0, 0, 0].reduce((node) => node.children![0]!, host);
     }
 
-    it('drops the box of a node the outer frame hides', () => {
+    it('drops the box of a node the outer frame hides and keeps its whole box', () => {
       const node = observed({ x: 10, y: 10, width: 30, height: 20 });
       expect(node.role).toBe('button');
       expect(node.rect).toBeUndefined();
       expect(node.origin).toBeUndefined();
+      expect(node.unclippedRect).toEqual({ x: 65, y: 75, width: 30, height: 20 });
     });
 
-    it('clips a node both frames cut and keeps its unclipped corner as the origin', () => {
+    it('clips a node both frames cut and keeps its unclipped corner as the origin and its whole box', () => {
       expect(observed({ x: 40, y: -5, width: 20, height: 20 })).toMatchObject({
         role: 'button',
         rect: { x: 105, y: 65, width: 10, height: 15 },
         origin: { x: 95, y: 60 },
+        unclippedRect: { x: 95, y: 60, width: 20, height: 20 },
       });
     });
   });

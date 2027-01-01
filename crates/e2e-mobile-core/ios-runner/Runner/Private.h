@@ -36,11 +36,11 @@ typedef struct {
 /// handled the touch, and otherwise once testmanagerd has torn the event down.
 + (BOOL)touch:(const E2EStroke *)strokes count:(NSInteger)count confirm:(BOOL)confirm error:(NSError **)error;
 
-/// Taps `count` times at `point`: `hold` seconds down, and `gap` seconds up before the next. testmanagerd plays the
+/// Taps each of `points` in turn: `hold` seconds down, and `gap` seconds up before the next. testmanagerd plays the
 /// fingers of an ordinary event back to back, so one touches in the instant the last one lifts, and it answers an event
 /// of one tap only 200 ms after the lift. This hands it one composed stream instead, which it plays with these times.
 /// Fails with `E2EFailureMissing` only when no stream went out.
-+ (BOOL)taps:(NSInteger)count at:(CGPoint)point hold:(double)hold gap:(double)gap error:(NSError **)error;
++ (BOOL)taps:(NSArray<NSValue *> *)points hold:(double)hold gap:(double)gap error:(NSError **)error;
 
 /// Types into whatever has the focus, `rate` characters a second. A backspace erases.
 + (BOOL)type:(NSString *)text rate:(NSUInteger)rate error:(NSError **)error;
@@ -69,9 +69,20 @@ typedef struct {
 /// text view.
 + (NSInteger)flagsOf:(id<XCUIElementSnapshot>)node;
 
+/// The UIKit class behind the element, or nil where this iOS does not report it.
++ (nullable NSString *)viewClassOf:(id<XCUIElementSnapshot>)node;
+
+/// What tells the element from all others of its app, and stays the same for as long as it lives. Nil where this Xcode does
+/// not say.
++ (nullable NSString *)addressOf:(id<XCUIElementSnapshot>)node;
+
 /// The point UIKit's hit test finds the element visible at before `deadline`, when accessibility reports one.
 /// Sets `timedOut` if the accessibility server did not reply in time.
 + (nullable NSValue *)visiblePointOf:(id<XCUIElementSnapshot>)node before:(NSDate *)deadline timedOut:(BOOL *)timedOut;
+
+/// Where the app says that a tap is for the element, read now and not when the snapshot was taken. Nil when accessibility
+/// does not report it by `deadline`, or this Xcode cannot ask.
++ (nullable NSValue *)activationPointOf:(id<XCUIElementSnapshot>)node before:(NSDate *)deadline;
 
 /// What accessibility finds at each of `points` of the screen, as VoiceOver does for a finger there: the element, read
 /// alone, `NSNull` where there is none, or `@NO` where the accessibility server did not answer by `deadline`, or where an

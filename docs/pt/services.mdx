@@ -158,6 +158,58 @@ Um serviço `server()` faz yield de `{ url, port }`. Use
 [`request`](/reference/request) para o app que o seu alvo abre, ou leia
 `services.api.url` para chamar um segundo servidor.
 
+## Proteja um recurso compartilhado entre workers
+
+Se dois testes criam uma exportação e leem a mais recente, um pode ler a
+exportação do outro. Use a [opção `lock`](/reference/test#lock) se você já sabe
+o nome do recurso ao declarar o teste. Use um serviço se você descobre o nome em
+tempo de execução ou se só parte do teste precisa do lock.
+
+```ts title="services/locks.ts"
+import { defineService } from 'e2e';
+
+export const locks = defineService({
+  async *start() {
+    const owners = new Map<string, string>();
+
+    yield {
+      tryAcquire(name: string, owner: string) {
+        if (!owners.has(name)) owners.set(name, owner);
+        return owners.get(name) === owner;
+      },
+      release(name: string, owner: string) {
+        if (owners.get(name) === owner) owners.delete(name);
+      },
+    };
+  },
+});
+```
+
+Importe `locks` no `e2e.config.ts` e adicione-o a `services`. Use o mesmo nome de
+lock em todo teste que mexe no recurso. Em um teste que recebe
+`{ services, request }`, dê a cada tentativa um ID de dono próprio, para que um
+teste que excede o tempo limite na espera não libere o lock de outro teste.
+
+```ts
+const owner = crypto.randomUUID();
+const { locks } = services;
+
+try {
+  await expect.poll(() => locks.tryAcquire('exports', owner), { timeout: 0 }).toBe(true);
+  expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+  const latest = await request.get('/api/exports/latest');
+  expect(await latest.json()).toMatchObject({ month: 'May' });
+} finally {
+  await locks.release('exports', owner);
+}
+```
+
+Testes com nomes de lock diferentes podem rodar ao mesmo tempo. Um teste ocupa um
+worker enquanto espera. Com `timeout: 0`, `expect.poll` espera no máximo até o
+prazo do teste. Se um worker cai ou um teste que excedeu o tempo limite nunca
+chega ao `finally`, o lock pode ficar sem ser liberado pelo resto da execução.
+Execuções separadas e shards de CI não compartilham locks.
+
 ## Abra o app a partir do seu próprio serviço
 
 `web({ app: { service } })` funciona com qualquer serviço que faça yield de uma

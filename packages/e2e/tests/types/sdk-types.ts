@@ -949,6 +949,12 @@ test.runIf(true)('serial', { serial: true }, async () => {});
 // @ts-expect-error parallel is a describe option, not a test option
 test('parallel', { parallel: true }, async () => {});
 test.describe('parallel', { parallel: true }, () => {});
+test('reserve', { lock: ['stock', 'cart'] as const }, async () => {});
+test.describe('checkout', { lock: 'stock' }, () => {});
+test.describe.configure({ lock: 'cart', parallel: true });
+test.setup('seed', { sessions: ['buyer'], lock: 'stock' }, async () => {});
+// @ts-expect-error every lock name must be a string
+test('reserve', { lock: [1] }, async () => {});
 test.describe.configure({ parallel: true });
 test.extend<{ x: number }>().describe.configure({ parallel: false });
 // @ts-expect-error configure takes parallel, not the mode other runners take

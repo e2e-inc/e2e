@@ -1,9 +1,10 @@
 //! The server on the device: how it is started, and how it is spoken to.
 
 use super::adb::{Device, Shell, Socket};
-use super::artifacts;
+use super::awake::Awake;
 use super::protocol::{self, Arguments, Hello, KeyGoal, Operation, Reader, Refusal, Reply, Tree};
 use super::tree::interpret;
+use super::{CLEANUP, RECONNECTS, artifacts};
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use std::fmt::Write as _;
@@ -87,7 +88,7 @@ impl Operation {
         use Operation::*;
         match self {
             Hello | Tree | Shot | Settle | ReadClipboard | LockState | ReadLocale | Foreground | App | Apps | Permissions | Keyboard | NewestApp | Bind
-            | HasCrashed => false,
+            | HasCrashed | Display | Stop => false,
             Touch | Drag | Hover | Key | Type | Focus | SetText | Paste | WriteClipboard | WriteLocale => true,
         }
     }
@@ -97,6 +98,8 @@ struct Link {
     socket: Socket,
     /// The command that hosts the server. It is kept open, since its output is the only place a crash shows.
     _host: Shell,
+    /// Keeps the display of a phone on, where the phone lets it. A lost connection ends it with the server.
+    awake: Option<Awake>,
     /// The part of the replies that arrived and was not used.
     inbox: Vec<u8>,
     /// The request whose call gave up on its reply. The server is at it still, and takes no other before it is done.
@@ -161,6 +164,16 @@ impl Agent {
         }
     }
 
+    /// Starts the server again, once the device is back if the server is gone because the device dropped off ADB.
+    fn relaunch(&mut self, call: &Call) -> Outcome<()> {
+        loop {
+            let Err(Unstarted { failure, .. }) = self.launch(call) else { return Ok(()) };
+            if !self.device.is_away(call) || !self.device.wait_until_back(RECONNECTS, call)? {
+                return Err(taken(failure));
+            }
+        }
+    }
+
     /// Waits while Android says that it starts. A device that does not say is taken to run.
     fn wait_for_android(&self, limit: Duration, unlocks: Duration, call: &Call) -> Outcome<()> {
         let mut locked_since: Option<Instant> = None;
@@ -191,7 +204,7 @@ impl Agent {
     fn launch_once(&mut self, call: &Call) -> Result<(), Unstarted> {
         let refused = |failure| Unstarted { failure, refused: true };
         self.link = None;
-        let socket = socket_name();
+        let socket = unique_name("e2e-android-");
         let command = match self.hosting {
             Hosting::AppProcess => {
                 let dex = artifacts::dex_path();
@@ -208,9 +221,12 @@ impl Agent {
             }
         };
         let mut host = self.device.start(&command, call)?;
+        // ADB has nothing else to do while the server starts. The settings wait until it has, since they would slow it down.
+        let awake = Awake::prepare(&self.device, call);
         host.line_after(READY, call).map_err(|failure| Unstarted { failure, refused: host.has_exited() })?;
         let socket = self.device.open(&format!("localabstract:{socket}"), call)?;
-        self.link = Some(Link { socket, _host: host, inbox: Vec::new(), unanswered: None });
+        let awake = awake.and_then(|awake| awake.hold(call));
+        self.link = Some(Link { socket, _host: host, awake, inbox: Vec::new(), unanswered: None });
         Ok(())
     }
 
@@ -238,12 +254,12 @@ impl Agent {
     pub fn attempt(&mut self, operation: Operation, arguments: &Arguments, call: &Call) -> Outcome<Result<Vec<u8>, (Refusal, DriverFailure)>> {
         self.catch_up(call)?;
         if !self.link.as_ref().is_some_and(|link| link.socket.is_open()) {
-            self.launch(call).map_err(|unstarted| taken(unstarted.failure))?;
+            self.relaunch(call)?;
         }
         match self.send(operation, arguments, call) {
             // The end of the server shows only now. What changes nothing can be asked again.
             Err(_) if self.link.is_none() && !operation.changes() && call.check().is_ok() => {
-                self.launch(call).map_err(|unstarted| taken(unstarted.failure))?;
+                self.relaunch(call)?;
                 self.send(operation, arguments, call)
             }
             outcome => outcome,
@@ -284,6 +300,9 @@ impl Agent {
                     self.link = None;
                 } else {
                     link.unanswered = Some(id);
+                    if operation == Operation::Touch {
+                        self.stop_taps(call);
+                    }
                 }
                 return Err(if operation.changes() { failure.delivered() } else { failure });
             }
@@ -292,6 +311,25 @@ impl Agent {
             let failure = DriverFailure::new(refusal.code(), format!("{}: {message}", call.label()));
             (refusal, if reply.delivered { failure.delivered() } else { failure })
         }))
+    }
+
+    /// Ends the taps of a call that ended before they did. The server answers this after them, so that is what the next call
+    /// waits for.
+    fn stop_taps(&mut self, call: &Call) {
+        let Some(link) = &mut self.link else { return };
+        self.requests = self.requests.wrapping_add(1);
+        let stop = protocol::request(self.requests, Operation::Stop, &Arguments::default());
+        match link.socket.write_all(&stop, &call.cleanup(CLEANUP)) {
+            Ok(()) => link.unanswered = Some(self.requests),
+            Err(_) => self.link = None,
+        }
+    }
+
+    /// Lets the display of a phone time out again.
+    pub fn let_sleep(&mut self, call: &Call) {
+        if let Some(awake) = self.link.as_mut().and_then(|link| link.awake.take()) {
+            awake.end(call);
+        }
     }
 
     /// `for_snapshot` asks as well whether a window forbids captures, which takes a capture to tell.
@@ -346,10 +384,10 @@ fn taken(failure: DriverFailure) -> DriverFailure {
         .retryable()
 }
 
-/// A name no other session has. It cannot be guessed either, though the server turns away everyone but adbd anyway.
-fn socket_name() -> String {
+/// A name that is used once. It cannot be guessed either, though the server turns away everyone but adbd anyway.
+pub(super) fn unique_name(prefix: &str) -> String {
     use std::hash::{BuildHasher, RandomState};
-    let mut name = String::from("e2e-android-");
+    let mut name = String::from(prefix);
     // The seed of a hash map is random and differs each time.
     let _ = write!(name, "{:016x}", RandomState::new().hash_one(std::process::id()));
     name

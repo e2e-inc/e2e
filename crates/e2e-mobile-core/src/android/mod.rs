@@ -9,6 +9,7 @@ mod adb;
 mod agent;
 mod apksim;
 mod artifacts;
+mod awake;
 mod console;
 mod control;
 mod doctor;
@@ -41,6 +42,10 @@ const DESCRIBE: Duration = Duration::from_secs(5);
 
 /// Enough to put a device back as it was after a call that has no time left.
 const CLEANUP: Duration = Duration::from_secs(5);
+
+/// How long a phone that dropped off ADB may take to come back. A cable that slipped or a hub that reset takes one to three
+/// seconds, and one that was pulled for good should not hold its test up for long.
+const RECONNECTS: Duration = Duration::from_secs(5);
 
 /// How long a screen that changes under a read may stay incomplete, and the wait before it is read again.
 const TEARS: Duration = Duration::from_millis(500);
@@ -95,16 +100,20 @@ fn kind_of(serial: &str, characteristics: &str, virtual_device: bool) -> DeviceK
     }
 }
 
+/// One property in the output of `getprop`, unless it is empty. A value of several lines has lines with no name.
+fn property<'a>(properties: &'a str, name: &str) -> Option<&'a str> {
+    let value = |line: &'a str| line.strip_prefix('[')?.strip_prefix(name)?.strip_prefix("]: [")?.strip_suffix(']');
+    properties.lines().find_map(value).filter(|value| !value.is_empty())
+}
+
 /// What a connected device says about itself. One that does not answer keeps the name ADB has for it.
 fn describe(server: &Server, listed: &Listed, call: &Call) -> DeviceInfo {
-    const PROPERTIES: &str =
-        "for name in ro.build.version.release ro.build.characteristics ro.boot.qemu.avd_name ro.boot.qemu; do echo \"=$(getprop $name)\"; done";
     let limited = call.capped(DESCRIBE);
-    let read = || Some(server.device(&listed.serial, &limited).ok()?.shell(PROPERTIES, &limited).ok()?.text());
-    let answer = if listed.is_ready() { read() } else { None }.unwrap_or_default();
-    let mut values = answer.lines().map(|line| line.trim().trim_start_matches('=')).chain(std::iter::repeat(""));
-    let mut next = || values.next().filter(|value| !value.is_empty());
-    let (release, characteristics, avd, qemu) = (next(), next(), next(), next());
+    // All of them take as long as one does.
+    let read = || Some(server.device(&listed.serial, &limited).ok()?.shell("getprop", &limited).ok()?.text());
+    let properties = if listed.is_ready() { read() } else { None }.unwrap_or_default();
+    let [release, characteristics, avd, qemu] =
+        ["ro.build.version.release", "ro.build.characteristics", "ro.boot.qemu.avd_name", "ro.boot.qemu"].map(|name| property(&properties, name));
     DeviceInfo {
         id: listed.serial.clone(),
         name: avd.map(|avd| avd.replace('_', " ")).or_else(|| listed.model.clone()).unwrap_or_else(|| listed.serial.clone()),
@@ -198,9 +207,10 @@ struct AndroidSession {
     display_switched: bool,
     /// When this session last changed something, by whatever way.
     changed_at: Instant,
-    /// What `changed_at` was after the last action that no keyboard follows unasked: one that closed it, or typed into a field,
-    /// which had the focus before the text.
-    keyboard_settled: Option<Instant>,
+    /// What `changed_at` was after text was last typed into a field, which had the focus and asked for its keyboard before.
+    typed_at: Option<Instant>,
+    /// What `changed_at` was after the keyboard was last dismissed.
+    dismissed_at: Option<Instant>,
     drawing: Drawing,
     /// The apps whose name was asked for, and the name if they have one.
     app_names: HashMap<String, Option<String>>,
@@ -217,6 +227,8 @@ struct AndroidSession {
     location_was_off: bool,
     /// Wi-Fi was turned off for airplane mode, which Android would leave off afterwards.
     airplane_disabled_wifi: bool,
+    /// The setting of whether Wi-Fi stays on in airplane mode as it was before airplane mode changed it, until it is back.
+    wifi_on_flights: Option<String>,
     /// Original device language list armed before dispatch so a lost write reply still rolls back.
     locale_to_restore: Option<String>,
 }
@@ -224,11 +236,12 @@ struct AndroidSession {
 impl AndroidSession {
     /// The tree without the gaps of a screen that changed under the read: a view that went away while its parent still counted
     /// it, or a window that is on its way in or out. An app whose views always count wrong shows the same gaps again.
-    fn steady_tree(&mut self, call: &Call) -> Outcome<Tree> {
+    /// Only a read `for_screenshot` asks whether a window forbids captures, which costs the device a capture.
+    fn steady_tree(&mut self, for_screenshot: bool, call: &Call) -> Outcome<Tree> {
         let started = Instant::now();
         let mut gaps = Vec::new();
         loop {
-            let tree = self.agent.tree(true, call)?;
+            let tree = self.agent.tree(for_screenshot, call)?;
             self.drawing.note(&tree, Instant::now());
             let now = tree::gaps(&tree);
             let is_the_apps_own = now == gaps && !now.iter().any(|gap| matches!(gap, Gap::Window(_)));
@@ -263,7 +276,8 @@ impl AndroidSession {
             geometry,
             display_switched: false,
             changed_at: Instant::now(),
-            keyboard_settled: None,
+            typed_at: None,
+            dismissed_at: None,
             drawing: Drawing::default(),
             app_names: HashMap::new(),
             opened: None,
@@ -274,6 +288,7 @@ impl AndroidSession {
             stand_in: StandIn::default(),
             location_was_off: false,
             airplane_disabled_wifi: false,
+            wifi_on_flights: None,
             locale_to_restore: None,
         })
     }
@@ -297,6 +312,7 @@ impl AndroidSession {
 
     /// Gives back what outlives the server on the device.
     fn release(&mut self, call: &Call) {
+        self.agent.let_sleep(&call.cleanup(CLEANUP));
         if let Some(mut recording) = self.recording.take() {
             recording.discard(call);
         }
@@ -305,6 +321,7 @@ impl AndroidSession {
         let _ = self.stop_standing_in(&call.cleanup(CLEANUP));
         let _ = self.give_back_location(&call.cleanup(CLEANUP));
         let _ = self.give_back_wifi(&call.cleanup(CLEANUP));
+        self.restore_wifi_on_flights(&call.cleanup(CLEANUP));
     }
 }
 
@@ -353,7 +370,7 @@ impl MobileSession for AndroidSession {
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
         let started = Instant::now();
-        let tree = self.steady_tree(call)?;
+        let tree = self.steady_tree(params.for_screenshot == Some(true), call)?;
         self.measure(tree.display);
         self.notifications.see(&tree, Instant::now());
         // An empty snapshot would say that nothing is on the screen.
@@ -410,13 +427,13 @@ impl MobileSession for AndroidSession {
 
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
         self.changing(|session| session.fill_field(params, call))?;
-        self.keyboard_settled = Some(self.changed_at);
+        self.typed_at = Some(self.changed_at);
         Ok(())
     }
 
     fn type_text(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
         self.changing(|session| session.type_into_focus(params, call))?;
-        self.keyboard_settled = Some(self.changed_at);
+        self.typed_at = Some(self.changed_at);
         Ok(())
     }
 
@@ -426,7 +443,7 @@ impl MobileSession for AndroidSession {
 
     fn dismiss_keyboard(&mut self, call: &Call) -> Outcome<()> {
         self.changing(|session| session.close_keyboard(call))?;
-        self.keyboard_settled = Some(self.changed_at);
+        self.dismissed_at = Some(self.changed_at);
         Ok(())
     }
 
@@ -463,6 +480,7 @@ impl MobileSession for AndroidSession {
     }
 
     fn is_locked(&mut self, call: &Call) -> Outcome<bool> {
+        self.refuse_tv_lock(call)?;
         Ok(self.lock_state(call)?.locked)
     }
 

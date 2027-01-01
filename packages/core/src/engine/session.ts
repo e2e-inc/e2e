@@ -30,7 +30,7 @@ import type {
 import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
-import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
+import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, navigationLine, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
 import { callAborted, engineCall, raceAbort } from './timing.ts';
 import {
   EngineError,
@@ -532,7 +532,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       }
       case 'navigation': {
         const safe = redacted(event);
-        appLog.navigated(safe.line);
+        if (typeof safe.line === 'string') appLog.navigated(redacted({ ...safe, line: navigationLine(safe.line) }).line);
         tellRedacted(safe);
         return;
       }

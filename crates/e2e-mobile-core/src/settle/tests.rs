@@ -58,8 +58,20 @@ fn a_row_that_creeps_to_a_stop_still_coasts_until_its_last_pixel() {
 fn an_element_a_tap_cannot_reach_never_counts_as_in_place() {
     let start = Instant::now();
     for rect in [button(-100.0), button(400.0), Rect { width: 0.0, ..button(10.0) }] {
-        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach);
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach, "{rect:?}");
     }
+    for rect in [
+        Rect { x: f64::NAN, ..button(10.0) },
+        Rect { width: f64::INFINITY, ..button(10.0) },
+        Rect { x: f64::NEG_INFINITY, ..button(10.0) },
+        Rect { x: 1.0e308, y: 10.0, width: 1.0e308, height: 44.0 },
+        Rect { x: 1.7e308, y: 10.0, width: 1.0e308, height: 44.0 },
+    ] {
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach, "{rect:?}");
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, false), Placement::OutOfReach, "{rect:?}");
+    }
+    let bad_viewport = ViewportSize { width: f64::INFINITY, height: 800.0 };
+    assert_eq!(BoundsTracker::new(bad_viewport).observe(open(button(10.0)), start, start, true), Placement::OutOfReach);
 }
 
 #[test]
@@ -88,6 +100,13 @@ fn an_element_that_never_gets_in_place_fails_with_the_reason() {
     };
     assert_eq!(fails(Box::new(sliding)), (DriverErrorCode::ElementNotActionable, "tap: the element never stopped moving".into()));
     assert_eq!(fails(Box::new(|| open(button(-100.0)))), (DriverErrorCode::ElementNotActionable, "tap: the element is off the screen".into()));
+    let tight = wait_until_in_place(BoundsTracker::new(VIEWPORT), &call(Duration::from_millis(1)), || Ok(open(button(-100.0)))).expect_err("off screen");
+    assert_eq!((tight.code, tight.message), (DriverErrorCode::ElementNotActionable, "tap: the element is off the screen".into()));
+    let tight_disabled = wait_until_in_place(BoundsTracker::new(VIEWPORT), &call(Duration::from_millis(1)), || {
+        Ok(Some(Seen { rect: button(10.0), reach: Reach::Disabled, at: None }))
+    })
+    .expect_err("disabled");
+    assert_eq!((tight_disabled.code, tight_disabled.message), (DriverErrorCode::ElementNotActionable, "tap: the element is disabled".into()));
     assert_eq!(fails(Box::new(|| None)), (DriverErrorCode::ElementNotFound, "tap: the element is gone from the screen".into()));
     let held = wait_until_in_place(BoundsTracker::new(VIEWPORT), &call(Duration::from_secs(60)), || Ok(open(button(10.0))));
     assert_eq!(held, Ok(Hold { rect: button(10.0), moves: false }));

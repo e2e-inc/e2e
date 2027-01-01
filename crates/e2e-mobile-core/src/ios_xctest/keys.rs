@@ -174,6 +174,26 @@ pub fn press(screen: &RawSnapshot, wanted: char) -> Press {
     plane.map_or(Press::Missing, |key| Press::Plane(at(key), typing.iter().find(one).map(at)))
 }
 
+/// The keys for the start of a text that can be tapped with no look between them, `most` at the most: each is on the
+/// screen as it was read, and none before the last changes the keys. Only the last may be one that does, as a capital or a
+/// space.
+///
+/// Return is never one of several. It hands the text to the app, which needs the time to hear of the last letter first.
+pub fn run(screen: &RawSnapshot, text: &str, most: usize) -> Vec<Keycap> {
+    let mut run = Vec::new();
+    let mut rest = text.chars().peekable();
+    while let Some(wanted) = rest.next_if(|next| run.len() < most && (*next != '\n' || run.is_empty())) {
+        let Press::Key(key) = press(screen, wanted) else { break };
+        run.push(key);
+        // An emptied field raises the capitals, which leaves the delete key as it is.
+        let erases_on = wanted == '\u{8}' && rest.peek() == Some(&wanted);
+        if !keeps_keys(wanted) && !erases_on {
+            break;
+        }
+    }
+    run
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +221,7 @@ mod tests {
             unit: CoordinateUnit::Pt,
             orientation: Orientation::Portrait,
             keyboard: KeyboardInfo::Visible { frame: Rect { x: 0.0, y: 500.0, width: 400.0, height: 300.0 } },
+            gesture_top: None,
             truncated: false,
             warnings: Vec::new(),
             capture_ms: 0.0,
@@ -264,6 +285,23 @@ mod tests {
         // The bar above the keys offers words as buttons, and `I` is one of them.
         let keys = keyboard(&[("Button", "I", ""), ("Key", "i", ""), ("Button", "shift", "shift")]);
         assert_eq!([press(&keys, 'i'), press(&keys, 'I')], [key_at(&keys, 1), Press::Plane(cap(&keys, 2), Some(cap(&keys, 1)))]);
+    }
+
+    #[test]
+    fn a_run_ends_at_the_key_that_changes_the_keys_and_before_one_that_is_not_there() {
+        let letters = keyboard(&LETTERS);
+        let typed = |screen: &RawSnapshot, text: &str, most: usize| -> Vec<String> { run(screen, text, most).into_iter().map(|key| key.label).collect() };
+        // A space can raise the capitals, a capital and a digit are on other keys, and there is a most.
+        assert_eq!(typed(&letters, "qa qa", 12), ["q", "a", "space"]);
+        assert_eq!([typed(&letters, "qaQ", 12), typed(&letters, "qa7", 12), typed(&letters, "qaqa", 2)], [["q", "a"]; 3]);
+        let capitals = keyboard(&[("Key", "Q", ""), ("Key", "A", ""), ("Button", "shift", "shift")]);
+        assert_eq!((typed(&capitals, "QA", 12), typed(&capitals, "qa", 12)), (vec!["Q".to_owned()], vec![]));
+        let digits = keyboard(&[("Key", "1", ""), ("Key", "2", ""), ("Key", "@", ""), ("Key", "letters", "more")]);
+        assert_eq!(typed(&digits, "12@1", 12), ["1", "2", "@"]);
+        // Backspaces go together, and the text behind them does not: an emptied field has its capitals up.
+        assert_eq!(typed(&letters, "\u{8}\u{8}qa", 12), ["delete", "delete"]);
+        // Return goes alone, once the app has heard of the letters.
+        assert_eq!((typed(&letters, "qa\n", 12), typed(&letters, "\nqa", 12)), (vec!["q".to_owned(), "a".to_owned()], vec!["go".to_owned()]));
     }
 
     #[test]

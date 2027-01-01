@@ -1,8 +1,11 @@
+import { setImmediate } from 'node:timers/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Refusal, unreadable, type DriverMethod } from '../helpers/fake-driver.ts';
 import { decodePng, encodePng } from '../helpers/png.ts';
 import { launch } from '@e2e-dev/core';
-import type { EngineSnapshot, EngineCall } from '@e2e-dev/core/engine';
+import type { EngineSnapshot, EngineCall, NodeRef } from '@e2e-dev/core/engine';
 import { expect as expectScreen } from 'e2e';
 import { ANDROID_APP_PACKAGE, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT, type NodeFixture } from '../helpers/screens.ts';
 import { cleanup, harness, openHandle, operation, testCall, type Harness } from '../helpers/harness.ts';
@@ -375,6 +378,35 @@ describe('location', () => {
     const [form] = await h.handle.locate!(testIdQuery('form'), operation());
     expect(name?.states?.empty).toBe(true);
     expect(form?.states?.empty).toBe(false);
+  });
+
+  it('lets go of the views of Android screens it polled past, and still acts on a node located there', async () => {
+    const POLLS = 2_100;
+    const ROWS = 500;
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    const viewRects: WeakRef<object>[] = [];
+    h.fake.respond('snapshot', () => {
+      const rows = Array.from({ length: ROWS }, (_, row): NodeFixture => ({ depth: 1, role: 'android.view.View', viewId: row + 10, rect: { x: 0, y: 200 + row, width: 390, height: 1 } }));
+      viewRects.push(new WeakRef(rows[0]!.rect!));
+      return { ...ANDROID_ID_SNAPSHOT, nodes: [...ANDROID_ID_SNAPSHOT.nodes, ...rows] };
+    });
+    const refs: NodeRef[] = [];
+    for (let poll = 0; poll < POLLS; poll += 1) {
+      const [greet] = await h.handle.locate!(testIdQuery('greet'), operation());
+      refs.push(greet!.ref);
+    }
+
+    setFlagsFromString('--expose-gc');
+    const collectGarbage = runInNewContext('gc') as () => void;
+    await setImmediate();
+    collectGarbage();
+    const held = viewRects.filter((rect) => rect.deref() !== undefined).length;
+    expect(viewRects).toHaveLength(POLLS);
+    expect(held).toBeLessThanOrEqual(3);
+
+    await h.handle.perform!(refs.at(-2_000)!, { kind: 'tap' }, operation());
+    expect(h.fake.tapped()).toEqual(['Greet']);
   });
 });
 

@@ -421,11 +421,14 @@ function boundedDetails(details: ErrorDetails, redact: (text: string) => string)
 }
 
 // oxlint-disable-next-line no-control-regex -- the control range is the point
+const ANY_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/;
+// oxlint-disable-next-line no-control-regex -- the control range is the point
 const CONTROL_PATTERN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const UTF8 = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 
 export function sanitizeText(text: string): string {
+  if (!ANY_CONTROL_PATTERN.test(text)) return text;
   return stripVTControlCharacters(text).replace(CONTROL_PATTERN, '\uFFFD');
 }
 
@@ -433,6 +436,7 @@ export function sanitizeText(text: string): string {
 const RECORDED_CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\r(?!\n)/g;
 
 export function sanitizeRecordedText(text: string): string {
+  if (!ANY_CONTROL_PATTERN.test(text)) return text;
   return stripVTControlCharacters(text).replace(RECORDED_CONTROL_PATTERN, '\uFFFD');
 }
 

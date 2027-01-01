@@ -579,7 +579,11 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
   [`locator.screenshot`](#screenshot).
 - `label` dá nome ao passo e entra no nome do arquivo.
 - Uma captura de tela feita enquanto a página navega registra o documento
-  exibido no momento.
+  exibido no momento. Enquanto a resposta da próxima página está a caminho, o
+  Chromium e o Electron esperam por ela até 2 segundos e depois capturam a
+  página ainda exibida como está, sem levar as animações dela direto para o fim.
+  Uma captura de tela com `fullPage` ou `clip` não captura a página ainda
+  exibida.
 - Na web, uma captura de tela, inclusive `locator.screenshot()`, leva cada
   animação finita baseada em tempo direto para o fim e a deixa ali. Uma animação
   CSS dispara `animationend`, uma Web Animation dispara `finish`, e `finished` é

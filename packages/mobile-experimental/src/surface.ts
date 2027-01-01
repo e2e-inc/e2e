@@ -314,8 +314,8 @@ export class NativeMobileSurface {
     const videos = this.handle?.videos;
     this.handle = undefined;
     this.apps.closeHandle();
+    const deadline = Date.now() + (timeoutMs ?? RESTORE_MS);
     const within = (ms: number): AbortSignal => (timeoutMs === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(ms)]));
-    const whole = within(timeoutMs ?? RESTORE_MS);
     const half = timeoutMs === undefined ? RESTORE_MS : Math.max(0, Math.floor(timeoutMs / 2));
     const failures: unknown[] = [];
     const attempt = async (work: () => Promise<unknown>): Promise<void> => {
@@ -337,7 +337,8 @@ export class NativeMobileSurface {
     this.apps.forgetDevice();
     this.localeToRestore = undefined;
     const closed = driver === undefined ? undefined : closeDevice(driver).catch(() => undefined).then(() => this.videos.forget());
-    await untilAborted(Promise.all([videos?.discard(), closed]), whole);
+    const closeSignal = signal.aborted ? signal : within(Math.max(1, deadline - Date.now()));
+    await untilAborted(Promise.all([videos?.discard(), closed]), closeSignal);
     if (failures.length > 0) throw failures[0];
   }
 
@@ -474,10 +475,10 @@ export class NativeMobileSurface {
     return matches.map((entry) => withEmptyState(shownOnScreen(entry.node, screen.viewport)));
   }
 
-  private isPushedAway(expression: LocatorExpression, { index, read }: Screen, budget: InputBudget): boolean {
-    const before = this.rest.pushedAway(read);
-    if (before === undefined || budget.remainingMs() < PUSH_POLL_MS + 2 * read.durationMs) return false;
-    return resolveExpression(expression, index, this.options.platform).some((entry) => wasOn(entry, before));
+  private isPushedAway(expression: LocatorExpression, screen: Screen, budget: InputBudget): boolean {
+    const before = this.rest.pushedAway(screen);
+    if (before === undefined || budget.remainingMs() < PUSH_POLL_MS + 2 * screen.read.durationMs) return false;
+    return resolveExpression(expression, screen.index, this.options.platform).some((entry) => wasOn(entry, before));
   }
 
   async viewportIntersection(ref: NodeRef): Promise<ViewportIntersection> {

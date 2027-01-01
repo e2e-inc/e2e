@@ -32,8 +32,8 @@ e2e runs locally or in CI with your normal OS user permissions, like Node or Pla
 
 These help prevent accidental secret leaks, though they are not hard boundaries:
 
-- Framework text output, app logs, and reports replace registered secret values (and their JSON- or URL-encoded forms) known at capture time with `<secret:name>`. Transformed, partial, or truncated values can still slip through, and `server()` process logs stay raw. Error excerpts also mask whole `env` and `inheritEnv` values of four or more characters. Common plain-string settings in `env`, such as `PORT=3000` and `NODE_ENV=test`, stay readable unless you register them as secrets.
-- Traced network logs strip URL userinfo, query strings, and fragments, and keep bounded 4xx/5xx response bodies only on retained traces. Unregistered tokens or PII in URL paths and error bodies are not scrubbed.
+- Framework text output, app logs, and reports replace registered secret values (and their JSON- or URL-encoded forms) known at capture time with `<secret:name>`. Transformed, partial, or truncated values can still slip through, and `server()` process logs are written raw.
+- Recorded network and app navigation lines strip URL userinfo, query strings, and fragments, except a hash route such as `#/settings` in a navigation. Traced network logs keep bounded 4xx/5xx response bodies only on retained traces. Unregistered tokens or PII in URL paths and error bodies are not scrubbed.
 
 ## Your responsibility
 

@@ -4,7 +4,7 @@ import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
 import { isScrolledAway, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
 import { clipTo } from './scroll-to.ts';
-import { centreOf, contains, sameRect } from './support.ts';
+import { centreOf, contains, sameRect, startsGesture } from './support.ts';
 import type { NodeTarget, Point, RawSnapshot, Rect } from './wire.ts';
 
 export interface Capture {
@@ -22,14 +22,15 @@ export interface ScreenRead {
   readonly complete: boolean;
   readonly layout: string;
   readonly cast: string;
-  readonly stage: Stage | undefined;
   readonly keyboardVisible: boolean;
   readonly keyboardTop: number | undefined;
+  readonly gestureTop: number | undefined;
 }
 
 export interface Screen extends ProjectedSnapshot {
   readonly capture: Capture;
   readonly read: ScreenRead;
+  readonly stage: Stage | undefined;
   readonly keyboard: Rect | undefined;
 }
 
@@ -44,15 +45,16 @@ export function readScreen(capture: Capture, mintId: () => string): Screen {
     ...projection,
     capture,
     keyboard,
+    stage: stageOf(raw),
     read: {
       startedAt,
       durationMs,
       action,
       complete: !raw.truncated,
       ...layoutOf(projection.index),
-      stage: stageOf(raw),
       keyboardVisible: keyboardShownIn(raw) === true,
       keyboardTop: drawn?.y,
+      gestureTop: raw.gestureTop,
     },
   };
 }
@@ -194,7 +196,7 @@ function sameStage(before: Stage | undefined, now: Stage | undefined): boolean {
 }
 
 export function movedBetween(before: Screen, now: Screen): readonly string[] | undefined {
-  if (!before.read.complete || !now.read.complete || before.read.cast !== now.read.cast || !sameStage(before.read.stage, now.read.stage)) return undefined;
+  if (!before.read.complete || !now.read.complete || before.read.cast !== now.read.cast || !sameStage(before.stage, now.stage)) return undefined;
   const was = footprintsOf(before.index);
   const moved: string[] = [];
   for (const [key, box] of footprintsOf(now.index)) {
@@ -208,6 +210,7 @@ export interface Aim {
   readonly target: NodeTarget;
   readonly blocked: 'covered' | 'off screen' | 'scrolled away' | 'under the keyboard' | undefined;
   readonly underAlert?: { readonly title: string | undefined };
+  readonly inGestureStrip?: true;
 }
 
 const IOS_SYSTEM = 'com.apple.springboard';
@@ -296,7 +299,7 @@ function targetIdentity({ raw: { role, identifier, label } }: ProjectedNode): Pi
   return obj({ role, identifier, label });
 }
 
-function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen, parent?: NodeTarget['parent'], byIdentifier = false): Aim | undefined {
+function aimAt(entry: ProjectedNode, { index, viewport, keyboard, read: { gestureTop } }: Screen, parent?: NodeTarget['parent'], byIdentifier = false): Aim | undefined {
   const { raw } = entry;
   const rect = rectOf(raw);
   if (rect === undefined) return undefined;
@@ -310,6 +313,7 @@ function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen, pare
     target: obj({ ...targetIdentity(entry), rect: { ...rect }, parent, bundleId: entry.app, content: hasOwnTestId(entry, index) ? undefined : entry.content, byIdentifier: byIdentifier || undefined }),
     blocked,
     ...(under ? { underAlert: { title: alert.title } } : {}),
+    ...(blocked === 'covered' && raw.underGestures === true && startsGesture(point, gestureTop) ? { inGestureStrip: true } : {}),
   };
 }
 
@@ -447,8 +451,35 @@ function alike(entry: NodeBinding, index: readonly ProjectedNode[]): readonly Pr
   return now.length === 1 ? now : same;
 }
 
-function named({ app, node }: Pick<ProjectedNode, 'app' | 'node'>, index: readonly ProjectedNode[]): ProjectedNode[] {
-  return index.filter((candidate) => candidate.app === app && candidate.node.role === node.role && candidate.node.testId === node.testId);
+function namedPart(value: string | undefined): string {
+  return value === undefined ? '-' : `+${value.length}:${value}`;
+}
+
+function namedKey({ app, node: { role, testId } }: Pick<ProjectedNode, 'app' | 'node'>): string {
+  return `${namedPart(app)}${namedPart(role)}${namedPart(testId)}`;
+}
+
+const namedByIndex = new WeakMap<readonly ProjectedNode[], ReadonlyMap<string, readonly ProjectedNode[]>>();
+
+function named(entry: Pick<ProjectedNode, 'app' | 'node'>, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
+  if (entry.node.testId === undefined) {
+    return index.filter((candidate) => candidate.app === entry.app && candidate.node.role === entry.node.role && candidate.node.testId === undefined);
+  }
+  let groups = namedByIndex.get(index);
+  if (groups === undefined) {
+    const map = new Map<string, ProjectedNode[]>();
+    for (let at = 0; at < index.length; at += 1) {
+      const candidate = index[at]!;
+      if (candidate.node.testId === undefined) continue;
+      const key = namedKey(candidate);
+      const group = map.get(key);
+      if (group === undefined) map.set(key, [candidate]);
+      else group.push(candidate);
+    }
+    groups = map;
+    namedByIndex.set(index, groups);
+  }
+  return groups.get(namedKey(entry)) ?? [];
 }
 
 export function standsAlone(entry: NodeBinding, before: readonly ProjectedNode[]): boolean {

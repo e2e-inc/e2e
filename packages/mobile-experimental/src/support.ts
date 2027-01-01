@@ -180,6 +180,14 @@ export function behindAnotherApp(what: string, app: string | undefined): string 
   return `${what} is in ${owner}, which another app is in front of; bring it back first with context.app.open(). Nothing was sent.`;
 }
 
+export function startsGesture({ y }: Pick<Point, 'y'>, gestureTop: number | undefined): boolean {
+  return gestureTop !== undefined && y >= gestureTop;
+}
+
+export function inGestureStrip(what: string): string {
+  return `${what} lies in the strip at the bottom of the screen where a touch starts Android's Home or Recents gesture`;
+}
+
 export function unsupported(text: string): EngineError {
   return new EngineError('UNSUPPORTED_CAPABILITY', text, { retryable: false });
 }
@@ -214,6 +222,13 @@ export function dragWithin(box: Rect, direction: ScrollDirection, distance: numb
   return vertical
     ? { x: box.x + box.width / 2, y: start, dx: 0, dy: travel }
     : { x: start, y: box.y + box.height / 2, dx: travel, dy: 0 };
+}
+
+export function startAboveGestures(drag: Drag, region: Rect, gestureTop: number | undefined, what: string): Drag {
+  if (gestureTop === undefined || !startsGesture(drag, gestureTop)) return drag;
+  const y = gestureTop - 1;
+  if (y <= region.y) throw notActionable(`${inGestureStrip(what)}, so no swipe can start on it. Nothing was sent.`);
+  return { ...drag, y };
 }
 
 const PX_TO_DP_ROUNDING = 0.01;

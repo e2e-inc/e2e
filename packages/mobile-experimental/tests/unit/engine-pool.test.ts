@@ -140,6 +140,18 @@ describe('prepare', () => {
     expect(driven(resources)).toEqual(['U-17E', 'U-17P']);
   });
 
+  it('prefers booted phones over booted TVs when filling fewer slots than devices', async () => {
+    const tv = { id: 'emulator-5554', name: 'Android TV', kind: 'tv', booted: true } as const;
+    const phone = { id: 'emulator-5556', name: 'Pixel 9', kind: 'emulator', booted: true } as const;
+    const one = harness({ platform: 'android', device: undefined });
+    one.fake.list(tv, phone);
+    expect(driven((await one.prepare({ demand: 1 })).resources)).toEqual(['emulator-5556']);
+
+    const both = harness({ platform: 'android', device: undefined });
+    both.fake.list(tv, phone);
+    expect(driven((await both.prepare({ demand: 2 })).resources)).toEqual(['emulator-5556', 'emulator-5554']);
+  });
+
   it('with nothing booted boots the phone on the newest OS, before a tablet or a TV', async () => {
     const h = harness({ device: undefined });
     h.fake.list(

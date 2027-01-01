@@ -2,7 +2,8 @@
 
 use super::device::{LinkPrompt, is_running};
 use crate::ios_tree::{
-    self, Asked, CLEAR_PART, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled,
+    self, AROUND_POPOVER, Asked, BANNER, CLEAR_PART, Drawn, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, PRESENTATION, PRESENTED, Spoken,
+    is_controller, name_held_alone, spoken, subtree_ends, toggled,
 };
 use crate::settle::Seen;
 use crate::types::*;
@@ -84,21 +85,11 @@ mod trait_bit {
 
 const SCROLL_INDICATOR: &str = "_UIScrollViewScrollIndicator";
 pub(super) const KEYBOARD_WINDOW: &str = "UIRemoteKeyboardWindow";
-/// Holds one view controller that is presented over others, such as a sheet, and stands right under the window.
-const PRESENTATION: &str = "UITransitionView";
-/// Holds the view of each view controller that a container, such as a navigation controller, shows. During a push it holds
-/// two, and it stays the same one afterwards.
-const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";
-/// What a presentation draws and takes touches on, without the dimmed rest of the screen.
-const PRESENTED: &str = "UIDropShadowView";
 const DIMMING: &str = "UIDimmingView";
 /// What the popover of a compact date picker draws on. The view that holds it fills the screen.
 const DATE_PLATTER: &str = "_UIDatePickerOverlayPlatterView";
 /// How far below its presentation a popover is at most: the platter of a date picker is the farthest.
 const PANEL_DEPTH: u32 = 3;
-/// The identifier of the element, as large as the screen, that dismisses a popover. It stands for what is around the popover,
-/// though UIKit may list it after.
-const AROUND_POPOVER: &str = "PopoverDismissRegion";
 /// Holds the menu of a button or of a long press for as long as it is open, and is as large as the window.
 const MENU: &str = "_UIContextMenuContainerView";
 /// Draws how a button turns into its menu since iOS 26. While the menu is open it holds a copy of each item, beside the menu.
@@ -124,8 +115,6 @@ const FLOATING_TAB_BAR: &str = "_UIFloatingTabBar";
 /// A column of a split view on iOS 26 and later. The last one fills the screen, and the columns before it float over it.
 const SPLIT_COLUMN: &str = "_UISplitViewControllerAdaptiveColumnView";
 
-/// The identifier of the banner of a notification, in every language.
-const BANNER: &str = "NotificationShortLookView";
 /// How the identifier starts of the card that the home screen shows an app in. The app's bundle identifier follows.
 const CARD: &str = "card:";
 /// The app that draws the home screen, and what the system shows over an app.
@@ -252,6 +241,29 @@ impl Element {
 impl Nested for Element {
     fn depth(&self) -> u32 {
         self.depth
+    }
+}
+
+impl Drawn for Element {
+    fn role(&self) -> &str {
+        name(self.kind)
+    }
+
+    fn frame(&self) -> Rect {
+        self.frame
+    }
+
+    fn has_value(&self) -> bool {
+        !self.value.is_empty()
+    }
+}
+
+/// Has each compact date picker that is wider than its date take a tap on the date. UIKit says that it is tapped in its
+/// middle, where nothing is.
+pub fn aim_at_dates(elements: &mut [Element]) {
+    for (at, Point { x, y }) in ios_tree::date_pills(elements) {
+        let element = &mut elements[at];
+        element.activation = Some(Point { x: x - element.frame.x, y: y - element.frame.y });
     }
 }
 
@@ -516,9 +528,7 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
     let mut open: Vec<(usize, bool, Rect)> = Vec::new();
     for (at, element) in elements.iter().enumerate() {
         while open.pop_if(|(last, ..)| elements[*last].depth >= element.depth).is_some() {}
-        // The view of a view controller, whose address says which screen this is, when nothing else may.
-        let is_held = || open.last().is_some_and(|(parent, ..)| elements[*parent].class == CONTROLLER_HOLDER);
-        let is_controller = element.class == PRESENTATION || is_held();
+        let is_controller = is_controller(&element.class, open.last().map(|(parent, ..)| elements[*parent].class.as_str()));
         let clip = open.last().map_or(screen, |(.., clip)| *clip);
         let depth = open.iter().filter(|(_, kept, _)| *kept).count() as u32;
         let kept = on_screen[at] && element.class != SCROLL_INDICATOR && (!interactive_only || is_interactive(element));
@@ -1196,24 +1206,13 @@ pub fn face_user(elements: &mut [Element], orientation: Orientation, upright: Vi
 /// The banner of a notification among the elements of the home screen, to be listed in the window of the app that it is
 /// drawn over. The home screen lists a banner, and the platter in it, more than once.
 pub fn banner(home: &[Element]) -> Option<Vec<Element>> {
-    let at = home.iter().rposition(|element| element.identifier == BANNER && !element.frame.is_empty())?;
-    let (end, shift) = (subtree_ends(home)[at], home[at].depth.saturating_sub(1));
-    let mut banner: Vec<Element> = Vec::new();
-    let mut repeated: Option<u32> = None;
-    for element in &home[at..end] {
-        let depth = element.depth - shift;
-        if repeated.is_some_and(|holder| depth > holder) {
-            continue;
-        }
-        let is_same = |kept: &Element| {
-            (kept.depth, kept.kind, &kept.identifier, &kept.label, kept.frame) == (depth, element.kind, &element.identifier, &element.label, element.frame)
-        };
-        repeated = (!element.identifier.is_empty() && banner.iter().any(is_same)).then_some(depth);
-        if repeated.is_none() {
-            banner.push(Element { depth, system: true, in_transition: false, ..element.clone() });
-        }
-    }
-    Some(banner)
+    let kept = ios_tree::banner_nodes(
+        home,
+        |element| element.identifier == BANNER && !element.frame.is_empty(),
+        |element| !element.identifier.is_empty(),
+        |element, depth| (depth, element.kind, element.identifier.as_str(), element.label.as_str(), element.frame),
+    )?;
+    Some(kept.into_iter().map(|(index, depth)| Element { depth, system: true, in_transition: false, ..home[index].clone() }).collect())
 }
 
 /// Whether the home screen, while it is the app in front, still shows an app: under a system alert, and for a moment after
@@ -1249,17 +1248,7 @@ pub fn same_banner(now: &[Element], before: &[Element]) -> bool {
 /// The button in the navigation bar that goes back, as a tap aims for it: the one of the screen in front.
 pub fn back_button(nodes: &[RawNode]) -> Option<NodeTarget> {
     let button = nodes.iter().rfind(|node| node.role == name(BUTTON) && node.identifier.as_deref() == Some("BackButton") && !node.rect.is_empty())?;
-    Some(NodeTarget {
-        role: button.role.clone(),
-        identifier: button.identifier.clone(),
-        label: button.label.clone(),
-        rect: button.rect,
-        parent: None,
-        secure: false,
-        bundle_id: None,
-        content: None,
-        by_identifier: false,
-    })
+    Some(NodeTarget::of(button))
 }
 
 /// Where the alert in front starts: an alert, or the sheet of actions that UIKit and SwiftUI ask a question with.
@@ -1441,7 +1430,7 @@ fn is_still(now: &[Element], before: &[Element]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ios_tree::put_behind;
+    use crate::ios_tree::{CONTROLLER_HOLDER, put_behind};
 
     const SCREEN: ViewportSize = ViewportSize { width: 390.0, height: 844.0 };
 
@@ -2024,6 +2013,22 @@ mod tests {
         assert_eq!(at(&[], BUTTON), value);
         assert_eq!(at(&[el(2, POPOVER, "", [300.0, 150.0, 90.0, 100.0])], BUTTON), center);
         assert_eq!(at(&[], SLIDER), center, "the thumb of a slider");
+    }
+
+    /// UIKit says that the picker and its button are tapped in the middle, beside the date.
+    #[test]
+    fn a_wide_date_picker_is_tapped_on_its_date_and_so_is_its_button() {
+        let middle = Some(Point { x: 153.5, y: 17.0 });
+        let frame = [63.0, 501.0, 307.0, 34.0];
+        let picker = Element { activation: middle, ..el(2, ElementType::DatePicker as u16, "Due", frame) };
+        let button = Element { activation: middle, value: "Jan 1, 2026".into(), ..el(3, BUTTON, "Date Picker", frame) };
+        let mut elements = [app().as_slice(), &[el(2, STATIC_TEXT, "Due date", [20.0, 508.0, 31.0, 20.0]), picker, button]].concat();
+        aim_at_dates(&mut elements);
+        let tree = read(&elements, SCREEN, false);
+        let date = Point { x: 330.0, y: 518.0 };
+        assert_eq!((tap(&tree, "Due"), tap(&tree, "Date Picker")), (Some(date), Some(date)));
+        let node = tree.nodes.iter().position(|node| node.label.as_deref() == Some("Date Picker")).unwrap();
+        assert!(takes_tap_at(&elements, SCREEN, node, Point { x: 330.0, y: 525.0 }), "one that moves is touched ahead of where it was read");
     }
 
     #[test]

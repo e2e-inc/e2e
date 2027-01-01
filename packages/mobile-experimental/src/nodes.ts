@@ -1,9 +1,11 @@
 import type { ScrollDirection, SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
-import { centreOf, contains, type Drag, type ScrollBox } from './support.ts';
+import { centreOf, contains, sameRect, type Drag, type ScrollBox } from './support.ts';
 import type { Point, RawNode, Rect } from './wire.ts';
 
 export interface ProjectedNode {
   readonly id: string;
+  readonly pos: number;
+  readonly subtreeEnd: number;
   readonly kind: string;
   readonly app: string | undefined;
   readonly raw: RawNode;
@@ -280,8 +282,13 @@ function isMenuTrigger(node: RawNode, parent: ProjectedNode | undefined): boolea
 
 export function menuTriggerOf(entry: ProjectedNode, index: readonly ProjectedNode[]): ProjectedNode | undefined {
   if (entry.kind !== 'pop-up-button') return undefined;
-  return index.find(({ parent, raw }) =>
-    parent === entry && isMenuTrigger(raw, parent) && !raw.invisible && raw.rect.width > 0 && raw.rect.height > 0);
+  const end = Math.min(entry.subtreeEnd, index.length);
+  for (let at = entry.pos + 1; at < end; at += 1) {
+    const candidate = index[at]!;
+    if (candidate.parent !== entry || candidate.raw.invisible) continue;
+    if (isMenuTrigger(candidate.raw, entry) && candidate.raw.rect.width > 0 && candidate.raw.rect.height > 0) return candidate;
+  }
+  return undefined;
 }
 
 function foldedPlaceholder(
@@ -454,9 +461,18 @@ export function projectSnapshot(
     const attributes = nodeAttributes(source, android, { identifier, placeholder });
     const ownName = nonEmpty(source.contentDescription) ?? hintName(source, android, editable, placeholder) ?? label;
     const namedByContent = android && ownName === undefined && NAMED_BY_CONTENT.has(role);
-    const projected: { node: SemanticNode | undefined; behindKeyboard: boolean } = { node: undefined, behindKeyboard: false };
+    const pos = index.length;
+    const projected: { node: SemanticNode | undefined; behindKeyboard: boolean; subtreeEnd: number } = {
+      node: undefined,
+      behindKeyboard: false,
+      subtreeEnd: pos + 1,
+    };
     const entry: ProjectedNode = {
       id,
+      pos,
+      get subtreeEnd(): number {
+        return projected.subtreeEnd;
+      },
       kind,
       app: source.bundleId ?? options.app,
       raw: source,
@@ -474,6 +490,7 @@ export function projectSnapshot(
     index.push(entry);
     placed.set(position, entry);
     const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard));
+    projected.subtreeEnd = index.length;
     const name = namedByContent ? nonEmpty(contentNames(position).join(', ')) : ownName;
     projected.behindKeyboard = !onKeyboard && !source.focused && isBehind(options.keyboard, rect, viewport, android) && childNodes.every((child) => child.states?.hidden === true);
     const echoedText = echoes.get(position);
@@ -552,6 +569,7 @@ export function screenTitle({ index }: Pick<ProjectedSnapshot, 'index'>): string
 }
 
 export function isWithin(entry: ProjectedNode, ancestor: ProjectedNode): boolean {
+  if (entry.pos <= ancestor.pos || entry.pos >= ancestor.subtreeEnd) return false;
   for (let current = entry.parent; current !== undefined; current = current.parent) {
     if (current === ancestor) return true;
   }
@@ -638,12 +656,29 @@ function scrollBox(entry: ProjectedNode): Scroller | undefined {
   return { ...rect, hiddenAbove: entry.raw.hiddenAbove, hiddenBelow: entry.raw.hiddenBelow, entry, hittable: entry.raw.hittable };
 }
 
+function isVerticalAndroidScroller({ kind, raw }: ProjectedNode): boolean {
+  return isAndroidClass(raw.role) && (kind === 'scroll-view' || VERTICAL_SCROLL_KINDS.has(kind));
+}
+
+function keepsOuterScroller(found: Scroller, candidate: Scroller, vertical: boolean): boolean {
+  if (!vertical || !sameRect(found, candidate)) return false;
+  if (!isVerticalAndroidScroller(found.entry) || !isWithin(candidate.entry, found.entry)) return false;
+  return found.hiddenAbove || found.hiddenBelow;
+}
+
 export function scrollBoxAt(index: readonly ProjectedNode[], point: Point, direction: ScrollDirection): Scroller | undefined {
   const vertical = direction === 'up' || direction === 'down';
   let found: Scroller | undefined;
   for (const entry of index) {
     const box = vertical && entry.kind === HORIZONTAL_SCROLL_KIND ? undefined : scrollBox(entry);
-    if (box !== undefined && contains(box, point) && (found === undefined || box.width * box.height <= found.width * found.height)) found = box;
+    if (box === undefined || !contains(box, point)) continue;
+    if (found === undefined) {
+      found = box;
+      continue;
+    }
+    const area = box.width * box.height;
+    const foundArea = found.width * found.height;
+    if (area < foundArea || (area === foundArea && !keepsOuterScroller(found, box, vertical))) found = box;
   }
   return found;
 }
@@ -694,10 +729,13 @@ function besideNested(drag: Drag, region: Rect, scroller: ProjectedNode, inside:
 }
 
 export function startClear(drag: Drag, region: Rect, scroller: ProjectedNode, index: readonly ProjectedNode[]): Drag[] {
-  const start = index.indexOf(scroller);
+  const start = index[scroller.pos] === scroller ? scroller.pos : index.indexOf(scroller);
   if (start < 0) return [drag];
-  let end = start + 1;
-  while (end < index.length && isWithin(index[end] as ProjectedNode, scroller)) end += 1;
+  const end = index[scroller.pos] === scroller ? scroller.subtreeEnd : (() => {
+    let at = start + 1;
+    while (at < index.length && isWithin(index[at] as ProjectedNode, scroller)) at += 1;
+    return at;
+  })();
   if (drag.dy === 0) return [besideNested(drag, region, scroller, index.slice(start + 1, end))];
   const isPart = ({ raw }: ProjectedNode): boolean => raw.rect.height < region.height / 2;
   const inFront = index.filter((entry, at) =>

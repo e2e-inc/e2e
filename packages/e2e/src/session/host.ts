@@ -1,4 +1,3 @@
-import { loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { openInteractiveSession } from '../agent/interactive-session.ts';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
@@ -37,7 +36,7 @@ import {
   type SessionInfo,
 } from './info.ts';
 import { runCodeApi } from '../session-tools/run-code.ts';
-import { actionResult, catalogLine, catalogTool, toolSignature, errorResult, firstScreenLine, invokeTool, redactResult, sessionScreen, unavailableSessionTool, type McpToolCallExtra } from '../session-tools/tools.ts';
+import { actionResult, catalogLine, catalogTool, ensureToolSchemasLoaded, toolSignature, errorResult, firstScreenLine, invokeTool, redactResult, sessionScreen, unavailableSessionTool, type McpToolCallExtra } from '../session-tools/tools.ts';
 import { validateOpenSessionOptions, type OpenSessionOptions } from './open-options.ts';
 
 const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
@@ -410,7 +409,6 @@ export class SessionHost {
     request: AbortSignal | undefined,
   ): Promise<OpenSessionResult> {
     const opening = AbortSignal.any([this.shutdown.signal, ...(request === undefined ? [] : [request])]);
-    await loadAiSdkIfInstalled();
     const source = this.configSource(options);
     this.sessions.claimConfig(id, 'file' in source ? `config ${source.file}` : ENGINE_DEFAULTS);
     const graph = `${this.hints.gateway}-${id}`;
@@ -506,6 +504,7 @@ export class SessionHost {
         },
         runCode: { attempt: () => attempt, outsideAttempt: true },
       });
+      await ensureToolSchemasLoaded(catalog.tools);
       const now = new Date().toISOString();
       const live: LiveSession = {
         kind: 'standalone',

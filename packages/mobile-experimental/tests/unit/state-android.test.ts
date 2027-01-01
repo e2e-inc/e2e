@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineStorageData } from '@e2e-dev/core/engine';
@@ -13,9 +14,9 @@ import {
   stateCall,
 } from '../helpers/state-fixtures.ts';
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
-  cleanupTempDirs();
+  await cleanupTempDirs();
 });
 
 describe('Android state capture and restore', () => {
@@ -100,6 +101,46 @@ describe('Android state capture and restore', () => {
     expect(mock.calls.filter((c) => c.includes('rm -rf'))).toHaveLength(clearsBefore);
   });
 
+  it.skipIf(process.platform === 'win32')('clear script removes normal, read-only, nested 000, dotfile, and symlink entries while keeping lib', async () => {
+    const mock = createAndroidRunner();
+    const appId = 'com.example.app';
+    const h = await bootStateHarness({ platform: 'android', bundleId: appId, runner: mock.runner });
+    const data = await makeTar([{ name: 'files/token', content: 'ok' }]);
+    await h.handle.storage!.set(await packMobileStateBlob({ platform: 'android', appId }, [{ path: 'data.tar', data }]), stateCall());
+    const clearCall = mock.calls.find((c) => c.includes('rm -rf -- "./$e"')) ?? '';
+    const match = /sh -c '([^']+)'/.exec(clearCall);
+    expect(match).not.toBeNull();
+    const script = match![1]!;
+
+    const root = makeTempDir('e2e-android-clear-script-');
+    const externalTarget = makeTempDir('e2e-android-clear-target-');
+    writeFileSync(path.join(externalTarget, 'keep.txt'), 'safe');
+    mkdirSync(path.join(root, 'lib', 'arm64'), { recursive: true });
+    writeFileSync(path.join(root, 'lib', 'arm64', 'libapp.so'), 'so');
+    mkdirSync(path.join(root, 'files', 'sub'), { recursive: true });
+    writeFileSync(path.join(root, 'files', 'sub', 'a.txt'), 'a');
+    mkdirSync(path.join(root, 'ro', 'inner'), { recursive: true });
+    writeFileSync(path.join(root, 'ro', 'inner', 'secret'), 's');
+    writeFileSync(path.join(root, '.hidden'), 'h');
+    writeFileSync(path.join(root, '..dotdot'), 'dd');
+    symlinkSync('/nonexistent-target', path.join(root, 'dangling'));
+    symlinkSync(externalTarget, path.join(root, 'linked-dir'));
+    chmodSync(path.join(root, 'ro', 'inner'), 0o000);
+    chmodSync(path.join(root, 'ro'), 0o500);
+
+    try {
+      execFileSync('sh', ['-c', script], { cwd: root });
+      expect(readdirSync(root)).toEqual(['lib']);
+      expect(readdirSync(path.join(root, 'lib', 'arm64'))).toEqual(['libapp.so']);
+      expect(readdirSync(externalTarget)).toEqual(['keep.txt']);
+    } finally {
+      for (const rel of ['ro', 'ro/inner']) {
+        const target = path.join(root, rel);
+        if (existsSync(target)) chmodSync(target, 0o700);
+      }
+    }
+  });
+
   it('supports direct root and su 0 with cd || exit 1 guards, chown, and restorecon', async () => {
     const sampleTar = await makeTar([{ name: 'files/session.json', content: '{"ok":true}' }]);
     for (const access of ['root', 'su-root'] as const) {
@@ -139,6 +180,7 @@ describe('Android state capture and restore', () => {
     mkdirSync(path.dirname(adbPath), { recursive: true });
     writeFileSync(adbPath, '');
 
+    vi.stubEnv('ANDROID_HOME', '');
     vi.stubEnv('ANDROID_SDK_ROOT', fakeSdk);
     const emptyMock = createAndroidRunner({ captureStdout: Buffer.alloc(0) });
     const hEmpty = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner: emptyMock.runner });
@@ -147,6 +189,18 @@ describe('Android state capture and restore', () => {
     vi.unstubAllEnvs();
     expect(emptyMock.executables.every((file) => file === adbPath)).toBe(true);
     expect(emptyMock.getRestoredTar()).toBeUndefined();
+
+    const preferredSdk = makeTempDir('e2e-android-home-');
+    const preferredAdb = path.join(preferredSdk, 'platform-tools', 'adb');
+    mkdirSync(path.dirname(preferredAdb), { recursive: true });
+    writeFileSync(preferredAdb, '');
+    vi.stubEnv('ANDROID_HOME', preferredSdk);
+    vi.stubEnv('ANDROID_SDK_ROOT', fakeSdk);
+    const prefMock = createAndroidRunner({ captureStdout: Buffer.alloc(0) });
+    const hPref = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner: prefMock.runner });
+    await hPref.handle.storage!.get(stateCall());
+    vi.unstubAllEnvs();
+    expect(prefMock.executables.every((file) => file === preferredAdb)).toBe(true);
 
     const hOffline = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner: createAndroidRunner({ offline: true }).runner });
     await expect(hOffline.handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
