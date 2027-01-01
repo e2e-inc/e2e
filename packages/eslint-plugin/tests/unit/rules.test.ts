@@ -71,6 +71,7 @@ it('checks dependencies and use across tuple fixtures, hooks and row-based tests
       good: async ({ app }, provide) => provide(app),
       chained: async ({}, use) => { await use(1).finally(cleanup); },
       combined: async ({}, use) => { await Promise.all([use(1)]); },
+      raced: async ({}, use) => { await Promise.race([use(1), timeout]); },
       missing: async ({}, use) => { await setup(); },
       early: [async ({}, use) => { use(1); }, { auto: true }],
       worker: async (fixtures, use) => { await use(fixtures.foo); },
@@ -89,7 +90,7 @@ it('checks dependencies and use across tuple fixtures, hooks and row-based tests
     test.each(rows)('imported %s', (x, y) => expect(x + y));
     test.each([[1], [2, 3]])('ragged %s', (x, y) => expect(x));
     test.each(loadRows())('rest %s', (...args) => expect(args));
-  `)).toEqual([6, 7, 8, 10, 16, 18, 19, 23].map((line) => [line, 'e2e/valid-fixtures']));
+  `)).toEqual([6, 7, 8, 9, 11, 17, 19, 20, 24].map((line) => [line, 'e2e/valid-fixtures']));
 });
 
 it('keeps collection, nested helpers and conditional assertions separate', () => {

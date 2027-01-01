@@ -55,7 +55,7 @@ function rowWidth(rows: Node | undefined, bindings: Bindings): number | undefine
 }
 
 const promiseChains = new Set(['then', 'catch', 'finally']);
-const promiseCombinators = new Set(['all', 'allSettled', 'race', 'any']);
+const promiseCombinators = new Set(['all', 'allSettled']);
 
 function isPromiseCombinator(node: Node, array: Node): boolean {
   if (node.type !== 'CallExpression' || node.arguments[0] !== array) return false;
