@@ -1058,6 +1058,9 @@ overrides it for one run.
   written. The previous run's `report.json`,
   `ai-trace.json`, and `results/` stay as they were, so `--last-failed` still
   reads the last run that executed.
+- One run at a time uses an output directory. A second `e2e run` or
+  `e2e explore` into it fails with `RUNNER_BUSY` and writes nothing there. Pass
+  `--output <dir>` to run both at once.
 - An `e2e mcp` session writes its attempt's artifacts under `results/mcp/` and
   never clears it.
 - The replay cache stays in [`cache.dir`](#dir) whatever `output` says.
@@ -2546,6 +2549,7 @@ A step that passes isn't saved when:
 - it hovered or dragged at bare points, or uploaded a `sample:` file,
 - it called a [project tool](/tools#cached-runs) that can't run again,
 - it took no action,
+- an alert showed on a screen too long to list it to the agent,
 - you [edited the file](#review-and-edit-recordings) by hand.
 
 The step's cache detail names the reason. Things that limit a replay:
@@ -2570,16 +2574,18 @@ The step's cache detail names the reason. Things that limit a replay:
 A replay stops when the screen shows an alert, such as "Payment failed", that
 wasn't there while the step was recorded, even if the recorded checks would
 pass. e2e looks for elements with the `alert` or `alertdialog` role before each
-action, while a check waits, and after the last check.
+action, while a check waits, and after the last check, and sends no more actions
+once it finds one.
 
 - An alert the recording saw doesn't stop it, and neither does one the
-  `agent.act` step before it ended on. Numbers in the text can differ, so
-  "Order 12 placed" matches "Order 13 placed".
+  `agent.act` step before it ended on. Numbers and codes that hold a digit can
+  differ, so "Order 12 placed" matches "Order 13 placed".
 - Under `--strict-cache` the step fails with `REPLAY_STALE` and names the alert.
   Otherwise the agent takes over. If it finishes the remaining actions and the
   test passes, the new recording accepts the alert.
-- An alert that shows only briefly between two looks can be missed. If a step
-  must never show one, check for it in the test.
+- A replay can miss an alert that shows only briefly, and can't see one on a
+  screen it reads as a screenshot only. If a step must never show an alert, check
+  for it in the test.
 
 ### Recording format
 

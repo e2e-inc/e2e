@@ -54,6 +54,7 @@ import { hostReporters } from './reporter-host.ts';
 import { buildWorkPlans, nonRunResult, orderWorkPlans, plannedSlots, withWorkerCap, type TargetWorkPlan, type TimeLimit, type WorkOrder } from './units.ts';
 import { SessionStore } from './sessions.ts';
 import { outputLayout } from './output.ts';
+import { lockOutput } from './output-lock.ts';
 import type { RunnerOutput } from './process-output.ts';
 import { refuseBun } from './public-ownership.ts';
 import { processSecrets, redactProviderKeys, registerProviderKeys, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
@@ -753,6 +754,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
   let testsStarted = false;
   let finished = false;
+  let outputBusy = false;
 
   const finish = async (): Promise<RunOutcome> => {
     const written = testsStarted ? loaded.config : undefined;
@@ -803,7 +805,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       traces,
       ...(lastRuns === undefined ? {} : { lastRun: lastRuns }),
       redact: redactStaticSecrets(loaded.config?.allSecrets),
-    });
+    }, outputBusy);
     return { exitCode, status, report, reportPath, aiTracePath, results, config: loaded.config };
   };
 
@@ -851,10 +853,22 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     ...(options.hold?.steps === true ? { stepping: true } : {}),
   });
 
+  let unlockOutput = (): void => undefined;
   let standby: StandbyWorker | undefined;
   const executeRun = async (): Promise<void> => {
     const interrupted = interruptController.signal;
     if (interrupted.aborted) return;
+
+    try {
+      unlockOutput = await lockOutput(config.output, config.projectRoot);
+    } catch (cause) {
+      if (cause instanceof ConfigurationError && cause.code === 'RUNNER_BUSY') {
+        outputBusy = true;
+        recordFailure(cause, 'config');
+        return;
+      }
+      notice({ source: { kind: 'run' }, level: 'warning', message: `could not lock the output directory, so a second run into it would not be refused: ${errorMessage(cause)}` });
+    }
 
     if ('error' in selected) {
       recordFailure(selected.error, 'collection');
@@ -1247,6 +1261,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     finished = true;
     return await finish();
   } finally {
+    unlockOutput();
     releaseUncaught();
     for (const release of bridges) release();
   }

@@ -15,7 +15,7 @@ import type { LoadedReplay, ReplayEntry } from './replay-lookup.ts';
 import type { ReplayMachine } from './replay-machine.ts';
 import { MAX_TARGETED_ACTION_MS } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
-import type { ParamTemplate } from './step-params.ts';
+import { memberOf, type ParamTemplate } from './step-params.ts';
 import type { StepRecording } from './step-recording.ts';
 
 interface ReplayRun extends CodeRun {
@@ -113,9 +113,15 @@ export class ActReplay {
         if (machine.state.storeOp === 'evict') return entry.evict();
         if (body === undefined) return this.unwritten(evidence);
         if (evidence !== 'confirmed') return 'unconfirmed';
-        return entry.write(body, { summary: this.options.reusableSummary && summary !== undefined ? summary : 'step passed', actions, alerts, recordedBy });
+        return entry.write(body, { summary: this.recordedSummary(body, summary), actions, alerts, recordedBy });
       },
     });
+  }
+
+  private recordedSummary(body: string, summary: string | undefined): string {
+    const called = Object.keys(this.options.tools).filter((name) => body.includes(`tools${memberOf(name)}(`));
+    if (called.length > 0) return `${NO_SUMMARY}; a recording keeps no summary of a step that calls a project tool, so what ${called.map((name) => JSON.stringify(name)).join(', ')} returned is not in it`;
+    return this.options.reusableSummary && summary !== undefined ? summary : NO_SUMMARY;
   }
 
   private note(text: string): void {
@@ -162,7 +168,7 @@ export class ActReplay {
     const statements = entry.edited || entry.cache.strict !== false ? [{ code: recording.body }] : statementsOf(recording.body);
     const digest = (text: string): string => alertDigest(text, this.options.templates);
     const expected = new Set([...recording.alerts ?? [], ...(entry.cache.settledAlerts ?? []).map(digest)]);
-    const watch = new AlertWatch({ glance: (signal) => this.options.feed.glance(signal), expected, digest });
+    const watch = new AlertWatch({ glance: (signal, settled) => this.options.feed.glance(signal, settled), expected, digest });
     const ran = await this.ran(this.run(statements, timeouts, watch));
     const alert = watch.unexpected;
     const known = [...recording.alerts ?? [], ...(alert === undefined ? [] : [digest(alert)])];
@@ -272,6 +278,7 @@ export class ActReplay {
 
 const END_WAIT_RESERVE_MS = 250;
 const NOTHING_CHECKED = 'no expect ran after its last action, so nothing shows that the step worked';
+const NO_SUMMARY = 'step passed';
 const REPLAY_NOTICE_START = 'replayed ';
 const RECORDED_VERDICT_SEPARATOR = '; recorded verdict: ';
 

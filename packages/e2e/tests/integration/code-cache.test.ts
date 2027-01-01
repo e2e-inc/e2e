@@ -216,6 +216,7 @@ await screen.getByRole('button', 'Review order').tap();
 await expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
     expect(seeded).toMatchObject([{ dollars: 500, lines: [{ sku: "Ada's mug" }] }, { dollars: 500, lines: [{ sku: "Ada's mug" }] }]);
     expect(new Set(seeded.map((input) => (input as { order: string }).order)).size).toBe(2);
+    expect(parsed(onlyReplay(project).source).summary).toMatch(/^step passed; .* what "seed-order" returned is not in it$/u);
   });
 
   it('records nothing for a tool whose schema changed the input before the runner saw it', async () => {
@@ -501,13 +502,17 @@ function refunding(rendered = false) {
 describe('a replay stops on an alert the recording does not know', () => {
   const ORDER = 'order the mug';
   const ordering = () => {
-    const state = { onReview: '', beside: '', whileSaving: '', toast: '' };
+    const state = { onReview: '', beside: '', whileSaving: '', toast: '', flicker: '' };
     const taps: string[] = [];
     let showing: ScriptedNode | undefined;
     let save = (): void => undefined;
+    let seen = 0;
     const { engine } = createFakeEngine({ platform: 'ios', actions: ['tap'],
       observe: () => {
-        if (showing?.states?.hidden === false && state.whileSaving !== '') setImmediate(() => save());
+        if (showing?.states?.hidden !== false) return;
+        seen += 1;
+        if (state.whileSaving !== '' && seen === 2) setImmediate(() => save());
+        if (state.flicker !== '') setImmediate(() => { showing!.states = { hidden: true }; });
       },
       scene: () => {
         const alert: ScriptedNode = { id: 'alert', role: 'alert', text: '', states: { hidden: true } };
@@ -526,7 +531,7 @@ describe('a replay stops on an alert the recording does not know', () => {
           act();
         };
         return [
-          { id: 'review', role: 'button', name: 'Review', on: on('Review', () => show(state.onReview)) },
+          { id: 'review', role: 'button', name: 'Review', on: on('Review', () => show(state.onReview || state.flicker)) },
           { id: 'order', role: 'button', name: 'Order', on: on('Order', () => {
             if (state.whileSaving !== '') return show(state.whileSaving);
             said.text = 'Ordered';
@@ -570,6 +575,47 @@ describe('a replay stops on an alert the recording does not know', () => {
     const { outcome } = await run({}, { target, strict: true });
 
     expect(failureOf(outcome)).toBeUndefined();
+  });
+
+  it('replays past an alert that is gone before the screen settles', async () => {
+    const { state, target } = ordering();
+    await record({ [ORDER]: script }, { target });
+    state.flicker = 'Updating total';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toBeUndefined();
+  });
+
+  it('sends nothing more once one of two calls made together saw the alert', async () => {
+    const { state, taps, target } = ordering();
+    await record({ [ORDER]: script }, { target });
+    withBody(`await screen.getByRole('button', 'Review').tap();
+await Promise.allSettled([screen.getByRole('button', 'Order').tap(), screen.getByRole('button', 'Order').tap()]);
+await expect(screen.getByRole('status')).toHaveText('Ordered');`);
+    taps.length = 0;
+    state.beside = 'Payment failed';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toContain('"Payment failed"');
+    expect(taps).toEqual(['Review', 'Order']);
+  });
+
+  it('records nothing when the screen was too long to list an alert', async () => {
+    const { engine } = createFakeEngine({ platform: 'ios', actions: ['tap'], scene: () => {
+      const said: ScriptedNode = { id: 'said', role: 'status', text: 'Draft' };
+      return [
+        { id: 'order', role: 'button', name: 'Order', on: () => { said.text = 'Ordered'; } }, said,
+        ...Array.from({ length: 2_000 }, (_, at): ScriptedNode => ({ id: `line-${String(at)}`, role: 'text', text: `A line of the terms that fills the listing, number ${String(at)}` })),
+        { id: 'alert', role: 'alert', text: 'Payment failed' },
+      ];
+    } });
+
+    const { calls, outcome } = await run({ [ORDER]: { turns: [[press('Order')]], verify: says('Ordered') } }, { target: { name: 'phone', engine } });
+
+    expect(JSON.stringify(calls)).not.toContain('Payment failed');
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining('"Payment failed"') });
   });
 
   it('hands the rest of the step to the agent, and replays once the agent accepted the alert', async () => {

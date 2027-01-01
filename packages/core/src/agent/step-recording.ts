@@ -244,7 +244,10 @@ export class StepRecording {
     if (codeContainsSecret(body, runtime.redact)) return { why: 'the code holds a secret value' };
     const spelled = spelledParam(body, templates, 'substring');
     if (spelled !== undefined) return { why: `the code spells out ${paramExpression(spelled.pointer)}` };
-    const shown = [...this.options.feed.shownAlerts].map((text) => alertDigest(text, templates));
+    const { shownAlerts } = this.options.feed;
+    const unlisted = shownAlerts.find(({ listed }) => !listed);
+    if (unlisted !== undefined) return { why: `the screen was too long to show the agent this alert: ${JSON.stringify(unlisted.text)}` };
+    const shown = shownAlerts.map(({ text }) => alertDigest(text, templates));
     return { body, actions: this.actions, alerts: [...new Set([...this.alerts, ...shown])].toSorted() };
   }
 

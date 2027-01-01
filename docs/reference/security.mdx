@@ -446,7 +446,7 @@ A recording is JavaScript that runs without a model. It isn't signed.
 | Step rules | On every replay, a password only goes into a password field, only secrets the step declares can be filled, `screen.navigate` applies the agent's URL rules, and uploads stay inside the project. `screen`, `app`, and `context` have no `evaluate`, `webMcp`, `addInitScript`, or `unstable_raw`, and none of the members that read network requests. This isn't a sandbox for code someone edited in. |
 | Validation | The header must match the step's key and kind, and the code must parse. Anything else is a miss. |
 | Checksum | Detects hand edits, so e2e never overwrites or deletes an edited file. It's no proof of who wrote the file. |
-| Contents | The code, a redacted summary, and the test's name. Text the agent typed is stored as written. Prompts and page contents are not stored. |
+| Contents | The code, a redacted summary, the test's name, and a short hash of each [alert](/reference/config#unexpected-alerts) the step saw. Text the agent typed is stored as written. Prompts and page contents are not stored. A step that calls a project tool stores a generic summary that names the tool, since the agent's could quote what it returned. |
 | Secrets | Code that holds a secret value known at that point is never saved. A value that becomes a secret later in the run can remain in the file. |
 | Project tools | A replay calls your tools again, mutating ones included. Inputs are checked against the tool's schema first. A step isn't recorded when a tool's input or output held a secret. |
 | Agent | An entry recorded by one agent never replays for another. The agent's context is stored only as a hash of its redacted text. |

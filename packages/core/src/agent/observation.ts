@@ -18,6 +18,7 @@ export type AgentObservation = AgentObservationMetadata & (
       readonly parents: ReadonlyMap<string, string>;
       readonly tree: RedactedNode;
       readonly truncated: boolean;
+      readonly listed?: ReadonlySet<string>;
       readonly keyboardVisible?: boolean | undefined;
       readonly pixels?: ExecutorPixels | undefined;
     }
@@ -77,6 +78,7 @@ export function prepareObservation(
   indexNodes(tree, nodes, parents);
 
   const lines: string[] = [];
+  const listed = new Set<string>();
   const markerFor = (cutByBudget: boolean): string | undefined => {
     if (cutByBudget) return TRUNCATION_MARKER;
     return observation.truncated === true ? ENGINE_TRUNCATION_MARKER : undefined;
@@ -96,6 +98,7 @@ export function prepareObservation(
     }
     bytes += size;
     lines.push(line);
+    listed.add(node.ref.id);
     for (const child of node.children ?? []) emit(child, depth + 1);
   };
   emit(tree, 0);
@@ -114,6 +117,7 @@ export function prepareObservation(
     parents,
     tree,
     truncated,
+    ...(cutByBudget ? { listed } : {}),
     ...(observation.keyboardVisible === undefined ? {} : { keyboardVisible: observation.keyboardVisible }),
     ...(pixels === undefined ? {} : { pixels }),
   };

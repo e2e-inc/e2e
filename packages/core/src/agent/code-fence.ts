@@ -40,6 +40,7 @@ interface CodeCall {
   readonly looks: boolean;
   turn?: Promise<() => void>;
   reserved: boolean;
+  lookedAfter: number;
   ended: boolean;
   dispatched?: Dispatch;
 }
@@ -204,7 +205,7 @@ export class CodeFence {
     return <Args extends unknown[], Result>(options: EngineStepOptions<Args>, run: (call: EngineCall, ...args: Args) => Promise<Result>) => {
       const reads = options.reads ?? options.verifies ?? options.kind === 'assertion';
       const built = build(options, (call, ...args: Args) =>
-        (reads ? this.look(() => run(call, ...args)) : this.commit('screen', { action: 'script' }, () => run(call, ...args))));
+        (reads ? this.look(call, () => run(call, ...args)) : this.commit('screen', { action: 'script' }, () => run(call, ...args))));
       return reads ? (...args: Args) => this.read(() => built(...args)) : built;
     };
   }
@@ -268,10 +269,10 @@ export class CodeFence {
     if (around?.ended === false && (around.turn !== undefined || this.committing.getStore() === true)) return body();
     const name = this.runtime.redact(label === '' ? api : `${api} ${label}`);
     const looks = options.verifies === true || this.reading.getStore() === true;
-    const call: CodeCall = { api, name, looks, commits: new OperationQueue(), reserved: false, ended: false };
+    const call: CodeCall = { api, name, looks, commits: new OperationQueue(), reserved: false, lookedAfter: dispatchesOf(block), ended: false };
     const running = this.calls.run(call, async () => {
       try {
-        if (!looks) await block.alerts?.beforeAction(block.signal);
+        if (!looks) await this.lookForAlerts(call, block);
         const value = await body();
         if (options.verifies === true) this.checked();
         if (api === SEARCHES_BY_SCROLLING) block.moves += 1;
@@ -299,11 +300,16 @@ export class CodeFence {
     await this.host.committed((fields) => ({ ...fields, action: dispatched.action, summary: call.name, ...dispatched.details }) as ActionEvent);
   }
 
-  private async look<T>(body: () => Promise<T>): Promise<T> {
+  private async lookForAlerts(call: CodeCall, block: CodeBlock): Promise<void> {
+    call.lookedAfter = dispatchesOf(block);
+    await block.alerts?.beforeAction(block.signal);
+  }
+
+  private async look<T>({ timeoutMs }: Pick<EngineCall, 'timeoutMs'>, body: () => Promise<T>): Promise<T> {
     const block = this.active;
     block.outcome.looks += 1;
     const seen = await body();
-    if (this.reading.getStore() === true || this.calls.getStore()?.looks === true) await block.alerts?.whileWaiting(block.signal);
+    if (this.reading.getStore() === true || this.calls.getStore()?.looks === true) await block.alerts?.whileWaiting(block.signal, timeoutMs);
     return seen;
   }
 
@@ -319,10 +325,11 @@ export class CodeFence {
       this.requireAccess(block, call.name);
       if (block.unawaited.size > 0) throw new TestError('INVALID_ARGUMENT', `${call.name} was not sent: a read before it was not awaited; await every call so they run in order`);
       if (!call.reserved) {
+        if (call.lookedAfter !== dispatchesOf(block)) await this.lookForAlerts(call, block);
         call.reserved = true;
         await this.host.reserve();
       }
-      if (block.signal.aborted) throw block.signal.reason;
+      requireSendable(block);
       try {
         const value = await this.committing.run(true, () => body(block, call.name));
         block.outcome = { looks: 0, checks: 0 };
@@ -361,7 +368,7 @@ export class CodeFence {
     return this.inTurn(dispatch, async (block, name) => {
       if (prepare !== undefined) {
         await prepare();
-        if (block.signal.aborted) throw block.signal.reason;
+        requireSendable(block);
       }
       if (!this.machine.send(['arm', port])) this.requireOpenGate(name, true);
       this.machine.send(['dispatch', port]);
@@ -447,8 +454,8 @@ export class CodeFence {
     const outward = <T>(dispatch: Dispatch, body: () => Promise<T>, prepare?: () => Promise<void>): Promise<T> =>
       this.commit('screen', dispatch, () => this.reported(dispatch.action, body), prepare === undefined ? {} : { prepare });
     const overrides: Partial<TargetSession> = {
-      observe: (operation, options) => this.look(() => session.observe(operation, options)),
-      locateNodes: (expression, operation) => this.look(async () => {
+      observe: (operation, options) => this.look(operation, () => session.observe(operation, options)),
+      locateNodes: (expression, operation) => this.look(operation, async () => {
         const nodes = await session.locateNodes(expression, operation);
         for (const node of nodes) this.located.set(nodeKey(node.ref, operation), { ref: node.ref, ...(node.role === undefined ? {} : { role: node.role }), ...(node.inputPurpose === undefined ? {} : { inputPurpose: node.inputPurpose }), states: { ...node.states } });
         return nodes;
@@ -503,16 +510,16 @@ export class CodeFence {
       },
       windows: {
         ...session.windows,
-        list: (operation) => this.look(() => session.windows.list(operation)),
-        url: (operation) => this.look(() => session.windows.url(operation)),
-        title: (operation) => this.look(() => session.windows.title(operation)),
+        list: (operation) => this.look(operation, () => session.windows.list(operation)),
+        url: (operation) => this.look(operation, () => session.windows.url(operation)),
+        title: (operation) => this.look(operation, () => session.windows.title(operation)),
         focus: (id, operation) => outward({ action: 'switchTab' }, () => session.windows.focus(id, operation)),
         close: (id, operation) => outward({ action: 'closeTab' }, () => session.windows.close(id, operation)),
         open: (operation) => outward({ action: 'script' }, () => session.windows.open(operation)),
       },
       extend: () => undefined,
       close: () => Promise.reject(new AgentError('POLICY_DENIED', 'step code cannot close the session')),
-      captureState: session.captureState === undefined ? undefined : (operation) => this.look(() => session.captureState!(operation)),
+      captureState: session.captureState === undefined ? undefined : (operation) => this.look(operation, () => session.captureState!(operation)),
       restoreState: session.restoreState === undefined ? undefined : (state, operation) => outward({ action: 'script' }, () => session.restoreState!(state, operation)),
     };
     return new Proxy(session, {
@@ -533,6 +540,15 @@ function fencedSteps(steps: StepRecorder, run: StepRecorder['run']): StepRecorde
       return typeof value === 'function' ? (value.bind(target) as unknown) : value;
     },
   });
+}
+
+function dispatchesOf({ sent, moves }: CodeBlock): number {
+  return sent + moves;
+}
+
+function requireSendable(block: CodeBlock): void {
+  if (block.signal.aborted) throw block.signal.reason;
+  block.alerts?.refuse();
 }
 
 function keepUntilSettled(pending: Set<Promise<unknown>>, running: Promise<unknown>): void {

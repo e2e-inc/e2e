@@ -3,7 +3,7 @@ import { withAbort } from '../internal/time.ts';
 import { TestError } from '../internal/errors.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
-import { alertsOn } from './alert-watch.ts';
+import { alertsOn, type ShownAlert } from './alert-watch.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
 import { findAgain, type Sighting } from './find-again.ts';
@@ -62,8 +62,8 @@ export class ObservationFeed {
   private readonly shown = new Set<string>();
   private oneTimeCodeSeen = false;
   private observationTruncated = false;
-  private alertsNow: readonly string[] = [];
-  private readonly alertsSeen = new Set<string>();
+  private alertsNow: readonly ShownAlert[] = [];
+  private readonly alertsSeen = new Map<string, boolean>();
 
   constructor(
     private readonly runtime: AgentContext,
@@ -85,11 +85,11 @@ export class ObservationFeed {
   }
 
   get latestAlerts(): readonly string[] {
-    return this.alertsNow;
+    return this.alertsNow.map(({ text }) => text);
   }
 
-  get shownAlerts(): ReadonlySet<string> {
-    return this.alertsSeen;
+  get shownAlerts(): readonly ShownAlert[] {
+    return [...this.alertsSeen].map(([text, listed]) => ({ text, listed }));
   }
 
   get oneTimeCodeShown(): boolean {
@@ -115,11 +115,12 @@ export class ObservationFeed {
     await this.observeNow(mode, false);
   }
 
-  async glance(signal: AbortSignal): Promise<readonly string[]> {
+  async glance(signal: AbortSignal, settled: boolean): Promise<readonly ShownAlert[]> {
+    const clock: SettleClock = { remainingMs: () => this.accounting.remainingMs(), signal };
     const observation = await instrumentPhase(
       this.runtime,
       { api: this.accounting.api, kind: 'observation', phase: 'agent.observe', name: 'alerts' },
-      () => this.capture(false, true, { remainingMs: () => this.accounting.remainingMs(), signal }),
+      () => (settled ? this.captureSettled('held-still', false, undefined, true, clock) : this.capture(false, true, clock)),
       observationDetail,
     );
     this.alertsNow = alertsOn(observation);
@@ -286,7 +287,7 @@ export class ObservationFeed {
   private publish(observation: AgentObservation): void {
     this.newest = observation;
     this.alertsNow = alertsOn(observation);
-    for (const text of this.alertsNow) this.alertsSeen.add(text);
+    for (const { text, listed } of this.alertsNow) this.alertsSeen.set(text, listed || this.alertsSeen.get(text) === true);
     if (observation.kind === 'semantic' && observation.truncated) {
       this.observationTruncated = true;
     }
