@@ -1211,18 +1211,22 @@ describe('deterministic actions', () => {
     const h = harness({ platform: 'android', transition: 120 });
     await openHandle(h);
     await sleep(150);
+    let sentAt = 0;
+    h.fake.respond('back', () => {
+      sentAt = Date.now();
+    });
 
     await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
     const blindAt = Date.now();
     await h.handle.back!(test());
-    expect(Date.now() - blindAt).toBe(120);
+    expect(sentAt - blindAt).toBe(120);
 
     await sleep(150);
     await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
     await observed(h, 'About');
     const earlyReadAt = Date.now();
     await h.handle.back!(test());
-    expect(Date.now() - earlyReadAt).toBe(120);
+    expect(sentAt - earlyReadAt).toBe(120);
 
     await sleep(150);
     await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
@@ -1231,7 +1235,7 @@ describe('deterministic actions', () => {
     await h.handle.observe!({}, test());
     const changedAt = Date.now();
     await h.handle.back!(test());
-    expect(Date.now() - changedAt).toBe(20);
+    expect(sentAt - changedAt).toBe(20);
     h.fake.respond('snapshot', () => SETTINGS_SNAPSHOT);
 
     await sleep(150);
@@ -1240,16 +1244,20 @@ describe('deterministic actions', () => {
     await observed(h, 'About');
     const unchangedAt = Date.now();
     await h.handle.back!(test());
-    expect(Date.now() - unchangedAt).toBe(0);
+    expect(sentAt - unchangedAt).toBe(0);
     expect(h.fake.of('back')).toHaveLength(4);
 
     const ios = harness({ platform: 'ios', transition: 120 });
     await openHandle(ios);
     await sleep(150);
+    let iosSentAt = 0;
+    ios.fake.respond('back', () => {
+      iosSentAt = Date.now();
+    });
     await ios.handle.perform!((await observed(ios, 'About')).ref, { kind: 'tap' }, test());
     const iosAt = Date.now();
     await ios.handle.back!(test());
-    expect(Date.now() - iosAt).toBe(0);
+    expect(iosSentAt - iosAt).toBe(0);
   });
 
   it('reads the screen again before acting at once when the only read since the last action started right after it, however long it took', async () => {
