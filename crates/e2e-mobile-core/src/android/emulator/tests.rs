@@ -7,22 +7,163 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn virtual_devices_are_the_ini_files_of_the_avd_directory() {
-    let home = std::env::temp_dir().join(format!("e2e-avds-{}", std::process::id()));
-    let config = |name: &str, text: &str| {
+    let root = std::env::temp_dir().join(format!("e2e-avds-{}", std::process::id()));
+    let home = root.join("avd");
+    let config = |name: &str, text: &str, ini: &str| {
         let directory = home.join(format!("{name}.avd"));
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("config.ini"), text).unwrap();
-        std::fs::write(home.join(format!("{name}.ini")), format!("avd.ini.encoding=UTF-8\npath={}\ntarget=android-36\n", directory.display())).unwrap();
+        std::fs::write(home.join(format!("{name}.ini")), ini).unwrap();
     };
-    config("Pixel_9", "avd.ini.displayname=Pixel 9 Pro\ntag.id = google_apis\n");
-    config("Living_Room", "tag.id=android-tv\n");
-    let read: Vec<_> = avds_in(&home).iter().map(Avd::info).map(|info| (info.id, info.name, info.kind, info.booted)).collect();
-    std::fs::remove_dir_all(&home).unwrap();
+    let pixel_dir = home.join("Pixel_9.avd");
+    config(
+        "Pixel_9",
+        "avd.ini.displayname=Pixel 9 Pro\ntag.id = google_apis\n",
+        &format!("avd.ini.encoding=UTF-8\npath={}\ntarget=android-36\n", pixel_dir.display()),
+    );
+    config(
+        "Living_Room",
+        "tag.id=android-tv\nimage.sysdir.1=/opt/android-sdk/system-images/android-34/google_apis/x86_64/\n",
+        "avd.ini.encoding=UTF-8\npath=/moved/away/Living_Room.avd\npath.rel=avd/Living_Room.avd\n",
+    );
+    let read: Vec<_> = avds_in(&home).iter().map(Avd::info).map(|info| (info.id, info.name, info.kind, info.os_version, info.booted)).collect();
+    std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(
         read,
-        [("Living_Room".into(), "Living Room".into(), DeviceKind::Tv, false), ("Pixel_9".into(), "Pixel 9 Pro".into(), DeviceKind::Emulator, false)]
+        [
+            ("Living_Room".into(), "Living Room".into(), DeviceKind::Tv, Some("14".into()), false),
+            ("Pixel_9".into(), "Pixel 9 Pro".into(), DeviceKind::Emulator, Some("16".into()), false),
+        ]
     );
     assert!(avds_in(&home).is_empty(), "a machine without a directory has none");
+    assert_eq!(android_version("android-32").as_deref(), Some("12"));
+    assert_eq!(android_version("android-26"), None);
+    assert_eq!(android_version("android-Baklava"), None);
+}
+
+#[test]
+fn avd_relative_paths_work_under_custom_avd_homes_and_ignore_blank_entries() {
+    let custom = std::env::temp_dir().join(format!("e2e-custom-avds-{}", std::process::id()));
+    let dir = custom.join("Pixel_8.avd");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.ini"), "avd.ini.displayname=Pixel 8\n").unwrap();
+    std::fs::write(custom.join("Pixel_8.ini"), "path=\npath.rel=avd/Pixel_8.avd\ntarget=android-35\n").unwrap();
+    std::fs::write(custom.join("Empty.ini"), "path=\npath.rel=\n").unwrap();
+    let infos: Vec<_> = avds_in(&custom).iter().map(Avd::info).map(|i| (i.id, i.name, i.os_version)).collect();
+    std::fs::remove_dir_all(&custom).unwrap();
+    assert_eq!(infos, [("Empty".into(), "Empty".into(), None), ("Pixel_8".into(), "Pixel 8".into(), Some("15".into()))]);
+}
+
+#[test]
+fn headless_mode_ignores_false_ci_values_and_honors_linux_displays() {
+    assert!(!headless(Some(" false "), false, None, None));
+    assert!(!headless(Some("FALSE"), false, None, None));
+    assert!(!headless(Some(" 0 "), false, None, None));
+    assert!(!headless(Some("   "), false, None, None));
+    assert!(headless(Some("true"), false, None, None));
+    assert!(headless(Some("1"), false, None, None));
+    assert!(headless(Some("false"), true, None, None));
+    assert!(headless(Some("false"), true, Some("  "), None));
+    assert!(!headless(Some("false"), true, Some(":0"), None));
+    assert!(!headless(None, true, None, Some("wayland-0")));
+}
+
+#[test]
+fn boot_failures_surface_tail_lines_and_actionable_hints() {
+    let log = Path::new("/tmp/emu.log");
+    let kvm = boot_failure(
+        DriverErrorCode::EngineFailure,
+        "boot",
+        "the emulator ended with exit status: 1",
+        "INFO | starting\nERROR | /dev/kvm permission denied\n",
+        Some(log),
+        None,
+    );
+    assert!(kvm.message.contains("/dev/kvm permission denied"));
+    assert!(kvm.hint.as_deref().unwrap_or("").contains("/dev/kvm"));
+    assert!(kvm.hint.as_deref().unwrap_or("").contains("/tmp/emu.log"));
+
+    let healthy = "INFO | CPU Acceleration: working\nOk: Disk space requirements to run avd: e2e are met\nINFO | key ZkkVMHC==\n";
+    let timeout = boot_failure(DriverErrorCode::Timeout, "boot", "timed out waiting for the emulator to boot", healthy, Some(log), None);
+    assert_eq!(timeout.hint.as_deref(), Some("emulator log kept at /tmp/emu.log"));
+
+    let empty = boot_failure(DriverErrorCode::EngineFailure, "boot", "the emulator ended with exit status: 1", "   \n", None, None);
+    assert_eq!(empty.message, "boot: the emulator ended with exit status: 1");
+    assert_eq!(empty.hint, None);
+
+    let disk = boot_failure(
+        DriverErrorCode::EngineFailure,
+        "boot",
+        "the emulator ended with exit status: 1",
+        "INFO | CPU Acceleration: working\nNo space left on device\n",
+        None,
+        None,
+    );
+    assert!(disk.hint.as_deref().unwrap_or("").contains("disk space"));
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_until_booted_survives_a_transient_adb_disconnect_while_child_is_alive() {
+    let tracks = Arc::new(AtomicUsize::new(0));
+    let seen = tracks.clone();
+    let adb = FakeAdb::new(move |asked, stream| {
+        if asked == "host:track-devices" {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                // Close immediately without sending a frame to simulate an ADB server restart.
+                return;
+            }
+            let listing = "emulator-5554\tdevice\n";
+            let _ = write!(stream, "{:04x}{listing}", listing.len());
+        } else if asked.ends_with("getprop sys.boot_completed") {
+            let _ = stream.write_all(&[packet(1, b"1\n"), packet(3, &[0])].concat());
+        } else if asked.ends_with("package\0path\0android") {
+            let _ = stream.write_all(b"package:/system/framework/framework-res.apk\n");
+        } else if asked.contains("ro.build.version.release") {
+            let _ = stream.write_all(&[packet(1, b"=16\n=default\n=e2e_api36\n=1\n"), packet(3, &[0])].concat());
+        }
+    });
+    let mut child = Command::new("/bin/cat").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let _stdin = child.stdin.take();
+    let log = std::env::temp_dir().join(format!("e2e-boot-test-{}.log", std::process::id()));
+    std::fs::write(&log, "INFO | booting\n").unwrap();
+    let result = wait_until_booted(&adb.server, "emulator-5554", Some((&mut child, &log)), &call(5000));
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&log);
+    let info = result.expect("boot wait should retry after transient ADB disconnect");
+    assert_eq!(info.id, "emulator-5554");
+    assert_eq!(info.os_version.as_deref(), Some("16"));
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_until_booted_timeout_includes_emulator_log_tail_and_clears_stale_adb_error() {
+    let tracks = Arc::new(AtomicUsize::new(0));
+    let seen = tracks.clone();
+    let adb = FakeAdb::new(move |asked, stream| {
+        if asked == "host:track-devices" {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                return;
+            }
+            let _ = write!(stream, "0000");
+            // Keep the tracking stream open with no matching device until the call times out.
+            std::thread::sleep(Duration::from_millis(1200));
+        }
+    });
+    let mut child = Command::new("/bin/cat").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let _stdin = child.stdin.take();
+    let log = std::env::temp_dir().join(format!("e2e-boot-timeout-{}.log", std::process::id()));
+    std::fs::write(&log, "INFO | booting kernel\nINFO | still starting\n").unwrap();
+    let err = wait_until_booted(&adb.server, "emulator-5554", Some((&mut child, &log)), &call(700)).unwrap_err();
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(err.code, DriverErrorCode::Timeout);
+    assert!(err.message.contains("still starting"), "expected log tail in: {}", err.message);
+    assert!(!err.message.contains("last ADB error"), "stale ADB error should be cleared: {}", err.message);
+    assert!(err.hint.as_deref().unwrap_or("").contains("e2e-boot-timeout-"));
 }
 
 #[test]
