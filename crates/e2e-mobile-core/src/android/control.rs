@@ -9,6 +9,8 @@ use super::{AndroidSession, CLEANUP, confirm};
 use crate::call::Call;
 use crate::types::*;
 use std::fs::File;
+use std::io::{ErrorKind, Read, Seek};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(32);
@@ -288,10 +290,34 @@ impl AndroidSession {
 
     pub(super) fn install(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
         let unreadable = |error: std::io::Error| DriverFailure::invalid_argument(format!("{}: could not read {}: {error}", call.label(), params.path));
-        let file = File::open(&params.path).map_err(unreadable)?;
+        let mut file = File::open(&params.path).map_err(unreadable)?;
         let metadata = file.metadata().map_err(unreadable)?;
         if !metadata.is_file() {
             return Err(DriverFailure::invalid_argument(format!("{}: {} is not an APK file", call.label(), params.path)));
+        }
+        if let Some(ext) = Path::new(&params.path).extension().and_then(|ext| ext.to_str())
+            && !ext.eq_ignore_ascii_case("apk")
+        {
+            if ["aab", "apks", "xapk", "apkm"].iter().any(|bundle| ext.eq_ignore_ascii_case(bundle)) {
+                return Err(DriverFailure::invalid_argument(format!(
+                    "{}: {} is an Android App Bundle or split archive, not an installable APK",
+                    call.label(),
+                    params.path
+                ))
+                .with_hint("build a universal .apk instead"));
+            }
+            return Err(
+                DriverFailure::invalid_argument(format!("{}: {} is not an APK file", call.label(), params.path)).with_hint("pass a built Android .apk file")
+            );
+        }
+        let mut header = [0u8; 4];
+        match file.read_exact(&mut header) {
+            Ok(()) if header == *b"PK\x03\x04" => file.rewind().map_err(unreadable)?,
+            Err(error) if error.kind() != ErrorKind::UnexpectedEof => return Err(unreadable(error)),
+            _ => {
+                return Err(DriverFailure::invalid_argument(format!("{}: {} is not a valid APK file", call.label(), params.path))
+                    .with_hint("check the path and that the file downloaded completely"));
+            }
         }
         let size = metadata.len();
         let user = self.user(call)?;
@@ -310,11 +336,9 @@ impl AndroidSession {
         let answer = self.device.cmd_with_file(&command, file, size, call)?;
         if !answer.contains("Success") {
             let failure = said(call, "Android did not install the app", &answer);
-            let clashes = ["INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE"].iter().any(|reason| answer.contains(reason));
-            return Err(if clashes {
-                failure.with_hint("the installed copy cannot be updated to this one: reinstall it, which removes its data")
-            } else {
-                failure
+            return Err(match install_hint(&answer) {
+                Some(hint) => failure.with_hint(hint),
+                None => failure,
             });
         }
         let installed = match &params.bundle_id {
@@ -1071,6 +1095,27 @@ fn has_keyguard_overlay(tree: &Tree) -> bool {
         None if window.kind == SYSTEM_WINDOW => covers_screen(window.touchable.left, window.touchable.top, window.touchable.right, window.touchable.bottom),
         _ => false,
     })
+}
+
+/// Actionable hint for common `pm install` failure codes.
+fn install_hint(answer: &str) -> Option<&'static str> {
+    if answer.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") || answer.contains("INSTALL_FAILED_VERSION_DOWNGRADE") {
+        Some("the installed copy cannot be updated to this one: reinstall it, which removes its data")
+    } else if answer.contains("INSTALL_FAILED_NO_MATCHING_ABIS") {
+        Some("build the APK for this device's ABI (x86_64 on most PC emulators, arm64-v8a on ARM emulators and phones)")
+    } else if answer.contains("INSTALL_FAILED_MISSING_SPLIT") {
+        Some("build a universal APK instead of a split APK")
+    } else if answer.contains("INSTALL_FAILED_OLDER_SDK") {
+        Some("use a newer Android device or lower minSdk")
+    } else if answer.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE") {
+        Some("free storage space on the device or wipe the virtual device")
+    } else if answer.contains("INSTALL_PARSE_FAILED_NO_CERTIFICATES") {
+        Some("sign the APK (v2 or later) before installing")
+    } else if answer.contains("INSTALL_PARSE_FAILED_NOT_APK") {
+        Some("the APK is incomplete or damaged: build or download it again")
+    } else {
+        None
+    }
 }
 
 /// The id of a named posture, out of `device_state print-states`.

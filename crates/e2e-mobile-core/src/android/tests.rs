@@ -1259,18 +1259,37 @@ fn taps_that_do_not_fit_in_the_time_of_their_call_are_refused_before_the_first()
 }
 
 #[test]
-fn a_reinstall_from_something_that_is_no_file_removes_nothing() {
+fn a_reinstall_from_something_that_is_no_apk_removes_nothing() {
     let (adb, mut session) = printing(|command| command.starts_with("package path").then_some("package:/data/app/base.apk"));
     let install = AppInstallParams { path: std::env::temp_dir().to_string_lossy().into_owned(), bundle_id: Some("dev.app".into()), reinstall: true };
     let failure = session.install_app(&install, &call(5000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::InvalidArgument, false));
+    assert!(!commands(&adb).iter().any(|command| command.starts_with("package uninstall")));
+
+    let pid = std::process::id();
+    let cases = [
+        (format!("e2e-reinstall-{pid}.AAB"), &b"PK\x03\x04"[..], "App Bundle", "universal .apk"),
+        (format!("e2e-reinstall-{pid}.ipa"), &b"PK\x03\x04"[..], "not an APK file", "Android .apk"),
+        (format!("e2e-reinstall-empty-{pid}.apk"), &b""[..], "not a valid APK", "downloaded completely"),
+        (format!("e2e-reinstall-bad-{pid}.apk"), &b"not-a-zip"[..], "not a valid APK", "downloaded completely"),
+    ];
+    for (name, bytes, expected_msg, expected_hint) in cases {
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let install = AppInstallParams { path: path.to_string_lossy().into_owned(), bundle_id: Some("dev.app".into()), reinstall: true };
+        let failure = session.install_app(&install, &call(5000)).unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::InvalidArgument, false));
+        assert!(failure.message.contains(expected_msg), "{}", failure.message);
+        assert!(failure.hint.as_deref().unwrap_or("").contains(expected_hint), "{:?}", failure.hint);
+    }
     assert!(!commands(&adb).iter().any(|command| command.starts_with("package uninstall")));
 }
 
 #[test]
 fn a_reinstall_that_removed_the_app_and_failed_is_delivered() {
     let apk = std::env::temp_dir().join(format!("e2e-reinstall-{}.apk", std::process::id()));
-    std::fs::write(&apk, b"apk").unwrap();
+    std::fs::write(&apk, b"PK\x03\x04rest").unwrap();
     for there in [true, false] {
         let service = move |asked: &str, stream: &mut TcpStream| {
             let Some(command) = words(asked) else { return false };
@@ -1278,7 +1297,7 @@ fn a_reinstall_that_removed_the_app_and_failed_is_delivered() {
                 command if command.starts_with("package path") && there => "package:/data/app/base.apk",
                 command if command.starts_with("package uninstall") => "Success",
                 command if command.starts_with("package install") => {
-                    read_exact(stream, 3);
+                    assert_eq!(read_exact(stream, 8), b"PK\x03\x04rest");
                     "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"
                 }
                 _ => return false,
@@ -1289,6 +1308,7 @@ fn a_reinstall_that_removed_the_app_and_failed_is_delivered() {
         let install = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: Some("dev.app".into()), reinstall: true };
         let failure = session.install_app(&install, &call(5000)).unwrap_err();
         assert!(failure.message.contains("INSUFFICIENT_STORAGE"), "{}", failure.message);
+        assert!(failure.hint.as_deref().unwrap_or("").contains("storage"));
         assert_eq!(failure.delivered, there);
     }
     std::fs::remove_file(&apk).unwrap();

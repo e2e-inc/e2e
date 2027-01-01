@@ -46,3 +46,21 @@ fn a_posture_is_found_by_its_whole_name() {
         [Some("0".into()), Some("1".into()), Some("2".into()), None]
     );
 }
+
+#[test]
+fn install_hints_explain_common_android_package_manager_failures() {
+    for (answer, expected) in [
+        ("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures]", "reinstall"),
+        ("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]", "reinstall"),
+        ("Failure [INSTALL_FAILED_NO_MATCHING_ABIS: Failed to extract native libraries]", "ABI"),
+        ("Failure [INSTALL_FAILED_MISSING_SPLIT]", "universal APK"),
+        ("Failure [INSTALL_FAILED_OLDER_SDK]", "minSdk"),
+        ("Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]", "storage"),
+        ("Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES]", "sign"),
+        ("Failure [INSTALL_PARSE_FAILED_NOT_APK]", "incomplete or damaged"),
+    ] {
+        let hint = install_hint(answer).unwrap_or_else(|| panic!("missing hint for {answer}"));
+        assert!(hint.contains(expected), "{answer} -> {hint}");
+    }
+    assert_eq!(install_hint("Failure [INSTALL_FAILED_INTERNAL_ERROR]"), None);
+}
