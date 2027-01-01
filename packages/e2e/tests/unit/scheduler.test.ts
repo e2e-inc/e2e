@@ -2208,29 +2208,41 @@ describe('scheduler fault handling', () => {
     expect(fleet.spawned).toHaveLength(3);
   });
 
-  it('defers idle worker retirement to final drain when the run uses locks', async () => {
+  it('defers idle worker retirement to final drain when a locked unit is queued on another target', async () => {
     vi.useFakeTimers();
-    const target = makeTarget('web', 0);
-    const slow = makePair(makeTest('tests/slow.e2e.ts', 'slow', { locks: ['db'] }), target);
-    const fast = makePair(makeTest('tests/fast.e2e.ts', 'fast'), target);
+    const a = makeTarget('a', 0);
+    const b = makeTarget('b', 1);
+    const slow = makePair(makeTest('tests/a-slow.e2e.ts', 'slow'), a);
+    const fast = makePair(makeTest('tests/a-fast.e2e.ts', 'fast'), a);
+    const bSetup = makePair(makeTest('tests/b.setup.e2e.ts', 'setup', { kind: 'setup', sessions: ['s'] }), b);
+    const bLocked = makePair(makeTest('tests/b-locked.e2e.ts', 'locked', { locks: ['db'] }), b);
+    const all = [slow, fast, bSetup, bLocked];
     const fleet = new FakeFleet({
-      unitMsById: { 'file::web::tests/slow.e2e.ts': 100, 'file::web::tests/fast.e2e.ts': 10 },
+      unitMsById: {
+        'file::a::tests/a-slow.e2e.ts': 100,
+        'file::a::tests/a-fast.e2e.ts': 10,
+        'setup::b::tests/b.setup.e2e.ts::setup': 50,
+        'file::b::tests/b-locked.e2e.ts': 10,
+      },
     });
 
     const running = run(
-      makeSelection([{ target, pairs: [slow, fast] }]),
-      makeCollection(['tests/slow.e2e.ts', 'tests/fast.e2e.ts'], [slow, fast]),
+      makeSelection([
+        { target: a, pairs: [slow, fast] },
+        { target: b, pairs: [bSetup, bLocked] },
+      ]),
+      makeCollection(all.map((pair) => pair.test.file), all),
       fleet,
-      { workers: 2 },
+      { workers: 3 },
     );
 
     await vi.advanceTimersByTimeAsync(20);
-    expect(fleet.live).toBe(2);
+    expect(fleet.live).toBe(3);
     expect(fleet.controls).toEqual([]);
 
     await vi.runAllTimersAsync();
     const collected = await running;
-    expect(collected.results.map((result) => result.status)).toEqual(['passed', 'passed']);
+    expect(collected.results.map((result) => result.status)).toEqual(['passed', 'passed', 'passed', 'passed']);
     expect(collected.runErrors).toEqual([]);
   });
 });
